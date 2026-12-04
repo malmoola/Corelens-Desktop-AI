@@ -1,0 +1,164 @@
+{
+  "http_method": "GET",
+  "results": [
+    {
+      "policyid": 1,
+      "q_origin_key": 1,
+      "name": "LAN-to-Internet",
+      "uuid": "5a1e0c10-0000-51ef-0000-000000000001",
+      "srcintf": [
+        {
+          "name": "VL10-USERS",
+          "q_origin_key": "VL10-USERS"
+        },
+        {
+          "name": "VL20-VOICE",
+          "q_origin_key": "VL20-VOICE"
+        }
+      ],
+      "dstintf": [
+        {
+          "name": "virtual-wan-link",
+          "q_origin_key": "virtual-wan-link"
+        }
+      ],
+      "action": "accept",
+      "srcaddr": [
+        {
+          "name": "LAN-USERS-NET",
+          "q_origin_key": "LAN-USERS-NET"
+        },
+        {
+          "name": "LAN-VOICE-NET",
+          "q_origin_key": "LAN-VOICE-NET"
+        }
+      ],
+      "dstaddr": [
+        {
+          "name": "all",
+          "q_origin_key": "all"
+        }
+      ],
+      "schedule": "always",
+      "service": [
+        {
+          "name": "ALL",
+          "q_origin_key": "ALL"
+        }
+      ],
+      "utm-status": "enable",
+      "ssl-ssh-profile": "certificate-inspection",
+      "av-profile": "default",
+      "webfilter-profile": "default",
+      "logtraffic": "all",
+      "nat": "enable",
+      "status": "enable"
+    },
+    {
+      "policyid": 2,
+      "q_origin_key": 2,
+      "name": "LAN-to-HQ",
+      "uuid": "5a1e0c10-0000-51ef-0000-000000000002",
+      "srcintf": [
+        {
+          "name": "VL10-USERS",
+          "q_origin_key": "VL10-USERS"
+        },
+        {
+          "name": "VL20-VOICE",
+          "q_origin_key": "VL20-VOICE"
+        },
+        {
+          "name": "VL99-MGMT",
+          "q_origin_key": "VL99-MGMT"
+        }
+      ],
+      "dstintf": [
+        {
+          "name": "HQ-VPN",
+          "q_origin_key": "HQ-VPN"
+        }
+      ],
+      "action": "accept",
+      "srcaddr": [
+        {
+          "name": "BRANCH-LANS",
+          "q_origin_key": "BRANCH-LANS"
+        }
+      ],
+      "dstaddr": [
+        {
+          "name": "HQ-NET",
+          "q_origin_key": "HQ-NET"
+        }
+      ],
+      "schedule": "always",
+      "service": [
+        {
+          "name": "ALL",
+          "q_origin_key": "ALL"
+        }
+      ],
+      "logtraffic": "all",
+      "nat": "disable",
+      "status": "enable"
+    },
+    {
+      "policyid": 3,
+      "q_origin_key": 3,
+      "name": "HQ-to-LAN",
+      "uuid": "5a1e0c10-0000-51ef-0000-000000000003",
+      "srcintf": [
+        {
+          "name": "HQ-VPN",
+          "q_origin_key": "HQ-VPN"
+        }
+      ],
+      "dstintf": [
+        {
+          "name": "VL10-USERS",
+          "q_origin_key": "VL10-USERS"
+        },
+        {
+          "name": "VL20-VOICE",
+          "q_origin_key": "VL20-VOICE"
+        },
+        {
+          "name": "VL99-MGMT",
+          "q_origin_key": "VL99-MGMT"
+        }
+      ],
+      "action": "accept",
+      "srcaddr": [
+        {
+          "name": "HQ-NET",
+          "q_origin_key": "HQ-NET"
+        }
+      ],
+      "dstaddr": [
+        {
+          "name": "BRANCH-LANS",
+          "q_origin_key": "BRANCH-LANS"
+        }
+      ],
+      "schedule": "always",
+      "service": [
+        {
+          "name": "ALL",
+          "q_origin_key": "ALL"
+        }
+      ],
+      "logtraffic": "all",
+      "nat": "disable",
+      "status": "enable"
+    }
+  ],
+  "vdom": "root",
+  "path": "firewall",
+  "name": "policy",
+  "status": "success",
+  "http_status": 200,
+  "serial": "FGVMFAKE00000001",
+  "version": "v7.4.4",
+  "build": 2662
+}

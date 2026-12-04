@@ -6,22 +6,48 @@
  * Rust checks the typed names again before it approves anything
  * (`check_confirmations`); this is what keeps the button honest.
  */
-import type { Change, ChangeTarget, ChangeTargetStatus } from './ipc';
+import type { Change, ChangeCheckRow, ChangeChecks, ChangeMoved, ChangeTarget, ChangeTargetStatus } from './ipc';
 
-/** Whether this device's lines need its name typed to approve. */
+/** Whether this device's lines need its name typed to approve: every
+ *  high-risk device, and every one with a hard block. */
 export function needsTypedName(t: ChangeTarget): boolean {
-  return t.assessment.hardBlocks.length > 0;
+  return t.assessment.class === 'high' || t.assessment.hardBlocks.length > 0;
+}
+
+/** Whether approving this device of `change` needs its name typed: every
+ *  keep, whatever its risk, and otherwise as `needsTypedName` says, which
+ *  takes in every rollback that restores a whole configuration. Rust holds
+ *  the same rule (`needs_typed_name_in`). */
+export function needsTypedNameIn(change: Change, t: ChangeTarget): boolean {
+  return change.kind === 'keep' || needsTypedName(t);
+}
+
+/** Why the name has to be typed: lines that can cut the device off, lines
+ *  that can stop traffic through it, or a change kept although its checks
+ *  failed; null where a tick is enough. */
+export function typedReason(t: ChangeTarget, change?: Change): 'cutsOff' | 'stopsTraffic' | 'keeps' | null {
+  if (t.assessment.hardBlocks.length > 0) return 'cutsOff';
+  if (change?.kind === 'keep') return 'keeps';
+  return t.assessment.class === 'high' ? 'stopsTraffic' : null;
+}
+
+/** The devices ticked when the dialog opens: none for a rollback or a
+ *  keep, and none when the dialog opened by itself on a new proposal;
+ *  otherwise those a tick alone approves. */
+export function initiallyTicked(change: Change, openedByItself: boolean): Set<number> {
+  if (openedByItself || change.kind === 'rollback' || change.kind === 'keep') return new Set();
+  return new Set(change.targets.filter((t) => !needsTypedNameIn(change, t)).map((t) => t.seq));
 }
 
 /** The seqs that may be approved as the dialog stands: ticked, and typed
  *  where the device needs it. */
 export function approvable(change: Change, ticked: Set<number>, typed: Record<number, string>): number[] {
-  return change.targets.filter((t) => ticked.has(t.seq) && (!needsTypedName(t) || (typed[t.seq] ?? '').trim() === t.device)).map((t) => t.seq);
+  return change.targets.filter((t) => ticked.has(t.seq) && (!needsTypedNameIn(change, t) || (typed[t.seq] ?? '').trim() === t.device)).map((t) => t.seq);
 }
 
 /** What the engineer still has to do before "Approve" does anything. */
 export function missing(change: Change, ticked: Set<number>, typed: Record<number, string>): string[] {
-  return change.targets.filter((t) => ticked.has(t.seq) && needsTypedName(t) && (typed[t.seq] ?? '').trim() !== t.device).map((t) => t.device);
+  return change.targets.filter((t) => ticked.has(t.seq) && needsTypedNameIn(change, t) && (typed[t.seq] ?? '').trim() !== t.device).map((t) => t.device);
 }
 
 /** The args `change_decide` takes: the approved seqs and, in the same
@@ -42,19 +68,92 @@ export function nextPending(changes: Record<string, Change>, diagnose = false): 
   );
 }
 
+/** Whether a device of a change is held: left changed after its checks
+ *  or its push, waiting for the engineer to roll it back or keep it, or
+ *  for its own timer. */
+export function isHeld(status: ChangeTargetStatus): boolean {
+  return status === 'verifyFailed' || status === 'deviceRollingBack';
+}
+
+/** The rollbacks and keeps still waiting for a decision about one device
+ *  of a change: what a held device's dialog offers. */
+export function heldProposals(changes: Record<string, Change>, parent: string, seq: number): { rollback: Change | null; keep: Change | null } {
+  const open = Object.values(changes)
+    .filter((c) => c.status === 'pending' && (c.kind === 'rollback' || c.kind === 'keep') && c.parent?.id === parent && c.parent.seq === seq)
+    .sort((a, b) => b.createdMs - a.createdMs);
+  return { rollback: open.find((c) => c.kind === 'rollback') ?? null, keep: open.find((c) => c.kind === 'keep') ?? null };
+}
+
+/** The held change a proposal Corelens raised by itself is about, where
+ *  that change is known: its dialog shows the checks and offers the
+ *  proposal, so the proposal does not take the dialog on its own. */
+function heldParent(changes: Record<string, Change>, c: Change): Change | null {
+  if (c.source !== 'corelens' || (c.kind !== 'rollback' && c.kind !== 'keep') || !c.parent) return null;
+  const parent = changes[c.parent.id];
+  const seq = c.parent.seq;
+  return parent && parent.targets.some((t) => t.seq === seq && isHeld(t.status)) ? parent : null;
+}
+
+/** What the dialog opens by itself, oldest first: a proposal waiting for a
+ *  decision, or, for a rollback or keep Corelens raised about a held
+ *  change, that change, whose dialog shows its checks and offers Roll back
+ *  now and Keep. A diagnosis's fix plan is left out (as in `nextPending`),
+ *  and so is a proposal in `dismissed`: a held change put away to decide
+ *  later does not open again until something new is proposed about it. */
+export function nextToOpen(changes: Record<string, Change>, dismissed: ReadonlySet<string> = new Set()): string | null {
+  const first = Object.values(changes)
+    .filter((c) => c.status === 'pending' && c.source !== 'diagnose' && !dismissed.has(c.id))
+    .sort((a, b) => a.createdMs - b.createdMs)[0];
+  if (!first) return null;
+  return heldParent(changes, first)?.id ?? first.id;
+}
+
+/** The proposals a held change's dialog stands in for: put away together
+ *  when it is closed to decide later. */
+export function standsInFor(changes: Record<string, Change>, held: Change): string[] {
+  return Object.values(changes)
+    .filter((c) => c.status === 'pending' && heldParent(changes, c)?.id === held.id)
+    .map((c) => c.id);
+}
+
+/** A device's check rows as the dialog lists them: those where a fact
+ *  regressed first, then those not compared, then those read as text, then
+ *  the rest; in each row, the regressions before the facts that were
+ *  expected to move. */
+export function checkRowsInOrder(checks: ChangeChecks): ChangeCheckRow[] {
+  const rank = (r: ChangeCheckRow) => (r.moved.some((m) => !m.expected) ? 0 : r.compared === 'notCaptured' ? 1 : r.compared === 'text' ? 2 : 3);
+  return checks.rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+    .map(({ r }) => ({ ...r, moved: movedInOrder(r.moved) }));
+}
+
+/** The facts of a row, regressions first, then by table, keeping the order
+ *  they were found in otherwise. */
+export function movedInOrder(moved: ChangeMoved[]): ChangeMoved[] {
+  return moved
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => Number(a.m.expected) - Number(b.m.expected) || a.m.table.localeCompare(b.m.table) || a.i - b.i)
+    .map(({ m }) => m);
+}
+
 /** Seconds left before a proposal counts as denied. */
 export function secondsLeft(change: Change, nowMs: number): number {
   return Math.max(0, Math.round((change.deadlineMs - nowMs) / 1000));
 }
 
-/** Whether a device of a change can be rolled back from the window. */
 /** Whether a device can be read back: it is waiting on its own confirm timer. */
 export function canReadBack(status: ChangeTargetStatus): boolean {
   return status === 'deviceRollingBack';
 }
 
-export function canRollBack(status: ChangeTargetStatus): boolean {
-  return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed';
+/** Whether a rollback of a device of a change can be planned from the
+ *  window: Plan rollback asks Rust for a rollback proposal, which waits
+ *  for approval. Only a configuration change is rolled back; a rollback or
+ *  a keep is not. */
+export function canPlanRollback(status: ChangeTargetStatus, kind: Change['kind'] = 'change'): boolean {
+  if (kind !== 'change') return false;
+  return status === 'verifyFailed' || status === 'verified' || status === 'deviceRollingBack' || status === 'rollbackFailed' || status === 'kept';
 }
 
 /** The tone a status is drawn in. */
@@ -63,6 +162,7 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
     case 'verified':
     case 'rolledBack':
     case 'saved':
+    case 'kept':
       return 'ok';
     case 'verifyFailed':
     case 'deviceRollingBack':
@@ -70,6 +170,7 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
       return 'warn';
     case 'pushFailed':
     case 'rollbackFailed':
+    case 'keepFailed':
     case 'saveFailed':
       return 'bad';
     default:

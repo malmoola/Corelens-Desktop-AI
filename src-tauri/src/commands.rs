@@ -39,11 +39,24 @@ pub struct AppState {
     /// The project the window has open, told by the page when it opens
     /// or closes one. Every secret is opened against it.
     pub open_project: Mutex<Option<String>>,
+    /// The workspace the open project is in, kept with it.
+    pub open_workspace: Mutex<Option<String>>,
+    /// Where the ledger's signing key is kept, sealed with the vault key.
+    pub ledger_keys: crate::mcp::ledger_sign::SigningKeys,
+    /// The licence state, worked out from the licence file and the trial's
+    /// markers and held only here; every gated action asks it.
+    pub licence: Arc<crate::licence::Licensing>,
 }
 
 /// The project the window has open, as the vault checks against it.
 pub fn open_project(state: &AppState) -> Option<String> {
     state.open_project.lock().ok().and_then(|g| g.clone()).filter(|p| !p.is_empty())
+}
+
+/// The workspace of the project the window has open; none on the start
+/// screen.
+pub fn open_workspace(state: &AppState) -> Option<String> {
+    state.open_workspace.lock().ok().and_then(|g| g.clone())
 }
 
 /// Refuses a project that is not the one the window has open.
@@ -91,22 +104,47 @@ pub fn emit_in<S: serde::Serialize + Clone>(app: &tauri::AppHandle, epoch: u64, 
 /// A change of project ends every job still running — a crawl, a
 /// collection, a backup, a sweep, a Diagnose run, a chat turn: each belongs
 /// to the project it was started in, and from here on reports to nobody.
+///
+/// Local only follows the workspace opened: where it turns on or off, the
+/// `--mcp` proxy's marker is rewritten, the bridge stopped or started
+/// again, and the change written to the audit log once.
 #[tauri::command(async)]
 pub fn set_open_project(app: tauri::AppHandle, state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<()> {
     use tauri::Manager;
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    open_in(&state, project_id, || {
+        if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
+            hub.cancel_all();
+        }
+        crate::ai::stop_all(&app);
+    })?;
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Opened, &before, &after);
+    Ok(())
+}
+
+/// Records which project is open, and its workspace. A change of project
+/// ends every job of the one before; `ended` ends what lives outside this
+/// state (a Diagnose run, a chat turn).
+pub(crate) fn open_in(state: &AppState, project_id: Option<String>, ended: impl FnOnce()) -> CmdResult<()> {
     let next = project_id.filter(|p| !p.trim().is_empty());
+    // Read before the open project is locked, so the two locks are never
+    // taken in the other order.
+    let workspace = match &next {
+        Some(p) => crate::workspaces::workspace_of(&*state.db.lock().map_err(db_err)?, p).map_err(db_err)?,
+        None => None,
+    };
     let mut open = state.open_project.lock().map_err(db_err)?;
     if *open != next {
         PROJECT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         for job in state.jobs.list() {
             state.jobs.cancel_id(job.id);
         }
-        if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
-            hub.cancel_all();
-        }
-        crate::ai::stop_all(&app);
+        ended();
     }
     *open = next;
+    *state.open_workspace.lock().map_err(db_err)? = workspace;
     Ok(())
 }
 
@@ -212,10 +250,19 @@ pub fn list_projects(state: State<'_, AppState>) -> CmdResult<Vec<ProjectMeta>> 
 /// window last read or wrote, the save is made only over that copy; when
 /// something else has saved since, nothing is written and the stamp of
 /// what is stored comes back for the page to say so.
+///
+/// `workspace_id` is where a project this save makes goes; with none, it
+/// goes into Unassigned. A project already stored stays where it is.
 #[tauri::command(async)]
-pub fn save_project(state: State<'_, AppState>, package: ProjectPackage, known_updated_at: Option<i64>) -> CmdResult<Option<i64>> {
+pub fn save_project(state: State<'_, AppState>, package: ProjectPackage, known_updated_at: Option<i64>, workspace_id: Option<String>) -> CmdResult<Option<i64>> {
     let conn = state.db.lock().map_err(db_err)?;
-    db::save_project_over(&conn, &package, known_updated_at).map_err(db_err)
+    let workspace = workspace_id.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    if let Some(w) = workspace {
+        if !crate::workspaces::exists(&conn, w).map_err(db_err)? {
+            return Err("That workspace no longer exists.".into());
+        }
+    }
+    db::save_project_into(&conn, &package, known_updated_at, workspace).map_err(db_err)
 }
 
 #[tauri::command(async)]
@@ -224,28 +271,38 @@ pub fn load_project(state: State<'_, AppState>, id: String) -> CmdResult<Option<
     db::load_project(&conn, &id).map_err(db_err)
 }
 
+/// Deletes a project, and its files with it: a deleted project leaves no
+/// customer's device output behind. Its chain of the ledger keeps its
+/// records with their content erased, and the application's chain records
+/// the deletion; both are then signed, or owed a signature while the vault
+/// is locked. Refused while a change of the project is still open, which
+/// would write its records again after they were erased.
 #[tauri::command(async)]
 pub fn delete_project(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let conn = state.db.lock().map_err(db_err)?;
-    // The diagnostic folders its collections kept, from when those were
-    // written into one folder for the machine.
-    let kept: Vec<String> = crate::collection_db::list_runs(&conn, &id).map(|runs| runs.into_iter().filter_map(|r| r.diagnostic_dir).collect()).unwrap_or_default();
-    db::delete_project(&conn, &id).map_err(db_err)?;
-    drop(conn);
-    // Its files go with it: a deleted project leaves no customer's device
-    // output behind. Only folders under the app's own data folder are
-    // removed — never a path taken on trust from a row.
-    let data = db::data_dir();
-    for dir in kept {
-        let dir = std::path::PathBuf::from(dir);
-        if dir.starts_with(data.join("diagnostics")) || dir.starts_with(data.join("projects")) {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+    delete_project_in(&state, &db::data_dir(), &id)
+}
+
+/// [`delete_project`], with the data folder its files are in.
+pub(crate) fn delete_project_in(state: &AppState, data: &std::path::Path, id: &str) -> CmdResult<()> {
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::mcp::changes::store::refuse_delete(&conn, id)?;
+        crate::workspaces::remove_project_everywhere(&conn, data, id).map_err(db_err)?;
     }
-    if !id.trim().is_empty() {
-        let _ = std::fs::remove_dir_all(db::project_dir(&id));
-    }
+    sign_deleted(state, &[id.to_string()]);
     Ok(())
+}
+
+/// Signs the chains of deleted projects and the application's chain that
+/// holds their tombstones. Takes the vault and then the database, neither
+/// held here.
+fn sign_deleted(state: &AppState, projects: &[String]) {
+    for p in projects {
+        crate::mcp::ledger_sign::checkpoint_logged(state, &crate::mcp::ledger::project_chain(p), "project deleted");
+    }
+    if !projects.is_empty() {
+        crate::mcp::ledger_sign::checkpoint_logged(state, crate::mcp::ledger::APP_CHAIN, "project deleted");
+    }
 }
 
 #[tauri::command(async)]
@@ -290,6 +347,89 @@ pub fn move_project_folder(state: State<'_, AppState>, id: String, parent_id: Op
 pub fn delete_project_folder(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
     db::delete_folder(&conn, &id)
+}
+
+// ------------------------------------------------------------- workspaces
+// A customer's workspace owns its projects; see workspaces.rs.
+
+#[tauri::command(async)]
+pub fn list_workspaces(state: State<'_, AppState>) -> CmdResult<crate::workspaces::WorkspaceTree> {
+    let conn = state.db.lock().map_err(db_err)?;
+    crate::workspaces::list(&conn).map_err(db_err)
+}
+
+#[tauri::command(async)]
+pub fn create_workspace(state: State<'_, AppState>, name: String) -> CmdResult<crate::workspaces::Workspace> {
+    let conn = state.db.lock().map_err(db_err)?;
+    crate::workspaces::create(&conn, &name)
+}
+
+#[tauri::command(async)]
+pub fn rename_workspace(state: State<'_, AppState>, id: String, name: String) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    crate::workspaces::rename(&conn, &id, &name)
+}
+
+/// Deletes a workspace with every project in it. Refused while one of
+/// them is open: the window would go on working in a project that is gone.
+#[tauri::command(async)]
+pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usize> {
+    let projects = {
+        let conn = state.db.lock().map_err(db_err)?;
+        if open_workspace(&state).as_deref() == Some(id.as_str()) {
+            return Err("A project in that workspace is open. Close it first.".into());
+        }
+        crate::workspaces::delete(&conn, &db::data_dir(), &id)?
+    };
+    sign_deleted(&state, &projects);
+    Ok(projects.len())
+}
+
+/// One workspace's settings: its local-only switch, whether a connected
+/// assistant may use it, its documents folder. Kept apart from
+/// `get_settings`; see workspace_settings.rs.
+#[tauri::command(async)]
+pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) -> CmdResult<std::collections::HashMap<String, String>> {
+    crate::workspace_settings::get_for(&state, &workspace_id)
+}
+
+/// Stores one of a workspace's settings, or clears it when `value` is
+/// absent or empty, and returns them all. Only the keys in
+/// `WORKSPACE_KEYS` are accepted; this computer's settings are never
+/// written from here.
+///
+/// The open project's workspace's local-only switch takes effect at once,
+/// as this computer's does.
+#[tauri::command(async)]
+pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    let out = crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())?;
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
+    Ok(out)
+}
+
+/// Moves a project to another workspace. The open one takes that
+/// workspace's settings with it, local only among them.
+#[tauri::command(async)]
+pub fn move_project_to_workspace(app: tauri::AppHandle, state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    move_in(&state, &id, workspace_id)?;
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Moved, &before, &after);
+    Ok(())
+}
+
+/// The move itself, and the open workspace with it.
+pub(crate) fn move_in(state: &AppState, id: &str, workspace_id: String) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    crate::workspaces::move_project(&conn, id, &workspace_id)?;
+    if open_project(state).as_deref() == Some(id) {
+        *state.open_workspace.lock().map_err(db_err)? = Some(workspace_id);
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -919,6 +1059,22 @@ mod export_tests {
         }
     }
 
+    /// The install markers are this computer's, so the page can write them
+    /// with no project open.
+    #[test]
+    fn the_install_markers_are_machine_settings_the_page_may_write() {
+        for key in [crate::db::WELCOME_SEEN_KEY, crate::db::LAST_SEEN_VERSION_KEY] {
+            assert!(super::SETTABLE.contains(&key), "{key}");
+            assert!(!crate::db::is_project_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_welcome_is_remembered_for_the_computer_not_a_project() {
+        assert!(super::SETTABLE.contains(&"welcomeSeen"));
+        assert!(!crate::db::is_project_key("welcomeSeen"));
+    }
+
     /// A project folder is written whole, and a name cannot climb out.
     #[test]
     fn a_project_folder_is_written_inside_the_chosen_folder_only() {
@@ -1063,7 +1219,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 42] = [
+const SETTABLE: [&str; 46] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1146,11 +1302,22 @@ const SETTABLE: [&str; 42] = [
     "sftpPort",
     "sftpFolder",
     "sftpCredentialId",
+    // Links discovery cannot see: a regular expression that reads the far
+    // device and port from an interface description, and the links an
+    // engineer enters by hand, as one JSON list of device and port pairs.
+    // Per project; names and ports only, no secret.
+    "linkDescriptionPattern",
+    "manualLinks",
     // Whether to ask the update address for a newer release when the app starts.
     // Off until switched on: "1" when it is, absent otherwise. A machine
     // preference, and the only setting that makes the app speak to a
     // host nobody typed in.
     "updateCheckOnStart",
+    // Whether the welcome has been seen on this computer, and the last
+    // version whose release notes were offered. Markers, written by the
+    // page and, for a copy installed before them, by the schema's step.
+    db::WELCOME_SEEN_KEY,
+    db::LAST_SEEN_VERSION_KEY,
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.
@@ -1362,6 +1529,15 @@ pub struct SubnetInfo {
     pub broadcast: String,
     pub prefix: u8,
     pub hosts: u32,
+}
+
+/// Something in the page failed: a render error, an exception nothing
+/// caught, a promise nobody handled. Written to the app's log as one
+/// `client` line of the error's kind, a short scrubbed message and its
+/// frames, no more often than the limit allows. Nothing is sent anywhere.
+#[tauri::command(async)]
+pub fn log_client_error(state: State<'_, AppState>, error: crate::applog::ClientError) -> Result<(), String> {
+    crate::applog::client_error(&state.limiter, &error)
 }
 
 /// Closes the dock's own window, when it has one.

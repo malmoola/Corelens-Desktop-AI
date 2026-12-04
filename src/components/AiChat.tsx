@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { applyEvent, costNote, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
-import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type LibraryStatusDto } from '../lib/ipc';
+import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
+import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type CiteResolved, type LibraryStatusDto } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
 
@@ -234,12 +235,13 @@ export function AiChat() {
         {off && <p className="cv-help" data-hint="ai-chat-off">{t('aiChat.off')}</p>}
         {!off && items.length === 0 && <p className="cv-help">{t('aiChat.empty')}</p>}
         {items.map((item, i) => (
-          <Item key={i} item={item} changes={changes} onOpenApproval={openApproval} />
+          <Item key={i} item={item} projectId={projectId} changes={changes} onOpenApproval={openApproval} />
         ))}
         {running && <p className="cv-help cv-ai-chat-running" data-hint="ai-chat-running">{t('aiChat.thinking')}</p>}
       </div>
       {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="ai-chat-problem">{problem}</p>}
       <footer className="cv-ai-chat-foot">
+        <p className="cv-help cv-ai-chat-caution" data-hint="ai-chat-caution">{t('aiChat.caution')}</p>
         {context && (
           <span className="cv-ai-chat-context" data-field="ai-chat-context">
             {t('aiChat.about', { what: context })}
@@ -354,10 +356,117 @@ function TableView({ table }: { table: Table }) {
   );
 }
 
-function Item({ item, changes, onOpenApproval }: { item: ChatItem; changes: ReturnType<typeof useStore.getState>['aiChanges']; onOpenApproval: (id: string | null) => void }) {
+type Opened = { handle: string; resolved: CiteResolved | null; error: string | null };
+
+/** What the model wrote, its evidence handles as chips that say where each
+ *  fact came from when opened. */
+function Answer({ text, projectId }: { text: string; projectId: string }) {
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const open = async (handle: string) => {
+    if (opened?.handle === handle) {
+      setOpened(null);
+      return;
+    }
+    setOpened({ handle, resolved: null, error: null });
+    try {
+      const resolved = await ipc.citeResolve(projectId, handle);
+      setOpened((o) => (o?.handle === handle ? { handle, resolved, error: null } : o));
+    } catch (e) {
+      setOpened((o) => (o?.handle === handle ? { handle, resolved: null, error: e instanceof Error ? e.message : String(e) } : o));
+    }
+  };
+  const raw = opened?.resolved?.state === 'found' ? opened.resolved.raw : null;
+  return (
+    <div className="cv-ai-msg is-assistant" data-kind="assistant">
+      {splitHandles(text).map((part, i) =>
+        'handle' in part ? (
+          <button
+            key={i}
+            type="button"
+            className={`cv-cite-chip${opened?.handle === part.handle ? ' is-open' : ''}`}
+            data-action="cite-open"
+            data-handle={part.handle}
+            title={t('cite.open', { handle: part.handle })}
+            aria-expanded={opened?.handle === part.handle}
+            onClick={() => void open(part.handle)}
+          >
+            {handleChip(part.handle)}
+          </button>
+        ) : (
+          <span key={i}>{part.text}</span>
+        ),
+      )}
+      {opened && (
+        <div className="cv-cite-detail" data-region="cite-detail" data-handle={opened.handle}>
+          <code className="cv-mono">{opened.handle}</code>
+          {opened.error !== null ? (
+            <p className="cv-help is-error" data-hint="cite-error">{opened.error}</p>
+          ) : opened.resolved === null ? (
+            <p className="cv-help">{t('cite.opening')}</p>
+          ) : (
+            <>
+              <p data-hint="cite-label">{resolvedLabel(opened.resolved)}</p>
+              {opened.resolved.state === 'found' && <pre className="cv-mono cv-ai-result" data-field="cite-row">{JSON.stringify(opened.resolved.row, null, 1)}</pre>}
+              {raw && raw.state === 'kept' && <pre className="cv-mono cv-ai-result" data-field="cite-raw">{raw.text}</pre>}
+              {raw && rawLabel(raw) && <p className="cv-help" data-hint="cite-raw-note">{rawLabel(raw)}</p>}
+            </>
+          )}
+          <IconButton icon="x" label={t('cite.close')} onClick={() => setOpened(null)} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The marks the check left on an answer once its turn ended. */
+function Grounding({ item }: { item: Extract<ChatItem, { kind: 'grounding' }> }) {
+  return (
+    <div className="cv-ai-grounding" data-kind="grounding">
+      <strong>{t('aiChat.groundingTitle')}</strong>
+      <p className="cv-help">{t('aiChat.groundingHint')}</p>
+      {item.invented.length > 0 && (
+        <div data-mark="invented">
+          {t('aiChat.invented', { count: item.invented.length })}
+          <ul>
+            {item.invented.map((h) => (
+              <li key={h}>
+                <code className="cv-mono">{h}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {item.uncited.length > 0 && (
+        <div data-mark="uncited">
+          {t('aiChat.uncited', { count: item.uncited.length })}
+          <ul>
+            {item.uncited.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {item.mismatched.length > 0 && (
+        <div data-mark="mismatched">
+          {t('aiChat.mismatched', { count: item.mismatched.length })}
+          <ul>
+            {item.mismatched.map((m, i) => (
+              <li key={i}>
+                {m.sentence} <span className="cv-help">{t('aiChat.notInRow', { words: m.missing.join(', ') })}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Item({ item, projectId, changes, onOpenApproval }: { item: ChatItem; projectId: string; changes: ReturnType<typeof useStore.getState>['aiChanges']; onOpenApproval: (id: string | null) => void }) {
   if (item.kind === 'user') return <div className="cv-ai-msg is-user" data-kind="user">{item.text}</div>;
-  if (item.kind === 'assistant') return <div className="cv-ai-msg is-assistant" data-kind="assistant">{item.text}</div>;
+  if (item.kind === 'assistant') return <Answer text={item.text} projectId={projectId} />;
   if (item.kind === 'notice') return <div className={`cv-ai-msg is-notice is-${item.tone}`} data-kind="notice">{item.text}</div>;
+  if (item.kind === 'grounding') return <Grounding item={item} />;
   const change = item.changeId ? changes[item.changeId] : undefined;
   const isProposal = item.name === 'propose_config_change' || item.name === 'propose_save_config';
   return (

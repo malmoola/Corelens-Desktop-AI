@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { t } from '../i18n';
+import { reportBoundaryError } from '../lib/unhandled';
 
 /**
  * Keeps one broken component from taking the application with it.
@@ -33,8 +34,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     // Console rather than a silent swallow: the stack is what makes the next
-    // one findable, and there is no telemetry to send it to.
+    // one findable, and there is no telemetry to send it to. The app's own
+    // log on this machine is told too, as one cleaned line.
     console.error(`${this.props.what} failed to render`, error, info.componentStack);
+    reportBoundaryError(this.props.what, error);
   }
 
   render() {

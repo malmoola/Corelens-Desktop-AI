@@ -1,0 +1,23 @@
+[package]
+name = "corelens-impact"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "What depends on an object a change touches: from a collection run's rows and links, the devices, adjacencies, routes and spanning trees that rest on it, each cited by device, command and time, and the facts the change is expected to move. No Tauri, no SQLite, no network."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+# The flows of interest are re-traced over the run with what a change takes down.
+corelens-path = { path = "../corelens-path" }
+corelens-topology = { path = "../corelens-topology" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# A run built from the simulated campus's replies, the way a collection reads them.
+corelens-catalog = { path = "../corelens-catalog" }
+corelens-collect = { path = "../corelens-collect" }
+corelens-sim = { path = "../corelens-sim" }

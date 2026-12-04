@@ -6,6 +6,7 @@ import { readSummary } from '../lib/projectSummary';
 import { STATUS_COLOR } from './edges/LiveEdge';
 import { TEMPLATES, templateById } from '../lib/templates';
 import { ipc, isDesktop } from '../lib/ipc';
+import { saveExport, slug } from '../lib/exports';
 import { SharedProjectsSection } from './SharedProjects';
 import { AppSettingsView } from './SettingsView';
 import type { ProjectMeta } from '../types/domain';
@@ -25,6 +26,7 @@ import { ChromeIcon } from './chromeIcons';
 import { isSeed, sampleThumb } from '../lib/startScreen';
 import { FAMILY_TINT_DARK } from '../theme';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { LicenceNotice } from './LicenceSettings';
 export function ProjectScreen() {
   const projects = useStore((s) => s.projects);
   const [showArchived, setShowArchived] = useState(false);
@@ -258,10 +260,21 @@ export function ProjectScreen() {
             <h1>{t('projectScreen.corelens')}</h1>
             {/* The application's settings live here, outside any project:
                 what is this computer's is changed where no project is open. */}
+            <span className="cv-welcome-actions">
             <button type="button" className="cv-btn" data-action="app-settings" aria-pressed={settingsOpen}
               onClick={() => useStore.getState().setAppSettings(settingsOpen ? null : '')}>
               {settingsOpen ? <>{t('projectScreen.backToProjects')}</> : <><ChromeIcon name="settings" /> {t('projectScreen.settings')}</>}
             </button>
+            {/* There is no Help screen outside a project, so the way back
+                to the welcome is here as well. */}
+            {isDesktop && (
+              <button type="button" className="cv-btn" data-action="welcome-again"
+                onClick={() => useStore.getState().showWelcome()}>
+                {t('welcome.showAgain')}
+              </button>
+            )}
+            {!settingsOpen && <LicenceNotice />}
+            </span>
           </div>
           <p>
             {t('projectScreen.drawTheTopologyYou')}
@@ -676,31 +689,65 @@ export function ProjectScreen() {
           </div>
         );
       })()}
-      {confirmDelete && (
-        <div className="cv-modal-backdrop" role="presentation">
-          <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('projectScreen.confirmDelete')}>
-            <h2>Delete “{confirmDelete.name}”?</h2>
-            <p>
-              {t('projectScreen.thisRemovesTheDiagram')}
-            </p>
-            <div className="cv-modal-actions">
-              <button type="button" className="cv-btn" onClick={() => setConfirmDelete(null)}>
-                {t('projectScreen.keepProject')}
+      {confirmDelete && <DeleteProjectDialog project={confirmDelete} onClose={() => setConfirmDelete(null)} />}
+    </div>
+  );
+}
+
+/**
+ * Deleting a project, asked about first. Its records in the ledger stay
+ * with their content erased, so the dialog says so and offers to save the
+ * project's chain, content included, before anything goes.
+ */
+function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClose: () => void }) {
+  const [exported, setExported] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const exportLedger = async () => {
+    setProblem(null);
+    try {
+      const text = await ipc.auditExport(project.id);
+      await saveExport(`${slug(project.name)}-ledger.jsonl`, text, 'application/x-ndjson');
+      setExported(true);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div className="cv-modal-backdrop" role="presentation">
+      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('projectScreen.confirmDelete')} data-region="project-delete">
+        <h2>Delete “{project.name}”?</h2>
+        <p>
+          {t('projectScreen.thisRemovesTheDiagram')}
+        </p>
+        {isDesktop && (
+          <>
+            <p className="cv-help" data-hint="project-delete-ledger">{t('projectScreen.deleteLedger')}</p>
+            <div className="cv-row">
+              <button type="button" className="cv-btn cv-btn-small" data-action="project-delete-export-ledger" onClick={() => void exportLedger()}>
+                {t('projectScreen.exportLedgerFirst')}
               </button>
-              <button
-                type="button"
-                className="cv-btn is-danger"
-                onClick={() => {
-                  void useStore.getState().deleteProject(confirmDelete.id);
-                  setConfirmDelete(null);
-                }}
-              >
-                {t('projectScreen.deletePermanently')}
-              </button>
+              {exported && <span className="cv-help" role="status">{t('projectScreen.ledgerExported')}</span>}
             </div>
-          </div>
+            {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+          </>
+        )}
+        <div className="cv-modal-actions">
+          <button type="button" className="cv-btn" onClick={onClose}>
+            {t('projectScreen.keepProject')}
+          </button>
+          <button
+            type="button"
+            className="cv-btn is-danger"
+            data-action="project-delete-confirm"
+            onClick={() => {
+              setProblem(null);
+              useStore.getState().deleteProject(project.id).then(onClose, (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+            }}
+          >
+            {t('projectScreen.deletePermanently')}
+          </button>
         </div>
-      )}
+      </div>
     </div>
   );
 }

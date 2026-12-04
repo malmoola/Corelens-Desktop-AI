@@ -1,0 +1,5 @@
+Interface                      Status         Protocol Description
+Vl99                           up             up       MGMT
+Gi1/0/1                        up             up       TO-ACC-1
+Gi1/0/2                        up             up       TO-SMB-SW
+Gi1/0/10                       up             up       TO-SHARED-ACC-3-4

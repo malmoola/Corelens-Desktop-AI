@@ -124,7 +124,63 @@ pub struct Finding {
     /// when not known.
     #[serde(default)]
     pub asked_ms: i64,
+    /// Every answer it was read from, one or more per device it read: a
+    /// finding compared across devices cites each device's command and
+    /// when it was answered. Empty in a report stored before findings
+    /// cited their answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cites: Vec<Cite>,
 }
+
+impl Finding {
+    /// Records what it was read from. Read from one answer of this run, it
+    /// names that command and its time as well.
+    pub fn cited(&mut self, cites: Vec<Cite>) {
+        if let [one] = cites.as_slice() {
+            if one.run.is_empty() && !one.command.is_empty() {
+                self.command.clone_from(&one.command);
+                self.asked_ms = one.at_ms;
+            }
+        }
+        self.cites = cites;
+    }
+}
+
+/// One answer a finding was read from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cite {
+    pub device: String,
+    /// The table its rows went into; empty when the text itself was read
+    /// (a configuration compared line by line).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub table: String,
+    /// The command as sent.
+    pub command: String,
+    /// When it was answered, Corelens's clock when the reply arrived, in
+    /// milliseconds since the epoch; 0 when not known.
+    pub at_ms: i64,
+    /// The run it was answered in, when not this one: a comparison with the
+    /// previous run cites that run's answer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
+}
+
+/// The answer that filled some of a table's rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    /// The command as sent.
+    pub command: String,
+    /// When it was answered, in milliseconds since the epoch; 0 when not
+    /// known.
+    pub asked_ms: i64,
+    /// The rows of the table it filled.
+    pub rows: std::ops::Range<usize>,
+}
+
+/// Table name → the answers that filled it, in the order they did.
+pub type Sources = BTreeMap<String, Vec<Source>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -304,6 +360,10 @@ pub struct Report {
     /// judged by.
     pub playbooks: Vec<String>,
     pub tables: Tables,
+    /// Device name → the answers that filled each of its tables, kept with
+    /// the run so the next one can cite what it compares with.
+    #[serde(default)]
+    pub sources: BTreeMap<String, Sources>,
     /// The symptom playbook the complaint matched, `id@version`.
     #[serde(default)]
     pub symptom_playbook: Option<String>,

@@ -1,9 +1,15 @@
-//! One node per box. A collected device is known by its serials, its MACs
-//! (base MAC and every interface MAC), its addresses and its name; two
-//! collections that reached the same box on two addresses are one node,
-//! never two (the spec: "dedupe devices by serial/base MAC, never by IP").
+//! One node per box. A collected device is known by several keys: its
+//! serials, its base MAC, the addresses it owns (the one a collection
+//! reached it on among them) and its interface MACs. Collections that share
+//! a key are joined by union-find, strongest key first, unless an anti-key
+//! says they are two boxes: two serials neither shares (a stack's members'
+//! serials are all its own), another operating system or model family, or
+//! the same name in two sites. A virtual router's, a cluster's or a vPC
+//! domain's MAC, and a MAC two differently named boxes both carry (a
+//! fabric's anycast gateway), never say which box it is.
 //! A neighbour row names its far end by chassis id, management address and
-//! system name, matched in that order — the strongest first.
+//! system name, matched in that order — the strongest first; a name used in
+//! two sites names neither unless the row says which site.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,8 +20,10 @@ use crate::model::*;
 pub struct Identities {
     by_mac: BTreeMap<String, String>,
     by_ip: BTreeMap<String, String>,
-    by_name: BTreeMap<String, String>,
+    by_name: BTreeMap<String, Vec<String>>,
     by_serial: BTreeMap<String, String>,
+    /// The site a node's name places it in, where its name says one.
+    site_of: BTreeMap<String, String>,
     /// collected device_id → node id
     pub of_device: BTreeMap<String, String>,
     /// What each node is known to be, so a name match alone cannot
@@ -37,7 +45,7 @@ impl Identities {
             chassis.extend(node.macs.iter().cloned());
         }
         self.ips_of.entry(node.id.clone()).or_default().extend(node.addresses.iter().map(|(ip, _, _, _)| ip.clone()).chain(node.mgmt_ip.clone()));
-        for m in node.macs.iter().filter(|m| !self.shared_macs.contains(*m)) {
+        for m in node.macs.iter().filter(|m| !self.shared_macs.contains(*m) && !never_identifies(m)) {
             self.by_mac.entry(m.clone()).or_insert_with(|| node.id.clone());
         }
         for s in &node.serials {
@@ -51,8 +59,27 @@ impl Identities {
         }
         let n = name_key(&node.name);
         if !n.is_empty() {
-            self.by_name.entry(n).or_insert_with(|| node.id.clone());
+            let ids = self.by_name.entry(n).or_default();
+            if !ids.contains(&node.id) {
+                ids.push(node.id.clone());
+            }
         }
+        if let Some(site) = site_in_name(&node.name) {
+            self.site_of.entry(node.id.clone()).or_insert(site);
+        }
+    }
+
+    /// The node a name alone points at. Where boxes in two sites share the
+    /// name, the name's own domain picks one, and without one it names
+    /// neither.
+    fn by_name(&self, name: &str) -> Option<&String> {
+        let ids = self.by_name.get(&name_key(name))?;
+        let sites: BTreeSet<&String> = ids.iter().filter_map(|i| self.site_of.get(i)).collect();
+        if sites.len() < 2 {
+            return ids.first();
+        }
+        let site = site_in_name(name)?;
+        ids.iter().find(|i| self.site_of.get(*i) == Some(&site))
     }
 
     /// A collected box's own chassis MACs (its base MAC).
@@ -79,7 +106,7 @@ impl Identities {
             }
         }
         if let Some(n) = name {
-            if let Some(id) = self.by_name.get(&name_key(n)) {
+            if let Some(id) = self.by_name(n) {
                 // A name match is the weakest; a chassis or address the
                 // row gives that this node does not have says it is another box.
                 let other_mac = chassis.and_then(mac).is_some_and(|m| self.macs_of.get(id).is_some_and(|ms| !ms.is_empty() && !ms.contains(&m)));
@@ -116,6 +143,34 @@ pub fn name_key(name: &str) -> String {
     n.split('.').next().unwrap_or("").to_string()
 }
 
+/// The site a fully qualified name places a box in: its domain,
+/// `fw1.site-a.example.net` → `site-a.example.net`. `None` for a bare name
+/// or an address.
+pub fn site_in_name(name: &str) -> Option<String> {
+    let n = name.trim().to_ascii_lowercase();
+    let n = n.split('(').next().unwrap_or("").trim();
+    if n.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    n.split_once('.').map(|(_, d)| d.to_string()).filter(|d| !d.is_empty())
+}
+
+/// A MAC shared by design, which never says which box carries it: a
+/// virtual router's (HSRP, VRRP, GLBP), a cluster's virtual MAC, or a vPC
+/// domain's system MAC (`00:23:04:ee:be:xx`, Cisco's NX-OS vPC guide).
+pub fn never_identifies(m: &str) -> bool {
+    crate::filters::is_virtual_router_mac(m) || crate::filters::is_cluster_mac(m) || mac(m).is_some_and(|m| m.starts_with("002304eebe"))
+}
+
+/// A model's family: what it is called before its first digit, so a
+/// `WS-C2960X-24TS-L` and a `FortiGate-100F` are two families and two
+/// readings of one model are one.
+fn model_family(model: &str) -> Option<String> {
+    let f: String = model.trim().to_ascii_lowercase().chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let f = f.trim_matches(|c: char| c == '-' || c == ' ' || c == '_').to_string();
+    (!f.is_empty()).then_some(f)
+}
+
 /// The serial NX-OS puts in a CDP device id, `N9K-1(FDO12345678)`.
 pub fn serial_in_name(name: &str) -> Option<String> {
     let open = name.find('(')?;
@@ -135,99 +190,232 @@ fn prompt_name(prompt: &str) -> Option<String> {
     (!p.is_empty()).then(|| p.to_string())
 }
 
+/// What one collection read of the box it reached.
+struct Reading {
+    name: String,
+    /// The name is the device's own hostname, not one guessed from a prompt.
+    named: bool,
+    site: Option<String>,
+    os: Option<String>,
+    family: Option<String>,
+    serials: BTreeSet<String>,
+    base_macs: BTreeSet<String>,
+    macs: BTreeSet<String>,
+    addresses: Vec<(String, Option<String>, Option<u8>, bool)>,
+    /// Its own addresses that can name it: not a virtual router's address.
+    owned: BTreeSet<String>,
+}
+
+fn reading(d: &DeviceIn) -> Reading {
+    let dev = d.rows("device");
+    let named = first(dev, "hostname").is_some();
+    let name = first(dev, "hostname").map(str::to_string).or_else(|| prompt_name(&d.prompt)).unwrap_or_else(|| d.host.clone());
+    let mut serials: BTreeSet<String> = BTreeSet::new();
+    for r in dev {
+        for s in r.list("serial") {
+            serials.insert(s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase());
+        }
+    }
+    // A stack's members are one switch, so their serials are its
+    // identity; an HA pair's are two boxes, each collected on its own.
+    for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
+        if let Some(s) = r.get("serial") {
+            serials.insert(s.to_ascii_uppercase());
+        }
+    }
+    serials.retain(|s| s.len() >= 4);
+    let mut macs: BTreeSet<String> = BTreeSet::new();
+    for r in dev {
+        if let Some(m) = r.get("base_mac").and_then(mac) {
+            macs.insert(m);
+        }
+    }
+    // A stack member's own MAC is the stack's: a neighbour naming it
+    // names this box.
+    for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
+        if let Some(m) = r.get("mac").and_then(mac) {
+            macs.insert(m);
+        }
+    }
+    let base_macs = macs.clone();
+    for r in d.rows("interface") {
+        if let Some(m) = r.get("mac").and_then(mac) {
+            macs.insert(m);
+        }
+    }
+    let mut addresses = Vec::new();
+    for r in d.rows("ip_address") {
+        let Some(ip) = r.get("ip") else { continue };
+        let (ip, plen) = split_prefix(ip, r.get("prefixlen"));
+        if ip.parse::<std::net::IpAddr>().is_err() {
+            continue;
+        }
+        // IOS's brief table and NX-OS's JSON carry no length; the
+        // connected route over the address says it.
+        let plen = plen.or_else(|| connected_len(d, &ip));
+        addresses.push((ip.clone(), r.get("interface").map(str::to_string), plen, ip == d.host));
+    }
+    let virtual_ips: BTreeSet<String> = d.rows("fhrp").iter().filter_map(|r| r.get("vip")).map(|v| v.trim().to_string()).collect();
+    let owned = addresses.iter().map(|(ip, _, _, _)| ip.clone()).filter(|ip| !virtual_ips.contains(ip)).collect();
+    let site = dev.iter().find_map(|r| r.extra.get("site").and_then(|v| v.as_str()).map(str::to_ascii_lowercase)).or_else(|| site_in_name(&name));
+    let family = first(dev, "model").and_then(model_family);
+    Reading { name, named, site, os: d.os.as_deref().and_then(os_family), family, serials, base_macs, macs, addresses, owned }
+}
+
+/// The operating system a collection says which kind of box it is by. A
+/// collection read through the SNMP fallback, or one whose system was not
+/// told, says nothing either way; two catalogs for one system are one.
+fn os_family(os: &str) -> Option<String> {
+    let os = os.trim().to_ascii_lowercase();
+    match os.as_str() {
+        "" | "snmp" | "generic" | "unknown" => None,
+        "cumulus_nvue" => Some("cumulus".into()),
+        _ => Some(os),
+    }
+}
+
+/// Union-find over the collections of one run, with each set's anti-keys.
+struct Sets {
+    parent: Vec<usize>,
+    serials: Vec<BTreeSet<String>>,
+    os: Vec<Option<String>>,
+    family: Vec<Option<String>>,
+    site: Vec<Option<String>>,
+}
+
+impl Sets {
+    fn new(r: &[Reading]) -> Self {
+        Sets {
+            parent: (0..r.len()).collect(),
+            serials: r.iter().map(|x| x.serials.clone()).collect(),
+            os: r.iter().map(|x| x.os.clone()).collect(),
+            family: r.iter().map(|x| x.family.clone()).collect(),
+            site: r.iter().map(|x| x.site.clone()).collect(),
+        }
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.parent[i] != i {
+            self.parent[i] = self.parent[self.parent[i]];
+            i = self.parent[i];
+        }
+        i
+    }
+
+    /// Two sets that say they are different boxes.
+    fn apart(&self, a: usize, b: usize) -> bool {
+        let differ = |x: &Option<String>, y: &Option<String>| matches!((x, y), (Some(x), Some(y)) if x != y);
+        (!self.serials[a].is_empty() && !self.serials[b].is_empty() && self.serials[a].is_disjoint(&self.serials[b])) || differ(&self.os[a], &self.os[b]) || differ(&self.family[a], &self.family[b]) || differ(&self.site[a], &self.site[b])
+    }
+
+    /// Joins the sets of `a` and `b` unless an anti-key keeps them apart.
+    fn join(&mut self, a: usize, b: usize) -> bool {
+        let (ra, rb) = (self.root(a), self.root(b));
+        if ra == rb {
+            return true;
+        }
+        if self.apart(ra, rb) {
+            return false;
+        }
+        let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
+        self.parent[gone] = keep;
+        let s = std::mem::take(&mut self.serials[gone]);
+        self.serials[keep].extend(s);
+        for v in [&mut self.os, &mut self.family, &mut self.site] {
+            if v[keep].is_none() {
+                v[keep] = v[gone].take();
+            }
+        }
+        true
+    }
+}
+
 pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
-    for d in devices {
-        let dev = d.rows("device");
-        let name = first(dev, "hostname").map(str::to_string).or_else(|| prompt_name(&d.prompt)).unwrap_or_else(|| d.host.clone());
-        let mut serials: BTreeSet<String> = BTreeSet::new();
-        for r in dev {
-            for s in r.list("serial") {
-                serials.insert(s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase());
+    let readings: Vec<Reading> = devices.iter().map(reading).collect();
+    let mut sets = Sets::new(&readings);
+    // The strongest keys first: a serial, then a base MAC, then the address
+    // a collection reached the box on, owned by another collection.
+    let mut by_key: BTreeMap<(u8, String), Vec<usize>> = BTreeMap::new();
+    for (i, r) in readings.iter().enumerate() {
+        for s in &r.serials {
+            by_key.entry((0, s.clone())).or_default().push(i);
+        }
+        for m in r.base_macs.iter().filter(|m| !never_identifies(m)) {
+            by_key.entry((1, m.clone())).or_default().push(i);
+        }
+    }
+    for members in by_key.values() {
+        for (k, a) in members.iter().enumerate() {
+            for b in &members[k + 1..] {
+                sets.join(*a, *b);
             }
         }
-        // A stack's members are one switch, so their serials are its
-        // identity; an HA pair's are two boxes, each collected on its own.
-        for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
-            if let Some(s) = r.get("serial") {
-                serials.insert(s.to_ascii_uppercase());
+    }
+    for (j, d) in devices.iter().enumerate() {
+        let host = d.host.trim();
+        for (i, r) in readings.iter().enumerate() {
+            if i != j && r.owned.contains(host) {
+                sets.join(i, j);
             }
         }
-        serials.retain(|s| s.len() >= 4);
-        let mut macs: BTreeSet<String> = BTreeSet::new();
-        for r in dev {
-            if let Some(m) = r.get("base_mac").and_then(mac) {
-                macs.insert(m);
-            }
+    }
+    // Interface MACs last, and not between collections whose hostnames
+    // differ: a MAC two differently named boxes carry is a shared one.
+    let mut carriers: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, r) in readings.iter().enumerate() {
+        for m in r.macs.iter().filter(|m| !never_identifies(m)) {
+            carriers.entry(m.clone()).or_default().push(i);
         }
-        let base_macs = macs.clone();
-        for r in d.rows("interface") {
-            if let Some(m) = r.get("mac").and_then(mac) {
-                macs.insert(m);
-            }
-        }
-        let mut addresses = Vec::new();
-        for r in d.rows("ip_address") {
-            let Some(ip) = r.get("ip") else { continue };
-            let (ip, plen) = split_prefix(ip, r.get("prefixlen"));
-            if ip.parse::<std::net::IpAddr>().is_err() {
-                continue;
-            }
-            // IOS's brief table and NX-OS's JSON carry no length; the
-            // connected route over the address says it.
-            let plen = plen.or_else(|| connected_len(d, &ip));
-            addresses.push((ip.clone(), r.get("interface").map(str::to_string), plen, ip == d.host));
-        }
-        // Two collections of one box (reached on two addresses) are one
-        // node: by a serial they share, or by an interface MAC where the
-        // serials do not say otherwise. Two boxes that each read a serial,
-        // with none in common, are two boxes whatever MAC they share: a
-        // cluster's virtual MAC is the same on every cluster left at the
-        // same group number, and such a MAC then names neither of them.
-        let by_serial = serials.iter().find_map(|s| ids.by_serial.get(s).cloned());
-        let mut not_this_box: Vec<String> = Vec::new();
-        let by_mac = macs
-            .iter()
-            .filter_map(|m| ids.by_mac.get(m).map(|id| (m, id.clone())))
-            .find(|(m, id)| {
-                let other = graph.nodes.iter().find(|n| &n.id == id);
-                let another = other.is_some_and(|o| !serials.is_empty() && !o.serials.is_empty() && serials.is_disjoint(&o.serials));
-                if another {
-                    not_this_box.push((*m).clone());
+    }
+    for members in carriers.values() {
+        for (k, a) in members.iter().enumerate() {
+            for b in &members[k + 1..] {
+                let (x, y) = (&readings[*a], &readings[*b]);
+                if !(x.named && y.named) || name_key(&x.name) == name_key(&y.name) {
+                    sets.join(*a, *b);
                 }
-                !another
-            })
-            .map(|(_, id)| id);
-        let existing = by_serial.or(by_mac);
-        if existing.is_none() {
-            for m in not_this_box {
-                ids.by_mac.remove(&m);
-                ids.shared_macs.insert(m);
             }
         }
-        if let Some(node_id) = existing {
+    }
+    // A MAC carried by two boxes after all that names neither of them.
+    for (m, members) in &carriers {
+        let roots: BTreeSet<usize> = members.iter().map(|i| sets.root(*i)).collect();
+        if roots.len() > 1 {
+            ids.shared_macs.insert(m.clone());
+        }
+    }
+    let mut node_of_root: BTreeMap<usize, String> = BTreeMap::new();
+    for (i, (d, r)) in devices.iter().zip(readings).enumerate() {
+        let root = sets.root(i);
+        if let Some(node_id) = node_of_root.get(&root).cloned() {
             if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node_id) {
                 n.device_ids.push(d.device_id.clone());
-                n.serials.extend(serials);
-                n.macs.extend(macs);
-                n.addresses.extend(addresses);
+                n.serials.extend(r.serials);
+                n.macs.extend(r.macs);
+                for a in r.addresses {
+                    if !n.addresses.contains(&a) {
+                        n.addresses.push(a);
+                    }
+                }
                 let clone = n.clone();
                 ids.index(&clone);
             }
-            ids.note_chassis(&node_id, &base_macs);
+            ids.note_chassis(&node_id, &r.base_macs);
             ids.of_device.insert(d.device_id.clone(), node_id);
             continue;
         }
+        let dev = d.rows("device");
         let node = Node {
             id: format!("n-{}", d.device_id),
-            name,
+            name: r.name,
             kind: NodeKind::Collected,
             os: d.os.clone(),
             role: d.role.clone(),
             model: first(dev, "model").map(|m| m.trim_matches(['[', ']', '"', '\'']).split(',').next().unwrap_or(m).trim().to_string()),
             version: first(dev, "os_version").map(str::to_string),
-            serials,
-            macs,
-            addresses,
+            serials: r.serials,
+            macs: r.macs,
+            addresses: r.addresses,
             mgmt_ip: Some(d.host.clone()).filter(|h| h.parse::<std::net::IpAddr>().is_ok()),
             stack_kind: None,
             members: Vec::new(),
@@ -237,9 +425,10 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
             capabilities: Vec::new(),
             routes: routes_of(d),
         };
+        node_of_root.insert(root, node.id.clone());
         ids.of_device.insert(d.device_id.clone(), node.id.clone());
         ids.index(&node);
-        ids.note_chassis(&node.id, &base_macs);
+        ids.note_chassis(&node.id, &r.base_macs);
         graph.nodes.push(node);
     }
 }
@@ -260,6 +449,9 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
         let seen_by = ids.of_device.get(&d.device_id);
         for r in d.rows("arp") {
             let (Some(ip), Some(m)) = (r.get("ip"), r.get("mac").and_then(mac)) else { continue };
+            if crate::filters::is_virtual_router_mac(&m) {
+                continue;
+            }
             let Some(owners) = claims.get(ip.trim()) else { continue };
             let [owner] = owners.iter().collect::<Vec<_>>()[..] else { continue };
             if Some(&owner.to_string()) == seen_by || ids.by_mac(&m).is_some() {
@@ -438,6 +630,62 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
             n.pair = Some((kind, resolved.unwrap_or(peer)));
         }
     }
+    groups(devices, graph, ids);
+}
+
+/// Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind of
+/// group: a stack is one node with its members, a cluster and a pair are
+/// several nodes.
+fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
+    let mut out: Vec<Group> = Vec::new();
+    for n in &graph.nodes {
+        if n.members.len() > 1 {
+            out.push(Group { kind: GroupKind::Stack, name: n.stack_kind.clone(), nodes: vec![n.id.clone()], members: n.members.iter().map(|m| m.id.clone()).collect() });
+        }
+        if let Some((kind, peer)) = &n.pair {
+            let mut nodes = vec![n.id.clone()];
+            if graph.node(peer).is_some() {
+                nodes.push(peer.clone());
+            }
+            nodes.sort();
+            match out.iter_mut().find(|g| g.kind == GroupKind::Mlag && g.nodes.iter().any(|x| nodes.contains(x))) {
+                Some(g) => {
+                    for x in nodes {
+                        if !g.nodes.contains(&x) {
+                            g.nodes.push(x);
+                        }
+                    }
+                    g.nodes.sort();
+                }
+                None => out.push(Group { kind: GroupKind::Mlag, name: Some(kind.clone()), nodes, members: vec![peer.clone()] }),
+            }
+        }
+    }
+    // An HA cluster: the serials its members' own HA status lists, each the
+    // node that read it.
+    for d in devices {
+        if !ids.of_device.contains_key(&d.device_id) {
+            continue;
+        }
+        let rows: Vec<&Row> = d
+            .rows("ha_pair")
+            .iter()
+            .filter(|r| stack_kind_of(&r.command).is_none() && !["vpc", "mlag", "vsx"].iter().any(|k| r.command.contains(k)) && r.get("kind") != Some("heartbeat"))
+            .collect();
+        let serials: BTreeSet<String> = rows.iter().filter_map(|r| r.get("serial")).map(str::to_ascii_uppercase).collect();
+        if serials.len() < 2 {
+            continue;
+        }
+        let mut nodes: Vec<String> = graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected && !n.serials.is_disjoint(&serials)).map(|n| n.id.clone()).collect();
+        nodes.sort();
+        let members: Vec<String> = serials.into_iter().collect();
+        if out.iter().any(|g| g.kind == GroupKind::HaCluster && g.members == members) {
+            continue;
+        }
+        let name = rows.iter().find_map(|r| r.get("kind")).map(str::to_string);
+        out.push(Group { kind: GroupKind::HaCluster, name, nodes, members });
+    }
+    graph.groups = out;
 }
 
 #[cfg(test)]

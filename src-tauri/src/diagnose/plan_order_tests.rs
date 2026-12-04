@@ -50,6 +50,7 @@ fn report(plan: Vec<PlanStep>) -> Report {
         path: None,
         playbooks: Vec::new(),
         tables: Default::default(),
+        sources: Default::default(),
         symptom_playbook: None,
         hypotheses: Vec::new(),
         timeline: Vec::new(),
@@ -84,35 +85,27 @@ async fn a_save_step_is_proposed_only_after_the_change_steps_before_it_on_that_d
     let seen = Arc::clone(&shown);
     let emit_change = move |c: &Change| seen.lock().unwrap().push(c.clone());
     let emit = |_: &Activity| {};
-    let host = Host { state: &state, templates: None, ssh_port: dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
+    // The templates the change's checks read replies with.
+    let templates = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc");
+    let host = Host { state: &state, templates: Some(templates), ssh_port: dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
     let finished: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     let after = |seq: u32| finished.lock().unwrap().push(seq);
-    let decider = async {
-        for _ in 0..800 {
-            if !waiting(&shown, &hub).is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        // Long enough for a save proposed beside it to have read the device.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        let now = waiting(&shown, &hub);
-        assert_eq!(now.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Change], "only the change waits at first");
-        decide_as_operator(&state, &hub, &now[0].id, vec![0], &[], None).unwrap();
-        let mut save = None;
-        for _ in 0..800 {
-            save = waiting(&shown, &hub).into_iter().find(|c| c.kind == Kind::Save);
-            if save.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let save = save.expect("the save is proposed once the change has finished");
-        assert_eq!(finished.lock().unwrap().as_slice(), [1], "the change step had finished before the save was proposed");
-        assert!(save.targets[0].predicted.iter().any(|d| d.mark == "+" && d.text.contains("LAB-PORT")), "the save shows what the change did: {:?}", save.targets[0].predicted);
-        decide_as_operator(&state, &hub, &save.id, vec![0], &[], None).unwrap();
-    };
-    let _ = tokio::join!(propose_plan(&host, "p1", &r, &after), decider);
+    let plan = propose_plan(&host, "p1", &r, &after);
+    tokio::pin!(plan);
+    crate::test_wait::while_running(&mut plan, "the change to be shown", || (!waiting(&shown, &hub).is_empty()).then_some(())).await;
+    // Long enough for a save proposed beside it to have read the device.
+    tokio::select! {
+        () = &mut plan => panic!("the plan ended before anything was decided"),
+        () = tokio::time::sleep(Duration::from_millis(1500)) => {}
+    }
+    let now = waiting(&shown, &hub);
+    assert_eq!(now.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Change], "only the change waits at first");
+    decide_as_operator(&state, &hub, &now[0].id, vec![0], &[now[0].targets[0].device.clone()], None).unwrap();
+    let save = crate::test_wait::while_running(&mut plan, "the save to be proposed once the change has finished", || waiting(&shown, &hub).into_iter().find(|c| c.kind == Kind::Save)).await;
+    assert_eq!(finished.lock().unwrap().as_slice(), [1], "the change step had finished before the save was proposed");
+    assert!(save.targets[0].predicted.iter().any(|d| d.mark == "+" && d.text.contains("LAB-PORT")), "the save shows what the change did: {:?}", save.targets[0].predicted);
+    decide_as_operator(&state, &hub, &save.id, vec![0], &[], None).unwrap();
+    plan.await;
     assert!(dev.startup().iter().any(|l| l.contains("description LAB-PORT")), "{:?}", dev.startup());
     assert_eq!(dev.startup(), dev.running());
 }

@@ -55,7 +55,7 @@ analyses:
     title: A published security advisory affects its software version
     layer: health
     severity: warning
-    says: "{device} runs {version}, which {advisory} affects: {title} (the vendor rates it {severity_vendor}). Fixed in {fixed}.{condition} Source: {url}"
+    says: "{device} runs {version}, which {advisory} affects: {title} (the vendor rates it {severity_vendor}). Fixed in {fixed}.{condition} Vendor advisory: {url}"
     key: [advisory]
     evidence: [version, advisory, fixed, url]
     passed: No advisory in the dataset this build carries affects the software versions read.

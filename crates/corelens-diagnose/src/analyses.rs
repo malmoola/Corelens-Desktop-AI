@@ -5,13 +5,16 @@
 //! `switchport`, `neighbors`, `stp_root`, `fhrp`, `arp`, `ip_interfaces`,
 //! `ospf`, `vlans`, `helpers`), so they do not care which vendor said it.
 //! What each finding is called, how bad it is and which fix it takes is
-//! data, in `resources/diagnose/analyses.yaml`.
+//! data, in `resources/diagnose/analyses.yaml`. Each finding cites every
+//! answer it was read from: the rows it compared, or the whole table where
+//! what a device lacks counts, each traced to the command that filled it
+//! and when that was answered.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Finding, TopoLink};
+use crate::model::{Cite, Finding, Sources, TopoLink};
 use crate::playbook::{Layer, Severity};
 use crate::rules::{fill, finding_id};
 
@@ -62,6 +65,70 @@ pub struct Input<'a> {
     pub links: &'a [TopoLink],
     /// Device name → its role in the project ("core", "access", …).
     pub roles: &'a BTreeMap<String, String>,
+    /// Device name → the answers that filled its tables this run.
+    pub sources: &'a BTreeMap<String, Sources>,
+    /// The previous run's id and the answers that filled its tables, when
+    /// there was one.
+    pub before_sources: Option<(&'a str, &'a BTreeMap<String, Sources>)>,
+}
+
+/// One row of a table.
+type TableRow = BTreeMap<String, String>;
+
+/// What a comparison read on one device: a row, or the whole table where
+/// what it lacks counts too.
+#[derive(Clone, Copy)]
+struct Read<'r> {
+    device: &'r str,
+    table: &'static str,
+    /// A reference into the input's own table, so its answer can be found.
+    row: Option<&'r TableRow>,
+    /// Read from the previous run's tables.
+    before: bool,
+}
+
+fn row_of<'r>(device: &'r str, table: &'static str, row: &'r TableRow) -> Read<'r> {
+    Read { device, table, row: Some(row), before: false }
+}
+
+fn whole<'r>(device: &'r str, table: &'static str) -> Read<'r> {
+    Read { device, table, row: None, before: false }
+}
+
+fn earlier<'r>(device: &'r str, table: &'static str, row: &'r TableRow) -> Read<'r> {
+    Read { device, table, row: Some(row), before: true }
+}
+
+/// The answers a read came from: the one that filled its row, or every one
+/// that filled its table. Nothing where the table was never filled.
+fn resolve(input: &Input<'_>, r: &Read<'_>) -> Vec<Cite> {
+    let (tables, sources, run) = if r.before {
+        match (input.before, input.before_sources) {
+            (Some(t), Some((id, s))) => (t, s, id),
+            _ => return Vec::new(),
+        }
+    } else {
+        (input.now, input.sources, "")
+    };
+    let Some(filled) = sources.get(r.device).and_then(|s| s.get(r.table)) else { return Vec::new() };
+    let index = r.row.and_then(|row| tables.get(r.device).and_then(|t| rows(t, r.table).iter().position(|x| std::ptr::eq(x, row))));
+    filled
+        .iter()
+        .filter(|s| index.is_none_or(|i| s.rows.contains(&i)))
+        .map(|s| Cite { device: r.device.to_string(), table: r.table.to_string(), command: s.command.clone(), at_ms: s.asked_ms, run: run.to_string() })
+        .collect()
+}
+
+/// Every read's answers, each once, those of `device` first.
+fn cites(input: &Input<'_>, device: &str, reads: &[Read<'_>]) -> Vec<Cite> {
+    let mut out: Vec<Cite> = Vec::new();
+    for c in reads.iter().flat_map(|r| resolve(input, r)) {
+        if !out.iter().any(|o| o.device == c.device && o.command == c.command && o.at_ms == c.at_ms && o.run == c.run) {
+            out.push(c);
+        }
+    }
+    out.sort_by_key(|c| c.device != device);
+    out
 }
 
 /// A port's name in one spelling: `GigabitEthernet1/0/1`, `Gi1/0/1` and
@@ -170,6 +237,7 @@ fn peer_named(input: &Input<'_>, remote: &str) -> Option<String> {
 
 struct Out<'a> {
     specs: &'a Analyses,
+    input: &'a Input<'a>,
     findings: Vec<Finding>,
     /// Analyses that ran (had something to compare) and found nothing.
     ran: BTreeSet<String>,
@@ -179,9 +247,11 @@ impl Out<'_> {
     fn ran(&mut self, id: &str) {
         self.ran.insert(id.to_string());
     }
-    fn add(&mut self, id: &str, device: &str, fields: BTreeMap<String, String>, evidence: Vec<String>) {
+    /// A finding of `id` on `device`, citing what `reads` were answered by.
+    fn add(&mut self, id: &str, device: &str, fields: BTreeMap<String, String>, evidence: Vec<String>, reads: &[Read<'_>]) {
         self.ran(id);
-        let Some(f) = make(self.specs, id, device, fields, evidence) else { return };
+        let Some(mut f) = make(self.specs, id, device, fields, evidence) else { return };
+        f.cited(cites(self.input, device, reads));
         if !self.findings.iter().any(|x| x.id == f.id) {
             self.findings.push(f);
         }
@@ -206,6 +276,7 @@ pub fn make(specs: &Analyses, id: &str, device: &str, fields: BTreeMap<String, S
         fix: spec.fix.clone(),
         command: String::new(),
         asked_ms: 0,
+        cites: Vec::new(),
     })
 }
 
@@ -272,8 +343,8 @@ fn up(status: &str) -> bool {
 }
 
 /// Every analysis, in a fixed order.
-pub fn run(specs: &Analyses, input: &Input<'_>) -> (Vec<Finding>, BTreeSet<String>) {
-    let mut out = Out { specs, findings: Vec::new(), ran: BTreeSet::new() };
+pub fn run<'a>(specs: &'a Analyses, input: &'a Input<'a>) -> (Vec<Finding>, BTreeSet<String>) {
+    let mut out = Out { specs, input, findings: Vec::new(), ran: BTreeSet::new() };
     let links = ends(input);
     link_checks(&mut out, input, &links);
     expected_up(&mut out, input, &links);
@@ -310,6 +381,7 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                             dev,
                             f(&[("port", port.clone()), ("vlan", v.to_string()), ("peer", peer.clone()), ("peer_port", peer_port.clone()), ("allowed", allowed.to_string())]),
                             vec![format!("{dev} {port} allows: {allowed}"), format!("{peer} {peer_port} allows: {}", if dev == &l.a { get(sb, "allowed") } else { get(sa, "allowed") })],
+                            &[row_of(&l.a, "switchport", sa), row_of(&l.b, "switchport", sb), whole(&l.a, "vlans"), whole(&l.b, "vlans")],
                         );
                     }
                 }
@@ -320,6 +392,7 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                         &l.a,
                         f(&[("port", l.a_port.clone()), ("native", na.into()), ("peer", l.b.clone()), ("peer_port", l.b_port.clone()), ("peer_native", nb.into())]),
                         Vec::new(),
+                        &[row_of(&l.a, "switchport", sa), row_of(&l.b, "switchport", sb)],
                     );
                 }
             }
@@ -337,6 +410,7 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                         dev,
                         f(&[("port", port.clone()), ("mtu", mine.into()), ("peer", peer.clone()), ("peer_port", peer_port.clone()), ("peer_mtu", theirs.into())]),
                         vec![format!("{dev} {port}: MTU {mine} bytes"), format!("{peer} {peer_port}: MTU {theirs} bytes")],
+                        &[row_of(&l.a, "counters", ca), row_of(&l.b, "counters", cb)],
                     );
                 }
             }
@@ -353,6 +427,7 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                         dev,
                         f(&[("port", port.clone()), ("crc", mine.to_string()), ("peer", peer.clone()), ("peer_port", peer_port.clone()), ("peer_crc", theirs.to_string())]),
                         vec![format!("{dev} {port}: {mine} CRC errors"), format!("{peer} {peer_port}: {theirs} CRC errors")],
+                        &[row_of(&l.a, "counters", ca), row_of(&l.b, "counters", cb)],
                     );
                 }
             }
@@ -382,6 +457,7 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
                             ("peer_speed", get(theirs, "speed").into()),
                         ]),
                         Vec::new(),
+                        &[row_of(&l.a, "interfaces", ia), row_of(&l.b, "interfaces", ib)],
                     );
                 }
             }
@@ -390,11 +466,13 @@ fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
 }
 
 fn expected_up(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
-    let mut expected: BTreeMap<(String, String), String> = BTreeMap::new();
+    // (device, port) → why it should be up, and what says so: the far end
+    // of its link, or the port's own row in the previous run.
+    let mut expected: BTreeMap<(String, String), (String, Vec<Read<'_>>)> = BTreeMap::new();
     for l in input.links.iter().chain(links) {
-        for (d, p, peer) in [(&l.a, &l.a_port, &l.b), (&l.b, &l.b_port, &l.a)] {
+        for (d, p, peer, peer_port) in [(&l.a, &l.a_port, &l.b, &l.b_port), (&l.b, &l.b_port, &l.a, &l.a_port)] {
             if !p.is_empty() {
-                expected.entry((d.clone(), canon_port(p))).or_insert_with(|| format!("it carries the link to {peer}"));
+                expected.entry((d.clone(), canon_port(p))).or_insert_with(|| (format!("it carries the link to {peer}"), far_end(input, peer, peer_port, d)));
             }
         }
     }
@@ -402,28 +480,46 @@ fn expected_up(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
         for (d, t) in before {
             for r in rows(t, "interfaces") {
                 if up(get(r, "status")) {
-                    expected.entry((d.clone(), canon_port(get(r, "port")))).or_insert_with(|| "it was up in the previous run".into());
+                    expected.entry((d.clone(), canon_port(get(r, "port")))).or_insert_with(|| ("it was up in the previous run".into(), vec![earlier(d, "interfaces", r)]));
                 }
             }
         }
     }
-    for ((dev, port), why) in &expected {
+    for ((dev, port), (why, because)) in &expected {
         let Some(t) = input.now.get(dev) else { continue };
         let Some(r) = rows(t, "interfaces").iter().find(|r| &canon_port(get(r, "port")) == port) else { continue };
         let status = get(r, "status").to_ascii_lowercase();
         out.ran("x.port_shut");
         out.ran("x.expected_up_down");
         let fields = f(&[("port", get(r, "port").into()), ("status", status.clone()), ("why", why.clone()), ("description", get(r, "description").into())]);
+        let mut reads = vec![row_of(dev, "interfaces", r)];
+        reads.extend(because.iter().copied());
         match status.as_str() {
-            "admin-down" | "disabled" => out.add("x.port_shut", dev, fields, Vec::new()),
-            "down" | "notconnect" => out.add("x.expected_up_down", dev, fields, Vec::new()),
+            "admin-down" | "disabled" => out.add("x.port_shut", dev, fields, Vec::new(), &reads),
+            "down" | "notconnect" => out.add("x.expected_up_down", dev, fields, Vec::new(), &reads),
             _ => {}
         }
     }
 }
 
-fn root_of(t: &DeviceTables, vlan: &str) -> Option<BTreeMap<String, String>> {
-    rows(t, "stp_root").iter().find(|r| get(r, "vlan").trim_start_matches("VLAN").trim_start_matches('0') == vlan.trim_start_matches('0')).cloned()
+/// The far end of a link, as its own device reported it: its port's row,
+/// or else its neighbour rows that name `dev`.
+fn far_end<'a>(input: &Input<'a>, peer: &str, peer_port: &str, dev: &str) -> Vec<Read<'a>> {
+    let Some((name, t)) = input.now.get_key_value(peer) else { return Vec::new() };
+    match port_row(t, "interfaces", "port", peer_port) {
+        Some(r) if !peer_port.trim().is_empty() => vec![row_of(name, "interfaces", r)],
+        _ => sees_back(input, peer, dev),
+    }
+}
+
+/// `peer`'s neighbour rows that name `dev`.
+fn sees_back<'a>(input: &Input<'a>, peer: &str, dev: &str) -> Vec<Read<'a>> {
+    let Some((name, t)) = input.now.get_key_value(peer) else { return Vec::new() };
+    rows(t, "neighbors").iter().filter(|n| peer_named(input, get(n, "remote")).as_deref() == Some(dev)).map(|n| row_of(name, "neighbors", n)).collect()
+}
+
+fn root_of<'t>(t: &'t DeviceTables, vlan: &str) -> Option<&'t TableRow> {
+    rows(t, "stp_root").iter().find(|r| get(r, "vlan").trim_start_matches("VLAN").trim_start_matches('0') == vlan.trim_start_matches('0'))
 }
 
 fn vlan_key(v: &str) -> String {
@@ -437,36 +533,41 @@ fn this_is_root(r: &BTreeMap<String, String>) -> bool {
 }
 
 fn spanning_tree(out: &mut Out<'_>, input: &Input<'_>) {
-    // VLAN → (root bridge → the devices that say so).
-    let mut roots: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-    let mut is_root: BTreeMap<String, String> = BTreeMap::new();
+    // VLAN → (root bridge → the devices that say so, each with its row).
+    type Saying<'t> = (&'t String, &'t TableRow);
+    let mut roots: BTreeMap<String, BTreeMap<String, Vec<Saying<'_>>>> = BTreeMap::new();
+    let mut is_root: BTreeMap<String, Saying<'_>> = BTreeMap::new();
     let mut priority: BTreeMap<String, String> = BTreeMap::new();
     for (dev, t) in input.now {
         for r in rows(t, "stp_root") {
             let v = vlan_key(get(r, "vlan"));
-            roots.entry(v.clone()).or_default().entry(get(r, "root_id").to_ascii_lowercase()).or_default().push(dev.clone());
+            roots.entry(v.clone()).or_default().entry(get(r, "root_id").to_ascii_lowercase()).or_default().push((dev, r));
             if this_is_root(r) {
-                is_root.insert(v.clone(), dev.clone());
+                is_root.insert(v.clone(), (dev, r));
             }
             priority.entry(v).or_insert_with(|| get(r, "priority").to_string());
         }
     }
     for (vlan, by_root) in &roots {
         out.ran("x.stp_root_disagree");
-        if by_root.len() > 1 && input.links.iter().any(|l| by_root.values().flatten().any(|d| d == &l.a) && by_root.values().flatten().any(|d| d == &l.b)) {
-            let first = by_root.values().next().and_then(|d| d.first()).cloned().unwrap_or_default();
-            let said: Vec<String> = by_root.iter().map(|(root, devs)| format!("{} see root {root}", devs.join(", "))).collect();
-            out.add("x.stp_root_disagree", &first, f(&[("vlan", vlan.clone()), ("roots", said.join("; "))]), said);
+        let says = |d: &String| by_root.values().flatten().any(|(x, _)| *x == d);
+        if by_root.len() > 1 && input.links.iter().any(|l| says(&l.a) && says(&l.b)) {
+            let first = by_root.values().next().and_then(|d| d.first()).map(|(d, _)| (*d).clone()).unwrap_or_default();
+            let said: Vec<String> = by_root.iter().map(|(root, devs)| format!("{} see root {root}", devs.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>().join(", "))).collect();
+            let reads: Vec<Read<'_>> = by_root.values().flatten().map(|(d, r)| row_of(d, "stp_root", r)).collect();
+            out.add("x.stp_root_disagree", &first, f(&[("vlan", vlan.clone()), ("roots", said.join("; "))]), said, &reads);
         }
-        if let Some(root_dev) = is_root.get(vlan) {
+        if let Some((root_dev, root_row)) = is_root.get(vlan) {
             out.ran("x.stp_root_on_access");
-            let role = input.roles.get(root_dev).map(|r| r.to_ascii_lowercase()).unwrap_or_default();
+            let role = input.roles.get(*root_dev).map(|r| r.to_ascii_lowercase()).unwrap_or_default();
             // Only where a switch above access carries the VLAN and could be
             // its root: a branch's one switch, or a fabric leaf whose VLAN
             // stays on the leaf, is the root by design.
-            let above = by_root.values().flatten().any(|d| input.roles.get(d).map(|r| r.to_ascii_lowercase()).is_some_and(|r| r.contains("core") || r.contains("distribution")));
-            if above && (role.contains("access") || role.contains("edge")) {
-                out.add("x.stp_root_on_access", root_dev, f(&[("vlan", vlan.clone()), ("role", role)]), Vec::new());
+            let above: Vec<&Saying<'_>> = by_root.values().flatten().filter(|(d, _)| input.roles.get(*d).map(|r| r.to_ascii_lowercase()).is_some_and(|r| r.contains("core") || r.contains("distribution"))).collect();
+            if !above.is_empty() && (role.contains("access") || role.contains("edge")) {
+                let mut reads = vec![row_of(root_dev, "stp_root", root_row)];
+                reads.extend(above.iter().map(|(d, r)| row_of(d, "stp_root", r)));
+                out.add("x.stp_root_on_access", root_dev, f(&[("vlan", vlan.clone()), ("role", role)]), Vec::new(), &reads);
             }
         }
     }
@@ -482,14 +583,25 @@ fn spanning_tree(out: &mut Out<'_>, input: &Input<'_>) {
             out.ran("x.stp_root_moved");
             let now_root = roots.get(&vlan).and_then(|m| m.keys().next().cloned());
             if let Some(now_root) = now_root.filter(|n| n != &was) {
-                let new_dev = is_root.get(&vlan).cloned().unwrap_or_else(|| "a device outside this scope".into());
-                let current_priority = input.now.get(dev).and_then(|t| root_of(t, &vlan)).map(|r| get(&r, "priority").to_string()).or_else(|| priority.get(&vlan).cloned()).unwrap_or_default();
+                let new_dev = is_root.get(&vlan).map(|(d, _)| (*d).clone()).unwrap_or_else(|| "a device outside this scope".into());
+                let mine = input.now.get(dev).and_then(|t| root_of(t, &vlan));
+                let current_priority = mine.map(|r| get(r, "priority").to_string()).or_else(|| priority.get(&vlan).cloned()).unwrap_or_default();
                 let target = crate::parse::number(&current_priority).map(|p| (((p as i64 - 4096).max(0)) / 4096 * 4096).to_string()).unwrap_or_default();
+                // The previous run's root, and what this run says: the new
+                // root's own row, or else a row that names it.
+                let mut reads = vec![earlier(dev, "stp_root", r)];
+                if let Some((d, nr)) = is_root.get(&vlan).or_else(|| roots.get(&vlan).and_then(|m| m.get(&now_root)).and_then(|v| v.first())) {
+                    reads.push(row_of(d, "stp_root", nr));
+                }
+                if let Some(m) = mine {
+                    reads.push(row_of(dev, "stp_root", m));
+                }
                 out.add(
                     "x.stp_root_moved",
                     dev,
                     f(&[("vlan", vlan.clone()), ("was", was.clone()), ("now", now_root.clone()), ("new_root", new_dev), ("priority", target)]),
                     vec![format!("previous run: {dev} was the root ({was})"), format!("now: the root is {now_root}")],
+                    &reads,
                 );
             }
         }
@@ -498,25 +610,26 @@ fn spanning_tree(out: &mut Out<'_>, input: &Input<'_>) {
 
 fn gateways(out: &mut Out<'_>, input: &Input<'_>) {
     // Group → (device, state, the row).
-    type Member = (String, String, BTreeMap<String, String>);
-    let mut groups: BTreeMap<String, Vec<Member>> = BTreeMap::new();
+    type Member<'t> = (&'t String, String, &'t TableRow);
+    let mut groups: BTreeMap<String, Vec<Member<'_>>> = BTreeMap::new();
     for (dev, t) in input.now {
         for r in rows(t, "fhrp") {
             let key = if get(r, "vip").is_empty() { format!("{}/{}", canon_port(get(r, "interface")), get(r, "group")) } else { get(r, "vip").to_string() };
-            groups.entry(key).or_default().push((dev.clone(), get(r, "state").to_ascii_lowercase(), r.clone()));
+            groups.entry(key).or_default().push((dev, get(r, "state").to_ascii_lowercase(), r));
         }
     }
     for (vip, members) in &groups {
         out.ran("x.fhrp_split");
         out.ran("x.fhrp_no_active");
-        let active: Vec<&Member> = members.iter().filter(|(_, s, _)| s == "active" || s == "master").collect();
-        let first = &members[0].2;
+        let active: Vec<&Member<'_>> = members.iter().filter(|(_, s, _)| s == "active" || s == "master").collect();
+        let first = members[0].2;
         let vlan = canon_port(get(first, "interface")).trim_start_matches("vlan").to_string();
         let fields = |devs: String| f(&[("vip", vip.clone()), ("group", get(first, "group").into()), ("interface", get(first, "interface").into()), ("vlan", vlan.clone()), ("devices", devs)]);
+        let reads: Vec<Read<'_>> = members.iter().map(|(d, _, r)| row_of(d, "fhrp", r)).collect();
         if active.len() > 1 {
-            out.add("x.fhrp_split", &active[0].0, fields(active.iter().map(|(d, _, _)| d.clone()).collect::<Vec<_>>().join(", ")), active.iter().map(|(d, s, _)| format!("{d}: {s}")).collect());
+            out.add("x.fhrp_split", active[0].0, fields(active.iter().map(|(d, _, _)| d.as_str()).collect::<Vec<_>>().join(", ")), active.iter().map(|(d, s, _)| format!("{d}: {s}")).collect(), &reads);
         } else if active.is_empty() && members.len() > 1 {
-            out.add("x.fhrp_no_active", &members[0].0, fields(members.iter().map(|(d, _, _)| d.clone()).collect::<Vec<_>>().join(", ")), members.iter().map(|(d, s, _)| format!("{d}: {s}")).collect());
+            out.add("x.fhrp_no_active", members[0].0, fields(members.iter().map(|(d, _, _)| d.as_str()).collect::<Vec<_>>().join(", ")), members.iter().map(|(d, s, _)| format!("{d}: {s}")).collect(), &reads);
         }
     }
 }
@@ -532,6 +645,8 @@ fn addresses(out: &mut Out<'_>, input: &Input<'_>) {
     let vips: BTreeSet<String> = input.now.values().flat_map(|t| rows(t, "fhrp").iter().map(|r| get(r, "vip").to_string())).collect();
     let mut by_ip: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut seen_on: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Address → the rows that put each of its MACs there.
+    let mut read: BTreeMap<String, Vec<Read<'_>>> = BTreeMap::new();
     for (dev, t) in input.now {
         for r in rows(t, "arp") {
             let (ip, mac) = (get(r, "ip"), get(r, "mac").to_ascii_lowercase());
@@ -541,6 +656,7 @@ fn addresses(out: &mut Out<'_>, input: &Input<'_>) {
             let mac: String = mac.chars().filter(char::is_ascii_hexdigit).collect();
             if by_ip.entry(ip.to_string()).or_default().insert(mac.clone()) {
                 seen_on.entry(ip.to_string()).or_default().push(format!("{dev}: {ip} at {mac}"));
+                read.entry(ip.to_string()).or_default().push(row_of(dev, "arp", r));
             }
         }
     }
@@ -550,26 +666,33 @@ fn addresses(out: &mut Out<'_>, input: &Input<'_>) {
     for (ip, macs) in &by_ip {
         if macs.len() > 1 {
             let first = seen_on[ip][0].split(':').next().unwrap_or("").to_string();
-            out.add("x.duplicate_ip", &first, f(&[("ip", ip.clone()), ("macs", macs.iter().cloned().collect::<Vec<_>>().join(", "))]), seen_on[ip].clone());
+            out.add("x.duplicate_ip", &first, f(&[("ip", ip.clone()), ("macs", macs.iter().cloned().collect::<Vec<_>>().join(", "))]), seen_on[ip].clone(), &read[ip]);
         }
     }
-    let mut configured: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut configured: BTreeMap<String, Vec<(&String, &TableRow)>> = BTreeMap::new();
     for (dev, t) in input.now {
         for r in rows(t, "ip_interfaces") {
             let ip = get(r, "ip");
             if ip.is_empty() || ip.eq_ignore_ascii_case("unassigned") || vips.contains(ip) {
                 continue;
             }
-            configured.entry(ip.to_string()).or_default().push((dev.clone(), get(r, "interface").to_string()));
+            configured.entry(ip.to_string()).or_default().push((dev, r));
         }
     }
     if !configured.is_empty() {
         out.ran("x.ip_on_two_devices");
     }
     for (ip, on) in configured {
-        let devs: BTreeSet<&String> = on.iter().map(|(d, _)| d).collect();
+        let devs: BTreeSet<&String> = on.iter().map(|(d, _)| *d).collect();
         if devs.len() > 1 {
-            out.add("x.ip_on_two_devices", &on[0].0, f(&[("ip", ip.clone()), ("where", on.iter().map(|(d, i)| format!("{d} {i}")).collect::<Vec<_>>().join(", "))]), on.iter().map(|(d, i)| format!("{d} {i}: {ip}")).collect());
+            let reads: Vec<Read<'_>> = on.iter().map(|(d, r)| row_of(d, "ip_interfaces", r)).collect();
+            out.add(
+                "x.ip_on_two_devices",
+                on[0].0,
+                f(&[("ip", ip.clone()), ("where", on.iter().map(|(d, r)| format!("{d} {}", get(r, "interface"))).collect::<Vec<_>>().join(", "))]),
+                on.iter().map(|(d, r)| format!("{d} {}: {ip}", get(r, "interface"))).collect(),
+                &reads,
+            );
         }
     }
 }
@@ -583,7 +706,7 @@ fn drift(out: &mut Out<'_>, input: &Input<'_>) {
         out.ran("x.link_not_seen");
         let sees = |t: &DeviceTables, other: &str| rows(t, "neighbors").iter().any(|n| peer_named(input, get(n, "remote")).as_deref() == Some(other));
         if !sees(ta, &l.b) && !sees(tb, &l.a) {
-            out.add("x.link_not_seen", &l.a, f(&[("port", l.a_port.clone()), ("peer", l.b.clone()), ("peer_port", l.b_port.clone())]), Vec::new());
+            out.add("x.link_not_seen", &l.a, f(&[("port", l.a_port.clone()), ("peer", l.b.clone()), ("peer_port", l.b_port.clone())]), Vec::new(), &[whole(&l.a, "neighbors"), whole(&l.b, "neighbors")]);
         }
     }
     for (dev, t) in input.now {
@@ -592,7 +715,10 @@ fn drift(out: &mut Out<'_>, input: &Input<'_>) {
             out.ran("x.neighbor_not_drawn");
             let drawn = input.links.iter().any(|l| (l.a == *dev && l.b == peer) || (l.b == *dev && l.a == peer));
             if !drawn && &peer != dev {
-                out.add("x.neighbor_not_drawn", dev, f(&[("port", get(n, "local_port").into()), ("peer", peer.clone()), ("peer_port", get(n, "remote_port").into())]), Vec::new());
+                // The peer's own rows that see this device back, where it has any.
+                let mut reads = vec![row_of(dev, "neighbors", n)];
+                reads.extend(sees_back(input, &peer, dev));
+                out.add("x.neighbor_not_drawn", dev, f(&[("port", get(n, "local_port").into()), ("peer", peer.clone()), ("peer_port", get(n, "remote_port").into())]), Vec::new(), &reads);
             }
         }
     }
@@ -610,7 +736,13 @@ fn ospf(out: &mut Out<'_>, input: &Input<'_>) {
             let id = get(r, "neighbor");
             let still = rows(now, "ospf").iter().any(|n| get(n, "neighbor") == id);
             if !still {
-                out.add("x.ospf_neighbor_lost", dev, f(&[("neighbor", id.into()), ("interface", get(r, "interface").into()), ("address", get(r, "address").into())]), vec![format!("previous run: {id} FULL on {}", get(r, "interface"))]);
+                out.add(
+                    "x.ospf_neighbor_lost",
+                    dev,
+                    f(&[("neighbor", id.into()), ("interface", get(r, "interface").into()), ("address", get(r, "address").into())]),
+                    vec![format!("previous run: {id} FULL on {}", get(r, "interface"))],
+                    &[earlier(dev, "ospf", r), whole(dev, "ospf")],
+                );
             }
         }
     }
@@ -620,11 +752,13 @@ fn ospf(out: &mut Out<'_>, input: &Input<'_>) {
 /// one whose targets differ from what most of the others use.
 fn route_targets(out: &mut Out<'_>, input: &Input<'_>) {
     let mut by_vrf: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    let mut read: BTreeMap<String, Vec<Read<'_>>> = BTreeMap::new();
     for (dev, t) in input.now {
         for r in rows(t, "vrf_rt") {
             let (vrf, im, ex) = (get(r, "vrf"), get(r, "import"), get(r, "export"));
             if !vrf.is_empty() && (!im.is_empty() || !ex.is_empty()) {
                 by_vrf.entry(vrf.to_string()).or_default().push((dev.clone(), im.to_string(), ex.to_string()));
+                read.entry(vrf.to_string()).or_default().push(row_of(dev, "vrf_rt", r));
             }
         }
     }
@@ -648,6 +782,7 @@ fn route_targets(out: &mut Out<'_>, input: &Input<'_>) {
                 dev,
                 f(&[("vrf", vrf.clone()), ("rt_import", im.clone()), ("rt_export", ex.clone()), ("usual_import", usual.0.into()), ("usual_export", usual.1.into()), ("others", n.to_string())]),
                 vec![format!("{dev} vrf context {vrf}: route-target import {im}, export {ex}"), format!("{n} other devices: import {}, export {}", usual.0, usual.1)],
+                &read[&vrf],
             );
         }
     }
@@ -676,6 +811,7 @@ fn acl_order(out: &mut Out<'_>, input: &Input<'_>) {
                     dev,
                     f(&[("acl", get(d, "acl").into()), ("deny_line", get(d, "line").into()), ("permit_line", get(p, "line").into()), ("match", m.into()), ("hits", get(d, "hits").into())]),
                     vec![format!("{dev} access-list {} line {} deny {m} (hitcnt={})", get(d, "acl"), get(d, "line"), get(d, "hits")), format!("{dev} access-list {} line {} permit {m}", get(p, "acl"), get(p, "line"))],
+                    &[row_of(dev, "acl_entries", d), row_of(dev, "acl_entries", p)],
                 );
             }
         }
@@ -705,7 +841,10 @@ fn nat_rules(out: &mut Out<'_>, input: &Input<'_>) {
             if to_ip.is_empty() || zone.is_empty() || zone == "any" {
                 continue;
             }
-            let subnets: Vec<&str> = rows(t, "interfaces").iter().filter(|i| get(i, "zone") == zone).flat_map(|i| get(i, "ip").split([' ', ','])).filter(|s| s.contains('/')).collect();
+            let in_zone: Vec<&TableRow> = rows(t, "interfaces").iter().filter(|i| get(i, "zone") == zone).collect();
+            let subnets: Vec<&str> = in_zone.iter().flat_map(|i| get(i, "ip").split([' ', ','])).filter(|s| s.contains('/')).collect();
+            let mut reads = vec![row_of(dev, "nat_rules", r)];
+            reads.extend(in_zone.iter().map(|i| row_of(dev, "interfaces", i)));
             let nets: Vec<(u32, u32)> = subnets.iter().filter_map(|s| ipv4_net(s)).collect();
             if nets.is_empty() {
                 continue;
@@ -720,11 +859,14 @@ fn nat_rules(out: &mut Out<'_>, input: &Input<'_>) {
                     out.ran("x.service_not_translated");
                 }
                 if let Some(first) = hairpin.first() {
+                    let mut seen = reads.clone();
+                    seen.extend(hairpin.iter().take(3).map(|h| row_of(dev, "fw_sessions", h)));
                     out.add(
                         "x.service_not_translated",
                         dev,
                         f(&[("rule", get(r, "name").into()), ("destination", dst.into()), ("seen_dst", get(first, "dst").into()), ("port", port.into()), ("zone", zone.into()), ("state", get(first, "state").into()), ("count", hairpin.len().to_string()), ("translated_dst", to_ip.into())]),
                         hairpin.iter().take(3).map(|s| format!("{dev} session {}→{} to {}:{} {}", get(s, "from"), get(s, "to"), get(s, "dst"), get(s, "dport"), get(s, "state"))).collect(),
+                        &seen,
                     );
                 }
             }
@@ -734,6 +876,7 @@ fn nat_rules(out: &mut Out<'_>, input: &Input<'_>) {
                     dev,
                     f(&[("rule", get(r, "name").into()), ("destination", dst.into()), ("zone", zone.into()), ("subnets", subnets.join(", ")), ("translated_dst", to_ip.into())]),
                     vec![format!("{dev} NAT rule {}: destination {dst} → {to_ip}, zone {zone}", get(r, "name")), format!("zone {zone} subnets: {}", subnets.join(", "))],
+                    &reads,
                 );
             }
         }
@@ -763,7 +906,13 @@ fn vpn_peers(out: &mut Out<'_>, input: &Input<'_>) {
             }
             let state = with.first().map(|s| get(s, "state").to_string()).unwrap_or_default();
             let seen = if state.is_empty() { " (none at all)".to_string() } else { format!(" (one is stuck in {state})") };
-            out.add("x.vpn_peer_no_sa", dev, f(&[("peer", peer.to_string()), ("state", state.clone()), ("seen", seen)]), vec![format!("{dev}: tunnel-group {peer} type ipsec-l2l"), format!("{dev}: IKE SAs up: {}", sas.iter().filter(|s| ready(get(s, "state"))).map(|s| get(s, "remote")).collect::<Vec<_>>().join(", "))]);
+            out.add(
+                "x.vpn_peer_no_sa",
+                dev,
+                f(&[("peer", peer.to_string()), ("state", state.clone()), ("seen", seen)]),
+                vec![format!("{dev}: tunnel-group {peer} type ipsec-l2l"), format!("{dev}: IKE SAs up: {}", sas.iter().filter(|s| ready(get(s, "state"))).map(|s| get(s, "remote")).collect::<Vec<_>>().join(", "))],
+                &[whole(dev, "vpn_peers"), whole(dev, "vpn_sas")],
+            );
         }
     }
 }
@@ -774,9 +923,12 @@ fn vpn_peers(out: &mut Out<'_>, input: &Input<'_>) {
 /// together; a port that is shut, or has no address, is not judged.
 fn addressed_ports(out: &mut Out<'_>, input: &Input<'_>) {
     for (dev, t) in input.now {
-        let mut ports: BTreeMap<String, (String, String, String, String)> = BTreeMap::new();
+        // Port → its name, address, state and zone, and the rows they came from.
+        type Port<'t> = (String, String, String, String, Vec<&'t TableRow>);
+        let mut ports: BTreeMap<String, Port<'_>> = BTreeMap::new();
         for r in rows(t, "interfaces") {
-            let e = ports.entry(canon_port(get(r, "port"))).or_insert_with(|| (get(r, "port").to_string(), String::new(), String::new(), String::new()));
+            let e = ports.entry(canon_port(get(r, "port"))).or_insert_with(|| (get(r, "port").to_string(), String::new(), String::new(), String::new(), Vec::new()));
+            e.4.push(r);
             let ip = get(r, "ip");
             if e.1.is_empty() && ip.split('/').next().is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
                 e.1 = ip.to_string();
@@ -788,14 +940,15 @@ fn addressed_ports(out: &mut Out<'_>, input: &Input<'_>) {
                 e.3 = get(r, "zone").to_string();
             }
         }
-        for (port, ip, status, zone) in ports.values() {
+        for (port, ip, status, zone, read) in ports.values() {
             if ip.is_empty() || status.is_empty() {
                 continue;
             }
             out.ran("x.addressed_port_down");
             // `down`, or PAN-OS's `down(autoneg)`; not `admin-down`.
             if status.starts_with("down") {
-                out.add("x.addressed_port_down", dev, f(&[("port", port.clone()), ("ip", ip.clone()), ("status", status.clone()), ("zone", zone.clone())]), Vec::new());
+                let reads: Vec<Read<'_>> = read.iter().map(|r| row_of(dev, "interfaces", r)).collect();
+                out.add("x.addressed_port_down", dev, f(&[("port", port.clone()), ("ip", ip.clone()), ("status", status.clone()), ("zone", zone.clone())]), Vec::new(), &reads);
             }
         }
     }
@@ -813,21 +966,30 @@ fn is_access_point(platform: &str) -> bool {
 fn access_points(out: &mut Out<'_>, input: &Input<'_>) {
     let controllers: Vec<(&String, &DeviceTables)> = input.now.iter().filter(|(_, t)| !rows(t, "aps").is_empty()).collect();
     let Some((controller, _)) = controllers.first() else { return };
-    let registered = |ap: &str| controllers.iter().find_map(|(_, t)| rows(t, "aps").iter().find(|r| get(r, "name").eq_ignore_ascii_case(ap)).map(|r| get(r, "state").to_string()));
+    let registered = |ap: &str| controllers.iter().find_map(|(c, t)| rows(t, "aps").iter().find(|r| get(r, "name").eq_ignore_ascii_case(ap)).map(|r| (*c, r)));
     for (dev, t) in input.now {
         for n in rows(t, "neighbors").iter().filter(|n| is_access_point(get(n, "platform"))) {
             out.ran("x.ap_not_joined");
             let ap = get(n, "remote").split(['.', '(']).next().unwrap_or_default();
+            let mut reads = vec![row_of(dev, "neighbors", n)];
             let state = match registered(ap) {
-                Some(s) if s.eq_ignore_ascii_case("registered") => continue,
-                Some(s) => format!("in state {s}"),
-                None => "not registered".to_string(),
+                Some((_, r)) if get(r, "state").eq_ignore_ascii_case("registered") => continue,
+                Some((c, r)) => {
+                    reads.push(row_of(c, "aps", r));
+                    format!("in state {}", get(r, "state"))
+                }
+                None => {
+                    // Every controller's list was read, and none has it.
+                    reads.extend(controllers.iter().map(|(c, _)| whole(c, "aps")));
+                    "not registered".to_string()
+                }
             };
             out.add(
                 "x.ap_not_joined",
                 controller,
                 f(&[("ap", ap.to_string()), ("switch", dev.clone()), ("port", get(n, "local_port").into()), ("platform", get(n, "platform").into()), ("state", state)]),
                 vec![format!("{dev} {}: CDP neighbour {ap} ({})", get(n, "local_port"), get(n, "platform"))],
+                &reads,
             );
         }
     }
@@ -852,11 +1014,13 @@ fn helpers(out: &mut Out<'_>, input: &Input<'_>) {
                 continue;
             }
             // Only a VLAN with access ports up in it has clients asking.
-            let clients = rows(t, "interfaces").iter().filter(|i| get(i, "vlan") == vlan && up(get(i, "status"))).count();
-            if clients == 0 {
+            let clients: Vec<&TableRow> = rows(t, "interfaces").iter().filter(|i| get(i, "vlan") == vlan && up(get(i, "status"))).collect();
+            if clients.is_empty() {
                 continue;
             }
-            out.add("x.dhcp_helper_missing", dev, f(&[("interface", get(r, "interface").into()), ("vlan", vlan.into()), ("helper", common.clone()), ("clients", clients.to_string())]), vec![format!("other SVIs on {dev} relay to {common}")]);
+            let mut reads = vec![row_of(dev, "ip_interfaces", r), whole(dev, "helpers")];
+            reads.extend(clients.iter().map(|i| row_of(dev, "interfaces", i)));
+            out.add("x.dhcp_helper_missing", dev, f(&[("interface", get(r, "interface").into()), ("vlan", vlan.into()), ("helper", common.clone()), ("clients", clients.len().to_string())]), vec![format!("other SVIs on {dev} relay to {common}")], &reads);
         }
     }
 }
@@ -882,7 +1046,8 @@ mod tests {
     fn found(now: &BTreeMap<String, DeviceTables>, links: &[TopoLink], id: &str) -> Vec<Finding> {
         let lib = crate::Library::embedded();
         let roles = BTreeMap::new();
-        run(&lib.analyses, &Input { now, before: None, links, roles: &roles }).0.into_iter().filter(|f| f.check == id).collect()
+        let sources = BTreeMap::new();
+        run(&lib.analyses, &Input { now, before: None, links, roles: &roles, sources: &sources, before_sources: None }).0.into_iter().filter(|f| f.check == id).collect()
     }
 
     fn tables(t: &[(&str, Vec<BTreeMap<String, String>>)]) -> DeviceTables {
@@ -958,6 +1123,96 @@ mod tests {
         // An ASA's brief: one row each; a shut port is not a fault.
         let asa: BTreeMap<String, DeviceTables> = [("FW1".to_string(), tables(&[("interfaces", vec![row(&[("port", "GigabitEthernet1/3"), ("status", "admin-down"), ("ip", "172.20.50.1")]), row(&[("port", "GigabitEthernet1/4"), ("status", "down"), ("ip", "unassigned")])])]))].into();
         assert!(found(&asa, &[], "x.addressed_port_down").is_empty());
+    }
+
+    fn source(command: &str, asked_ms: i64, rows: std::ops::Range<usize>) -> crate::model::Source {
+        crate::model::Source { command: command.into(), asked_ms, rows }
+    }
+
+    fn sourced(t: &[(&str, Vec<crate::model::Source>)]) -> Sources {
+        t.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    /// (device, table, command, time, run) of each cite.
+    fn cited(f: &Finding) -> Vec<(&str, &str, &str, i64, &str)> {
+        f.cites.iter().map(|c| (c.device.as_str(), c.table.as_str(), c.command.as_str(), c.at_ms, c.run.as_str())).collect()
+    }
+
+    /// A finding read across devices cites each device's answer: the
+    /// command that filled the very row it compared, and every command that
+    /// filled a table it read whole, each with when it was answered; the
+    /// device it is on first.
+    #[test]
+    fn a_comparison_across_devices_cites_each_device_s_command_and_time() {
+        let link = [TopoLink { a: "SW1".into(), a_port: "Gi1/0/2".into(), b: "SW2".into(), b_port: "Gi1/0/1".into() }];
+        let vlans = || vec![row(&[("vlan", "10"), ("status", "active")]), row(&[("vlan", "30"), ("status", "active")])];
+        let now: BTreeMap<String, DeviceTables> = [
+            ("SW1".to_string(), tables(&[("switchport", vec![row(&[("port", "Gi1/0/1"), ("mode", "access")]), row(&[("port", "GigabitEthernet1/0/2"), ("mode", "trunk"), ("allowed", "10")])]), ("vlans", vlans())])),
+            ("SW2".to_string(), tables(&[("switchport", vec![row(&[("port", "Gi1/0/1"), ("mode", "trunk"), ("allowed", "10,30")])]), ("vlans", vlans())])),
+        ]
+        .into();
+        let sources: BTreeMap<String, Sources> = [
+            ("SW1".to_string(), sourced(&[("switchport", vec![source("show interfaces Gi1/0/1 switchport", 1_000, 0..1), source("show interfaces Gi1/0/2 switchport", 2_000, 1..2)]), ("vlans", vec![source("show vlan brief", 3_000, 0..2)])])),
+            ("SW2".to_string(), sourced(&[("switchport", vec![source("show interfaces switchport", 4_000, 0..1)]), ("vlans", vec![source("show vlan brief", 5_000, 0..2)])])),
+        ]
+        .into();
+        let lib = crate::Library::embedded();
+        let roles = BTreeMap::new();
+        let input = Input { now: &now, before: None, links: &link, roles: &roles, sources: &sources, before_sources: None };
+        let (found, _) = run(&lib.analyses, &input);
+        let f = found.iter().find(|f| f.check == "x.trunk_vlan_mismatch").unwrap_or_else(|| panic!("{found:?}"));
+        assert_eq!((f.device.as_str(), f.fields["peer"].as_str()), ("SW1", "SW2"));
+        assert_eq!(
+            cited(f),
+            [
+                ("SW1", "switchport", "show interfaces Gi1/0/2 switchport", 2_000, ""),
+                ("SW1", "vlans", "show vlan brief", 3_000, ""),
+                ("SW2", "switchport", "show interfaces switchport", 4_000, ""),
+                ("SW2", "vlans", "show vlan brief", 5_000, ""),
+            ]
+        );
+        // Read from more than one answer, it names no single command.
+        assert!(f.command.is_empty() && f.asked_ms == 0);
+        // Without the answers, nothing is cited and nothing else changes.
+        let bare = BTreeMap::new();
+        let (plain, _) = run(&lib.analyses, &Input { sources: &bare, ..input });
+        let p = plain.iter().find(|p| p.check == "x.trunk_vlan_mismatch").unwrap();
+        assert!(p.cites.is_empty());
+        assert_eq!((p.id.as_str(), p.says.as_str()), (f.id.as_str(), f.says.as_str()));
+    }
+
+    /// A comparison read from one answer names it as a finding read on one
+    /// device does.
+    #[test]
+    fn a_comparison_on_one_answer_names_its_command() {
+        let now: BTreeMap<String, DeviceTables> = [(
+            "FW1".to_string(),
+            tables(&[("acl_entries", vec![row(&[("acl", "OUTSIDE"), ("line", "1"), ("action", "deny"), ("match", "tcp host 192.0.2.5 host 198.51.100.7 eq 443"), ("hits", "12")]), row(&[("acl", "OUTSIDE"), ("line", "2"), ("action", "permit"), ("match", "tcp host 192.0.2.5 host 198.51.100.7 eq 443"), ("hits", "0")])])]),
+        )]
+        .into();
+        let sources: BTreeMap<String, Sources> = [("FW1".to_string(), sourced(&[("acl_entries", vec![source("show access-list", 7_000, 0..2)])]))].into();
+        let lib = crate::Library::embedded();
+        let roles = BTreeMap::new();
+        let (found, _) = run(&lib.analyses, &Input { now: &now, before: None, links: &[], roles: &roles, sources: &sources, before_sources: None });
+        let f = found.iter().find(|f| f.check == "x.acl_deny_before_permit").unwrap_or_else(|| panic!("{found:?}"));
+        assert_eq!(cited(f), [("FW1", "acl_entries", "show access-list", 7_000, "")]);
+        assert_eq!((f.command.as_str(), f.asked_ms), ("show access-list", 7_000));
+    }
+
+    /// What a comparison with the previous run read there is cited as that
+    /// run's answer, beside this run's.
+    #[test]
+    fn a_comparison_with_the_previous_run_cites_both_runs() {
+        let before: BTreeMap<String, DeviceTables> = [("R1".to_string(), tables(&[("ospf", vec![row(&[("neighbor", "192.0.2.2"), ("state", "FULL/DR"), ("interface", "Gi0/1")])])]))].into();
+        let now: BTreeMap<String, DeviceTables> = [("R1".to_string(), tables(&[("ospf", Vec::new())]))].into();
+        let earlier: BTreeMap<String, Sources> = [("R1".to_string(), sourced(&[("ospf", vec![source("show ip ospf neighbor", 1_000, 0..1)])]))].into();
+        let sources: BTreeMap<String, Sources> = [("R1".to_string(), sourced(&[("ospf", vec![source("show ip ospf neighbor", 9_000, 0..0)])]))].into();
+        let lib = crate::Library::embedded();
+        let roles = BTreeMap::new();
+        let (found, _) = run(&lib.analyses, &Input { now: &now, before: Some(&before), links: &[], roles: &roles, sources: &sources, before_sources: Some(("d-previous", &earlier)) });
+        let f = found.iter().find(|f| f.check == "x.ospf_neighbor_lost").unwrap_or_else(|| panic!("{found:?}"));
+        assert_eq!(cited(f), [("R1", "ospf", "show ip ospf neighbor", 1_000, "d-previous"), ("R1", "ospf", "show ip ospf neighbor", 9_000, "")]);
+        assert!(f.command.is_empty(), "two answers, one of them the previous run's");
     }
 
     #[test]

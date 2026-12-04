@@ -386,7 +386,10 @@ fn apply_snmp_fallback(run: &mut DeviceRun, read: Result<Vec<corelens_discover::
                     scope: None,
                 };
                 let status = if t.rows.is_empty() { "unsupported" } else { "ok" };
-                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()), finished_ms: corelens_collect::run::now_ms() };
+                // When this table was read, not when the fallback was filed: the
+                // forwarding table's time is what the builder compares.
+                let finished_ms = if t.read_ms > 0 { t.read_ms as _ } else { corelens_collect::run::now_ms() };
+                let outcome = corelens_collect::run::CommandOutcome { status: status.into(), rows: t.rows, raw: String::new(), duration_ms: 0, error: None, shadow: None, engine: Some("snmp".into()), finished_ms };
                 let sr = corelens_collect::run::StepResult { step, outcome };
                 sink.event(RunEvent::Step(&sr));
                 run.results.push(sr);
@@ -402,6 +405,24 @@ mod snmp_fallback_tests {
     use corelens_collect::run::Quiet;
     use corelens_discover::snmp_collect::SnmpTable;
     use serde_json::json;
+
+    /// A run given an API login reads a FortiGate's policy and objects over
+    /// REST and does not ask them over SSH as well; a run without one asks
+    /// them over SSH, read by the CLI reader.
+    #[test]
+    fn a_fortigate_s_policy_is_asked_over_ssh_only_without_an_api_login() {
+        let catalogs = corelens_catalog::load_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).unwrap();
+        let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
+        let planned = |api: std::collections::BTreeSet<String>| {
+            let mut facts = corelens_catalog::Facts::default().role("firewall");
+            facts.api = api;
+            corelens_catalog::plan(fortios, &facts).steps.into_iter().filter(|s| s.feeds.iter().any(|f| f == "fw_policy")).map(|s| (s.cmd, s.parser)).collect::<Vec<_>>()
+        };
+        let token = corelens_collect::api::ApiLogin { username: String::new(), secret: "fake-token-not-a-secret".into(), port: None, kind: corelens_collect::api::ApiKind::Rest };
+        assert_eq!(read_through_api(Some(&token)), ["fortios".to_string()].into_iter().collect());
+        assert!(planned(read_through_api(Some(&token))).is_empty(), "the policy is the API's alone");
+        assert_eq!(planned(read_through_api(None)), vec![("show firewall policy".to_string(), "reader:fortios_cli".to_string())]);
+    }
 
     /// After the first login is refused, every distinct
     /// saved login (then the typed second) is tried in order, each once —
@@ -439,8 +460,8 @@ mod snmp_fallback_tests {
     fn the_tables_become_steps_the_collection_stores() {
         let mut run = DeviceRun { host: "192.0.2.9".into(), failure: Some("auth".into()), ..Default::default() };
         let tables = vec![
-            SnmpTable { id: "snmp_system", mib: "SNMPv2-MIB system, ENTITY-MIB", feeds: &["device"], rows: vec![json!({"hostname": "SNMP-SW", "version": "Cisco IOS Software"})] },
-            SnmpTable { id: "snmp_cdp", mib: "CISCO-CDP-MIB", feeds: &["neighbor"], rows: vec![] },
+            SnmpTable { id: "snmp_system", mib: "SNMPv2-MIB system, ENTITY-MIB", feeds: &["device"], rows: vec![json!({"hostname": "SNMP-SW", "version": "Cisco IOS Software"})], read_ms: 0 },
+            SnmpTable { id: "snmp_cdp", mib: "CISCO-CDP-MIB", feeds: &["neighbor"], rows: vec![], read_ms: 0 },
         ];
         apply_snmp_fallback(&mut run, Ok(tables), &Quiet);
         assert_eq!(run.os.as_deref(), Some("snmp"), "so the topology builder takes the device");
@@ -460,17 +481,25 @@ mod snmp_fallback_tests {
 /// Write one device's run: the device, its command log and its rows; raw
 /// replies to the diagnostic folder when there is one, redacted.
 fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: Option<&Path>, secrets: &[String]) -> CmdResult<usize> {
-    let device_id = device_id_of(&run.host);
     let guard = state.db.lock().map_err(db_err)?;
     // One transaction for the device: its log and every fact land together
     // or not at all, and thousands of rows are one commit, not thousands.
     let conn = guard.unchecked_transaction().map_err(db_err)?;
+    let commands = persist_device_in(&conn, run_id, run, diagnostic, secrets)?;
+    conn.commit().map_err(db_err)?;
+    Ok(commands)
+}
+
+/// `persist_device` on a connection the caller holds, inside whatever
+/// transaction it has open.
+fn persist_device_in(conn: &rusqlite::Connection, run_id: &str, run: &DeviceRun, diagnostic: Option<&Path>, secrets: &[String]) -> CmdResult<usize> {
+    let device_id = device_id_of(&run.host);
     let plan = run.plan.as_ref().map(|p| serde_json::to_value(p).unwrap_or(Value::Null));
     // The device's log is kept and shown, so it is redacted like every
     // other line that is: a failure's text can quote what was sent.
     let log: Vec<String> = run.log.iter().map(|l| corelens_discover::support::redact(l, secrets).trim_end().to_string()).collect();
     cdb::write_device(
-        &conn,
+        conn,
         run_id,
         &device_id,
         &run.host,
@@ -507,7 +536,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
                 crate::db::owner_only(&path);
             }
         }
-        cdb::write_raw(&conn, run_id, &raw_ref, &safe).map_err(db_err)?;
+        cdb::write_raw(conn, run_id, &raw_ref, &safe).map_err(db_err)?;
         Ok(Some(raw_ref))
     };
     for p in &run.probes {
@@ -535,7 +564,7 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             engine: None,
             ran_at: (p.outcome.finished_ms > 0).then_some(p.outcome.finished_ms as i64),
         };
-        cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
+        cdb::write_log(conn, run_id, &device_id, seq, &e).map_err(db_err)?;
     }
     let mut commands = 0;
     // Every command's rows, kept once all have answered: what one
@@ -569,16 +598,35 @@ fn persist_device(state: &AppState, run_id: &str, run: &DeviceRun, diagnostic: O
             engine: r.outcome.engine.clone(),
             ran_at: (r.outcome.finished_ms > 0).then_some(r.outcome.finished_ms as i64),
         };
-        cdb::write_log(&conn, run_id, &device_id, seq, &e).map_err(db_err)?;
+        cdb::write_log(conn, run_id, &device_id, seq, &e).map_err(db_err)?;
         let source = cdb::Source { step_id: &r.step.id, seq, ran_at: e.ran_at };
         stored.extend(corelens_collect::tables::rows_for_step(&r.step, &rows).into_iter().map(|n| (source, n)));
     }
     corelens_collect::tables::across_commands(&mut stored, |s| s.step_id);
     for (source, n) in &stored {
-        cdb::write_row(&conn, run_id, &device_id, *source, n).map_err(db_err)?;
+        cdb::write_row(conn, run_id, &device_id, *source, n).map_err(db_err)?;
     }
-    conn.commit().map_err(db_err)?;
     Ok(commands)
+}
+
+/// A finished collection run written from device runs already in hand
+/// (`corelens_collect::reply::device_run_from_replies` over a simulated
+/// network's replies), the way a collection writes one: the run, each
+/// device with its capabilities, its command log, its rows with the line
+/// and the time each rests on, then the topology and its links. Tests that
+/// need a run in the database get one with no sidecar and no device.
+#[cfg(test)]
+pub(crate) fn write_offline_run(conn: &rusqlite::Connection, project_id: &str, devices: &[DeviceRun]) -> CmdResult<String> {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run_id = format!("col-offline-{}-{}", crate::db::now_ms(), RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let seed = devices.iter().map(|d| d.host.as_str()).collect::<Vec<_>>().join(", ");
+    cdb::open_run(conn, &run_id, project_id, &seed, false, None, "import").map_err(db_err)?;
+    for d in devices {
+        persist_device_in(conn, &run_id, d, None, &[])?;
+    }
+    cdb::finish_run(conn, &run_id, "finished").map_err(db_err)?;
+    store_topology(conn, &run_id, None)?;
+    Ok(run_id)
 }
 
 fn split_targets(text: &str) -> Vec<String> {
@@ -964,8 +1012,17 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
     send(CollectionEvent::Finished { run_id: run_id2, devices, failed, cancelled, not_visited: left.not_followed.len(), device_limit: left.device_limit });
 }
 
+/// The OSes a run reads through their own API rather than over SSH. The
+/// API login is what the FortiOS collector sends as its token, and it asks
+/// a FortiGate's policy and objects with it; their `show` commands are then
+/// not also sent over SSH, so those tables are filled once.
+fn read_through_api(api_login: Option<&corelens_collect::api::ApiLogin>) -> std::collections::BTreeSet<String> {
+    api_login.map(|_| "fortios".to_string()).into_iter().collect()
+}
+
 #[tauri::command]
 pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input: CollectionInput, credentials: Option<CredentialInput>, backup: Option<CredentialInput>) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Collection)?;
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, &input.project_id)?;
     state.limiter.allow(crate::ratelimit::Job::Crawl)?;
@@ -1092,6 +1149,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
         engine: Some(rust_engine(&app)?),
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
+        api: read_through_api(api_login.as_ref()),
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.
@@ -1206,7 +1264,7 @@ pub fn collection_raw(state: State<'_, AppState>, run_id: String, raw_ref: Strin
         let project = cdb::run_project(&conn, &run_id).map_err(db_err)?.ok_or("That collection run no longer exists.")?;
         cdb::list_runs(&conn, &project).map_err(db_err)?.into_iter().find(|r| r.id == run_id).and_then(|r| r.diagnostic_dir)
     };
-    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project keep theirs.".into()) };
+    let Some(dir) = dir else { return Err("This run's replies are no longer kept: only the newest runs of a project, and those pinned, keep theirs.".into()) };
     let path = Path::new(&dir).join(&raw_ref);
     std::fs::read_to_string(&path).map_err(|e| format!("That reply could not be read: {e}"))
 }
@@ -1214,7 +1272,7 @@ pub fn collection_raw(state: State<'_, AppState>, run_id: String, raw_ref: Strin
 /// A reply reference is `<host>/<NNN-command>.txt`, as
 /// `persist_device` writes it; anything that could leave the run's folder
 /// — `..`, a leading `/`, a backslash, a `:` (a Windows drive) — is refused.
-fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
+pub(crate) fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
     !(raw_ref.is_empty() || raw_ref.contains("..") || raw_ref.starts_with('/') || raw_ref.contains('\\') || raw_ref.contains(':'))
 }
 
@@ -1588,6 +1646,9 @@ mod tests {
             sessions: Arc::new(crate::terminal::Sessions::default()),
             export_targets: crate::commands::ExportTargets::default(),
             open_project: Mutex::new(Some("p1".into())),
+            open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
         };
         let step = corelens_catalog::Step { id: "show_running_config".into(), cmd: "show running-config".into(), gate: "always".into(), because: vec![], parser: "raw".into(), feeds: vec!["raw_config".into()], weight: corelens_catalog::Weight::Heavy, timeout: 60, verified: corelens_catalog::Verified::Docs, context: None, scope: None };
         let raw = "hostname SW1\nusername admin privilege 15 secret 0 not-a-real-password\nsnmp-server community fake-community-string RO\n";
@@ -1767,6 +1828,27 @@ mod tests {
         assert_eq!(stored["leftOut"]["notFollowed"][1]["reason"], "more than 1 hop(s) from a seed");
     }
 
+    /// A link the project's engineer entered by hand, kept as a project
+    /// setting, is drawn over what CDP said on that port whenever the run's
+    /// topology is built, and is marked as entered by hand; a setting that
+    /// is not a list of links is ignored rather than failing the build.
+    #[test]
+    fn a_project_s_hand_entered_links_are_part_of_its_topology() {
+        let (_kept, conn) = collected("manual");
+        crate::db::set_project_setting(&conn, "p1", "manualLinks", Some(r#"[{"a":"SW-A","aPort":"Gi1/0/1","b":"SW-B","bPort":"Gi1/0/9"}]"#)).unwrap();
+        let built = super::store_topology(&conn, "col-1", None).unwrap();
+        let manual: Vec<&corelens_topology::Link> = built.graph.links.iter().filter(|l| l.kind == corelens_topology::LinkKind::Manual).collect();
+        assert_eq!(manual.len(), 1, "{:#?}", built.graph.links);
+        let ports = [manual[0].a.port.clone(), manual[0].b.port.clone()];
+        assert!(ports.contains(&Some("GigabitEthernet1/0/1".into())) && ports.contains(&Some("GigabitEthernet1/0/9".into())), "{ports:?}");
+        let sw_a = built.graph.nodes.iter().find(|n| n.name == "SW-A").map(|n| n.id.clone()).unwrap();
+        assert!(!built.graph.links.iter().any(|l| l.kind == corelens_topology::LinkKind::Cdp && [&l.a, &l.b].iter().any(|e| e.node == sw_a && e.port.as_deref() == Some("GigabitEthernet1/0/1"))), "the CDP link on SW-A Gi1/0/1 gives way: {:#?}", built.graph.links);
+        crate::db::set_project_setting(&conn, "p1", "manualLinks", Some("not a list")).unwrap();
+        crate::db::set_project_setting(&conn, "p1", "linkDescriptionPattern", Some("^TO (?P<device>\\S+) (?P<port>\\S+)")).unwrap();
+        let built = super::store_topology(&conn, "col-1", None).unwrap();
+        assert!(built.graph.links.iter().all(|l| l.kind != corelens_topology::LinkKind::Manual));
+    }
+
     #[test]
     fn a_bundled_sidecar_is_found_and_an_intel_mac_is_told_why_it_cannot_run_it() {
         // A folder that removes itself, whichever assertion below fails.
@@ -1850,6 +1932,192 @@ mod tests {
         let got: Vec<String> = capture_files(&dir).into_iter().map(|(s, _)| s).collect();
         assert_eq!(got, vec!["show-ip-arp", "show-version"]);
     }
+
+    /// One table row with its columns as the collection stores them.
+    fn stored(table: &str, cols: &[(&str, &str)]) -> corelens_collect::tables::Normalised {
+        corelens_collect::tables::Normalised { table: table.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    }
+
+    /// A routed core stored as a finished collection run: ACC1 is the
+    /// gateway for 192.0.2.0/24 and has two equal-cost OSPF routes to
+    /// 203.0.113.0/24, out Gi1/0/49 to CORE1 and out Gi1/0/50 to CORE2,
+    /// both reaching DC1.
+    fn routed_state() -> AppState {
+        use std::sync::{Arc, Mutex};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        cdb::open_run(&conn, "run-r", "p1", "192.0.2.1", false, None, "live").unwrap();
+        use corelens_collect::tables::Normalised;
+        fn addr(i: &str, ip: &str, len: &str) -> Normalised {
+            stored("ip_address", &[("interface", i), ("ip", ip), ("prefixlen", len)])
+        }
+        fn route(p: &str, len: &str, proto: &str, nh: &str, i: &str) -> Normalised {
+            let mut cols = vec![("prefix", p), ("mask", len), ("proto", proto), ("interface", i)];
+            if !nh.is_empty() {
+                cols.push(("next_hop", nh));
+            }
+            stored("route", &cols)
+        }
+        fn cdp(local: &str, name: &str, port: &str) -> Normalised {
+            stored("neighbor", &[("local_if", local), ("rem_sysname", name), ("rem_port_id", port), ("proto", "cdp")])
+        }
+        let arp = |ip: &str, mac: &str, i: &str| stored("arp", &[("ip", ip), ("mac", mac), ("interface", i)]);
+        #[allow(clippy::too_many_arguments)] // one core router's addressing, as the scenario lays it out
+        fn core(
+            name: &str,
+            up: &str,
+            up_net: &str,
+            acc: &str,
+            acc_port: &str,
+            down: &str,
+            down_net: &str,
+            dc: &str,
+            dc_port: &str,
+            mac: &str,
+        ) -> Vec<Normalised> {
+            let serial = format!("FAKE{name}");
+            vec![
+                stored("device", &[("hostname", name), ("serial", &serial)]),
+                stored("interface", &[("name", "Gi1/1"), ("mac", mac)]),
+                addr("Gi1/1", up, "30"),
+                addr("Gi1/2", down, "30"),
+                route(up_net, "30", "C", "", "Gi1/1"),
+                route(down_net, "30", "C", "", "Gi1/2"),
+                route("203.0.113.0", "24", "O", dc, "Gi1/2"),
+                route("192.0.2.0", "24", "O", acc, "Gi1/1"),
+                cdp("Gi1/1", "ACC1", acc_port),
+                cdp("Gi1/2", "DC1", dc_port),
+            ]
+        }
+        let devices: Vec<(&str, &str, &str, &str, Vec<Normalised>)> = vec![
+            (
+                "dev-acc1",
+                "192.0.2.1",
+                "l3_switch",
+                "cisco_ios",
+                vec![
+                    stored("device", &[("hostname", "ACC1"), ("serial", "FAKEACC1")]),
+                    stored("interface", &[("name", "Gi1/0/3")]),
+                    addr("Vlan10", "192.0.2.1", "24"),
+                    addr("Gi1/0/49", "198.51.100.1", "30"),
+                    addr("Gi1/0/50", "198.51.100.5", "30"),
+                    route("192.0.2.0", "24", "C", "", "Vlan10"),
+                    route("198.51.100.0", "30", "C", "", "Gi1/0/49"),
+                    route("198.51.100.4", "30", "C", "", "Gi1/0/50"),
+                    route("203.0.113.0", "24", "O", "198.51.100.2", "Gi1/0/49"),
+                    route("203.0.113.0", "24", "O", "198.51.100.6", "Gi1/0/50"),
+                    arp("192.0.2.50", "0000.0000.5001", "Vlan10"),
+                    arp("198.51.100.2", "0000.0000.c101", "Gi1/0/49"),
+                    arp("198.51.100.6", "0000.0000.c201", "Gi1/0/50"),
+                    stored("mac_table", &[("vlan", "10"), ("mac", "0000.0000.5001"), ("interface", "Gi1/0/5"), ("type", "DYNAMIC")]),
+                    cdp("Gi1/0/49", "CORE1", "Gi1/1"),
+                    cdp("Gi1/0/50", "CORE2", "Gi1/1"),
+                ],
+            ),
+            ("dev-core1", "198.51.100.2", "router", "cisco_ios", core("CORE1", "198.51.100.2", "198.51.100.0", "198.51.100.1", "Gi1/0/49", "198.51.100.9", "198.51.100.8", "198.51.100.10", "Gi0/1", "0000.0000.c101")),
+            ("dev-core2", "198.51.100.6", "router", "cisco_ios", core("CORE2", "198.51.100.6", "198.51.100.4", "198.51.100.5", "Gi1/0/50", "198.51.100.13", "198.51.100.12", "198.51.100.14", "Gi0/2", "0000.0000.c201")),
+            (
+                "dev-dc1",
+                "198.51.100.10",
+                "l3_switch",
+                "cisco_nxos",
+                vec![
+                    stored("device", &[("hostname", "DC1"), ("serial", "FAKEDC1")]),
+                    addr("Vlan20", "203.0.113.1", "24"),
+                    addr("Eth1/1", "198.51.100.10", "30"),
+                    addr("Eth1/2", "198.51.100.14", "30"),
+                    route("203.0.113.0", "24", "direct", "", "Vlan20"),
+                    route("198.51.100.8", "30", "direct", "", "Eth1/1"),
+                    route("198.51.100.12", "30", "direct", "", "Eth1/2"),
+                    route("192.0.2.0", "24", "ospf-1", "198.51.100.9", "Eth1/1"),
+                    route("192.0.2.0", "24", "ospf-1", "198.51.100.13", "Eth1/2"),
+                    arp("203.0.113.50", "0000.0000.5002", "Vlan20"),
+                    stored("mac_table", &[("vlan", "20"), ("mac", "0000.0000.5002"), ("interface", "Eth1/10"), ("type", "DYNAMIC")]),
+                ],
+            ),
+        ];
+        for (dev, host, role, os, rows) in &devices {
+            let name = rows.iter().find(|r| r.table == "device").and_then(|r| r.columns.get("hostname")).unwrap().clone();
+            cdb::write_device(&conn, "run-r", dev, host, Some(os), Some(role), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
+            for r in rows {
+                cdb::write_row(&conn, "run-r", dev, "show_collected", r).unwrap();
+            }
+        }
+        cdb::finish_run(&conn, "run-r", "finished").unwrap();
+        let (engine, _rx) = corelens_probe::Engine::new(1);
+        crate::AppState {
+            engine,
+            db: Mutex::new(conn),
+            session_id: Mutex::new(None),
+            project_id: Mutex::new(None),
+            jobs: Arc::new(crate::jobs::Jobs::default()),
+            vault_key: Mutex::new(None),
+            limiter: crate::ratelimit::RateLimiter::default(),
+            sessions: Arc::new(crate::terminal::Sessions::default()),
+            export_targets: crate::commands::ExportTargets::default(),
+            open_project: Mutex::new(Some("p1".into())),
+            open_workspace: Mutex::new(None),
+            ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
+            licence: Arc::new(crate::licence::Licensing::permitting()),
+        }
+    }
+
+    /// The routers of each forward path of a `trace_path` answer, sorted,
+    /// and the forward trace's warnings.
+    fn legs(answer: &str) -> (Vec<Vec<String>>, Vec<String>) {
+        let v: Value = serde_json::from_str(answer).unwrap();
+        let f = &v["trace"]["forward"];
+        let mut paths: Vec<Vec<String>> = f["paths"].as_array().unwrap().iter().map(|p| p["hops"].as_array().unwrap().iter().map(|h| h["device"].as_str().unwrap().to_string()).collect()).collect();
+        paths.sort();
+        let warnings = f["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
+        (paths, warnings)
+    }
+
+    /// An assistant marks ACC1's routed port towards CORE1 down: the trace
+    /// leaves by the other equal-cost leg only, and says that a what-if over
+    /// collected routes approximates how the network would reconverge.
+    #[test]
+    fn the_assistants_trace_takes_a_routed_interface_down_and_says_it_approximates() {
+        let state = routed_state();
+        let (both, _) = legs(&path_tool(&state, "p1", &json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r" })).unwrap());
+        assert_eq!(both, vec![vec!["ACC1", "CORE1", "DC1"], vec!["ACC1", "CORE2", "DC1"]]);
+        let args = json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r", "down_links": [{ "target": "ACC1", "interface": "GigabitEthernet1/0/49" }] });
+        let (one, warnings) = legs(&path_tool(&state, "p1", &args).unwrap());
+        assert_eq!(one, vec![vec!["ACC1", "CORE2", "DC1"]]);
+        assert!(warnings.iter().any(|w| w.contains("approximates how the network would reconverge")), "{warnings:?}");
+        // A device marked down by its name, likewise.
+        let args = json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r", "down_devices": ["core2"] });
+        let (one, _) = legs(&path_tool(&state, "p1", &args).unwrap());
+        assert_eq!(one, vec![vec!["ACC1", "CORE1", "DC1"]]);
+    }
+
+    /// A device or an interface the run does not know is refused, naming
+    /// the ones it could have meant, rather than traced as if nothing were
+    /// down.
+    #[test]
+    fn an_unknown_device_or_interface_marked_down_is_refused_with_candidates() {
+        let state = routed_state();
+        let ask = |extra: Value| {
+            let mut args = json!({ "from": "192.0.2.50", "to": "203.0.113.50", "run_id": "run-r" });
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            path_tool(&state, "p1", &args)
+        };
+        let e = ask(json!({ "down_devices": ["CORE3"] })).unwrap_err();
+        assert!(e.contains("CORE3") && e.contains("CORE1") && e.contains("CORE2"), "{e}");
+        let e = ask(json!({ "down_links": [{ "target": "CORE9", "interface": "Gi1/1" }] })).unwrap_err();
+        assert!(e.contains("CORE9") && e.contains("CORE1") && e.contains("CORE2"), "{e}");
+        let e = ask(json!({ "down_links": [{ "target": "ACC1", "interface": "Gi1/0/51" }] })).unwrap_err();
+        assert!(e.contains("Gi1/0/51") && e.contains("Gi1/0/49") && e.contains("Gi1/0/50") && !e.contains("Eth1/1"), "{e}");
+        // A port only the interface table lists is offered as the device
+        // writes it, not in the form ports are compared in.
+        let e = ask(json!({ "down_links": [{ "target": "ACC1", "interface": "Gi1/0/33" }] })).unwrap_err();
+        let offered: Vec<&str> = e.rsplit_once("It could be: ").unwrap().1.trim_end_matches('.').split(", ").collect();
+        assert!(offered.contains(&"Gi1/0/3") && !e.to_ascii_lowercase().contains("gigabitethernet"), "{e}");
+        let e = ask(json!({ "down_links": [{ "target": "ACC1" }] })).unwrap_err();
+        assert!(e.contains("interface"), "{e}");
+        let e = ask(json!({ "down_devices": "CORE1" })).unwrap_err();
+        assert!(e.contains("down_devices"), "{e}");
+    }
 }
 
 // ------------------------------------------------------------------- diff
@@ -1859,16 +2127,16 @@ mod tests {
 /// matched by serial and MAC rather than by the address each run reached.
 #[tauri::command(async)]
 pub fn collection_diff(state: State<'_, AppState>, before: String, after: String) -> CmdResult<corelens_topology::diff::RunDiff> {
-    let (bi, ai) = {
+    let (bi, ai, opts) = {
         let conn = state.db.lock().map_err(db_err)?;
         let bp = cdb::run_project(&conn, before.trim()).map_err(db_err)?.ok_or("The earlier run no longer exists.")?;
         let ap = cdb::run_project(&conn, after.trim()).map_err(db_err)?.ok_or("That run no longer exists.")?;
         if bp != ap {
             return Err("Those two runs belong to different projects.".into());
         }
-        (cdb::topology_input(&conn, before.trim()).map_err(db_err)?, cdb::topology_input(&conn, after.trim()).map_err(db_err)?)
+        (cdb::topology_input(&conn, before.trim()).map_err(db_err)?, cdb::topology_input(&conn, after.trim()).map_err(db_err)?, topology_options(&conn, &ap))
     };
-    let (gb, ga) = (corelens_topology::build(&bi), corelens_topology::build(&ai));
+    let (gb, ga) = (corelens_topology::build_with(&bi, &opts), corelens_topology::build_with(&ai, &opts));
     Ok(corelens_topology::diff::diff(corelens_topology::diff::Side { graph: &gb, devices: &bi }, corelens_topology::diff::Side { graph: &ga, devices: &ai }))
 }
 
@@ -1908,14 +2176,15 @@ fn check_path_request(r: &corelens_path::Request) -> CmdResult<()> {
 
 /// The model of one run: its devices, and the graph P2 builds from them.
 pub(crate) fn path_model(state: &AppState, run_id: &str) -> CmdResult<corelens_path::Net> {
-    let input = {
+    let (input, opts) = {
         let conn = state.db.lock().map_err(db_err)?;
-        cdb::topology_input(&conn, run_id).map_err(db_err)?
+        let opts = cdb::run_project(&conn, run_id).map_err(db_err)?.map(|p| topology_options(&conn, &p)).unwrap_or_default();
+        (cdb::topology_input(&conn, run_id).map_err(db_err)?, opts)
     };
     if input.is_empty() {
         return Err("That collection run reached no device, so there is nothing to trace over.".into());
     }
-    let graph = corelens_topology::build(&input);
+    let graph = corelens_topology::build_with(&input, &opts);
     Ok(corelens_path::Net::build(&input, &graph))
 }
 
@@ -1937,6 +2206,8 @@ pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> Cmd
         vrf: text("vrf"),
         protocol: text("protocol"),
         port: args.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+        down_devices: down_devices(args)?,
+        down_links: down_links(args)?,
         ..Default::default()
     };
     check_path_request(&request)?;
@@ -1952,8 +2223,107 @@ pub(crate) fn path_tool(state: &AppState, project_id: &str, args: &Value) -> Cmd
         None => newest_run(state, project_id)?.ok_or("The open project has no collection run to trace over. The engineer collects first (Discover → Collect).")?,
     };
     let net = path_model(state, &run_id)?;
+    known_down(&net, &run_id, &request)?;
     let outcome = corelens_path::run(&net, &request);
     serde_json::to_string_pretty(&serde_json::json!({ "run": run_id, "trace": outcome })).map_err(|e| e.to_string())
+}
+
+/// `down_devices` as `trace_path` takes it: device names or addresses.
+fn down_devices(args: &Value) -> CmdResult<Vec<String>> {
+    match args.get("down_devices") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(all)) => all
+            .iter()
+            .map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "down_devices takes device names: each one a name or an address.".to_string()))
+            .collect(),
+        Some(_) => Err("down_devices takes a list of device names.".into()),
+    }
+}
+
+/// `down_links` as `trace_path` takes it: each a device (`target`) and one
+/// of its interfaces.
+fn down_links(args: &Value) -> CmdResult<Vec<corelens_path::walk::DownLink>> {
+    let Some(given) = args.get("down_links").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let all = given.as_array().ok_or("down_links takes a list of links, each {target, interface}.")?;
+    all.iter()
+        .map(|v| {
+            let field = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            Ok(corelens_path::walk::DownLink {
+                device: field("target").ok_or("Each of down_links names its device as target.")?,
+                interface: field("interface").ok_or("Each of down_links names the device's interface as interface.")?,
+            })
+        })
+        .collect()
+}
+
+/// Every device and interface a request marks down is one the run holds.
+/// One it does not is refused, naming those it could have meant, so a
+/// misspelt name is never traced as if nothing were down.
+fn known_down(net: &corelens_path::Net, run_id: &str, request: &corelens_path::Request) -> CmdResult<()> {
+    let device = |asked: &str| -> CmdResult<usize> {
+        net.find_box(asked).ok_or_else(|| {
+            let names: Vec<String> = net.boxes.iter().map(|b| b.name.clone()).collect();
+            format!("\"{asked}\" is not a device of collection run {run_id}, so it cannot be marked down. It could be: {}.", likest(asked, names, str::to_ascii_lowercase).join(", "))
+        })
+    };
+    for d in &request.down_devices {
+        device(d)?;
+    }
+    for l in &request.down_links {
+        let b = device(&l.device)?;
+        let ports = interfaces_of(net, b);
+        if !ports.is_empty() && !ports.contains_key(&corelens_topology::ifname::key(&l.interface)) {
+            return Err(format!(
+                "{} has no interface \"{}\" in collection run {run_id}, so it cannot be marked down. It could be: {}.",
+                net.boxes[b].name,
+                l.interface.trim(),
+                likest(&l.interface, ports.into_values().collect(), corelens_topology::ifname::key).join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The interfaces the run knows a device by, keyed as ports are compared,
+/// each named as the device writes it where a row did.
+fn interfaces_of(net: &corelens_path::Net, b: usize) -> std::collections::BTreeMap<String, String> {
+    use corelens_topology::ifname::key;
+    let mut out = std::collections::BTreeMap::new();
+    let bx = &net.boxes[b];
+    let mut named = |name: &str| {
+        if !name.trim().is_empty() {
+            out.entry(key(name)).or_insert_with(|| name.trim().to_string());
+        }
+    };
+    for a in &bx.addrs {
+        named(a.iface.as_deref().unwrap_or(""));
+    }
+    for r in bx.routes.iter().chain(&bx.fib) {
+        for h in &r.next_hops {
+            named(h.iface.as_deref().unwrap_or(""));
+        }
+    }
+    for c in &net.cables {
+        let ports = if c.a == bx.node_id { &c.a_ports } else if c.b == bx.node_id { &c.b_ports } else { continue };
+        for (_, name) in ports {
+            named(name);
+        }
+    }
+    for k in &bx.ifaces {
+        out.entry(k.clone()).or_insert_with(|| bx.iface_names.get(k).cloned().unwrap_or_else(|| k.clone()));
+    }
+    out
+}
+
+/// At most ten of `all`, the most like `asked` first: by the length of the
+/// start they share once both are put in the form `norm` gives.
+fn likest(asked: &str, mut all: Vec<String>, norm: impl Fn(&str) -> String) -> Vec<String> {
+    let a = norm(asked.trim());
+    let shared = |n: &str| a.chars().zip(norm(n).chars()).take_while(|(x, y)| x == y).count();
+    all.sort_by(|x, y| shared(y).cmp(&shared(x)).then_with(|| x.cmp(y)));
+    all.dedup();
+    all.truncate(10);
+    all
 }
 
 /// The modeled path over a collection run — the way there,
@@ -2060,6 +2430,9 @@ fn evidence(a: &corelens_collect::live::LiveAnswer) -> corelens_path::compare::L
 /// `Sidecar::run` is the one every collection command passes.
 #[tauri::command]
 pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: PathLiveInput, credentials: Option<CredentialInput>) -> CmdResult<LiveReport> {
+    // It logs into every device on the path: refused while read-only,
+    // before any login is read or any device is dialled.
+    crate::licence::permit(&state, crate::licence::Action::LivePath)?;
     state.limiter.allow(crate::ratelimit::Job::LivePath)?;
     check_path_request(&input.request)?;
     let net = path_model(&state, input.run_id.trim())?;
@@ -2197,6 +2570,18 @@ pub fn collection_topology(state: State<'_, AppState>, run_id: String, options: 
     store_topology(&conn, &run_id, options)
 }
 
+/// What the project's engineer added to discovery: the pattern that reads
+/// links from interface descriptions, and the links entered by hand. A
+/// stored value that does not read is left out, not an error: the build
+/// goes on with discovery alone.
+pub(crate) fn topology_options(conn: &rusqlite::Connection, project: &str) -> corelens_topology::BuildOptions {
+    let settings = crate::db::project_settings(conn, project).unwrap_or_default();
+    corelens_topology::BuildOptions {
+        description_pattern: settings.get("linkDescriptionPattern").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        manual_links: settings.get("manualLinks").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default(),
+    }
+}
+
 /// Whether a view is the whole run as it is drawn by default: nothing
 /// narrowed to a VLAN or a VRF, no link left out for its confidence,
 /// placeholders in, bundles and stacks folded.
@@ -2231,7 +2616,7 @@ pub(crate) fn store_topology(conn: &rusqlite::Connection, run_id: &str, options:
     if input.is_empty() {
         return Err("That run reached no device, so there is nothing to draw.".into());
     }
-    let graph = corelens_topology::build(&input);
+    let graph = corelens_topology::build_with(&input, &topology_options(conn, &project));
     cdb::write_topology(conn, run_id, &graph).map_err(db_err)?;
     let left_out = cdb::left_out(conn, run_id).map_err(db_err)?;
     let view = corelens_topology::crawl_view::view_with(&graph, &options);
@@ -2274,4 +2659,144 @@ pub(crate) fn store_topology(conn: &rusqlite::Connection, run_id: &str, options:
         crate::db::close_crawl_run(conn, &crawl_run_id, if cancelled { "cancelled" } else { "complete" }, &summary.to_string()).map_err(db_err)?;
     }
     Ok(TopologyBuilt { crawl_run_id, devices: view.devices, not_visited: view.not_visited, graph, left_out })
+}
+
+/// A run written for tests from the simulated campus's replies, with no
+/// sidecar and no device, reads back as a collected run does.
+#[cfg(test)]
+mod offline_run_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    const RAN_AT: u64 = 1_767_225_600_000;
+
+    fn campus_runs() -> Vec<DeviceRun> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        net.devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+                corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, RAN_AT + i as u64 * 1000)
+            })
+            .collect()
+    }
+
+    fn database(name: &str) -> (PathBuf, rusqlite::Connection) {
+        let dir = std::env::temp_dir().join(format!("cv-{name}-{}-{}", std::process::id(), crate::db::now_ms()));
+        let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
+        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        (dir, conn)
+    }
+
+    #[test]
+    fn every_row_of_an_offline_run_says_when_its_reply_was_read() {
+        let (dir, conn) = database("offline-run");
+        let runs = campus_runs();
+        let run_id = write_offline_run(&conn, "p1", &runs).unwrap();
+
+        let listed = cdb::list_runs(&conn, "p1").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].id.as_str(), listed[0].devices, listed[0].status.as_str()), (run_id.as_str(), 7, "finished"));
+        let devices = cdb::list_devices(&conn, &run_id).unwrap();
+        let core = devices.iter().find(|d| d.prompt == "CORE-1#").unwrap();
+        assert!(core.caps.iter().any(|c| c == "ospf"), "the capability probes were read: {:?}", core.caps);
+        assert!(!cdb::list_log(&conn, &run_id, Some(&core.device_id)).unwrap().is_empty());
+
+        let mut tables = 0;
+        for (table, _) in cdb::TABLES {
+            let rows = cdb::read_table(&conn, &run_id, table, None).unwrap();
+            if !rows.is_empty() {
+                tables += 1;
+            }
+            for r in &rows {
+                assert!(r.get("_ran_at").and_then(serde_json::Value::as_i64).is_some_and(|t| t >= RAN_AT as i64), "{table}: {r}");
+                assert!(r.get("_seq").is_some() && r.get("_cmd").is_some(), "{table}: {r}");
+            }
+        }
+        for table in ["device", "interface", "neighbor", "route", "routing_neighbor", "stp", "trunk", "lag", "fhrp"] {
+            assert!(!cdb::read_table(&conn, &run_id, table, None).unwrap().is_empty(), "the campus has {table} rows");
+        }
+        assert!(tables >= 9);
+        let links: i64 = conn.query_row("SELECT COUNT(*) FROM d_link WHERE run_id = ?1", [&run_id], |r| r.get(0)).unwrap();
+        assert!(links >= 10, "the campus's cables: {links}");
+
+        // Every row the builder reads finds its command and time in the side index.
+        let times = cdb::run_times(&conn, &run_id).unwrap();
+        let input = cdb::topology_input(&conn, &run_id).unwrap();
+        assert_eq!(input.len(), 7);
+        for d in &input {
+            let i = runs.iter().position(|r| device_id_of(&r.host) == d.device_id).unwrap();
+            for (table, rows) in &d.tables {
+                for row in rows {
+                    let ran = times.get(&(d.device_id.clone(), cdb::reply_of(row))).unwrap_or_else(|| panic!("{} {table}: no time for {}", d.device_id, row.command));
+                    assert_eq!(ran.at, (RAN_AT + i as u64 * 1000) as i64);
+                    assert!(ran.cmd.starts_with("show "), "{}", ran.cmd);
+                }
+            }
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_row_with_a_time_and_no_log_line_is_cited_by_its_step() {
+        let (dir, conn) = database("run-times");
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_device(&conn, "run-1", "r1", "192.0.2.1", Some("cisco_ios"), None, &[], "", "R1#", None, &[], None, &[], None).unwrap();
+        let row = corelens_collect::tables::normalise("device", &serde_json::json!({"hostname": "R1"}));
+        cdb::write_row(&conn, "run-1", "r1", cdb::Source { step_id: "show_version", seq: 0, ran_at: Some(42) }, &row).unwrap();
+        // A row with neither a log line nor a time has nothing to cite.
+        cdb::write_row(&conn, "run-1", "r1", "show_inventory", &row).unwrap();
+        let times = cdb::run_times(&conn, "run-1").unwrap();
+        assert_eq!(times.get(&("r1".into(), cdb::Reply::Step("show_version".into()))), Some(&cdb::RanAt { cmd: "show_version".into(), at: 42 }));
+        assert_eq!(times.len(), 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_sent_once_per_vrf_cites_each_row_by_its_own_reply() {
+        let (dir, conn) = database("run-times-vrf");
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_device(&conn, "run-1", "r1", "192.0.2.1", Some("cisco_ios"), None, &[], "", "R1#", None, &[], None, &[], None).unwrap();
+        let line = |seq: i64, vrf: &str, status: &str, at: i64| cdb::LogEntry {
+            device_id: "r1".into(),
+            seq,
+            step_id: "show_ip_route_vrf".into(),
+            cmd: format!("show ip route vrf {vrf}"),
+            kind: "command".into(),
+            context_kind: Some("vrf".into()),
+            context_name: Some(vrf.into()),
+            gate: "cap.vrf".into(),
+            parser: "textfsm:x".into(),
+            feeds: vec!["route".into()],
+            status: status.into(),
+            duration_ms: 1,
+            rows: 0,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: Some(at),
+        };
+        // VRF A's reply was read; VRF B's, later, timed out.
+        cdb::write_log(&conn, "run-1", "r1", 10, &line(10, "A", "ok", 1_000)).unwrap();
+        cdb::write_log(&conn, "run-1", "r1", 11, &line(11, "B", "timeout", 2_000)).unwrap();
+        let route = corelens_collect::tables::normalise("route", &serde_json::json!({"protocol": "C", "network": "192.0.2.0", "prefix_length": "24", "vrf": "A"}));
+        cdb::write_row(&conn, "run-1", "r1", cdb::Source { step_id: "show_ip_route_vrf", seq: 10, ran_at: None }, &route).unwrap();
+
+        let times = cdb::run_times(&conn, "run-1").unwrap();
+        let input = cdb::topology_input(&conn, "run-1").unwrap();
+        let row = &input[0].tables["route"][0];
+        let ran = times.get(&("r1".into(), cdb::reply_of(row))).expect("the row is cited");
+        assert_eq!(ran, &cdb::RanAt { cmd: "show ip route vrf A".into(), at: 1_000 }, "the row came from VRF A's reply");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

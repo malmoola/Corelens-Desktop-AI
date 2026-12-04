@@ -13,13 +13,12 @@ async fn a_save_approved_after_the_running_configuration_moved_writes_nothing() 
     let (_, c) = lab.propose_and(description_on_spare(), all).await;
     assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
     let startup = lab.dev.startup();
-    let (saved, id) = tokio::join!(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep the label" })), async {
-        let c = lab.pending().await;
+    let (saved, id) = lab.when_shown(lab.call("propose_save_config", json!({ "target": "SW1", "reason": "keep the label" })), |c| {
         assert!(c.targets[0].predicted.iter().any(|d| d.text.contains("LAB-PORT")), "{:?}", c.targets[0].predicted);
         lab.dev.edit_running("ntp server 192.0.2.123");
         decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap();
         c.id
-    });
+    }).await;
     assert_eq!(lab.dev.startup(), startup, "nothing was written: {}", saved.text);
     assert!(!lab.dev.asked().iter().any(|a| a == "write memory"), "{:?}", lab.dev.asked());
     let t = &lab.stored(&id).targets[0];

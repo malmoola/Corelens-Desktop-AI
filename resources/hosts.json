@@ -1,0 +1,142 @@
+{
+  "about": "Every host Corelens Desktop AI can contact, in three classes. Fixed hosts are written into the application and are listed by name. Hosts built at run time come from what the person types or what a crawl finds: they are described, not enumerated, because no list could name them. Ignored names appear in the source but are never contacted: namespaces, links a person opens in their own browser, text from devices' output, and names reserved for examples and tests. A test scans the source for host names written as addresses (scheme://host) or as a quoted name with a common top-level domain, and fails on one that no entry here classes.",
+  "fixed": [
+    {
+      "hosts": ["updates.ritajit.com"],
+      "what": "The update check: one request for the file that names the newest release and its signatures.",
+      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default). The Mac App Store edition has no update check.",
+      "files": ["src-tauri/src/updater.rs", "src-tauri/tauri.conf.json"]
+    },
+    {
+      "hosts": ["api.github.com"],
+      "what": "The download of an installer, kept by the publisher as a release asset on GitHub.",
+      "when": "Only when the person chooses to install an update the check found.",
+      "files": ["src-tauri/src/updater.rs"]
+    },
+    {
+      "hosts": ["*.githubusercontent.com"],
+      "what": "Where GitHub hands that download on to (for example objects.githubusercontent.com).",
+      "when": "Only during the installer's download, after api.github.com redirects it.",
+      "files": ["src-tauri/src/updater.rs"]
+    },
+    {
+      "hosts": ["api.anthropic.com"],
+      "what": "The assistant's chat, its model list and its connection test, with Anthropic as the provider.",
+      "when": "Only when Anthropic is the chosen provider, its key has been given and the person has agreed to send questions there. Never while Local only is on.",
+      "files": ["src-tauri/src/ai/anthropic.rs"]
+    },
+    {
+      "hosts": ["api.openai.com"],
+      "what": "The assistant's chat, its model list and its connection test, with OpenAI as the provider at its default address.",
+      "when": "Only when OpenAI is the chosen provider, its key has been given and the person has agreed to send questions there. Never while Local only is on.",
+      "files": ["src-tauri/src/ai/openai.rs", "src/lib/aiConsent.ts"]
+    },
+    {
+      "hosts": ["api.meraki.com"],
+      "what": "Meraki's Dashboard API, read-only: every request is a GET.",
+      "when": "Only when the person starts it from the Meraki tab, with the person's own API key.",
+      "files": ["crates/corelens-meraki/src/lib.rs", "crates/corelens-meraki/src/http.rs"]
+    },
+    {
+      "hosts": ["reactflow.dev"],
+      "what": "React Flow's site, the link in the credit at the canvas's top-left corner. It is handed to the system's browser; the application itself requests nothing from it.",
+      "when": "Only when the person clicks the attribution.",
+      "files": ["src/lib/externalLink.ts"]
+    },
+    {
+      "hosts": ["localhost", "127.0.0.1", "::1"],
+      "what": "This computer. Ollama's default address is http://localhost:11434; nothing sent there leaves the machine.",
+      "when": "When Ollama is the chosen provider at its default address. Development builds also load the interface from a local development server.",
+      "files": ["src-tauri/src/ai/ollama.rs", "src-tauri/src/ai/provider.rs"]
+    }
+  ],
+  "runtime": [
+    {
+      "hosts": ["*.snowflakecomputing.com"],
+      "what": "Snowflake Cortex: the address is built from the account the person types in Settings, as https://<account>.snowflakecomputing.com.",
+      "when": "Only when Snowflake is the chosen provider and the person has agreed to send questions there. Never while Local only is on."
+    },
+    {
+      "hosts": ["*.azure.com", "*.azure.us"],
+      "what": "An OpenAI-compatible service at the address the person types in Settings, such as an Azure OpenAI resource (<resource>.openai.azure.com), or any other address the person gives.",
+      "when": "Only when that provider is chosen and the person has agreed to send questions to that address. Never while Local only is on."
+    },
+    {
+      "hosts": [],
+      "what": "Ollama at an address other than this computer, as the person types it in Settings.",
+      "when": "Only when Ollama is the chosen provider with that address and the person has agreed. Local only refuses any address but this computer's."
+    },
+    {
+      "hosts": ["meraki.com", "*.meraki.com", "meraki.ca", "*.meraki.ca", "meraki.cn", "*.meraki.cn"],
+      "what": "Meraki's regional shards: the Dashboard API redirects an organisation to a host such as nNNN.meraki.com, api.meraki.ca or api.meraki.cn. A redirect or a next page anywhere outside these domains is refused and the key is never sent there.",
+      "when": "During a Meraki request the person started, when Meraki redirects it."
+    },
+    {
+      "hosts": [],
+      "what": "The devices the person names and the ones a crawl finds from them: SSH, telnet, SNMP, the terminal, the device APIs (FortiOS REST, PAN-OS XML API, AOS-CX REST and a Firepower Management Center), probes (ICMP, TCP, DNS, HTTP and certificates) and traceroute.",
+      "when": "Only when the person starts a crawl, a collection, a backup, a probe, a check, a diagnosis or a terminal session, and only to the addresses it was given or found."
+    },
+    {
+      "hosts": [],
+      "what": "The local network during a ping sweep: the addresses in the ranges the person gives, and the name lookups for what answers (NetBIOS on UDP 137 and mDNS on UDP 5353 to each address, LLMNR to the multicast group 224.0.0.252 on the local link).",
+      "when": "Only during a ping sweep the person started."
+    },
+    {
+      "hosts": [],
+      "what": "The DNS server a DNS probe names, and the file server a backup over SNMP names, which the device copies its configuration to and Corelens reads it back from over SFTP.",
+      "when": "Only when a probe or a backup the person set up runs."
+    }
+  ],
+  "ignore": [
+    {
+      "hosts": ["schemas.openxmlformats.org", "schemas.microsoft.com", "www.w3.org", "purl.org", "xml.juniper.net", "schema.tauri.app", "json-schema.org"],
+      "why": "Namespaces and schema identifiers inside documents, XML replies and configuration files. They name a format; nothing is fetched from them."
+    },
+    {
+      "hosts": ["github.com"],
+      "why": "The publisher's public page, shown as a link. The person's own browser opens it when the link is clicked; Corelens requests nothing from it."
+    },
+    {
+      "hosts": ["sec.cloudapps.cisco.com", "www.cisco.com", "www.fortiguard.com", "fortiguard.fortinet.com", "security.paloaltonetworks.com", "supportportal.juniper.net", "kb.juniper.net"],
+      "why": "Vendors' advisory pages, printed as links in a diagnosis report, and the vendor address devices print in their own version output. Corelens requests nothing from them."
+    },
+    {
+      "hosts": ["www.cve.org", "nvd.nist.gov"],
+      "why": "The public CVE and NVD records each known-issue entry was taken from, kept in the dataset as its sources and checked by a test. They are not shown in the app and Corelens requests nothing from them."
+    },
+    {
+      "hosts": ["www.arubanetworks.com", "app.diagrams.net", "registry.ollama.ai"],
+      "why": "Text from other programs' own output in tests: a controller's version banner, the attribute a draw.io file records, and an error Ollama returns."
+    },
+    {
+      "hosts": ["platform.claude.com", "standards-oui.ieee.org", "docs.nvidia.com"],
+      "why": "Sources named in comments: where prices, the vendor table and a command's documentation were taken from. The application never contacts them."
+    },
+    {
+      "hosts": ["timestamp.acs.microsoft.com"],
+      "why": "Used by the build, not by the application: the time-stamping server a Windows release's signature is dated by."
+    },
+    {
+      "hosts": ["go.microsoft.com"],
+      "why": "Contacted by the Windows installer, not by the application: on a computer without WebView2 the installer downloads Microsoft's WebView2 setup program from it. The guide and the security overview say so."
+    },
+    {
+      "hosts": ["ipc.localhost", "asset.localhost"],
+      "why": "The webview's own addresses for messages to the application and for local files. They never reach a network."
+    },
+    {
+      "hosts": ["*.example", "*.test", "*.invalid", "*.local", "example.com", "*.example.com", "example.net", "*.example.net", "*.example.org", "192.0.2.*", "198.51.100.*", "203.0.113.*"],
+      "why": "Names and addresses reserved for examples and documentation (RFC 2606, RFC 6761, RFC 6762, RFC 5737), used in tests and placeholders. None is a real host on the internet."
+    },
+    {
+      "hosts": ["10.0.0.5", "meraki.co", "trailing-.com", "x", "host", "settings.ai", "settings.section.ai", "welcome.ai"],
+      "why": "Test values and words that only look like names: a private address standing for an Ollama elsewhere on the network, hosts a test expects to be refused or rejected as malformed, one-word placeholders, and translation keys."
+    }
+  ],
+  "namesNotScanned": [
+    {
+      "file": "crates/corelens-probe/src/oui_data.rs",
+      "why": "IEEE's table of hardware vendors, generated: its strings are companies' names and postal addresses, and the application contacts none of them. Addresses written as scheme://host are still scanned in it."
+    }
+  ]
+}

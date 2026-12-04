@@ -11,6 +11,8 @@
  * widening the note parser to suit a help screen would change what a note
  * draws. Same reason there are two: they answer different questions.
  */
+import { inlinePieces, type InlinePiece } from './noteMarkdown';
+
 export type HelpBlock =
   | { kind: 'heading'; level: 2 | 3; text: string }
   | { kind: 'paragraph'; text: string }
@@ -168,4 +170,23 @@ export function searchHelp(sections: readonly HelpSection[], query: string): Hel
     const bt = b.title.toLowerCase().includes(q) ? 0 : 1;
     return at - bt;
   });
+}
+
+/** A piece of a line as the guide and the release notes draw it: the note's
+ *  pieces, plus bold that holds italic, which a note does not read. */
+export type HelpPiece = InlinePiece | { kind: 'strong'; pieces: InlinePiece[] };
+
+// Bold whose text may hold `*italic*`: `**Choose *Save*.**`, `***Save* now.**`.
+const NESTED_BOLD = /(\*\*(?:[^*]|\*[^*\s][^*]*\*)+?\*\*(?!\*))/g;
+
+/** The inline pieces of one line of the guide or the release notes. */
+export function helpInline(text: string): HelpPiece[] {
+  const out: HelpPiece[] = [];
+  for (const part of text.split(NESTED_BOLD)) {
+    if (!part) continue;
+    const inner = part.length > 4 && part.startsWith('**') && part.endsWith('**') ? part.slice(2, -2) : null;
+    if (inner !== null && /\*/.test(inner)) out.push({ kind: 'strong', pieces: inlinePieces(inner) });
+    else out.push(...inlinePieces(part));
+  }
+  return out;
 }

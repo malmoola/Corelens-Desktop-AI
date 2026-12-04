@@ -2,7 +2,7 @@
 // (Phase 7): structured inputs carry only what the backend declares,
 // a refused start is shown as the backend words it, the vault opens
 // from the system keychain when this machine keeps its key, and the
-// credential use log.
+// credential use log, and errors in the page reaching the app's log.
 // Invented names, documentation addresses, obviously fake secrets.
 //
 //     npm run dev            # in another terminal
@@ -44,6 +44,8 @@ await page.addInitScript(({ p }) => {
       window.__calls.push({ cmd, args });
       // Three kinds of row the list holds: an SSH host, a pinned certificate,
       // and an IPv6 host. Forgetting answers whether a row was removed.
+      // A row the page cannot draw, for the render error below.
+      if (cmd === "list_host_keys" && window.__brokenHostKeys) return Promise.resolve([null]);
       if (cmd === "list_host_keys") return Promise.resolve([
         { host: "192.0.2.10:22", fingerprint: "SHA256:fixture-ssh" },
         { host: "tls:192.0.2.10:443", fingerprint: "SHA256:fixture-tls" },
@@ -53,18 +55,31 @@ await page.addInitScript(({ p }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "unlock_vault_from_keychain") return Promise.resolve(window.__keychain);
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: window.__keychain === "opened", credentials: 1, minimumPassphrase: 12, keptInKeychain: window.__kept });
       if (cmd === "set_open_project") { window.__open = args.projectId ?? null; return Promise.resolve(null); }
       // As the backend answers: a project's logins inside it, none outside.
-      if (cmd === "list_credentials") return Promise.resolve(!window.__open ? [] : [{ id: "cred-ssh", label: "Read-only SSH", kind: "ssh", username: "reader", detail: "", hasSecondSecret: false }]);
+      if (cmd === "list_credentials") return Promise.resolve(!window.__open ? [] : [
+        { id: "cred-ssh", label: "Read-only SSH", kind: "ssh", username: "reader", detail: "", hasSecondSecret: false, forWorkspace: false },
+        { id: "cred-shared", label: "Shared SNMP", kind: "snmp", username: "", detail: "", hasSecondSecret: false, forWorkspace: true },
+      ]);
+      // The open project is in a customer's workspace.
+      if (cmd === "list_workspaces") return Promise.resolve({
+        workspaces: [{ id: "unassigned", name: "Unassigned", createdMs: 0 }, { id: "ws1", name: "Example Lab", createdMs: 1 }],
+        placement: { [p.meta.id]: window.__unassigned ? "unassigned" : "ws1" },
+      });
+      if (cmd === "export_vault") return Promise.resolve({ salt: "fixture", items: args.ids.map((id) => ({ id, secretCiphertext: "fixture-ciphertext" })) });
+      if (cmd === "save_credential") return Promise.resolve("cred-new");
       if (cmd === "remember_vault_key") { window.__kept = true; return Promise.resolve(null); }
       if (cmd === "forget_vault_key") { window.__kept = false; return Promise.resolve(null); }
       if (cmd === "list_credential_use") return Promise.resolve([
         { credentialId: "cred-ssh", label: "Read-only SSH", purpose: "Crawl", target: "CORE-SW1 (192.0.2.10)", firstMs: 1756000000000, lastMs: 1756000600000, uses: 3 },
         { credentialId: "cred-old", label: "Retired SNMP", purpose: "SNMP uptime check", target: "192.0.2.20", firstMs: 1755000000000, lastMs: 1755000000000, uses: 1 },
       ]);
+      if (cmd === "export_credential_use") return Promise.resolve(args.format === "csv" ? "credential_id,label,purpose,target\r\ncred-ssh,Read-only SSH,Crawl,CORE-SW1 (192.0.2.10)\r\n" : '[{"credentialId":"cred-ssh"}]');
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve(null);
       if (cmd === "start_validation") return Promise.reject("Validation was started 10 times in the last minute, which is more than a person does. Wait 42 s and try again.");
       if (cmd === "save_project") return Promise.resolve(null);
       return Promise.resolve([]);
@@ -99,7 +114,8 @@ check("the start screen lists no saved login", (await page.locator(".cv-vault-ta
 check("there is no way to show a saved secret", (await page.locator(".cv-eye").count()) === 0 && (await page.locator('[aria-label^="Show the secret"]').count()) === 0);
 check("no host key is listed either", (await page.locator(".cv-hostkeys").count()) === 0 && (await calls("list_host_keys")).length === 0);
 check("no login can be added from there", (await page.locator('[data-action="add-credential"]').count()) === 0);
-check("and it says where logins are kept", /kept inside the project/.test(await page.locator('[data-region="logins-live-in-projects"]').textContent()));
+check("it says that secrets are encrypted in the vault and its key can be kept in the system keychain", /encrypted in Corelens's vault; its key can be kept in the system keychain/.test(await page.locator('[data-region="logins-live-in-projects"]').textContent()));
+check("and it says where logins are kept", /kept for the project they were typed into, or for every project of its workspace/.test(await page.locator('[data-region="logins-live-in-projects"]').textContent()));
 check("no command that reads a secret back is ever called", (await calls("reveal_credential")).length === 0 && (await calls("assign_credential")).length === 0);
 
 // --------------------------------------------- what the backend is sent
@@ -119,6 +135,57 @@ check("a start the backend refuses for coming too often says why", shown.some((t
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
 await page.waitForTimeout(500);
 check("inside the project its logins are named, with no secret and no eye", (await page.locator('[data-region="project-credentials"] .cv-vault-table tr', { hasText: "Read-only SSH" }).count()) === 1 && (await page.locator(".cv-eye").count()) === 0 && !/Secret/.test(await page.locator('[data-region="project-credentials"] .cv-vault-table thead').textContent()));
+// ------------------------------- logins kept for a whole workspace
+// A login is the project's or every project of its workspace's. The choice
+// is named, the workspace's logins are marked, the one export carries only
+// those, and no secret is shown or sent anywhere here.
+{
+  const region = page.locator('[data-region="project-credentials"]');
+  check("a workspace's login is marked as the workspace's, the project's as the project's",
+    (await region.locator('tr', { hasText: "Shared SNMP" }).locator('[data-owner="workspace"]').count()) === 1 &&
+    (await region.locator('tr', { hasText: "Read-only SSH" }).locator('[data-owner="project"]').count()) === 1);
+  await region.locator('[data-action="workspace-vault-export"]').click();
+  await page.waitForTimeout(400);
+  const exported = (await calls("export_vault")).at(-1)?.args;
+  check("the workspace export asks for the workspace's logins only", JSON.stringify(exported?.ids) === '["cred-shared"]', JSON.stringify(exported));
+  const written = Buffer.from(String((await calls("save_export")).at(-1)?.args.contentsB64 ?? ""), "base64").toString("utf8");
+  check("and is saved under the workspace's name, holding no plain secret", /fixture-ciphertext/.test(written) && !/cred-ssh/.test(written) && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-logins.json");
+  await region.locator('[data-action="add-credential"]').click();
+  await page.waitForTimeout(200);
+  const ownerSelect = region.locator('[data-field="login-owner"]');
+  check("adding a login offers this project or every project of the workspace", (await ownerSelect.locator("option").allTextContents()).join("|") === "This project|Every project of Example Lab");
+  await ownerSelect.selectOption("workspace");
+  check("choosing the workspace says who can use it", /Every project of Example Lab, now and later/.test(await region.locator('[data-region="shared-with-workspace"]').textContent()));
+  await region.locator(".cv-vault-add input").first().fill("Fixture login");
+  await region.locator(".cv-vault-add input[type=password]").first().fill("PLAINTEXT-FIXTURE-0000");
+  await region.locator(".cv-vault-add .cv-btn-start").click();
+  await page.waitForTimeout(300);
+  check("it is saved for the workspace", (await calls("save_credential")).at(-1)?.args.credential.forWorkspace === true);
+  // Replacing a workspace login for this project alone says it leaves the workspace first.
+  await region.locator('tr', { hasText: "Shared SNMP" }).locator('[data-action="replace-credential"]').click();
+  await page.waitForTimeout(200);
+  check("replacing a workspace's login starts as the workspace's, with no warning", (await ownerSelect.inputValue()) === "workspace" && (await region.locator('[data-region="moves-out-of-workspace"]').count()) === 0);
+  await ownerSelect.selectOption("project");
+  check("choosing this project says, before saving, that the login leaves the workspace", /takes it out of Example Lab/.test(await region.locator('[data-region="moves-out-of-workspace"]').textContent()));
+  await region.locator(".cv-vault-add input[type=password]").first().fill("PLAINTEXT-FIXTURE-1111");
+  await region.locator(".cv-vault-add .cv-btn-start").click();
+  await page.waitForTimeout(300);
+  const moved = (await calls("save_credential")).at(-1)?.args.credential;
+  check("and the save is for the project, over the same login", moved?.forWorkspace === false && moved?.id === "cred-shared", JSON.stringify(moved));
+  check("no stored secret was shown on the page", !/PLAINTEXT-FIXTURE/.test(await page.locator("body").innerText()));
+  // A project in Unassigned has no workspace to share with: no choice, no column.
+  await page.evaluate(() => { window.__unassigned = true; });
+  await page.locator(".cv-nav-item").first().click();
+  await page.waitForTimeout(300);
+  await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+  await page.waitForTimeout(500);
+  const region2 = page.locator('[data-region="project-credentials"]');
+  await region2.locator('[data-action="add-credential"]').click();
+  await page.waitForTimeout(200);
+  check("in Unassigned a login cannot be kept for a workspace", (await region2.locator('[data-field="login-owner"]').count()) === 0 && (await region2.locator('[data-owner]').count()) === 0 && (await region2.locator('[data-action="workspace-vault-export"]').count()) === 0);
+  await region2.locator('[data-action="add-credential"]').click();
+  await page.evaluate(() => { window.__unassigned = false; });
+}
 // Delete asks before it removes a saved login: one click used to remove it
 // from the vault, with no question and no way back.
 {
@@ -162,6 +229,38 @@ check("and it says the log stays on this machine", /never sent anywhere/.test(aw
 await log.locator("select").selectOption("cred-ssh");
 await page.waitForTimeout(300);
 check("one credential's use can be picked out", (await calls("list_credential_use")).at(-1)?.args.credentialId === "cred-ssh");
+await log.locator('[data-action="credential-use-export-csv"]').click();
+await page.waitForTimeout(300);
+await log.locator('[data-action="credential-use-export-json"]').click();
+await page.waitForTimeout(300);
+check("the use log is exported as CSV and as JSON", JSON.stringify((await calls("export_credential_use")).map((c) => c.args.format)) === '["csv","json"]' && (await calls("save_export")).length === 3);
+const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename).slice(1);
+check("each under the project's name, with its own extension", /-credential-use\.csv$/.test(useFiles[0] ?? "") && /-credential-use\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
+check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export"))[1]?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
+
+// ------------------------------------------- errors reach the app's log
+// A part that fails to render, a promise nobody handled and an exception
+// nothing caught are each sent once, with the error's kind and stack; a
+// refusal's text is not sent at all.
+{
+  await page.evaluate(() => { window.__brokenHostKeys = true; });
+  await page.locator('[data-region="project-hostkeys"] tr', { hasText: "192.0.2.10:22" }).first().getByRole("button").click();
+  await page.waitForTimeout(1000);
+  const rendered = await calls("log_client_error");
+  check("a part that fails to render is reported once, under its name", rendered.length === 1 && rendered[0].args.error.where === "The tools" && rendered[0].args.error.kind === "TypeError" && /HostKeySettings/.test(rendered[0].args.error.stack), JSON.stringify(rendered).slice(0, 400));
+  check("with exactly the fields the backend declares", rendered.length === 1 && Object.keys(rendered[0].args).join() === "error" && Object.keys(rendered[0].args.error).sort().join() === "kind,message,stack,where", JSON.stringify(rendered[0]?.args).slice(0, 200));
+  check("and the rest of the app says what stopped", /The tools stopped working/.test(await page.locator(".cv-boundary").first().innerText()));
+  await page.evaluate(() => { void Promise.reject(new RangeError("fixture rejection")); });
+  await page.waitForTimeout(800);
+  const rejected = (await calls("log_client_error")).slice(1);
+  check("a promise nobody handled is reported once", rejected.length === 1 && rejected[0].args.error.where === "promise" && rejected[0].args.error.kind === "RangeError" && rejected[0].args.error.message === "fixture rejection", JSON.stringify(rejected).slice(0, 400));
+  await page.evaluate(() => { setTimeout(() => { throw new SyntaxError("fixture uncaught"); }, 0); });
+  await page.evaluate(() => { void Promise.reject("Could not log in to CORE-SW1 (192.0.2.10)"); });
+  await page.waitForTimeout(800);
+  const later = (await calls("log_client_error")).slice(2).map((c) => c.args.error);
+  check("an exception nothing caught is reported from the window", later.some((e) => e.where === "window" && e.kind === "SyntaxError" && e.message === "fixture uncaught"), JSON.stringify(later).slice(0, 400));
+  check("a refusal's text, which names what it was about, is not sent", later.some((e) => e.where === "promise" && e.kind === "string" && e.message === "") && !JSON.stringify(later).includes("CORE-SW1"), JSON.stringify(later).slice(0, 400));
+}
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

@@ -52,7 +52,8 @@ impl Reader {
     fn facts(&self, os: &str, command: &str, raw: &str) -> Vec<Normalised> {
         let catalog = self.catalogs.iter().find(|c| c.os == os).unwrap_or_else(|| panic!("no catalog {os}"));
         let cmd = catalog.commands.iter().find(|c| c.cmd == command).unwrap_or_else(|| panic!("{os} has no `{command}`"));
-        let parser = cmd.parser.to_string();
+        // Read as a collection over SSH reads it.
+        let parser = cmd.ssh_parser().to_string();
         let rows: Vec<Value> = if let Some(t) = parser.strip_prefix("textfsm:") {
             let also = self.also.get(t).cloned().unwrap_or_default();
             self.engine.parse(t, &also, raw).unwrap_or_else(|e| panic!("{os} `{command}`: {e}")).into_iter().map(Value::Object).collect()
@@ -258,6 +259,53 @@ fn a_palo_alto_s_vpn_is_its_ike_gateway_and_its_tunnel_with_the_peer() {
 }
 
 /// The catalog a simulated platform is collected with.
+/// fgt-1 collected over SSH with no API token: each `show firewall …`
+/// reply, read by the CLI reader, gives the rows the REST reply for the
+/// same configuration gives, and so the same facts. The REST replies beside
+/// this test are written as Fortinet's REST reference writes them, holding
+/// what the simulated configuration holds and the defaults `show` leaves
+/// out.
+#[test]
+fn a_fortigate_s_policy_and_objects_over_ssh_are_the_rest_reply_s_rows() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/branch-fortigate")).unwrap();
+    let rest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fgt-1-rest");
+    let fortios = reader.catalogs.iter().find(|c| c.os == "fortios").unwrap();
+    for (command, file) in [("show firewall policy", "policy.json"), ("show firewall address", "address.json"), ("show firewall addrgrp", "addrgrp.json"), ("show firewall vip", "vip.json"), ("show firewall ippool", "ippool.json")] {
+        let step = fortios.commands.iter().find(|c| c.cmd == command).unwrap();
+        assert_eq!((step.parser.as_str(), step.ssh_parser(), step.verified), ("api", "reader:fortios_cli", corelens_catalog::Verified::Docs), "{command}");
+        let raw = reply(&net, "FGT-1", command);
+        let over_ssh = reader.try_rows(step.ssh_parser(), raw).unwrap_or_else(|e| panic!("{command}: {e}"));
+        let rest: Value = serde_json::from_str(&std::fs::read_to_string(rest_dir.join(file)).unwrap()).unwrap();
+        let over_rest = corelens_collect::api::fortios::rows_for(step.api.as_deref().unwrap(), &rest);
+        assert_eq!(over_ssh, over_rest, "{command}: the rows");
+        assert_eq!(reader.facts("fortios", command, raw), normalise_all(&step.feeds, &over_rest), "{command}: the facts");
+    }
+    assert!(!corelens_collect::readers::fortios_cli::verified_against_hardware());
+    // What the path model reads of them.
+    let policy = reader.facts("fortios", "show firewall policy", reply(&net, "FGT-1", "show firewall policy"));
+    let rules: Vec<(&str, &str, &str, &str, &str, &str)> = policy
+        .iter()
+        .map(|n| {
+            let c = |k: &str| n.columns.get(k).map(String::as_str).unwrap_or("");
+            (c("seq"), c("src_zones"), c("dst_zones"), c("src_addr"), c("action"), c("nat"))
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        vec![
+            ("1", "VL10-USERS, VL20-VOICE", "virtual-wan-link", "LAN-USERS-NET, LAN-VOICE-NET", "accept", "enable"),
+            ("2", "VL10-USERS, VL20-VOICE, VL99-MGMT", "HQ-VPN", "BRANCH-LANS", "accept", "disable"),
+            ("3", "HQ-VPN", "VL10-USERS, VL20-VOICE, VL99-MGMT", "HQ-NET", "accept", "disable"),
+        ]
+    );
+    let objects = reader.facts("fortios", "show firewall address", reply(&net, "FGT-1", "show firewall address"));
+    let all = objects.iter().find(|n| n.columns.get("name").map(String::as_str) == Some("all")).unwrap();
+    assert_eq!(all.columns.get("network").map(String::as_str), Some("0.0.0.0 0.0.0.0"), "`all` is every address though `show` prints nothing of it");
+    let group = reader.facts("fortios", "show firewall addrgrp", reply(&net, "FGT-1", "show firewall addrgrp"));
+    assert_eq!(group[0].columns.get("member").map(String::as_str), Some("LAN-USERS-NET, LAN-VOICE-NET, LAN-MGMT-NET"));
+}
+
 fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
     use corelens_sim::platform::Platform::*;
     match platform {
@@ -279,13 +327,13 @@ const STILL_FAILING: &[(&str, &str)] = &[];
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
             let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
-                let parser = c.parser.to_string();
+                let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
                 let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
                 if let Err(e) = reader.try_rows(&parser, raw) {
@@ -356,8 +404,10 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
             let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
             let mut stored = Vec::new();
             let mut results = Vec::new();
+            // Over SSH with no API: an API command with a CLI reading is
+            // asked and read as the plan would.
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
-                let parser = c.parser.to_string();
+                let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
                 let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
                 let Ok(rows) = reader.try_rows(&parser, raw) else { continue };
@@ -382,7 +432,7 @@ fn collected(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn>
             corelens_collect::tables::across_commands(&mut stored, |s: &String| s.as_str());
             let mut tables: BTreeMap<String, Vec<corelens_topology::Row>> = BTreeMap::new();
             for (command, n) in stored {
-                tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command, columns: n.columns, extra: n.extra });
+                tables.entry(n.table.clone()).or_default().push(corelens_topology::Row { command, columns: n.columns, extra: n.extra, at: None });
             }
             corelens_topology::DeviceIn { device_id: d.spec.name.to_ascii_lowercase(), host: d.spec.address.clone(), os: Some(os.into()), role: None, prompt: format!("{}#", d.spec.name), version_text: String::new(), tables }
         })
@@ -416,6 +466,9 @@ struct Truth {
     /// The ports one unmanaged switch joins, each as device and port.
     #[serde(default)]
     segments: Vec<Vec<[String; 2]>>,
+    /// Where each host is plugged in: its MAC, the switch and the port.
+    #[serde(default)]
+    endpoints: Vec<[String; 3]>,
 }
 
 /// How a discovery of one network compares with its answer key.
@@ -433,6 +486,11 @@ struct Discovery {
     /// Segments drawn as one node not collected, linked on every port of the segment.
     segments_right: usize,
     segments: usize,
+    /// Hosts placed once, on their own switch and port.
+    endpoints_right: usize,
+    /// Hosts placed anywhere else, on a switch on the way or twice.
+    endpoints_wrong: usize,
+    endpoints: usize,
 }
 
 fn end_key(device: &str, port: &str) -> (String, String) {
@@ -518,7 +576,18 @@ fn discovered(network: &str) -> Discovery {
             })
         })
         .count();
-    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links, segments_right, segments: truth.segments.len() }
+    let mut endpoints_right = 0;
+    let mut endpoints_wrong = 0;
+    for [m, dev, port] in &truth.endpoints {
+        let m = corelens_topology::ifname::mac(m).unwrap_or_default();
+        let at: Vec<(String, String)> = g.endpoints.iter().filter(|e| e.mac == m).map(|e| end_key(&g.node(&e.switch).map(|n| n.name.clone()).unwrap_or_default(), &e.port)).collect();
+        if at == vec![end_key(dev, port)] {
+            endpoints_right += 1;
+        } else if !at.is_empty() {
+            endpoints_wrong += 1;
+        }
+    }
+    Discovery { devices_right, devices: names.len(), cables_linked, ports_right, cables: truth.cables.len(), false_links, segments_right, segments: truth.segments.len(), endpoints_right, endpoints_wrong, endpoints: truth.endpoints.len() }
 }
 
 /// Discovery scored against each network's answer key: every simulated
@@ -527,24 +596,29 @@ fn discovered(network: &str) -> Discovery {
 /// score can only rise; the line printed is the score.
 #[test]
 fn discovery_is_scored_against_every_network_s_answer_key() {
-    // (network, devices right, cables linked, ports right, false links at most, segments right)
-    let floors: &[(&str, usize, usize, usize, usize, usize)] = &[
-        ("campus", 7, 19, 19, 0, 0),
-        ("fabric", 5, 6, 6, 0, 0),
-        ("branch-fortigate", 4, 7, 7, 0, 0),
-        ("site-asa", 3, 4, 4, 0, 0),
-        ("edge-paloalto", 2, 2, 2, 0, 0),
-        ("wireless-9800", 3, 4, 4, 0, 0),
-        ("access-junos", 4, 4, 4, 0, 0),
-        ("campus-quiet", 6, 4, 4, 0, 1),
-        ("chain-quiet", 4, 3, 3, 0, 0),
+    // (network, devices right, cables linked, ports right, false links at most, segments right, endpoints right)
+    // No endpoint may be placed anywhere but its own port.
+    let floors: &[(&str, usize, usize, usize, usize, usize, usize)] = &[
+        ("campus", 7, 19, 19, 0, 0, 0),
+        ("fabric", 5, 6, 6, 0, 0, 0),
+        ("branch-fortigate", 4, 7, 7, 0, 0, 0),
+        ("site-asa", 3, 4, 4, 0, 0, 0),
+        ("edge-paloalto", 2, 2, 2, 0, 0, 0),
+        ("wireless-9800", 3, 4, 4, 0, 0, 0),
+        ("access-junos", 4, 4, 4, 0, 0, 0),
+        ("campus-quiet", 6, 4, 4, 0, 1, 5),
+        ("chain-quiet", 4, 3, 3, 0, 0, 4),
+        ("campus-flood", 5, 1, 1, 0, 2, 0),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
         let d = discovered(n);
-        report.push(format!("{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{}", d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments));
-        if let Some((_, dev, linked, ports, false_max, segs)) = floors.iter().find(|f| f.0 == n) {
-            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max && d.segments_right >= *segs, "{n} fell below its floor: {d:?}");
+        report.push(format!(
+            "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",
+            d.devices_right, d.devices, d.cables_linked, d.cables, d.ports_right, d.cables, d.false_links, d.segments_right, d.segments, d.endpoints_right, d.endpoints, d.endpoints_wrong
+        ));
+        if let Some((_, dev, linked, ports, false_max, segs, eps)) = floors.iter().find(|f| f.0 == n) {
+            assert!(d.devices_right >= *dev && d.cables_linked >= *linked && d.ports_right >= *ports && d.false_links <= *false_max && d.segments_right >= *segs && d.endpoints_right >= *eps && d.endpoints_wrong == 0, "{n} fell below its floor: {d:?}");
         }
     }
     eprintln!("{}", report.join("\n"));
@@ -609,6 +683,39 @@ fn spanning_tree_names_the_far_port_with_cdp_and_lldp_off() {
     // bundle, three access bundles and three access uplinks to DIST-2. The
     // routed /31s run no spanning tree.
     assert_eq!(agreed, 8, "spanning tree agrees with LLDP on every layer-2 cable");
+}
+
+/// The campus where CDP and LLDP leak: three switches behind a hub that
+/// floods both hear one another on one port each, and are one shared
+/// segment with spanning tree's rows as more evidence; DIST-1 and ACC-2
+/// hear each other over CDP through a switch that speaks LLDP, and are
+/// cabled to it, not to each other; two cameras advertising 0.0.0.0 are
+/// two nodes with no address; a host named by its MAC is no node. Each is
+/// reported.
+#[test]
+fn leaked_neighbours_are_segments_and_reports_not_cables() {
+    let reader = Reader::new();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join("campus-flood")).unwrap();
+    let g = corelens_topology::build(&collected(&reader, &net));
+    let name = |id: &str| g.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    let between = |a: &str, b: &str| g.links.iter().filter(|l| (name(&l.a.node) == a && name(&l.b.node) == b) || (name(&l.a.node) == b && name(&l.b.node) == a)).count();
+    for (a, b) in [("DIST-1", "ACC-2"), ("DIST-1", "ACC-3"), ("DIST-1", "ACC-4"), ("ACC-3", "ACC-4")] {
+        assert_eq!(between(a, b), 0, "{a}–{b} is no cable");
+    }
+    assert_eq!((between("DIST-1", "SMB-SW"), between("ACC-2", "SMB-SW")), (1, 1));
+    let u = g.nodes.iter().find(|n| n.kind == corelens_topology::NodeKind::UnknownSwitch).expect("the hub");
+    let on_u: Vec<&corelens_topology::Link> = g.links.iter().filter(|l| l.b.node == u.id).collect();
+    assert_eq!(on_u.len(), 3, "{on_u:#?}");
+    assert!(on_u.iter().all(|l| l.evidence.iter().any(|e| e.note.starts_with("STP"))), "spanning tree agrees on every port of it: {on_u:#?}");
+    for cam in ["cam-lobby", "cam-dock"] {
+        let n = g.nodes.iter().find(|n| n.name == cam).unwrap_or_else(|| panic!("{cam}: {:?}", g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()));
+        assert!(n.mgmt_ip.is_none(), "{cam}: {n:?}");
+    }
+    assert!(!g.nodes.iter().any(|n| n.name.starts_with("0200.")), "no node named by a MAC");
+    let kinds: std::collections::BTreeSet<&str> = g.findings.iter().map(|f| f.kind.as_str()).collect();
+    for k in ["lldp_flooding_suspected", "cdp_through_switch", "neighbor_named_by_mac", "neighbors_not_collected"] {
+        assert!(kinds.contains(k), "{k} reported: {:#?}", g.findings);
+    }
 }
 
 /// With CDP and LLDP off, each bundle member's LACP partner names the far

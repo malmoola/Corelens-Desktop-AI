@@ -50,7 +50,7 @@ await page.addInitScript(({ p }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "Example Co", site: "HQ", ticket: "CHG-1", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_sessions") return Promise.resolve([
         { id: "s1", startedAt: 1756000000000, stoppedAt: 1756003600000, samples: 700, transitions: 0 },
@@ -104,7 +104,7 @@ await menu.locator("summary").click();
 await menu.locator("button", { hasText: "Report as PDF…" }).click();
 await page.waitForTimeout(300);
 const dialog = page.getByRole("dialog", { name: "PDF report" });
-check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 4);
+check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 5);
 {
   const walked = await walkKeyboard(page, ".cv-report-dialog");
   check("Tab and Shift+Tab stay inside the report dialog while it is open", stayedInside(walked), JSON.stringify(walked));

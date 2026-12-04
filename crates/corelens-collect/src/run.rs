@@ -152,11 +152,15 @@ pub struct RunOptions {
     /// ("Invalid input", "Unknown action", …). They are not asked again; the
     /// log says so, and a run with `--ask-again` (an empty map) asks everything.
     pub known_unsupported: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// The OSes this run reads through their own API (`fortios` when a
+    /// FortiOS token was given). The plan's `api.<os>` fact: a command the
+    /// API answers is then not also asked over SSH.
+    pub api: BTreeSet<String>,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default() }
+        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new() }
     }
 }
 
@@ -213,6 +217,13 @@ pub fn sidecar_parser(step: &Step, catalog: &Catalog, options: &RunOptions) -> S
 /// Rust engine; with shadow mode on, every other `textfsm:` reply is parsed
 /// by the Rust engine too and the two row sets compared.
 pub fn settle(outcome: &mut CommandOutcome, step: &Step, catalog: &Catalog, also: &[String], options: &RunOptions) {
+    settle_with(outcome, step, catalog.parser_engine.as_deref() == Some("rust"), also, options);
+}
+
+/// `settle`, told whether the Rust engine's rows are the step's own
+/// (`rust_primary`) rather than reading that from the catalog: a reply read
+/// with no sidecar has no other parser to fall back on.
+pub(crate) fn settle_with(outcome: &mut CommandOutcome, step: &Step, rust_primary: bool, also: &[String], options: &RunOptions) {
     if let Some(name) = step.parser.strip_prefix("reader:") {
         if outcome.status == "ok" || outcome.status == "parse_error" {
             match crate::readers::read(name, &outcome.raw) {
@@ -236,7 +247,7 @@ pub fn settle(outcome: &mut CommandOutcome, step: &Step, catalog: &Catalog, also
         return;
     }
     let rust = engine.parse(template, also, &outcome.raw).map(|rows| rows.into_iter().map(Value::Object).collect::<Vec<_>>());
-    if catalog.parser_engine.as_deref() == Some("rust") {
+    if rust_primary {
         match rust {
             Ok(rows) => {
                 outcome.rows = rows;
@@ -541,6 +552,9 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
         sink.event(RunEvent::Probe(&pr));
         run.probes.push(pr);
     }
+
+    // Which of the device's commands its API answers instead.
+    facts.api = options.api.clone();
 
     // 4. Plan and run; a second pass for the VRFs and AAA servers the first pass found.
     let mut ran: BTreeSet<String> = BTreeSet::new();

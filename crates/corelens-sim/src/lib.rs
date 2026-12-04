@@ -19,6 +19,7 @@
 //! ```
 
 pub mod console;
+pub mod effects;
 pub mod network;
 pub mod platform;
 
@@ -35,6 +36,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use console::{Asked, Console};
+pub use effects::{Alongside, Effect, Effects, MoveKind, Moves};
 pub use network::{Device, Expect, LoadError, Network, Override, Scenario};
 pub use platform::Platform;
 
@@ -71,6 +73,8 @@ struct Handler {
     /// Sessions that ended, with what they configured, for the change
     /// pipeline's tests to read.
     configured: Configured,
+    /// What configuration lines do, shared by every device's sessions.
+    effects: Arc<Effects>,
 }
 
 impl Handler {
@@ -100,7 +104,7 @@ impl server::Handler for Handler {
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
-        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal));
+        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects));
         self.consoles.insert(channel.id(), Arc::new(Mutex::new(console)));
         reply.accept().await;
         Ok(())
@@ -181,6 +185,7 @@ pub struct Simulator {
     port: u16,
     journal: Journal,
     configured: Configured,
+    effects: Arc<Effects>,
     tasks: Vec<JoinHandle<()>>,
     listening: Vec<(String, SocketAddr)>,
 }
@@ -229,12 +234,19 @@ async fn free_port(addresses: &[&str]) -> std::io::Result<u16> {
 
 impl Simulator {
     /// Serves every device of `network` (with `scenario` laid over it) on
-    /// its own address at `port`; 0 picks a port free on all of them.
+    /// its own address at `port`; 0 picks a port free on all of them. The
+    /// network's effects are laid over the replies as their lines are typed.
     pub async fn start(network: &Network, scenario: Option<&Scenario>, port: u16) -> Result<Simulator, StartError> {
         let net = match scenario {
             Some(s) => network.with(s)?,
             None => network.clone(),
         };
+        // Under a scenario, an effect that would answer from the healthy
+        // network where the scenario says otherwise is left out.
+        let effects = Arc::new(match scenario {
+            Some(_) => Effects::under(network, &net, &network.effects()?)?,
+            None => Effects::new(&net, &network.effects()?)?,
+        });
         let up: Vec<&Device> = net.devices.iter().filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name))).collect();
         let addresses: Vec<&str> = up.iter().map(|d| d.spec.address.as_str()).collect();
         let port = if port == 0 { free_port(&addresses).await.map_err(|e| StartError::Bind("127.0.0.0/8".into(), e))? } else { port };
@@ -260,6 +272,7 @@ impl Simulator {
                 user: String::new(),
                 consoles: HashMap::new(),
                 configured: Arc::clone(&configured),
+                effects: Arc::clone(&effects),
             };
             tasks.push(tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
@@ -271,7 +284,7 @@ impl Simulator {
                 }
             }));
         }
-        Ok(Simulator { port, journal, configured, tasks, listening })
+        Ok(Simulator { port, journal, configured, effects, tasks, listening })
     }
 
     pub fn port(&self) -> u16 {
@@ -291,6 +304,17 @@ impl Simulator {
     /// The configuration lines each finished session typed, per device.
     pub fn configured(&self) -> Vec<(String, Vec<String>)> {
         self.configured.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// The effects in force, in the order their lines were typed.
+    pub fn effects_in_force(&self) -> Vec<String> {
+        self.effects.active()
+    }
+
+    /// (effect, why) for each of the network's effects left out under the
+    /// scenario served: its lines change nothing.
+    pub fn effects_left_out(&self) -> Vec<(String, String)> {
+        self.effects.left_out().to_vec()
     }
 
     /// Stops listening. Sessions already open end with their connections.

@@ -79,7 +79,7 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
         return Promise.resolve(null);
       }
       if (cmd === "load_project") { const p = saved.get(args.id); return Promise.resolve(p ? { meta: snake(p.meta), document_version: 1, document: p.document } : null); }
-      if (cmd === "get_settings") return Promise.resolve({ sharedProjectsFolder: ROOT, ...(args.projectId ? perProject[args.projectId] ?? {} : {}) });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", sharedProjectsFolder: ROOT, ...(args.projectId ? perProject[args.projectId] ?? {} : {}) });
       if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
       if (cmd === "kept_project_status") {
         const f = folderOf(args.projectId);

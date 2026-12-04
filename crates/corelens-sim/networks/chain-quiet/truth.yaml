@@ -6,3 +6,9 @@ cables:
   - [CORE-1, GigabitEthernet1/0/1, SW-2, GigabitEthernet1/0/48]
   - [SW-2, GigabitEthernet1/0/1, SW-3, GigabitEthernet1/0/48]
   - [SW-2, GigabitEthernet1/0/2, SW-4, GigabitEthernet1/0/48]
+# Where each host is plugged in: its MAC, the switch and the port.
+endpoints:
+  - [0200.00b2.0101, CORE-1, GigabitEthernet1/0/10]
+  - [0200.00b2.0201, SW-2, GigabitEthernet1/0/10]
+  - [0200.00b2.0301, SW-3, GigabitEthernet1/0/10]
+  - [0200.00b2.0401, SW-4, GigabitEthernet1/0/10]

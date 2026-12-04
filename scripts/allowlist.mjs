@@ -15,16 +15,29 @@
  * `show configuration | display set` and `show config running`, which the
  * same spec lists in every catalog. So the second half is read as verbs,
  * not substrings: a forbidden word is refused when it is the first token
- * of the command or of any `;`-separated segment, and `running-config`,
- * `configuration` and `config running` after a read verb are nouns. Two
- * things the literal rule misses are added: a pipe may only feed a filter
- * (`include`, `section`, `json`, …), never `redirect`, `tee`, `append`,
- * `save` or `copy`, which write files; and a command may not carry a
- * newline. A handful of read-only commands the spec lists but its regex
- * does not cover are allowed as literals, each named below.
+ * of the command, and `running-config`, `configuration` and
+ * `config running` after a read verb are nouns. Three things the literal
+ * rule misses are added: a pipe may only feed a filter (`include`,
+ * `section`, `json`, …), never `redirect`, `tee`, `append`, `save` or
+ * `copy`, which write files; a command may not carry a newline; and it may
+ * not carry a `;`, after which some platforms run a second command. No
+ * catalog or playbook command uses one. A handful of read-only commands
+ * the spec lists but its regex does not cover are allowed as literals,
+ * each named below.
+ *
+ * A verb is matched whole: an abbreviation such as `sh` is refused, never
+ * expanded, since expanding it would let more through.
+ *
+ * `/.* print` is read as RouterOS's own shape: a menu path of plain words
+ * and then `print` as a word, so a `print` inside a quoted argument does
+ * not make a write command a read. RouterOS runs whatever is between `[`
+ * and `]` as a command, and `print file=` writes the listing to a file on
+ * the router, so neither passes, and no word of the menu path may be a
+ * write verb. A pipe into `find`, `sort` or `uniq` may filter but not use
+ * the options that write a file or run a program.
  */
 
-const VERB = /^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|\/.* print)/;
+const VERB = /^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|\/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))/;
 
 /** Read-only commands the spec lists that its own regex does not reach. Literal prefixes. */
 const LITERALS = [
@@ -53,6 +66,7 @@ const FORBIDDEN = new Set([
   'config', 'configure', 'conf', 'write', 'wr', 'commit', 'reload', 'reboot', 'factoryreset', 'factory-reset',
   'delete', 'del', 'clear', 'erase', 'copy', 'set', 'request', 'install', 'format', 'no', 'debug', 'undebug',
   'shutdown', 'halt', 'rm', 'sudo', 'su', 'kill', 'system-view', 'edit', 'load', 'rollback', 'restore', 'upgrade',
+  'run', 'do', 'vsh',
 ]);
 
 /** Pipe targets that only filter what comes back. */
@@ -74,34 +88,57 @@ const WRITE_WORDS = new Set(['add', 'del', 'delete', 'set', 'change', 'replace',
  *  substitution or a redirection. `|` is a pipe and is checked apart. */
 const SHELL = ['&&', '||', '&', '`', '$(', '>', '<'];
 
+/** `find`'s actions that delete, run a program or write a file. */
+const FIND_WRITES = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls']);
+
+/** Whether a pipe stage into `find`, `sort` or `uniq` would write a file or run
+ *  a program: `find`'s actions, `sort -o FILE` (alone or among other short
+ *  options), `--output` and `--compress-program`, and `uniq`'s output file. A
+ *  number is an option's value, as in `uniq -f 2`. */
+function pipeWrites(target, args) {
+  if (target === 'find') return args.some((a) => FIND_WRITES.has(a));
+  if (target === 'sort') {
+    return args.some((a) => a.startsWith('--output') || a.startsWith('--compress-program') || (a.startsWith('-') && !a.startsWith('--') && a.includes('o')));
+  }
+  if (target === 'uniq') return args.some((a) => !a.startsWith('-') && !/^[0-9]+$/.test(a));
+  return false;
+}
+
 export function allowlistVerdict(command) {
   if (typeof command !== 'string') return 'not a string';
   if (/[\r\n]/.test(command)) return 'carries a newline';
   const trimmed = command.trim();
   if (!trimmed) return 'empty';
+  // A second command after the first, which some platforms run.
+  if (trimmed.includes(';')) return 'carries a ";"';
   // What a shell would run as a second command, or write to a file.
   if (SHELL.some((op) => trimmed.includes(op))) return 'carries a shell operator';
   const literal = LITERALS.some((l) => trimmed.startsWith(l));
   if (!literal && !VERB.test(trimmed)) return 'first word is not a read verb';
-  const segments = trimmed.split(';');
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i].trim();
-    const first = seg.split(/\s+/)[0]?.toLowerCase().replace(/^\//, '') ?? '';
-    const segLiteral = LITERALS.some((l) => seg.startsWith(l));
-    if (FORBIDDEN.has(first) && !segLiteral) return `forbidden verb "${first}"`;
-    if (segLiteral) {
-      const w = seg.split(/\s+/).find((x) => WRITE_WORDS.has(x.toLowerCase()));
-      if (w) return `"${w.toLowerCase()}" changes the device`;
+  const words = trimmed.split(/\s+/);
+  const first = words[0].toLowerCase().replace(/^\//, '');
+  if (FORBIDDEN.has(first) && !literal) return `forbidden verb "${first}"`;
+  if (literal) {
+    const w = words.find((x) => WRITE_WORDS.has(x.toLowerCase()));
+    if (w) return `"${w.toLowerCase()}" changes the device`;
+  }
+  if (!literal && trimmed.startsWith('/')) {
+    // RouterOS runs what is between brackets as a command of its own.
+    if (trimmed.includes('[')) return 'carries a "["';
+    const at = words.includes('print') ? words.indexOf('print') : words.length;
+    for (const w of words.slice(0, at).flatMap((x) => x.split('/')).map((x) => x.toLowerCase())) {
+      if (WRITE_WORDS.has(w) || FORBIDDEN.has(w)) return `"${w}" changes the device`;
     }
-    // Every chained command is a read command in its own right.
-    if (i > 0 && seg && !segLiteral && !VERB.test(seg)) return "a chained command's first word is not a read verb";
+    if (words.slice(at).some((w) => w.toLowerCase().startsWith('file='))) return '"file=" writes a file on the device';
   }
   const pipes = trimmed.split('|').slice(1);
   for (const pipe of pipes) {
-    const target = pipe.trim().split(/\s+/)[0] ?? '';
+    const stage = pipe.trim().split(/\s+/);
+    const target = stage[0] ?? '';
     // `show run | include ^ip route |^router ` — a regex alternation inside an include, not a new pipe.
     if (target === '' || target.startsWith('^') || target.startsWith('[')) continue;
     if (!FILTERS.has(target)) return `pipe target "${target}" is not a filter`;
+    if (pipeWrites(target, stage.slice(1))) return `pipe into "${target}" writes a file or runs a command`;
   }
   return 'ok';
 }

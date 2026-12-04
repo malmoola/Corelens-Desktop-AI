@@ -11,7 +11,8 @@ moving packet dots on healthy links, stopped red lines on failing ones.
 Runs on **Windows, macOS and Linux**. One machine, one SQLite file, no account.
 
 **Corelens** is published by **Ritaj LLC**.
-Free to use, all other rights reserved: see [Licence](#licence) and [`LICENSE`](LICENSE).
+Commercial software, licensed under an end-user licence with a 14-day trial:
+see [Licence](#licence) and [`LICENSE`](LICENSE).
 
 ---
 
@@ -91,16 +92,24 @@ exactly as the terminal would. The model sees only what Corelens hands back.
   platform offers. No configuration command is sent until you approve it
   there, per device or all at once; no MCP client, permission mode or chat
   setting can approve one, and a proposal not decided in 10 minutes counts
-  as denied. Lines that
-  can cut the device off — a reload or erase, the management interface,
-  VLAN or access list, the default route, AAA, the VTY lines, keys, user
-  accounts — need the device's name typed as well. An approved change runs
+  as denied. A high-risk
+  device needs its name typed as well: one whose lines can stop traffic
+  (a shutdown or no shutdown, a route, an access list, a trunk, spanning
+  tree, an address, NAT, a VRF) or cut the device off (a reload or erase,
+  the management interface, VLAN or access list, the default route, AAA,
+  the VTY lines, keys, user accounts). Low- and medium-risk devices
+  approve with a tick. An approved change runs
   with a snapshot first and the platform's own rollback ready (configure
   replace on IOS, checkpoints on NX-OS and AOS-CX, commit confirmed on
   Junos, a saved configuration on PAN-OS, a transaction on FortiOS), then
   checks that every line took effect and runs the verification commands; a
-  batch stops at the first failure, and a failed verification is one click
-  from rolled back. **Saving** the configuration is always its own proposal
+  batch stops at the first failure. A line the device refuses takes out
+  only the lines typed before it. A device left changed after a failed
+  check is rolled back, or kept, only on a proposal of its own that you
+  approve: a rollback names one way of doing it and its diff, restores a
+  whole configuration only after the device's own preview shows it undoes
+  nothing else, and never falls back to another way; keeping a change
+  whose checks failed needs the device's name typed. **Saving** the configuration is always its own proposal
   and its own approval. How each platform is pushed and rolled back was
   built from the vendor's documentation and tested against Corelens's own
   device simulator, not yet against hardware, and the dialog says so.
@@ -153,9 +162,16 @@ then turns itself off.
 
 ### There is no telemetry, and nothing to opt out of
 
-- No analytics, crash reporting, usage metrics or "improve the product" upload.
-  No Sentry, PostHog, Segment, Datadog, Google Analytics — none of them are
+- No analytics, usage metrics or "improve the product" upload. No Sentry,
+  PostHog, Segment, Datadog, Google Analytics — none of them are
   dependencies, and there is no home-grown equivalent.
+- **Crash reports stay here until you send one.** A crash report, a problem
+  report and a diagnostic bundle are written on your computer; nothing is
+  uploaded. You read one, then copy it into an email or save it yourself. A
+  report you send can contain device addresses and names unless you mask them
+  (the mask is on when it opens). Ritaj LLC uses a received report only to fix
+  the problem and deletes it when that is done. See
+  [`docs/SECURITY-OVERVIEW.md`](docs/SECURITY-OVERVIEW.md).
 - **No update check unless you ask for one.** The app never contacts a
   server for a new version on its own. Settings, on the rail, has a **Check for
   updates** button, and a tick to check automatically when the app starts
@@ -167,7 +183,8 @@ then turns itself off.
   only when you press **Install**, and only if its signature verifies
   against the key compiled into the build. With the tick off, you install a
   build and that is the build you have until you replace it.
-- No account, no licence check, no activation, no sign-in.
+- No account, no activation, no sign-in. The licence file is checked on this
+  computer against a key built into the app, with no network call.
 - `git grep -iE "telemetry|analytics|sentry"` finds a vendor name in the
   offline OUI table (`crates/corelens-probe/src/oui_data.rs`, which turns a
   MAC prefix into a manufacturer — "Adcon Telemetry", "Honeywell
@@ -522,7 +539,11 @@ commands, what each feeds, and whether it is verified on hardware, from
 documentation, or not yet. It follows CDP/LLDP neighbours, the next hop of
 every route and neighbours known only from ARP, within the limits you set; a
 FortiGate is read over SSH and, with an API login, over REST — policies,
-addresses, FQDN resolutions, managed FortiSwitches and FortiAPs. Catalogs
+addresses, FQDN resolutions, managed FortiSwitches and FortiAPs. Without an
+API login its policies, addresses, address groups, virtual IPs and IP pools
+are read from their `show firewall …` configuration over SSH instead, once
+per VDOM it lists; that reading is built from Fortinet's documentation and
+has not yet met a FortiGate. Catalogs
 exist for Cisco IOS/IOS-XE, NX-OS, IOS-XR, ASA, AireOS, Arista EOS, Junos,
 FortiOS and FortiSwitchOS, PAN-OS, ArubaOS-CX, ArubaOS-Switch, Meraki,
 NVIDIA Onyx, Cumulus Linux (NCLU and NVUE) and SONiC, HPE Comware, Huawei VRP,
@@ -835,38 +856,50 @@ machine.
 
 ## Licence
 
-**The copy from the publisher is free.** Use it for anything lawful — at work,
-at home, for your employer, for your customers, on as many machines as you
-like. No licence key, no activation, no registration, no seat count. Your
-diagrams, reports and exports are yours, with no claim on them.
+**Corelens Desktop AI is commercial software.** It is licensed by Ritaj LLC
+under the end-user licence in [`LICENSE`](LICENSE), not sold. Without a
+licence file it runs as a **14-day trial**. A licence file names who it is
+for, its seats, its expiry date and its features, and is loaded under
+*Settings → Licence*. It is checked on this computer, with no network call:
+no activation server, no account, no telemetry.
 
-**Pass it on.** Send the installer to a colleague, share it with other
-engineers, link to it publicly. Two conditions: unchanged, with its licence and
-[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) alongside it, and never for
-a fee.
+**When the trial or the licence ends, Corelens becomes read-only.** New
+collection runs, crawls and backups, the AI assistant, diagnoses that
+contact devices, approving an investigation, starting a live session, and
+changes to devices wait for a licence. Nothing is hidden
+or deleted: projects open, can be viewed and exported, and the saved
+credentials and settings keep working. Within the last 14 days of a licence,
+the app says so.
 
-**The Mac App Store edition is sold.** A copy from the App Store is licensed
-under Apple's standard agreement and the terms of its purchase, and is not to
-be passed on. It has no licence key, activation or registration either.
+**What you make with it is yours** — diagrams, reports and exports. **What is
+reserved** — copying beyond your licence, passing it on, selling it,
+modifying it, building derivative works from it, rebranding it, or reverse
+engineering it — needs written permission from Ritaj LLC, except where a
+component's own licence allows it (below).
 
-**What is reserved** — selling it, modifying it, building derivative works from
-it, rebranding it, or reverse engineering it, without written permission. If
-you want to do any of those things, ask.
+**The Mac App Store edition is not offered under this licence for now.**
 
 Copyright © 2026 Ritaj LLC. All rights reserved. The full terms are in
 [`LICENSE`](LICENSE). "Corelens" is the name of this program and is not claimed
-as a trademark.
+as a trademark. Anthropic, OpenAI, Snowflake, Ollama, Cisco, Fortinet, Palo
+Alto Networks, Juniper, Arista, HPE Aruba and the other names that appear here
+are trademarks of their owners; Corelens is not affiliated with or endorsed by
+any of them.
 
 **The components it is built on keep their own licences**, and nothing above
 changes them. All of them — 37 npm packages and 776 crates — are credited in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) with their licence texts in
 full, generated from the real dependency trees. That file and `LICENSE` are
-installed beside the application, so they travel with any copy you pass on.
+installed beside the application. Each component is licensed under its own
+licence, which governs that component and which Corelens's licence neither
+limits nor alters.
 
 **There is no GPL, AGPL or SSPL anywhere in either tree**, so nothing Corelens
-is built on restricts how it may be used or shared. Five crates are MPL-2.0,
+is built on stops it being licensed commercially. Five crates are MPL-2.0,
 which is copyleft per file: linking them is expressly allowed, they are used
-unmodified, and the notices say where their source is.
+unmodified, and the notices say where their source is. The collector uses
+paramiko, which is LGPL-2.1: you may modify it and replace it in your own
+installation, as section 6(b) of [`LICENSE`](LICENSE) sets out.
 
 ## Documentation
 

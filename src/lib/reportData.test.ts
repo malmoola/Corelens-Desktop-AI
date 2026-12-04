@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { reportInput } from './reportData';
+import { asBuiltView, documentableRuns, numberRanges, reportInput, runDiagram } from './reportData';
 import { REPORT_TEMPLATES } from './reportPdf';
+import { ACL_A, VERSION_A, sampleAsBuilt } from './asBuilt.fixture';
+import type { CollectionRunSummary, TopologyBuilt } from './ipc';
 import { emptyDocument, type TopoNode } from '../state/store';
-import type { EventRow, Probe } from '../types/domain';
+import type { DeviceNodeData, EventRow, Probe } from '../types/domain';
 
 describe('what a report says', () => {
   const doc = emptyDocument();
@@ -105,5 +107,127 @@ describe('a report\u2019s results, from what was recorded', () => {
     const r = made('monthly', { history: { events: [], sessions: [], now: 31 * DAY } });
     expect(r.results[0]).toMatchObject({ status: 'Not checked', availability: '\u2014', last: 'Not run' });
     expect(r.resultsNote).toMatch(/No check has run/);
+  });
+});
+
+describe("a collection run's as-built in words", () => {
+  const view = asBuiltView(sampleAsBuilt());
+  const section = (key: string) => view.sections.find((s) => s.key === key)!;
+
+  it('numbers the citations in the order the Citations part lists them', () => {
+    expect(view.citations.map((c) => [c.n, c.device, c.command, c.line])).toEqual([
+      [1, 'EDGE-SW1', 'show version', '1'],
+      [2, 'EDGE-SW1', 'show ip interface brief', '2'],
+      [3, 'EDGE-SW1', 'show access-lists', '3'],
+      [4, 'EDGE-SW2', 'show version', '1'],
+    ]);
+    expect(view.citations[2]!.handle).toBe(ACL_A.handle);
+  });
+
+  it('gives every row the numbers of what it rests on, and those sources in full', () => {
+    const rows = view.sections.flatMap((s) => s.rows);
+    expect(rows.length).toBe(4);
+    for (const row of rows) {
+      expect(row.cited).toMatch(/^\d/);
+      expect(row.source).toMatch(/ on EDGE-SW\d, log line \d+, 2026-11-30 09:00:0\d UTC \(ev:col-7\//);
+    }
+    expect(section('configuration:dev-a').rows[0]!.cited).toBe('1, 3');
+    expect(section('configuration:dev-a').rows[0]!.source).toBe(
+      `show access-lists on EDGE-SW1, log line 3, 2026-11-30 09:00:03 UTC (${ACL_A.handle}); show version on EDGE-SW1, log line 1, 2026-11-30 09:00:01 UTC (${VERSION_A.handle})`,
+    );
+  });
+
+  it('gives a handle the Citations part does not hold whole', () => {
+    const a = sampleAsBuilt();
+    a.parts = a.parts.map((p) => (p.group === 'citations' ? { ...p, rows: [], withheld: true } : p));
+    const v = asBuiltView(a);
+    expect(v.citationsWithheld).toBe('withheld: Citations held something that looks like a secret');
+    expect(v.sections.find((s) => s.key === 'configuration:dev-a')!.rows[0]!.cited).toBe(`${ACL_A.handle}, ${VERSION_A.handle}`);
+    expect(v.sections.find((s) => s.key === 'configuration:dev-a')!.rows[0]!.source).toContain('show access-lists on dev-a, log line 3, 2026-11-30 09:00:03 UTC');
+  });
+
+  it('says why a table is empty: found nothing, not collected, failed', () => {
+    expect(section('membership').empty).toBe('None found in this run.');
+    expect(section('membership').gaps[0]).toEqual({ device: 'EDGE-SW1', table: 'HA and stack membership', why: 'None found by show switch at 2026-11-30 09:00:04 UTC' });
+    expect(section('vrfs').empty).toBe('Not collected in this run.');
+    expect(section('vrfs').gaps[0]!.why).toMatch(/no command|not collected|platform/i);
+    expect(section('configuration:dev-a').gaps[0]).toEqual({ device: 'EDGE-SW1', table: 'routes', why: 'show ip route failed (timeout): no prompt after 30 s' });
+  });
+
+  it('keeps a withheld part as a line saying so, and nothing of it', () => {
+    expect(section('addresses:dev-b')).toMatchObject({ rows: [], withheld: 'withheld: Addresses: EDGE-SW2 held something that looks like a secret' });
+  });
+
+  it('says which run, when, and whose clock the times are', () => {
+    expect(view.runLine).toBe('Collection run col-7, collected live from 192.0.2.10, started 2026-11-30 09:00:00 UTC, finished 2026-11-30 09:04:30 UTC, status finished.');
+    expect(view.stamp).toBe('As collected at 2026-11-30 09:04:30 UTC');
+    expect(view.times).toContain('when the device’s reply arrived');
+    expect(view.totals).toBe('2 devices (2 reached). 1 address in 1 subnet; 0 address conflicts. 5 tables a device holds nothing in, each with the reason. 1 section withheld because it still looked as if it held a secret.');
+    const imported = asBuiltView({ ...sampleAsBuilt(), run: { ...sampleAsBuilt().run, source: 'import', atKind: 'import', finishedMs: null } });
+    expect(imported.stamp).toBe('As imported from files at 2026-11-30 09:00:00 UTC');
+    expect(imported.times).toContain('when the files were imported');
+  });
+
+  it('writes citation numbers as ranges', () => {
+    expect(numberRanges([7, 1, 2, 3, 3, 9, 10])).toBe('1–3, 7, 9–10');
+    expect(numberRanges([])).toBe('');
+  });
+
+  it('carries the view into the report input', () => {
+    const doc = emptyDocument();
+    const r = reportInput({
+      meta: { id: 'm', name: 'Lab', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 0, updatedAt: 0, archived: false },
+      doc, template: REPORT_TEMPLATES.find((x) => x.id === 'asbuilt')!, sections: ['addressing'], generatedAt: new Date(0),
+      runtime: new Map(), samples: new Map(), events: [], nodeStatus: () => 'unknown', typeLabel: (t) => t, diagrams: [], diffs: [],
+      asBuilt: sampleAsBuilt(),
+    });
+    expect(r.asBuilt?.runId).toBe('col-7');
+  });
+
+  it("carries a model's summary only beside the as-built of the run it is of", () => {
+    const summary = { runId: 'col-7', model: 'Ollama qwen3', sentences: [{ text: `EDGE-SW1 runs 17.9.4 [${VERSION_A.handle}].`, handles: [VERSION_A.handle] }], dropped: 0, withheldFacts: 0, leftOutFacts: 0 };
+    const sources = (asBuilt: ReturnType<typeof sampleAsBuilt> | undefined) => reportInput({
+      meta: { id: 'm', name: 'Lab', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 0, updatedAt: 0, archived: false },
+      doc: emptyDocument(), template: REPORT_TEMPLATES.find((x) => x.id === 'asbuilt')!, sections: ['summary'], generatedAt: new Date(0),
+      runtime: new Map(), samples: new Map(), events: [], nodeStatus: () => 'unknown', typeLabel: (t) => t, diagrams: [], diffs: [],
+      asBuilt, modelSummary: { summary, reviewed: false },
+    });
+    expect(sources(sampleAsBuilt()).modelSummary).toEqual({ label: 'Written by Ollama qwen3; every sentence cites evidence; read before sending.', notes: [], sentences: summary.sentences, reviewed: false });
+    expect(sources({ ...sampleAsBuilt(), run: { ...sampleAsBuilt().run, id: 'col-6' } }).modelSummary).toBeUndefined();
+    expect(sources(undefined).modelSummary).toBeUndefined();
+  });
+});
+
+describe("a run's topology as the review draws it", () => {
+  const neighbor = (id: string, ip: string, local: string, remote: string) => ({ deviceId: id, shortName: id, addresses: [{ ip, interface: null, isManagement: true }], localInterface: local, remoteInterface: remote, platform: null, capabilities: [], version: null, class: 'switch', discoveredBy: 'cdp', serial: null, chassisId: null, vendor: null });
+  const device = (name: string, ip: string, n: ReturnType<typeof neighbor>) => ({ hostname: name, address: ip, addresses: [{ ip, interface: null, isManagement: true }], probeTarget: ip, class: 'switch', platform: null, serial: null, version: null, neighbors: [n], hops: 0, reachedBy: 'ssh', attached: [], portChannels: [], defaultNextHop: null, stack: null, routes: [], dnsName: null, evidence: {} });
+  const built = {
+    crawlRunId: 'topo-col-7',
+    devices: [device('EDGE-SW1', '192.0.2.10', neighbor('EDGE-SW2', '192.0.2.11', 'Gi1/0/1', 'Gi1/0/2')), device('EDGE-SW2', '192.0.2.11', neighbor('EDGE-SW1', '192.0.2.10', 'Gi1/0/2', 'Gi1/0/1'))],
+    notVisited: [],
+    graph: { nodes: [], links: [], l3: [], overlays: [], endpoints: [], findings: [] },
+  } as unknown as TopologyBuilt;
+
+  it('places every device and the cable between them on an empty page', () => {
+    const { nodes, edges } = runDiagram(built, 'm');
+    expect(nodes.map((n) => (n.data as DeviceNodeData).label).sort()).toEqual(['EDGE-SW1', 'EDGE-SW2']);
+    expect(edges).toHaveLength(1);
+  });
+});
+
+describe('the runs an as-built may be read from', () => {
+  const run = (id: string, startedMs: number, over: Partial<CollectionRunSummary> = {}): CollectionRunSummary => ({
+    id, projectId: 'p', seed: '192.0.2.10', startedMs, finishedMs: startedMs + 1000, status: 'finished', planOnly: false, diagnosticDir: null, source: 'live', devices: 2, ...over,
+  });
+
+  it('are the finished ones that collected something, newest first, as the assistant chooses', () => {
+    const runs = [
+      run('old', 1),
+      run('dry', 5, { planOnly: true, devices: 0 }),
+      run('good', 2),
+      run('still-going', 4, { status: 'running', finishedMs: null }),
+      run('reached-nothing', 3, { devices: 0 }),
+    ];
+    expect(documentableRuns(runs).map((r) => r.id)).toEqual(['good', 'old']);
   });
 });

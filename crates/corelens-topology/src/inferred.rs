@@ -100,18 +100,60 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
         command: String,
         device: String,
     }
+    // A port whose neighbour is an end system that sends CDP or LLDP — a
+    // hypervisor, a phone — is an edge port: what is learned there is behind
+    // that system, not at the far end of a cable to another switch.
+    let mut edge_neighbors: BTreeMap<(String, String), String> = BTreeMap::new();
+    for l in &graph.links {
+        for (me, far) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let (Some(mine), Some(n)) = (&me.port, graph.node(&far.node)) else { continue };
+            if graph.node(&me.node).is_some_and(|x| x.kind == NodeKind::Collected) && n.kind == NodeKind::Neighbor && is_end_system(n) {
+                edge_neighbors.insert((me.node.clone(), key(mine)), n.id.clone());
+            }
+        }
+    }
+    let uplink = |sw: &String, port: &str| linked.contains(&(sw.clone(), key(port))) && !edge_neighbors.contains_key(&(sw.clone(), key(port)));
+    // A port that leads to a switch or access point nobody collected: what
+    // is learned only there is behind that neighbour.
+    let mut beyond: BTreeMap<(String, String), String> = BTreeMap::new();
+    for l in &graph.links {
+        for (me, far) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let Some(n) = graph.node(&far.node) else { continue };
+            if !graph.node(&me.node).is_some_and(|x| x.kind == NodeKind::Collected) || n.kind != NodeKind::Neighbor || is_end_system(n) {
+                continue;
+            }
+            let mine = me.port.iter().cloned().chain(l.bundle.iter().flat_map(|b| b.members.iter().map(|(x, y)| if me.node == l.a.node { x.clone() } else { y.clone() })));
+            for p in mine {
+                beyond.insert((me.node.clone(), key(&p)), n.id.clone());
+            }
+        }
+    }
     let mut behind: BTreeMap<(String, String), BTreeMap<String, Seen>> = BTreeMap::new();
+    // Where a MAC was learned on a port that leads to another switch, and
+    // its VLAN there.
+    let mut transit: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut transit_vlan: BTreeMap<String, Option<String>> = BTreeMap::new();
     for d in devices {
         let Some(sw) = ids.of_device.get(&d.device_id).cloned() else { continue };
         let own: BTreeSet<String> = graph.node(&sw).map(|n| n.macs.clone()).unwrap_or_default();
         for r in d.rows("mac_table") {
             let (Some(m), Some(port)) = (r.get("mac").and_then(mac), r.get("interface")) else { continue };
             let port = port.split([',', ' ']).next().unwrap_or(port);
-            if not_a_cable(port) || own.contains(&m) || linked.contains(&(sw.clone(), key(port))) {
+            // A virtual router's MAC is whichever router is active: no box.
+            if not_a_cable(port) || own.contains(&m) || crate::filters::is_virtual_router_mac(&m) {
                 continue;
             }
             let t = r.get("type").unwrap_or("").to_ascii_lowercase();
             if t.contains("static") && !t.contains("dynamic") && !t.contains("learn") {
+                continue;
+            }
+            if uplink(&sw, port) {
+                transit_vlan.entry(m.clone()).or_insert_with(|| r.get("vlan").map(str::to_string));
+                let seen = transit.entry(m).or_default();
+                let at = (sw.clone(), canonical(port));
+                if !seen.contains(&at) {
+                    seen.push(at);
+                }
                 continue;
             }
             behind.entry((sw.clone(), key(port))).or_default().entry(m).or_insert(Seen { port: canonical(port), vlan: r.get("vlan").map(str::to_string), command: r.command.clone(), device: d.device_id.clone() });
@@ -206,63 +248,174 @@ pub fn mac_placements(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identit
             });
         }
     }
-    // What remains: crowds become unknown switches, fewer than a crowd
-    // endpoints. A known box placed on a port does not hide the
+    // What remains: each MAC no box claims is placed once, at its edge
+    // port — of every port that learned it and leads to no other switch,
+    // the one with the fewest MACs, and between ports alike the one on the
+    // switch farthest from the spanning-tree root (or, without one, from
+    // the routers). A known box placed on a port does not hide the
     // strangers beside it — they are behind the same unmanaged switch.
-    let mut unknown = Vec::new();
-    for ((sw, pk), macs) in &behind {
-        let strangers: Vec<(&String, &Seen)> = macs.iter().filter(|(m, _)| ids.by_mac(m).is_none()).collect();
-        if strangers.len() >= CROWD {
-            let (_, first) = strangers[0];
-            // The crowd itself, so the page can hang it off the unknown switch.
-            for (m, s) in &strangers {
-                graph.endpoints.push(Endpoint { switch: sw.clone(), port: s.port.clone(), mac: (*m).clone(), ip: ip_of.get(*m).cloned(), vlan: s.vlan.clone() });
-            }
-            let id = format!("u-{sw}-{pk}");
-            unknown.push((
-                Node {
-                    id: id.clone(),
-                    name: format!("Unknown switch on {} {}", name(graph, sw), first.port),
-                    kind: NodeKind::UnknownSwitch,
-                    os: None,
-                    role: Some("switch".into()),
-                    model: None,
-                    version: None,
-                    serials: BTreeSet::new(),
-                    macs: BTreeSet::new(),
-                    addresses: Vec::new(),
-                    mgmt_ip: None,
-                    stack_kind: None,
-                    members: Vec::new(),
-                    pair: None,
-                    device_ids: Vec::new(),
-                    platform: None,
-                    capabilities: Vec::new(),
-                    routes: Vec::new(),
-                },
-                Link {
-                    a: End { node: sw.clone(), port: Some(first.port.clone()) },
-                    b: End { node: id, port: None },
-                    kind: LinkKind::InferredMac,
-                    confidence: 0.6,
-                    both_directions: false,
-                    bundle: None,
-                    evidence: vec![Evidence { device: first.device.clone(), command: first.command.clone(), note: format!("{} MACs learned on {} and no CDP/LLDP neighbour there: something unmanaged is behind it", strangers.len(), first.port) }],
-                },
-            ));
-        } else {
-            // One or two strangers are endpoints, each.
-            for (m, s) in &strangers {
-                graph.endpoints.push(Endpoint { switch: sw.clone(), port: s.port.clone(), mac: (*m).clone(), ip: ip_of.get(*m).cloned(), vlan: s.vlan.clone() });
+    let depth = depths(devices, graph, ids);
+    // MAC → (MACs on the port, farther first, (switch, port)).
+    type Rank<'a> = (usize, std::cmp::Reverse<usize>, &'a (String, String));
+    let mut place: BTreeMap<&String, Rank> = BTreeMap::new();
+    for (at, macs) in &behind {
+        for m in macs.keys().filter(|m| ids.by_mac(m).is_none()) {
+            let rank = (macs.len(), std::cmp::Reverse(depth.get(&at.0).copied().unwrap_or(0)), at);
+            if place.get(m).is_none_or(|old| (rank.0, rank.1) < (old.0, old.1)) {
+                place.insert(m, rank);
             }
         }
+    }
+    let mut on_port: BTreeMap<&(String, String), Vec<(&String, &Seen)>> = BTreeMap::new();
+    for (m, (_, _, at)) in &place {
+        on_port.entry(*at).or_default().push((*m, &behind[*at][*m]));
+    }
+    let mut unknown = Vec::new();
+    for ((sw, pk), strangers) in on_port {
+        for (m, s) in &strangers {
+            graph.endpoints.push(Endpoint { switch: sw.clone(), port: s.port.clone(), mac: (*m).clone(), ip: ip_of.get(*m).cloned(), vlan: s.vlan.clone(), randomized: locally_administered(m) });
+        }
+        // A crowd behind a port that no end system announces is something
+        // unmanaged: a hypervisor where most of its MACs are virtual
+        // machines', an unmanaged switch otherwise.
+        if strangers.len() < CROWD {
+            continue;
+        }
+        if let Some(host) = edge_neighbors.get(&(sw.clone(), pk.clone())) {
+            if strangers.iter().filter(|(m, _)| is_vm_mac(m)).count() * 2 > strangers.len() {
+                if let Some(n) = graph.nodes.iter_mut().find(|n| &n.id == host) {
+                    n.role = Some("hypervisor".into());
+                }
+            }
+            continue;
+        }
+        let (_, first) = strangers[0];
+        let hypervisor = strangers.iter().filter(|(m, _)| is_vm_mac(m)).count() * 2 > strangers.len();
+        let id = format!("u-{sw}-{pk}");
+        let what = if hypervisor { "Hypervisor" } else { "Unknown switch" };
+        unknown.push((
+            Node {
+                id: id.clone(),
+                name: format!("{what} on {} {}", name(graph, sw), first.port),
+                kind: NodeKind::UnknownSwitch,
+                os: None,
+                role: Some(if hypervisor { "hypervisor" } else { "switch" }.into()),
+                model: None,
+                version: None,
+                serials: BTreeSet::new(),
+                macs: BTreeSet::new(),
+                addresses: Vec::new(),
+                mgmt_ip: None,
+                stack_kind: None,
+                members: Vec::new(),
+                pair: None,
+                device_ids: Vec::new(),
+                platform: None,
+                capabilities: Vec::new(),
+                routes: Vec::new(),
+            },
+            Link {
+                a: End { node: sw.clone(), port: Some(first.port.clone()) },
+                b: End { node: id, port: None },
+                kind: LinkKind::InferredMac,
+                confidence: 0.6,
+                both_directions: false,
+                bundle: None,
+                evidence: vec![Evidence {
+                    device: first.device.clone(),
+                    command: first.command.clone(),
+                    note: if hypervisor {
+                        format!("{} MACs learned on {} and no CDP/LLDP neighbour there, most of them virtual machines': a hypervisor is behind it", strangers.len(), first.port)
+                    } else {
+                        format!("{} MACs learned on {} and no CDP/LLDP neighbour there: something unmanaged is behind it", strangers.len(), first.port)
+                    },
+                }],
+            },
+        ));
     }
     for (n, l) in unknown {
         graph.nodes.push(n);
         graph.links.push(l);
     }
+    // A MAC learned only where one switch leads to another. Where one of
+    // those ports leads to a neighbour nobody collected, it is behind that
+    // neighbour (the farthest of them), on a port nobody read; otherwise the
+    // switch it hangs off did not report it, and the way there is not where
+    // it is.
+    for (m, seen_on) in transit {
+        if place.contains_key(&m) || ids.by_mac(&m).is_some() {
+            continue;
+        }
+        let neighbour = seen_on.iter().filter_map(|(sw, p)| beyond.get(&(sw.clone(), key(p)))).max_by_key(|n| (depth.get(*n).copied().unwrap_or(0), std::cmp::Reverse(*n))).cloned();
+        match neighbour {
+            Some(n) => {
+                let randomized = locally_administered(&m);
+                let vlan = transit_vlan.get(&m).cloned().flatten();
+                graph.endpoints.push(Endpoint { switch: n, port: String::new(), ip: ip_of.get(&m).cloned(), mac: m, vlan, randomized });
+            }
+            None => graph.unplaced.push(Unplaced { ip: ip_of.get(&m).cloned(), mac: m, seen_on }),
+        }
+    }
     wireless_clients(devices, graph, ids, &ip_of);
     behind_routers(devices, graph, ids);
+}
+
+/// A neighbour that ends the network rather than carrying it on: a
+/// hypervisor, a phone, a host. A switch, router or access point is not.
+fn is_end_system(n: &Node) -> bool {
+    let p = n.platform.as_deref().unwrap_or("").to_ascii_lowercase();
+    if is_hypervisor_platform(&p) {
+        return true;
+    }
+    let caps: Vec<String> = n.capabilities.iter().map(|c| c.to_ascii_lowercase()).collect();
+    !caps.is_empty() && caps.iter().all(|c| c.contains("host") || c.contains("phone") || c == "h" || c == "p" || c.contains("station"))
+}
+
+fn is_hypervisor_platform(p: &str) -> bool {
+    ["vmware", "esx", "hyper-v", "proxmox", "kvm", "xen", "nutanix"].iter().any(|w| p.contains(w))
+}
+
+/// A virtual machine's MAC, by the prefixes hypervisors assign from:
+/// VMware (00:50:56, 00:0c:29, 00:05:69), Hyper-V (00:15:5d), Xen
+/// (00:16:3e), and QEMU/KVM's convention 52:54:00.
+pub fn is_vm_mac(m: &str) -> bool {
+    mac(m).is_some_and(|m| ["005056", "000c29", "000569", "00155d", "00163e", "525400"].iter().any(|p| m.starts_with(p)))
+}
+
+/// A locally administered MAC: the second bit of its first octet set, as a
+/// randomised client MAC's is.
+pub fn locally_administered(m: &str) -> bool {
+    mac(m).and_then(|m| u8::from_str_radix(&m[..2], 16).ok()).is_some_and(|b| b & 0x02 != 0)
+}
+
+/// Each node's distance over the links from the spanning-tree root —
+/// the switch whose own MAC the rows name as root — or, where no row names
+/// one, from the collected routers and firewalls.
+fn depths(devices: &[DeviceIn], graph: &Graph, ids: &Identities) -> BTreeMap<String, usize> {
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+    for d in devices {
+        for r in d.rows("stp") {
+            if let Some(n) = r.get("root_bridge").and_then(mac).and_then(|m| ids.by_mac(&m)) {
+                roots.insert(n.clone());
+            }
+        }
+    }
+    if roots.is_empty() {
+        roots = graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected && matches!(n.role.as_deref(), Some("router") | Some("firewall"))).map(|n| n.id.clone()).collect();
+    }
+    let mut out: BTreeMap<String, usize> = roots.iter().map(|r| (r.clone(), 0)).collect();
+    let mut queue: std::collections::VecDeque<String> = roots.into_iter().collect();
+    while let Some(n) = queue.pop_front() {
+        let d = out[&n];
+        for l in &graph.links {
+            let next = if l.a.node == n { &l.b.node } else if l.b.node == n { &l.a.node } else { continue };
+            if !out.contains_key(next) {
+                out.insert(next.clone(), d + 1);
+                queue.push_back(next.clone());
+            }
+        }
+    }
+    out
 }
 
 /// A wireless controller's clients, each on the access point it is
@@ -274,19 +427,21 @@ fn wireless_clients(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities, i
             let (Some(m), Some(ap)) = (r.get("mac").and_then(mac), r.get("switch")) else { continue };
             let Some(node) = ids.find(None, None, Some(ap), None).or_else(|| graph.nodes.iter().find(|n| n.name == ap).map(|n| n.id.clone())) else { continue };
             graph.endpoints.retain(|e| e.mac != m);
+            graph.unplaced.retain(|u| u.mac != m);
             let ip = r.get("ip").map(str::to_string).or_else(|| ip_of.get(&m).cloned());
-            graph.endpoints.push(Endpoint { switch: node, port: r.get("port").unwrap_or("wireless").to_string(), mac: m, ip, vlan: r.get("vlan").map(str::to_string) });
+            let randomized = locally_administered(&m);
+            graph.endpoints.push(Endpoint { switch: node, port: r.get("port").unwrap_or("wireless").to_string(), mac: m, ip, vlan: r.get("vlan").map(str::to_string), randomized });
         }
     }
 }
 
-/// What a router's or firewall's ARP table knows and nothing else has
-/// placed — the hosts of a Wi-Fi or IoT network behind a FortiGate, or seen
-/// by a switch only on a port leading to another switch — hangs off the
-/// interface the router knows it on. A host a switch placed on a port of its
-/// own stays there, and a known box is not an endpoint.
+/// What a router's or firewall's ARP table knows and no switch learned —
+/// the hosts of a Wi-Fi or IoT network behind a FortiGate — hangs off the
+/// interface the router knows it on. A host a switch placed on a port of
+/// its own or behind a neighbour stays there, one a switch learned only in
+/// transit is unplaced, and a known box is not an endpoint.
 fn behind_routers(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
-    let mut placed: BTreeSet<String> = graph.endpoints.iter().map(|e| e.mac.clone()).collect();
+    let mut placed: BTreeSet<String> = graph.endpoints.iter().map(|e| e.mac.clone()).chain(graph.unplaced.iter().map(|u| u.mac.clone())).collect();
     for d in devices {
         if !matches!(d.role.as_deref(), Some("firewall") | Some("router")) {
             continue;
@@ -298,7 +453,8 @@ fn behind_routers(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
             if ids.by_mac(&m).is_some() || r.get("ip").is_some_and(|ip| ids.by_ip(ip.trim()).is_some()) || !placed.insert(m.clone()) {
                 continue;
             }
-            graph.endpoints.push(Endpoint { switch: node.clone(), port: iface.to_string(), mac: m, ip: r.get("ip").map(str::to_string), vlan: None });
+            let randomized = locally_administered(&m);
+            graph.endpoints.push(Endpoint { switch: node.clone(), port: iface.to_string(), mac: m, ip: r.get("ip").map(str::to_string), vlan: None, randomized });
         }
     }
 }

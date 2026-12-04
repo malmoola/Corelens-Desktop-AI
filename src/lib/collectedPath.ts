@@ -116,6 +116,24 @@ export function devicesIn(outcome: PathOutcome): string[] {
   return [...names];
 }
 
+/** Each interface the way there leaves a device by towards a next hop,
+ *  once, in the order the paths meet them: the links a what-if can take
+ *  down. The last hop's way out to the host itself is not one. */
+export function linksIn(outcome: PathOutcome): { device: string; interface: string }[] {
+  const seen = new Set<string>();
+  const out: { device: string; interface: string }[] = [];
+  for (const p of outcome.forward.paths) {
+    for (const h of p.hops) {
+      if (!h.outInterface || (!h.nextDevice && !h.nextHop)) continue;
+      const k = `${h.device}\u0000${h.outInterface}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ device: h.device, interface: h.outInterface });
+    }
+  }
+  return out;
+}
+
 function l2Text(h: PathHop): string {
   return h.l2.map((s) => `${s.device}${s.inPort ? ` ${s.inPort}` : ''}${s.outPort ? `→${s.outPort}` : ''}${s.blocked ? ' (STP blocked)' : ''}`).join(' | ');
 }

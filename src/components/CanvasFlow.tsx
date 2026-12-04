@@ -29,6 +29,7 @@ import { t } from '../i18n';
 import { DeviceNode } from './nodes/DeviceNode';
 import { NoteNode } from './nodes/NoteNode';
 import { LiveEdge } from './edges/LiveEdge';
+import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
@@ -63,10 +64,6 @@ const MULTI_SELECT_KEYS = ['Control', 'Meta'];
 /** The middle button pans; the left draws a selection box. */
 const PAN_BUTTONS = [1];
 const FIT_VIEW_OPTIONS = { maxZoom: 2 };
-/* React Flow is MIT, and its authors ask rather than require that the
-   badge stay. It is a link out to their site sitting on top of the
-   diagram, and it was being mistaken for part of Corelens. */
-const PRO_OPTIONS = { hideAttribution: true };
 const DEFAULT_EDGE_OPTIONS = { type: 'live' };
 
 /** A click names the object for the inspector, unless the click was the
@@ -733,7 +730,13 @@ export const CanvasFlow = memo(function CanvasFlow({
       deleteKeyCode={null}
       fitView
       fitViewOptions={FIT_VIEW_OPTIONS}
-      proOptions={PRO_OPTIONS}
+      /* React Flow's credit stays, in the corner under the logo where it
+         reads as a credit and not as part of the diagram. Its link opens
+         in the system's browser (openAttribution); the stylesheet keeps
+         it clear of the rulers and the overlays and off paper. */
+      attributionPosition="top-left"
+      onClickCapture={openAttribution}
+      onAuxClickCapture={openAttribution}
       defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
     >
       {children}

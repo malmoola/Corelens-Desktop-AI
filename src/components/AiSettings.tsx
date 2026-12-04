@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
+import { ipc, isDesktop, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type AuditCheck, type Change, type LedgerChainCheck, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
-import { canRollBack } from '../lib/changes';
+import { canPlanRollback } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
@@ -31,6 +31,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
         <McpActivitySection />
         <LiveSessionSetup />
         <ChangeHistory />
+        <LedgerSection scope="project" />
         <ProjectChatClear />
       </section>
     );
@@ -43,6 +44,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <DocumentsSection scope="library" />
       <McpSection localOnly={!!shared.settings?.localOnly} />
       <RetentionSection />
+      <LedgerSection scope="app" />
     </section>
   );
 }
@@ -274,7 +276,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         {t('aiSettings.chatEnable')}
       </label>
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
-        <input type="checkbox" data-field="ai-local-only" checked={!!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-local-only" checked={settings.localOnlyApp ?? !!settings.localOnly} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
         {t('aiSettings.localOnly')}
       </label>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
@@ -511,6 +513,120 @@ function RetentionSection() {
   );
 }
 
+/** What one chain's check says, in a line. */
+function chainVerdict(c: LedgerChainCheck): string {
+  const broken = c.chain.broken;
+  if (broken) return t('ledger.broken', { seq: broken.seq, why: t(`ledger.break.${broken.reason.kind}`) });
+  const p = c.problem;
+  if (p) {
+    switch (p.kind) {
+      case 'badSignature': return t('ledger.problem.badSignature', { seq: p.headSeq });
+      case 'rewritten': return t('ledger.problem.rewritten', { seq: p.seq });
+      case 'truncated': return t('ledger.problem.truncated', { signed: p.signedHeadSeq, end: p.chainEndsAt });
+      case 'unpinnedKey': return t(p.declared ? 'ledger.problem.unpinnedDeclared' : 'ledger.problem.unpinned', { key: p.fingerprint });
+      case 'unsignedGap': return t('ledger.problem.unsignedGap', { below: p.below, anchor: p.anchorSeq });
+      case 'noSignedCheckpoint': return t('ledger.problem.noSignedCheckpoint');
+      case 'keyNotPinned': return t('ledger.problem.keyNotPinned');
+    }
+  }
+  const last = c.lastSigned;
+  if (!last) return t('ledger.empty');
+  return t('ledger.intact', { count: c.records, when: new Date(last.atMs).toLocaleString(), key: last.fingerprint });
+}
+
+/**
+ * The ledger: every change, decision and assistant's call as a hash-chained
+ * record, signed at checkpoints. Checked here against a key's fingerprint,
+ * and exported for `--verify-audit` to check on another computer.
+ */
+function LedgerSection({ scope }: { scope: 'app' | 'project' }) {
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
+  const [key, setKey] = useState('');
+  const [check, setCheck] = useState<AuditCheck | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const verify = async () => {
+    setProblem(null);
+    setBusy(true);
+    try {
+      setCheck(await ipc.auditVerify(key.trim() || null));
+    } catch (e) {
+      setCheck(null);
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const exportLedger = async () => {
+    setProblem(null);
+    try {
+      const text = await ipc.auditExport();
+      const name = scope === 'project' ? `${slug(projectName)}-ledger.jsonl` : 'corelens-ledger.jsonl';
+      await saveExport(name, text, 'application/x-ndjson');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <div className="cv-ai-part" data-region="ai-ledger">
+      <h3>{t('ledger.title')}</h3>
+      <p className="cv-help">{t(scope === 'project' ? 'ledger.hintProject' : 'ledger.hintApp')}</p>
+      <label className="cv-field">
+        <span>{t('ledger.keyLabel')}</span>
+        <input
+          className="cv-input cv-mono"
+          data-field="ledger-key"
+          value={key}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder={t('ledger.keyPlaceholder')}
+          onChange={(e) => setKey(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void verify();
+          }}
+        />
+      </label>
+      <div className="cv-row">
+        <button type="button" className="cv-btn cv-btn-small" data-action="ledger-verify" disabled={busy} onClick={() => void verify()}>{t('ledger.verify')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action="ledger-export" onClick={() => void exportLedger()}>{t('ledger.export')}</button>
+      </div>
+      {check && (
+        <div data-region="ledger-result" data-ok={check.chains.length > 0 && check.chains.every((c) => c.ok) ? 'true' : 'false'} role="status">
+          <p className="cv-help" data-hint="ledger-pinned">
+            {check.pinned.length === 0
+              ? t('ledger.noKey')
+              : check.pinnedIsCurrent
+                ? t('ledger.pinnedCurrent', { key: check.pinned[0] ?? '' })
+                : t('ledger.pinnedTyped', { count: check.pinned.length, key: check.pinned.join(', ') })}
+          </p>
+          {check.currentKey && !check.pinnedIsCurrent && (
+            <p className="cv-help" data-hint="ledger-current-key">{t('ledger.currentKey', { key: check.currentKey })}</p>
+          )}
+          <ul className="cv-ai-activity" data-region="ledger-chains">
+            {check.chains.map((c) => (
+              <li key={c.name} data-chain={c.name === 'app' ? 'app' : 'project'} data-ok={c.ok ? 'true' : 'false'}>
+                <strong>{t(c.name === 'app' ? 'ledger.chainApp' : 'ledger.chainProject')}</strong>{' '}
+                <span data-hint="ledger-verdict" className="cv-mono">{chainVerdict(c)}</span>
+                {c.ok && c.unsignedAfter > 0 && <span className="cv-help"> {t('ledger.unsignedAfter', { count: c.unsignedAfter })}</span>}
+                {c.owed.length > 0 && <span className="cv-help"> {t('ledger.owed', { count: c.owed.length })}</span>}
+                {c.chain.pruned && (
+                  <span className="cv-help" data-hint="ledger-pruned"> {t('ledger.pruned', { count: c.chain.pruned.below - 1, anchor: c.chain.pruned.anchorSeq, when: new Date(c.chain.pruned.atMs).toLocaleString() })}</span>
+                )}
+                {c.chain.erased.length > 0 && <span className="cv-help"> {t('ledger.erased', { count: c.chain.erased.length })}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p className="cv-help" data-hint="ledger-offline">{t('ledger.offline')}</p>
+      <p className="cv-help" data-hint="ledger-offline-windows">{t('ledger.offlineWindows')}</p>
+      <p className="cv-help" data-hint="ledger-rollback">{t('ledger.rollbackNote')}</p>
+      <p className="cv-help" data-hint="ledger-proxy">{t('ledger.proxyNote')}</p>
+      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
+
 /** The change record: every proposal, what was decided and what happened. */
 function ChangeHistory() {
   const projectName = useStore((s) => s.meta?.name ?? 'project');
@@ -545,7 +661,7 @@ function ChangeHistory() {
             <li key={c.id} data-change={c.id} data-status={c.status}>
               <button type="button" className="cv-link-btn" onClick={() => openApproval(c.id)}>
                 <span className="cv-mono">{new Date(c.createdMs).toLocaleString()}</span> · {c.targets.map((x) => x.device).join(', ')} · {t(`changes.status.${c.status}`)}
-                {c.targets.some((x) => canRollBack(x.status)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
+                {c.targets.some((x) => canPlanRollback(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
               </button>
               <span className="cv-help"> {c.reason}</span>
             </li>
@@ -613,6 +729,27 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
     }
   };
 
+  // The notice after an upgrade: each workspace it names can be kept out
+  // here, and the notice put away. Reached from the start screen, where no
+  // project is open and so every workspace's switch can be written.
+  const notice = status?.allowedNotice ?? [];
+  const settle = async (step: () => Promise<McpStatus | null>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setStatus(await step());
+    } catch (e) {
+      setProblem(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const keepOut = (workspaceId: string) =>
+    settle(async () => {
+      await ipc.setWorkspaceSetting(workspaceId, 'mcpAllowed', null);
+      return ipc.mcpStatus();
+    });
+
   const copy = (which: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(which);
@@ -647,6 +784,24 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
         <p className={state.tone === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="mcp-state" data-tone={state.tone} role="status">
           {state.text}
         </p>
+      )}
+      {notice.length > 0 && (
+        <div className="cv-ai-notice" data-region="mcp-allowed-notice" role="status">
+          <p className="cv-help">{t('ai.allowedNotice', { count: notice.length })}</p>
+          <ul>
+            {notice.map((w) => (
+              <li key={w.id} data-workspace={w.id}>
+                <span>{w.name}</span>
+                <button type="button" className="cv-btn cv-btn-small" data-action="mcp-keep-out" disabled={busy} onClick={() => void keepOut(w.id)}>
+                  {t('ai.allowedNoticeOff')}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="cv-btn cv-btn-small" data-action="mcp-allowed-notice-done" disabled={busy} onClick={() => void settle(() => ipc.mcpAllowedNoticeDismiss())}>
+            {t('ai.allowedNoticeDone')}
+          </button>
+        </div>
       )}
       <p className="cv-help">{t('ai.data')}</p>
       {status?.enabled && setup && (
@@ -705,6 +860,15 @@ function McpActivitySection() {
     }
   };
 
+  const exportAs = async (format: 'jsonl' | 'csv') => {
+    try {
+      const text = await ipc.mcpActivityExport(format);
+      await saveExport(`${slug(projectName)}-ai-activity.${format}`, text, format === 'csv' ? 'text/csv' : 'application/x-ndjson');
+    } catch (e) {
+      setProblem(String(e));
+    }
+  };
+
   // Clear is asked about first: it deletes the project's whole record of
   // what the AI asked for and ran, and it did so on one click.
   const [asking, setAsking] = useState(false);
@@ -725,6 +889,8 @@ function McpActivitySection() {
       <div className="cv-row">
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-refresh" onClick={() => void refresh()}>{t('ai.refresh')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-export" disabled={activity.length === 0} onClick={() => void exportRecord()}>{t('ai.export')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action="ai-export-jsonl" disabled={activity.length === 0} onClick={() => void exportAs('jsonl')}>{t('ai.exportJsonl')}</button>
+        <button type="button" className="cv-btn cv-btn-small" data-action="ai-export-csv" disabled={activity.length === 0} onClick={() => void exportAs('csv')}>{t('ai.exportCsv')}</button>
         {asking ? (
           <span data-region="ai-clear-ask">
             <span className="cv-help">{t('ai.clearAsk', { count: activity.length })} </span>

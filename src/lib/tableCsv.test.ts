@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { parseCsv } from './csv';
 import { asBuiltCsv, asBuiltWorkbook, portsCsv, probeResultsCsv, vlansCsv } from './tableCsv';
 import { unzipStored } from './xlsxReadBack';
+import { asBuiltView } from './reportData';
+import { ADDR_A, VERSION_A, sampleAsBuilt } from './asBuilt.fixture';
 import { emptyDocument } from '../state/store';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { Probe } from '../types/domain';
@@ -104,5 +106,31 @@ describe('table CSVs', () => {
     expect(files.get('xl/worksheets/sheet2.xml')).toContain('>fiber-mm<');
     expect(files.get('xl/worksheets/sheet3.xml')).toContain('>Gi0/2<');
     expect(files.get('xl/worksheets/sheet4.xml')).toContain('>PRINTERS<');
+  });
+
+  it("adds a collection run's tables, every row with its source", () => {
+    const files = unzipStored(asBuiltWorkbook(doc(), new Date(0), asBuiltView(sampleAsBuilt())));
+    const tabs = [...files.get('xl/workbook.xml')!.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]);
+    expect(tabs).toEqual(['Devices', 'Links', 'Ports', 'VLANs', 'Addresses', 'Run inventory', 'Run HA and stacks', 'Run addresses', 'Run VRFs', 'Run configuration', 'Run citations', 'Run gaps']);
+    const sheet = (name: string) => files.get(`xl/worksheets/sheet${tabs.indexOf(name) + 1}.xml`)!;
+    const inventory = sheet('Run inventory');
+    expect(inventory).toContain('>Source<');
+    expect(inventory).toContain(`>show version on EDGE-SW1, log line 1, 2026-11-30 09:00:01 UTC (${VERSION_A.handle})<`);
+    // A device's own parts are one tab, the device named on each row; a
+    // withheld part is a row saying so.
+    const addresses = sheet('Run addresses');
+    expect(addresses).toContain('>Device<');
+    expect(addresses).toContain('>192.0.2.1/24<');
+    expect(addresses).toContain(`(${ADDR_A.handle})<`);
+    expect(addresses).toContain('>withheld: Addresses: EDGE-SW2 held something that looks like a secret<');
+    expect(sheet('Run citations')).toContain('>show access-lists<');
+    const gaps = sheet('Run gaps');
+    expect(gaps).toContain('>None found by show switch at 2026-11-30 09:00:04 UTC<');
+    expect(gaps).toContain('>show ip route failed (timeout): no prompt after 30 s<');
+  });
+
+  it('is the drawing alone without a run', () => {
+    const files = unzipStored(asBuiltWorkbook(doc(), new Date(0)));
+    expect([...files.get('xl/workbook.xml')!.matchAll(/<sheet name="([^"]+)"/g)]).toHaveLength(5);
   });
 });

@@ -180,8 +180,8 @@ impl Library {
         let symptom_matcher = symptoms::Matcher::new(&vocabulary, &symptom_books)?;
         let advisories: advisories::Dataset = serde_yaml_ng::from_str(ADVISORIES).map_err(|e| format!("advisories.yaml: {e}"))?;
         for a in &advisories.advisories {
-            if !a.url.starts_with("https://") || a.affected.is_empty() || a.id.trim().is_empty() {
-                return Err(format!("advisories.yaml: {} needs an id, an https source and at least one affected train", a.id));
+            if !a.url.starts_with("https://") || a.sources.is_empty() || a.affected.is_empty() || a.id.trim().is_empty() {
+                return Err(format!("advisories.yaml: {} needs an id, an https link, its source records and at least one affected train", a.id));
             }
         }
         let specialists: specialists::Specialists = serde_yaml_ng::from_str(SPECIALISTS).map_err(|e| format!("specialists.yaml: {e}"))?;
@@ -306,36 +306,41 @@ pub struct Run<'a> {
 /// backup. Returns the findings and the drift checks that found nothing.
 fn drift(lib: &Library, pb: &Playbook, d: &playbook::DriftSpec, dev: &DeviceInput, redact: rules::Redact<'_>) -> (Vec<model::Finding>, Vec<String>) {
     let ignore: Vec<regex::Regex> = d.ignore.iter().filter_map(|p| regex::Regex::new(p).ok()).collect();
-    let text = |id: &str| dev.outputs.iter().find(|o| o.command_id == id).and_then(|o| o.text.clone()).filter(|t| !parse::refused(t));
+    let answer = |id: &str| dev.outputs.iter().find(|o| o.command_id == id).filter(|o| o.text.as_deref().is_some_and(|t| !parse::refused(t)));
+    let cite = |o: &model::Output| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, run: String::new() };
     let mut found = Vec::new();
     let mut ran = Vec::new();
-    let Some(running) = text(&d.running) else { return (found, ran) };
+    let Some(running) = answer(&d.running) else { return (found, ran) };
+    let running_text = running.text.clone().unwrap_or_default();
     // Each line is redacted as the configuration line it is, before it is
     // marked: a redactor that knows `snmp-server community …` does not
     // know `+ snmp-server community …`.
-    let add = |id: &str, fields: BTreeMap<String, String>, diff: Vec<(char, String)>, found: &mut Vec<model::Finding>| {
+    let add = |id: &str, fields: BTreeMap<String, String>, diff: Vec<(char, String)>, cites: Vec<model::Cite>, found: &mut Vec<model::Finding>| {
         let evidence = diff.iter().take(12).map(|(sign, l)| format!("{sign} {}", redact(l))).collect();
         if let Some(mut f) = analyses::make(&lib.analyses, id, &dev.name, fields, evidence) {
             if id == "drift.unsaved" {
                 f.fix = d.save_fix.clone();
             }
+            f.cited(cites);
             found.push(f);
         }
     };
-    if let Some(startup) = d.startup.as_deref().and_then(text) {
-        let diff = analyses::config_diff(&startup, &running, &ignore);
+    if let Some(startup) = d.startup.as_deref().and_then(answer) {
+        let diff = analyses::config_diff(startup.text.as_deref().unwrap_or_default(), &running_text, &ignore);
         if diff.is_empty() {
             ran.push("drift.unsaved".to_string());
         } else {
-            add("drift.unsaved", [("lines".to_string(), diff.len().to_string())].into(), diff, &mut found);
+            add("drift.unsaved", [("lines".to_string(), diff.len().to_string())].into(), diff, vec![cite(running), cite(startup)], &mut found);
         }
     }
     if let Some(stored) = &dev.stored {
-        let diff = analyses::config_diff(&stored.text, &running, &ignore);
+        let diff = analyses::config_diff(&stored.text, &running_text, &ignore);
         if diff.is_empty() {
             ran.push("drift.since_backup".to_string());
         } else {
-            add("drift.since_backup", [("lines".to_string(), diff.len().to_string()), ("backup".to_string(), stored.name.clone())].into(), diff, &mut found);
+            // The backup is a file Corelens kept, not an answer: the
+            // running configuration is what was asked.
+            add("drift.since_backup", [("lines".to_string(), diff.len().to_string()), ("backup".to_string(), stored.name.clone())].into(), diff, vec![cite(running)], &mut found);
         }
     }
     let _ = pb;
@@ -374,7 +379,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         let eval = rules::evaluate(pb, dev, run.templates, run.depth, run.path.is_some(), run.targeted, run.redact);
         findings.extend(eval.findings);
         // Known issues: the version the device itself reports, against the
-        // vendors' advisories this build carries, and nothing else.
+        // published vulnerabilities this build carries, and nothing else.
         if let Some((command, field)) = advisories::version_source(&dev.platform) {
             let version = eval.rows.get(command).and_then(|r| r.first()).map(|r| parse::text(r, field)).and_then(|t| advisories::version_in(&t));
             match version {
@@ -403,7 +408,9 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                             _ => format!("train {}", r.train),
                         };
                         let evidence = vec![format!("{} reports software {v}", dev.name), format!("{}: {range} affected, fixed in {}", a.id, r.fixed.as_deref().unwrap_or("no release of this train")), a.url.clone()];
-                        if let Some(f) = analyses::make(&lib.analyses, "x.known_advisory", &dev.name, fields, evidence) {
+                        if let Some(mut f) = analyses::make(&lib.analyses, "x.known_advisory", &dev.name, fields, evidence) {
+                            // The version is the device's own answer to the command that reports it.
+                            f.cited(dev.outputs.iter().find(|o| o.command_id == command).map(|o| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, run: String::new() }).into_iter().collect());
                             findings.push(f);
                         }
                     }
@@ -431,7 +438,8 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     // Only the previous run's tables for devices also reached now are
     // compared: a device not reached this time has no "now".
     let before: Option<BTreeMap<String, analyses::DeviceTables>> = run.previous.map(|p| p.tables.clone());
-    let (cross, ran) = analyses::run(&lib.analyses, &analyses::Input { now: &tables, before: before.as_ref(), links: run.links, roles: &roles });
+    let input = analyses::Input { now: &tables, before: before.as_ref(), links: run.links, roles: &roles, sources: &sources, before_sources: run.previous.map(|p| (p.id.as_str(), &p.sources)) };
+    let (cross, ran) = analyses::run(&lib.analyses, &input);
     findings.extend(cross);
     for id in ran {
         passed_by_check.entry(id).or_insert_with(|| tables.keys().cloned().collect());
@@ -493,6 +501,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         path,
         playbooks: used.into_iter().collect(),
         tables: tables.into_iter().map(|(d, t)| (d, t.into_iter().collect())).collect(),
+        sources,
         symptom_playbook: symptom_book.map(|b| format!("{}@{}", b.id, b.version)),
         hypotheses: Vec::new(),
         timeline: Vec::new(),

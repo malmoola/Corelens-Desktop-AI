@@ -170,7 +170,7 @@ pub fn with_discovered_names(devices: &mut [Device], names: &[(String, String)])
 impl Device {
     /// Every name the device goes by: its label, hostname, DNS name, the
     /// hostname its prompt showed, and what discovery found at its address.
-    fn names(&self) -> Vec<&str> {
+    pub fn names(&self) -> Vec<&str> {
         let mut n = vec![self.label(), self.field("hostname"), self.field("dnsName")];
         if let Some(h) = self.data.pointer("/evidence/hostname/detail").and_then(Value::as_str) {
             n.push(h);

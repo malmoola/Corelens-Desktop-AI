@@ -173,6 +173,12 @@ pub struct SnmpTable {
     pub mib: &'static str,
     pub feeds: &'static [&'static str],
     pub rows: Vec<Value>,
+    /// When the table had been read, in milliseconds since the epoch.
+    pub read_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// Everything the fallback reads from one device, best effort per table.
@@ -185,8 +191,23 @@ pub async fn read_for_collection(host: &str, port: u16, auth: &SnmpAuth, timeout
         mib: "SNMPv2-MIB system, ENTITY-MIB",
         feeds: &["device"],
         rows: vec![json!({"hostname": identity.name, "version": identity.description, "serial": identity.serials, "model": identity.models.first()})],
+        read_ms: now_ms(),
     }];
+    // ARP first and the forwarding tables straight after it: reading the
+    // ARP table has the device answer the collector through its gateway,
+    // so the forwarding tables read next hold both their MACs, and the two
+    // tables describe one moment.
+    let arp = crate::snmp::arp_table(host, port, auth, timeout).await.unwrap_or_default();
+    out.push(SnmpTable { id: "snmp_arp", mib: "IP-MIB ipNetToMediaTable", feeds: &["arp"], rows: arp.iter().map(|a| json!({"ip_address": a.ip.to_string(), "mac_address": a.mac})).collect(), read_ms: now_ms() });
     let topo = crate::snmp_topology::read_topology_on(host, port, auth, timeout).await?;
+    let topo_at = now_ms();
+    out.push(SnmpTable {
+        id: "snmp_bridge",
+        mib: "BRIDGE-MIB, Q-BRIDGE-MIB",
+        feeds: &["mac_table"],
+        rows: topo.mac_entries.iter().map(|m| json!({"mac_address": m.mac, "interface": m.port, "vlan": m.vlan, "type": "DYNAMIC"})).collect(),
+        read_ms: topo_at,
+    });
     out.push(SnmpTable {
         id: "snmp_lldp",
         mib: "LLDP-MIB",
@@ -196,12 +217,7 @@ pub async fn read_for_collection(host: &str, port: u16, auth: &SnmpAuth, timeout
             .iter()
             .map(|n| json!({"local_interface": n.local_interface, "neighbor_name": n.short_name, "neighbor_interface": n.remote_interface, "mgmt_address": n.addresses.first().map(|a| a.ip.clone()), "chassis_id": n.chassis_id, "platform": n.platform, "capabilities": n.capabilities.join(", "), "proto": "lldp"}))
             .collect(),
-    });
-    out.push(SnmpTable {
-        id: "snmp_bridge",
-        mib: "BRIDGE-MIB, Q-BRIDGE-MIB",
-        feeds: &["mac_table"],
-        rows: topo.mac_entries.iter().map(|m| json!({"mac_address": m.mac, "interface": m.port, "vlan": m.vlan, "type": "DYNAMIC"})).collect(),
+        read_ms: topo_at,
     });
     let mut session = Box::pin(crate::snmp::open_session(host, port, auth, timeout)).await?;
     let ifs = if_names(&crate::snmp::walk_limited(&mut session, IF_NAME, timeout, MAX_ROWS).await);
@@ -211,20 +227,17 @@ pub async fn read_for_collection(host: &str, port: u16, auth: &SnmpAuth, timeout
         device_port: crate::snmp::walk_limited(&mut session, &col(CDP_CACHE_ENTRY, 7), timeout, MAX_ROWS).await,
         platform: crate::snmp::walk_limited(&mut session, &col(CDP_CACHE_ENTRY, 8), timeout, MAX_ROWS).await,
     };
-    out.push(SnmpTable { id: "snmp_cdp", mib: "CISCO-CDP-MIB", feeds: &["neighbor"], rows: cdp_rows(&cdp, &ifs) });
+    out.push(SnmpTable { id: "snmp_cdp", mib: "CISCO-CDP-MIB", feeds: &["neighbor"], rows: cdp_rows(&cdp, &ifs), read_ms: now_ms() });
     let routes = RouteColumns {
         if_index: crate::snmp::walk_limited(&mut session, &col(IP_CIDR_ROUTE_ENTRY, 5), timeout, MAX_ROWS).await,
         route_type: crate::snmp::walk_limited(&mut session, &col(IP_CIDR_ROUTE_ENTRY, 6), timeout, MAX_ROWS).await,
         proto: crate::snmp::walk_limited(&mut session, &col(IP_CIDR_ROUTE_ENTRY, 7), timeout, MAX_ROWS).await,
         metric: crate::snmp::walk_limited(&mut session, &col(IP_CIDR_ROUTE_ENTRY, 11), timeout, MAX_ROWS).await,
     };
-    out.push(SnmpTable { id: "snmp_routes", mib: "IP-FORWARD-MIB ipCidrRouteTable", feeds: &["route"], rows: route_rows(&routes, &ifs) });
+    out.push(SnmpTable { id: "snmp_routes", mib: "IP-FORWARD-MIB ipCidrRouteTable", feeds: &["route"], rows: route_rows(&routes, &ifs), read_ms: now_ms() });
     let addr_if = crate::snmp::walk_limited(&mut session, &col(IP_ADDR_ENTRY, 2), timeout, MAX_ROWS).await;
     let addr_mask = crate::snmp::walk_limited(&mut session, &col(IP_ADDR_ENTRY, 3), timeout, MAX_ROWS).await;
-    out.push(SnmpTable { id: "snmp_addresses", mib: "IP-MIB ipAddrTable", feeds: &["ip_address"], rows: address_rows(&addr_if, &addr_mask, &ifs) });
-    drop(session);
-    let arp = crate::snmp::arp_table(host, port, auth, timeout).await.unwrap_or_default();
-    out.push(SnmpTable { id: "snmp_arp", mib: "IP-MIB ipNetToMediaTable", feeds: &["arp"], rows: arp.iter().map(|a| json!({"ip_address": a.ip.to_string(), "mac_address": a.mac})).collect() });
+    out.push(SnmpTable { id: "snmp_addresses", mib: "IP-MIB ipAddrTable", feeds: &["ip_address"], rows: address_rows(&addr_if, &addr_mask, &ifs), read_ms: now_ms() });
     Ok(out)
 }
 

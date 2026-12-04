@@ -101,7 +101,7 @@ await page.addInitScript(({ p, o }) => {
         window.__documents.push(JSON.stringify(args.package.document));
         return Promise.resolve();
       }
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "vault_status")
         return Promise.resolve({ exists: vault.exists, unlocked: vault.unlocked,
           credentials: mine().length, minimumPassphrase: 12, keptInKeychain: vault.kept });
@@ -411,6 +411,14 @@ check("and no other project's login can be listed or revealed from here",
   /cannot be used here/.test(await page.locator('[data-region="project-credentials"]').textContent()));
 check("the SSH and SNMP boxes are empty for it, not carrying the other project's",
   !/Saved as/.test(await page.locator('.cv-cred-override[data-kind="ssh"]').textContent()));
+
+// A project outside any customer's workspace has no workspace to share a
+// login with: nothing saved from here asks for one, and no choice is offered.
+{
+  const all = await page.evaluate(() => window.__saved);
+  check("a login saved from a device never asks to be kept for a workspace", all.length > 0 && all.every((c) => !("forWorkspace" in JSON.parse(c))));
+  check("and no per-workspace choice is on the page", (await page.locator('[data-field="login-owner"]').count()) === 0);
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

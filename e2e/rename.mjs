@@ -88,7 +88,7 @@ const browser = await chromium.launch();
         }
         if (cmd === "list_projects") return Promise.resolve([saved().meta]);
         if (cmd === "load_project") return Promise.resolve(saved());
-        if (cmd === "get_settings") return Promise.resolve({});
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
         return Promise.resolve([]);
       },
     };

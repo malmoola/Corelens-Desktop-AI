@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::model::{HypothesisGap, Investigation, Report, RunDiff, StepStatus};
+use crate::model::{Finding, HypothesisGap, Investigation, Report, RunDiff, StepStatus};
 use crate::playbook::{FixKind, Severity};
 
 /// What moved since `previous`.
@@ -123,6 +123,18 @@ fn unsettled(inv: &Investigation) -> Option<String> {
 }
 
 fn when(ms: i64) -> String {
+    stamp(ms, false)
+}
+
+/// To the second, for when a command was answered.
+fn when_answered(ms: i64) -> String {
+    if ms <= 0 {
+        return "at a time not recorded".into();
+    }
+    format!("at {}", stamp(ms, true))
+}
+
+fn stamp(ms: i64, seconds: bool) -> String {
     let secs = ms / 1000;
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -137,7 +149,28 @@ fn when(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+    if seconds {
+        format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+    } else {
+        format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+    }
+}
+
+/// What a finding was read from: each device's command and when it was
+/// answered, the previous run's marked as such. Empty when the report
+/// does not say.
+pub fn read_from(f: &Finding) -> String {
+    if f.cites.is_empty() {
+        return if f.command.is_empty() { String::new() } else { format!("{} `{}` {}", f.device, f.command, when_answered(f.asked_ms)) };
+    }
+    f.cites
+        .iter()
+        .map(|c| {
+            let earlier = if c.run.is_empty() { String::new() } else { format!(" (previous run {})", c.run) };
+            format!("{} `{}` {}{earlier}", c.device, c.command, when_answered(c.at_ms))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn md_escape(s: &str) -> String {
@@ -242,6 +275,11 @@ pub fn markdown(project: &str, r: &Report) -> String {
         let _ = writeln!(s, "### {} ({})\n", sev.word(), list.len());
         for f in list {
             let _ = writeln!(s, "- **{}** — {} ({})", md_escape(&f.device), md_escape(&f.says), f.layer.name());
+            let from = read_from(f);
+            if !from.is_empty() {
+                // Commands are quoted as sent; a pipe in one stays a pipe.
+                let _ = writeln!(s, "\n  Read from: {}", from.replace('\n', " "));
+            }
             if !f.evidence.is_empty() {
                 let _ = writeln!(s, "\n  ```text");
                 for e in &f.evidence {
@@ -348,7 +386,7 @@ fn investigation(s: &mut String, inv: &Investigation) {
 /// tables, plus how to act on it.
 pub fn for_model(project: &str, r: &Report) -> String {
     let mut s = markdown(project, r);
-    s.push_str("\nEverything above came from read-only commands. Each plan step marked \"proposed\" is a pending proposal in Corelens: only the engineer's click there runs it. To confirm a hypothesis, run_show_command; to propose a fix tied to a root cause above, propose_config_change with the root cause in reason. If the evidence does not support a conclusion, say there is not enough data.\n");
+    s.push_str("\nEverything above came from read-only commands; each finding's \"Read from\" names every device's command and when it was answered, which is what to cite. Each plan step marked \"proposed\" is a pending proposal in Corelens: only the engineer's click there runs it. To confirm a hypothesis, run_show_command; to propose a fix tied to a root cause above, propose_config_change with the root cause in reason. If the evidence does not support a conclusion, say there is not enough data.\n");
     s
 }
 
@@ -378,6 +416,7 @@ mod tests {
             path: None,
             playbooks: vec!["cisco_ios@3".into()],
             tables: Default::default(),
+            sources: Default::default(),
             symptom_playbook: Some("wifi-cannot-connect@2".into()),
             hypotheses: Vec::new(),
             timeline: Vec::new(),
@@ -487,6 +526,51 @@ mod tests {
         assert!(summary(&r)[0].ends_with("checked (full run)."), "{:?}", summary(&r));
     }
 
+    fn finding(device: &str, command: &str, asked_ms: i64, cites: Vec<crate::model::Cite>) -> Finding {
+        let mut f = Finding {
+            id: format!("x.mtu_mismatch|{}|gi1/0/2", device.to_lowercase()),
+            check: "x.mtu_mismatch".into(),
+            title: "MTU differs across a link".into(),
+            layer: crate::playbook::Layer::L1,
+            severity: Severity::Critical,
+            device: device.into(),
+            says: "MTU differs".into(),
+            fields: Default::default(),
+            evidence: Vec::new(),
+            fix: None,
+            command: command.into(),
+            asked_ms,
+            cites: Vec::new(),
+        };
+        f.cited(cites);
+        f
+    }
+
+    fn cite(device: &str, command: &str, at_ms: i64, run: &str) -> crate::model::Cite {
+        crate::model::Cite { device: device.into(), table: "counters".into(), command: command.into(), at_ms, run: run.into() }
+    }
+
+    /// Each finding says what it was read from: every device's command and
+    /// when it was answered, to the second, in the Markdown and in what a
+    /// model is given.
+    #[test]
+    fn each_finding_cites_every_device_s_command_and_time() {
+        let mut r = report();
+        // 2026-11-30 12:00:05 and 12:00:07 UTC.
+        let (t1, t2) = (1_796_040_005_000, 1_796_040_007_000);
+        r.findings = vec![
+            finding("SW1", "", 0, vec![cite("SW1", "show interfaces Gi1/0/2", t1, ""), cite("SW2", "show interfaces | include MTU", t2, ""), cite("SW2", "show interfaces", 0, "d-0")]),
+            finding("SW3", "show interfaces", t1, Vec::new()),
+            finding("SW4", "", 0, Vec::new()),
+        ];
+        let md = markdown("Example", &r);
+        let line = "Read from: SW1 `show interfaces Gi1/0/2` at 2026-11-30 12:00:05 UTC; SW2 `show interfaces | include MTU` at 2026-11-30 12:00:07 UTC; SW2 `show interfaces` at a time not recorded (previous run d-0)";
+        assert!(md.contains(line), "{md}");
+        assert!(md.contains("Read from: SW3 `show interfaces` at 2026-11-30 12:00:05 UTC"), "{md}");
+        assert_eq!(md.matches("Read from:").count(), 2, "a finding that cites nothing says nothing: {md}");
+        assert!(for_model("Example", &r).contains(line));
+    }
+
     /// A report stored before investigations existed still loads.
     #[test]
     fn a_report_stored_before_investigations_still_loads() {
@@ -494,6 +578,10 @@ mod tests {
         v.as_object_mut().unwrap().remove("investigation");
         let back: Report = serde_json::from_value(v).unwrap();
         assert!(back.investigation.is_none());
+        // Nor did it keep the answers behind its tables.
+        let mut v = serde_json::to_value(report()).unwrap();
+        v.as_object_mut().unwrap().remove("sources");
+        assert!(serde_json::from_value::<Report>(v).unwrap().sources.is_empty());
         let h: crate::model::Hypothesis = serde_json::from_value(serde_json::json!({ "cause": "aaa_down", "title": "t", "status": "not_checked", "why": "w", "found": null })).unwrap();
         assert!(h.left.is_empty() && h.note.is_empty());
     }

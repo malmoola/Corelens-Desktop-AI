@@ -40,6 +40,9 @@ pub enum Job {
     GatewayArp,
     /// A diagnosis: every device of its scope is logged in to.
     Diagnose,
+    /// An error the page reports to the app's log. Sends nothing, but a
+    /// page failing in a loop would otherwise fill the log.
+    ClientError,
 }
 
 impl Job {
@@ -71,6 +74,9 @@ impl Job {
             Job::GatewayArp => (30, "Reading a gateway's ARP table"),
             // Each one logs in to every device of its scope.
             Job::Diagnose => (10, "A diagnosis"),
+            // A broken panel fails once a render; the first few say what
+            // broke, and the rest of a loop would only push older lines out.
+            Job::ClientError => (30, "An error report from the page"),
         }
     }
 }

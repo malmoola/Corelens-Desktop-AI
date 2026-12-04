@@ -10,10 +10,16 @@
  *   ports that went up or down, neighbours gained or lost, routes added or
  *   withdrawn.
  *
- * Both come out as rows, and rows go to Markdown or CSV.
+ * - **Two collection runs**: devices, links, neighbours, routes and overlays
+ *   as the Rust comparison words them, then every fact of every table a
+ *   device returned in both, grouped by device and then table, with each
+ *   column's value on either side.
+ *
+ * All come out as rows, and rows go to Markdown or CSV.
  */
+import { t } from '../i18n';
 import { csvCell } from './csv';
-import type { CrawledDevice } from './ipc';
+import type { CollectionDiff, CrawledDevice, FactChange } from './ipc';
 
 export interface ProbeSummary {
   probeId: string;
@@ -32,6 +38,8 @@ export interface DiffRow {
   after: string;
   /** Worse, better or neither — for sorting and for the eye. */
   tone: 'worse' | 'better' | 'neutral';
+  /** A row about one fact of one device's table: which, and each column. */
+  fact?: { device: string; table: string; key: string; columns: FactChange['columns'] };
 }
 
 const up = (s: ProbeSummary) => {
@@ -183,24 +191,99 @@ export function wholeCrawls<T extends { takenAt: number; status: string }>(runs:
   return { pair, whole: whole.length, partial: sorted.length - whole.length, later: pair ? sorted.indexOf(pair[0]) : 0 };
 }
 
+/**
+ * The facts in the order they are read: device, then table, then key, each
+ * fact once whatever its side, numbers within them in number order. A
+ * backend that sends no facts gives none.
+ */
+export function groupedFacts(d: Pick<CollectionDiff, 'facts'>): FactChange[] {
+  const order = { changed: 0, new: 1, lost: 2 } as const;
+  // Numbers in names, ports and addresses in number order: Gi1/0/2 before Gi1/0/10.
+  const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+  return (d.facts ?? [])
+    .slice()
+    .sort((x, y) => cmp(x.device, y.device) || cmp(x.table, y.table) || cmp(x.key, y.key) || order[x.change] - order[y.change]);
+}
+
+/** One side of a fact as `column: value`, one column after another. */
+const side = (columns: FactChange['columns'], which: 'before' | 'after') =>
+  columns.filter((c) => c[which] !== '').map((c) => `${c.column}: ${c[which]}`).join('; ');
+
+/**
+ * A comparison of two collection runs as rows: the changes to devices,
+ * links, neighbours, routes and overlays, then the facts by device and
+ * table. A fact that went is marked worse.
+ */
+export function asDiffRows(d: CollectionDiff): DiffRow[] {
+  const changes: DiffRow[] = d.changes.map((c) => ({
+    subject: c.subject,
+    change: t(`collect.diff.${c.change}`, { kind: t(`collect.diff.kind.${c.kind}`) }),
+    before: c.before,
+    after: c.after,
+    tone: c.change === 'lost' ? 'worse' : 'neutral',
+  }));
+  const facts: DiffRow[] = groupedFacts(d).map((f) => ({
+    subject: [f.device, f.table, f.key].filter(Boolean).join(' '),
+    change: t(`collect.diff.fact.${f.change}`, { table: f.table }),
+    before: side(f.columns, 'before'),
+    after: side(f.columns, 'after'),
+    tone: f.change === 'lost' ? 'worse' : 'neutral',
+    fact: { device: f.device, table: f.table, key: f.key, columns: f.columns },
+  }));
+  return [...changes, ...facts];
+}
+
 function sortRows(rows: DiffRow[]): DiffRow[] {
   const rank = { worse: 0, better: 1, neutral: 2 } as const;
   return rows.sort((x, y) => rank[x.tone] - rank[y.tone] || x.subject.localeCompare(y.subject) || x.change.localeCompare(y.change));
 }
 
-/** The rows as a Markdown document. */
+/**
+ * The rows as a Markdown document. Rows about facts follow the others,
+ * under a heading per device, one line per column that differs.
+ */
 export function diffMarkdown(title: string, firstLabel: string, secondLabel: string, rows: readonly DiffRow[]): string {
   const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   const head = `# ${title}\n\nFirst: ${firstLabel}  \nSecond: ${secondLabel}\n\n`;
   if (rows.length === 0) return `${head}No differences.\n`;
-  return `${head}| What | Change | First | Second |\n| --- | --- | --- | --- |\n${rows
-    .map((r) => `| ${cell(r.subject)} | ${cell(r.change)} | ${cell(r.before)} | ${cell(r.after)} |`)
-    .join('\n')}\n`;
+  const plain = rows.filter((r) => !r.fact);
+  const facts = rows.filter((r) => r.fact);
+  const parts: string[] = [];
+  if (plain.length) {
+    parts.push(`| What | Change | First | Second |\n| --- | --- | --- | --- |\n${plain
+      .map((r) => `| ${cell(r.subject)} | ${cell(r.change)} | ${cell(r.before)} | ${cell(r.after)} |`)
+      .join('\n')}\n`);
+  }
+  if (facts.length) {
+    const devices = [...new Set(facts.map((r) => r.fact!.device))];
+    parts.push(`## Facts by device and table\n\n${devices
+      .map((device) => `### ${cell(device)}\n\n| Table | Key | Change | Column | First | Second |\n| --- | --- | --- | --- | --- | --- |\n${facts
+        .filter((r) => r.fact!.device === device)
+        .flatMap((r) => factLines(r).map((l) => `| ${cell(l.table)} | ${cell(l.key)} | ${cell(r.change)} | ${cell(l.column)} | ${cell(l.before)} | ${cell(l.after)} |`))
+        .join('\n')}\n`)
+      .join('\n')}`);
+  }
+  return `${head}${parts.join('\n')}`;
 }
 
-/** The rows as CSV, spreadsheet-safe. */
+/** A fact row as one line per column; a fact with no column is one line. */
+function factLines(r: DiffRow): { table: string; key: string; column: string; before: string; after: string }[] {
+  const f = r.fact!;
+  if (f.columns.length === 0) return [{ table: f.table, key: f.key, column: '', before: '', after: '' }];
+  return f.columns.map((c) => ({ table: f.table, key: f.key, column: c.column, before: c.before, after: c.after }));
+}
+
+/**
+ * The rows as CSV, spreadsheet-safe. Where any row is about a fact, four
+ * columns more say its device, table, key and column, one line per column
+ * that differs.
+ */
 export function diffCsv(rows: readonly DiffRow[]): string {
-  return [['What', 'Change', 'First', 'Second'], ...rows.map((r) => [r.subject, r.change, r.before, r.after])]
-    .map((r) => r.map(csvCell).join(','))
-    .join('\r\n');
+  const withFacts = rows.some((r) => r.fact);
+  const head = withFacts ? ['What', 'Change', 'First', 'Second', 'Device', 'Table', 'Key', 'Column'] : ['What', 'Change', 'First', 'Second'];
+  const lines = rows.flatMap((r) => {
+    if (!r.fact) return [withFacts ? [r.subject, r.change, r.before, r.after, '', '', '', ''] : [r.subject, r.change, r.before, r.after]];
+    return factLines(r).map((l) => [r.subject, r.change, l.before, l.after, r.fact!.device, l.table, l.key, l.column]);
+  });
+  return [head, ...lines].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }

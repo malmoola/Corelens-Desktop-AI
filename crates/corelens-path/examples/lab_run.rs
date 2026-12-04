@@ -30,10 +30,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use corelens_catalog::plan::Step;
 use corelens_catalog::{load_dir, Catalog};
 use corelens_catalog::textfsm::Engine;
-use corelens_collect::run::{collect_device, settle, CommandOutcome, Quiet, RunOptions, Target};
+use corelens_collect::reply::{rows_from_reply, step_of};
+use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
 use corelens_collect::scrub::scrub;
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 use corelens_collect::tables::{across_commands, rows_for_step, rows_of, Normalised};
@@ -46,7 +46,7 @@ fn into_tables(mut stored: Vec<(String, Normalised)>) -> BTreeMap<String, Vec<Ro
     across_commands(&mut stored, |s| s);
     let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     for (command, n) in stored {
-        tables.entry(n.table.clone()).or_default().push(Row { command, columns: n.columns, extra: n.extra });
+        tables.entry(n.table.clone()).or_default().push(Row { command, columns: n.columns, extra: n.extra, at: None });
     }
     tables
 }
@@ -234,8 +234,6 @@ fn replayed(dir: &std::path::Path, catalogs: &[Catalog], options: &RunOptions) -
         let host = summary["host"].as_str().unwrap_or_default().to_string();
         let Some(os) = summary["os"].as_str() else { continue };
         let Some(catalog) = catalogs.iter().find(|c| c.os == os) else { continue };
-        let mut rust = catalog.clone();
-        rust.parser_engine = Some("rust".into());
         let mut stored = Vec::new();
         let mut read = 0;
         for (n, st) in summary["steps"].as_array().cloned().unwrap_or_default().iter().enumerate() {
@@ -245,12 +243,10 @@ fn replayed(dir: &std::path::Path, catalogs: &[Catalog], options: &RunOptions) -
                 continue;
             }
             let Ok(raw) = std::fs::read_to_string(h.join(format!("{:03}-{}.txt", n + 1, slug(cmd)))) else { continue };
-            let step = Step { id: c.id.clone(), cmd: c.cmd.clone(), gate: c.gate.clone(), because: Vec::new(), parser: c.parser.clone(), feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
-            let mut outcome = CommandOutcome { status: "ok".into(), raw, ..Default::default() };
-            settle(&mut outcome, &step, &rust, &c.also, options);
-            let rows = if outcome.status == "ok" { rows_of(&step.parser, &outcome) } else { Vec::new() };
-            read += rows.len();
-            stored.extend(rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
+            let step = step_of(c);
+            let reply = rows_from_reply(&step, &raw, catalog, options);
+            read += reply.rows.len();
+            stored.extend(reply.rows.into_iter().map(|n| (step.id.clone(), n)));
         }
         println!("{host}: os={os} rows={read} (replayed)");
         let tables = into_tables(stored);
@@ -279,20 +275,16 @@ fn from_app_diagnostic(h: &std::path::Path, catalogs: &[Catalog], options: &RunO
         corelens_collect::fingerprint::identify(catalogs, &f.probe, &text).map(|id| (id.os, text))
     })?;
     let catalog = catalogs.iter().find(|c| c.os == os)?;
-    let mut rust = catalog.clone();
-    rust.parser_engine = Some("rust".into());
     let mut stored = Vec::new();
     let mut read_rows = 0;
     let mut used = 0;
     for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{') && c.parser != "api") {
         for (_, p) in files.iter().filter(|(s, _)| *s == slug(&c.cmd)) {
             used += 1;
-            let step = Step { id: c.id.clone(), cmd: c.cmd.clone(), gate: c.gate.clone(), because: Vec::new(), parser: c.parser.clone(), feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
-            let mut outcome = CommandOutcome { status: "ok".into(), raw: read(p), ..Default::default() };
-            settle(&mut outcome, &step, &rust, &c.also, options);
-            let rows = if outcome.status == "ok" { rows_of(&step.parser, &outcome) } else { Vec::new() };
-            read_rows += rows.len();
-            stored.extend(rows_for_step(&step, &rows).into_iter().map(|n| (step.id.clone(), n)));
+            let step = step_of(c);
+            let reply = rows_from_reply(&step, &read(p), catalog, options);
+            read_rows += reply.rows.len();
+            stored.extend(reply.rows.into_iter().map(|n| (step.id.clone(), n)));
         }
     }
     println!("{host}: os={os} files={} read={used} rows={read_rows} (app diagnostic)", files.len());

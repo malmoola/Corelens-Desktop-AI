@@ -4,11 +4,16 @@ Ritaj LLC publishes Corelens Desktop AI. This policy covers the application
 on every platform.
 
 **In short: Corelens collects nothing.** There is no account and no
-analytics, crash reporting or telemetry. Ritaj LLC never receives your
-projects, your devices' details, your credentials or anything else you do in
-the application. The AI features are off until you turn them on; while they
-are on, what they read goes to the AI provider or assistant you chose, and
-not to Ritaj LLC. [What that is](#ai-features) is set out below.
+analytics or telemetry, and apart from the update check described below it
+sends nothing to Ritaj LLC by itself. A crash report is written on your
+computer and reaches Ritaj LLC only if you send it. A report you send can
+contain device addresses and names unless you mask them. Ritaj LLC uses a
+received report only to fix the problem and deletes it when that is done.
+Ritaj LLC never receives your projects, your credentials or anything else
+you do in the application unless you send it. The AI features are off
+until you turn them on; while they are on, what they read goes to the AI
+provider or assistant you chose, and not to Ritaj LLC. [What that
+is](#ai-features) is set out below.
 
 ## What stays on your computer
 
@@ -17,13 +22,38 @@ on:
 
 - projects, diagrams, notes and the address register;
 - what discovery, checks, backups and terminals read from your devices;
-- credentials you save, encrypted with a key held in the system's keychain
-  (Keychain on a Mac, Credential Manager on Windows);
+- credentials you save, encrypted in the application's vault with a key
+  made from a passphrase you choose, which is never stored. The vault's key
+  is kept in the system's keychain (Keychain on a Mac, Credential Manager
+  on Windows) only if you turn on *Open by itself on this computer*;
+- AI providers' API keys, if you add any, kept in the system's keychain;
 - the AI chat's conversations and the records of what AI was given and what
-  it proposed, if you use those features.
+  it proposed, if you use those features;
+- crash reports, in the data folder's `crash` folder, the newest 20, and the
+  log in its `logs` folder. They are written here and are not sent anywhere;
+  see [Crash reports and problem reports](#crash-reports-and-problem-reports).
+- the licence file you load and the record of when the trial began on this
+  computer, kept in the data folder, its database and the system's keychain.
+  The licence is checked here, against a key built into the application,
+  with no network call; neither it nor the trial's record is sent anywhere.
 
-Deleting a project deletes what belongs to it. Removing the application and
-its data folder removes the rest.
+Deleting a project deletes what belongs to it, and not what you exported or
+saved elsewhere. Its records in the ledger, the
+append-only record of every change, every decision on one and every call an
+assistant made, keep their numbers and hashes in the data folder, but what
+each record said is erased, and the ledger records that the project was
+deleted and how many records it had; the deletion offers to export the
+project's records first, content included. The ledger is otherwise kept for
+as long as Settings → AI keeps the record of calls, and records older than
+that are removed with a signed record saying which. Clearing the list of
+calls in Settings → AI empties that list only. Removing the application and
+its data folder removes the rest, except what stays in the system's keychain
+under the name "Corelens Desktop AI": the key that encrypts saved
+credentials, the key that signs the ledger, sealed with the credentials' key,
+the API keys you saved for AI providers, and the trial's record, which is
+kept there so that reinstalling does not start a new trial. Those entries
+hold no project data and can be deleted by hand, in Keychain Access on a Mac
+or Credential Manager on Windows.
 
 ## What the application sends, and only when you ask
 
@@ -135,6 +165,40 @@ same without them. Neither sends anything to Ritaj LLC.
 What a provider does with what it receives is covered by that provider's own
 terms.
 
+## Crash reports and problem reports
+
+When Corelens stops with an error it writes a crash report in the data
+folder, and the next start offers it to you in a banner. **Make a problem
+report** in Help makes a similar one without a crash, and **Export
+diagnostic bundle** makes a `.zip` of the log, the crash reports, the
+version and system and this computer's settings. All three are made on your
+computer and **nothing is uploaded**: you read the text, then copy it into an
+email, or save it, yourself, or delete it.
+
+- **What a report holds.** The version, edition and system, where the error
+  happened, the call stack, the last lines of the log and, in a problem
+  report, the names of this computer's settings without their values. The
+  log can name your devices' addresses. Passwords, keys, community strings
+  and the vault's secrets are removed first, and text a device said that a
+  message quotes is left out of a crash report.
+- **Masking.** IP and MAC addresses and the open project's device names are
+  replaced with placeholders that stay the same through the report. The mask
+  is on when a report is first shown, and the bundle always masks addresses.
+  A report you send can contain device addresses and names unless you mask
+  them, and you can turn the mask off.
+- **What a report never holds.** A project, a saved login, the vault, the
+  database or the output of a device.
+- **If you send one.** Ritaj LLC uses a received report only to fix the
+  problem and deletes it when that is done.
+- **The system's own.** The system keeps diagnostics of its own, which
+  Corelens does not control and which this policy does not cover. Windows
+  may keep or report a crash through Windows Error Reporting, and the
+  WebView2 runtime that draws the window, a part of Microsoft Edge, has its
+  own settings for what it sends to Microsoft. On a Mac, if *Share with app
+  developers* is on in the system's Analytics settings, Apple passes crash
+  reports of apps from the Mac App Store to their developer; that is Apple's
+  setting and Apple's report, not one Corelens makes.
+
 ## Local network permission on a Mac
 
 macOS asks whether Corelens may use your local network. It needs that to
@@ -156,4 +220,4 @@ Questions about this policy: open an issue on the publisher's page for
 Corelens Desktop AI,
 https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues.
 
-*Last updated 1 December 2026.*
+*Last updated 4 December 2026.*

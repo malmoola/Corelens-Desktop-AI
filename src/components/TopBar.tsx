@@ -1,4 +1,3 @@
-import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { useEffect, useRef, useState } from 'react';
 
 import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
@@ -12,7 +11,6 @@ import { isDesktop } from '../lib/ipc';
 import { buildMarkdownReport, pageFileNames, saveExport, slug, svgToPng } from '../lib/exports';
 import { cableSchedule, cableScheduleCsv } from '../lib/cableSchedule';
 import { renderDiagramSvg } from '../lib/diagram';
-import { allPrinted, isPrinted, layersOf } from '../lib/layers';
 import { PAPERS, describePage, paperById, sheetSize, sheetsFor, tileRects } from '../lib/paper';
 import { eventsToCsv, linksToCsv, nodesToCsv } from '../lib/csv';
 import { credentialsUsedBy } from '../lib/credentialScope';
@@ -24,6 +22,8 @@ import { effectivePage } from '../lib/pageRect';
 import { PAGE_SIZES, PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { SAVE_ACK_MS, saveIndicator } from '../lib/saveIndicator';
 import { drawioFile } from '../lib/drawio';
+import { visioExport } from '../lib/visioExport';
+import { printedPage } from '../lib/printedPage';
 import { netboxJson, netboxYaml } from '../lib/netboxExport';
 import { JobsBar } from './JobsBar';
 import { AiActivity } from './AiSettings';
@@ -31,7 +31,8 @@ import { LiveSessionSign } from './Investigations';
 import { interactiveHtml } from '../lib/htmlExport';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
-import { reportInput } from '../lib/reportData';
+import { asBuiltView, documentableRuns, reportInput, runDiagram } from '../lib/reportData';
+import type { AsBuilt, AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
 import { DEVICE_LABEL } from './icons';
@@ -40,6 +41,8 @@ import { t } from '../i18n';
 import type { ProjectPage } from '../state/store';
 import { artworkSummary, vendorSafeDocument, vendorSafeNodes } from '../lib/thirdPartyArt';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { LicenceNotice, useLicence } from './LicenceSettings';
+import { licenceNotice, licenceSentence } from '../lib/licence';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -98,8 +101,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const [printFriendly, setPrintFriendly] = useState(false);
   // Whether drawing exports cover the page in view or every page.
   const [pageScope, setPageScope] = useState<'page' | 'all'>('page');
-  // The report dialog.
+  // The report dialog, and the collection runs it offers the as-built.
   const [reporting, setReporting] = useState(false);
+  const [reportRuns, setReportRuns] = useState<CollectionRunSummary[]>([]);
+  useEffect(() => {
+    if (!reporting || !meta || !isDesktop) return;
+    let live = true;
+    void collectedRuns(meta.id).then((runs) => {
+      if (live) setReportRuns(runs);
+    });
+    return () => {
+      live = false;
+    };
+  }, [reporting, meta]);
 
   // Autosave. Runs only while a project is open and unsaved edits exist.
   // `auto` keeps it from claiming the green acknowledgement, which
@@ -183,25 +197,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   /** A page as it prints: hidden views and views set not to print
    *  left out. The active page is what is being looked at; Exports
    *  every page the same way. */
-  const printedOf = (page: ProjectPage) => {
-    const layers = layersOf(page.canvas.layers);
-    // Management links the page hides are not in the document either.
-    const pageEdges = withoutHiddenManagement(page.edges, page.canvas.hideManagement);
-    if (allPrinted(layers)) {
-      return { nodes: page.nodes, edges: pageEdges };
-    }
-    const nodes = page.nodes.filter((n) =>
-      isPrinted((n.data as { layers?: string[] }).layers, layers),
-    );
-    const alive = new Set(nodes.map((n) => n.id));
-    const edges = pageEdges.filter(
-      (e) =>
-        isPrinted((e.data as { layers?: string[] } | undefined)?.layers, layers) &&
-        alive.has(e.source) &&
-        alive.has(e.target),
-    );
-    return { nodes, edges };
-  };
+  const printedOf = (page: ProjectPage) => printedPage(page);
   const shown = printedOf(pg);
   /** The pages a drawing export covers. */
   const exportPages = () => (pageScope === 'all' ? doc.pages : [pg]);
@@ -234,11 +230,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       const content = build();
       if (content === null) return;
       const path = await saveExport(filename, content, mime, settings.exportFolder);
-      const warn =
-        path && carriesArtwork && artwork.devices > 0 && !vendorSafe
-          ? ' — it includes artwork from imported stencils; check you may share it, or use a vendor-safe export'
-          : '';
-      useStore.getState().setStatusMessage(path ? `Saved ${path}${warn}` : null);
+      const warn = path && carriesArtwork && artwork.devices > 0 && !vendorSafe;
+      useStore.getState().setStatusMessage(path ? t(warn ? 'export.savedWithArtwork' : 'export.saved', { path }) : null);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     }
@@ -371,49 +364,18 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const exportVisio = async () => {
     setBusy('vsdx');
     try {
-      // Every page asked for, each with its links' bends.
-      const drawing = {
-        title: meta.name,
-        pages: exportPages().map((page) => {
-          const printed = printedOf(page);
-          const sheet = (page.canvas.sheet ?? true) ? effectivePage(page.canvas.sheetRect, printed.nodes) : null;
-          const originX = sheet ? sheet.x : 0;
-          const originY = sheet ? sheet.y : 0;
-          const devices = printed.nodes.filter((n) => n.type === 'device');
-          return {
-            name: page.name,
-            width: sheet ? sheet.w : 1584,
-            height: sheet ? sheet.h : 1224,
-            shapes: devices.map((n) => ({
-              id: n.id,
-              name: String((n.data as DeviceNodeData).label ?? ''),
-              x: n.position.x - originX,
-              y: n.position.y - originY,
-              width: n.width ?? 76,
-              height: n.height ?? 76,
-            })),
-            links: printed.edges.map((e) => {
-              const d = (e.data ?? {}) as LinkData;
-              // The ports, joined by the mark the readers split a pair
-              // on, and the label under them. With a label the ports used
-              // to be left out, and two ports were joined by an arrow that
-              // nothing read back as two.
-              const ports = [d.sourcePortLabel, d.targetPortLabel].filter(Boolean).join(' <> ');
-              return {
-                from: e.source,
-                to: e.target,
-                label: [ports, d.label].filter(Boolean).join('\n'),
-                points: (d.waypoints ?? []).map((p) => [p.x - originX, p.y - originY] as [number, number]),
-              };
-            }),
-          };
-        }),
-      };
+      // Every page asked for, as it prints, each link where it is drawn.
+      const drawing = visioExport(
+        meta.name,
+        exportPages(),
+        { vendorSafe },
+      );
       const bytes = await ipc.diagramVsdx(drawing);
       await runExport(
         `${slug(meta.name)}-diagram.vsdx`,
         () => bytes,
         'application/vnd.ms-visio.drawing',
+        true,
       );
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -442,9 +404,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   /** A PDF report from a template. Changes compare the last
    *  two validation sessions and the last two crawls, where there are two. */
-  const makeReport = async (template: ReportTemplate, sections: ReportSection[]) => {
+  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null) => {
     setBusy('report');
     try {
+      // The as-built's sections are read from the chosen run, and its
+      // diagram is the run's topology as the review would draw it.
+      const asBuilt: AsBuilt | undefined = runId ? await ipc.asbuiltData(runId) : undefined;
+      let diagrams: { name: string; svg: string; stamp?: string }[] = sections.includes('diagrams') ? exportPages().map((page) => ({ name: page.name, svg: svgFor(page) })) : [];
+      if (asBuilt && template.id === 'asbuilt' && sections.includes('diagrams')) {
+        const built = await ipc.collectionTopology(asBuilt.run.id, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 });
+        const { nodes, edges } = runDiagram(built, meta.id);
+        const svg = renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: true, ground: 'light', print: printFriendly });
+        diagrams = [{ name: t('asbuilt.diagramName', { run: asBuilt.run.id }), svg, stamp: asBuiltView(asBuilt).stamp }];
+      }
       const diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[] = [];
       const made = Date.now();
       if (sections.includes('diffs')) {
@@ -490,8 +462,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           runtime: useStore.getState().runtime, samples: useStore.getState().recentSamples, events: events, history,
           nodeStatus: (id) => nodeStatus(id),
           typeLabel: (t) => DEVICE_LABEL[t as keyof typeof DEVICE_LABEL] ?? t,
-          diagrams: sections.includes('diagrams') ? exportPages().map((page) => ({ name: page.name, svg: svgFor(page) })) : [],
+          diagrams,
           diffs,
+          asBuilt,
+          modelSummary: modelSummary ?? undefined,
         }),
       );
       const bytes = await ipc.diagramPdfPages(svgs);
@@ -502,6 +476,28 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
+    }
+  };
+
+  /** The as-built workbook: the drawing's tables, and the newest collection
+   *  run's, each of its rows with the facts it rests on. Where the run's
+   *  cannot be read, the drawing's are still written, and the status line
+   *  says why the run's are not there. */
+  const exportWorkbook = async () => {
+    let run: AsBuilt | undefined;
+    let leftOut: string | null = null;
+    if (isDesktop) {
+      const newest = (await collectedRuns(meta.id))[0];
+      try {
+        run = newest ? await ipc.asbuiltData(newest.id) : undefined;
+      } catch (err) {
+        leftOut = t('asbuilt.workbookRunLeftOut', { run: newest!.id, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    await runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc(), new Date(), run ? asBuiltView(run) : undefined), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    if (leftOut) {
+      const saved = useStore.getState().statusMessage;
+      useStore.getState().setStatusMessage(saved ? `${saved}. ${leftOut}` : leftOut);
     }
   };
 
@@ -916,6 +912,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       </div>
 
       <div className="cv-topbar-actions">
+        {/* The trial's days, an expiry close by, or read-only. */}
+        <LicenceNotice compact />
         {/* Said once a check has found a newer release — by the button, or
             at start under the setting. Never shown otherwise. */}
         {updateWaiting && (
@@ -989,25 +987,25 @@ export function TopBar({ onExit }: { onExit: () => void }) {
               {sectionOpen('diagram') && (
                 <>
                 <button type="button" onClick={exportPng} disabled={busy === 'png'}>
-                  Diagram as PNG
+                  {t('export.png')}
                 </button>
                 <button type="button" onClick={() => void exportSvg()}>
-                  Diagram as SVG
+                  {t('export.svg')}
                 </button>
                 <button type="button" onClick={() => void exportPdf()} disabled={busy === 'pdf'}>
-                  Diagram as PDF
+                  {t('export.pdf')}
                 </button>
                 <button type="button" onClick={() => void exportVisio()} disabled={busy === 'vsdx'}>
-                  Diagram for Visio
+                  {t('export.visio')}
                 </button>
                 <button type="button" onClick={exportDrawio}>
-                  Diagram for draw.io
+                  {t('export.drawio')}
                 </button>
-                <button type="button" onClick={exportHtml} title="One file that opens in any browser, offline: pan, zoom, search and device details">
-                  Interactive HTML page
+                <button type="button" onClick={exportHtml} title={t('export.htmlHint')}>
+                  {t('export.html')}
                 </button>
                 <button type="button" onClick={() => void exportSheets()} disabled={busy === 'sheets'}>
-                  {sheetTiles().length > 1 ? `SVG sheets (${sheetTiles().length})` : 'SVG sheets'}
+                  {sheetTiles().length > 1 ? t('export.sheetsCount', { count: sheetTiles().length }) : t('export.sheets')}
                 </button>
                 <div className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
                   <label>
@@ -1088,8 +1086,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc()), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')}
-                  title="One Excel file with a tab each for devices, links, ports, VLANs and addresses"
+                  onClick={() => void exportWorkbook()}
+                  title="One Excel file with a tab each for devices, links, ports, VLANs and addresses, and the newest collection run's tables with the source of every row"
                 >
                   As-built workbook (Excel)
                 </button>
@@ -1192,11 +1190,17 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
       {about && <AboutDialog onClose={() => setAbout(false)} />}
       {reporting && (
-        <ReportDialog pages={exportPages().length} busy={busy === 'report'} onMake={(t, sections) => void makeReport(t, sections)} onClose={() => setReporting(false)} />
+        <ReportDialog pages={exportPages().length} runs={reportRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary) => void makeReport(t, sections, runId, summary)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
       )}
     </header>
     </div>
   );
+}
+
+/** A project's collection runs an as-built may be read from, newest first. */
+async function collectedRuns(projectId: string): Promise<CollectionRunSummary[]> {
+  const runs = await ipc.listCollectionRuns(projectId).catch(() => [] as CollectionRunSummary[]);
+  return documentableRuns(Array.isArray(runs) ? runs : []);
 }
 
 function statusCounts(): Record<HealthStatus, number> {
@@ -1249,8 +1253,10 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     void ipc.appInfo().then(setInfo);
   }, []);
-  // A copy bought in the Mac App Store is sold, and is told so; the copy
-  // the publisher gives out is free and may be passed on.
+  // The licence state as Rust worked it out; the App Store's copy is
+  // licensed by Apple and needs no licence file.
+  const [licence] = useLicence();
+  const licenceTone = licenceNotice(licence)?.tone;
   const bought = info?.edition === 'store';
 
   return (
@@ -1267,44 +1273,32 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
             github.com/Ritaj-LLC/corelens-desktop-ai-public
           </a>
         </p>
-        <h3>Licence</h3>
+        <h3>{t('about.licence')}</h3>
+        {/* The App Store's copy says where it came from in its own lead below. */}
+        {licence && typeof licence.state === 'string' && !(bought && licence.state === 'notRequired') && (
+          <p className={`cv-licence-state${licenceTone ? ` is-${licenceTone}` : ''}`} data-field="about-licence-state" data-state={licence.state}>
+            {licenceSentence(licence)}
+          </p>
+        )}
         {bought ? (
           <>
             <p>
-              <strong>This copy came from the Mac App Store.</strong> It is licensed to you under
-              Apple’s standard licence agreement and the terms of your purchase. Use it for
-              anything lawful, at work or at home. No licence key, no activation, no registration.
-              What you make with it is yours.
+              <strong>{t('about.licence.storeLead')}</strong> {t('about.licence.storeBody')}
             </p>
             <p>
-              <strong>It is not to be passed on.</strong> Whoever wants a copy gets it from the App
-              Store.
+              <strong>{t('about.licence.storeNotPassed')}</strong> {t('about.licence.storeWhere')}
             </p>
           </>
         ) : (
-          <>
-            <p>
-              <strong>Corelens is free.</strong> Use it for anything lawful, at work or at home, on
-              as many machines as you like. No licence key, no activation, no registration. What
-              you make with it is yours.
-            </p>
-            <p>
-              <strong>Pass it on.</strong> Give the installer to whoever you like — unchanged, with
-              its licence and notices, and never for a fee.
-            </p>
-          </>
+          <p>
+            <strong>{t('about.licence.lead')}</strong> {t('about.licence.body')}
+          </p>
         )}
-        <p className="cv-help">
-          Not to be sold, modified, rebranded or reverse engineered without written permission.
-          © 2026 Ritaj LLC. All rights reserved. The full terms are in LICENSE.txt, beside
-          the application.
-        </p>
-        <h3>Open-source components</h3>
-        <p className="cv-help">
-          Corelens is built on open-source components that keep their own licences, reproduced in
-          full in <code>THIRD-PARTY-NOTICES.md</code>, which is installed beside the application.
-          None of them is under a licence that restricts how Corelens itself may be used.
-        </p>
+        {/* LICENSE does not cover the App Store's copy, so it is not pointed at. */}
+        <p className="cv-help">{t(bought ? 'about.licence.storeReserved' : 'about.licence.reserved')}</p>
+        <h3>{t('about.components')}</h3>
+        <p className="cv-help">{t('about.components.body')}</p>
+        <p className="cv-help" data-field="about-trademarks">{t('about.trademarks')}</p>
         <h3>Where your data lives</h3>
         <p className="cv-mono cv-help">{info?.dataDir ?? '…'}</p>
         <h3>Privacy</h3>

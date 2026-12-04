@@ -21,8 +21,9 @@ use regex::Regex;
 
 pub const MARK: &str = "<removed-by-corelens>";
 
-/// The vault's secrets, for this call only. Zeroed when dropped.
-#[derive(Default)]
+/// The vault's secrets, for this call only. Zeroed when dropped, each copy
+/// as well.
+#[derive(Default, Clone)]
 pub struct Secrets(Vec<zeroize::Zeroizing<String>>);
 
 impl Secrets {
@@ -31,6 +32,11 @@ impl Secrets {
         values.sort_by_key(|v| std::cmp::Reverse(v.len()));
         values.dedup();
         Secrets(values.into_iter().map(zeroize::Zeroizing::new).collect())
+    }
+
+    /// The secrets themselves, to be joined with others into a new set.
+    pub fn values(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|s| s.as_str())
     }
 }
 
@@ -106,9 +112,61 @@ pub fn as_config(text: &str) -> String {
     shapes_only(&out)
 }
 
+/// Where a diff has marked a line with `+` or `-` in front of it, at the
+/// start of the line or after its indent: `(line, column, mark)` of each,
+/// and the text with each mark a space, so that the rules that know a
+/// secret by the keyword starting its line, and the check after them, read
+/// the line as the configuration line it is. A sign that a second one
+/// follows (`---`, `-----BEGIN`, `+++`) is no mark.
+fn unmarked(text: &str) -> (String, Vec<(usize, usize, char)>) {
+    let mut marks = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let at = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let mut rest = line[at..].chars();
+        match (rest.next(), rest.next()) {
+            (Some(m @ ('+' | '-')), Some(next)) if next != '+' && next != '-' => {
+                marks.push((n, at, m));
+                out.push_str(&line[..at]);
+                out.push(' ');
+                out.push_str(&line[at + 1..]);
+            }
+            _ => out.push_str(line),
+        }
+    }
+    (out, marks)
+}
+
+/// The marks [`unmarked`] took out, put back where the line still begins
+/// as it did; a line the gate replaced from its start keeps none.
+fn remarked(text: &str, original: &str, marks: &[(usize, usize, char)]) -> String {
+    if marks.is_empty() {
+        return text.to_string();
+    }
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let before: Vec<&str> = original.split('\n').collect();
+    if lines.len() != before.len() {
+        return text.to_string();
+    }
+    for &(n, at, m) in marks {
+        let line = &mut lines[n];
+        if line.as_bytes().get(at) == Some(&b' ') && line.get(..at) == before[n].get(..at) {
+            line.replace_range(at..at + 1, &m.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
 /// The text with every secret removed, or [`Withheld`].
 pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
-    let mut out = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(text)));
+    let (plain, marks) = unmarked(text);
+    let scrubbed = corelens_collect::scrub::scrub(&super::openwrt::scrub(&key_blocks(&plain)));
+    // The vault's secrets are looked for with the marks back, so that one
+    // beginning with the sign a mark is made of is found whole.
+    let mut out = remarked(&scrubbed, &plain, &marks);
     for secret in &secrets.0 {
         let s = secret.as_str();
         out = if s.chars().count() >= 4 { out.replace(s, MARK) } else { word_bounded(&out, s) };
@@ -117,10 +175,101 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
         out = re.replace_all(&out, *rep).into_owned();
     }
     let survivor = secrets.0.iter().any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
-    if survivor || !corelens_collect::scrub::looks_clean(&out) {
+    if survivor || !corelens_collect::scrub::looks_clean(&unmarked(&out).0) {
         return Err(Withheld);
     }
     Ok(out)
+}
+
+/// One part of a large result, made safe on its own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Section {
+    pub label: String,
+    /// The section's text with its secrets removed, or, when it was
+    /// withheld, the sentence that says so in its place.
+    pub text: String,
+    pub withheld: bool,
+}
+
+/// A large result's parts, each made safe before the result is assembled.
+///
+/// A tool that puts several blocks of multi-line text into one result (a
+/// diff, an as-built, an excerpt of a terminal) calls this with each block
+/// and its label before it encodes anything. Two reasons:
+///
+/// - Once a block is a JSON string its line ends are `\n` escapes, and the
+///   rules that know a secret by the keyword at the start of its line no
+///   longer find it. So each block goes through [`gate`] while it still has
+///   its lines. Not through [`as_config`] first: that removes the shapes of
+///   hashes and keys before [`gate`] removes the vault's values, and a
+///   value with such a shape inside it would then no longer be found, and
+///   what stood before the shape would go out.
+/// - [`gate`] withholds what it cannot make safe. Over the whole result one
+///   leftover hash would withhold all of it; here it withholds only the
+///   block it is in, which reads
+///   `withheld: <label> held something that looks like a secret`, and the
+///   others go out.
+///
+/// The assembled result still goes through [`gate`] on its way out.
+pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Section> {
+    sections
+        .iter()
+        .map(|&(label, text)| match gate(text, secrets) {
+            Ok(text) => Section { label: label.to_string(), text, withheld: false },
+            Err(Withheld) => Section {
+                label: label.to_string(),
+                text: format!("withheld: {label} held something that looks like a secret"),
+                withheld: true,
+            },
+        })
+        .collect()
+}
+
+/// Lines typed one at a time, each through the gate, with every private-key
+/// block found across all of them first.
+///
+/// A key typed as configuration lines comes one line to an entry, and a
+/// line of its body alone looks like nothing a rule knows: the block is
+/// found only where its first or last line is in the same text. Each line
+/// of a block becomes the mark (or keeps what stood before the block began
+/// on its first line); every other line is gated on its own, and a line
+/// that cannot be made safe is [`Withheld`].
+pub fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &Secrets) -> Vec<Result<String, Withheld>> {
+    match keyed(lines) {
+        Some(parts) => parts.iter().map(|p| gate(p, secrets)).collect(),
+        // A line holding a line end of its own cannot be lined up again;
+        // each is then gated as it stands, which still finds a whole block
+        // in one.
+        None => lines.iter().map(|l| gate(l.as_ref(), secrets)).collect(),
+    }
+}
+
+/// The last of `lines` with every private-key block across all of them
+/// taken out, and nothing else: a command read with those typed before it,
+/// before it goes through the gate with the rest of its record.
+pub fn last_line_without_keys<S: AsRef<str>>(lines: &[S]) -> String {
+    keyed(lines).and_then(|mut p| p.pop()).unwrap_or_else(|| key_blocks(lines.last().map(AsRef::as_ref).unwrap_or_default()))
+}
+
+/// `lines` with every private-key block across them taken out, a line of
+/// a block left as the mark; `None` where a line holds a line end itself.
+fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
+    let joined = lines.iter().map(AsRef::as_ref).collect::<Vec<_>>().join("\n");
+    let keyed = key_blocks(&joined);
+    let parts: Vec<&str> = keyed.split('\n').collect();
+    if parts.len() != lines.len() {
+        return None;
+    }
+    Some(
+        lines
+            .iter()
+            .zip(parts)
+            .map(|(line, part)| {
+                // A line inside a block is left empty; it is shown as the mark.
+                if part.trim().is_empty() && !line.as_ref().trim().is_empty() { MARK.to_string() } else { part.to_string() }
+            })
+            .collect(),
+    )
 }
 
 /// What the client is told when a result was withheld.
@@ -230,6 +379,92 @@ mod tests {
         assert!(!out.contains("MIIFfixture") && !out.contains("fixture-ro-0001"), "{out}");
     }
 
+    // A key typed as change lines: its body lines, each alone, are found
+    // through the lines around them, and each line stays where it was.
+    #[test]
+    fn a_key_block_across_lines_typed_one_at_a_time_is_removed_from_each() {
+        let lines = ["crypto key import rsa K pem terminal", "-----BEGIN RSA PRIVATE KEY-----", "MIIEfixturefixturefixturefixture", "fixturefixturefixturefixture==", "-----END RSA PRIVATE KEY-----", "quit"];
+        for l in &lines[2..4] {
+            assert_eq!(gate(l, &Secrets::default()).as_deref(), Ok(*l), "alone, a line of the body is nothing the gate knows");
+        }
+        let out: Vec<String> = gate_lines(&lines, &Secrets::default()).into_iter().map(Result::unwrap).collect();
+        assert_eq!(out, ["crypto key import rsa K pem terminal", MARK, MARK, MARK, MARK, "quit"]);
+        for (k, l) in out.iter().enumerate() {
+            assert_eq!(&last_line_without_keys(&lines[..=k]), l, "line {k} read with those before it");
+        }
+        let forti = ["set private-key \"-----BEGIN ENCRYPTED PRIVATE KEY-----", "MIIFfixturefixturefixturefixture", "-----END ENCRYPTED PRIVATE KEY-----\"", "next"];
+        let out: Vec<String> = gate_lines(&forti, &Secrets::default()).into_iter().map(Result::unwrap).collect();
+        assert!(out[0].starts_with("set private-key") && out[0].contains(MARK) && !out[0].contains("BEGIN"), "{out:?}");
+        assert_eq!(out[1..], [MARK.to_string(), "\"".to_string(), "next".to_string()]);
+        let mixed = gate_lines(&["snmp-server community fixture-ro-0001 RO", "note $9$ab", "hostname SW1"], &Secrets::default());
+        assert_eq!(mixed, [Ok(format!("snmp-server community {MARK} RO")), Err(Withheld), Ok("hostname SW1".to_string())]);
+    }
+
+    fn json_of(sections: &[Section]) -> String {
+        serde_json::to_string(&serde_json::json!({ "sections": sections })).unwrap()
+    }
+
+    // Encoded as JSON, a section's lines become one string whose line ends
+    // are `\n` escapes, and the rules that know a secret by the keyword at
+    // the start of its line no longer find it.
+    #[test]
+    fn a_keyword_secret_in_a_section_is_removed_before_it_is_encoded() {
+        let config = "hostname SW1\nsnmp-server community fixture-ro-0009 RO\ninterface Vlan10\n";
+        let encoded_first = serde_json::to_string(&serde_json::json!({ "config": config })).unwrap();
+        let gated = gate(&encoded_first, &Secrets::default()).expect("the check does not see it either");
+        assert!(gated.contains("fixture-ro-0009"), "the case this guards against no longer happens: {gated}");
+
+        let sections = gate_sections(&[("running-config of SW1", config)], &Secrets::default());
+        assert_eq!(sections.len(), 1);
+        assert!(!sections[0].withheld);
+        let json = json_of(&sections);
+        assert!(!json.contains("fixture-ro-0009"), "{json}");
+        assert!(json.contains("hostname SW1") && json.contains("interface Vlan10") && json.contains(MARK), "{json}");
+        assert_eq!(gate(&json, &Secrets::default()).as_deref(), Ok(json.as_str()));
+    }
+
+    #[test]
+    fn a_vault_value_in_a_section_is_removed() {
+        let sections = gate_sections(&[("interfaces", "interface Gi1/0/2\n description fixture-pass-0001 uplink\n")], &secrets());
+        assert!(!sections[0].withheld);
+        assert!(!sections[0].text.contains("fixture-pass-0001") && sections[0].text.contains("uplink"), "{}", sections[0].text);
+        let json = json_of(&sections);
+        assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
+    }
+
+    // A vault value with a hash's or an API key's shape inside it is
+    // removed whole: were the shape removed first, the value would no
+    // longer be found and what came before the shape would go out.
+    #[test]
+    fn a_vault_value_holding_a_secret_shape_is_removed_whole_in_a_section() {
+        let vault = Secrets::new(vec!["fixtureprefix$1$fixture0001".into(), "fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002".into()]);
+        let text = "interface Gi1/0/2\n description fixtureprefix$1$fixture0001\n description fixturelead-sk-proj-FIXTUREFIXTUREFIXTURE0002\n";
+        let sections = gate_sections(&[("interfaces", text)], &vault);
+        assert!(!sections[0].withheld);
+        let out = &sections[0].text;
+        assert!(!out.contains("fixtureprefix") && !out.contains("fixturelead"), "{out}");
+        assert_eq!(out, &gate(text, &vault).unwrap());
+    }
+
+    #[test]
+    fn a_section_that_cannot_be_made_safe_is_withheld_alone() {
+        let input = [
+            ("routes of R1", "S* 0.0.0.0/0 [1/0] via 192.0.2.1\n"),
+            ("users of R1", "user a, note $9$ab\n"),
+            ("interfaces of R1", "interface Gi0/1\n description fixture-community-3 printer\n"),
+        ];
+        let sections = gate_sections(&input, &secrets());
+        assert_eq!(sections.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["routes of R1", "users of R1", "interfaces of R1"]);
+        assert_eq!(sections.iter().map(|s| s.withheld).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(sections[1].text, "withheld: users of R1 held something that looks like a secret");
+        assert!(sections[0].text.contains("via 192.0.2.1"), "{}", sections[0].text);
+        assert!(sections[2].text.contains("printer") && !sections[2].text.contains("fixture-community-3"), "{}", sections[2].text);
+        // The whole result, encoded, passes the final gate as it stands.
+        let json = json_of(&sections);
+        assert!(!json.contains("$9$"), "{json}");
+        assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
+    }
+
     #[test]
     fn what_cannot_be_made_safe_is_withheld() {
         // A hash fragment too short for the shape rewrite still trips the
@@ -237,5 +472,45 @@ mod tests {
         assert_eq!(gate("note $9$ab", &Secrets::default()), Err(Withheld));
         assert_eq!(gate("routes\n$9$x\n", &Secrets::default()), Err(Withheld));
         assert!(gate("plain text", &Secrets::default()).is_ok());
+    }
+
+    #[test]
+    fn sections_are_made_safe_one_by_one() {
+        let parts = [
+            ("SW1", "interface Gi1/0/1\n description uplink\nsnmp-server community fixture-kw-0001 RO\n"),
+            ("SW2", "banner motd ^ fixture-pass-0001 ^\nhostname SW2\n"),
+            ("SW3", "note $9$ab\n"),
+        ];
+        let out = gate_sections(&parts, &secrets());
+        assert_eq!(out.len(), 3);
+        // A keyword secret the vault does not know, removed before encoding.
+        assert!(!out[0].withheld && !out[0].text.contains("fixture-kw-0001") && out[0].text.contains("description uplink"), "{:?}", out[0]);
+        // A vault value.
+        assert!(!out[1].withheld && !out[1].text.contains("fixture-pass-0001") && out[1].text.contains("hostname SW2"), "{:?}", out[1]);
+        // Only the part that still looks like a secret is withheld.
+        assert!(out[2].withheld && out[2].text == "withheld: SW3 held something that looks like a secret", "{:?}", out[2]);
+        // The parts assembled as JSON pass the final gate unchanged.
+        let json = serde_json::to_string(&out.iter().map(|s| (&s.label, &s.text)).collect::<Vec<_>>()).unwrap();
+        assert_eq!(gate(&json, &secrets()).as_deref(), Ok(json.as_str()));
+    }
+
+    // A diff marks each line it lists with `+` or `-` in front of it, at
+    // the start of the line (IOS's top-level lines, Junos's `show |
+    // compare`) or after the indent of the block it is in. The rules that
+    // know a secret by the keyword starting its line did not look past
+    // the mark, and neither did the check after them.
+    #[test]
+    fn a_secret_on_a_line_a_diff_marks_is_removed_and_the_mark_kept() {
+        let preview = "Contextual Config Diffs:\n+snmp-server community FIXTURE-COMM-RO RO\n-crypto isakmp key FIXTURE-PSK-0007 address 192.0.2.7\n+snmp-server host 192.0.2.9 version 2c FIXTURE-TRAP-0008\ninterface GigabitEthernet1/0/1\n +description uplink\n-enable secret 5 $1$fixt$fixturefixturefixtur\n[edit protocols ospf area 0.0.0.0 interface ge-0/0/1]\n+    authentication-key FIXTURE-JUNOS-KEY;\n";
+        let out = gate(preview, &Secrets::default()).unwrap();
+        for gone in ["FIXTURE-COMM-RO", "FIXTURE-PSK-0007", "FIXTURE-TRAP-0008", "$1$fixt", "FIXTURE-JUNOS-KEY"] {
+            assert!(!out.contains(gone), "{gone} survived:\n{out}");
+        }
+        for kept in ["+snmp-server community ", "-crypto isakmp key ", " address 192.0.2.7", "+snmp-server host 192.0.2.9 version 2c ", " +description uplink", "-enable secret 5 ", "+    authentication-key "] {
+            assert!(out.contains(kept), "{kept:?} is kept, its mark with it:\n{out}");
+        }
+        // Lines that only begin with the sign are left as they are.
+        let plain = "-----BEGIN CERTIFICATE-----\n--- a/file\n+++ b/file\n-1 hop\n";
+        assert_eq!(gate(plain, &Secrets::default()).as_deref(), Ok(plain));
     }
 }

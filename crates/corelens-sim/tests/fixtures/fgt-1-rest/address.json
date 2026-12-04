@@ -1,0 +1,55 @@
+{
+  "http_method": "GET",
+  "results": [
+    {
+      "name": "LAN-USERS-NET",
+      "q_origin_key": "LAN-USERS-NET",
+      "uuid": "1f3c2a40-0000-51ef-0000-000000000001",
+      "type": "ipmask",
+      "subnet": "10.40.10.0 255.255.255.0"
+    },
+    {
+      "name": "LAN-VOICE-NET",
+      "q_origin_key": "LAN-VOICE-NET",
+      "uuid": "1f3c2a40-0000-51ef-0000-000000000002",
+      "type": "ipmask",
+      "subnet": "10.40.20.0 255.255.255.0"
+    },
+    {
+      "name": "LAN-MGMT-NET",
+      "q_origin_key": "LAN-MGMT-NET",
+      "uuid": "1f3c2a40-0000-51ef-0000-000000000003",
+      "type": "ipmask",
+      "subnet": "10.40.99.0 255.255.255.0"
+    },
+    {
+      "name": "HQ-NET",
+      "q_origin_key": "HQ-NET",
+      "uuid": "1f3c2a40-0000-51ef-0000-000000000004",
+      "type": "ipmask",
+      "subnet": "10.100.0.0 255.255.0.0"
+    },
+    {
+      "name": "ERP-SERVER",
+      "q_origin_key": "ERP-SERVER",
+      "uuid": "1f3c2a40-0000-51ef-0000-000000000005",
+      "type": "ipmask",
+      "subnet": "10.100.0.20 255.255.255.255"
+    },
+    {
+      "name": "all",
+      "q_origin_key": "all",
+      "uuid": "1f3c2a40-0000-51ef-0000-000000000006",
+      "type": "ipmask",
+      "subnet": "0.0.0.0 0.0.0.0"
+    }
+  ],
+  "vdom": "root",
+  "path": "firewall",
+  "name": "address",
+  "status": "success",
+  "http_status": 200,
+  "serial": "FGVMFAKE00000001",
+  "version": "v7.4.4",
+  "build": 2662
+}

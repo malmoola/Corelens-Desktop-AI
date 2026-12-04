@@ -21,7 +21,7 @@ import {
   buildApplicationPage,
   type Application,
 } from '../lib/appPath';
-import { asTraceResult, collectionRunOf, devicesIn } from '../lib/collectedPath';
+import { asTraceResult, collectionRunOf, devicesIn, linksIn } from '../lib/collectedPath';
 import { nodeIdsByName } from '../lib/diagnosisOverlay';
 import { saveExport, slug } from '../lib/exports';
 import { ipc, type CrawledDevice, type CrawlResult, type MeasuredLeg, type MeasuredTrace, type PathOutcome, type PathRequest } from '../lib/ipc';
@@ -119,6 +119,11 @@ function asPathDevices(result: CrawlResult | null): PathDevice[] {
   }));
 }
 
+/** An interface marked down for the what-if, as the builder takes it. */
+type DownLink = NonNullable<PathRequest['downLinks']>[number];
+
+const sameLink = (a: DownLink, b: DownLink) => a.device === b.device && a.interface === b.interface;
+
 export function PathTracePanel() {
   const page = useStore((s) => activePage(s.doc));
   const meta = useStore((s) => s.meta);
@@ -153,6 +158,11 @@ export function PathTracePanel() {
   // and once an alternate path appears, that alternate is the next thing
   // somebody wants to take out.
   const [candidates, setCandidates] = useState<string[]>([]);
+  // The interfaces marked down, and every link a trace over a collection
+  // has gone through since the last fresh one, kept growing for the same
+  // reasons as the devices.
+  const [downLinks, setDownLinks] = useState<DownLink[]>([]);
+  const [linkCandidates, setLinkCandidates] = useState<DownLink[]>([]);
   const [traced, setTraced] = useState<TraceResult | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   // The measured path, from the source device's own traceroute;
@@ -223,33 +233,35 @@ export function PathTracePanel() {
   }, [setHighlight, setCanvasPath]);
 
   /** What the Rust builder is asked. */
-  const pathRequest = (without: string[] = [], traceroute?: (string | null)[]): PathRequest => ({
+  const pathRequest = (without: string[] = [], traceroute?: (string | null)[], links: DownLink[] = downLinks): PathRequest => ({
     from: (fromAddress.trim() || from).trim(),
     to: to.trim(),
     vrf: vrf.trim() || null,
     protocol: protocol || null,
     port: port.trim() ? Number(port) : null,
     downDevices: without,
+    downLinks: links,
     traceroute: traceroute ?? null,
   });
 
-  const traceCollected = (runOfCollection: string, without: string[]) => {
+  const traceCollected = (runOfCollection: string, without: string[], links: DownLink[]) => {
     setProblem(null);
     void ipc
-      .collectionPath(runOfCollection, pathRequest(without))
+      .collectionPath(runOfCollection, pathRequest(without, undefined, links))
       .then((out) => {
         setOutcome(out);
         setTraced(asTraceResult(out.forward));
         const names = devicesIn(out);
         setCandidates((was) => [...new Set([...was, ...names])]);
+        setLinkCandidates((was) => [...was, ...linksIn(out).filter((l) => !was.some((w) => sameLink(w, l)))]);
         light(names);
       })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
 
-  const trace = (without: string[] = []) => {
+  const trace = (without: string[] = [], links: DownLink[] = downLinks) => {
     if (collectionRun) {
-      traceCollected(collectionRun, without);
+      traceCollected(collectionRun, without, links);
       return;
     }
     setProblem(null);
@@ -272,6 +284,8 @@ export function PathTracePanel() {
     setOutcome(null);
     setDown(new Set());
     setCandidates([]);
+    setDownLinks([]);
+    setLinkCandidates([]);
     unlight();
     setMeasured(null);
     setLegs({});
@@ -482,7 +496,7 @@ export function PathTracePanel() {
             onChange={(e) => setVrf(e.target.value)} />
         </label>
         <button type="button" className="cv-btn cv-btn-start" disabled={(!from.trim() && !(collectionRun && fromAddress.trim())) || !to.trim()}
-          onClick={() => { setDown(new Set()); setCandidates([]); trace(); }}>
+          onClick={() => { setDown(new Set()); setCandidates([]); setDownLinks([]); setLinkCandidates([]); trace([], []); }}>
           {t('trace.go')}
         </button>
         {/* The same question, answered by measuring, or by the crawl's last sighting. */}
@@ -676,7 +690,7 @@ export function PathTracePanel() {
           <p className="cv-help">{t('trace.simulateHint')}</p>
           <div className="cv-trace-targets">
             {candidates.map((name) => (
-              <label key={name} className="cv-check cv-check-inline">
+              <label key={name} className="cv-check cv-check-inline" data-down="device">
                 <input type="checkbox" checked={down.has(name)}
                   onChange={(e) => {
                     const next = new Set(down);
@@ -689,7 +703,31 @@ export function PathTracePanel() {
               </label>
             ))}
           </div>
-          {down.size > 0 && <p className="cv-help cv-trace-simulating">{t('trace.simulating', { names: [...down].join(', ') })}</p>}
+          {collectionRun && linkCandidates.length > 0 && (
+            <div data-region="simulate-links">
+              <p className="cv-help">
+                <strong>{t('trace.simulateLinks')}</strong> {t('trace.simulateLinksHint')}
+              </p>
+              <div className="cv-trace-targets">
+                {linkCandidates.map((l) => (
+                  <label key={`${l.device}|${l.interface}`} className="cv-check cv-check-inline" data-down="link">
+                    <input type="checkbox" checked={downLinks.some((d) => sameLink(d, l))}
+                      onChange={(e) => {
+                        const next = e.target.checked ? [...downLinks, l] : downLinks.filter((d) => !sameLink(d, l));
+                        setDownLinks(next);
+                        trace([...down], next);
+                      }} />
+                    {t('trace.linkOn', { interface: l.interface, device: l.device })}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          {(down.size > 0 || downLinks.length > 0) && (
+            <p className="cv-help cv-trace-simulating">
+              {t('trace.simulating', { names: [...down, ...downLinks.map((l) => t('trace.linkOn', { interface: l.interface, device: l.device }))].join(', ') })}
+            </p>
+          )}
         </details>
       )}
     </div>

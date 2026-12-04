@@ -118,7 +118,7 @@ const settled = {
 const change = (id, status) => ({
   id, projectId: "p1", kind: "change", source: "diagnose", proposer: "Corelens Diagnose (fix plan of run d1)", reason: "Diagnosis d1 — fix plan step 1",
   createdMs: Date.now(), deadlineMs: Date.now() + 600000, status, decidedMs: null, decidedBy: "", note: "",
-  targets: [{ seq: 0, device: "SW2", address: "192.0.2.11", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", commands: ["interface Gi1/0/1", " switchport trunk allowed vlan add 20"], verifyCommands: [], verifyRatings: [], assessment: { class: "low", hardBlocks: [], summary: "" }, predicted: [], predictedIsModel: true, rollbackPlan: "", status: status === "pending" ? "pending" : "denied", message: "", snapshot: "", actual: [], push: [], verification: [], rollback: [], confirmByMs: null, updatedMs: NOW }],
+  targets: [{ seq: 0, device: "SW2", address: "192.0.2.11", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", commands: ["interface Gi1/0/1", " switchport trunk allowed vlan add 20"], verifyCommands: [], verifyRatings: [], assessment: { class: "high", hardBlocks: [], summary: "Can stop traffic: interfaces, routing, access lists or spanning tree; type the device's name to approve." }, predicted: [], predictedIsModel: true, rollbackPlan: "", status: status === "pending" ? "pending" : "denied", message: "", snapshot: "", actual: [], push: [], verification: [], rollback: [], confirmByMs: null, updatedMs: NOW }],
 });
 
 const browser = await chromium.launch();
@@ -138,7 +138,7 @@ await page.addInitScript(({ p, rep, inv, done }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "save_project") return Promise.resolve();
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
       if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: true, agreed: true, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "x", ollama: "x" }, keys: { anthropic: true, openai: false } });
@@ -289,6 +289,18 @@ await rep.locator('[data-action="diagnose-review"]').click();
 await page.waitForTimeout(300);
 check("and opens the approval dialog on it", (await page.locator('[data-region="change-approval"]').count()) === 1 && /SW2/.test(await page.locator('[data-region="change-approval"]').innerText()));
 check("nothing was decided by opening it", (await sent("change_decide")).length === 0);
+{
+  const dlg = page.locator('[data-region="change-approval"]');
+  const go = dlg.locator('[data-action="change-approve"]');
+  check("a high-risk fix step asks for the device's name, unticked, and cannot be approved without it",
+    (await dlg.locator('[data-region="change-high-risk"]').count()) === 1 && !(await dlg.locator('[data-field="change-tick"]').isChecked()) && (await go.isDisabled()));
+  await dlg.locator('[data-field="change-tick"]').check();
+  check("ticked but not typed, the fix step cannot be approved", await go.isDisabled());
+  await dlg.locator('[data-field="change-typed"]').fill("SW2");
+  await page.waitForTimeout(100);
+  check("the step's device name typed exactly unlocks Approve", !(await go.isDisabled()));
+  check("and typing it decided nothing", (await sent("change_decide")).length === 0);
+}
 await page.locator('[data-region="change-approval"] [data-action="change-deny"]').click().catch(() => undefined);
 await page.waitForTimeout(200);
 await emit("corelens://change", change("c1", "denied"));

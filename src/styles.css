@@ -692,9 +692,23 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-btn-start { border-color: color-mix(in srgb, var(--healthy) 55%, transparent); color: var(--healthy); }
 /* The top bar's word that a newer release is waiting, and Settings' block. */
 .cv-btn-update { font-weight: 600; }
+.cv-licence-notice { font-weight: 600; white-space: nowrap; }
+.cv-licence-notice.is-expiring { color: var(--warning); border-color: var(--warning); background: var(--warning-soft); }
+.cv-licence-notice.is-readOnly { color: var(--down); border-color: var(--down); background: var(--down-soft); }
+.cv-licence-state { margin: 0.5rem 0; font-weight: 600; }
+.cv-licence-state.is-expiring { color: var(--warning); }
+.cv-licence-state.is-readOnly { color: var(--down); }
+.cv-licence-details { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0.5rem 0; font-size: var(--text-sm); }
+.cv-licence-details dt { color: var(--text-dim); }
+.cv-licence-details dd { margin: 0; overflow-wrap: anywhere; }
+.cv-licence-means h3 { margin: 0.75rem 0 0.25rem; font-size: var(--text-sm); }
+.cv-licence-means ul { margin: 0; padding-left: 1.25rem; font-size: var(--text-sm); color: var(--text-dim); }
 .cv-update-row { align-items: center; }
 .cv-update-problem { color: var(--down); }
 .cv-update-found { display: flex; flex-direction: column; gap: 0.46153846rem; align-items: flex-start; margin: 0.46153846rem 0 0.76923077rem; }
+.cv-ai-notice { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; }
+.cv-ai-notice ul { list-style: none; margin: 0.46153846rem 0; padding: 0; }
+.cv-ai-notice li { display: flex; align-items: center; justify-content: space-between; gap: 0.61538462rem; padding: 0.15384615rem 0; color: var(--text); overflow-wrap: anywhere; }
 .cv-ai-setup pre, .cv-ai-result { white-space: pre-wrap; word-break: break-all; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.46153846rem 0.61538462rem; font-size: var(--text-sm); color: var(--text); max-height: 20rem; overflow: auto; }
 .cv-ai-activity { list-style: none; margin: 0.46153846rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.30769231rem; }
 .cv-ai-activity summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }
@@ -843,8 +857,24 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
 /* ---------------------------------------------------------------- canvas */
 
 /* Background is stated once, with the ground, near the top of this file. */
-.cv-canvas { position: relative; min-width: 0; }
-.react-flow__attribution { background: transparent; color: var(--text-faint); font-size: var(--canvas-text-2xs); }
+/* What sits in the canvas's top-left corner, from the corner inwards: the
+   rulers' 18px when the page shows them, then React Flow's credit, then
+   the breadcrumb and the legend below the credit's band. */
+.cv-canvas { position: relative; min-width: 0; --canvas-inset: 0px; --credit-band: 1.69230769rem; }
+.cv-canvas:has(> .cv-rulers) { --canvas-inset: 18px; }
+/* React Flow's credit: small and quiet, in the chrome's colours on a
+   chrome ground of its own, so it reads the same on the dark desk and the
+   white page. Paper never carries it. */
+.react-flow__panel.react-flow__attribution {
+  top: calc(var(--canvas-inset) + 0.30769231rem); left: calc(var(--canvas-inset) + 0.30769231rem);
+  margin: 0; padding: 0 0.38461538rem;
+  font-size: var(--text-2xs); line-height: 1.23076923rem;
+  background: color-mix(in srgb, var(--chrome) 92%, transparent);
+  border: 1px solid var(--chrome-edge); border-radius: 3px;
+}
+.react-flow__attribution a { color: var(--text-faint); text-decoration: none; }
+.react-flow__attribution a:hover, .react-flow__attribution a:focus-visible { color: var(--text); text-decoration: underline; }
+@media print { .react-flow__attribution { display: none !important; } }
 .cv-minimap {
   background: var(--page);
   border: 1px solid var(--chrome-edge); border-radius: var(--radius);
@@ -1257,6 +1287,7 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 .cv-welcome-head h1 { font-size: var(--text-display); letter-spacing: 0.02em; margin: 0 0 0.61538462rem; }
 /* The name, and the application's settings beside it. */
 .cv-welcome-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.23076923rem; }
+.cv-welcome-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.46153846rem; }
 .cv-welcome-title .cv-btn { flex: none; margin-top: 0.30769231rem; display: inline-flex; align-items: center; gap: 0.46153846rem; }
 .cv-welcome .cv-settings { padding: 0; margin-top: 2.61538462rem; }
 .cv-welcome-head p { color: var(--text-dim); max-width: 47.69230769rem; line-height: 1.6; margin: 0; }
@@ -1341,6 +1372,42 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-modal h3 { margin: 1.23076923rem 0 0.30769231rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600;}
 .cv-modal p { color: var(--text-dim); line-height: 1.6; margin: 0 0 0.61538462rem; }
 .cv-modal-actions { display: flex; justify-content: flex-end; gap: 0.61538462rem; margin-top: 1.38461538rem; }
+/* What's new: the release notes inside the dialog, which scrolls them. */
+.cv-whats-new .cv-whats-new-notes { padding: 0; overflow: visible; max-width: none; }
+.cv-whats-new .cv-whats-new-notes ul { padding-left: 1.23076923rem; }
+
+/* The welcome: one step at a time, Skip kept apart from the way on. */
+.cv-intro { max-width: 38.46153846rem; }
+.cv-intro .cv-intro-step { margin: 0 0 0.46153846rem; font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); }
+.cv-intro .cv-intro-path { color: var(--text); background: var(--bg-raised); border: 1px solid var(--line); border-radius: 4px; padding: 0.30769231rem 0.61538462rem; overflow-wrap: anywhere; }
+.cv-intro-list { margin: 0 0 0.61538462rem; padding-left: 1.23076923rem; color: var(--text-dim); line-height: 1.6; }
+.cv-intro-list li + li { margin-top: 0.30769231rem; }
+.cv-intro .cv-intro-skip { margin-right: auto; }
+/* The diagnostic bundle's preview: the file list is the point of it. */
+.cv-bundle { max-width: 52rem; }
+.cv-bundle-files { width: 100%; margin: 0.61538462rem 0; }
+.cv-bundle-files td { overflow-wrap: anywhere; }
+.cv-bundle-leftout ul { margin: 0.30769231rem 0 0; padding-left: 1.2rem; color: var(--text-dim); }
+.cv-bundle .cv-bundle-problem { color: var(--down); }
+
+/* The crash report offered at a start, and the report viewer. */
+.cv-crash-banner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.61538462rem 0.92307692rem;
+  padding: 0.46153846rem 0.92307692rem;
+  background: var(--notice-bg); border-bottom: 1px solid var(--notice-line);
+  color: var(--notice-text); font-size: var(--text-sm);
+}
+.cv-crash-banner-text { display: flex; flex-wrap: wrap; gap: 0.30769231rem 0.61538462rem; min-width: 0; }
+.cv-crash-banner-actions { display: flex; flex-wrap: wrap; gap: 0.46153846rem; }
+.cv-report { max-width: 60rem; width: min(60rem, calc(100vw - 2rem)); }
+.cv-report-text {
+  max-height: 50vh; overflow: auto; margin: 0.61538462rem 0; padding: 0.61538462rem;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  color: var(--text); font-family: var(--mono); font-size: var(--text-sm);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.cv-report-warning { color: var(--warning); }
+.cv-report .cv-report-problem, .cv-crash-banner .cv-report-problem { color: var(--down); }
 
 /* Ask AI: the floating button, and the chat it opens. Chrome tokens only:
    it sits over the canvas but is furniture, and must not flip with the
@@ -1377,6 +1444,16 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }
 .cv-ai-tool summary { cursor: pointer; }
 .cv-ai-tool .cv-btn { margin-top: var(--space-1); }
+/* An evidence handle in an answer, as a chip that opens where the fact
+   came from; and the marks the check leaves once the turn ends. */
+.cv-cite-chip { display: inline-flex; align-items: center; margin: 0 2px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text-dim); font: inherit; font-size: var(--text-xs); line-height: 1.6; cursor: pointer; white-space: nowrap; }
+.cv-cite-chip:hover, .cv-cite-chip.is-open { color: var(--text); border-color: var(--accent); }
+.cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-cite-detail p { margin: 0; }
+.cv-cite-detail .is-error { color: var(--down); }
+.cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-grounding p { margin: 0; }
+.cv-ai-grounding ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 /* The project's runbooks, above the conversation: each Part, how far it
    got, Start or Continue. Scrolls on its own so the conversation keeps
    its room. */
@@ -1504,6 +1581,27 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-change-checks .is-ok summary { color: var(--healthy); }
 .cv-change-checks .is-bad summary { color: var(--down); }
 .cv-change-type-hint { color: var(--warning); }
+.cv-change-rating.is-bad { background: var(--down-soft); color: var(--down); }
+.cv-change-plan { margin: var(--space-2) 0; }
+.cv-change-check-rows { list-style: none; padding: 0; margin: var(--space-2) 0 0; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-sm); }
+.cv-change-check-row { border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-1) var(--space-2); }
+.cv-change-check-row.is-regressed { border-left-color: var(--down); }
+.cv-change-check-row.is-notCaptured, .cv-change-check-row.is-text { border-left-color: var(--warning); }
+.cv-change-check-row.is-expected, .cv-change-check-row.is-same { border-left-color: var(--healthy); }
+.cv-change-check-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; color: var(--text); }
+.cv-change-check-head .cv-help { margin: 0; }
+.cv-change-check-row.is-regressed .cv-change-check-head svg { color: var(--down); }
+.cv-change-cite { font-size: var(--text-xs); margin: var(--space-1) 0; overflow-wrap: anywhere; }
+.cv-change-facts { width: 100%; border-collapse: collapse; font-size: var(--text-xs); color: var(--text); }
+.cv-change-facts th { text-align: left; color: var(--text-dim); font-weight: 600; padding: var(--space-1); border-bottom: 1px solid var(--line); }
+.cv-change-facts td { padding: var(--space-1); border-bottom: 1px solid var(--line); vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-change-facts tr.is-regression td { background: var(--down-soft); }
+.cv-change-held { background: var(--warning-soft); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cv-change-held-title { color: var(--text); margin: 0; display: flex; align-items: center; gap: var(--space-1); font-weight: 600; }
+.cv-change-held .cv-change-clock { white-space: normal; margin: 0; }
+.cv-change-held .cv-help { margin: 0; }
+.cv-change-held-option { display: flex; align-items: flex-start; gap: var(--space-2); color: var(--text); cursor: pointer; }
+.cv-change-held-option input { margin-top: 0.2rem; }
 
 @media print {
   .cv-topbar, .cv-palette, .cv-inspector, .cv-panel, .cv-minimap,
@@ -3057,7 +3155,7 @@ details[open] > .cv-palette-sub::before { transform: rotate(90deg); }
 /* Colouring by subnet is only useful if you can tell which colour is which
    subnet; without this it is a pretty diagram that says nothing. */
 .cv-legend {
-  position: absolute; z-index: 8; left: 0.92307692rem; top: 0.92307692rem;
+  position: absolute; z-index: 8; left: calc(var(--canvas-inset) + 0.92307692rem); top: calc(var(--canvas-inset) + var(--credit-band) + 0.92307692rem);
   max-width: 20rem; max-height: 45%; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--line-strong);
   border-radius: var(--radius); padding: 0.53846154rem 0.69230769rem;
@@ -3888,6 +3986,12 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-report-template span { display: grid; gap: 0.15384615rem; }
 .cv-report-template small { color: var(--text-dim); line-height: 1.4; }
 .cv-report-sections { display: flex; flex-wrap: wrap; gap: 0.30769231rem 1.07692308rem; }
+.cv-report-summary { margin: 0 0 1.07692308rem; padding: 0.61538462rem 0.76923077rem; border: 1px solid var(--line-strong); border-radius: 8px; display: grid; gap: 0.46153846rem; }
+.cv-report-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.61538462rem; }
+.cv-report-summary-head strong { flex: 1 1 auto; }
+.cv-report-summary-label { margin: 0; color: var(--accent); font-weight: 600; }
+.cv-report-summary-text { margin: 0; padding-left: 1.23076923rem; max-height: 12.30769231rem; overflow: auto; line-height: 1.45; overflow-wrap: anywhere; }
+.cv-report-summary-error { color: var(--warning); }
 
 /* The credential use log. */
 .cv-credential-use { margin-block: 0.76923077rem; }
@@ -4019,8 +4123,8 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-cluster-chip.is-warning { color: var(--warning); }
 .cv-cluster-chip.is-down { color: var(--down); }
 .cv-canvas-crumbs {
-  position: absolute; left: 0.92307692rem; top: 0.61538462rem; z-index: 7;
-  display: flex; align-items: center; gap: 0.30769231rem; height: 1.84615385rem; max-width: calc(100% - 1.84615385rem);
+  position: absolute; left: calc(var(--canvas-inset) + 0.92307692rem); top: calc(var(--canvas-inset) + var(--credit-band) + 0.61538462rem); z-index: 7;
+  display: flex; align-items: center; gap: 0.30769231rem; height: 1.84615385rem; max-width: calc(100% - 1.84615385rem - var(--canvas-inset));
   padding: 0 0.61538462rem; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px;
   font-size: var(--text-sm); color: var(--text-dim); white-space: nowrap; overflow: hidden;
 }

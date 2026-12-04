@@ -5,7 +5,7 @@
  * its target and command, the rows a template parsed, and the proposals it
  * made.
  */
-import type { AiChatEvent, AiChatRow } from './ipc';
+import type { AiChatEvent, AiChatRow, AiMismatch } from './ipc';
 
 export type ChatItem =
   | { kind: 'user'; text: string }
@@ -21,7 +21,9 @@ export type ChatItem =
       table: Table | null;
       changeId: string | null;
     }
-  | { kind: 'notice'; text: string; tone: 'info' | 'error' };
+  | { kind: 'notice'; text: string; tone: 'info' | 'error' }
+  /** What the answer rests on, checked once the turn ended. */
+  | { kind: 'grounding'; invented: string[]; uncited: string[]; mismatched: AiMismatch[] };
 
 export interface Table {
   columns: string[];
@@ -117,6 +119,10 @@ export function applyEvent(items: ChatItem[], e: AiChatEvent): ChatItem[] {
       next[i] = withResult(found, e.text, e.isError);
       return next;
     }
+    case 'grounding':
+      // Drawn only where there is something to mark.
+      if (e.invented.length + e.uncitedSentences.length + e.mismatched.length === 0) return items;
+      return [...items, { kind: 'grounding', invented: e.invented, uncited: e.uncitedSentences, mismatched: e.mismatched }];
     case 'notice':
       return [...items, { kind: 'notice', text: e.message, tone: 'info' }];
     case 'error':

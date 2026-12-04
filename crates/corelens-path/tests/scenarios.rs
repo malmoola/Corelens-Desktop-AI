@@ -11,7 +11,7 @@ use corelens_path::walk::{Decision, DownLink, Ending, Path, Request};
 use corelens_topology::{DeviceIn, Row};
 
 fn row(command: &str, cols: &[(&str, &str)]) -> Row {
-    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+    Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }
 }
 
 fn device(name: &str, host: &str, os: &str, role: &str, serial: &str, tables: Vec<(&str, Vec<Row>)>) -> DeviceIn {
@@ -1463,4 +1463,19 @@ fn a_policy_that_sends_the_packet_to_another_table_is_looked_up_there() {
     assert_eq!(h.decision, Decision::Pbr);
     assert!(h.notes.iter().any(|n| n.contains("ISP-B")), "{:?}", h.notes);
     assert!(matches!(f.paths[0].ending, Ending::Delivered { .. }), "{f:#?}");
+}
+
+/// A cable read from an interface description is a guess, as one learned
+/// from a forwarding table is: the path's model keeps it as inferred.
+#[test]
+fn a_cable_read_from_a_description_is_inferred() {
+    let ifs = |n: &str, d: &str| row("show_interfaces", &[("name", n), ("descr", d)]);
+    let sw1 = device("SW1", "192.0.2.1", "cisco_ios", "switch", "FAKEPSW10001", vec![("interface", vec![ifs("GigabitEthernet1/0/24", "TO SW2 Gi1/0/1")])]);
+    let sw2 = device("SW2", "192.0.2.2", "cisco_ios", "switch", "FAKEPSW20001", vec![("interface", vec![ifs("GigabitEthernet1/0/1", "")])]);
+    let devices = [sw1, sw2];
+    let opts = corelens_topology::BuildOptions { description_pattern: Some(r"^TO (?P<device>\S+) (?P<port>\S+)".into()), manual_links: vec![] };
+    let graph = corelens_topology::build_with(&devices, &opts);
+    let net = corelens_path::model::Net::build(&devices, &graph);
+    assert_eq!(net.cables.len(), 1, "{:#?}", graph.links);
+    assert!(net.cables[0].inferred);
 }

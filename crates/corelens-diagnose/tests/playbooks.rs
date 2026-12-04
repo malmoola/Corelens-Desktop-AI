@@ -131,6 +131,19 @@ fn findings_and_hops_cite_the_command_they_were_read_from_and_when() {
         cited += 1;
     }
     assert!(cited > 10, "{cited} findings from the playbook's checks");
+    // A configuration compared line by line cites each configuration asked,
+    // and one compared with a kept backup cites the one it asked.
+    let d = pb.drift.as_ref().unwrap();
+    let cites = |check: &str| -> (Vec<(String, i64)>, String, i64) {
+        let f = r.findings.iter().find(|f| f.check == check).unwrap_or_else(|| panic!("{check} did not fire"));
+        assert!(f.cites.iter().all(|c| c.device == "SW1" && c.run.is_empty()), "{:?}", f.cites);
+        (f.cites.iter().map(|c| (c.command.clone(), c.at_ms)).collect(), f.command.clone(), f.asked_ms)
+    };
+    assert_eq!(cites("drift.unsaved"), (vec![answered(&d.running), answered(d.startup.as_deref().unwrap())], String::new(), 0));
+    let (running, at) = answered(&d.running);
+    assert_eq!(cites("drift.since_backup"), (vec![(running.clone(), at)], running, at));
+    // The answers behind each table are kept, for the next run to cite.
+    assert!(r.sources.get("SW1").and_then(|s| s.get("counters")).is_some_and(|c| c.iter().all(|s| s.asked_ms >= ANSWERED_MS && !s.command.is_empty())), "{:?}", r.sources.get("SW1"));
     let path = r.path.as_ref().unwrap();
     let hop = &path.hops[0];
     let errors = hop.checks.iter().find(|c| c.what == "GigabitEthernet0/2 errors").unwrap();
@@ -166,7 +179,8 @@ fn a_report_stored_before_hops_cited_their_answers_still_opens() {
     assert!(path.legs.is_empty());
     assert!(path.hops.iter().all(|h| h.faults.is_empty()));
     assert!(path.hops.iter().flat_map(|h| &h.checks).all(|c| !c.warn && c.finding.is_empty() && c.command.is_empty() && c.asked_ms == 0));
-    assert!(!r.findings.is_empty() && r.findings.iter().all(|f| f.command.is_empty() && f.asked_ms == 0));
+    assert!(!r.findings.is_empty() && r.findings.iter().all(|f| f.command.is_empty() && f.asked_ms == 0 && f.cites.is_empty()));
+    assert!(r.sources.is_empty());
     // And it is written back with the new fields.
     let again: serde_json::Value = serde_json::to_value(&r).unwrap();
     assert_eq!(again["path"]["legs"], serde_json::json!([]));

@@ -1964,17 +1964,19 @@ async fn visit(
     // answered. A switch with no neighbours on the diagram is either one that
     // has none or one whose answer was not understood, and only this says
     // which.
-    let via = |answered: Option<&'static str>, first: &'static str| match answered {
-        Some(command) if command != first => format!(" from `{command}`"),
+    // A dialect may have no reading for a protocol at all (Junos has no
+    // CDP), so the first reading is looked up, never indexed.
+    let via = |answered: Option<&'static str>, readings: &[crate::dialect::Reading<Neighbor>]| match answered {
+        Some(command) if readings.first().is_none_or(|r| r.command != command) => format!(" from `{command}`"),
         _ => String::new(),
     };
     crate::say!(
         crate::debuglog::Area::Crawl,
         "{address}: CDP gave {} neighbour(s){}, LLDP gave {}{}; ARP {} entr(ies), MAC table {} entr(ies) on {} port(s)",
         cdp_found.len(),
-        via(cdp_via, dialect.cdp_readings()[0].command),
+        via(cdp_via, dialect.cdp_readings()),
         lldp_found.len(),
-        via(lldp_via, dialect.lldp_readings()[0].command),
+        via(lldp_via, dialect.lldp_readings()),
         arp.len(),
         learned.len(),
         crate::mac_table::count_by_port(&learned).len(),
@@ -2671,10 +2673,12 @@ pub fn merge_neighbors(cdp: Vec<Neighbor>, lldp: Vec<Neighbor>) -> Vec<Neighbor>
 
     let mut merged: Vec<Neighbor> = Vec::new();
 
-    for n in cdp {
+    for mut n in cdp {
+        n.addresses.retain(|a| can_name_a_box(&a.ip));
         merged.push(n);
     }
     for mut n in lldp {
+        n.addresses.retain(|a| can_name_a_box(&a.ip));
         if let Some(existing) = merged.iter_mut().find(|e| same(e, &n)) {
             // Fill gaps CDP left rather than discarding the LLDP view entirely.
             if existing.addresses.is_empty() && !n.addresses.is_empty() {
@@ -2688,6 +2692,20 @@ pub fn merge_neighbors(cdp: Vec<Neighbor>, lldp: Vec<Neighbor>) -> Vec<Neighbor>
         merged.push(n);
     }
     merged
+}
+
+/// Whether an advertised address can be where a neighbour is. A camera
+/// or a host with no address configured advertises 0.0.0.0, and others a
+/// link-local, broadcast or multicast one: following it dials nothing, or
+/// this computer, and two neighbours advertising it look like one box. A
+/// loopback address is kept: a test bed answers on one.
+fn can_name_a_box(ip: &str) -> bool {
+    match ip.split('/').next().unwrap_or(ip).trim().parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => !(a.is_unspecified() || a.is_link_local() || a.is_broadcast() || a.is_multicast()),
+        Ok(std::net::IpAddr::V6(a)) => !(a.is_unspecified() || a.is_multicast() || (a.segments()[0] & 0xffc0) == 0xfe80),
+        // Not an address: left for whatever reads it to judge.
+        Err(_) => true,
+    }
 }
 
 /// Whether two interface names refer to the same port.
@@ -3131,6 +3149,26 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].addresses.len(), 1, "the address LLDP knew was dropped");
         assert_eq!(merged[0].addresses[0].ip, "10.1.1.2");
+    }
+
+    /// A camera that advertises 0.0.0.0, a host that advertises a
+    /// link-local or broadcast address: none of those is where the
+    /// neighbour is, so none is kept, followed, or shared by two neighbours
+    /// that would then look like one box. The usable address beside them is.
+    #[test]
+    fn a_null_management_address_is_not_kept() {
+        let mut cam1 = neighbor("CAM-1", "Gi1/0/5", Protocol::Lldp);
+        cam1.addresses = vec![DeviceAddress::management("0.0.0.0")];
+        let mut cam2 = neighbor("CAM-2", "Gi1/0/6", Protocol::Lldp);
+        cam2.addresses = vec![DeviceAddress::management("169.254.10.2"), DeviceAddress::management("255.255.255.255"), DeviceAddress::management("::")];
+        let mut cam3 = neighbor("CAM-3", "Gi1/0/7", Protocol::Cdp);
+        cam3.addresses = vec![DeviceAddress::management("0.0.0.0"), DeviceAddress::management("192.0.2.33")];
+        let merged = merge_neighbors(vec![cam3], vec![cam1, cam2]);
+        assert_eq!(merged.len(), 3);
+        let addrs = |name: &str| merged.iter().find(|n| n.short_name == name).unwrap().addresses.iter().map(|a| a.ip.clone()).collect::<Vec<_>>();
+        assert!(addrs("CAM-1").is_empty(), "{:?}", addrs("CAM-1"));
+        assert!(addrs("CAM-2").is_empty(), "{:?}", addrs("CAM-2"));
+        assert_eq!(addrs("CAM-3"), vec!["192.0.2.33".to_string()]);
     }
 
     #[test]

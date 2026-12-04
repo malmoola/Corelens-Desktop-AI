@@ -79,7 +79,7 @@ await page.addInitScript(({ p, c, core, firewall, live }) => {
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "list_crawl_runs") return Promise.resolve([{ id: "topo-col-1-1", takenAt: 1756000000000, seed: "collection col-1", devices: 5 }]);
       if (cmd === "crawl_run_result") return Promise.resolve(c);
       if (cmd === "collection_path") return Promise.resolve(args.request.to === "203.0.113.10" ? firewall : core);
@@ -193,10 +193,27 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"forward"'], ["Expo
 // ------------------------------------------------ what-if
 const simulate = panel.locator('[data-region="simulate"]');
 await simulate.locator("summary").click();
-await simulate.locator("label", { hasText: "CORE1" }).locator("input").check();
+await simulate.locator('label[data-down="device"]', { hasText: "CORE1" }).locator("input").check();
 await page.waitForTimeout(600);
 check("marking a device down asks the builder again, with it down",
   JSON.stringify((await lastCall("collection_path"))?.request?.downDevices) === JSON.stringify(["CORE1"]), JSON.stringify(await lastCall("collection_path")));
+
+// A link: each interface the path leaves a device by towards the next.
+const links = simulate.locator('[data-region="simulate-links"] label[data-down="link"]');
+check("the links on the path are offered, each an interface on a device",
+  JSON.stringify(await links.allInnerTexts()) === JSON.stringify(["Gi1/0/49 on ACC1", "Gi1/2 on CORE1", "Gi1/0/50 on ACC1", "Gi1/2 on CORE2"]), JSON.stringify(await links.allInnerTexts()));
+await links.filter({ hasText: "Gi1/0/50 on ACC1" }).locator("input").check();
+await page.waitForTimeout(600);
+const linkAsk = await lastCall("collection_path");
+check("marking a link down asks the builder again with that interface down, the device still down",
+  JSON.stringify(linkAsk?.request?.downLinks) === JSON.stringify([{ device: "ACC1", interface: "Gi1/0/50" }]) && JSON.stringify(linkAsk?.request?.downDevices) === JSON.stringify(["CORE1"]),
+  JSON.stringify(linkAsk));
+check("and says what it was calculated without",
+  /Calculated without: CORE1, Gi1\/0\/50 on ACC1/.test(await text()), (await simulate.textContent()) ?? "");
+await links.filter({ hasText: "Gi1/0/50 on ACC1" }).locator("input").uncheck();
+await page.waitForTimeout(600);
+check("taking the link back up asks without it",
+  JSON.stringify((await lastCall("collection_path"))?.request?.downLinks) === JSON.stringify([]), JSON.stringify(await lastCall("collection_path")));
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

@@ -1,0 +1,25 @@
+[package]
+name = "corelens-query"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "Questions asked of a collection run, answered from its rows: the run's typed tables read under the field names Diagnose's playbooks use, so the analyses across devices run over a collection run unchanged, each saying whether the run held what it reads. No Tauri, no SQLite, no network."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+# The analyses across devices, and the field names their tables use.
+corelens-diagnose = { path = "../corelens-diagnose" }
+# A run's devices and rows, as the topology builder reads them.
+corelens-topology = { path = "../corelens-topology" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# The simulated campus read as a collection run, and Diagnose's own run over
+# the same replies.
+corelens-catalog = { path = "../corelens-catalog" }
+corelens-collect = { path = "../corelens-collect" }
+corelens-sim = { path = "../corelens-sim" }

@@ -61,6 +61,45 @@ pub fn rows_for(path: &str, body: &Value) -> Vec<Value> {
     rows
 }
 
+/// The CMDB table a REST path names: `/api/v2/cmdb/firewall/policy` →
+/// `firewall/policy`, `firewall.service/custom` as written.
+pub fn cmdb_table(path: &str) -> &str {
+    let p = path.split('?').next().unwrap_or(path);
+    p.rsplit_once("/cmdb/").map(|(_, t)| t).unwrap_or(p).trim_matches('/')
+}
+
+/// The attributes of a CMDB entry whose value is a list of entries, and
+/// the key each of those is written under: `"srcaddr": [{"name": "all"}]`,
+/// `"mappedip": [{"range": "192.0.2.10"}]`, `"application": [{"id": 15832}]`.
+/// The CLI writes each as a run of words (`set srcaddr "a" "b"`), the same
+/// as an attribute that is one value of several words (`set subnet a m`),
+/// so reading the CLI into the REST shape needs this list. From Fortinet's
+/// CLI and REST references for the tables Corelens reads.
+pub fn list_entry_key(table: &str, attr: &str) -> Option<&'static str> {
+    match (table, attr) {
+        ("firewall/vip", "mappedip" | "src-filter") => Some("range"),
+        ("firewall/vip", "srcintf-filter") => Some("interface-name"),
+        ("firewall/address", "macaddr") => Some("macaddr"),
+        ("system/zone", "interface") => Some("interface-name"),
+        (_, "application" | "app-category" | "url-category" | "internet-service-id" | "internet-service-src-id") => Some("id"),
+        (
+            _,
+            "srcintf" | "dstintf" | "srcaddr" | "dstaddr" | "srcaddr6" | "dstaddr6" | "service" | "poolname" | "poolname6" | "groups" | "users" | "fsso-groups" | "member" | "exclude-member" | "extaddr" | "app-group" | "internet-service-name" | "internet-service-group"
+            | "internet-service-custom" | "internet-service-custom-group" | "internet-service-src-name" | "internet-service-src-group" | "internet-service-src-custom" | "internet-service-src-custom-group" | "monitor",
+        ) => Some("name"),
+        _ => None,
+    }
+}
+
+/// The attribute that names an entry of a CMDB table, which the CLI writes
+/// as `edit <it>`: a policy's number, otherwise its name.
+pub fn entry_key(table: &str) -> &'static str {
+    match table {
+        "firewall/policy" | "firewall/policy6" | "firewall/policy46" | "firewall/policy64" | "firewall/proxy-policy" | "firewall/local-in-policy" | "firewall/local-in-policy6" | "firewall/shaping-policy" | "firewall/central-snat-map" | "firewall/security-policy" => "policyid",
+        _ => "name",
+    }
+}
+
 /// A virtual IP as the destination NAT rule it is.
 ///
 /// Its reply writes the address traffic is sent on to as a list of

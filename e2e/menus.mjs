@@ -63,7 +63,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-1", label: "Lab", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false }]);
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "app_info") return Promise.resolve({ version: "0.0.0", dataDir: "/tmp", platform: "linux" });
       return Promise.resolve([]);
     },
@@ -288,7 +288,10 @@ await expectInside("the About dialog", ".cv-modal");
   const walked = await walkKeyboard(page, ".cv-modal");
   check("Tab and Shift+Tab stay inside About while it is open", stayedInside(walked), JSON.stringify(walked));
 }
-check("About in the copy from the publisher says it is free and may be passed on", /Corelens is free\./.test(await page.locator(".cv-modal").innerText()) && /Pass it on\./.test(await page.locator(".cv-modal").innerText()) && !/Mac App Store/.test(await page.locator(".cv-modal").innerText()));
+{
+  const about = await page.locator(".cv-modal").innerText();
+  check("About in the copy from the publisher says it is commercial software under its licence, and never that it is free", /Corelens Desktop AI is commercial software\./.test(about) && /14-day trial/.test(about) && !/is free|Pass it on|Mac App Store/i.test(about), about.slice(0, 400));
+}
 // A link in the application opens in the system's browser, through the
 // one command there is for that. As a plain link it asked for a new window,
 // which the application refuses, and nothing happened.

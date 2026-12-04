@@ -7,11 +7,13 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
+import { EMPTY_WORKSPACES, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
-import { backupCheck, backupInput, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import type { VisioDrawing } from './visioExport';
+import { backupCheck, backupInput, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -205,6 +207,22 @@ export type ImportedLink = {
   waypoints?: [number, number][];
 };
 export type ImportedPage = { name: string; devices: ImportedDevice[]; links: ImportedLink[] };
+/** What the licence check found (src-tauri/src/licence). */
+export interface LicenceView {
+  state: 'notRequired' | 'trial' | 'licensed' | 'expiring' | 'expired' | 'trialOver';
+  readOnly: boolean;
+  daysLeft: number | null;
+  trialEnds: string | null;
+  customer: string | null;
+  licenceId: string | null;
+  expiry: string | null;
+  seats: number | null;
+  features: string[];
+  problem: string | null;
+  clockBack: boolean;
+  edition: 'direct' | 'store';
+}
+
 /** The AI bridge as Settings shows it. */
 export interface McpStatus {
   enabled: boolean;
@@ -215,6 +233,9 @@ export interface McpStatus {
   executable: string;
   /** What each MCP client needs to start this executable, in the dropdown's order. */
   setups: { client: McpClientId; text: string }[];
+  /** After an upgrade that left every workspace letting assistants in, the
+   *  workspaces that still do, until the notice is dismissed. */
+  allowedNotice?: { id: string; name: string; unassigned?: boolean }[];
 }
 export type McpClientId = 'claudeCode' | 'claudeDesktop' | 'vscode' | 'vscodeCli' | 'copilotCli' | 'visualStudio' | 'codex' | 'cursor' | 'windsurf' | 'gemini' | 'other';
 
@@ -232,6 +253,52 @@ export interface McpActivity {
   result: string;
   bytes: number;
   durationMs: number;
+  /** The investigation the call was part of; empty when none, null on a row
+   *  written before the record kept it. */
+  investigationId: string | null;
+}
+
+/** Why a chain of the ledger stops verifying, at its first broken record. */
+export type LedgerBreak = 'missing' | 'altered' | 'unlinked' | 'bodyAltered' | 'bodyMissing' | 'erasedUnrecorded';
+
+/** What a chain's signed checkpoints show is wrong. */
+export type LedgerProblem =
+  | { kind: 'badSignature'; headSeq: number; atMs: number }
+  | { kind: 'rewritten'; seq: number; atMs: number }
+  | { kind: 'truncated'; signedHeadSeq: number; chainEndsAt: number; atMs: number }
+  | { kind: 'unpinnedKey'; fingerprint: string; declared: boolean }
+  | { kind: 'unsignedGap'; below: number; anchorSeq: number }
+  | { kind: 'noSignedCheckpoint' }
+  | { kind: 'keyNotPinned' };
+
+/** One chain of the ledger, checked against a pinned key. */
+export interface LedgerChainCheck {
+  /** `app`, or `project:<id>`. */
+  name: string;
+  records: number;
+  ok: boolean;
+  chain: {
+    checked: number;
+    broken: { seq: number; reason: { kind: LedgerBreak } } | null;
+    erased: { seq: number; reason: string }[];
+    /** Records removed from the chain's start by age, as its anchor declares them. */
+    pruned: { below: number; anchorSeq: number; atMs: number; cutoffMs: number; removed: number } | null;
+  };
+  problem: LedgerProblem | null;
+  lastSigned: { headSeq: number; atMs: number; reason: string; fingerprint: string } | null;
+  checkpoints: number;
+  pinnedCheckpoints: number;
+  unsignedAfter: number;
+  owed: number[];
+}
+
+/** The ledger checked in Settings. */
+export interface AuditCheck {
+  pinned: string[];
+  /** The key checked against is the one this computer signs with now. */
+  pinnedIsCurrent: boolean;
+  currentKey: string | null;
+  chains: LedgerChainCheck[];
 }
 
 /** A call starting or ending, for the status strip. */
@@ -277,6 +344,8 @@ export type ChangeTargetStatus =
   | 'deviceRollingBack'
   | 'rolledBack'
   | 'rollbackFailed'
+  | 'kept'
+  | 'keepFailed'
   | 'saved'
   | 'saveFailed'
   | 'interrupted';
@@ -289,7 +358,10 @@ export interface ChangeTarget {
   address: string;
   platform: string;
   platformName: string;
+  /** The lines as approved, through the gate: a secret in one shows as the mark. */
   commands: string[];
+  /** Whether the gate took something out of `commands`; absent in a record kept before it was told. */
+  touchesSecret?: boolean;
   verifyCommands: string[];
   /** How heavy each verify command is, in the same order; empty in a record kept before they were rated. */
   verifyRatings: VerifyRating[];
@@ -308,7 +380,140 @@ export interface ChangeTarget {
   readBack?: ChangeExchange[];
   confirmByMs: number | null;
   updatedMs: number;
+  /** A rollback's one mechanism; absent or null on any other kind. */
+  mechanism?: ChangeRollbackMechanism | null;
+  /** What a rollback that restores a whole configuration asks the device first: its preview of the restore, compared with the rollback's diff before anything is restored. Its reply is in `rollback` under the same command once read. */
+  preview?: string | null;
+  /** What a rollback would undo beyond the change it puts back, as the device's preview showed it. */
+  alsoUndoes?: ChangeDiffLine[];
+  /** Mechanisms that already failed for the change this rollback puts back. */
+  failedMechanisms?: ChangeRollbackMechanism[];
+  /** What is read before the push and after it, chosen at proposal; absent on a rollback, a keep, or a record kept before checks were planned. */
+  checkPlan?: ChangeCheckPlan | null;
+  /** The readings before and after the push, compared fact by fact. */
+  checks?: ChangeChecks | null;
+  /** What the change reaches over the project's newest collection run, and the devices read before and after it; a change's only. */
+  blastRadius?: ChangeBlastRadius | null;
 }
+/** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
+export interface ChangeCited {
+  device: string;
+  command: string;
+  ranMs: number;
+  clock: string;
+}
+/** Whether the run still describes the device: its kept configuration against the one read for the proposal. */
+export type ChangeStaleness = { state: 'current' } | { state: 'stale'; lines: number } | { state: 'notKept' } | { state: 'notInRun' } | { state: 'noRun' };
+/** Why what a line or an object reaches cannot be said: `not_mapped`, `not_collected` (with the table), `not_in_run`, `no_run`. */
+export interface ChangeUnknownReach {
+  reason: string;
+  table?: string;
+}
+/** One device the change reaches: read before and after it in a login of its own at `address`, or not read and why. */
+export interface ChangeNeighbourSeen {
+  device: string;
+  runName: string;
+  address: string | null;
+  read: boolean;
+  why: string | null;
+  steps: ChangePlannedCheck[];
+}
+/** What a device's change reaches, as Rust worked it out over the project's newest collection run. Text in it was read from devices: data, shown as such. */
+export interface ChangeBlastRadius {
+  run: { id: string; finishedMs: number; ageMs: number } | null;
+  staleness: ChangeStaleness;
+  objects: {
+    object: Record<string, unknown>;
+    change: string;
+    known: boolean;
+    unknown: ChangeUnknownReach | null;
+    dependents: { device: string; kind: string; subject: string; because: string; cite: ChangeCited }[];
+    reached: string[];
+  }[];
+  unknownLines: { line: string; unknown: ChangeUnknownReach }[];
+  /** Each flow of interest re-traced: its `flow` (`from`, `to`) and `verdict` (`unchanged`, `changed`, `stops`, `unknown`), among the rest. */
+  flows: { flow?: { from?: string; to?: string }; verdict?: string }[];
+  neighbours: ChangeNeighbourSeen[];
+  raised: string[];
+  classByText: string;
+}
+/** Where a check plan's gates were evaluated from: the device's capabilities
+ *  in the project's newest collection run, or, without one, only the
+ *  commands every device of the platform answers. */
+export type ChangeGates = { from: 'run'; run: string; finishedMs: number } | { from: 'noRun' } | { from: 'notInRun'; run: string };
+/** One command of a check plan. */
+export interface ChangePlannedCheck {
+  /** The catalog step it is; null for a verify command no step is. */
+  step: string | null;
+  command: string;
+  /** The tables its rows fill; empty for one read as text. */
+  tables: string[];
+  /** `light`, `heavy` or `probe`. */
+  weight: string;
+  /** Compared fact by fact; otherwise read by the engineer. */
+  compared: boolean;
+  /** Given by the proposal as a verify command. */
+  verify: boolean;
+}
+export interface ChangeCheckPlan {
+  steps: ChangePlannedCheck[];
+  /** The tables compared. */
+  tables: string[];
+  gates: ChangeGates;
+  /** The objects the lines touch, as the configuration names them. */
+  objects: string[];
+  /** Lines whose object could not be said. */
+  unmapped: string[];
+  leftOut: { command: string; why: string }[];
+  /** What the dialog says about the plan, where it has something to say. */
+  note: string;
+  /** The devices the change reaches, each read before and after it in a login of its own at this address. */
+  neighbours?: { device: string; address: string; steps: ChangePlannedCheck[] }[];
+}
+/** One reading of one planned command. `ranMs` is when the reply arrived by
+ *  Corelens's own clock, which `clock: 'computed'` says. */
+export interface ChangeReading {
+  ranMs: number;
+  clock: string;
+  /** `ok`, `refused`, `failed` or `unreadable`. */
+  status: string;
+  output: string;
+  why: string | null;
+}
+/** One fact that moved between the two readings of a command. */
+export interface ChangeMoved {
+  device: string;
+  table: string;
+  key: string;
+  /** `new`, `lost` or `changed`. */
+  change: string;
+  columns: { column: string; before: string; after: string }[];
+  expected: boolean;
+}
+/** How a command's two readings were compared: fact by fact, as text for
+ *  the engineer, or not at all since one of them was not read. */
+export type ChangeCompared = 'facts' | 'text' | 'notCaptured';
+/** One planned command, its two readings and what moved. */
+export interface ChangeCheckRow {
+  device: string;
+  address: string;
+  command: string;
+  step: string | null;
+  before: ChangeReading | null;
+  after: ChangeReading | null;
+  compared: ChangeCompared;
+  moved: ChangeMoved[];
+}
+export type ChangeVerdict = 'clean' | 'regressed' | 'incomplete';
+/** A device's checks: each planned command before and after. */
+export interface ChangeChecks {
+  rows: ChangeCheckRow[];
+  regressions: number;
+  notCompared: number;
+  verdict: ChangeVerdict;
+}
+/** How a rollback puts a device back: exactly one per proposal. */
+export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
 /** Diagnose network: what a run is asked for. */
 export type DiagnoseScopeKind = 'project' | 'site' | 'devices' | 'path';
 export interface DiagnoseArgs {
@@ -582,8 +787,9 @@ export interface DiagnoseProgress {
 export interface Change {
   id: string;
   projectId: string | null;
-  kind: 'change' | 'save';
-  source: 'mcp' | 'chat' | 'operator' | 'diagnose';
+  /** A rollback or a keep is a proposal of its own about one device of an earlier change (`parent`). */
+  kind: 'change' | 'save' | 'rollback' | 'keep';
+  source: 'mcp' | 'chat' | 'operator' | 'diagnose' | 'corelens';
   proposer: string;
   reason: string;
   createdMs: number;
@@ -593,6 +799,8 @@ export interface Change {
   decidedBy: string;
   note: string;
   targets: ChangeTarget[];
+  /** The change and device a rollback or a keep is about. */
+  parent?: { id: string; seq: number } | null;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
@@ -759,8 +967,12 @@ export function readLibraryStatus(v: unknown): LibraryStatusDto | null {
 
 export interface AiSettingsDto {
   chatEnabled: boolean;
-  /** Questions go only to Ollama on this computer. */
+  /** Questions go only to Ollama on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
+  /** This computer's own local-only switch, which holds in every workspace. */
+  localOnlyApp?: boolean;
+  /** The open project's workspace's local-only switch. */
+  localOnlyWorkspace?: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   openaiBaseUrl: string;
@@ -825,11 +1037,19 @@ export interface AiChatHistory {
   session: AiUsage;
   running: boolean;
 }
+/** A cited sentence of a chat answer whose names and numbers the cited
+ *  rows do not hold. */
+export interface AiMismatch {
+  sentence: string;
+  handles: string[];
+  missing: string[];
+}
 export type AiChatEvent = { projectId: string } & (
   | { kind: 'started' }
   | { kind: 'text'; text: string }
   | { kind: 'toolCall'; id: string; name: string; target: string; command: string }
   | { kind: 'toolResult'; id: string; name: string; isError: boolean; text: string }
+  | { kind: 'grounding'; invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] }
   | { kind: 'done'; usage: AiUsage; session: AiUsage }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
@@ -841,6 +1061,45 @@ export interface AppLogInfo {
   totalBytes: number;
   limitBytes: number;
   verboseUntilMs: number;
+}
+
+/** One file of a diagnostic bundle, already redacted, as the preview lists it. */
+export interface DiagnosticBundleFile {
+  name: string;
+  kind: 'readme' | 'system' | 'settings' | 'log' | 'crash';
+  bytes: number;
+  removed: number;
+  masked: number;
+  withheldLines: number;
+}
+
+/** A diagnostic bundle prepared on this computer and not yet saved. */
+export interface DiagnosticBundlePreview {
+  id: string;
+  files: DiagnosticBundleFile[];
+  totalBytes: number;
+  suggestedName: string;
+  leftOut: string[];
+}
+
+/** A crash report written since the person last dealt with one: the
+ *  newest, by its file name, and how many there are. */
+export interface PendingCrash {
+  name: string;
+  writtenMs: number;
+  unseen: number;
+}
+
+/** A crash report or a problem report prepared on this computer: `text` is
+ *  exactly what Copy and Save pass on. */
+export interface TextReport {
+  id: string;
+  text: string;
+  suggestedName: string;
+  masked: boolean;
+  maskCounts: { addresses: number; macs: number; names: number };
+  removed: number;
+  withheldLines: number;
 }
 
 export type VisioImport = { pages: ImportedPage[]; warnings: string[] };
@@ -924,7 +1183,7 @@ export type Neighbor = {
   version: string | null;
   class: DeviceClassName;
   /** `subnet` — no protocol said so; the two share a /30 or /31. */
-  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet';
+  discoveredBy: 'cdp' | 'lldp' | 'fortiLink' | 'controller' | 'subnet' | 'description' | 'manual';
   chassisId: string | null;
   /** Who registered the chassis id's MAC prefix. The maker only — a vendor
    *  does not say what a device is. */
@@ -1197,7 +1456,7 @@ export type CollectionLogEntry = {
 /** The topology builder's graph, as `corelens-topology` serialises it. */
 export type TopologyEnd = { node: string; port: string | null };
 export type TopologyLink = {
-  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb'; confidence: number; both_directions: boolean;
+  a: TopologyEnd; b: TopologyEnd; kind: 'cdp' | 'lldp' | 'api' | 'inferred_mac' | 'stp' | 'lacp' | 'heartbeat' | 'fdb' | 'description' | 'manual'; confidence: number; both_directions: boolean;
   bundle: { a_name: string | null; b_name: string | null; members: [string, string][] } | null;
   evidence: { device: string; command: string; note: string }[];
 };
@@ -1206,10 +1465,18 @@ export type TopologyGraph = {
   nodes: TopologyNode[];
   links: TopologyLink[];
   l3: { a: string; a_if: string | null; b: string; b_if: string | null; subnet: string; confirmed_by: string[]; confidence: number }[];
+  /** A subnet with three or more routers on it: one segment they all join. */
+  l3_segments?: { vrf: string | null; subnet: string; members: { node: string; iface: string | null; ip: string }[] }[];
   overlays: { a: string; b: string | null; kind: string; name: string | null; local_ip: string | null; remote_ip: string | null }[];
-  endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null }[];
+  endpoints: { switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean }[];
+  /** MACs learned only where one switch leads to another: not placed. */
+  unplaced?: { mac: string; ip: string | null; seen_on: [string, string][] }[];
+  /** Stacks, HA clusters and vPC/MLAG pairs, each kept as its own kind. */
+  groups?: { kind: 'stack' | 'ha_cluster' | 'mlag'; name: string | null; nodes: string[]; members: string[] }[];
   findings: { kind: string; note: string; nodes: string[] }[];
 };
+/** A cable entered by hand: each end a device by its name and a port. */
+export type ManualLink = { a: string; aPort: string; b: string; bPort: string };
 export type TopologyViewOptions = { collapseBundles: boolean; collapseStacks: boolean; placeholders: boolean; minConfidence: number; vlan?: string; vrf?: string };
 /** What a collection run did not visit: the device limit when that is
  *  what ended it with addresses still waiting, and each neighbour not
@@ -1265,9 +1532,116 @@ export type RunChange = { kind: 'device' | 'link' | 'neighbor' | 'routing_neighb
 export type FactChange = { device: string; table: string; key: string; change: 'new' | 'lost' | 'changed'; columns: { column: string; before: string; after: string }[] };
 export type CollectionDiff = { changes: RunChange[]; counts: { kind: RunChange['kind']; new: number; lost: number; changed: number }[]; facts: FactChange[] };
 export type PathLiveInput = { runId: string; request: PathRequest; credentialId?: string; port: number; path?: number };
+/** The command one side of a fact was read from, and when its reply arrived (or, for an import, when it was imported). */
+export type CommandCite = { run: string; deviceId: string; command: string; seq: number; at: number | null };
+/** A fact change with its sources; `noneFound` and `notCollected` say why the side without it is empty. */
+export type SourcedFact = Omit<FactChange, 'change'> & {
+  change: FactChange['change'] | 'noneFound' | 'notCollected';
+  beforeCite: CommandCite[];
+  afterCite: CommandCite[];
+};
+/** Two collection runs compared, each fact cited to its command on each side. */
+export type SourcedDiff = {
+  before: { id: string; source: string; atKind: CiteAtKind };
+  after: { id: string; source: string; atKind: CiteAtKind };
+  citedTo: 'command';
+  changes: (Omit<RunChange, 'change'> & { change: RunChange['change'] | 'notVisited' })[];
+  counts: CollectionDiff['counts'];
+  facts: SourcedFact[];
+  notVisited: { device: string; run: string; side: 'before' | 'after'; address: string; reason: string }[];
+  coverage: { device: string; table: string; before: Coverage; after: Coverage }[];
+  withheld: string[];
+};
+
+/** What the engineer marked a run: working when it was taken, its replies kept, and a note. */
+export type RunMark = { knownGood: boolean; pinned: boolean; note: string; markedAt: number };
+/** A run's changes against the newest older run that collected something. */
+export type RunChangeCounts = { previous: string; counts: CollectionDiff['counts']; facts: Partial<Record<SourcedFact['change'], number>> };
+/** One run on the timeline. */
+export type TimelineRun = {
+  id: string;
+  startedMs: number;
+  finishedMs: number | null;
+  status: string;
+  source: string;
+  planOnly: boolean;
+  devices: number;
+  mark: RunMark | null;
+  changes: RunChangeCounts | null;
+};
+/** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
+export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
+
+/** Where a fact came from: what `cite_resolve` answers for an evidence handle. */
+export type CiteAtKind = 'reply' | 'import';
+export type Cite = {
+  run: string;
+  runSource: string;
+  device: string;
+  table: string;
+  command: string | null;
+  seq: number | null;
+  at: number | null;
+  atKind: CiteAtKind;
+  handle: string;
+};
+export type RawReply = { state: 'kept'; text: string } | { state: 'notKept'; keptRuns: number } | { state: 'none' };
+/**
+ * One row a link was derived from: the device, the step (`command`) and the
+ * builder's note, with the command as sent, its command log line and its
+ * time where the run's log has that step.
+ */
+export type CiteDerivedFrom = { device: string; command: string; note: string; cmd?: string; seq?: number; at?: number | null };
+export type CiteResolved =
+  | { state: 'found'; cite: Cite; row: Record<string, unknown>; raw: RawReply; derivedFrom: CiteDerivedFrom[] }
+  | { state: 'changed'; handle: string };
+/** Why a table holds what it does for one device of one run. */
+export type Coverage =
+  | { state: 'collected'; rows: number }
+  | { state: 'ranEmpty'; command: string; at: number | null; atKind: CiteAtKind }
+  | { state: 'failed'; command: string; status: string; error: string | null }
+  | { state: 'notRun'; command: string | null; status: string; reason: string | null }
+  | { state: 'notPlanned' };
+
+/** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
+export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
+export type AsBuiltRow = { cells: string[]; cites: Cite[] };
+export type AsBuiltGap = { device: string; table: string; coverage: Coverage };
+export type AsBuiltPart = {
+  key: string;
+  group: AsBuiltGroup;
+  title: string;
+  device: string | null;
+  columns: string[];
+  rows: AsBuiltRow[];
+  gaps: AsBuiltGap[];
+  /** It still looked as if it held a secret once cleaned: rows and gaps left out. */
+  withheld: boolean;
+};
+export type AsBuilt = {
+  run: { id: string; source: string; seed: string; startedMs: number; finishedMs: number | null; status: string; atKind: CiteAtKind };
+  parts: AsBuiltPart[];
+  totals: { devices: number; reached: number; addresses: number; subnets: number; conflicts: number; gaps: number; withheld: number };
+};
+
+/**
+ * A model's summary of a run's as-built, as `asbuilt_summary` returns it:
+ * only the sentences that cite the as-built's own facts by their handles
+ * and name nothing those facts do not hold.
+ */
+export type AsBuiltSummary = {
+  runId: string;
+  /** The provider and model that wrote it, for its label. */
+  model: string;
+  sentences: { text: string; handles: string[] }[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  withheldFacts: number;
+  leftOutFacts: number;
+};
 
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
@@ -1579,6 +1953,8 @@ export type CredentialSummary = {
   username: string;
   detail: string;
   hasSecondSecret: boolean;
+  /** Kept for every project of the open project's workspace, not this project alone. */
+  forWorkspace?: boolean;
 };
 
 /* ── Meraki. What the Dashboard answers with, as Rust hands it
@@ -1803,6 +2179,11 @@ export type StoredSettings = Partial<{
   sftpPort: string;
   sftpFolder: string;
   sftpCredentialId: string;
+  /** A regular expression with `device` and `port` groups that reads the
+   *  far end of a link from an interface description; the project's. */
+  linkDescriptionPattern: string;
+  /** The links entered by hand, as a JSON list of `ManualLink`; the project's. */
+  manualLinks: string;
   sshFontFamily: string;
   sshFontSize: string;
   sshColourise: string;
@@ -1818,9 +2199,14 @@ export type StoredSettings = Partial<{
   /** Clipboard manners in the terminal, both off until asked for. */
   sshCopyOnSelect: string;
   sshPasteOnRight: string;
-  /** Whether to ask GitHub for a newer release when the app starts: "1"
+  /** Whether to ask the update address for a newer release when the app starts: "1"
    *  when switched on, absent otherwise. Off until somebody turns it on. */
   updateCheckOnStart: string;
+  /** "1" once the welcome has been seen on this computer. */
+  welcomeSeen: string;
+  /** The last version whose release notes were offered; "0" for a copy
+   *  installed before this was kept, so its next start offers them. */
+  lastSeenVersion: string;
 }>;
 
 /** What a check for a newer release found. */
@@ -1982,17 +2368,7 @@ export const ipc = {
 
   /** The diagram as a Visio drawing: shapes and connectors a
    *  colleague can edit, not a picture. */
-  async diagramVsdx(drawing: {
-    title: string;
-    /** One per page, each with its links' bends. */
-    pages: {
-      name: string;
-      width: number;
-      height: number;
-      shapes: { id: string; name: string; x: number; y: number; width: number; height: number }[];
-      links: { from: string; to: string; label: string; points: [number, number][] }[];
-    }[];
-  }): Promise<Uint8Array> {
+  async diagramVsdx(drawing: VisioDrawing): Promise<Uint8Array> {
     if (!isDesktop) throw new BackendUnavailable('Exporting to Visio');
     return Uint8Array.from(await invoke<number[]>('diagram_vsdx', { drawing: visioDrawing(drawing) }));
   },
@@ -2037,8 +2413,10 @@ export const ipc = {
    * read or wrote, the save is made only over that copy: when something
    * else has saved since (another window on the same data), nothing is
    * written and the stamp of what is stored comes back. `null` is saved.
+   * `workspaceId` is where a project this save makes goes (Unassigned
+   * when none); a project already stored stays in its workspace.
    */
-  async saveProject(pkg: ProjectPackage, known?: number | null): Promise<number | null> {
+  async saveProject(pkg: ProjectPackage, known?: number | null, workspaceId?: string | null): Promise<number | null> {
     if (!isDesktop) {
       const all = lsAll();
       const stored = all[pkg.meta.id]?.meta.updatedAt;
@@ -2047,7 +2425,7 @@ export const ipc = {
       lsWrite(all);
       return null;
     }
-    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null }));
+    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null, workspaceId: workspaceId ?? null }));
   },
 
   async loadProject(id: string): Promise<ProjectPackage | null> {
@@ -2099,6 +2477,41 @@ export const ipc = {
   async moveProjectToFolder(id: string, folderId: string | null): Promise<void> {
     if (!isDesktop) return;
     await invoke('move_project_to_folder', { id, folderId });
+  },
+
+  // Customer workspaces, which own projects. The browser build has only
+  // Unassigned.
+  async listWorkspaces(): Promise<WorkspaceTree> {
+    if (!isDesktop) return EMPTY_WORKSPACES;
+    return readWorkspaces(await invoke('list_workspaces'));
+  },
+  async createWorkspace(name: string): Promise<Workspace> {
+    if (!isDesktop) throw new BackendUnavailable('Workspaces');
+    return readWorkspaces({ workspaces: [await invoke('create_workspace', { name })] }).workspaces.find((w) => !w.unassigned)!;
+  },
+  async renameWorkspace(id: string, name: string): Promise<void> {
+    await invoke('rename_workspace', { id, name });
+  },
+  /** Deletes the workspace and every project in it; how many went. */
+  async deleteWorkspace(id: string): Promise<number> {
+    return Number(await invoke('delete_workspace', { id }));
+  },
+  async moveProjectToWorkspace(id: string, workspaceId: string): Promise<void> {
+    if (!isDesktop) return;
+    await invoke('move_project_to_workspace', { id, workspaceId });
+  },
+
+  /** A workspace's own settings, apart from the application's. While a
+   *  project is open only its workspace's are reachable. */
+  async getWorkspaceSettings(workspaceId: string): Promise<WorkspaceSettings> {
+    if (!isDesktop) return {};
+    return readWorkspaceSettings(await invoke('get_workspace_settings', { workspaceId }));
+  },
+  /** Stores one of a workspace's settings, or clears it when value is
+   *  null; the workspace's settings as they now are. */
+  async setWorkspaceSetting(workspaceId: string, key: WorkspaceKey, value: string | null): Promise<WorkspaceSettings> {
+    if (!isDesktop) throw new BackendUnavailable('Workspace settings');
+    return readWorkspaceSettings(await invoke('set_workspace_setting', { workspaceId, key, value }));
   },
 
   /** Opens a device attachment (documents only), or its folder. */
@@ -2263,7 +2676,25 @@ export const ipc = {
     return camel(await invoke('app_info'));
   },
 
-  /** Asks GitHub whether a newer release exists: one GET of the release
+  /** The licence state: worked out in Rust from the licence file and the
+   *  trial, never from anything the page sends. */
+  async licenceStatus(): Promise<LicenceView | null> {
+    if (!isDesktop) return null;
+    return invoke<LicenceView>('licence_status');
+  },
+  /** Asks for a licence file with the system's dialog and loads it; null
+   *  when the dialog was closed without one. */
+  async licenceLoad(): Promise<LicenceView | null> {
+    if (!isDesktop) return null;
+    return invoke<LicenceView | null>('licence_load');
+  },
+  async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://licence', (e) => handler(e.payload as LicenceView));
+  },
+
+  /** Asks the update address whether a newer release exists: one GET of the release
    *  manifest, sent only when this is called — by the button in Settings or,
    *  with the setting on, at start. The browser has no installer to update. */
   async checkForUpdate(): Promise<UpdateCheck> {
@@ -2294,6 +2725,10 @@ export const ipc = {
   async mcpSetEnabled(enabled: boolean): Promise<McpStatus> {
     return invoke<McpStatus>('mcp_set_enabled', { enabled });
   },
+  /** The notice naming the workspaces that let assistants in, read. */
+  async mcpAllowedNoticeDismiss(): Promise<McpStatus> {
+    return invoke<McpStatus>('mcp_allowed_notice_dismiss');
+  },
   async mcpActivity(allProjects = false, limit = 200): Promise<McpActivity[]> {
     if (!isDesktop) return [];
     return invoke<McpActivity[]>('mcp_activity', { allProjects, limit });
@@ -2304,6 +2739,20 @@ export const ipc = {
   mcpChangeRecord() {
     return invoke<string>('mcp_change_record');
   },
+  /** The open project's activity for a program to read: JSON lines or CSV. */
+  mcpActivityExport(format: 'jsonl' | 'csv') {
+    return invoke<string>('mcp_activity_export', { format });
+  },
+  // The ledger: checked against a pinned key, and exported as JSON lines
+  // for `--verify-audit` to check elsewhere.
+  auditVerify(key: string | null = null) {
+    return invoke<AuditCheck>('audit_verify', { key });
+  },
+  /** The open project's chain and the application's; or, named, another
+   * project's, which deleting it offers to save first. */
+  auditExport(projectId: string | null = null) {
+    return invoke<string>('audit_export', { projectId });
+  },
   // Configuration changes (tier 2). Approving is a command only the page
   // sends; no tool can reach it.
   async changeList(limit = 200): Promise<Change[]> {
@@ -2313,8 +2762,9 @@ export const ipc = {
   changeDecide(id: string, approve: number[], typed: string[], note: string | null = null) {
     return invoke<void>('change_decide', { id, approve, typed, note });
   },
-  changeRollback(id: string, seq: number) {
-    return invoke<Change>('change_rollback', { id, seq });
+  /** Plans a rollback of one device of a change and returns that proposal, which waits for approval like any other; it reads and sends nothing. */
+  changePlanRollback(id: string, seq: number) {
+    return invoke<Change>('change_plan_rollback', { id, seq });
   },
   /** Reads a device waiting on its confirm timer: its timer status and running configuration, nothing else. */
   changeReadBack(id: string, seq: number) {
@@ -2478,8 +2928,59 @@ export const ipc = {
     if (!isDesktop) return null;
     return invoke<AppLogInfo>('app_log_info');
   },
+  /** An error in the page, written to the app's log as one scrubbed line.
+   *  Never rejects: a report that cannot be written is let go. */
+  async logClientError(error: { where: string; kind: string; message: string; stack: string }): Promise<void> {
+    if (!isDesktop) return;
+    try {
+      await invoke<void>('log_client_error', { error: clientError(error) });
+    } catch {
+      // Refused past the limit, or the backend is gone: nothing to do.
+    }
+  },
   appLogVerbose(on: boolean) {
     return invoke<AppLogInfo>('app_log_verbose', { on });
+  },
+  /** Prepares the diagnostic bundle, redacted, and lists what it holds.
+   *  Nothing is written and nothing leaves the computer. */
+  async diagnosticBundlePreview(): Promise<DiagnosticBundlePreview> {
+    if (!isDesktop) throw new BackendUnavailable('A diagnostic bundle');
+    return invoke<DiagnosticBundlePreview>('diagnostic_bundle_preview');
+  },
+  /** Writes the bundle the preview `id` showed where the save dialog behind `token` pointed. */
+  diagnosticBundleSave(token: string, id: string) {
+    return invoke<{ path: string; files: number; bytes: number }>('diagnostic_bundle_save', { token, id });
+  },
+  /** The crash report this start offers, or null. */
+  async crashReportPending(): Promise<PendingCrash | null> {
+    if (!isDesktop) return null;
+    const p = await invoke<PendingCrash | null>('crash_report_pending');
+    // Only a report with a name is one to offer.
+    return p && typeof p === 'object' && typeof p.name === 'string' && p.name ? p : null;
+  },
+  /** A crash report made safe and, with `mask`, with addresses and `names` masked. */
+  crashReportPreview(name: string, mask: boolean, names: string[]) {
+    return invoke<TextReport>('crash_report_preview', { name, mask, names });
+  },
+  crashReportDelete(name: string) {
+    return invoke<void>('crash_report_delete', { name });
+  },
+  /** This report and every one before it are not offered at a start again. */
+  crashReportDismiss(name: string) {
+    return invoke<void>('crash_report_dismiss', { name });
+  },
+  /** A problem report made safe and, with `mask`, with addresses and `names` masked. */
+  async problemReportPreview(mask: boolean, names: string[]): Promise<TextReport> {
+    if (!isDesktop) throw new BackendUnavailable('A problem report');
+    return invoke<TextReport>('problem_report_preview', { mask, names });
+  },
+  /** Writes the report the preview `id` showed where the save dialog behind `token` pointed. */
+  textReportSave(token: string, id: string) {
+    return invoke<{ path: string; files: number; bytes: number }>('text_report_save', { token, id });
+  },
+  async openLogFolder(): Promise<void> {
+    if (!isDesktop) throw new BackendUnavailable('Opening the log folder');
+    return invoke<void>('open_log_folder');
   },
 
   async onMcpActivity(handler: (e: McpCall) => void): Promise<() => void> {
@@ -2567,6 +3068,18 @@ export const ipc = {
   collectionDiff(before: string, after: string) {
     return invoke<CollectionDiff>('collection_diff', { before, after });
   },
+  /** Two runs of the open project compared, with the command and time behind each side of every fact. */
+  runDiff(before: string, after: string) {
+    return invoke<SourcedDiff>('run_diff', { before, after });
+  },
+  /** Marks a run known-good, pinned, or neither; a mark that says nothing is removed. */
+  runMarkSet(runId: string, knownGood: boolean, pinned: boolean, note: string) {
+    return invoke<RunMark | null>('run_mark_set', { runId, knownGood, pinned, note });
+  },
+  /** The open project's runs with their marks and what changed in each. */
+  runTimeline(projectId: string) {
+    return invoke<RunTimeline>('run_timeline', { projectId });
+  },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });
   },
@@ -2581,6 +3094,22 @@ export const ipc = {
   },
   collectionRaw(runId: string, rawRef: string) {
     return invoke<string>('collection_raw', { runId, rawRef });
+  },
+  /** What an evidence handle names in the open project. */
+  citeResolve(projectId: string, handle: string) {
+    return invoke<CiteResolved>('cite_resolve', { projectId, handle });
+  },
+  /** Why a run's table holds what it does for one device. */
+  citeCoverage(runId: string, deviceId: string, table: string) {
+    return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
+  },
+  /** The as-built of one of the open project's collection runs. */
+  asbuiltData(runId: string) {
+    return invoke<AsBuilt>('asbuilt_data', { runId });
+  },
+  /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
+  asbuiltSummary(runId: string) {
+    return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });
@@ -2812,6 +3341,8 @@ export const ipc = {
     secret: string;
     secondSecret?: string;
     detail?: string;
+    /** For every project of the open project's workspace; absent keeps whose a changed login was. */
+    forWorkspace?: boolean;
   }) {
     return invoke<string>('save_credential', { credential: saveCredential(credential) });
   },
@@ -2872,6 +3403,10 @@ export const ipc = {
   },
   clearCredentialUse() {
     return invoke<number>('clear_credential_use');
+  },
+  /** The open project's use log as CSV or JSON. It holds no secret. */
+  exportCredentialUse(format: 'csv' | 'json') {
+    return invoke<string>('export_credential_use', { format });
   },
 
   /** Native open dialog for a project package. Returns null if cancelled. */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { approvable, canReadBack, canRollBack, decision, missing, nextPending, secondsLeft, tone } from './changes';
-import type { Change, ChangeTarget } from './ipc';
+import { approvable, canPlanRollback, canReadBack, checkRowsInOrder, decision, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from './changes';
+import type { Change, ChangeCheckRow, ChangeChecks, ChangeTarget } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
   seq,
@@ -55,6 +55,23 @@ describe('the approval dialog', () => {
     expect(approvable(c, new Set([1]), {})).toEqual([1]);
   });
 
+  it('approves a high-risk device only with its name typed, even with no hard block', () => {
+    const route: ChangeTarget = { ...target(0, 'R1', false), commands: ['ip route 198.51.100.0 255.255.255.0 192.0.2.1'], assessment: { class: 'high', hardBlocks: [], summary: '' } };
+    const medium: ChangeTarget = { ...target(1, 'SW2', false), assessment: { class: 'medium', hardBlocks: [], summary: '' } };
+    const low = target(2, 'SW3', false);
+    const c = change('h', 0, [route, medium, low]);
+    const ticked = new Set([0, 1, 2]);
+    expect(needsTypedName(route)).toBe(true);
+    expect(needsTypedName(medium) || needsTypedName(low)).toBe(false);
+    expect(approvable(c, ticked, {})).toEqual([1, 2]);
+    expect(missing(c, ticked, {})).toEqual(['R1']);
+    expect(approvable(c, ticked, { 0: 'r1' })).toEqual([1, 2]);
+    expect(approvable(c, ticked, { 0: 'R1' })).toEqual([0, 1, 2]);
+    expect(typedReason(route)).toBe('stopsTraffic');
+    expect(typedReason(target(3, 'SW4', true))).toBe('cutsOff');
+    expect(typedReason(medium)).toBeNull();
+  });
+
   it('shows the proposal waiting longest first and counts down to its deadline', () => {
     const older = change('o', 100, [target(0, 'SW1', false)]);
     const newer = change('n', 200, [target(0, 'SW1', false)]);
@@ -71,13 +88,135 @@ describe('the approval dialog', () => {
   });
 
   it('offers rollback only where something was pushed, and tones each status', () => {
-    expect(canRollBack('verifyFailed') && canRollBack('deviceRollingBack') && canRollBack('verified')).toBe(true);
-    expect(canRollBack('denied') || canRollBack('pushFailed') || canRollBack('rolledBack')).toBe(false);
+    expect(canPlanRollback('verifyFailed') && canPlanRollback('deviceRollingBack') && canPlanRollback('verified')).toBe(true);
+    expect(canPlanRollback('denied') || canPlanRollback('pushFailed') || canPlanRollback('rolledBack')).toBe(false);
     expect([tone('verified'), tone('verifyFailed'), tone('rollbackFailed'), tone('denied')]).toEqual(['ok', 'warn', 'bad', 'quiet']);
   });
 
   it('offers a read-back only where the device waits on its own timer', () => {
     expect(canReadBack('deviceRollingBack')).toBe(true);
     expect(canReadBack('verifyFailed') || canReadBack('rolledBack') || canReadBack('verified') || canReadBack('rollbackFailed')).toBe(false);
+  });
+});
+
+describe('rollbacks and keeps in the dialog', () => {
+  const low = (seq: number, device: string): ChangeTarget => ({ ...target(seq, device, false), assessment: { class: 'low', hardBlocks: [], summary: '' } });
+
+  it('ticks nothing on a rollback, a keep, or a dialog that opened by itself', () => {
+    const c = change('a', 0, [low(0, 'SW1'), target(1, 'SW2', true)]);
+    expect([...initiallyTicked(c, false)]).toEqual([0]);
+    expect([...initiallyTicked(c, true)]).toEqual([]);
+    expect([...initiallyTicked({ ...c, kind: 'rollback', parent: { id: 'p', seq: 0 } }, false)]).toEqual([]);
+    expect([...initiallyTicked({ ...c, kind: 'keep', parent: { id: 'p', seq: 0 } }, false)]).toEqual([]);
+  });
+
+  it('approves a keep only with the device name typed, whatever its risk', () => {
+    const keep: Change = { ...change('k', 0, [low(0, 'SW1')]), kind: 'keep', parent: { id: 'p', seq: 0 } };
+    expect(needsTypedName(keep.targets[0]!)).toBe(false);
+    expect(needsTypedNameIn(keep, keep.targets[0]!)).toBe(true);
+    expect(typedReason(keep.targets[0]!, keep)).toBe('keeps');
+    expect(approvable(keep, new Set([0]), {})).toEqual([]);
+    expect(missing(keep, new Set([0]), {})).toEqual(['SW1']);
+    expect(approvable(keep, new Set([0]), { 0: 'SW1' })).toEqual([0]);
+  });
+
+  it('a low-risk rollback by reverse lines approves with a tick; a high-risk restore needs the name', () => {
+    const lines: Change = { ...change('r', 0, [{ ...low(0, 'SW1'), mechanism: 'reverseLines' }]), kind: 'rollback' };
+    expect(approvable(lines, new Set([0]), {})).toEqual([0]);
+    const restore: Change = { ...change('r2', 0, [{ ...low(0, 'SW1'), mechanism: 'deviceCopy', assessment: { class: 'high', hardBlocks: [], summary: '' } }]), kind: 'rollback' };
+    expect(approvable(restore, new Set([0]), {})).toEqual([]);
+    expect(approvable(restore, new Set([0]), { 0: 'SW1' })).toEqual([0]);
+  });
+
+  it('offers Plan rollback on a change only, never on a rollback or a keep', () => {
+    expect(canPlanRollback('verifyFailed')).toBe(true);
+    expect(canPlanRollback('kept')).toBe(true);
+    expect(canPlanRollback('rollbackFailed', 'rollback')).toBe(false);
+    expect(canPlanRollback('kept', 'keep')).toBe(false);
+    expect(canPlanRollback('verified', 'save')).toBe(false);
+    expect(tone('kept')).toBe('ok');
+    expect(tone('keepFailed')).toBe('bad');
+  });
+});
+
+
+describe('a held change and its checks', () => {
+  const held = (status: ChangeTarget['status']): Change => ({ ...change('c1', 100, [{ ...target(0, 'SW1', false), status, confirmByMs: status === 'deviceRollingBack' ? 500_000 : null }], 'failed') });
+  const proposal = (id: string, kind: 'rollback' | 'keep', createdMs: number, over: Partial<Change> = {}): Change => ({
+    ...change(id, createdMs, [target(0, 'SW1', false)]),
+    kind,
+    source: 'corelens',
+    parent: { id: 'c1', seq: 0 },
+    ...over,
+  });
+
+  it('counts a device as held while it is left changed and waits on a decision or its timer', () => {
+    expect(isHeld('verifyFailed') && isHeld('deviceRollingBack')).toBe(true);
+    expect(isHeld('verified') || isHeld('rolledBack') || isHeld('kept') || isHeld('pending')).toBe(false);
+  });
+
+  it('opens the held change by itself in place of the rollback and keep raised about it', () => {
+    const parent = held('deviceRollingBack');
+    const rb = proposal('r1', 'rollback', 200);
+    const kp = proposal('k1', 'keep', 201);
+    const all = { c1: parent, r1: rb, k1: kp };
+    expect(nextToOpen(all)).toBe('c1');
+    expect(heldProposals(all, 'c1', 0)).toEqual({ rollback: rb, keep: kp });
+    expect(heldProposals(all, 'c1', 1)).toEqual({ rollback: null, keep: null });
+    expect(standsInFor(all, parent).sort()).toEqual(['k1', 'r1']);
+    // Put away to decide later, it does not open again...
+    expect(nextToOpen(all, new Set(['r1', 'k1']))).toBeNull();
+    // ...until something new is proposed about it.
+    const again = proposal('r2', 'rollback', 300);
+    expect(nextToOpen({ ...all, r2: again }, new Set(['r1', 'k1']))).toBe('c1');
+  });
+
+  it('opens a rollback by itself where its change is not held or not known, and leaves one the engineer asked for to him', () => {
+    const rb = proposal('r1', 'rollback', 200);
+    expect(nextToOpen({ r1: rb })).toBe('r1');
+    expect(nextToOpen({ c1: held('verified'), r1: rb })).toBe('r1');
+    const asked = proposal('r3', 'rollback', 200, { source: 'operator' });
+    expect(nextToOpen({ c1: held('verifyFailed'), r3: asked })).toBe('r3');
+    expect(standsInFor({ c1: held('verifyFailed'), r3: asked }, held('verifyFailed'))).toEqual([]);
+    // A decided proposal is not offered.
+    expect(heldProposals({ r1: { ...rb, status: 'withdrawn' } }, 'c1', 0)).toEqual({ rollback: null, keep: null });
+  });
+
+  it('still opens the proposal waiting longest first, and never a fix plan', () => {
+    const older = change('o', 50, [target(0, 'SW1', false)]);
+    const plan: Change = { ...change('p', 10, [target(0, 'SW1', false)]), source: 'diagnose' };
+    const all = { o: older, p: plan, c1: held('verifyFailed'), r1: proposal('r1', 'rollback', 200) };
+    expect(nextToOpen(all)).toBe('o');
+    expect(nextToOpen({ p: plan })).toBeNull();
+  });
+
+  it('a keep needs the name typed and a rollback by reverse lines a tick alone', () => {
+    const kp = proposal('k1', 'keep', 201);
+    expect(needsTypedNameIn(kp, kp.targets[0]!)).toBe(true);
+    const rb = proposal('r1', 'rollback', 200, { targets: [{ ...target(0, 'SW1', false), mechanism: 'reverseLines' }] });
+    expect(needsTypedNameIn(rb, rb.targets[0]!)).toBe(false);
+  });
+
+  it('lists the rows where a fact regressed first, then those not compared, then text, and in each the regressions first', () => {
+    const reading = { ranMs: 1, clock: 'computed', status: 'ok', output: '', why: null };
+    const row = (command: string, over: Partial<ChangeCheckRow>): ChangeCheckRow => ({ device: 'SW1', address: '192.0.2.10', command, step: null, before: reading, after: reading, compared: 'facts', moved: [], ...over });
+    const fact = (key: string, expected: boolean, table = 'interface') => ({ device: 'SW1', table, key, change: 'changed', columns: [{ column: 'status', before: 'up', after: 'down' }], expected });
+    const checks: ChangeChecks = {
+      rows: [
+        row('show interfaces status', { moved: [fact('Gi1/0/24', true)] }),
+        row('show version', { compared: 'text' }),
+        row('show cdp neighbors detail', { compared: 'notCaptured', after: null }),
+        row('show ip ospf neighbor', { moved: [fact('192.0.2.1', true, 'routing_neighbor'), fact('192.0.2.2', false, 'routing_neighbor')] }),
+        row('show spanning-tree', {}),
+      ],
+      regressions: 1,
+      notCompared: 2,
+      verdict: 'regressed',
+    };
+    const out = checkRowsInOrder(checks);
+    expect(out.map((r) => r.command)).toEqual(['show ip ospf neighbor', 'show cdp neighbors detail', 'show version', 'show interfaces status', 'show spanning-tree']);
+    expect(out[0]!.moved.map((m) => [m.key, m.expected])).toEqual([['192.0.2.2', false], ['192.0.2.1', true]]);
+    // The record itself is left as it was.
+    expect(checks.rows[3]!.moved[0]!.key).toBe('192.0.2.1');
   });
 });

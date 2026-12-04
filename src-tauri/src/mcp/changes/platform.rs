@@ -2,33 +2,44 @@
 //!
 //! One procedure per platform, the same five steps:
 //!
-//! | Platform | Before the push | Push | After verification | Rollback | Save |
-//! | --- | --- | --- | --- | --- | --- |
-//! | IOS / IOS-XE | `copy running-config flash:corelens-<id>.cfg`; with `archive` configured, `configure terminal revert timer` too | `configure terminal` … `end` | `configure confirm` (revert timer only) | `configure revert now` while unconfirmed, else `configure replace flash:… force`, else the reverse commands | `write memory` |
-//! | NX-OS | `checkpoint corelens-<id>` | `configure terminal` … `end` | — | `rollback running-config checkpoint corelens-<id>`, else the reverse commands | `copy running-config startup-config` |
-//! | AOS-CX | `copy running-config checkpoint corelens-<id>` | `configure terminal` … `end` | — | `checkpoint rollback corelens-<id>`, else the reverse commands | `write memory` |
-//! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed 5` | `commit` (confirms) | `rollback 1` + `commit`; unconfirmed, the device rolls back by itself after 5 minutes | already persistent |
-//! | FortiOS | — | `execute config-transaction start`, the lines, `execute config-transaction commit` (abort on an error) | — | none once committed | already persistent |
-//! | PAN-OS | `save config to corelens-<id>.xml` | `configure`, the lines, `commit` (`revert config` on an error) | — | `load config from corelens-<id>.xml` + `commit` | already persistent |
+//! | Platform | Before the push | Push | A line refused | After verification | Rollback, one of, each its own approval | Save |
+//! | --- | --- | --- | --- | --- | --- | --- |
+//! | IOS / IOS-XE | `copy running-config flash:corelens-<id>.cfg`; with `archive` configured, `configure terminal revert timer <minutes>` too | `configure terminal` … `end` | the reverse of the lines typed | `configure confirm` (revert timer only) | `configure revert now` while the timer runs; `configure replace flash:… force`, after the preview `show archive config differences flash:… system:running-config`; the reverse lines | `write memory` |
+//! | NX-OS | `checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `copy running-config startup-config` |
+//! | AOS-CX | `copy running-config checkpoint corelens-<id>` | `configure terminal` … `end` | the reverse of the lines typed | — | the reverse lines | `write memory` |
+//! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes>` | `rollback 0` (this session's candidate) | `commit` (confirms) | `rollback 1`, its preview `show \| compare`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
+//! | FortiOS | — | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed | already persistent |
+//! | PAN-OS | `save config to corelens-<id>.xml` | `configure`, the lines, `commit` | `revert config` | — | none yet | already persistent |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
 //! procedure has been run against Corelens's own simulator
 //! ([`crate::mcp::fake_device`]) and none yet against hardware, and the
-//! approval dialog says so. A device's own rollback is always tried first;
-//! the reverse commands (computed from the snapshot and the configuration
-//! read back after the push) are the fallback on the Cisco-style platforms.
-//! Where a platform keeps a copy before the push and the copy cannot be
-//! made, nothing is pushed, and nothing on the device is deleted to make
-//! room for it.
+//! approval dialog says so. A rollback is never part of a change: it is a
+//! proposal of its own ([`super::rollback`]) that names one of these
+//! mechanisms, and when that one fails nothing else is tried. A copy the
+//! device restores whole is restored only after the device's own preview
+//! of what it would undo has been read: the checkpoints of NX-OS and
+//! AOS-CX and PAN-OS's saved file are still made before a push, and are
+//! not offered for a rollback until their previews have been checked
+//! against the vendors' references. Where a platform keeps a copy before
+//! the push and the copy cannot be made, nothing is pushed, and nothing on
+//! the device is deleted to make room for it. The minutes a confirm timer
+//! is given are sized at proposal ([`super::safety`]) and typed as frozen
+//! there; each platform's safety net, as the dialog states it, is a row of
+//! that table.
 
 use corelens_discover::dialect::Family;
-use corelens_discover::ssh::Device;
+use super::wire::Wire;
 
-/// How long Junos waits for a confirming commit before it rolls back.
-pub const CONFIRM_MINUTES: u32 = 5;
-
-/// The comment on the Junos commit a change makes.
+/// What the comment on the Junos commit a change makes begins with.
 pub const COMMIT_COMMENT: &str = "corelens";
+
+/// The comment on the Junos `commit confirmed` change `id` makes: what
+/// tells its commit from another change's, from this copy of Corelens or
+/// any other, in the commit log.
+pub fn commit_comment(id: &str) -> String {
+    format!("{COMMIT_COMMENT} {id}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,18 +131,6 @@ impl Platform {
             Platform::Junos => Some("show system commit"),
             Platform::CiscoIos => Some("show archive config rollback timer"),
             _ => None,
-        }
-    }
-
-    /// The rollback, as the dialog states it before approval.
-    pub fn rollback_plan(self) -> &'static str {
-        match self {
-            Platform::CiscoIos => "Snapshot copied to flash first, and nothing is pushed if it cannot be; rollback with configure replace (or the revert timer when archive is configured), else the reverse commands.",
-            Platform::CiscoNxOs => "A checkpoint first, and nothing is pushed if it cannot be made; rollback to it, else the reverse commands.",
-            Platform::ArubaOsCx => "A checkpoint first, and nothing is pushed if it cannot be made; rollback to it, else the reverse commands.",
-            Platform::Junos => "Commit confirmed: unless Corelens confirms after verification, the device rolls back by itself after 5 minutes; rollback 1 any time.",
-            Platform::FortiOs => "A configuration transaction, aborted on any error; there is no rollback once committed.",
-            Platform::PanOs => "The configuration saved to a named file first, and nothing is pushed if it cannot be; rollback loads it and commits.",
         }
     }
 
@@ -248,6 +247,27 @@ pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
     }
 }
 
+/// When the revert timer waiting on an IOS device was started or last
+/// reset, as `show archive config rollback timer` prints it: the line that
+/// tells one timer from another started later.
+pub fn timer_armed(output: &str) -> Option<String> {
+    output.lines().map(str::trim).find(|l| l.to_ascii_lowercase().starts_with("time configured")).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether the confirm timer a [`Platform::timer_status_command`] answer
+/// shows waiting is the one change `id`, whose checkpoint this is, started:
+/// on Junos the newest commit is the `commit confirmed` that change made,
+/// told by its comment; on IOS the timer was started when the one read
+/// right after the push was. `None` where the answer, or what was kept of
+/// the push, cannot tell.
+pub fn timer_is_ours(platform: Platform, checkpoint: &Checkpoint, output: &str, id: &str) -> Option<bool> {
+    match (platform, checkpoint) {
+        (Platform::Junos, Checkpoint::JunosConfirm { .. }) => junos_newest_is_ours(output, id),
+        (Platform::CiscoIos, Checkpoint::Flash { armed: Some(at), .. }) => timer_armed(output).map(|now| &now == at),
+        _ => None,
+    }
+}
+
 /// The minutes a pending Junos `commit confirmed` has left, where the
 /// newest entry of its commit log says.
 pub fn timer_minutes_left(output: &str) -> Option<u32> {
@@ -270,14 +290,36 @@ pub fn junos_newest_commit(output: &str) -> Option<(&str, Option<&str>)> {
     Some((entry.trim(), comment))
 }
 
-/// Whether the newest Junos commit is the `commit confirmed` this
-/// procedure makes, which `rollback 1` undoes: `None` where the log says
-/// nothing that can be told.
-pub fn junos_newest_is_ours(output: &str) -> Option<bool> {
+/// Whether the newest Junos commit is the `commit confirmed` change `id`
+/// made, which `rollback 1` undoes: its comment names that change. One
+/// with the comment of another change, or the bare comment every change
+/// once carried, is not. `None` where the log says nothing that can be
+/// told.
+pub fn junos_newest_is_ours(output: &str, id: &str) -> Option<bool> {
     let lower = output.to_ascii_lowercase();
     let (entry, comment) = junos_newest_commit(&lower)?;
-    Some(entry.contains("commit confirmed") && comment == Some(COMMIT_COMMENT))
+    let ours = commit_comment(id).to_ascii_lowercase();
+    Some(entry.contains("commit confirmed") && comment.map(|c| c.trim_matches('"')) == Some(ours.as_str()))
 }
+
+/// Whether a confirm timer waits on the device now, read in the session
+/// about to start one: on Junos from inside `configure exclusive`, where no
+/// other session can commit until this one leaves, and on IOS right before
+/// the line that starts the revert timer. A commit or a timer started now
+/// would keep what waits, which nobody approved here, so its sentence is
+/// given back and nothing more is sent.
+async fn waiting_now(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<(), String> {
+    let Some(command) = platform.timer_status_command() else { return Ok(()) };
+    let sent = if platform == Platform::Junos { format!("run {command}") } else { command.to_string() };
+    let out = cli.run(&sent).await?;
+    if timer_pending(platform, &out) == Some(true) {
+        return Err(format!("{WAITING_ELSEWHERE}: `{command}` shows a change waiting on the device's confirm timer that this change did not start"));
+    }
+    Ok(())
+}
+
+/// How a push stopped by a timer waiting elsewhere begins its reason.
+pub const WAITING_ELSEWHERE: &str = "a confirm timer started elsewhere";
 
 /// A line a Cisco-style device prints beside a configuration line it has
 /// taken: a warning, what it did on the way (`% Access VLAN does not exist.
@@ -310,8 +352,16 @@ fn notice(line: &str) -> bool {
 pub enum Checkpoint {
     /// Nothing on the device: rollback is the reverse commands.
     None,
-    /// IOS: a copy on flash, and whether the revert timer runs.
-    Flash { file: String, revert_timer: bool },
+    /// IOS: a copy on flash, and whether the revert timer runs. `armed`
+    /// is when the device says the timer the push started was started, as
+    /// read right after the push: what tells that timer from one started
+    /// on the device later.
+    Flash {
+        file: String,
+        revert_timer: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        armed: Option<String>,
+    },
     NxOs(String),
     AosCx(String),
     /// Junos: committed with a confirm timer; `confirmed` once Corelens
@@ -336,38 +386,39 @@ pub struct Failed {
     pub why: String,
 }
 
-/// The few calls a procedure makes on a session.
-pub struct Cli<'a> {
-    device: &'a mut Device,
+/// The few calls a procedure makes on a session, each through the wire
+/// that records it.
+pub struct Cli<'a, 's> {
+    wire: &'a mut Wire<'s>,
     pub transcript: Vec<Exchange>,
 }
 
-impl<'a> Cli<'a> {
-    pub fn new(device: &'a mut Device) -> Cli<'a> {
-        Cli { device, transcript: Vec::new() }
+impl<'a, 's> Cli<'a, 's> {
+    pub fn new(wire: &'a mut Wire<'s>) -> Cli<'a, 's> {
+        Cli { wire, transcript: Vec::new() }
     }
 
     pub async fn run(&mut self, command: &str) -> Result<String, String> {
-        let out = self.device.run(command).await.map_err(|e| e.to_string())?;
+        let out = self.wire.run(command).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
         Ok(out)
     }
 
     /// [`Cli::run`] with a time limit of its own in place of the session's.
     pub async fn run_within(&mut self, command: &str, limit: std::time::Duration) -> Result<String, String> {
-        let out = self.device.run_within(command, limit).await.map_err(|e| e.to_string())?;
+        let out = self.wire.run_within(command, limit).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
         Ok(out)
     }
 
-    async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, String> {
-        let out = self.device.run_answering(command, answers).await.map_err(|e| e.to_string())?;
+    pub(crate) async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, String> {
+        let out = self.wire.run_answering(command, answers).await.map_err(|e| e.to_string())?;
         self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
         Ok(out)
     }
 
     /// Runs `command`, failing when the device refuses it.
-    async fn must(&mut self, command: &str) -> Result<String, String> {
+    pub(crate) async fn must(&mut self, command: &str) -> Result<String, String> {
         let out = self.run(command).await?;
         match refused(&out) {
             Some(why) => Err(format!("`{command}` was refused: {why}")),
@@ -380,7 +431,9 @@ impl<'a> Cli<'a> {
     }
 }
 
-fn has_archive(running: &str) -> bool {
+/// Whether an IOS configuration has `archive` with a `path`, which the
+/// revert timer needs.
+pub(crate) fn has_archive(running: &str) -> bool {
     super::diff::parse(running).lines.iter().any(|n| n.text.eq_ignore_ascii_case("archive") && n.children.iter().any(|c| c.text.to_ascii_lowercase().starts_with("path ")))
 }
 
@@ -390,7 +443,7 @@ fn has_archive(running: &str) -> bool {
 /// with that copy to go back to. Nothing is deleted to make room for it,
 /// and no question the copy asks is answered yes but the file name, which
 /// is offered as the copy's own.
-pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
+pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, running: &str) -> Result<(Checkpoint, Vec<Exchange>), Failed> {
     let name = format!("corelens-{id}");
     let made: Result<Checkpoint, String> = match platform {
         Platform::CiscoIos => {
@@ -399,7 +452,7 @@ pub async fn prepare(cli: &mut Cli<'_>, platform: Platform, id: &str, running: &
             // `n` to any one-key `[confirm]`: on a flash that is erased
             // before it is written, IOS asks "Erase flash: before copying?
             // [confirm]", and Enter erases every file on it.
-            cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::Flash { file, revert_timer: has_archive(running) })
+            cli.run_answering(&command, &[("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::Flash { file, revert_timer: has_archive(running), armed: None })
         }
         Platform::CiscoNxOs => {
             let command = format!("checkpoint {name}");
@@ -489,13 +542,19 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 
 /// The lines, in the platform's framing. A refused line stops the push
 /// there, and whatever was half-entered is discarded where the platform
-/// can.
-pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint, commands: &[String]) -> Result<Vec<Exchange>, Failed> {
+/// can. `minutes` is the device timer frozen at proposal: a push that would
+/// start a timer and was given none sends nothing.
+pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>) -> Result<Vec<Exchange>, Failed> {
+    let no_timer = || "no device timer was set for this push before approval, so nothing was sent".to_string();
     let result: Result<(), String> = async {
         match platform {
             Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => {
                 let enter = match checkpoint {
-                    Checkpoint::Flash { revert_timer: true, .. } => format!("configure terminal revert timer {CONFIRM_MINUTES}"),
+                    Checkpoint::Flash { revert_timer: true, .. } => {
+                        let minutes = minutes.ok_or_else(no_timer)?;
+                        waiting_now(cli, platform).await?;
+                        format!("configure terminal revert timer {minutes}")
+                    }
                     _ => "configure terminal".to_string(),
                 };
                 cli.must(&enter).await?;
@@ -509,7 +568,12 @@ pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint
                 Ok(())
             }
             Platform::Junos => {
+                let minutes = minutes.ok_or_else(no_timer)?;
                 cli.must("configure exclusive").await?;
+                if let Err(e) = waiting_now(cli, platform).await {
+                    let _ = cli.run("exit").await;
+                    return Err(e);
+                }
                 for line in commands {
                     if let Err(e) = cli.must(line.trim()).await {
                         let _ = cli.run("rollback 0").await;
@@ -523,7 +587,7 @@ pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint
                     let _ = cli.run("exit").await;
                     return Err(e);
                 }
-                if let Err(e) = cli.must(&format!("commit confirmed {CONFIRM_MINUTES} comment \"{COMMIT_COMMENT}\"")).await {
+                if let Err(e) = cli.must(&format!("commit confirmed {minutes} comment \"{}\"", commit_comment(id))).await {
                     let _ = cli.run("rollback 0").await;
                     let _ = cli.run("exit").await;
                     return Err(e);
@@ -570,7 +634,7 @@ pub async fn push(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint
 }
 
 /// Makes a verified change stick where the platform waits to be told.
-pub async fn confirm(cli: &mut Cli<'_>, platform: Platform, checkpoint: &mut Checkpoint) -> Result<Vec<Exchange>, Failed> {
+pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut Checkpoint) -> Result<Vec<Exchange>, Failed> {
     let r: Result<(), String> = async {
         match (platform, &mut *checkpoint) {
             (Platform::CiscoIos, Checkpoint::Flash { revert_timer, .. }) if *revert_timer => {
@@ -594,72 +658,126 @@ pub async fn confirm(cli: &mut Cli<'_>, platform: Platform, checkpoint: &mut Che
     r.map(|_| transcript.clone()).map_err(|why| Failed { transcript, why })
 }
 
-/// Puts the device back as it was before the push: its own mechanism
-/// first, the reverse commands after that.
-pub async fn rollback(cli: &mut Cli<'_>, platform: Platform, checkpoint: &Checkpoint, reverse: &[String]) -> Result<Vec<Exchange>, Failed> {
-    let own: Result<(), String> = async {
-        match (platform, checkpoint) {
-            (Platform::CiscoIos, Checkpoint::Flash { file, revert_timer }) => {
-                if *revert_timer && cli.must("configure revert now").await.is_ok() {
-                    return Ok(());
-                }
-                let out = cli.run_answering(&format!("configure replace {file} force"), &[("[no]", b"yes\n"), ("[confirm]", b"\n")]).await?;
-                match refused(&out) {
-                    Some(why) => Err(why),
-                    None => Ok(()),
-                }
+/// Types `lines` in configuration mode, and nothing else: the reverse of
+/// a change's own lines. The first line refused stops it there; nothing is
+/// tried instead.
+pub async fn type_lines(cli: &mut Cli<'_, '_>, lines: &[String]) -> Result<Vec<Exchange>, Failed> {
+    let typed: Result<(), String> = async {
+        cli.must("configure terminal").await?;
+        for line in lines {
+            if let Err(e) = cli.must(line).await {
+                let _ = cli.run("end").await;
+                return Err(e);
             }
-            (Platform::CiscoNxOs, Checkpoint::NxOs(name)) => cli.must(&format!("rollback running-config checkpoint {name}")).await.map(|_| ()),
-            (Platform::ArubaOsCx, Checkpoint::AosCx(name)) => cli.must(&format!("checkpoint rollback {name}")).await.map(|_| ()),
-            (Platform::Junos, _) => {
-                cli.must("configure exclusive").await?;
-                let r = async {
-                    cli.must("rollback 1").await?;
-                    cli.must("commit").await.map(|_| ())
-                }
-                .await;
-                let _ = cli.run("exit").await;
-                r
-            }
-            (Platform::PanOs, Checkpoint::PanOsFile(file)) => {
-                cli.must("configure").await?;
-                let r = async {
-                    cli.must(&format!("load config from {file}")).await?;
-                    cli.must("commit").await.map(|_| ())
-                }
-                .await;
-                let _ = cli.run("exit").await;
-                r
-            }
-            (Platform::FortiOs, _) => Err("FortiOS keeps no copy to roll back to once a transaction is committed".into()),
-            _ => Err("the device holds no copy to roll back to".into()),
         }
+        cli.must("end").await.map(|_| ())
     }
     .await;
-    if own.is_ok() {
-        return Ok(cli.take());
-    }
-    if platform.cisco_like() && !reverse.is_empty() {
-        let by_hand: Result<(), String> = async {
-            cli.must("configure terminal").await?;
-            for line in reverse {
-                if let Err(e) = cli.must(line).await {
-                    let _ = cli.run("end").await;
-                    return Err(e);
-                }
-            }
-            cli.must("end").await.map(|_| ())
-        }
-        .await;
-        let transcript = cli.take();
-        return by_hand.map(|_| transcript.clone()).map_err(|why| Failed { transcript, why });
-    }
     let transcript = cli.take();
-    Err(Failed { transcript, why: own.unwrap_err() })
+    typed.map(|_| transcript.clone()).map_err(|why| Failed { transcript, why })
+}
+
+/// The lines of a push that the device took before the one it refused,
+/// read from the push's transcript: the lines are typed one by one in
+/// their order, and the refused one is the last of them that was sent.
+pub fn entered_before_refusal(commands: &[String], transcript: &[Exchange]) -> Vec<String> {
+    let mut sent = 0;
+    for e in transcript {
+        if commands.get(sent).is_some_and(|c| c.trim_end() == e.command || c.trim() == e.command) {
+            sent += 1;
+        }
+    }
+    commands[..sent.saturating_sub(1)].to_vec()
+}
+
+/// The device's own preview of restoring the copy it keeps, where that
+/// preview has been checked against the vendor's reference: IOS's
+/// `show archive config differences <copy> system:running-config`, which
+/// prints, under "Contextual Config Diffs:", each line of the running
+/// configuration the copy lacks with `+` and each the copy holds that the
+/// running configuration lacks with `-`, set in under its block.
+pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<String> {
+    match (platform, checkpoint) {
+        (Platform::CiscoIos, Checkpoint::Flash { file, .. }) => Some(format!("show archive config differences {file} system:running-config")),
+        _ => None,
+    }
+}
+
+/// The marked lines of a preview, each as `(mark, path)`: the line itself
+/// last, trimmed, and before it the lines of the blocks it is in, since
+/// the same words under another block are another line.
+///
+/// IOS's contextual diff sets each line in under its block (` +description
+/// …` under `interface …`), the block's own line printed above it without
+/// a mark where only its lines differ, with one where the whole block does.
+/// Junos's `show | compare` prints each statement under the `[edit …]`
+/// line of the hierarchy it is in, and inside it under the `name {` lines
+/// it is nested in (`+    description …;`); a Junos path is one text, the
+/// hierarchy's words and the statement's, as `display set` gives it without
+/// its `set`. Context lines, headers and closing braces carry no mark and
+/// are left out.
+pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>)> {
+    let marked = |l: &str| -> (Option<char>, String) {
+        match l.chars().next() {
+            Some(m @ ('+' | '-')) => (Some(m), l[1..].trim().to_string()),
+            _ => (None, l.trim().to_string()),
+        }
+    };
+    let mut out = Vec::new();
+    if platform == Platform::Junos {
+        let mut edit: Vec<String> = Vec::new();
+        let mut open: Vec<String> = Vec::new();
+        for l in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some(path) = l.strip_prefix("[edit").and_then(|r| r.strip_suffix(']')) {
+                edit = path.split_whitespace().map(str::to_string).collect();
+                open.clear();
+                continue;
+            }
+            let (mark, text) = marked(l);
+            let text = text.trim_end_matches(';').trim().to_string();
+            if text == "}" {
+                open.pop();
+                continue;
+            }
+            if let Some(block) = text.strip_suffix('{') {
+                open.push(block.trim().to_string());
+                continue;
+            }
+            if let (Some(m), false) = (mark, text.is_empty()) {
+                let words: Vec<&str> = edit.iter().chain(open.iter()).map(String::as_str).chain(std::iter::once(text.as_str())).collect();
+                out.push((m, vec![words.join(" ")]));
+            }
+        }
+        return out;
+    }
+    // (indent, line) of the blocks open above the line being read.
+    let mut open: Vec<(usize, String)> = Vec::new();
+    for raw in output.lines() {
+        let raw = raw.trim_end_matches('\r');
+        let body = raw.trim_start();
+        if body.is_empty() || body == "!" {
+            continue;
+        }
+        let depth = raw.len() - body.len();
+        let (mark, text) = marked(body);
+        if text.is_empty() {
+            continue;
+        }
+        while open.last().is_some_and(|(d, _)| *d >= depth) {
+            open.pop();
+        }
+        if let Some(m) = mark {
+            let mut path: Vec<String> = open.iter().map(|(_, t)| t.clone()).collect();
+            path.push(text.clone());
+            out.push((m, path));
+        }
+        open.push((depth, text));
+    }
+    out
 }
 
 /// Saves the running configuration as the one the device starts with.
-pub async fn save(cli: &mut Cli<'_>, platform: Platform) -> Result<Vec<Exchange>, Failed> {
+pub async fn save(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<Vec<Exchange>, Failed> {
     let r = match platform.save_command() {
         Some(cmd) => cli.run_answering(cmd, &[("destination filename", b"\n"), ("[confirm]", b"\n")]).await.and_then(|out| match refused(&out) {
             Some(why) => Err(format!("`{cmd}` was refused: {why}")),
@@ -764,10 +882,13 @@ mod tests {
         let waiting = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 3mins\n    corelens\n1   2026-12-03 14:20:00 UTC by admin via cli commit confirmed, rollback in 10mins\n";
         assert_eq!(timer_pending(Platform::Junos, waiting), Some(true));
         assert_eq!(timer_minutes_left(waiting), Some(3));
-        assert_eq!(junos_newest_is_ours(waiting), Some(true));
-        assert_eq!(junos_newest_is_ours(confirmed_since), Some(false));
-        assert_eq!(junos_newest_is_ours(rolled_back), Some(false));
-        assert_eq!(junos_newest_is_ours("error: unknown command\n"), None);
+        assert_eq!(junos_newest_is_ours(waiting, "c1"), Some(false), "the bare comment names no change");
+        let mine = waiting.replace("    corelens\n1", "    corelens c1\n1");
+        assert_eq!(junos_newest_is_ours(&mine, "c1"), Some(true));
+        assert_eq!(junos_newest_is_ours(&mine, "c2"), Some(false), "another change's commit");
+        assert_eq!(junos_newest_is_ours(confirmed_since, "c1"), Some(false));
+        assert_eq!(junos_newest_is_ours(rolled_back, "c1"), Some(false));
+        assert_eq!(junos_newest_is_ours("error: unknown command\n", "c1"), None);
     }
 
     #[test]

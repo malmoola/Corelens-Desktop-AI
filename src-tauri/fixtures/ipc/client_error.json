@@ -1,0 +1,6 @@
+{
+  "where": "The tools",
+  "kind": "TypeError",
+  "message": "Cannot read properties of null (reading 'host')",
+  "stack": "TypeError: x\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx:81:31)"
+}

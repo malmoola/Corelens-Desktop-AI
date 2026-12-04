@@ -1,12 +1,14 @@
-ntc-templates — vendored (LT-509, D-060)
+ntc-templates — vendored
 
 The templates under ntc/, their index, and the test fixtures under tests/
 are copied unchanged from ntc-templates 9.3.0 (commit
 d86d09fa105ee2a432795022e7df04737c65dd28, 16 September 2026),
 https://github.com/networktocode/ntc-templates, by Network to Code, LLC,
-under the Apache License, Version 2.0. The full licence text is in LICENSE
-beside this file, and it travels with the application through
-bundle.resources and THIRD-PARTY-NOTICES.md.
+under the Apache License, Version 2.0. LICENSE beside this file is the
+project's own licence file: its copyright line and the Apache License
+header. The full text of the Apache License, Version 2.0 is reproduced
+in THIRD-PARTY-NOTICES.md, which is installed with the application, and
+is published at https://www.apache.org/licenses/LICENSE-2.0.
 
 Only the tests for the platforms Corelens's catalogs name are kept; the
 templates are kept whole. Rerun `scripts/vendor-ntc.sh <checkout>` to

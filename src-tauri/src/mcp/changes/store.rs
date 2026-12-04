@@ -48,7 +48,7 @@ pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite
 }
 
 /// The changes with a device at `address` that is still waiting: on the
-/// device's confirm timer, or on the engineer's Read it now or Roll back
+/// device's confirm timer, or on the engineer's Read it now or Plan rollback
 /// after it ([`super::Target::waiting`]). In any project, since an address
 /// is one device whichever project names it.
 pub fn waiting_at(conn: &Connection, address: &str) -> rusqlite::Result<Vec<Change>> {
@@ -57,6 +57,34 @@ pub fn waiting_at(conn: &Connection, address: &str) -> rusqlite::Result<Vec<Chan
     let mut stmt = conn.prepare(r#"SELECT body FROM config_changes WHERE body LIKE '%"deviceRollingBack"%' OR body GLOB '*"confirmByMs":[0-9]*'"#)?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str::<Change>(&b).ok()).filter(|c| c.targets.iter().any(|t| t.address == address && t.waiting())).collect())
+}
+
+/// A change of `project_id` still open: a proposal waiting for its
+/// decision, one under way, or one with a device waiting on its confirm
+/// timer or on the engineer's Read it now ([`super::Target::waiting`]).
+/// While there is one, the project's records are still to be written.
+pub fn open_in_project(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<Change>> {
+    let mut stmt = conn.prepare("SELECT body FROM config_changes WHERE project_id = ?1")?;
+    let rows = stmt.query_map(params![project_id], |r| r.get::<_, String>(0))?;
+    let open = rows
+        .filter_map(Result::ok)
+        .filter_map(|b| serde_json::from_str::<Change>(&b).ok())
+        .find(|c| matches!(c.status, super::ChangeStatus::Pending | super::ChangeStatus::Running) || c.targets.iter().any(super::Target::waiting));
+    Ok(open)
+}
+
+/// Why a project cannot be deleted yet, where a change of it is still
+/// open; deleting it would erase records that change still writes, and
+/// forget a device that is held.
+pub fn refuse_delete(conn: &Connection, project_id: &str) -> Result<(), String> {
+    match open_in_project(conn, project_id).map_err(|e| e.to_string())? {
+        None => Ok(()),
+        Some(c) => Err(format!(
+            "The project cannot be deleted yet: change {} of it is still {}. Decide it, or let its device's timer run out and read it, then delete the project.",
+            c.id,
+            if c.targets.iter().any(super::Target::waiting) { "waiting on a device's confirm timer or on Read it now" } else { "waiting for a decision or under way" }
+        )),
+    }
 }
 
 /// Changes left waiting or running when the app last closed: no one is

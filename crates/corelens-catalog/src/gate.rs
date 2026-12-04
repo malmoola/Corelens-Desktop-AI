@@ -15,6 +15,10 @@ pub struct Facts {
     pub role: Option<String>,
     /// Names to expand `foreach` over: `vrf` → the VRFs, `vdom` → the VDOMs, …
     pub contexts: BTreeMap<String, Vec<String>>,
+    /// The OSes this run reads through their own API (`fortios` is the
+    /// fact `api.fortios`): an `api` command of such an OS is answered
+    /// there and never also asked over SSH.
+    pub api: BTreeSet<String>,
 }
 
 impl Facts {

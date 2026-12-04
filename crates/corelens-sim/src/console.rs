@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::effects::{normalise, Effects};
 use crate::network::{slug, Device};
 use crate::platform::{Mode, Platform};
 use crate::Journal;
@@ -41,7 +42,25 @@ pub struct Console {
     /// FortiOS `config system console` / `set output standard` was typed:
     /// a configuration change that stops the paging.
     paging_off: bool,
+    /// What configuration lines do to the network, shared by every session.
+    effects: Arc<Effects>,
+    /// The configuration lines typed, normalised, with an empty line each
+    /// time the session left configuration mode: what effects match on.
+    typed: Vec<String>,
+    /// A command asked something and the next line is its answer.
+    awaiting: Option<Awaiting>,
 }
+
+/// The question a command asked before it finishes.
+enum Awaiting {
+    /// `copy running-config flash:<file>`: the destination file name.
+    CopyName(String),
+    /// `configure replace <file>` without `force`: whether to go ahead.
+    ReplaceConfirm(String),
+}
+
+/// What IOS asks before `configure replace` without `force`.
+const REPLACE_QUESTION: &str = "This will apply all necessary additions and deletions\nto replace the current running configuration with the\ncontents of the specified configuration file, which is\nassumed to be a complete configuration, not a partial\nconfiguration. Enter Y if you are sure you want to proceed. ? [no]: ";
 
 const MORE: &str = "--More-- ";
 
@@ -99,7 +118,29 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
         let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
-        Console { device, user: user.to_string(), mode, line: Vec::new(), awaiting_enable: false, after_cr: false, configured: Vec::new(), journal, closed: false, pending: Vec::new(), paging_off: false }
+        Console {
+            device,
+            user: user.to_string(),
+            mode,
+            line: Vec::new(),
+            awaiting_enable: false,
+            after_cr: false,
+            configured: Vec::new(),
+            journal,
+            closed: false,
+            pending: Vec::new(),
+            paging_off: false,
+            effects: Arc::new(Effects::none()),
+            typed: Vec::new(),
+            awaiting: None,
+        }
+    }
+
+    /// The session answers with `effects` laid over the recorded replies,
+    /// and the configuration lines it types set them off and take them back.
+    pub fn with_effects(mut self, effects: Arc<Effects>) -> Console {
+        self.effects = effects;
+        self
     }
 
     fn platform(&self) -> Platform {
@@ -174,6 +215,10 @@ impl Console {
             let refusal = if self.platform() == Platform::CiscoAsa { "Invalid password" } else { "% Access denied" };
             return format!("\r\n{refusal}\r\n\r\n{}", self.prompt()).into_bytes();
         }
+        if let Some(waiting) = self.awaiting.take() {
+            let body = self.answered(waiting, line.trim());
+            return format!("\r\n{}{}", crlf(&body), self.prompt()).into_bytes();
+        }
         let command = line.trim();
         // The line itself was echoed as it was typed; its end is echoed here.
         let echo = "\r\n".to_string();
@@ -186,6 +231,10 @@ impl Console {
         }
         if self.awaiting_enable {
             return format!("{echo}Password: ").into_bytes();
+        }
+        if self.awaiting.is_some() {
+            // A question waits on its own line, with no prompt after it.
+            return format!("{echo}{}", body.replace('\n', "\r\n")).into_bytes();
         }
         let whole = format!("{}{}", crlf(&body), self.prompt());
         match self.device.spec.page_lines.filter(|_| !self.paging_off) {
@@ -278,14 +327,17 @@ impl Console {
                 match (p, c) {
                     (_, "end") => {
                         self.mode = Mode::Privileged;
+                        self.typed.push(String::new());
                         return String::new();
                     }
                     (Platform::Panos | Platform::Junos, "exit" | "quit") => {
                         self.mode = Mode::Exec;
+                        self.typed.push(String::new());
                         return String::new();
                     }
                     (_, "exit") => {
                         self.mode = Mode::Privileged;
+                        self.typed.push(String::new());
                         return String::new();
                     }
                     (_, _) if c.starts_with("do ") => return self.reply(&c[3..]),
@@ -294,6 +346,9 @@ impl Console {
             }
             self.configured.push(command.to_string());
             self.record(command, true);
+            // An effect applies the moment its last line is typed.
+            self.typed.push(normalise(command));
+            self.effects.typed(&self.device.spec.name, &self.typed);
             return String::new();
         }
         if p.enters_config(command) {
@@ -308,7 +363,112 @@ impl Console {
             self.record(command, true);
             return String::new();
         }
+        if p == Platform::CiscoIos && self.mode == Mode::Privileged {
+            if let Some(r) = self.ios_exec(command) {
+                return r;
+            }
+        }
         self.reply(command)
+    }
+
+    /// IOS's own commands around a change: a copy of the running
+    /// configuration to flash, `configure replace` from that copy, what
+    /// restoring the copy would change (`show archive config differences`
+    /// against the running configuration), and the
+    /// configuration rollback timer's status, which a device without
+    /// `archive` (every simulated one) answers as not enabled. Written from
+    /// Cisco's configuration replace and rollback guide; the wording has not
+    /// been checked against a device.
+    fn ios_exec(&mut self, command: &str) -> Option<String> {
+        let c = command.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lower = c.to_ascii_lowercase();
+        let device = self.device.spec.name.clone();
+        if lower == "show archive config rollback timer" {
+            self.record(command, true);
+            return Some("Archive feature not enabled".into());
+        }
+        if let Some(rest) = lower.strip_prefix("show archive config differences ") {
+            let words: Vec<&str> = c[c.len() - rest.len()..].split_whitespace().collect();
+            if let [file, against] = words[..] {
+                if against.eq_ignore_ascii_case("system:running-config") {
+                    self.record(command, true);
+                    let key = slug("show running-config");
+                    let base = self.device.replies.get(&key);
+                    let Some(copy) = self.effects.reply_as_copied(&device, file, &key, base) else {
+                        return Some(format!("%Error opening {file} (No such file or directory)"));
+                    };
+                    let now = self.lookup("show running-config");
+                    return Some(contextual_diff(copy.as_deref().unwrap_or(""), now.as_deref().unwrap_or("")));
+                }
+            }
+        }
+        if let Some(dest) = lower.strip_prefix("copy running-config ").or_else(|| lower.strip_prefix("copy system:running-config ")) {
+            let dest = &c[c.len() - dest.len()..];
+            let file = dest.strip_prefix("flash:").or_else(|| dest.strip_prefix("FLASH:")).filter(|f| !f.is_empty() && !f.contains(' '))?;
+            self.record(command, true);
+            self.awaiting = Some(Awaiting::CopyName(file.to_string()));
+            return Some(format!("Destination filename [{file}]? "));
+        }
+        if let Some(rest) = lower.strip_prefix("configure replace ") {
+            let rest = &c[c.len() - rest.len()..];
+            let force = rest.to_ascii_lowercase().ends_with(" force");
+            let file = if force { &rest[..rest.len() - " force".len()] } else { rest }.trim().to_string();
+            self.record(command, true);
+            if !self.effects.has_copy(&device, &file) {
+                return Some(format!("%Error opening {file} (No such file or directory)"));
+            }
+            if force {
+                return Some(self.replace_from(&file));
+            }
+            self.awaiting = Some(Awaiting::ReplaceConfirm(file));
+            return Some(REPLACE_QUESTION.into());
+        }
+        None
+    }
+
+    /// The line typed in answer to a command's question, and what the
+    /// command then says.
+    fn answered(&mut self, waiting: Awaiting, typed: &str) -> String {
+        let device = self.device.spec.name.clone();
+        match waiting {
+            Awaiting::CopyName(offered) => {
+                let file = match typed {
+                    "" => format!("flash:{offered}"),
+                    t if t.contains(':') => t.to_string(),
+                    t => format!("flash:{t}"),
+                };
+                self.effects.copied(&device, &file);
+                let bytes = self.lookup("show running-config").map(|r| r.len()).unwrap_or(0);
+                format!("{bytes} bytes copied in 0.214 secs ({} bytes/sec)", bytes * 1000 / 214)
+            }
+            Awaiting::ReplaceConfirm(file) => {
+                if matches!(typed.to_ascii_lowercase().as_str(), "y" | "yes") {
+                    self.replace_from(&file)
+                } else {
+                    String::new()
+                }
+            }
+        }
+    }
+
+    fn replace_from(&mut self, file: &str) -> String {
+        if self.effects.replaced(&self.device.spec.name, file) {
+            "Total number of passes: 1\nRollback Done".into()
+        } else {
+            format!("%Error opening {file} (No such file or directory)")
+        }
+    }
+
+    /// The reply to `command` (an alias answered as its command) with the
+    /// effects in force laid over the recorded one.
+    fn lookup(&self, command: &str) -> Option<String> {
+        let c = self.device.spec.aliases.get(command).map(String::as_str).unwrap_or(command);
+        let key = slug(c);
+        let base = self.device.replies.get(&key);
+        match self.effects.reply(&self.device.spec.name, &key, base) {
+            Some(laid) => laid,
+            None => base.cloned(),
+        }
     }
 
     fn reply(&self, command: &str) -> String {
@@ -321,10 +481,7 @@ impl Console {
             Some((b, f)) => (b.trim(), Some(f)),
             None => (command, None),
         };
-        let lookup = |c: &str| {
-            let c = self.device.spec.aliases.get(c).map(String::as_str).unwrap_or(c);
-            self.device.replies.get(&slug(c)).cloned()
-        };
+        let lookup = |c: &str| self.lookup(c);
         // The whole command first (a capture of a filtered command), then the
         // command with its filter applied here.
         if let Some(r) = lookup(command) {
@@ -340,6 +497,68 @@ impl Console {
         self.record(command, false);
         p.unknown(command)
     }
+}
+
+/// What IOS's `show archive config differences <first> <second>` prints
+/// for two configurations: under "Contextual Config Diffs:", each line only
+/// the second holds marked `+` and each only the first holds marked `-`, a
+/// line inside a block under that block's own line as context, the mark
+/// set in after the indent. Lines are compared within their block, so a
+/// `shutdown` added under one interface is not hidden by another's.
+fn contextual_diff(first: &str, second: &str) -> String {
+    // (block, line): a top-level line is its own block with no line.
+    fn entries(text: &str) -> Vec<(String, Option<String>)> {
+        let mut out = Vec::new();
+        let mut block = String::new();
+        for raw in text.lines() {
+            let line = raw.trim_end();
+            let bare = line.trim();
+            if bare.is_empty() || bare == "!" || bare == "end" || bare.starts_with("Building configuration") || bare.starts_with("Current configuration") {
+                continue;
+            }
+            if line.starts_with(' ') && !block.is_empty() {
+                out.push((block.clone(), Some(bare.to_string())));
+            } else {
+                block = bare.to_string();
+                out.push((block.clone(), None));
+            }
+        }
+        out
+    }
+    fn only_in(a: &[(String, Option<String>)], b: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+        let mut left: Vec<&(String, Option<String>)> = b.iter().collect();
+        let mut out = Vec::new();
+        for e in a {
+            match left.iter().position(|x| *x == e) {
+                Some(i) => {
+                    left.remove(i);
+                }
+                None => out.push(e.clone()),
+            }
+        }
+        out
+    }
+    let (a, b) = (entries(first), entries(second));
+    let mut out = String::from("Contextual Config Diffs:\n");
+    for (mark, lines) in [('-', only_in(&a, &b)), ('+', only_in(&b, &a))] {
+        let mut shown_block: Option<String> = None;
+        for (block, line) in lines {
+            match line {
+                None => {
+                    out.push_str(&format!("{mark}{block}\n"));
+                    shown_block = Some(block);
+                }
+                Some(l) => {
+                    if shown_block.as_deref() != Some(block.as_str()) {
+                        out.push_str(&format!("{block}\n"));
+                        shown_block = Some(block);
+                    }
+                    out.push_str(&format!(" {mark}{l}\n"));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -483,6 +702,16 @@ mod tests {
         let (mut c, _) = console(Platform::Panos, true);
         assert!(c.greeting().ends_with(b"u@SW> "));
         assert_eq!(said(&mut c, "set cli pager off\n"), "set cli pager off\r\nu@SW> ");
+    }
+
+    #[test]
+    fn the_archive_differences_mark_each_line_under_its_own_block() {
+        let first = "hostname SW\n!\ninterface Gi1/0/1\n description up\n!\ninterface Gi1/0/2\n shutdown\n!\nend";
+        let second = "hostname SW\n!\ninterface Gi1/0/1\n description up\n shutdown\n!\ninterface Gi1/0/2\n shutdown\n!\nip route 0.0.0.0 0.0.0.0 192.0.2.1\nend";
+        let d = contextual_diff(first, second);
+        assert_eq!(d, "Contextual Config Diffs:\ninterface Gi1/0/1\n +shutdown\n+ip route 0.0.0.0 0.0.0.0 192.0.2.1\n", "{d}");
+        assert_eq!(contextual_diff(second, first), "Contextual Config Diffs:\ninterface Gi1/0/1\n -shutdown\n-ip route 0.0.0.0 0.0.0.0 192.0.2.1\n");
+        assert_eq!(contextual_diff(first, first), "Contextual Config Diffs:\n", "the same configuration shows nothing");
     }
 
     #[test]

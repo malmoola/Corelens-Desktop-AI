@@ -63,6 +63,9 @@ async fn main() {
     println!("{} ({} source), port {}", net.spec.name, net.spec.source, sim.port());
     if let Some(s) = &scenario {
         println!("scenario {}: {}", s.name, s.fault);
+        for (effect, why) in sim.effects_left_out() {
+            println!("  effect {effect} left out: {why}");
+        }
     }
     println!("login {} / {}", net.spec.login.username, net.spec.login.password);
     for (name, addr) in sim.listening() {

@@ -34,9 +34,10 @@ pub const KIND: &str = "meraki";
 fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
     let stored = {
         let conn = state.db.lock().map_err(db_err)?;
-        // Another project's API key is refused here, where it is opened.
-        let project = crate::db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), credential_id)?;
-        crate::db::credential(&conn, &project, credential_id)
+        // Another project's API key, or another workspace's, is refused
+        // here, where it is opened.
+        let owner = crate::db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), credential_id)?;
+        crate::db::credential_of(&conn, &owner, credential_id)
             .map_err(db_err)?
             .ok_or("That saved credential no longer exists.")?
     };
@@ -118,6 +119,7 @@ pub async fn meraki_backup(
     stamp: String,
     project_id: String,
 ) -> CmdResult<BackupWritten> {
+    crate::licence::permit(&state, crate::licence::Action::Backup)?;
     crate::commands::not_another_project(&state, &project_id)?;
     if network_ids.is_empty() {
         return Err("Choose at least one network to back up.".into());
@@ -267,6 +269,7 @@ pub async fn meraki_discover(
     organization_id: String,
     network_ids: Vec<String>,
 ) -> CmdResult<Discovered> {
+    crate::licence::permit(&state, crate::licence::Action::Crawl)?;
     let ticket = state.jobs.start(crate::jobs::Kind::Meraki)?;
     let token = ticket.token();
     let progress = ticket.progress();

@@ -117,7 +117,7 @@ await page.addInitScript(({ p, creds, orgs, nets, profs, rep }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "list_credentials") return Promise.resolve(creds);
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, remembered: false });
 

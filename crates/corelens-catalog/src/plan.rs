@@ -42,7 +42,7 @@ pub struct Plan {
 }
 
 /// Build the plan. Light commands first, heavy last, catalog order within
-/// each. A command whose gate does not hold, whose `foreach` has nothing
+/// each, except that the forwarding table follows the ARP table. A command whose gate does not hold, whose `foreach` has nothing
 /// to expand over, or that the allowlist refuses is skipped and says why.
 /// The suffix an OS wants on a command whose answer is read as
 /// structured output — Junos `| display xml`, EOS and NX-OS `| json` —
@@ -84,10 +84,22 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
             out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("gate `{}` is not met", command.gate) });
             continue;
         }
-        if command.parser == "api" {
-            out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, not over SSH".into() });
-            continue;
-        }
+        // An `api` command is the API collector's. One with a `cli_parser`
+        // is asked over SSH instead when the run does not read this OS
+        // through its API, and only then, so its table is never filled
+        // by both.
+        let parser = match (&*command.parser, &command.cli_parser) {
+            ("api", Some(cli)) if !facts.api.contains(&catalog.os) => cli.clone(),
+            ("api", Some(_)) => {
+                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, which this run reads the device through".into() });
+                continue;
+            }
+            ("api", None) => {
+                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, not over SSH".into() });
+                continue;
+            }
+            (p, _) => p.to_string(),
+        };
         if let Verdict::Refused(reason) = verdict(&command.cmd) {
             out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("refused by the read-only allowlist: {reason}") });
             continue;
@@ -100,10 +112,10 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
         let mut push = |cmd: String, context: Option<(String, String)>| {
             out.steps.push(Step {
                 id: command.id.clone(),
-                cmd: send_as(catalog, &command.parser, cmd),
+                cmd: send_as(catalog, &parser, cmd),
                 gate: command.gate.clone(),
                 because: because.clone(),
-                parser: command.parser.clone(),
+                parser: parser.clone(),
                 feeds: command.feeds.clone(),
                 weight: command.weight(),
                 timeout: command.timeout(),
@@ -136,7 +148,33 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
             }
         }
     }
+    forwarding_after_arp(&mut out.steps);
     out
+}
+
+/// The forwarding-table commands moved to straight after the last ARP
+/// command. Reading ARP makes the device talk to its gateway and the
+/// collector, so each forwarding table read next holds their MACs, which
+/// is what placing devices by their MACs relies on; and the two tables
+/// then describe one moment rather than minutes apart.
+fn forwarding_after_arp(steps: &mut Vec<Step>) {
+    let feeds = |s: &Step, t: &str| s.feeds.iter().any(|f| f == t);
+    let Some(last_arp) = steps.iter().rposition(|s| feeds(s, "arp")) else { return };
+    let mut before: Vec<Step> = Vec::new();
+    let mut macs: Vec<Step> = Vec::new();
+    let mut after: Vec<Step> = Vec::new();
+    for (i, s) in std::mem::take(steps).into_iter().enumerate() {
+        if feeds(&s, "mac_table") && !feeds(&s, "arp") {
+            macs.push(s);
+        } else if i <= last_arp {
+            before.push(s);
+        } else {
+            after.push(s);
+        }
+    }
+    steps.extend(before);
+    steps.extend(macs);
+    steps.extend(after);
 }
 
 #[cfg(test)]
@@ -218,6 +256,46 @@ commands:
         assert_eq!(p.steps[1].context, Some(("vdom".into(), "dmz".into())));
     }
 
+    /// A FortiGate's policy and objects are REST commands that can also be
+    /// asked over SSH. Without the API they are planned over SSH with their
+    /// CLI reader, once per VDOM the device enumerated and never under a
+    /// name it did not (`edit` would create that VDOM); with the API, only
+    /// the API collector asks them, so the table is filled once.
+    #[test]
+    fn an_api_command_is_asked_over_ssh_only_when_the_api_is_not_read() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let catalogs = crate::load::load_dir(&dir).unwrap();
+        let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
+        let cli = ["show_firewall_policy", "show_firewall_address", "show_firewall_addrgrp", "show_firewall_vip", "show_firewall_ippool"];
+
+        let p = plan(fortios, &Facts::default().role("firewall"));
+        for id in cli {
+            let s = p.steps.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is asked over SSH: {:?}", p.skipped));
+            assert_eq!((s.parser.as_str(), s.context.clone()), ("reader:fortios_cli", None), "{id}");
+            assert!(s.cmd.starts_with("show firewall "), "{id}: {}", s.cmd);
+        }
+        // The REST-only commands stay with the API collector.
+        assert!(p.skipped.iter().any(|s| s.id == "monitor_firewall_address_fqdns"), "{:?}", p.skipped);
+        assert!(!p.steps.iter().any(|s| s.parser == "api"));
+
+        let p = plan(fortios, &Facts::default().role("firewall").context("vdom", ["root", "dmz"]));
+        let policy: Vec<Option<(String, String)>> = p.steps.iter().filter(|s| s.id == "show_firewall_policy").map(|s| s.context.clone()).collect();
+        assert_eq!(policy, vec![Some(("vdom".into(), "root".into())), Some(("vdom".into(), "dmz".into()))], "one per enumerated VDOM, no other");
+
+        let mut facts = Facts::default().role("firewall");
+        facts.api.insert("fortios".into());
+        let p = plan(fortios, &facts);
+        for id in cli {
+            assert!(!p.steps.iter().any(|s| s.id == id), "{id} is not asked over SSH as well");
+            let skipped = p.skipped.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is said to be skipped"));
+            assert!(skipped.reason.contains("API collector"), "{}", skipped.reason);
+        }
+        // Another OS's API changes nothing here.
+        let mut other = Facts::default().role("firewall");
+        other.api.insert("aoscx".into());
+        assert!(plan(fortios, &other).steps.iter().any(|s| s.id == "show_firewall_policy"));
+    }
+
     #[test]
     fn light_before_heavy_gates_expanded_and_refusals_named() {
         let catalog = load_str(CATALOG).unwrap();
@@ -236,6 +314,35 @@ commands:
                 ("bad", "refused by the read-only allowlist: first word is not a read verb"),
             ]
         );
+    }
+
+    /// The forwarding table is read straight after the ARP table, whatever
+    /// their weights and wherever the catalog lists them: the ARP read has
+    /// just made the device talk to its gateway and the collector, so every
+    /// forwarding table holds their MACs, and the two describe one moment.
+    #[test]
+    fn the_forwarding_table_is_read_right_after_arp() {
+        const C: &str = r#"
+vendor: Test
+os: test_os
+name: Test OS
+phase: 1
+session: {}
+role_hint: []
+role_defaults: {}
+caps_probe: []
+live_path: []
+commands:
+  - { id: version, cmd: show version, gate: always, parser: none, feeds: [device], weight: light, verified: docs }
+  - { id: macs, cmd: show mac address-table, gate: always, parser: none, feeds: [mac_table], weight: light, verified: docs }
+  - { id: ifs, cmd: show interfaces, gate: always, parser: none, feeds: [interface], weight: light, verified: docs }
+  - { id: routes, cmd: show ip route, gate: always, parser: none, feeds: [route], weight: heavy, verified: docs }
+  - { id: arp, cmd: show ip arp, gate: always, parser: none, feeds: [arp], weight: heavy, verified: docs }
+  - { id: config, cmd: show running-config, gate: always, parser: raw, feeds: [raw_config], weight: heavy, verified: docs }
+"#;
+        let p = plan(&load_str(C).unwrap(), &Facts::default());
+        let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["version", "ifs", "routes", "arp", "macs", "config"]);
     }
 
     #[test]

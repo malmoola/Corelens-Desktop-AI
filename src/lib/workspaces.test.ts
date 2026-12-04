@@ -1,0 +1,39 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { readWorkspaces, readWorkspaceSettings, UNASSIGNED, WORKSPACE_KEYS, workspaceOf } from './workspaces';
+
+describe('workspaces as the page reads them', () => {
+  it('keep what has the right shape and always have Unassigned', () => {
+    const tree = readWorkspaces({
+      workspaces: [{ id: 'w1', name: 'Example Corp', createdMs: 5, unassigned: true }, { id: 7, name: 'bad' }, null],
+      placement: { p1: 'w1', p2: 3 },
+    });
+    expect(tree.workspaces.map((w) => w.id)).toEqual([UNASSIGNED, 'w1']);
+    expect(tree.workspaces[1]).toEqual({ id: 'w1', name: 'Example Corp', createdMs: 5, unassigned: false });
+    expect(tree.placement).toEqual({ p1: 'w1' });
+    expect(readWorkspaces(undefined).workspaces.map((w) => w.id)).toEqual([UNASSIGNED]);
+  });
+
+  it('put a project whose workspace is gone, or unnamed, in Unassigned', () => {
+    const tree = readWorkspaces({ workspaces: [{ id: UNASSIGNED, name: 'Unassigned' }, { id: 'w1', name: 'A' }], placement: { p1: 'w1', p2: 'gone' } });
+    expect(workspaceOf(tree, 'p1')).toBe('w1');
+    expect(workspaceOf(tree, 'p2')).toBe(UNASSIGNED);
+    expect(workspaceOf(tree, 'p3')).toBe(UNASSIGNED);
+  });
+});
+
+describe('a workspace\'s settings as the page reads them', () => {
+  it('keep only the tier\'s own keys, as text', () => {
+    expect(readWorkspaceSettings({ aiLocalOnly: '1', mcpAllowed: 1, aiLibraryFolder: '', aiProvider: 'anthropic' })).toEqual({ aiLocalOnly: '1' });
+    expect(readWorkspaceSettings(null)).toEqual({});
+    expect(readWorkspaceSettings(['aiLocalOnly'])).toEqual({});
+  });
+
+  it('name the keys the backend accepts, no more and no fewer', () => {
+    const rust = readFileSync('src-tauri/src/workspace_settings.rs', 'utf8');
+    const consts = Object.fromEntries([...rust.matchAll(/pub const (\w+): &str = "(\w+)";/g)].map((m) => [m[1], m[2]]));
+    const list = /pub const WORKSPACE_KEYS: \[&str; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1] ?? '';
+    const keys = list.split(',').map((s) => s.trim()).filter(Boolean).map((name) => consts[name]);
+    expect([...keys].sort()).toEqual([...WORKSPACE_KEYS].sort());
+  });
+});

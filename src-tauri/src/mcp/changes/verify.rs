@@ -228,6 +228,18 @@ fn catalog(platform: Platform) -> Option<&'static Catalog> {
         .map(|(_, c)| c)
 }
 
+/// The discovery catalog of `platform`, as shipped.
+pub(crate) fn catalog_of(platform: Platform) -> Option<&'static Catalog> {
+    catalog(platform)
+}
+
+/// The shipped catalog a collection run names a device's platform by
+/// (`cisco_ios`, `juniper_junos`), where it is one a change reaches.
+pub(crate) fn catalog_of_os(os: Option<&str>) -> Option<&'static Catalog> {
+    let os = os?;
+    Platform::ALL.iter().filter_map(|p| catalog(*p)).find(|c| c.os == os)
+}
+
 /// Heavy when a catalog step for the same command (its `{…}` parts any one
 /// word, a pipe's filter left aside) says so; light otherwise.
 fn rating_of(platform: Platform, lower: &str) -> Rating {

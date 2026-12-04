@@ -65,6 +65,7 @@ import { activePage, allEdges, allNodes, duplicatePage as duplicatePageIn, newPa
 import { pageForContent } from '../lib/pageRect';
 import { answered, missesAfter, wasCarriedOut } from '../lib/probeOutcome';
 import { maintenanceKey, probesForEngine } from '../lib/enginePlan';
+import { guideSteps, type GuideKind } from '../lib/guide';
 import type { ColourBy } from '../lib/tinting';
 import {
   linkStatus as computeLinkStatus,
@@ -251,8 +252,10 @@ export interface ProjectDocument {
   lifecycle?: LifecycleRow[];
   /** Saved checks to add to other devices. */
   probeTemplates?: ProbeTemplate[];
-  /** A sample's guided tour, and the steps already done. */
-  guide?: { done: string[]; hidden?: boolean };
+  /** A guided tour, and the steps already done: the guided sample's, or
+   *  the first-crawl tour of a project made by Map a network. No kind is
+   *  the sample's. */
+  guide?: { kind?: GuideKind; done: string[]; hidden?: boolean };
   /** The saved credentials this project reaches for, by vault id.
    *  Ids only — every secret stays in the vault, so a project handed
    *  to someone else carries a reference to nothing they can open. Written by
@@ -351,8 +354,8 @@ export interface AppSettings {
   /** How the SSH terminal behaves. How somebody likes to read and
    *  work, so these belong to the machine and never to a project. */
   terminal: TerminalSettings;
-  /** Whether to ask GitHub for a newer release when the app starts. Off
-   *  until switched on: with it off, the app never contacts GitHub. A
+  /** Whether to ask the update address for a newer release when the app
+   *  starts. Off until switched on: with it off, the app never contacts it. A
    *  machine preference, kept in the database so the backend can be
    *  asked about it before any project opens. */
   updateCheckOnStart: boolean;
@@ -515,6 +518,8 @@ interface Store {
   /** Which build this is: the direct download, which checks for updates
    *  when asked, or the Mac App Store's, which the store updates. */
   edition: 'direct' | 'store';
+  /** The welcome shown once per install, and again from Help. */
+  welcomeOpen: boolean;
   /** Runtime-indexed icon library. Never persisted with the project — the
    *  project stores an iconRef plus an inlined copy instead. */
   iconLibrary: IconLibEntry[];
@@ -875,6 +880,9 @@ interface Store {
    *  a project with no tour. */
   noteGuide: (...steps: string[]) => void;
   hideGuide: () => void;
+  /** Help's "Show the tour again": the project's tour from its first step,
+   *  or the first-crawl tour on a project that has none. */
+  showGuideAgain: () => void;
   /** Bumped whenever the vault changes — created, unlocked, a credential
    *  saved, replaced or deleted. Every credential chooser on screen watches
    *  it, because each used to keep its own copy of the vault's state and a
@@ -1075,7 +1083,7 @@ interface Store {
   /** A terminal preference, remembered on this machine. */
   setTerminalSettings: (patch: Partial<TerminalSettings>) => void;
   loadSettings: () => Promise<void>;
-  /** Asks GitHub for a newer release — one request, now. `automatic` marks
+  /** Asks the update address for a newer release — one request, now. `automatic` marks
    *  the check made at start under the setting, whose failures are not
    *  shown: nobody pressed anything. */
   checkForUpdate: (automatic?: boolean) => Promise<void>;
@@ -1086,6 +1094,14 @@ interface Store {
   setUpdateCheckOnStart: (on: boolean) => Promise<void>;
   /** At start: checks only if the setting is on. Otherwise sends nothing. */
   startupUpdateCheck: () => Promise<void>;
+  /** At start: opens the welcome if this install has not seen it. */
+  startupWelcome: () => Promise<void>;
+  /** Opens the welcome again, from Help or the start screen. */
+  showWelcome: () => void;
+  /** Closes the welcome and marks it seen. `updateCheck` is the answer
+   *  to its update question: true turns the at-start check on, and
+   *  anything else leaves the setting as it was. */
+  closeWelcome: (updateCheck?: boolean) => Promise<void>;
   chooseFolder: (which: 'backupFolder' | 'exportFolder') => Promise<string | null>;
   clearFolder: (which: 'backupFolder' | 'exportFolder') => Promise<void>;
   loadIconLibrary: (dir: string) => Promise<void>;
@@ -1865,6 +1881,7 @@ export const useStore = create<Store>((set, get) => ({
   },
   update: UPDATE_IDLE,
   edition: 'direct',
+  welcomeOpen: false,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
   collectionRun: { busy: false, live: [], finished: null },
   panelOpen: viewPref('panelOpen'),
@@ -2425,7 +2442,14 @@ export const useStore = create<Store>((set, get) => ({
     // The crash-recovery copy is the whole document; it goes too.
     clearRecovery(id);
     if (get().meta?.id === id) await get().closeProject();
-    await ipc.deleteProject(id);
+    try {
+      await ipc.deleteProject(id);
+    } catch (e) {
+      // Refused (a change of the project is still open): it stays, and
+      // the caller says why.
+      await get().refreshProjects();
+      throw e;
+    }
     await deleteHistory(id);
     await get().refreshProjects();
   },
@@ -2550,7 +2574,11 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async mapNetwork(seed) {
-    await get().createProject({ name: mapProjectName(seed, new Date()) });
+    // The project comes with the first-crawl tour, which watches the
+    // person seed, log in, run, review and draw; it starts nothing itself.
+    const doc = emptyDocument();
+    doc.guide = { kind: 'crawl', done: [] };
+    await get().createProject({ name: mapProjectName(seed, new Date()) }, doc);
     set({ requestedSeed: seed.trim() });
     get().requestPanelTab('crawl');
   },
@@ -3987,7 +4015,10 @@ export const useStore = create<Store>((set, get) => ({
 
   noteGuide(...steps) {
     const guide = get().doc.guide;
-    const fresh = steps.filter((id) => guide && !guide.done.includes(id));
+    // Only the steps this project's tour has: searching on a first-crawl
+    // tour is not one of its steps.
+    const ids = new Set(guideSteps(guide?.kind).map((step) => step.id));
+    const fresh = steps.filter((id) => guide && ids.has(id) && !guide.done.includes(id));
     if (!guide || fresh.length === 0) return;
     set((s) => ({ doc: { ...s.doc, guide: { ...guide, done: [...guide.done, ...fresh] } }, dirty: true }));
   },
@@ -3996,6 +4027,14 @@ export const useStore = create<Store>((set, get) => ({
     const guide = get().doc.guide;
     if (!guide) return;
     set((s) => ({ doc: { ...s.doc, guide: { ...guide, hidden: true } }, dirty: true }));
+  },
+
+  showGuideAgain() {
+    if (!get().meta) return;
+    const kind: GuideKind = get().doc.guide?.kind ?? (get().doc.guide ? 'sample' : 'crawl');
+    set((s) => ({ doc: { ...s.doc, guide: kind === 'sample' ? { done: [] } : { kind, done: [] } }, dirty: true, helpOpen: false }));
+    // The first-crawl tour's steps are in Discover.
+    if (kind === 'crawl') get().requestPanelTab('crawl');
   },
 
   bumpVault() {
@@ -5194,7 +5233,7 @@ export const useStore = create<Store>((set, get) => ({
   async startupUpdateCheck() {
     if (!isDesktop) return;
     // The App Store updates its own copy; a tick stored by an earlier
-    // install of the direct download is not a reason to ask GitHub.
+    // install of the direct download is not a reason to ask the update address.
     const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
     set({ edition });
     if (edition === 'store') return;
@@ -5202,6 +5241,25 @@ export const useStore = create<Store>((set, get) => ({
     if (stored.updateCheckOnStart !== '1') return;
     set((s) => ({ settings: { ...s.settings, updateCheckOnStart: true } }));
     await get().checkForUpdate(true);
+  },
+
+  async startupWelcome() {
+    // In the browser there is nothing to remember it in, so it would come
+    // back at every reload; the welcome is the installed app's.
+    if (!isDesktop) return;
+    const stored = await ipc.getSettings();
+    if (stored.welcomeSeen === '1') return;
+    set({ welcomeOpen: true });
+  },
+
+  showWelcome() {
+    set({ welcomeOpen: true });
+  },
+
+  async closeWelcome(updateCheck) {
+    set({ welcomeOpen: false });
+    await ipc.setSetting('welcomeSeen', '1');
+    if (updateCheck === true) await get().setUpdateCheckOnStart(true);
   },
 
   setSettings(patch) {
