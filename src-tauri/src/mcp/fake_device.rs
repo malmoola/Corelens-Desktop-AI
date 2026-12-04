@@ -2,9 +2,10 @@
 //! one gives, its answers, a configuration that changes when told to,
 //! and a record of every line it was asked to run.
 //!
-//! Six kinds: Cisco IOS (with or without `archive`, so with or without
-//! the revert timer), NX-OS, AOS-CX, Junos, and an OpenWrt root shell that
-//! answers only what a test gives it. The Cisco-style ones keep
+//! Eight kinds: Cisco IOS (with or without `archive`, so with or without
+//! the revert timer), NX-OS, AOS-CX, Junos, FortiOS ([`fortios`]), PAN-OS
+//! ([`panos`]), and an OpenWrt root shell that answers only what a test
+//! gives it. The Cisco-style ones keep
 //! a running and a startup configuration, a flash filesystem, checkpoints
 //! and the configuration-mode prompts (`SW1(config-if)#`); Junos keeps a
 //! candidate, `commit confirmed` and its rollback history. A test can make
@@ -21,6 +22,8 @@
 //! so a test never waits minutes and never races a real timer; and a test
 //! can make any reply slow ([`FakeDevice::delay`]).
 
+mod fortios;
+pub mod panos;
 mod state;
 mod tests;
 
@@ -58,6 +61,12 @@ pub enum FakeKind {
     NxOs,
     AosCx,
     Junos,
+    /// A FortiGate: a configuration transaction of each session's own and
+    /// a save mode ([`fortios`]).
+    FortiOs,
+    /// A PAN-OS firewall: a candidate every administrator shares, partial
+    /// commit and revert, locks ([`panos`]).
+    PanOs,
     /// An OpenWrt router's root ash: anything it has not been given an
     /// answer for is `not found`, as BusyBox says it.
     OpenWrt,
@@ -187,6 +196,8 @@ struct Shared {
     /// or after where the second says so; the comment their commit carries
     /// on Junos is the third. Once only.
     elsewhere: Option<(String, bool, Option<String>)>,
+    /// PAN-OS's candidate, files and locks.
+    pan: panos::State,
 }
 
 /// One entry of Junos's commit log.
@@ -223,6 +234,12 @@ struct Handler {
     awaiting: Option<String>,
     /// A copy waiting on a one-key `[confirm]` to erase the flash first.
     confirming: Option<String>,
+    /// The user the session logged in as.
+    user: String,
+    /// FortiOS: where in the hierarchy the session is, and its transaction.
+    forti: fortios::Session,
+    /// PAN-OS: whether the session is in configuration mode.
+    pan_config: bool,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -388,6 +405,8 @@ impl Handler {
     fn prompt(&self, kind: FakeKind) -> String {
         match (&self.mode, kind) {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
+            (_, FakeKind::FortiOs) => self.forti.prompt(),
+            (_, FakeKind::PanOs) => format!("{}@PA-FIXTURE{}", self.user, if self.pan_config { "# " } else { "> " }),
             (Mode::Exec, FakeKind::Junos) => "reader@SW1> ".into(),
             (Mode::Config { .. }, FakeKind::Junos) => "reader@SW1# ".into(),
             (Mode::Exec, _) => "SW1#".into(),
@@ -425,6 +444,13 @@ impl Handler {
         }
         if kind == FakeKind::Junos {
             return (self.junos(&mut s, command), true);
+        }
+        if kind == FakeKind::FortiOs {
+            return (fortios::answer(&mut self.forti, &mut s, command), true);
+        }
+        if kind == FakeKind::PanOs {
+            let user = self.user.clone();
+            return (panos::answer(&user, &mut self.pan_config, &mut s, command), true);
         }
         if kind == FakeKind::OpenWrt {
             let lower = command.trim().to_ascii_lowercase();
@@ -765,7 +791,8 @@ impl Handler {
 impl server::Handler for Handler {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.user = user.to_string();
         Ok(if password == PASSWORD { Auth::Accept } else { Auth::Reject { proceed_with_methods: None, partial_success: false } })
     }
 
@@ -876,6 +903,8 @@ impl FakeDevice {
         let port = listener.local_addr().unwrap().port();
         let running = match kind {
             FakeKind::Junos => junos_running(),
+            FakeKind::FortiOs => fortios::running(),
+            FakeKind::PanOs => panos::running(),
             FakeKind::IosWithArchive => ios_running(true),
             _ => ios_running(false),
         };
@@ -905,13 +934,14 @@ impl FakeDevice {
             timers_started: 0,
             knock_on: Vec::new(),
             elsewhere: None,
+            pan: panos::State::new(),
         }));
         let for_server = Arc::clone(&shared);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let config = Arc::clone(&config);
-                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, shared: Arc::clone(&for_server) };
+                let handler = Handler { pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, user: String::new(), forti: fortios::Session::default(), pan_config: false, shared: Arc::clone(&for_server) };
                 tokio::spawn(async move {
                     let _ = server::run_stream(config, stream, handler).await;
                 });
@@ -1147,5 +1177,49 @@ impl FakeDevice {
     /// Whether a commit or revert timer is waiting to be confirmed.
     pub fn unconfirmed(&self) -> bool {
         self.shared.lock().unwrap().unconfirmed.is_some()
+    }
+
+    /// FortiOS: the unit saves its configuration as `mode` says
+    /// (`automatic`, `manual` or `revert`), with `timeout` seconds before a
+    /// revert where given; set long ago, so saved too. In revert mode an
+    /// unsaved change is put back when the timeout runs out on the fake's
+    /// clock ([`Self::advance`]), as the unit's reboot would.
+    pub fn fortios_save_mode(&self, mode: &str, timeout: Option<u32>) {
+        fortios::set_save_mode(&mut self.shared.lock().unwrap(), mode, timeout);
+    }
+
+    /// PAN-OS: `owner`, another administrator in a session of their own,
+    /// types `lines` into the candidate and leaves them pending.
+    pub fn pending_elsewhere(&self, owner: &str, lines: &[&str]) {
+        panos::pending_elsewhere(&mut self.shared.lock().unwrap(), owner, lines);
+    }
+
+    /// PAN-OS: every change pending in the candidate, as `(administrator,
+    /// line)`.
+    pub fn candidate_pending(&self) -> Vec<(String, String)> {
+        panos::pending(&self.shared.lock().unwrap())
+    }
+
+    /// PAN-OS: the release `show system info` gives.
+    pub fn panos_release(&self, release: &str) {
+        self.shared.lock().unwrap().pan.release = release.into();
+    }
+
+    /// PAN-OS: who holds the commit lock and the configuration lock.
+    pub fn locks(&self) -> (Option<String>, Option<String>) {
+        let s = self.shared.lock().unwrap();
+        (s.pan.commit_lock.clone(), s.pan.config_lock.clone())
+    }
+
+    /// PAN-OS: `owner` holds the commit lock.
+    pub fn hold_commit_lock(&self, owner: &str) {
+        self.shared.lock().unwrap().pan.commit_lock = Some(owner.into());
+    }
+
+    /// PAN-OS: the names of the files saved with `save config to`, sorted.
+    pub fn saved_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.shared.lock().unwrap().pan.files.keys().cloned().collect();
+        names.sort();
+        names
     }
 }
