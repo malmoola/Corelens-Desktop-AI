@@ -209,7 +209,9 @@ jobs:
         if: runner.environment == 'self-hosted'
         shell: bash
         run: |
-          dir="$HOME/ci-target"
+          # One per runner: several runners can share a machine, and one
+          # build folder would make them wait on each other's lock.
+          dir="$HOME/ci-target-${RUNNER_NAME}"
           # Kept between runs; started afresh once it passes 60 GB.
           if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
@@ -425,7 +427,8 @@ jobs:
   bench:
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && github.event_name == 'workflow_dispatch' && inputs.bench }}
-    runs-on: [self-hosted, linux, x64, corelens-ci]
+    # Always the same machine, so a run compares with the baseline taken there.
+    runs-on: [self-hosted, linux, x64, corelens-ci, corelens-bench]
     # Two builds, then 22 bench runs of a few minutes each.
     timeout-minutes: 180
     steps:
