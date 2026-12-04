@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
 import { parseProjectPackage, useStore, type ProjectDocument, type ProjectPackageFile } from '../state/store';
 import { SAMPLES } from '../lib/samples';
@@ -23,7 +23,19 @@ import {
 } from '../lib/projectFolders';
 
 import { ChromeIcon } from './chromeIcons';
-import { isSeed, sampleThumb } from '../lib/startScreen';
+import { groupByWorkspace, isSeed, matchesSearch, sampleThumb, workspaceCounts } from '../lib/startScreen';
+import { UNASSIGNED, workspaceOf, type Workspace } from '../lib/workspaces';
+import {
+  choiceOf,
+  choiceReady,
+  DeleteWorkspaceDialog,
+  MoveToWorkspaceDialog,
+  NewWorkspaceDialog,
+  WorkspacePicker,
+  workspaceFor,
+  workspaceLabel,
+  type WorkspaceChoice,
+} from './Workspaces';
 import { FAMILY_TINT_DARK } from '../theme';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { LicenceNotice } from './LicenceSettings';
@@ -65,14 +77,44 @@ export function ProjectScreen() {
   const [confirmFolder, setConfirmFolder] = useState<ProjectFolder | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [folderProblem, setFolderProblem] = useState<string | null>(null);
+  // The customer workspaces. Projects are grouped under them once there
+  // is one besides Unassigned; the rail can narrow the list to one.
+  const wsTree = useStore((s) => s.workspaceTree);
+  const [wsHere, setWsHere] = useState<string | null>(null);
+  const grouped = wsTree.workspaces.length > 1;
+  const wsById = (id: string) => wsTree.workspaces.find((w) => w.id === id) ?? wsTree.workspaces[0]!;
+  const wsNameOf = (projectId: string) => workspaceLabel(wsById(workspaceOf(wsTree, projectId)));
+  const [makingWorkspace, setMakingWorkspace] = useState(false);
+  const [renamingWs, setRenamingWs] = useState<{ id: string; name: string } | null>(null);
+  const [moving, setMoving] = useState<{ project: ProjectMeta; to: Workspace } | null>(null);
+  const [deletingWs, setDeletingWs] = useState<Workspace | null>(null);
+  const [wsNotice, setWsNotice] = useState<string | null>(null);
+  // A workspace that has gone shows the whole list again.
+  useEffect(() => {
+    if (wsHere && !wsTree.workspaces.some((w) => w.id === wsHere)) setWsHere(null);
+  }, [wsTree, wsHere]);
   const live = projects.filter((p) => !p.archived);
-  const visible = showArchived ? projects.filter((p) => p.archived) : projectsIn(tree, live, here);
-  // A search across what is shown — name, customer, site, ticket.
+  const inWorkspace = (p: ProjectMeta) => wsHere === null || workspaceOf(wsTree, p.id) === wsHere;
+  const visible = (showArchived ? projects.filter((p) => p.archived) : projectsIn(tree, live, here)).filter(inWorkspace);
+  // A search across what is shown — name, customer, site, ticket, and
+  // the workspace a project is in.
   const [search, setSearch] = useState('');
   const needle = search.trim().toLowerCase();
-  const shown = needle
-    ? visible.filter((p) => [p.name, p.customer, p.site, p.ticket].some((v) => (v ?? '').toLowerCase().includes(needle)))
-    : visible;
+  const shown = needle ? visible.filter((p) => matchesSearch(p, wsNameOf(p.id), needle)) : visible;
+  const wsCounts = workspaceCounts(live, wsTree);
+  // The workspace chosen in the rail is shown even while it is empty, and
+  // so is one whose own name was searched for.
+  const groups = grouped
+    ? groupByWorkspace(shown, wsTree, (w) => w.id === wsHere || (needle !== '' && wsHere === null && workspaceLabel(w).toLowerCase().includes(needle)))
+    : [];
+  const renameWorkspace = () => {
+    if (!renamingWs) return;
+    const { id, name } = renamingWs;
+    folderAction(async () => {
+      await ipc.renameWorkspace(id, name);
+      setRenamingWs(null);
+    });
+  };
   const folders = showArchived ? [] : childFolders(tree, here);
   const crumbs = pathTo(tree, here);
 
@@ -123,6 +165,14 @@ export function ProjectScreen() {
   // Nothing yet, not even archived: the screen is a way in, not a list.
   const firstRun = projects.length === 0;
   const [seed, setSeed] = useState('');
+  const [mapInto, setMapInto] = useState<WorkspaceChoice>(choiceOf(UNASSIGNED));
+  const [mapProblem, setMapProblem] = useState<string | null>(null);
+  const mapNetwork = () => {
+    setMapProblem(null);
+    void workspaceFor(mapInto)
+      .then((ws) => useStore.getState().mapNetwork(seed.trim(), ws))
+      .catch((e: unknown) => setMapProblem(e instanceof Error ? e.message : String(e)));
+  };
   const openSample = (s: (typeof SAMPLES)[number]) =>
     void useStore.getState().createProject(
       { name: s.name, customer: 'Example Customer', site: 'Example site', engineer: '' },
@@ -308,7 +358,7 @@ export function ProjectScreen() {
                 data-region="start-map"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (isDesktop && isSeed(seed)) void useStore.getState().mapNetwork(seed.trim());
+                  if (isDesktop && isSeed(seed) && choiceReady(mapInto)) mapNetwork();
                 }}
               >
                 <h2 className="cv-start-title">{t('start.mapTitle')}</h2>
@@ -322,10 +372,12 @@ export function ProjectScreen() {
                     disabled={!isDesktop}
                     onChange={(e) => setSeed(e.target.value)}
                   />
-                  <button type="submit" className="cv-btn cv-btn-primary" disabled={!isDesktop || !isSeed(seed)}>
+                  <button type="submit" className="cv-btn cv-btn-primary" disabled={!isDesktop || !isSeed(seed) || !choiceReady(mapInto)}>
                     {t('start.startDiscovery')}
                   </button>
                 </div>
+                <WorkspacePicker tree={wsTree} value={mapInto} onChange={setMapInto} />
+                {mapProblem && <p className="cv-error" role="alert">{mapProblem}</p>}
                 {!isDesktop && <p className="cv-start-note">{t('start.mapNeedsApp')}</p>}
               </form>
               <button type="button" className="cv-start-card" data-region="start-blank" onClick={() => setCreating(true)}>
@@ -446,6 +498,32 @@ export function ProjectScreen() {
             <span>{t('projectScreen.archived')}</span>
             <span className="cv-proj-side-count">{projects.filter((p) => p.archived).length}</span>
           </button>
+          {/* The customer workspaces, each a way to narrow the list. */}
+          <div className="cv-proj-side-group" role="group" aria-label={t('workspaces.title')} data-region="project-workspaces">
+            <span className="cv-proj-side-heading">{t('workspaces.title')}</span>
+            {grouped && (
+              <button type="button" className={`cv-proj-side-item${wsHere === null ? ' is-current' : ''}`}
+                aria-current={wsHere === null ? 'true' : undefined} data-workspace=""
+                onClick={() => setWsHere(null)}>
+                <span>{t('workspaces.all')}</span>
+              </button>
+            )}
+            {grouped && wsTree.workspaces.map((w) => (
+              <button key={w.id} type="button" className={`cv-proj-side-item${wsHere === w.id ? ' is-current' : ''}`}
+                aria-current={wsHere === w.id ? 'true' : undefined} data-workspace={w.id}
+                title={w.unassigned ? t('workspaces.unassignedHint') : undefined}
+                onClick={() => setWsHere(wsHere === w.id ? null : w.id)}>
+                <span>{workspaceLabel(w)}</span>
+                <span className="cv-proj-side-count">{wsCounts[w.id] ?? 0}</span>
+              </button>
+            ))}
+            {!grouped && <p className="cv-help cv-proj-side-hint" data-hint="workspaces-first">{t('workspaces.firstHint')}</p>}
+            {isDesktop && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="workspace-new" onClick={() => setMakingWorkspace(true)}>
+                {t('workspaces.new')}
+              </button>
+            )}
+          </div>
         </aside>
         <div className="cv-proj-main">
         <input className="cv-input cv-proj-search" type="search" value={search} placeholder={t('projectScreen.search')}
@@ -501,8 +579,9 @@ export function ProjectScreen() {
             </div>
           )}
           {folderProblem && <p className="cv-error cv-pfolder-problem">{folderProblem}</p>}
+          {wsNotice && <p className="cv-help" role="status" data-region="workspace-notice">{wsNotice}</p>}
 
-          {visible.length === 0 && folders.length === 0 ? (
+          {visible.length === 0 && folders.length === 0 && groups.length === 0 ? (
             <p className="cv-help">
               {showArchived
                 ? 'Nothing archived.'
@@ -566,7 +645,47 @@ export function ProjectScreen() {
               {needle && shown.length === 0 && (
                 <li className="cv-help">{t('projectScreen.noMatch')}</li>
               )}
-              {shown.map((p) => (
+              {(grouped ? groups : [{ workspace: null, projects: shown }]).map((g) => (
+                <Fragment key={g.workspace?.id ?? ''}>
+                {g.workspace && (
+                  <li className="cv-ws-group" data-workspace={g.workspace.id}>
+                    {renamingWs?.id === g.workspace.id ? (
+                      <div className="cv-pfolder-new">
+                        <input className="cv-input" autoFocus value={renamingWs.name} maxLength={80} aria-label={t('workspaces.name')}
+                          onChange={(e) => setRenamingWs({ id: renamingWs.id, name: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') renameWorkspace();
+                            if (e.key === 'Escape') setRenamingWs(null);
+                          }} />
+                        <button type="button" className="cv-btn cv-btn-small cv-btn-start" data-action="workspace-rename-confirm" disabled={!renamingWs.name.trim()} onClick={renameWorkspace}>
+                          {t('workspaces.rename')}
+                        </button>
+                        <button type="button" className="cv-btn cv-btn-small" onClick={() => setRenamingWs(null)}>{t('workspaces.cancel')}</button>
+                      </div>
+                    ) : (
+                      <h3 className="cv-ws-group-name">
+                        {workspaceLabel(g.workspace)}
+                        <span className="cv-proj-side-count">{t('workspaces.projectCount', { count: g.projects.length })}</span>
+                      </h3>
+                    )}
+                    {!g.workspace.unassigned && renamingWs?.id !== g.workspace.id && (
+                      <div className="cv-project-tools">
+                        <button type="button" className="cv-btn cv-btn-small" data-action="workspace-rename"
+                          aria-label={t('workspaces.renameLabel', { name: g.workspace.name })}
+                          onClick={() => setRenamingWs({ id: g.workspace!.id, name: g.workspace!.name })}>
+                          {t('workspaces.rename')}
+                        </button>
+                        <button type="button" className="cv-btn cv-btn-small is-danger" data-action="workspace-delete"
+                          aria-label={t('workspaces.deleteLabel', { name: g.workspace.name })}
+                          onClick={() => { setWsNotice(null); setDeletingWs(g.workspace); }}>
+                          {t('workspaces.delete')}
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )}
+                {g.workspace && g.projects.length === 0 && <li className="cv-help cv-ws-empty">{t('workspaces.emptyGroup')}</li>}
+                {g.projects.map((p) => (
                 <li key={p.id} data-project={p.id} className="cv-project-card"
                   draggable={!showArchived && tree.folders.length > 0}
                   onDragStart={(e) => {
@@ -590,6 +709,18 @@ export function ProjectScreen() {
                     </span>
                   </button>
                   <div className="cv-project-tools">
+                    {grouped && (
+                      <select className="cv-input cv-pfolder-move" value="" data-field="workspace-move" aria-label={t('workspaces.moveProject', { name: p.name })}
+                        onChange={(e) => {
+                          const to = wsTree.workspaces.find((w) => w.id === e.target.value);
+                          if (to) setMoving({ project: p, to });
+                        }}>
+                        <option value="">{t('workspaces.moveTo')}</option>
+                        {wsTree.workspaces
+                          .filter((w) => w.id !== workspaceOf(wsTree, p.id))
+                          .map((w) => <option key={w.id} value={w.id}>{workspaceLabel(w)}</option>)}
+                      </select>
+                    )}
                     {!showArchived && tree.folders.length > 0 && (
                       <select className="cv-input cv-pfolder-move" value="" aria-label={t('folders.moveProject', { name: p.name })}
                         onChange={(e) => {
@@ -630,6 +761,8 @@ export function ProjectScreen() {
                     </button>
                   </div>
                 </li>
+                ))}
+                </Fragment>
               ))}
             </ul>
           )}
@@ -663,7 +796,21 @@ export function ProjectScreen() {
         </footer>
       </div>
 
-      {creating && <CreateDialog onClose={() => setCreating(false)} />}
+      {creating && <CreateDialog workspace={wsHere} onClose={() => setCreating(false)} />}
+      {makingWorkspace && <NewWorkspaceDialog onClose={() => setMakingWorkspace(false)} onMade={(w) => { setMakingWorkspace(false); setWsHere(w.id); }} />}
+      {moving && (
+        <MoveToWorkspaceDialog project={moving.project} from={wsById(workspaceOf(wsTree, moving.project.id))} to={moving.to} onClose={() => setMoving(null)} />
+      )}
+      {deletingWs && (
+        <DeleteWorkspaceDialog workspace={deletingWs}
+          projects={projects.filter((p) => workspaceOf(wsTree, p.id) === deletingWs.id)}
+          onClose={() => setDeletingWs(null)}
+          onDeleted={(count) => {
+            setWsNotice(t('workspaces.deleted', { name: deletingWs.name, count }));
+            if (wsHere === deletingWs.id) setWsHere(null);
+            setDeletingWs(null);
+          }} />
+      )}
       {/* A folder is deleted; nothing in it is. */}
       {confirmFolder && (() => {
         const inside = subtreeIds(tree, confirmFolder.id);
@@ -775,8 +922,13 @@ function ProjectHealth({ id }: { id: string }) {
   );
 }
 
-function CreateDialog({ onClose }: { onClose: () => void }) {
+function CreateDialog({ workspace, onClose }: { workspace: string | null; onClose: () => void }) {
   const create = useStore((s) => s.createProject);
+  // Which workspace it goes in: the one the list is narrowed to, else
+  // Unassigned, or one made here.
+  const wsTree = useStore((s) => s.workspaceTree);
+  const [into, setInto] = useState<WorkspaceChoice>(choiceOf(workspace));
+  const [problem, setProblem] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: '',
     customer: '',
@@ -840,12 +992,14 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
             {chosen?.description} Names and addresses are placeholders from the documentation ranges; nothing is monitored until you add it.
           </span>
         </label>
+        <WorkspacePicker tree={wsTree} value={into} onChange={setInto} />
         {sharedFolder && (
           <label className="cv-check" data-region="create-keep-shared" title={sharedFolder}>
             <input type="checkbox" checked={keepShared} onChange={(e) => setKeepShared(e.target.checked)} />
             {t('projectScreen.keepShared')}
           </label>
         )}
+        {problem && <p className="cv-error" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" onClick={onClose}>
             Cancel
@@ -853,10 +1007,19 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             className="cv-btn cv-btn-start"
-            disabled={!form.name.trim()}
+            data-action="project-create"
+            disabled={!form.name.trim() || !choiceReady(into)}
             onClick={() => {
-              void create(form, template === 'blank' ? undefined : chosen?.build(), { keepShared: Boolean(sharedFolder) && keepShared });
-              onClose();
+              setProblem(null);
+              // A new workspace is made first; if that is refused (a name
+              // already used), the dialog stays and says why.
+              void workspaceFor(into).then(
+                (workspaceId) => {
+                  onClose();
+                  return create(form, template === 'blank' ? undefined : chosen?.build(), { keepShared: Boolean(sharedFolder) && keepShared, workspaceId });
+                },
+                (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)),
+              );
             }}
           >
             {t('projectScreen.createProject')}
