@@ -322,6 +322,24 @@ fn the_request_code_is_a_one_way_hash_of_the_machine_id_and_reads_back() {
 }
 
 #[test]
+fn a_request_code_reads_through_the_dashes_mail_and_word_processors_put_in() {
+    let code = here();
+    let text = code.to_string();
+    // Hyphen, non-breaking hyphen, figure dash, en and em dash, minus, a
+    // soft hyphen, and the zero-width and no-break spaces copying leaves.
+    for dash in ["\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2212}", "\u{00ad}", "\u{200b}", "\u{00a0}", "\u{feff}", "\u{2060}"] {
+        let typed = text.replace('-', dash);
+        assert_eq!(MachineCode::parse(&typed), Ok(code), "{:?}", dash);
+    }
+    // A soft hyphen or zero-width space inside a group, as a line break
+    // in a rendered page leaves it.
+    let broken = format!("{}\u{00ad}{}\u{200b}{}", &text[..2], &text[2..9], &text[9..]);
+    assert_eq!(MachineCode::parse(&broken), Ok(code));
+    // Other punctuation is still not part of a code.
+    assert!(MachineCode::parse(&text.replace('-', "_")).unwrap_err().contains("“_”"));
+}
+
+#[test]
 fn the_check_character_catches_every_single_character_typed_wrongly() {
     const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     for code in [here(), elsewhere(), MachineCode::from_bytes([0; 16]), MachineCode::from_bytes([0xff; 16])] {

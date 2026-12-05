@@ -14,7 +14,8 @@
 //! typed wrongly and every two neighbouring characters swapped but for one
 //! pair of digits, while using only the code's own alphabet. Reading forgives
 //! what Crockford's encoding forgives: lower case, `I` and `L` for `1`, `O`
-//! for `0`, and spaces or dashes anywhere.
+//! for `0`, and spaces or dashes anywhere, the typographic dashes and
+//! invisible characters mail and word processors substitute included.
 //!
 //! **The request file.** The code, the program's version, the date and a
 //! label the customer may type, as a small JSON file the customer sends by
@@ -55,6 +56,18 @@ fn value_of(c: char) -> Option<u8> {
         c => c,
     };
     ALPHABET.iter().position(|&a| a as char == c).map(|p| p as u8)
+}
+
+/// What a code's groups may be separated by, or a copy of one may carry:
+/// spaces, a dash, and the dashes, hyphens and invisible characters that
+/// mail, word processors and rendered pages put in place of a dash or at a
+/// line break.
+fn is_separator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' | '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+        )
 }
 
 /// Luhn mod 32 over `digits`: the character that makes the whole sum to a
@@ -107,7 +120,7 @@ impl MachineCode {
             return Err("it is far longer than a request code".into());
         }
         let mut values = Vec::with_capacity(CODE_CHARS);
-        for c in text.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        for c in text.chars().filter(|&c| !is_separator(c)) {
             values.push(value_of(c).ok_or_else(|| format!("“{c}” is not a character a request code uses"))?);
         }
         if values.len() != CODE_CHARS {
