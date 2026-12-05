@@ -107,7 +107,10 @@ pub fn aliases<'a>(platform: Platform, lines: impl IntoIterator<Item = &'a str>)
         let name = match (platform, words.as_slice()) {
             (Platform::CiscoIos, ["alias", _mode, name, ..]) => *name,
             (Platform::CiscoNxOs, ["cli", "alias", "name", name, ..]) => *name,
-            (Platform::ArubaOsCx, ["alias", name, ..]) => *name,
+            (Platform::ArubaOsCx | Platform::AristaEos, ["alias", name, ..]) => *name,
+            // IOS XR: `alias <name> <command>`.
+            (Platform::CiscoIosXr, ["alias", name, ..]) => *name,
+            (Platform::CiscoAsa, ["command-alias", _mode, name, ..]) => *name,
             _ => continue,
         };
         if !out.iter().any(|a| a == name) {
@@ -156,6 +159,8 @@ fn render(platform: Platform, probe: Probe, address: Ipv4Addr, count: u32, wait_
         (Platform::ArubaOsCx, Probe::Ping) => format!("ping {address} repetitions {count} timeout {wait_s}"),
         (Platform::ArubaOsCx, Probe::Traceroute) => format!("traceroute {address} probes {count} timeout {wait_s}"),
         (Platform::Junos, Probe::Ping) => format!("ping {address} count {count} wait {wait_s}"),
+        (Platform::CiscoIosXr, Probe::Ping) => format!("ping {address} count {count} timeout {wait_s}"),
+        (Platform::CiscoAsa, Probe::Ping) => format!("ping {address} repeat {count} timeout {wait_s}"),
         _ => return None,
     })
 }
@@ -218,6 +223,9 @@ fn catalog(platform: Platform) -> Option<&'static Catalog> {
                 (Platform::Junos, include_str!("../../../../resources/catalog/juniper_junos.yaml")),
                 (Platform::FortiOs, include_str!("../../../../resources/catalog/fortios.yaml")),
                 (Platform::PanOs, include_str!("../../../../resources/catalog/panos.yaml")),
+                (Platform::AristaEos, include_str!("../../../../resources/catalog/arista_eos.yaml")),
+                (Platform::CiscoIosXr, include_str!("../../../../resources/catalog/cisco_iosxr.yaml")),
+                (Platform::CiscoAsa, include_str!("../../../../resources/catalog/cisco_asa.yaml")),
             ]
             .into_iter()
             .filter_map(|(p, text)| corelens_catalog::load_str(text).ok().map(|c| (p, c)))
@@ -260,20 +268,16 @@ fn rating_of(platform: Platform, lower: &str) -> Rating {
 mod tests {
     use super::*;
 
-    const ALL: [(Family, Platform); 6] = [
-        (Family::CiscoIos, Platform::CiscoIos),
-        (Family::CiscoNxOs, Platform::CiscoNxOs),
-        (Family::ArubaOsCx, Platform::ArubaOsCx),
-        (Family::Junos, Platform::Junos),
-        (Family::FortiOs, Platform::FortiOs),
-        (Family::PanOs, Platform::PanOs),
-    ];
+    /// Every platform, with the family its version text is read as.
+    fn all() -> Vec<(Family, Platform)> {
+        Platform::ALL.iter().map(|p| (p.family(), *p)).collect()
+    }
 
     // Each passes the read verbs every platform shares, and none is a read.
     #[test]
     fn what_writes_or_crashes_is_refused_on_every_platform() {
         for command in ["diagnose sys kill 11 1", "test crash", "diagnose sniffer packet any", "diagnose debug enable", "test security-policy-match from trust to untrust source 192.0.2.1 destination 198.51.100.1 protocol 6 destination-port 443", "execute ping 192.0.2.1"] {
-            for (family, platform) in ALL {
+            for (family, platform) in all() {
                 let said = vet(family, platform, command, &[]).expect_err(&format!("{command} on {platform:?}"));
                 assert!(said.contains("refused") && said.contains("Not sent"), "{command} on {platform:?}: {said}");
             }
@@ -307,6 +311,8 @@ mod tests {
             (Family::Junos, Platform::Junos, "show interfaces ge-0/0/5 terse"),
             (Family::FortiOs, Platform::FortiOs, "show system interface"),
             (Family::PanOs, Platform::PanOs, "show interface all"),
+            (Family::AristaEos, Platform::AristaEos, "show interfaces Ethernet5 status"),
+            (Family::AristaEos, Platform::AristaEos, "show lldp neighbors detail"),
         ] {
             let rated = vet(family, platform, command, &[]).unwrap_or_else(|e| panic!("{command}: {e}"));
             assert_eq!(rated.command, command);
@@ -335,7 +341,7 @@ mod tests {
 
     #[test]
     fn every_platforms_catalog_is_read() {
-        for (_, platform) in ALL {
+        for (_, platform) in all() {
             assert!(catalog(platform).is_some_and(|c| !c.commands.is_empty()), "{platform:?}");
         }
     }

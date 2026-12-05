@@ -513,4 +513,50 @@ mod tests {
         let plain = "-----BEGIN CERTIFICATE-----\n--- a/file\n+++ b/file\n-1 hop\n";
         assert_eq!(gate(plain, &Secrets::default()).as_deref(), Ok(plain));
     }
+
+    /// A firewall's policy translated for another vendor goes out as it was
+    /// written: names, addresses, ports and keywords, nothing the gate takes.
+    #[test]
+    fn a_translated_policy_passes_the_gate_unchanged() {
+        use corelens_policy::{emit, Map, PolicySet, Target};
+        use corelens_topology::{DeviceIn, Row};
+        let row = |command: &str, cols: &[(&str, &str)], extra: serde_json::Value| Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default(), at: Some(1) };
+        let asa = DeviceIn {
+            device_id: "fw".into(),
+            os: Some("cisco_asa".into()),
+            tables: [
+                ("fw_zone".to_string(), vec![row("show_nameif", &[("name", "inside"), ("interfaces", "GigabitEthernet1/2, inside")], serde_json::json!({"security": "100"})), row("show_nameif", &[("name", "outside"), ("interfaces", "GigabitEthernet1/1, outside")], serde_json::json!({"security": "0"}))]),
+                ("fw_binding".to_string(), vec![row("show_running_config_access_group", &[("policy", "inside_in"), ("interface", "inside"), ("direction", "in")], serde_json::Value::Null)]),
+                ("fw_object".to_string(), vec![row("show_running_config_object_network", &[("name", "USERS"), ("network", "192.0.2.0"), ("mask", "255.255.255.0")], serde_json::Value::Null)]),
+                (
+                    "fw_policy".to_string(),
+                    vec![
+                        row("show_running_config_access_list", &[("name", "inside_in"), ("seq", "1"), ("action", "permit"), ("src_addr", "USERS"), ("dst_addr", "any"), ("services", "tcp/443")], serde_json::json!({"text": "access-list inside_in extended permit tcp object USERS any eq https log"})),
+                        row("show_running_config_access_list", &[("name", "inside_in"), ("seq", "2"), ("action", "deny"), ("src_addr", "any"), ("dst_addr", "198.51.100.0/24"), ("services", "ip")], serde_json::Value::Null),
+                    ],
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let fgt = DeviceIn {
+            device_id: "fgt".into(),
+            os: Some("fortios".into()),
+            tables: [
+                ("fw_object".to_string(), vec![row("show_firewall_address", &[("name", "LAN"), ("network", "10.0.0.0 255.255.255.0")], serde_json::Value::Null)]),
+                ("fw_policy".to_string(), vec![row("show_firewall_policy", &[("seq", "1"), ("name", "LAN-OUT"), ("src_zones", "lan"), ("dst_zones", "wan1"), ("src_addr", "LAN"), ("dst_addr", "all"), ("services", "ALL"), ("action", "accept"), ("nat", "enable")], serde_json::json!({"logtraffic": "all"}))]),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let texts = [
+            emit(&PolicySet::read(&asa), Target::Fortios, &Map::new(&[("inside", "port2"), ("outside", "port1")])).text,
+            emit(&PolicySet::read(&fgt), Target::Asa, &Map::new(&[("lan", "inside"), ("wan1", "outside")])).text,
+        ];
+        for text in &texts {
+            assert!(text.contains("policy") || text.contains("access-list"), "{text}");
+            assert_eq!(gate(text, &secrets()).as_deref(), Ok(text.as_str()));
+            assert_eq!(gate_sections(&[("translation", text)], &secrets())[0].text, *text);
+        }
+    }
 }

@@ -64,7 +64,7 @@ pub fn management_path(running: &str, address: &str) -> ManagementPath {
     let mut path = ManagementPath { address: address.to_string(), ..Default::default() };
     for node in &tree.lines {
         let lower = node.text.to_ascii_lowercase();
-        if lower.starts_with("interface ") && !address.is_empty() && node.children.iter().any(|c| c.text.split_whitespace().any(|w| w == address)) {
+        if lower.starts_with("interface ") && !address.is_empty() && node.children.iter().any(|c| names_address(&c.text, address)) {
             let name = node.text["interface ".len()..].trim().to_string();
             if let Some(v) = name.strip_prefix("Vlan").or_else(|| name.strip_prefix("vlan")) {
                 path.vlans.push(v.trim().to_string());
@@ -83,6 +83,12 @@ pub fn management_path(running: &str, address: &str) -> ManagementPath {
         }
     }
     path
+}
+
+/// Whether a line names `address`: as a word of its own, or with its
+/// prefix length (`192.0.2.10/24`), as NX-OS and EOS write it.
+fn names_address(line: &str, address: &str) -> bool {
+    line.split_whitespace().any(|w| w == address || w.split_once('/').is_some_and(|(a, len)| a == address && !len.is_empty() && len.chars().all(|c| c.is_ascii_digit())))
 }
 
 fn words(line: &str) -> Vec<String> {
@@ -298,6 +304,11 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
     if starts("boot ") || starts("boot-start") || l.contains("system boot") || starts("set system boot") || starts("execute set-next-reboot") {
         return Some("This changes what the device starts from next time; a mistake shows only at the next restart, and may leave it unable to start.".into());
     }
+    if platform == Platform::CiscoAsa {
+        if let Some(risk) = asa_hard_reason(&bare, &w) {
+            return Some(risk);
+        }
+    }
     // Default route.
     if starts("ip default-gateway") || bare.starts_with("ip route 0.0.0.0 0.0.0.0") || bare.starts_with("ip route vrf") && bare.contains(" 0.0.0.0 0.0.0.0") || bare.starts_with("ipv6 route ::/0") || l.contains("route 0.0.0.0/0") || (l.contains("dst 0.0.0.0 0.0.0.0") || l.contains("dst 0.0.0.0/0")) {
         return Some("This changes the default route; the device, and the way Corelens reaches it, can lose every network it does not know directly.".into());
@@ -311,6 +322,11 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
     }
     if starts("crypto key") || starts("crypto pki") || starts("ip ssh") || l.contains("security pki") || l.contains("system services ssh") || starts("ssh server") {
         return Some("This changes the device's keys or its SSH service; a mistake ends SSH access, Corelens's included.".into());
+    }
+    // EOS: SSH, Telnet, its API, the console and password rules, each a
+    // `management` block.
+    if platform == Platform::AristaEos && (starts("management") || block.is_some_and(|b| b.to_ascii_lowercase().trim_start_matches("no ").starts_with("management"))) {
+        return Some("This changes how the device is managed (SSH, its API, logins); a mistake can end every management session, Corelens's included.".into());
     }
     if starts("line vty") || starts("line con") || starts("line console") || starts("line aux") || block.is_some_and(|b| b.to_ascii_lowercase().starts_with("line ")) || l.contains("system services") || starts("transport input") {
         return Some("This changes how the device is reached over its terminal lines (VTY or console); a mistake can stop every login.".into());
@@ -334,7 +350,7 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
             return Some(format!("This touches VLAN {v}, the management VLAN; the device can drop off the network."));
         }
     }
-    if !path.address.is_empty() && l.split_whitespace().any(|x| x == path.address) {
+    if !path.address.is_empty() && names_address(&l, &path.address) {
         return Some(format!("This names {}, the management address; a mistake moves or removes it.", path.address));
     }
     for acl in &path.vty_acls {
@@ -346,6 +362,24 @@ fn hard_reason(platform: Platform, block: Option<&str>, line: &str, path: &Manag
     }
     if starts("access-class") || l.contains("set allowaccess") || l.contains("trusthost") || starts("ip http access-class") || starts("management-access") {
         return Some("This changes which addresses may manage the device; a mistake can lock the engineer and Corelens out.".into());
+    }
+    None
+}
+
+/// What only an ASA line can cut off: who may manage it, its failover and
+/// context mode, its default route.
+fn asa_hard_reason(bare: &str, w: &[String]) -> Option<String> {
+    let first = w.first().map(String::as_str).unwrap_or("");
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    if matches!(first, "ssh" | "http" | "telnet") && second != "timeout" {
+        return Some("This changes who may manage the ASA over SSH, HTTPS or telnet, or the service itself; a mistake can lock the engineer and Corelens out.".into());
+    }
+    if first == "failover" || first == "mode" || first == "context" || first == "admin-context" || bare.starts_with("firewall transparent") {
+        return Some("This changes the ASA's failover or its context or firewall mode; a mistake can split the pair, or restart and reshape the unit.".into());
+    }
+    // `route` reads as `router` once IOS's abbreviations are spelled out.
+    if matches!(first, "route" | "router") && w.get(2).map(String::as_str) == Some("0.0.0.0") && w.get(3).map(String::as_str) == Some("0.0.0.0") {
+        return Some("This changes the default route; the device, and the way Corelens reaches it, can lose every network it does not know directly.".into());
     }
     None
 }
@@ -395,14 +429,25 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         }
         // An `interface` line opens its block wherever it stands: the device
         // takes it from inside any other block.
-        let opener = platform.cisco_like() && diff::opens_block(line) && (!indented || lower.starts_with("interface "));
+        // EOS opens its `management` blocks the same way (read as
+        // `management-access`, which `management` shortens on other
+        // platforms).
+        let opens = diff::opens_block_in(platform.dialect(), line) || platform == Platform::AristaEos && lower.starts_with("management");
+        let opener = platform.cisco_like() && opens && (!indented || lower.starts_with("interface "));
         if opener {
             open = Some(line.to_string());
         }
         if let Some(risk) = hard_reason(platform, open.as_deref().filter(|_| !opener), line, path) {
             hard_blocks.push(HardBlock { command: typed.to_string(), risk });
         }
-        let this = if is_high(line) {
+        // On ASA an access list's binding, NAT, a route, and anything inside
+        // an object or object group, which access lists and NAT name, can
+        // stop traffic.
+        let asa_high = platform == Platform::CiscoAsa && {
+            let bare = lower.strip_prefix("no ").unwrap_or(&lower);
+            ["access-group ", "nat ", "route ", "object ", "object-group "].iter().any(|p| bare.starts_with(p)) || open.as_deref().is_some_and(|b| b.to_ascii_lowercase().starts_with("object"))
+        };
+        let this = if is_high(line) || asa_high {
             Class::High
         } else if is_low(line) || opener {
             Class::Low
@@ -548,6 +593,39 @@ mod tests {
         assert_eq!(held(&["interface Gi0/1", " shutdown"]), 0);
     }
 
+    // NX-OS and EOS write an interface's address with its prefix length
+    // (`ip address 192.0.2.10/24`), and the address alone was looked for:
+    // the interface Corelens reached the device on was not known, so
+    // shutting it was not held back.
+    #[test]
+    fn an_address_written_with_its_prefix_length_is_the_management_address() {
+        let running = "interface Ethernet3\n   ip address 192.0.2.10/24\ninterface Ethernet4\n   ip address 192.0.2.100/24\n";
+        let p = management_path(running, "192.0.2.10");
+        assert_eq!(p.interfaces, ["Ethernet3"]);
+        let held = |v: &[&str]| assess(Platform::CiscoNxOs, &cmds(v), &p).hard_blocks.len();
+        assert_eq!(held(&["interface Ethernet3", " shutdown"]), 2);
+        assert_eq!(held(&["interface Ethernet4", " shutdown"]), 0);
+        // A line that names the address in that form names it.
+        let none = ManagementPath { address: "192.0.2.10".into(), ..Default::default() };
+        assert_eq!(assess(Platform::CiscoNxOs, &cmds(&["interface Ethernet9", " ip address 192.0.2.10/24"]), &none).hard_blocks.len(), 1);
+        assert_eq!(assess(Platform::CiscoNxOs, &cmds(&["interface Ethernet9", " ip address 192.0.2.100/24"]), &none).hard_blocks.len(), 0);
+    }
+
+    // EOS keeps SSH, its API and who may log in under `management` blocks.
+    #[test]
+    fn eos_management_blocks_are_held_back() {
+        let none = ManagementPath::default();
+        let held = |v: &[&str]| assess(Platform::AristaEos, &cmds(v), &none).hard_blocks.len();
+        let which = |v: &[&str]| assess(Platform::AristaEos, &cmds(v), &none).hard_blocks.iter().map(|b| b.command.clone()).collect::<Vec<_>>();
+        assert_eq!(which(&["management api http-commands", "   shutdown"]), ["management api http-commands", "shutdown"]);
+        assert_eq!(held(&["management ssh", "   idle-timeout 0"]), 2);
+        assert_eq!(held(&["management api http-commands", "   shutdown"]), 2);
+        assert_eq!(held(&["no management telnet"]), 1);
+        assert_eq!(held(&["management security", "   password minimum length 8"]), 2);
+        assert_eq!(held(&["ip route 0.0.0.0/0 192.0.2.254"]), 1);
+        assert_eq!(held(&["snmp-server location fixture-lab"]), 0);
+    }
+
     // A device takes any shortening of a keyword that can mean one thing.
     #[test]
     fn a_shortened_keyword_is_the_keyword() {
@@ -571,6 +649,20 @@ mod tests {
         // And a shortened line is weighed as the line it is.
         let a = assess(Platform::CiscoIos, &cmds(&["int gi1/0/24", " shut"]), &path());
         assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0));
+    }
+
+    #[test]
+    fn an_asa_s_management_access_failover_and_default_route_are_hard_blocks() {
+        let asa = |v: &[&str]| assess(Platform::CiscoAsa, &cmds(v), &ManagementPath::default());
+        for line in ["ssh 192.0.2.0 255.255.255.0 inside", "no ssh 192.0.2.0 255.255.255.0 inside", "http 192.0.2.0 255.255.255.0 management", "no http server enable", "telnet 192.0.2.0 255.255.255.0 inside", "failover", "no failover", "mode multiple", "route outside 0.0.0.0 0.0.0.0 198.51.100.1 1"] {
+            assert_eq!(asa(&[line]).hard_blocks.len(), 1, "{line}");
+        }
+        assert!(asa(&["ssh timeout 30"]).hard_blocks.is_empty());
+        for v in [&["access-group IN in interface inside"][..], &["nat (inside,outside) source dynamic any interface"], &["object network WEB", " host 192.0.2.81"], &["access-list IN line 1 extended permit ip any any"]] {
+            let a = asa(v);
+            assert_eq!((a.class, a.hard_blocks.len()), (Class::High, 0), "{v:?}");
+        }
+        assert_eq!(asa(&["interface GigabitEthernet1/2", " description inside"]).class, Class::Low);
     }
 
     #[test]

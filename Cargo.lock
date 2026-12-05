@@ -1148,11 +1148,13 @@ dependencies = [
  "corelens-discover",
  "corelens-formats",
  "corelens-impact",
+ "corelens-intent",
  "corelens-licence",
  "corelens-macos",
  "corelens-mcp",
  "corelens-meraki",
  "corelens-path",
+ "corelens-policy",
  "corelens-probe",
  "corelens-query",
  "corelens-sim",
@@ -1254,6 +1256,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "corelens-intent"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-diagnose",
+ "corelens-path",
+ "corelens-query",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "corelens-licence"
 version = "2.5.0"
 dependencies = [
@@ -1320,6 +1337,20 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "corelens-policy"
+version = "0.1.0"
+dependencies = [
+ "corelens-catalog",
+ "corelens-collect",
+ "corelens-path",
+ "corelens-sim",
+ "corelens-topology",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

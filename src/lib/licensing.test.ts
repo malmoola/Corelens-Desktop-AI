@@ -85,6 +85,7 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-formats/Cargo.toml',
       'crates/corelens-meraki/Cargo.toml',
       'crates/corelens-path/Cargo.toml',
+      'crates/corelens-policy/Cargo.toml',
       'crates/corelens-probe/Cargo.toml',
       'crates/corelens-topology/Cargo.toml',
       'crates/corelens-mcp/Cargo.toml',
@@ -92,6 +93,7 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-macos/Cargo.toml',
       'crates/corelens-impact/Cargo.toml',
       'crates/corelens-query/Cargo.toml',
+      'crates/corelens-intent/Cargo.toml',
       'crates/corelens-licence/Cargo.toml',
       'crates/corelens-licence-issuer/Cargo.toml',
     ]) {
