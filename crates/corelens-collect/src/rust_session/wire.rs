@@ -3,7 +3,9 @@
 //! [`Allowed`], which only the read-only allowlist makes; a session step
 //! (paging, privilege, a context, closing) only as a [`SessionStep`], which
 //! only the session-step vocabulary makes; the login's secret only as
-//! [`Hidden`], which never prints. The rest is a line end and the pager's
+//! [`Hidden`], which never prints; a user name typed into the shell (a
+//! login the device asks for after the SSH one) only as a [`LoginName`],
+//! which is one line and no more. The rest is a line end and the pager's
 //! space.
 
 use std::sync::LazyLock;
@@ -55,14 +57,32 @@ impl Hidden {
     }
 }
 
+/// A user name to type at a login the device draws in its shell: one
+/// line of printable characters, so it can never end a line and start a
+/// command.
+#[derive(Clone)]
+pub struct LoginName(String);
+
+impl LoginName {
+    pub fn new(name: &str) -> Result<LoginName, String> {
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("the user name is not one line of printable characters".into());
+        }
+        Ok(LoginName(name.to_string()))
+    }
+}
+
 /// One thing written to the device.
 pub enum Out<'a> {
     /// A collection command, without its line end.
     Command(&'a Allowed),
     /// A session step, without its line end.
     Step(&'a SessionStep),
-    /// The secret a privilege level asks for, without its line end.
+    /// The secret a privilege level or a shell login asks for, without
+    /// its line end.
     Secret(&'a Hidden),
+    /// The user name a shell login asks for, without its line end.
+    User(&'a LoginName),
     /// The line end.
     Return,
     /// The key that shows a pager's next page.
@@ -75,6 +95,7 @@ impl Out<'_> {
             Out::Command(c) => c.as_str().as_bytes().to_vec(),
             Out::Step(s) => s.0.as_bytes().to_vec(),
             Out::Secret(h) => h.0.as_bytes().to_vec(),
+            Out::User(n) => n.0.as_bytes().to_vec(),
             Out::Return => b"\n".to_vec(),
             Out::PagerKey => b" ".to_vec(),
         }
@@ -121,6 +142,16 @@ mod tests {
         }
         for refused in ["configure terminal", "reload", "write memory", "edit root\nset x", "changeto context a b", "enable secret 0 x", "/quit", "copy run start", "no page please"] {
             assert!(SessionStep::new(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    /// A user name with a line end in it would type a second line; it is
+    /// refused before anything is written.
+    #[test]
+    fn a_login_name_is_one_line() {
+        assert_eq!(Out::User(&LoginName::new("sim").unwrap()).bytes(), b"sim");
+        for bad in ["", "sim\nreload", "sim\r", "a\u{1b}[2J"] {
+            assert!(LoginName::new(bad).is_err(), "{bad:?}");
         }
     }
 

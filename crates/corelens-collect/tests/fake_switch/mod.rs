@@ -148,9 +148,27 @@ pub async fn start_switch() -> u16 {
 
 /// A fake switch, and what it sees.
 pub async fn start_tapped() -> (u16, Tap) {
+    start_offering(russh::Preferred::DEFAULT).await
+}
+
+/// A fake switch that agrees only on what an old one does: a SHA-1 key
+/// exchange, a CBC cipher and a SHA-1 MAC.
+pub async fn start_old() -> (u16, Tap) {
+    use russh::{cipher, kex, mac};
+    let old = russh::Preferred {
+        kex: std::borrow::Cow::Borrowed(&[kex::DH_G14_SHA1]),
+        cipher: std::borrow::Cow::Borrowed(&[cipher::AES_128_CBC]),
+        mac: std::borrow::Cow::Borrowed(&[mac::HMAC_SHA1]),
+        ..russh::Preferred::DEFAULT
+    };
+    start_offering(old).await
+}
+
+/// A fake switch offering `preferred`, and what it sees.
+pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
     let tap = Tap::default();
     let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).expect("host key");
-    let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(60)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], ..Default::default() });
+    let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(60)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], preferred, ..Default::default() });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = tap.clone();

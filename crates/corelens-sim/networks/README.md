@@ -41,8 +41,28 @@ devices:
                            # fortios, panos, arista_eos, junos
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
-    # login_banner, banner_accept, contexts
+    # login_banner, banner_accept, contexts, transport
 ```
+
+## Telnet and hops
+
+`transport: telnet` makes a device answer telnet instead of SSH, on the
+network's same port: a `Username:` and `Password:` asked in the shell, then
+the same console. An SSH client that connects to it is hung up on.
+`transport: both` answers either, told apart by what the client sends
+first (an SSH client its version line at once, a telnet client nothing).
+`Simulator::telnet_logins()` says what each telnet connection was given:
+the user name, whether a password was typed (never what), and whether the
+login was accepted. `Simulator::ssh_logins()` names the device of every
+SSH password offered.
+
+Every device's own `ssh` reaches the network's other devices that are up,
+as an engineer at its prompt would: `ssh -l user host` or `ssh user@host`
+(FortiOS: `execute ssh user@host`) asks for the far device's password,
+without echoing it, and lands at its prompt; `exit` there comes back. An
+address nobody answers on is `% Connection timed out`, a device that
+answers only telnet `% Connection refused`. The far device's commands are
+in the journal under its own name.
 
 `mgmt` matters: every reply of every device has each device's `mgmt`
 address rewritten to its `address`, so a CDP or LLDP entry, an ARP entry or
@@ -95,6 +115,15 @@ login` or a pre-login banner reaches an SSH client). `banner` is printed
 after the login, before the first prompt. `banner_accept: true` (FortiOS
 only) follows the banner with `(Press 'a' to accept):`: the prompt comes
 once `a` is pressed, and any other key ends the session.
+
+## FTD and EOS
+
+`site-ftd-eos` is the one network with an FTD and an Arista switch. The FTD
+(`cisco_ftd`) greets with a bare `>` and answers the ASA's show commands
+from its LINA; the ASA catalog recognises it and opens it with its FTD
+session. The EOS switch (`arista_eos`) answers each catalog command's `|
+json` form from its own file (`show-version-json.txt`) and its text form
+where the catalog reads text.
 
 ## Contexts
 

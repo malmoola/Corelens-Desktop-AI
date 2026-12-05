@@ -1,0 +1,10 @@
+Failover Off
+Failover unit Primary
+Failover LAN Interface: not Configured
+Reconnect timeout 0:00:00
+Unit Poll frequency 1 seconds, holdtime 15 seconds
+Interface Poll frequency 5 seconds, holdtime 25 seconds
+Interface Policy 1
+Monitored Interfaces 0 of 1292 maximum
+MAC Address Move Notification Interval not set
+failover replication http

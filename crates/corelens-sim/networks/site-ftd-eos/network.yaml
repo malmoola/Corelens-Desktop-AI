@@ -1,0 +1,22 @@
+name: site-ftd-eos
+description: The site-asa branch with its firewall a Firepower 1120 running FTD 7.4 and its core an Arista 7050SX3 running EOS 4.30 - FTD's own command line behind its bare `>` prompt, and EOS answering each command's `| json` - with the access switch and HQ not simulated. A test bed for these two platforms' sessions; it has no answer key.
+# The FTD's replies are site-asa's FW-1 with its names, model and interface
+# names changed (an FTD's LINA answers the ASA's show commands); its `show
+# version` is FTD's, a header naming the model above LINA's own. The EOS
+# switch is written by hand to the same plan, each command's JSON in the
+# shape Arista documents for it. Invented names, serials and addresses (RFC
+# 1918 and documentation ranges). Not a capture.
+#
+# Plan
+#   FTD-1 outside  Ethernet1/1 198.51.100.10/29; inside Ethernet1/2 10.50.0.1/30
+#                  - CORE-SW Ethernet48 10.50.0.2/30 (routed); dmz Ethernet1/3;
+#                  Management1/1 10.255.50.1/24
+#   CORE-SW        VLAN 10 STAFF 10.50.10.1/24, VLAN 20 FINANCE 10.50.20.1/24,
+#                  VLAN 99 MGMT 10.255.50.2/24; default route to 10.50.0.1;
+#                  Port-Channel1 (Ethernet1-2, LACP) to ACC-SW (not simulated),
+#                  trunk 10,20,99; MST root
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: FTD-1, address: 127.42.1.1, mgmt: 10.255.50.1, platform: cisco_ftd, aliases: {"show run": "show running-config"}}
+  - {name: CORE-SW, address: 127.42.1.2, mgmt: 10.255.50.2, platform: arista_eos, aliases: {"show run": "show running-config"}}

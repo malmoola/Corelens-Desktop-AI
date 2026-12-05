@@ -91,6 +91,21 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             check_fancy(&format!("session.privilege_levels.{name}.escalate_prompt"), p, &mut out);
         }
     }
+    for v in &catalog.session.variants {
+        check_regex(&format!("session.variants {}", v.os), &v.when, &mut out);
+        if v.os.trim().is_empty() || v.os == *os {
+            out.push(format!("{os}: session.variants: a variant names another OS for its session"));
+        }
+        if !v.session.variants.is_empty() {
+            out.push(format!("{os}: session.variants {}: a variant has no variants of its own", v.os));
+        }
+        if let Some(p) = &v.session.prompt_pattern {
+            check_fancy(&format!("session.variants {} prompt_pattern", v.os), p, &mut out);
+        }
+        for (name, lvl) in &v.session.privilege_levels {
+            check_fancy(&format!("session.variants {} privilege_levels.{name}", v.os), &lvl.pattern, &mut out);
+        }
+    }
     if let Some(c) = &catalog.session.contexts {
         check_regex("session.contexts.detect", &c.detect.match_regex, &mut out);
         if let Some(l) = &c.list {

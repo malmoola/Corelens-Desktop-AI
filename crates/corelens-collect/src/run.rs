@@ -109,7 +109,8 @@ async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target
     if !target.via.is_empty() && target.transport != Transport::Telnet {
         let path = target.via.iter().map(|v| v.host.as_str()).collect::<Vec<_>>().join(" → ");
         run.log.push(format!("reaching {} through {path}", target.host));
-        let through = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, "ssh", &target.via).await?;
+        let through = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, ssh_word(&target.via[0].host, options, run), &target.via).await?;
+        note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
         }
@@ -119,12 +120,41 @@ async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target
         run.log.push(format!("reaching {} over telnet, port {}", target.host, telnet_port(target)));
         return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
     }
-    let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, "ssh", &[]).await?;
+    let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, ssh_word(&target.host, options, run), &[]).await?;
+    note_algorithms(&first, &target.host, run);
+    // An SSH server that answered and agreed on no algorithm is not a
+    // device without SSH: the login is not sent over telnet in its place.
+    if target.transport == Transport::SshThenTelnet && first.extra.get("ssh_no_common_algorithm").and_then(Value::as_bool) == Some(true) {
+        let older = if options.legacy_ssh.contains(&target.host) { String::new() } else { format!("; its address in \"{}\" may reach it", crate::rust_session::OLDER_SSH_SETTING) };
+        run.log.push(format!("SSH on {} agreed on no algorithm, so telnet was not tried{older}", target.host));
+        return Ok(first);
+    }
     if target.transport == Transport::SshThenTelnet && matches!(first.status.as_str(), "timeout" | "error") {
         run.log.push(format!("SSH did not answer ({}); trying telnet on port {}", first.error.clone().unwrap_or_else(|| first.status.clone()), telnet_port(target)));
         return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
     }
     Ok(first)
+}
+
+/// The SSH a session to `host` opens with: `ssh_legacy`, with the older
+/// algorithms offered after the modern ones, only where the person allowed
+/// them for this device (`RunOptions::legacy_ssh`), and the log says so;
+/// `ssh` everywhere else. Never chosen because a device would not agree.
+fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
+    if options.legacy_ssh.contains(host) {
+        run.log.push(format!("older SSH algorithms offered to {host}, as allowed for it"));
+        "ssh_legacy"
+    } else {
+        "ssh"
+    }
+}
+
+/// The algorithms an SSH session agreed on, in the log, where the engine
+/// said: names only.
+fn note_algorithms(opened: &Reply, host: &str, run: &mut DeviceRun) {
+    if let Some(names) = opened.extra.get("ssh_algorithms").and_then(Value::as_str) {
+        run.log.push(format!("SSH with {host}: {names}"));
+    }
 }
 
 /// How long a fingerprint or capability probe may take on the device, in
@@ -157,11 +187,14 @@ pub struct RunOptions {
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
     pub api: BTreeSet<String>,
+    /// The devices, by address, a person allowed the older SSH algorithms
+    /// for: offered to them after the modern ones, and to no other.
+    pub legacy_ssh: BTreeSet<String>,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new() }
+        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new(), legacy_ssh: BTreeSet::new() }
     }
 }
 
@@ -376,10 +409,6 @@ impl RunSink for Quiet {
     fn event(&self, _ev: RunEvent<'_>) {}
 }
 
-fn session_spec(catalog: &Catalog) -> Value {
-    serde_json::to_value(&catalog.session).unwrap_or(Value::Null)
-}
-
 /// VRF names a step's rows revealed, from whichever column carries them.
 fn vrf_names(rows: &[Value]) -> Vec<String> {
     let mut out = BTreeSet::new();
@@ -460,7 +489,8 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
 
     // 1. Which catalog.
     let identified = match &target.os_hint {
-        Some(os) => catalogs.iter().find(|c| &c.os == os).map(|c| Identified { os: c.os.clone(), probe: String::new(), answer: String::new() }),
+        // A hint may name a form of a catalog's OS (an FTD under the ASA catalog).
+        Some(os) => catalogs.iter().find(|c| c.answers_to(os)).map(|c| Identified { os: c.os.clone(), probe: String::new(), answer: String::new() }),
         None => match fingerprint(conn, catalogs, target, auth, options, &mut run).await {
             Ok(found) => found,
             Err(failure) => {
@@ -480,11 +510,32 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
     run.version_text = identified.answer.clone();
     let catalog = catalogs.iter().find(|c| c.os == identified.os).expect("identified from these catalogs");
 
+    // A catalog whose OS comes in forms with sessions of their own (an FTD
+    // under the ASA catalog) needs the device's answer to its fingerprint
+    // probe to open the right one; a run from a hint has not read it yet.
+    if run.version_text.is_empty() && !catalog.session.variants.is_empty() {
+        match fingerprint(conn, std::slice::from_ref(catalog), target, auth, options, &mut run).await {
+            Ok(found) => run.version_text = found.map(|f| f.answer).unwrap_or_default(),
+            Err(failure) => {
+                run.failure = Some(failure);
+                return run;
+            }
+        }
+    }
+
     // 2. Open the real session.
     // The key the fingerprint pass learned counts as known for the real session.
     let known = target.known_host_key.clone().or_else(|| run.host_key.clone());
-    let spec = session_spec(catalog);
-    let opened = match open_by_policy(conn, &session, target, &catalog.os, auth, &spec, options, known.as_deref(), &mut run).await {
+    // The session of the form the device answered as (an FTD under the ASA
+    // catalog), or, with no answer, the form the hint names.
+    let (session_os, spec) = match (run.version_text.is_empty(), &target.os_hint) {
+        (true, Some(hint)) => catalog.session_spec_as(hint),
+        _ => catalog.session_spec_for(&run.version_text),
+    };
+    if session_os != catalog.os {
+        run.log.push(format!("opened as {session_os}, the form of {} the device is", catalog.os));
+    }
+    let opened = match open_by_policy(conn, &session, target, &session_os, auth, &spec, options, known.as_deref(), &mut run).await {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());
@@ -643,7 +694,7 @@ fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
 
-async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
+pub(crate) async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
     let opened = open_by_policy(conn, &session, target, "generic", auth, &Value::Object(Default::default()), options, target.known_host_key.as_deref(), run)
         .await

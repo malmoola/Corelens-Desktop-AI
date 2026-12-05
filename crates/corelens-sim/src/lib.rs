@@ -1,6 +1,8 @@
 //! A simulated network for development and tests.
 //!
 //! Every simulated device is an SSH server on its own loopback address
+//! (or, where its `transport` says so, a telnet server on the same port,
+//! `telnet.rs`)
 //! (all of 127.0.0.0/8 answers on Linux and Windows), answering each
 //! command from recorded text (`network.rs`), so every engine that reaches a
 //! device — the crawl, the collector through its sidecar, Diagnose, the AI's
@@ -22,6 +24,7 @@ pub mod console;
 pub mod effects;
 pub mod network;
 pub mod platform;
+pub mod telnet;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -37,14 +40,15 @@ use tokio::task::JoinHandle;
 
 pub use console::{Asked, Console};
 pub use effects::{Alongside, Effect, Effects, MoveKind, Moves};
-pub use network::{Device, Expect, LoadError, Network, Override, Scenario};
+pub use network::{Device, Expect, LoadError, Network, Override, Reach, Scenario};
+pub use telnet::TelnetLogin;
 pub use platform::Platform;
 
 /// Every command every device was sent, in order.
 pub type Journal = Arc<Mutex<Vec<Asked>>>;
 
 /// The configuration lines each finished session typed: (device, lines).
-type Configured = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+pub(crate) type Configured = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
 /// A host key that stays the same for a device across runs, so an engine
 /// that remembers host keys sees the same device each time. Derived from the
@@ -76,6 +80,10 @@ struct Handler {
     configured: Configured,
     /// What configuration lines do, shared by every device's sessions.
     effects: Arc<Effects>,
+    /// The devices that are up, which a device's own `ssh` reaches.
+    neighbours: Arc<Vec<Arc<Device>>>,
+    /// Each SSH password offered, by device name.
+    ssh_logins: Arc<Mutex<Vec<String>>>,
 }
 
 impl Handler {
@@ -101,6 +109,9 @@ impl server::Handler for Handler {
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if let Ok(mut l) = self.ssh_logins.lock() {
+            l.push(self.device.spec.name.clone());
+        }
         if !self.refuse && user == self.device.login.username && password == self.device.login.password {
             self.user = user.to_string();
             Ok(Auth::Accept)
@@ -110,7 +121,7 @@ impl server::Handler for Handler {
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
-        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects)).with_paged(Arc::clone(&self.paged));
+        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects)).with_paged(Arc::clone(&self.paged)).with_neighbours(Arc::clone(&self.neighbours));
         self.consoles.insert(channel.id(), Arc::new(Mutex::new(console)));
         reply.accept().await;
         Ok(())
@@ -196,6 +207,8 @@ pub struct Simulator {
     effects: Arc<Effects>,
     tasks: Vec<JoinHandle<()>>,
     listening: Vec<(String, SocketAddr)>,
+    telnet_logins: telnet::TelnetLogins,
+    ssh_logins: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Debug)]
@@ -218,6 +231,21 @@ impl std::error::Error for StartError {}
 impl From<LoadError> for StartError {
     fn from(e: LoadError) -> Self {
         StartError::Load(e)
+    }
+}
+
+/// Whether the client opened with an SSH version line: what an SSH client
+/// sends at once, and a telnet client never sends. A client that says
+/// nothing for a moment is waiting to be asked, as telnet does.
+async fn speaks_ssh(stream: &tokio::net::TcpStream) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut seen = [0u8; 4];
+    loop {
+        match tokio::time::timeout_at(deadline, stream.peek(&mut seen)).await {
+            Ok(Ok(n)) if n >= 4 => return &seen == b"SSH-",
+            Ok(Ok(n)) if n > 0 && b"SSH-".starts_with(&seen[..n]) => tokio::time::sleep(Duration::from_millis(10)).await,
+            _ => return false,
+        }
     }
 }
 
@@ -266,17 +294,22 @@ impl Simulator {
             Some(_) => Effects::under(network, &net, &network.effects()?)?,
             None => Effects::new(&net, &network.effects()?)?,
         });
-        let up: Vec<&Device> = net.devices.iter().filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name))).collect();
+        let up: Vec<Arc<Device>> = net.devices.iter().filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name))).map(|d| Arc::new(d.clone())).collect();
+        let neighbours = Arc::new(up.clone());
         let addresses: Vec<&str> = up.iter().map(|d| d.spec.address.as_str()).collect();
         let (port, listeners) = listen_on_all(&addresses, port).await?;
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let paged: Journal = Arc::new(Mutex::new(Vec::new()));
         let configured: Configured = Arc::new(Mutex::new(Vec::new()));
+        let telnet_logins: telnet::TelnetLogins = Arc::new(Mutex::new(Vec::new()));
+        let ssh_logins: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let shared = telnet::Shared { journal: Arc::clone(&journal), paged: Arc::clone(&paged), effects: Arc::clone(&effects), neighbours: Arc::clone(&neighbours), logins: Arc::clone(&telnet_logins), configured: Arc::clone(&configured) };
         let mut tasks = Vec::new();
         let mut listening = Vec::new();
-        for (device, listener) in up.into_iter().zip(listeners) {
+        for (device, listener) in up.iter().zip(listeners) {
             let address = format!("{}:{port}", device.spec.address);
             listening.push((device.spec.name.clone(), listener.local_addr().map_err(|e| StartError::Bind(address.clone(), e))?));
+            let refuse = scenario.is_some_and(|s| s.refuses_login(&device.spec.name));
             let config = Arc::new(server::Config {
                 inactivity_timeout: Some(Duration::from_secs(600)),
                 auth_rejection_time: Duration::from_millis(1),
@@ -285,30 +318,60 @@ impl Simulator {
                 ..Default::default()
             });
             let handler = Handler {
-                device: Arc::new(device.clone()),
-                refuse: scenario.is_some_and(|s| s.refuses_login(&device.spec.name)),
+                device: Arc::clone(device),
+                refuse,
                 journal: Arc::clone(&journal),
                 paged: Arc::clone(&paged),
                 user: String::new(),
                 consoles: HashMap::new(),
                 configured: Arc::clone(&configured),
                 effects: Arc::clone(&effects),
+                neighbours: Arc::clone(&neighbours),
+                ssh_logins: Arc::clone(&ssh_logins),
             };
+            let reach = device.spec.transport;
+            let device = Arc::clone(device);
+            let shared = shared.clone();
             tasks.push(tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let config = Arc::clone(&config);
                     let handler = handler.clone();
+                    let device = Arc::clone(&device);
+                    let shared = shared.clone();
                     tokio::spawn(async move {
-                        let _ = server::run_stream(config, stream, handler).await;
+                        // An SSH-only device is SSH, as it always was. One
+                        // that answers telnet tells the two apart by what
+                        // the client says first: an SSH client its version
+                        // line, a telnet client nothing.
+                        let ssh = reach == Reach::Ssh || speaks_ssh(&stream).await;
+                        match (ssh, reach) {
+                            (true, Reach::Ssh | Reach::Both) => {
+                                let _ = server::run_stream(config, stream, handler).await;
+                            }
+                            (false, Reach::Telnet | Reach::Both) => telnet::serve(stream, device, shared, refuse).await,
+                            // SSH to a device without it, as a closed port answers.
+                            _ => drop(stream),
+                        }
                     });
                 }
             }));
         }
-        Ok(Simulator { port, journal, paged, configured, effects, tasks, listening })
+        Ok(Simulator { port, journal, paged, configured, effects, tasks, listening, telnet_logins, ssh_logins })
     }
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The device, by name, of every SSH password offered so far, in order
+    /// (never the password).
+    pub fn ssh_logins(&self) -> Vec<String> {
+        self.ssh_logins.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    /// Every telnet connection made so far, and how far its login went.
+    pub fn telnet_logins(&self) -> Vec<TelnetLogin> {
+        self.telnet_logins.lock().map(|l| l.clone()).unwrap_or_default()
     }
 
     /// (device name, address and port) of every device answering.

@@ -74,11 +74,8 @@ impl<R: std::io::BufRead> Iterator for TextFsmIter<R> {
                     self.current_line = None;
                     if let Some(next_state) = maybe_next_state {
                         match next_state {
-                            NextState::Error(msg) => {
-                                return Some(Err(TextFsmError::StateError(format!(
-                                    "Error state reached! msg: {:?}",
-                                    msg
-                                ))));
+                            NextState::Error(msg, rule_line) => {
+                                return Some(Err(TextFsmError::ErrorAction(error_action_message(&msg, rule_line, &line))));
                             }
                             NextState::NamedState(name) => {
                                 if let Err(e) = self.fsm.set_curr_state(&name) {
@@ -93,11 +90,8 @@ impl<R: std::io::BufRead> Iterator for TextFsmIter<R> {
                     self.current_line = Some(line.clone());
                     if let Some(next_state) = maybe_next_state {
                         match next_state {
-                            NextState::Error(msg) => {
-                                return Some(Err(TextFsmError::StateError(format!(
-                                    "Error state reached! msg: {:?}",
-                                    msg
-                                ))));
+                            NextState::Error(msg, rule_line) => {
+                                return Some(Err(TextFsmError::ErrorAction(error_action_message(&msg, rule_line, &line))));
                             }
                             NextState::NamedState(name) => {
                                 if let Err(e) = self.fsm.set_curr_state(&name) {
@@ -338,11 +332,25 @@ pub enum RecordAction {
     Clearall,
 }
 
+/// CORELENS PATCH 4: what an `Error` action raises, worded as Python
+/// TextFSM's `TextFSMError` is: `Error: <message>. Rule Line: <n>. Input
+/// Line: <line>.` where the rule gives a message (quotes kept), `State
+/// Error raised. Rule Line: <n>. Input Line: <line>` where it gives none.
+fn error_action_message(msg: &Option<String>, rule_line: usize, input_line: &str) -> String {
+    match msg {
+        Some(m) if !m.is_empty() => format!("Error: {m}. Rule Line: {rule_line}. Input Line: {input_line}."),
+        _ => format!("State Error raised. Rule Line: {rule_line}. Input Line: {input_line}"),
+    }
+}
+
 /// Represents the next state or an error condition.
 #[derive(Debug, PartialEq, Clone)]
 pub enum NextState {
-    /// Transition to an error state with an optional message.
-    Error(Option<String>),
+    /// Transition to an error state with an optional message, and the
+    /// template line of the rule that raised it.
+    // CORELENS PATCH 4: the rule's line is kept, so the error reads as
+    // Python TextFSM words it (`error_action_message`).
+    Error(Option<String>, usize),
     /// Transition to a named state (e.g., 'Start', 'EOF').
     NamedState(String),
 }
@@ -471,7 +479,8 @@ impl TextFSMParser {
                             maybe_err_msg = Some(p.as_str().to_string());
                         }
                     }
-                    let next_state = NextState::Error(maybe_err_msg);
+                    let rule_line = pair.as_span().start_pos().line_col().0;
+                    let next_state = NextState::Error(maybe_err_msg, rule_line);
                     line_action = LineAction::Next(Some(next_state));
                 }
                 Rule::next_state => {
@@ -1271,11 +1280,8 @@ impl TextFSM {
                     ParseStatus::NextLine(maybe_next_state) => {
                         if let Some(next_state) = maybe_next_state {
                             match next_state {
-                                NextState::Error(maybe_msg) => {
-                                    return Err(TextFsmError::StateError(format!(
-                                        "Error state reached! msg: {:?}",
-                                        &maybe_msg
-                                    )));
+                                NextState::Error(maybe_msg, rule_line) => {
+                                    return Err(TextFsmError::ErrorAction(error_action_message(&maybe_msg, rule_line, aline)));
                                 }
                                 NextState::NamedState(name) => {
                                     self.set_curr_state(&name)?;
@@ -1287,11 +1293,8 @@ impl TextFSM {
                     ParseStatus::SameLine(maybe_next_state) => {
                         if let Some(next_state) = maybe_next_state {
                             match next_state {
-                                NextState::Error(maybe_msg) => {
-                                    return Err(TextFsmError::StateError(format!(
-                                        "Error state reached! msg: {:?}",
-                                        &maybe_msg
-                                    )));
+                                NextState::Error(maybe_msg, rule_line) => {
+                                    return Err(TextFsmError::ErrorAction(error_action_message(&maybe_msg, rule_line, aline)));
                                 }
                                 NextState::NamedState(name) => {
                                     self.set_curr_state(&name)?;

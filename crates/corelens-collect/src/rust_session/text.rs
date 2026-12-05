@@ -118,6 +118,16 @@ pub fn processed(arrived: &[u8], prompt: Option<&Regex>) -> String {
     trim_ascii_end(without_prompt.trim_start_matches('\n')).to_string()
 }
 
+/// A reply from a device that echoes a command twice (RouterOS), with the
+/// second echo taken off: its first line goes when there is a line after it
+/// and it holds the command, as scrapli_community's RouterOS driver does.
+pub fn without_second_echo(reply: &str, command: &str) -> String {
+    match reply.split_once('\n') {
+        Some((first, rest)) if first.contains(command) => rest.to_string(),
+        _ => reply.to_string(),
+    }
+}
+
 /// Whether `pattern` matches anywhere in `text`. A pattern that runs past
 /// its backtracking limit has not matched.
 pub fn found(pattern: &Regex, text: &str) -> bool {

@@ -1,0 +1,33 @@
+{
+  "vrfs": {
+    "default": {
+      "routeDistinguisher": "",
+      "protocols": {
+        "ipv4": {
+          "supported": true,
+          "protocolState": "up",
+          "routingState": "up"
+        },
+        "ipv6": {
+          "supported": true,
+          "protocolState": "up",
+          "routingState": "down"
+        }
+      },
+      "vrfState": "up",
+      "interfacesV4": [
+        "Ethernet48",
+        "Vlan10",
+        "Vlan20",
+        "Vlan99"
+      ],
+      "interfacesV6": [],
+      "interfaces": [
+        "Ethernet48",
+        "Vlan10",
+        "Vlan20",
+        "Vlan99"
+      ]
+    }
+  }
+}

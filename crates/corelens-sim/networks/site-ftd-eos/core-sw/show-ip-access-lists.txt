@@ -1,0 +1,5 @@
+IP Access List FINANCE-IN
+        10 permit tcp 10.50.20.0/24 host 10.100.0.30 eq https [match 1842 packets, 0:00:04 ago]
+        20 permit udp 10.50.20.0/24 host 10.100.0.10 eq domain [match 9311 packets, 0:00:01 ago]
+        30 deny ip 10.50.20.0/24 10.50.10.0/24 [match 12 packets, 2 days, 3:11:40 ago]
+        40 permit ip any any [match 220517 packets, 0:00:00 ago]

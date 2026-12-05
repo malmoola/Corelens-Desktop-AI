@@ -30,6 +30,12 @@ session:
     source: Corelens routeros dialect; RouterOS has no session-wide paging switch
   prompt_echo_twice:
     source: scrapli_community mikrotik_routeros sync_driver.send_command
+  return_char: "\r\n"
+  login:
+    # Console login options on the user name: no colours (c), a dumb
+    # terminal (e), no terminal detection (t), 511 columns, 4098 rows.
+    username_suffix: "+cet511w4098h"
+    source: scrapli_community mikrotik_routeros MikrotikRouterOSDriver (user name and comms_return_char); MikroTik console login documentation
 role_hint: []
 role_defaults: {}
 caps_probe: []

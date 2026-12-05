@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::*;
 
 const SECRET: &str = "FIXTURE-enable-secret";
+const PASSWORD: &str = "FIXTURE-login-password";
 
 /// A console that echoes what is typed, answers each line from a script,
 /// asks for the enable secret where it has one, pages where it pages and
@@ -36,7 +37,19 @@ struct Console {
     save_question: Option<String>,
     awaiting_save: bool,
     saved: Arc<Mutex<bool>>,
+    /// A login drawn in the shell: the user name and password it takes,
+    /// and which of the two it is asking for (`Some(0)`, `Some(1)`).
+    shell_login: Option<(String, String)>,
+    login_stage: Option<u8>,
+    /// A banner's question waiting for `a` (any other key ends the session).
+    awaiting_banner: bool,
+    pending_user: bool,
+    /// RouterOS: the line typed drawn again after its line end, and the
+    /// prompt drawn again after a carriage return.
+    echo_twice: bool,
     typed: Arc<Mutex<Vec<String>>>,
+    /// Every byte written to the console, as written.
+    raw_in: Arc<Mutex<Vec<u8>>>,
     pending: String,
     out: VecDeque<Vec<u8>>,
     closed: bool,
@@ -58,7 +71,13 @@ impl Console {
             save_question: None,
             awaiting_save: false,
             saved: Arc::default(),
+            shell_login: None,
+            login_stage: None,
+            awaiting_banner: false,
+            pending_user: false,
+            echo_twice: false,
             typed: Arc::default(),
+            raw_in: Arc::default(),
             pending: String::new(),
             out: VecDeque::new(),
             closed: false,
@@ -72,6 +91,25 @@ impl Console {
 
     fn typed(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.typed)
+    }
+
+    fn raw_in(&self) -> Arc<Mutex<Vec<u8>>> {
+        Arc::clone(&self.raw_in)
+    }
+
+    /// What the console prints before anything is typed.
+    fn greeting(mut self, text: &str) -> Console {
+        self.emit(text);
+        self
+    }
+
+    /// The prompt as it closes a reply.
+    fn final_prompt(&self) -> String {
+        if self.echo_twice {
+            format!("{0}\r{0}", self.prompt)
+        } else {
+            self.prompt.clone()
+        }
     }
 
     fn emit(&mut self, s: &str) {
@@ -89,14 +127,37 @@ impl Console {
             }
             _ => {
                 let text = if body.is_empty() { String::new() } else { lines.join("\r\n") + "\r\n" };
-                let prompt = self.prompt.clone();
+                let prompt = self.final_prompt();
                 self.emit(&format!("{text}{prompt}"));
             }
         }
     }
 
     fn line(&mut self, line: &str) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
         self.typed.lock().unwrap().push(line.to_string());
+        if let (Some(stage), Some((user, password))) = (self.login_stage, self.shell_login.clone()) {
+            self.emit("\r\n");
+            match stage {
+                0 => {
+                    self.typed.lock().unwrap().pop();
+                    self.typed.lock().unwrap().push(format!("user:{line}"));
+                    self.login_stage = Some(1);
+                    self.pending_user = line == user;
+                    self.emit("Password:");
+                }
+                _ if self.pending_user && line == password => {
+                    self.login_stage = None;
+                    let p = self.prompt.clone();
+                    self.emit(&p);
+                }
+                _ => {
+                    self.login_stage = Some(0);
+                    self.emit("User: ");
+                }
+            }
+            return;
+        }
         if self.awaiting_secret {
             self.awaiting_secret = false;
             if Some(line) == self.enable_secret.as_deref() {
@@ -110,6 +171,10 @@ impl Console {
             return;
         }
         self.emit("\r\n");
+        if self.echo_twice {
+            let again = format!("{}{line}\r\n", self.prompt);
+            self.emit(&again);
+        }
         if self.awaiting_save {
             self.awaiting_save = false;
             if line == "y" {
@@ -171,7 +236,19 @@ impl Link for Console {
         if self.closed {
             return Err("the console is closed".into());
         }
+        self.raw_in.lock().unwrap().extend_from_slice(bytes);
         for b in bytes {
+            if self.awaiting_banner {
+                self.awaiting_banner = false;
+                self.typed.lock().unwrap().push(format!("key:{}", char::from(*b)));
+                if *b == b'a' {
+                    let p = self.prompt.clone();
+                    self.emit(&format!("a\r\n{p}"));
+                } else {
+                    self.closed = true;
+                }
+                continue;
+            }
             if *b == b' ' && self.pending.is_empty() && (!self.pages.is_empty() || self.out.back().is_some_and(|o| o.ends_with(b" --More-- "))) {
                 // The pager's key: the marker wiped, the next page drawn.
                 let wipe = format!("{}{}{}", "\x08".repeat(10), " ".repeat(10), "\x08".repeat(10));
@@ -191,7 +268,7 @@ impl Link for Console {
                 continue;
             }
             self.pending.push(char::from(*b));
-            if !self.awaiting_secret {
+            if !self.awaiting_secret && self.login_stage != Some(1) {
                 self.out.push_back(vec![*b]);
             }
         }
@@ -213,15 +290,23 @@ fn live(spec: Value, console: Console) -> Live<Console> {
     let patterns = Arc::new(Patterns::default());
     let prompt = patterns.get("mi", &prompt_pattern(&spec)).unwrap();
     let answers_more = spec.pointer("/paging/answer_more").and_then(Value::as_bool).unwrap_or(false);
+    let prompt_text = prompt_pattern(&spec);
+    let line_end = line_end(&spec);
+    let echo_twice = spec.get("prompt_echo_twice").is_some_and(|v| !v.is_null());
     Live {
         host: "192.0.2.10".into(),
         os: "test".into(),
         device: console,
         spec,
         patterns,
+        prompt_text,
         prompt,
         answers_more,
         secret: Hidden::new(SECRET),
+        user: "sim".into(),
+        password: Hidden::new(PASSWORD),
+        line_end,
+        echo_twice,
         contexts: Vec::new(),
         context_kind: None,
         has_contexts: false,
@@ -688,17 +773,260 @@ async fn a_context_probe_the_allowlist_refuses_is_not_typed() {
     assert!(!typed(&t).iter().any(|l| l.contains("reload")));
 }
 
+// ------------------------------------------- irregular logins and banners
+//
+// Built from documentation, not from a device: AireOS's login in the shell
+// from scrapli_community's cisco_aireos driver (auth bypass) and netmiko's
+// cisco_wlc_ssh.py; RouterOS's doubled echo and its console login options
+// from scrapli_community's mikrotik_routeros driver and MikroTik's console
+// login documentation; Junos's context line from scrapli's JunosDriver
+// prompt and netmiko's juniper.py; FortiOS's banner question from
+// scrapli_community's FortinetFortiOSDriver and netmiko's fortinet_ssh.py.
+// Each console below draws what those describe; none was recorded.
+
+fn aireos_console(password: &str) -> Console {
+    let mut c = Console::new("(Cisco Controller) >").greeting("(Cisco Controller)\r\nUser: ");
+    c.shell_login = Some(("sim".into(), password.into()));
+    c.login_stage = Some(0);
+    c
+}
+
+/// `login` (AireOS, from documentation): the controller takes any SSH
+/// login and asks for the user name and the password again in its shell.
+/// Each is typed only once its question is shown, then the session goes on
+/// as any other: the prompt, then `config paging disable`.
+#[tokio::test]
+async fn aireos_logs_in_again_in_its_shell_built_from_documentation() {
+    let console = aireos_console(PASSWORD);
+    let t = console.typed();
+    let mut l = live(catalog_session("cisco_wlc_aireos"), console);
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["user:sim", PASSWORD, "config paging disable"]);
+    assert_eq!(l.get_prompt().await.unwrap(), "(Cisco Controller) >");
+}
+
+/// A controller that asks for the user name again after the password
+/// refused the login: `auth`, and nothing is tried a second time.
+#[tokio::test]
+async fn aireos_refusing_the_shell_login_is_auth_and_not_retried_built_from_documentation() {
+    let console = aireos_console("FIXTURE-another-password");
+    let t = console.typed();
+    let mut l = live(catalog_session("cisco_wlc_aireos"), console);
+    let e = l.prepare().await.unwrap_err();
+    assert_eq!(e.status(), "auth");
+    assert_eq!(said(&t), ["user:sim", PASSWORD]);
+    assert!(!e.message().contains(PASSWORD) && !format!("{e:?}").contains(PASSWORD));
+}
+
+/// A controller that shows its prompt straight away asks for nothing, and
+/// nothing of the login is typed.
+#[tokio::test]
+async fn aireos_showing_its_prompt_gets_no_shell_login_built_from_documentation() {
+    let console = Console::new("(Cisco Controller) >").greeting("(Cisco Controller) >");
+    let t = console.typed();
+    let mut l = live(catalog_session("cisco_wlc_aireos"), console);
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["config paging disable"]);
+}
+
+/// A user name that would end its line and type another is never typed.
+#[tokio::test]
+async fn a_shell_login_name_of_more_than_one_line_is_refused() {
+    let console = aireos_console(PASSWORD);
+    let t = console.typed();
+    let mut l = live(catalog_session("cisco_wlc_aireos"), console);
+    l.user = "sim\nreload".into();
+    assert_eq!(l.prepare().await.unwrap_err().status(), "auth");
+    assert!(said(&t).is_empty(), "{:?}", typed(&t));
+}
+
+/// `prompt_echo_twice` and `return_char` (RouterOS, from documentation):
+/// each line ends with a carriage return and a line feed; the device draws
+/// the command again after it and redraws its prompt, and the reply is the
+/// output alone, as scrapli_community's driver reads it.
+#[tokio::test]
+async fn routeros_echoes_twice_and_its_reply_is_the_output_alone_built_from_documentation() {
+    let mut console = Console::new("[sim@MikroTik] > ").reply("/system resource print", "                   uptime: 1d2h3m\n                  version: 7.12 (stable)\n            board-name: CHR");
+    console.echo_twice = true;
+    let raw = console.raw_in();
+    let mut l = live(catalog_session("mikrotik_routeros"), console);
+    let (out, failed) = l.send(&allowed("/system resource print"), Duration::from_secs(5), &[]).await.unwrap();
+    assert_eq!(out, "                   uptime: 1d2h3m\n                  version: 7.12 (stable)\n            board-name: CHR");
+    assert!(!failed);
+    assert_eq!(raw.lock().unwrap().as_slice(), b"/system resource print\r\n");
+}
+
+/// RouterOS's console options ride on the SSH login's user name, as
+/// scrapli_community's driver adds them; nothing but `+` and letters and
+/// digits may.
+#[test]
+fn routeros_login_options_ride_on_the_user_name_built_from_documentation() {
+    assert_eq!(catalog_session("mikrotik_routeros").pointer("/login/username_suffix").and_then(Value::as_str), Some("+cet511w4098h"));
+    assert!(is_login_option("+cet511w4098h"));
+    for bad in ["cet", "+", "+c t", "+c\n", "+c;reload"] {
+        assert!(!is_login_option(bad), "{bad:?}");
+    }
+    assert_eq!(line_end(&catalog_session("mikrotik_routeros")), "\r\n");
+    assert_eq!(line_end(&catalog_session("cisco_ios")), "\n");
+}
+
+/// `strip_context_lines` (Junos, from documentation): on a chassis with
+/// more than one routing engine or member, `{master:0}` is drawn on its
+/// own line above the prompt. The catalog's prompt takes it in, so it
+/// leaves the reply with the prompt, as scrapli's Junos prompt takes it.
+#[tokio::test]
+async fn junos_context_line_leaves_with_the_prompt_built_from_documentation() {
+    let console = Console::new("{master:0}\r\nsim@ACC-J1> ").reply("show version", "Hostname: ACC-J1\nModel: ex4300-48p\nJunos: 21.4R3-S5.4");
+    let mut l = live(catalog_session("juniper_junos"), console);
+    let (out, _) = l.send(&allowed("show version"), Duration::from_secs(5), &[]).await.unwrap();
+    assert_eq!(out, "Hostname: ACC-J1\nModel: ex4300-48p\nJunos: 21.4R3-S5.4");
+    assert_eq!(l.get_prompt().await.unwrap(), "{master:0}\nsim@ACC-J1>");
+}
+
+/// Every operational-mode line the catalog's `strip_context_lines` names
+/// is one the catalog's prompt takes in above the prompt, so none can be
+/// left in a reply. (`[edit]` is drawn only in configuration mode, which a
+/// reading session never enters.)
+#[test]
+fn every_junos_context_line_is_part_of_the_prompt() {
+    let spec = catalog_session("juniper_junos");
+    let strip = fancy_regex::Regex::new(&format!("(?m){}", spec.pointer("/strip_context_lines/pattern").and_then(Value::as_str).unwrap())).unwrap();
+    let prompt = Patterns::default().get("mi", &prompt_pattern(&spec)).unwrap();
+    for line in ["{master}", "{master:0}", "{backup:1}", "{line}", "{primary:0}", "{secondary:1}"] {
+        assert!(strip.is_match(line).unwrap(), "{line} is not a context line");
+        let shown = format!("{line}\nsim@ACC-J1> ");
+        let m = prompt.find(&shown).unwrap().unwrap_or_else(|| panic!("{line}: no prompt"));
+        assert_eq!(m.start(), 0, "{line} is not taken in with the prompt");
+    }
+}
+
+/// `banner` (FortiOS, from documentation): the post-login banner's
+/// question is answered with `a`, a key and no line, and only once it is
+/// shown; the session goes on at the prompt.
+#[tokio::test]
+async fn fortios_banner_question_is_answered_with_a_built_from_documentation() {
+    let mut console = Console::new("FGT-1 # ").greeting("\r\nThis is a simulated FortiGate.\r\n(Press 'a' to accept):");
+    console.awaiting_banner = true;
+    let t = console.typed();
+    let mut l = live(catalog_session("fortios"), console);
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["key:a", "get system status"]);
+    assert_eq!(l.get_prompt().await.unwrap(), "FGT-1 #");
+}
+
+/// A FortiGate that shows its prompt without a question gets no `a`,
+/// which would be the start of its first command.
+#[tokio::test]
+async fn no_banner_question_no_answer() {
+    let console = Console::new("FGT-1 # ").greeting("\r\nThis is a simulated FortiGate.\r\nFGT-1 # ");
+    let t = console.typed();
+    let mut l = live(catalog_session("fortios"), console);
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["get system status"]);
+}
+
+/// A banner with no answer (ProCurve's "Press any key to continue") gets
+/// a bare line end; an answer the vocabulary does not pass (PAN-OS's
+/// `yes`, given at the SSH login) is never typed in the shell.
+#[tokio::test]
+async fn a_banner_without_an_answer_gets_a_line_end_and_a_login_answer_is_not_typed() {
+    let console = Console::new("SW1# ").greeting("Press any key to continue");
+    let t = console.typed();
+    let mut l = live(catalog_session("aoss"), console);
+    l.answer_banner().await.unwrap();
+    assert_eq!(typed(&t), [""]);
+    let console = Console::new("sim@PA-1> ").greeting("Do you accept and acknowledge the statement above? (yes/no) : ");
+    let t = console.typed();
+    let mut l = live(catalog_session("panos"), console);
+    l.answer_banner().await.unwrap();
+    assert!(typed(&t).is_empty(), "{:?}", typed(&t));
+}
+
+/// `ansi`: colour and cursor codes are taken out of every chunk read, the
+/// prompt's and the reply's, as scrapli takes them out.
+#[tokio::test]
+async fn terminal_codes_are_taken_out_of_the_prompt_and_the_reply() {
+    let console = Console::new("\x1b[1;32mSW1\x1b[0m# ").reply("show interface brief", "\x1b[1mInterface\x1b[0m  Status\n1/1/1      \x1b[32mup\x1b[0m");
+    let mut l = live(ios(), console);
+    let (out, _) = l.send(&allowed("show interface brief"), Duration::from_secs(5), &[]).await.unwrap();
+    assert_eq!(out, "Interface  Status\n1/1/1      up");
+    assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
+}
+
 // --------------------------------------------------------- what is not carried
 
-/// Telnet, a hop and a login by key are answered `unsupported` before
-/// anything is contacted.
+/// A login by key is answered `unsupported`, an unknown transport and a
+/// hop that would start over telnet are refused, and a hop command other
+/// than the one its dialect spells for the next device is `refused`: each
+/// before anything is contacted.
 #[tokio::test]
-async fn what_the_rust_engine_does_not_carry_yet_is_unsupported() {
+async fn what_the_rust_engine_does_not_carry_is_refused_before_anything_is_contacted() {
     let mut s = RustSession::new(Arc::new(Engine::new("/nonexistent")));
     let auth = Auth { username: "u".into(), password: "FIXTURE-password".into(), enable: None, private_key: None };
-    let telnet = s.open_session("a", "192.0.2.1", 23, "cisco_ios", &auth, &ios(), 1000, 1000, None, "telnet", &[]).await;
-    assert_eq!(telnet.status, "unsupported");
     let keyed = Auth { private_key: Some("/nonexistent/key".into()), ..auth.clone() };
     assert_eq!(s.open_session("b", "192.0.2.1", 22, "cisco_ios", &keyed, &ios(), 1000, 1000, None, "ssh", &[]).await.status, "unsupported");
+    assert_eq!(s.open_session("c", "192.0.2.1", 22, "cisco_ios", &auth, &ios(), 1000, 1000, None, "carrier-pigeon", &[]).await.status, "error");
+    let hop = |cmd: &str| ViaHop { host: "192.0.2.2".into(), port: 22, known_host_key: None, hop_command: cmd.into() };
+    let through = [hop("ssh -l u 192.0.2.1")];
+    let telnet = s.open_session("d", "192.0.2.1", 23, "cisco_ios", &auth, &ios(), 1000, 1000, None, "telnet", &through).await;
+    assert_eq!((telnet.status.as_str(), telnet.error.as_deref()), ("error", Some("a hop starts with an SSH session")));
+    for forged in ["ssh -l u 192.0.2.1; reload", "ssh -l u 192.0.2.9", "telnet 192.0.2.1", "ssh -l other 192.0.2.1"] {
+        let r = s.open_session("e", "192.0.2.1", 22, "cisco_ios", &auth, &ios(), 1000, 1000, None, "ssh", &[hop(forged)]).await;
+        assert_eq!(r.status, "refused", "{forged:?}");
+    }
     assert!(s.sessions.is_empty());
+}
+
+/// Each of the four spellings a hop may send is known for what it is,
+/// and only for the next device and the login's own user.
+#[test]
+fn a_hop_command_is_one_of_the_four_spellings() {
+    for d in [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs] {
+        assert_eq!(dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.2"), Some(d));
+        assert_eq!(dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.3"), None);
+    }
+    assert_eq!(dialect_of("ssh -l sim -p 22 127.31.1.2", "sim", "127.31.1.2"), None);
+    assert_eq!(dialect_of("ssh -l sim 127.31.1.2;reload", "sim", "127.31.1.2;reload"), None, "an address that is not one is refused");
+}
+
+/// A device that sends what it was given, one chunk at a time, whatever
+/// is typed.
+struct Chunks(VecDeque<Vec<u8>>);
+
+impl Link for Chunks {
+    async fn send_bytes(&mut self, _bytes: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn next_bytes(&mut self, _wait: Duration) -> Received {
+        match self.0.pop_front() {
+            Some(d) => Received::Data(d),
+            None => Received::Quiet,
+        }
+    }
+
+    async fn close(self) {}
+}
+
+/// The first device of a hop that sends its banner in a packet of its
+/// own, a frame of `#` lines among it, before its prompt: the prompt it
+/// is left from is the line it draws last and leaves open, never a line
+/// of the banner, which would not tell its own prompt coming back from
+/// the far device's.
+#[tokio::test]
+async fn the_first_prompt_of_a_hop_is_never_a_banner_line() {
+    let banner = b"\r\n##########\r\n# lab #\r\n##########\r\nAuthorized access only\r\n".to_vec();
+    let mut jump = Chunks(VecDeque::from([banner, b"CORE-1#".to_vec()]));
+    let from = first_prompt(&mut jump, &Patterns::default(), Duration::from_secs(1)).await.unwrap();
+    assert_eq!(from, "CORE-1#");
+
+    // A banner line of marks alone that ends a packet, still open, is not
+    // taken either: a prompt names something.
+    let mut split = Chunks(VecDeque::from([b"\r\nWelcome\r\n##########".to_vec(), b"\r\nCORE-1#".to_vec()]));
+    let from = first_prompt(&mut split, &Patterns::default(), Duration::from_secs(1)).await.unwrap();
+    assert_eq!(from, "CORE-1#");
+
+    // A prompt alone is taken as it is drawn.
+    let mut plain = Chunks(VecDeque::from([b"\r\nCORE-1#".to_vec()]));
+    assert_eq!(first_prompt(&mut plain, &Patterns::default(), Duration::from_secs(1)).await.unwrap(), "CORE-1#");
 }

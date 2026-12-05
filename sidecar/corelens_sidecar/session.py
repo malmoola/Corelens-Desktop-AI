@@ -89,7 +89,10 @@ PLATFORMS = {
     "aoscx": "aruba_aoscx",
     "aoss": None,
     "cisco_asa": "cisco_asa",
-    "cisco_ftd": "cisco_ftd",
+    # An FTD (the ASA catalog's cisco_ftd variant): the generic driver with
+    # the catalog's bare `>` prompt, as the Rust engine opens it. scrapli's
+    # own FTD driver matches `^>` at the start of any line of a reply.
+    "cisco_ftd": None,
     "cisco_wlc_aireos": "cisco_aireos",
     "hpe_comware": "hp_comware",
     "huawei_vrp": "huawei_vrp",
@@ -251,6 +254,13 @@ class Session:
             # GenericDriver knows no privilege levels, so no auth_secondary.
             del common["auth_secondary"]
             prompt = (None if self.via else self.spec.get("prompt_pattern")) or r"^.*[>#$%\]]\s*$"
+            # A banner whose question waits for an answer (FortiOS) is read
+            # before anything is typed: the generic driver's own opening
+            # sends a line end to find the prompt, and any key but the
+            # answer ends the session there. The prompt is found after it.
+            self._banner_first = bool(not self.via and self._banner_question())
+            if self._banner_first:
+                common["on_open"] = None
             self.conn = GenericDriver(comms_prompt_pattern=prompt, **common)
             self.generic = True
         else:
@@ -427,14 +437,21 @@ class Session:
         r = self.conn.send_command(step, timeout_ops=timeout)
         return r.result
 
+    def _banner_question(self) -> bool:
+        banner = self.spec.get("banner")
+        return bool(banner and banner.get("answer") and banner.get("prompt"))
+
     def _generic_on_open(self) -> None:
         banner = self.spec.get("banner")
-        if banner and banner.get("answer") and banner.get("prompt"):
+        if self._banner_question():
             # FortiOS: a post-login banner waits for its answer. Typed only
             # when it is shown, or it would be the start of the first command.
             if banner["prompt"] in self._waiting(1.0):
                 self.conn.channel.write(banner["answer"])
                 time.sleep(0.5)
+            if getattr(self, "_banner_first", False):
+                # What the generic driver's opening would have done.
+                self.conn.get_prompt()
         elif banner:
             # ProCurve: "Press any key to continue" before the prompt (netmiko hp_procurve.py).
             self.conn.channel.send_return()

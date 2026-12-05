@@ -226,6 +226,35 @@ commands:
         assert_eq!(send_as(junos, "reader:junos_fbf", "show configuration firewall | display xml".into()), "show configuration firewall | display xml", "a reader's command is sent as written");
     }
 
+    /// An FTD answers the ASA catalog's fingerprint and is opened with the
+    /// catalog's FTD session, its bare `>` prompt and no `enable`; an ASA,
+    /// or a run that started from a known OS, with the catalog's own. The
+    /// engines are never given the variants themselves.
+    #[test]
+    fn an_ftd_is_opened_with_the_asa_catalog_s_ftd_session() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let catalogs = crate::load::load_dir(&dir).unwrap();
+        let asa = catalogs.iter().find(|c| c.os == "cisco_asa").unwrap();
+        let fp = regex::Regex::new(&format!("(?m){}", asa.fingerprint.as_ref().unwrap().match_regex)).unwrap();
+        let ftd = "-------------------[ FTD-1 ]--------------------\nModel                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)\n";
+        assert!(fp.is_match(ftd) && fp.is_match("Cisco Firepower Threat Defense for VMware v7.4"));
+        let (os, spec) = asa.session_spec_for(ftd);
+        assert_eq!(os, "cisco_ftd");
+        assert_eq!(spec["prompt_pattern"], r"^>\s?$");
+        assert!(spec.get("privilege_levels").is_none_or(|l| l.as_object().is_some_and(|o| o.is_empty())) && spec.get("default_privilege").is_none_or(|d| d.is_null()));
+        assert_eq!(spec["paging"]["answer_more"], true, "no paging command is sent to an FTD");
+        let (os, spec) = asa.session_spec_for("Cisco Adaptive Security Appliance Software Version 9.16(4)57\nHardware:   ASA5516");
+        assert_eq!(os, "cisco_asa");
+        assert_eq!(spec["default_privilege"], "privilege_exec");
+        assert!(spec.get("variants").is_none());
+        assert_eq!(asa.session_spec_for("").0, "cisco_asa");
+        // A run from a hint names the form itself.
+        assert!(asa.answers_to("cisco_ftd") && asa.answers_to("cisco_asa") && !asa.answers_to("fortios"));
+        assert_eq!(asa.session_spec_as("cisco_ftd").1["prompt_pattern"], r"^>\s?$");
+        assert_eq!(asa.session_spec_as("cisco_asa").1["default_privilege"], "privilege_exec");
+        assert!(crate::load::problems(asa, None).is_empty(), "{:?}", crate::load::problems(asa, None));
+    }
+
     #[test]
     fn a_device_without_contexts_runs_its_per_context_commands_once() {
         let catalog = load_str(r#"

@@ -63,6 +63,14 @@ pub struct Console {
     typed: Vec<String>,
     /// A command asked something and the next line is its answer.
     awaiting: Option<Awaiting>,
+    /// The network's other devices, which this one's own `ssh` reaches.
+    neighbours: Arc<Vec<Arc<Device>>>,
+    /// The device an `ssh` typed here is asking the password for, and the
+    /// user name it was given.
+    hop_to: Option<(Arc<Device>, String)>,
+    /// The session on another device this one's `ssh` landed on: every
+    /// byte goes to it until it ends.
+    hop: Option<Box<Console>>,
 }
 
 /// The question a command asked before it finishes.
@@ -79,6 +87,21 @@ const REPLACE_QUESTION: &str = "This will apply all necessary additions and dele
 /// What a FortiGate with `post-login-banner` enabled asks after its banner.
 /// From Fortinet's administration guide; not checked against a device.
 const BANNER_QUESTION: &str = "(Press 'a' to accept):";
+
+/// The user and the address of an `ssh` to another device, in the forms
+/// the device's own client takes: FortiOS's `execute ssh user@host`; on
+/// the others `ssh -l user host` and `ssh user@host`.
+fn hop_command(p: Platform, command: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let at = |t: &str| t.split_once('@').filter(|(u, h)| !u.is_empty() && !h.is_empty()).map(|(u, h)| (u.to_string(), h.to_string()));
+    match (p, words.as_slice()) {
+        (Platform::Fortios, ["execute", "ssh", target]) => at(target),
+        (Platform::Fortios, _) => None,
+        (_, ["ssh", "-l", user, host]) => Some((user.to_string(), host.to_string())),
+        (_, ["ssh", target]) => at(target),
+        _ => None,
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -156,7 +179,18 @@ impl Console {
             effects: Arc::new(Effects::none()),
             typed: Vec::new(),
             awaiting: None,
+            neighbours: Arc::new(Vec::new()),
+            hop_to: None,
+            hop: None,
         }
+    }
+
+    /// The devices this one's own `ssh` reaches: the network's devices that
+    /// are up. Through it a session reaches another device as an engineer
+    /// at this one's prompt would.
+    pub fn with_neighbours(mut self, neighbours: Arc<Vec<Arc<Device>>>) -> Console {
+        self.neighbours = neighbours;
+        self
     }
 
     /// The session answers with `effects` laid over the recorded replies,
@@ -217,8 +251,24 @@ impl Console {
         self.closed
     }
 
+    /// Whether the line being typed is a password, which is not echoed.
+    fn secret_line(&self) -> bool {
+        self.awaiting_enable || self.hop_to.is_some()
+    }
+
     /// Bytes from the client; the reply to every whole line among them.
     pub fn input(&mut self, data: &[u8]) -> Vec<u8> {
+        // Through to the device this one's `ssh` landed on, until that
+        // session ends and this device's prompt is drawn again.
+        if let Some(inner) = self.hop.as_mut() {
+            let mut out = inner.input(data);
+            if inner.is_closed() {
+                let address = inner.device.spec.address.clone();
+                self.hop = None;
+                out.extend(format!("\r\nConnection to {address} closed by foreign host.\r\n{}", self.prompt()).into_bytes());
+            }
+            return out;
+        }
         let mut out = Vec::new();
         for &b in data {
             if self.closed {
@@ -249,7 +299,7 @@ impl Console {
                 // Backspace and delete take back the last character.
                 0x08 | 0x7f => {
                     self.after_cr = false;
-                    if self.line.pop().is_some() && !self.awaiting_enable {
+                    if self.line.pop().is_some() && !self.secret_line() {
                         out.extend_from_slice(b"\x08 \x08");
                     }
                 }
@@ -259,7 +309,7 @@ impl Console {
                     // A terminal echoes what is typed as it is typed (scrapli
                     // waits for the echo before it sends the return); a
                     // password is not echoed.
-                    if !self.awaiting_enable {
+                    if !self.secret_line() {
                         out.push(b);
                     }
                 }
@@ -280,6 +330,20 @@ impl Console {
             let refusal = if self.platform() == Platform::CiscoAsa { "Invalid password" } else { "% Access denied" };
             return format!("\r\n{refusal}\r\n\r\n{}", self.prompt()).into_bytes();
         }
+        if let Some((device, user)) = self.hop_to.take() {
+            // The password is not echoed, and is the far device's own login.
+            if user == device.login.username && line == device.login.password {
+                let mut inner = Console::new(Arc::clone(&device), &user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects)).with_neighbours(Arc::clone(&self.neighbours));
+                if let Some(paged) = &self.paged {
+                    inner = inner.with_paged(Arc::clone(paged));
+                }
+                let mut out = b"\r\n".to_vec();
+                out.extend(inner.greeting());
+                self.hop = Some(Box::new(inner));
+                return out;
+            }
+            return format!("\r\n% Authentication failed\r\n\r\n{}", self.prompt()).into_bytes();
+        }
         if let Some(waiting) = self.awaiting.take() {
             let body = self.answered(waiting, line.trim());
             return format!("\r\n{}{}", crlf(&body), self.prompt()).into_bytes();
@@ -294,7 +358,7 @@ impl Console {
         if self.closed {
             return echo.into_bytes();
         }
-        if self.awaiting_enable {
+        if self.awaiting_enable || self.hop_to.is_some() {
             return format!("{echo}Password: ").into_bytes();
         }
         if self.awaiting.is_some() {
@@ -397,12 +461,34 @@ impl Console {
         }
     }
 
+    /// `ssh` typed at this device's prompt, in the form its platform
+    /// takes: the far device's password is asked for next, or the client
+    /// says why it cannot connect, in the words a Cisco client uses.
+    fn start_hop(&mut self, command: &str, user: &str, address: &str) -> String {
+        let Some(device) = self.neighbours.iter().find(|d| d.spec.address == address || d.spec.name == address).cloned() else {
+            self.record(command, false);
+            return "% Connection timed out; remote host not responding".into();
+        };
+        if !device.spec.transport.ssh() {
+            self.record(command, false);
+            return "% Connection refused by remote host".into();
+        }
+        self.record(command, true);
+        self.hop_to = Some((device, user.to_string()));
+        String::new()
+    }
+
     /// The reply to one command, and any change of mode it makes.
     fn answer(&mut self, command: &str) -> String {
         let p = self.platform();
         if p.is_logout(command) && !matches!(self.mode, Mode::Config(_)) {
             self.closed = true;
             return String::new();
+        }
+        if !matches!(self.mode, Mode::Config(_)) {
+            if let Some((user, address)) = hop_command(p, command) {
+                return self.start_hop(command, &user, &address);
+            }
         }
         if p.escalates(command) {
             if self.mode == Mode::Exec {
@@ -723,6 +809,7 @@ mod tests {
                 login_banner: None,
                 banner_accept: false,
                 contexts: Vec::new(),
+                transport: Default::default(),
             },
             login: Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()) },
             replies,
@@ -1028,5 +1115,42 @@ mod tests {
         let (mut c, _) = console(Platform::CiscoIos, true);
         said(&mut c, "exit\n");
         assert!(c.is_closed());
+    }
+
+    /// `ssh -l user host` at one device's prompt reaches another of the
+    /// network's devices as its own client would: the far device's
+    /// password asked for and not echoed, its prompt drawn and its replies
+    /// given, and `exit` there returns to the first device's prompt.
+    #[test]
+    fn ssh_at_the_prompt_reaches_another_device() {
+        let near = device(Platform::CiscoIos, true);
+        let mut far = (*device(Platform::CiscoIos, true)).clone();
+        far.spec.name = "FAR".into();
+        far.spec.address = "127.31.0.2".into();
+        far.replies.insert("show-version".into(), "Far OS 2.0".into());
+        let mut telnet_only = far.clone();
+        telnet_only.spec.name = "OLD".into();
+        telnet_only.spec.address = "127.31.0.3".into();
+        telnet_only.spec.transport = crate::network::Reach::Telnet;
+        let neighbours = Arc::new(vec![Arc::clone(&near), Arc::new(far), Arc::new(telnet_only)]);
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        let mut c = Console::new(near, "u", Arc::clone(&journal)).with_neighbours(neighbours);
+        c.greeting();
+        assert!(said(&mut c, "ssh -l u 127.31.0.2\n").ends_with("Password: "));
+        let landed = said(&mut c, "p\n");
+        assert_eq!(landed, "\r\n\r\nFAR#", "the password is not echoed and the far prompt is drawn");
+        assert!(said(&mut c, "show version\n").contains("Far OS 2.0"));
+        let back = said(&mut c, "exit\n");
+        assert!(back.contains("closed by foreign host") && back.ends_with("SW#"), "{back:?}");
+        assert!(!c.is_closed());
+        assert!(said(&mut c, "show version\n").contains("Fake OS 1.0"));
+        // The far device's journal entry names it.
+        assert!(journal.lock().unwrap().iter().any(|a| a.device == "FAR" && a.command == "show version"));
+        // A wrong password, an address nobody answers on, and a device that answers only telnet.
+        said(&mut c, "ssh u@127.31.0.2\n");
+        assert!(said(&mut c, "wrong\n").contains("% Authentication failed"));
+        assert!(said(&mut c, "ssh -l u 127.31.0.99\n").contains("Connection timed out"));
+        assert!(said(&mut c, "ssh -l u 127.31.0.3\n").contains("Connection refused"));
+        assert!(!c.is_closed());
     }
 }

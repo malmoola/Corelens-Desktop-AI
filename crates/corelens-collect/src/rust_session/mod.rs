@@ -13,9 +13,22 @@
 //! - **The host key first.** The key the device presents is checked against
 //!   the one remembered before any credential is sent; a different key is
 //!   the status `host_key`, never `error`, and nothing is typed.
+//! - **A login in the shell** (`login`): where the device asks for a user
+//!   name and a password after the SSH login (AireOS), each is typed when
+//!   its question is shown; `login.username_suffix` is added to the SSH
+//!   login's user name (RouterOS's console options).
+//! - **The banner answer** (`banner`): the answer typed only when the
+//!   banner's question is shown (FortiOS's post-login banner), or a line
+//!   end where the catalog gives no answer (ProCurve's "any key").
 //! - **The prompt** is the catalog's `prompt_pattern`, or its privilege
 //!   levels' patterns together, compiled once and kept by the engine
-//!   (`Patterns`) for every session after.
+//!   (`Patterns`) for every session after. Junos's `{master:0}` line above
+//!   the prompt is part of its pattern, and taken out with it
+//!   (`strip_context_lines`). With `prompt_echo_twice` (RouterOS) a reply
+//!   ends at the prompt drawn twice and the second echo of the command is
+//!   taken out of it. `return_char` is the line end the device wants.
+//! - **Terminal codes** are taken out of every chunk read, as scrapli
+//!   takes them out (`ansi`).
 //! - **Privilege**: the level the prompt shows, and `escalate` (with the
 //!   secret when `escalate_auth` and the device asks for it) to reach
 //!   `default_privilege`.
@@ -34,8 +47,30 @@
 //! inside the step vocabulary, the secret only as `Hidden`. Nothing here
 //! writes a log line; the replies carry no secret.
 //!
-//! Not carried yet, and answered `unsupported` so the caller says so:
-//! telnet, hops, and a login by key.
+//! How the device is reached is the caller's to say (`run.rs` decides it
+//! per its policy, never this engine):
+//!
+//! - **`ssh`**: russh's own algorithms only.
+//! - **`ssh_legacy`**: the older algorithms `network_device_algorithms`
+//!   adds after the modern ones, for a device a person allowed them for.
+//!   Never chosen here. The algorithms agreed are in the open reply
+//!   (`ssh_algorithms`), for the run's log.
+//! - **`telnet`**: `TelnetDevice`, in clear text, with no host key; asked
+//!   for only where the person allowed telnet for the device.
+//! - **Through other devices** (`via`): an SSH session to the first, whose
+//!   host key is checked as any other before a credential is sent, then
+//!   each device's own `ssh` to the next (`Device::hop_from`, the classic
+//!   crawler's hop). Each hop command must be exactly the one its dialect
+//!   spells for the next device, or nothing is contacted.
+//!
+//! **Patience.** The device's SSH banner and key exchange, the session
+//! channel and the shell's answer are each waited for as long as the login
+//! is, never under thirty seconds, and never longer: a management plane
+//! slow to send its banner is still reached, and one that answers the
+//! handshake and then nothing is given up on.
+//!
+//! Not carried yet, and answered `unsupported` so the caller says so: a
+//! login by key.
 
 pub mod text;
 pub mod wire;
@@ -52,7 +87,9 @@ use std::time::{Duration, Instant};
 
 use corelens_catalog::textfsm::Engine;
 use corelens_discover::hostkeys::{host_id, HostKeyStore};
-use corelens_discover::ssh::{Credentials, Device, Received, Secret, SshError, SshOptions};
+use corelens_discover::hop::HopDialect;
+use corelens_discover::ssh::{Credentials, Device, Handshake, Received, Secret, SshError, SshOptions};
+use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
 use serde_json::{json, Value};
 
@@ -60,7 +97,7 @@ use crate::run::ViaHop;
 use crate::session::{check, Allowed, CollectorSession, StartSession};
 use crate::sidecar::{Auth, Reply, SidecarError};
 use text::{Paged, PagedReply};
-use wire::{Hidden, Out, SessionStep};
+use wire::{Hidden, LoginName, Out, SessionStep};
 
 /// The prompt for a session whose catalog names none: anything that ends
 /// as a CLI prompt does.
@@ -71,6 +108,12 @@ const STEP_WAIT: Duration = Duration::from_secs(15);
 const PROMPT_WAIT: Duration = Duration::from_secs(30);
 /// How long a closing step waits for the device to ask its question.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
+/// How long the session looks for a banner's question once logged in, as
+/// the sidecar does.
+const BANNER_WAIT: Duration = Duration::from_secs(1);
+/// The least the SSH banner, the channel and the shell are waited for,
+/// however short the login's own wait.
+pub const PATIENCE: Duration = Duration::from_secs(30);
 /// The most a reply may grow to before it is given up on.
 const MAX_REPLY_BYTES: usize = corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES;
 
@@ -186,6 +229,23 @@ fn prompt_pattern(spec: &Value) -> String {
     levels.iter().map(|l| format!("(?:{})", l.pattern)).collect::<Vec<_>>().join("|")
 }
 
+/// `return_char`: a carriage return and a line feed, or a carriage
+/// return, where the catalog says the device wants one; a line feed
+/// otherwise.
+fn line_end(spec: &Value) -> &'static str {
+    match spec.get("return_char").and_then(Value::as_str) {
+        Some("\r\n") => "\r\n",
+        Some("\r") => "\r",
+        _ => "\n",
+    }
+}
+
+/// A suffix the SSH login's user name may carry: `+` and letters and
+/// digits, as RouterOS's console options are written, and nothing else.
+fn is_login_option(suffix: &str) -> bool {
+    suffix.strip_prefix('+').is_some_and(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// `{vdom}`, `{vsys}`, `{ctx}` and the rest filled with `name`.
 fn fill(step: &str, name: &str, kind: &str) -> String {
     let mut out = step.replace(&format!("{{{kind}}}"), name);
@@ -222,16 +282,132 @@ impl Link for Device {
     }
 }
 
+/// What a session runs over: an SSH shell, or telnet.
+pub enum Carrier {
+    Ssh(Box<Device>),
+    Telnet(Box<TelnetDevice>),
+}
+
+impl Link for Carrier {
+    async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match self {
+            Carrier::Ssh(d) => Device::send_bytes(d, bytes).await.map_err(|e| e.to_string()),
+            Carrier::Telnet(t) => t.send_bytes(bytes).await.map_err(|e| e.to_string()),
+        }
+    }
+
+    async fn next_bytes(&mut self, wait: Duration) -> Received {
+        match self {
+            Carrier::Ssh(d) => Device::next_bytes(d, wait).await,
+            Carrier::Telnet(t) => t.next_bytes(wait).await,
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            Carrier::Ssh(d) => Device::close(*d).await,
+            Carrier::Telnet(t) => (*t).close().await,
+        }
+    }
+}
+
+/// The dialect whose spelling of `ssh` to `next` as `user` is exactly
+/// `command`: a hop command is one of the four forms the classic crawler
+/// builds, with a user and an address it may type, or nothing is sent.
+fn dialect_of(command: &str, user: &str, next: &str) -> Option<HopDialect> {
+    corelens_discover::hop::check_words(user, next).ok()?;
+    [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs].into_iter().find(|d| d.ssh_command(user, next) == command)
+}
+
+/// The line still open at the end of `arrived`, where it ends as a CLI
+/// prompt does and names something. Only that line: a banner's lines
+/// before it end in the same marks (`##########`) and are not the prompt.
+fn open_prompt_line(loose: &Regex, arrived: &[u8]) -> Option<String> {
+    let open = arrived.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+    let line = String::from_utf8_lossy(open);
+    let line = line.trim();
+    let names = line.chars().any(char::is_alphanumeric);
+    (names && text::found(loose, line)).then(|| line.to_string())
+}
+
+/// The prompt line a device draws when a line is ended, before anything
+/// is known of it: the line it leaves open, ended as a CLI prompt is.
+async fn first_prompt<L: Link>(device: &mut L, patterns: &Patterns, wait: Duration) -> Result<String, Trouble> {
+    let loose = patterns.get("mi", LOOSE_PROMPT).map_err(Trouble::Failed)?;
+    let deadline = Instant::now() + wait;
+    device.send_bytes(b"\n").await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?;
+    let mut buf = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match device.next_bytes(left).await {
+            Received::Data(d) => buf.extend(text::chunk(&d)),
+            Received::Quiet => return Err(Trouble::Timeout("no prompt from the first device to go through".into())),
+            Received::Closed => return Err(Trouble::Closed("the first device to go through closed the session".into())),
+        }
+        if let Some(prompt) = open_prompt_line(&loose, &buf) {
+            return Ok(prompt);
+        }
+        if buf.len() > MAX_REPLY_BYTES {
+            return Err(Trouble::Failed("no prompt from the first device to go through".into()));
+        }
+    }
+}
+
+/// An SSH failure as the open reply's status and words.
+fn ssh_failure(e: SshError) -> (&'static str, String) {
+    match e {
+        SshError::HostKeyChanged(why) => ("host_key", format!("{why} Nothing was sent.")),
+        e @ SshError::AuthFailed { .. } => ("auth", e.to_string()),
+        e @ (SshError::ConnectTimeout { .. } | SshError::AuthTimeout { .. } | SshError::Unanswered { .. }) => ("timeout", e.to_string()),
+        e => ("error", e.to_string()),
+    }
+}
+
+/// The setting that allows the older SSH algorithms for a device, as the
+/// discovery form names it.
+pub const OLDER_SSH_SETTING: &str = "Older SSH algorithms for these devices only";
+
+/// The open reply for an SSH session to `host` that could not be opened.
+/// A device that agreed on no algorithm offered is said as that, and
+/// marked `ssh_no_common_algorithm`: an SSH server answered, so it is no
+/// reason to try telnet, and without the older algorithms the reply names
+/// the setting that may reach it.
+fn ssh_refused(session: &str, host: &str, legacy: bool, e: SshError) -> Reply {
+    let mut extra = HashMap::new();
+    let (status, why) = if e.no_common_algorithm() {
+        extra.insert("ssh_no_common_algorithm".into(), json!(true));
+        let why = if legacy {
+            format!("{host} answered SSH but agreed on none of the algorithms offered, those allowed for it included: {e}")
+        } else {
+            format!("{host} answered SSH but agreed on none of the algorithms offered; it may need its address in \"{OLDER_SSH_SETTING}\": {e}")
+        };
+        ("error", why)
+    } else {
+        ssh_failure(e)
+    };
+    Reply { id: Value::Null, status: status.into(), session: Some(session.into()), error: Some(why), extra, ..Default::default() }
+}
+
 /// One open session on one device.
-struct Live<L: Link = Device> {
+struct Live<L: Link = Carrier> {
     host: String,
     os: String,
     device: L,
     spec: Value,
     patterns: Arc<Patterns>,
     prompt: Arc<Regex>,
+    /// The prompt's pattern as the catalog gives it.
+    prompt_text: String,
     answers_more: bool,
+    /// The secret a privilege level asks for.
     secret: Hidden,
+    /// The login, for a device that asks for it again in its shell.
+    user: String,
+    password: Hidden,
+    /// What ends a line: `return_char`, or a line feed.
+    line_end: &'static str,
+    /// RouterOS draws the prompt and the command twice (`prompt_echo_twice`).
+    echo_twice: bool,
     contexts: Vec<String>,
     context_kind: Option<String>,
     has_contexts: bool,
@@ -244,7 +420,11 @@ struct Live<L: Link = Device> {
 
 impl<L: Link> Live<L> {
     async fn write(&mut self, out: Out<'_>) -> Result<(), Trouble> {
-        self.device.send_bytes(&out.bytes()).await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
+        let bytes = match out {
+            Out::Return => self.line_end.as_bytes().to_vec(),
+            other => other.bytes(),
+        };
+        self.device.send_bytes(&bytes).await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
     }
 
     /// The next chunk, as scrapli reads one, before `deadline`.
@@ -287,15 +467,38 @@ impl<L: Link> Live<L> {
     }
 
     /// Write `out`, wait for its echo, end the line and read to the
-    /// prompt: scrapli's `send_input`. The reply, processed.
+    /// prompt: scrapli's `send_input`. The reply, processed. Where the
+    /// device echoes twice (RouterOS), the reply ends at the prompt drawn
+    /// twice, and the second echo is taken off its first line, as
+    /// scrapli_community's RouterOS driver reads one.
     async fn send_input(&mut self, out: Out<'_>, echo: &str, wait: Duration) -> Result<String, Trouble> {
         let deadline = Instant::now() + wait;
         self.write(out).await?;
         self.read_until_input(echo, deadline).await?;
         self.write(Out::Return).await?;
-        let prompt = Arc::clone(&self.prompt);
+        let prompt = if self.echo_twice { self.patterns.get("mi", &format!("{0}.*{0}", self.prompt_text)).map_err(Trouble::Failed)? } else { Arc::clone(&self.prompt) };
         let buf = self.read_until(std::slice::from_ref(&prompt), deadline, &format!("{echo:?}")).await?;
-        Ok(text::processed(&buf, Some(&prompt)))
+        let reply = text::processed(&buf, Some(&prompt));
+        Ok(if self.echo_twice { text::without_second_echo(&reply, echo) } else { reply })
+    }
+
+    /// What arrives until one of `questions` is in it (its index) or the
+    /// prompt is drawn (`None`), before `deadline`.
+    async fn question_or_prompt(&mut self, questions: &[&str], deadline: Instant, what: &str) -> Result<Option<usize>, Trouble> {
+        let mut buf = Vec::new();
+        loop {
+            buf.extend(self.chunk(deadline, what).await?);
+            let seen = String::from_utf8_lossy(&buf);
+            if let Some(i) = questions.iter().position(|q| seen.contains(q)) {
+                return Ok(Some(i));
+            }
+            if text::found(&self.prompt, &text::search_window(&buf)) {
+                return Ok(None);
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return Err(Trouble::Failed(format!("neither a question nor a prompt came during {what}")));
+            }
+        }
     }
 
     /// The prompt the device draws when a line is ended.
@@ -560,10 +763,63 @@ impl<L: Link> Live<L> {
         Ok(Some(name))
     }
 
+    // ---------------------------------------------------------------- login
+
+    /// `login`: a device that asks again for the user name and the
+    /// password once the SSH session is up (AireOS answers any SSH login
+    /// and draws `User:` in its shell). Each is typed only when its
+    /// question is shown; a device that shows its prompt instead asked for
+    /// nothing. A user name asked for again after the password is a refused
+    /// login, and none is tried again.
+    async fn shell_login(&mut self) -> Result<(), Trouble> {
+        let login = self.spec.get("login").cloned().unwrap_or(Value::Null);
+        let (Some(user_q), Some(pass_q)) = (login.get("username_prompt").and_then(text_of), login.get("password_prompt").and_then(text_of)) else { return Ok(()) };
+        let deadline = Instant::now() + PROMPT_WAIT;
+        if self.question_or_prompt(&[&user_q], deadline, "the login").await?.is_none() {
+            return Ok(());
+        }
+        let user = LoginName::new(&self.user).map_err(Trouble::Auth)?;
+        self.write(Out::User(&user)).await?;
+        self.write(Out::Return).await?;
+        if self.question_or_prompt(&[&pass_q], deadline, "the login").await?.is_none() {
+            return Ok(());
+        }
+        let password = self.password.clone();
+        self.write(Out::Secret(&password)).await?;
+        self.write(Out::Return).await?;
+        match self.question_or_prompt(&[&user_q], deadline, "the login").await? {
+            Some(_) => Err(Trouble::Auth(format!("{} did not accept the login", self.host))),
+            None => Ok(()),
+        }
+    }
+
+    /// `banner`: FortiOS's post-login banner waits for its answer before
+    /// the prompt. The answer is typed only when the question is shown
+    /// within a second, or it would be the start of the first command.
+    /// A banner with no answer (ProCurve's "Press any key to continue")
+    /// gets a line end. An answer the session vocabulary does not pass is
+    /// not one typed in the shell (PAN-OS's is given to the SSH login) and
+    /// is never typed here.
+    async fn answer_banner(&mut self) -> Result<(), Trouble> {
+        let Some(banner) = self.spec.get("banner").filter(|b| b.is_object()).cloned() else { return Ok(()) };
+        let (Some(question), Some(answer)) = (banner.get("prompt").and_then(text_of), banner.get("answer").and_then(text_of)) else {
+            return self.write(Out::Return).await;
+        };
+        let Ok(answer) = SessionStep::new(&answer) else { return Ok(()) };
+        match self.question_or_prompt(&[&question], Instant::now() + BANNER_WAIT, "the banner").await {
+            Ok(Some(_)) => self.write(Out::Step(&answer)).await,
+            Ok(None) | Err(Trouble::Timeout(_)) => Ok(()),
+            Err(t) => Err(t),
+        }
+    }
+
     // ------------------------------------------------------------ lifecycle
 
-    /// Everything after the login: privilege, paging, contexts.
+    /// Everything after the SSH login: a login in the shell, the banner,
+    /// privilege, paging, contexts.
     async fn prepare(&mut self) -> Result<(), Trouble> {
+        self.shell_login().await?;
+        self.answer_banner().await?;
         if self.os == "generic" {
             // The pass that recognises a device knows nothing of it yet;
             // most CLIs take this and the rest answer with an error, which
@@ -641,11 +897,21 @@ pub struct RustSession {
     sessions: HashMap<String, Live>,
     patterns: Arc<Patterns>,
     templates: Arc<Engine>,
+    /// The least the SSH banner, the channel and the shell are waited for.
+    patience: Duration,
 }
 
 impl RustSession {
     pub fn new(templates: Arc<Engine>) -> RustSession {
-        RustSession { sessions: HashMap::new(), patterns: Arc::new(Patterns::default()), templates }
+        RustSession { sessions: HashMap::new(), patterns: Arc::new(Patterns::default()), templates, patience: PATIENCE }
+    }
+
+    /// The same engine waiting at least `patience`, rather than
+    /// [`PATIENCE`], for a banner, a channel or a shell: for a test that
+    /// cannot wait thirty seconds for a device that never answers.
+    pub fn with_patience(mut self, patience: Duration) -> RustSession {
+        self.patience = patience;
+        self
     }
 
     /// The patterns this engine's sessions have compiled.
@@ -676,37 +942,119 @@ impl RustSession {
         if self.sessions.contains_key(session) {
             return answer("error", "session already open".into());
         }
-        if transport != "ssh" {
-            return answer("unsupported", format!("the Rust session engine does not carry {transport} yet"));
-        }
-        if !via.is_empty() {
-            return answer("unsupported", "the Rust session engine does not go through another device yet".into());
+        // `ssh`, `ssh_legacy` (the older algorithms too) or `telnet`: the
+        // caller's choice, by its policy. Nothing here falls back to another.
+        let legacy = match transport {
+            "ssh" => Some(false),
+            "ssh_legacy" => Some(true),
+            "telnet" => None,
+            other => return answer("error", format!("unknown transport {other:?}")),
+        };
+        if legacy.is_none() && !via.is_empty() {
+            return answer("error", "a hop starts with an SSH session".into());
         }
         if auth.private_key.as_deref().is_some_and(|k| !k.is_empty()) {
             return answer("unsupported", "the Rust session engine does not log in with a key yet".into());
         }
-        let prompt = match self.patterns.get("mi", &prompt_pattern(spec)) {
+        let prompt_text = prompt_pattern(spec);
+        let prompt = match self.patterns.get("mi", &prompt_text) {
             Ok(p) => p,
             Err(e) => return answer("error", format!("the catalog's prompt: {e}")),
         };
-        let credentials = Credentials { username: auth.username.clone(), password: Secret::new(auth.password.clone()), enable_password: auth.enable.clone().map(Secret::new) };
-        let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(known.map(|k| (host_id(host, port), k.to_string())))));
-        let options = SshOptions {
+        let username = match spec.pointer("/login/username_suffix").and_then(Value::as_str) {
+            None => auth.username.clone(),
+            Some(suffix) if is_login_option(suffix) => format!("{}{suffix}", auth.username),
+            Some(_) => return answer("error", "the catalog's login.username_suffix is not a login option".into()),
+        };
+        let credentials = Credentials { username, password: Secret::new(auth.password.clone()), enable_password: auth.enable.clone().map(Secret::new) };
+        // The banner, the channel and the shell: as long as the login, never under the floor.
+        let patience = self.patience.max(Duration::from_millis(auth_ms));
+        let options = |port: u16| SshOptions {
             port,
             connect_timeout: Duration::from_millis(connect_ms.max(1000)),
             auth_timeout: Duration::from_millis(auth_ms.max(1000)),
             ..Default::default()
         };
-        let device = match Device::connect_bare(host, &credentials, options, Arc::clone(&store)).await {
-            Ok(d) => d,
-            Err(SshError::HostKeyChanged(why)) => return answer("host_key", format!("{why} Nothing was sent.")),
-            Err(e @ SshError::AuthFailed { .. }) => return answer("auth", e.to_string()),
-            Err(e @ (SshError::ConnectTimeout { .. } | SshError::AuthTimeout { .. })) => return answer("timeout", e.to_string()),
-            Err(e) => return answer("error", e.to_string()),
+        let mut extra: HashMap<String, Value> = HashMap::new();
+        let device = match legacy {
+            None => match TelnetDevice::connect_bare(host, port, &credentials, Duration::from_millis(connect_ms.max(1000)), patience).await {
+                Ok(t) => {
+                    extra.insert("host_key".into(), Value::Null);
+                    extra.insert("host_key_first_seen".into(), json!(false));
+                    Carrier::Telnet(Box::new(t))
+                }
+                Err(e @ SshError::AuthFailed { .. }) => return answer("auth", e.to_string()),
+                Err(e @ (SshError::ConnectTimeout { .. } | SshError::CommandTimeout { .. })) => return answer("timeout", e.to_string()),
+                Err(e) => return answer("error", e.to_string()),
+            },
+            Some(legacy) if via.is_empty() => {
+                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(known.map(|k| (host_id(host, port), k.to_string())))));
+                let device = match Device::connect_engine(host, &credentials, options(port), Arc::clone(&store), &Handshake { legacy, patience }).await {
+                    Ok(d) => d,
+                    Err(e) => return ssh_refused(session, host, legacy, e),
+                };
+                extra.insert("host_key".into(), json!(store.lock().ok().and_then(|s| s.known(host, port))));
+                extra.insert("host_key_first_seen".into(), json!(known.is_none()));
+                note_algorithms(&mut extra, &device);
+                Carrier::Ssh(Box::new(device))
+            }
+            Some(legacy) => {
+                // Every hop command checked before anything is contacted.
+                let mut dialects = Vec::new();
+                for (i, link) in via.iter().enumerate() {
+                    let next = via.get(i + 1).map(|v| v.host.as_str()).unwrap_or(host);
+                    match dialect_of(&link.hop_command, &auth.username, next) {
+                        Some(d) => dialects.push((d, next.to_string())),
+                        None => return answer("refused", "a hop command must be one of the ssh forms Corelens builds".into()),
+                    }
+                }
+                let first = &via[0];
+                let jump_login = Credentials { username: auth.username.clone(), ..credentials.clone() };
+                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(first.known_host_key.as_ref().map(|k| (host_id(&first.host, first.port), k.clone())))));
+                let mut device = match Device::connect_engine(&first.host, &jump_login, options(first.port), Arc::clone(&store), &Handshake { legacy, patience }).await {
+                    Ok(d) => d,
+                    Err(e) => return ssh_refused(session, &first.host, legacy, e),
+                };
+                note_algorithms(&mut extra, &device);
+                let jump_key = store.lock().ok().and_then(|s| s.known(&first.host, first.port));
+                let mut from = match first_prompt(&mut device, &self.patterns, Duration::from_millis(connect_ms + auth_ms)).await {
+                    Ok(p) => p,
+                    Err(t) => {
+                        device.close().await;
+                        return answer(t.status(), t.message());
+                    }
+                };
+                let password = Secret::new(auth.password.clone());
+                for (link, (dialect, next)) in via.iter().zip(&dialects) {
+                    if let Err(e) = device.hop_from(&from, *dialect, &auth.username, next, &password).await {
+                        device.close().await;
+                        let status = match &e {
+                            SshError::Hop { reason, .. } if reason == corelens_discover::hop::HopError::Rejected.describe() => "auth",
+                            SshError::Hop { reason, .. } if reason.starts_with("no prompt came back") => "timeout",
+                            _ => "error",
+                        };
+                        let why = match e {
+                            SshError::Hop { reason, .. } => reason,
+                            e => e.to_string(),
+                        };
+                        return answer(status, format!("through {}: {why}", link.host));
+                    }
+                    from = device.prompt.text.clone();
+                }
+                // The far device's key was checked, or not, by the last
+                // device's own client; there is none of it here to report.
+                extra.insert("host_key".into(), Value::Null);
+                extra.insert("host_key_first_seen".into(), json!(false));
+                extra.insert("via".into(), json!(via.iter().map(|v| v.host.clone()).collect::<Vec<_>>()));
+                extra.insert("via_host_key".into(), json!(jump_key));
+                extra.insert("via_host_key_first_seen".into(), json!(first.known_host_key.is_none()));
+                Carrier::Ssh(Box::new(device))
+            }
         };
-        let presented = store.lock().ok().and_then(|s| s.known(host, port));
         let answers_more = spec.pointer("/paging/answer_more").and_then(Value::as_bool).unwrap_or(false) || os == "generic";
         let secret = Hidden::new(auth.enable.as_deref().filter(|e| !e.is_empty()).unwrap_or(&auth.password));
+        // Telnet ends a line with a carriage return and a line feed.
+        let ends = if matches!(device, Carrier::Telnet(_)) { "\r\n" } else { line_end(spec) };
         let mut live = Live {
             host: host.to_string(),
             os: os.to_string(),
@@ -714,8 +1062,13 @@ impl RustSession {
             spec: spec.clone(),
             patterns: Arc::clone(&self.patterns),
             prompt,
+            prompt_text,
             answers_more,
             secret,
+            user: auth.username.clone(),
+            password: Hidden::new(&auth.password),
+            line_end: ends,
+            echo_twice: spec.get("prompt_echo_twice").is_some_and(|v| !v.is_null()),
             contexts: Vec::new(),
             context_kind: None,
             has_contexts: false,
@@ -731,16 +1084,9 @@ impl RustSession {
                 return answer(t.status(), t.message());
             }
         };
-        let extra: HashMap<String, Value> = [
-            ("prompt", json!(shown)),
-            ("contexts", json!(live.contexts)),
-            ("context_kind", json!(live.context_kind)),
-            ("host_key", json!(presented)),
-            ("host_key_first_seen", json!(known.is_none())),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
+        extra.insert("prompt".into(), json!(shown));
+        extra.insert("contexts".into(), json!(live.contexts));
+        extra.insert("context_kind".into(), json!(live.context_kind));
         self.sessions.insert(session.to_string(), live);
         Reply { id: Value::Null, status: "ok".into(), session: Some(session.into()), device: Some(host.into()), extra, ..Default::default() }
     }
@@ -818,6 +1164,15 @@ impl CollectorSession for RustSession {
         for (_, live) in self.sessions.drain() {
             live.close().await;
         }
+    }
+}
+
+/// The algorithms an SSH session agreed on, for the open reply: names
+/// only, and whether any is one of the older ones.
+fn note_algorithms(extra: &mut HashMap<String, Value>, device: &Device) {
+    if let Some(n) = device.negotiated() {
+        extra.insert("ssh_algorithms".into(), json!(n.to_string()));
+        extra.insert("ssh_older_algorithms".into(), json!(n.older));
     }
 }
 

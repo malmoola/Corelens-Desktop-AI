@@ -1,0 +1,64 @@
+{
+  "interfaces": {
+    "Ethernet48": {
+      "name": "Ethernet48",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "mtu": 1500,
+      "ipv4Routable240": false,
+      "ipv4Routable0": false,
+      "interfaceAddress": {
+        "ipAddr": {
+          "address": "10.50.0.2",
+          "maskLen": 30
+        }
+      },
+      "nonRoutableClassEIntf": false
+    },
+    "Vlan10": {
+      "name": "Vlan10",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "mtu": 1500,
+      "ipv4Routable240": false,
+      "ipv4Routable0": false,
+      "interfaceAddress": {
+        "ipAddr": {
+          "address": "10.50.10.1",
+          "maskLen": 24
+        }
+      },
+      "nonRoutableClassEIntf": false
+    },
+    "Vlan20": {
+      "name": "Vlan20",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "mtu": 1500,
+      "ipv4Routable240": false,
+      "ipv4Routable0": false,
+      "interfaceAddress": {
+        "ipAddr": {
+          "address": "10.50.20.1",
+          "maskLen": 24
+        }
+      },
+      "nonRoutableClassEIntf": false
+    },
+    "Vlan99": {
+      "name": "Vlan99",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "mtu": 1500,
+      "ipv4Routable240": false,
+      "ipv4Routable0": false,
+      "interfaceAddress": {
+        "ipAddr": {
+          "address": "10.255.50.2",
+          "maskLen": 24
+        }
+      },
+      "nonRoutableClassEIntf": false
+    }
+  }
+}
