@@ -291,8 +291,9 @@ impl Sidecar {
             "auth": auth, "session_spec": session_spec,
             "timeouts": {"connect_ms": connect_ms, "auth_ms": auth_ms},
             "known_host_key": known_host_key,
-            // "ssh" or "telnet".
-            "transport": transport,
+            // "ssh" or "telnet". The sidecar's SSH already offers the
+            // older algorithms its library knows, so `ssh_legacy` is `ssh` to it.
+            "transport": if transport == "ssh_legacy" { "ssh" } else { transport },
         });
         // Each hop is another connect and login, so each adds its own wait.
         let hops = via.len() as u64;

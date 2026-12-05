@@ -98,6 +98,33 @@ pub struct DeviceSpec {
     /// as at the top.
     #[serde(default)]
     pub contexts: Vec<String>,
+    /// How the device is reached, on the network's one port: `ssh` (the
+    /// default), `telnet` (telnet alone; an SSH client is hung up on) or
+    /// `both` (told apart by what the client sends first).
+    #[serde(default)]
+    pub transport: Reach,
+}
+
+/// How a simulated device is reached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    #[default]
+    Ssh,
+    Telnet,
+    Both,
+}
+
+impl Reach {
+    /// It answers SSH.
+    pub fn ssh(self) -> bool {
+        self != Reach::Telnet
+    }
+
+    /// It answers telnet.
+    pub fn telnet(self) -> bool {
+        self != Reach::Ssh
+    }
 }
 
 fn yes() -> bool {

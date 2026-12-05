@@ -109,7 +109,8 @@ async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target
     if !target.via.is_empty() && target.transport != Transport::Telnet {
         let path = target.via.iter().map(|v| v.host.as_str()).collect::<Vec<_>>().join(" → ");
         run.log.push(format!("reaching {} through {path}", target.host));
-        let through = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, "ssh", &target.via).await?;
+        let through = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, ssh_word(&target.via[0].host, options, run), &target.via).await?;
+        note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
         }
@@ -119,12 +120,34 @@ async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target
         run.log.push(format!("reaching {} over telnet, port {}", target.host, telnet_port(target)));
         return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
     }
-    let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, "ssh", &[]).await?;
+    let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, ssh_word(&target.host, options, run), &[]).await?;
+    note_algorithms(&first, &target.host, run);
     if target.transport == Transport::SshThenTelnet && matches!(first.status.as_str(), "timeout" | "error") {
         run.log.push(format!("SSH did not answer ({}); trying telnet on port {}", first.error.clone().unwrap_or_else(|| first.status.clone()), telnet_port(target)));
         return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
     }
     Ok(first)
+}
+
+/// The SSH a session to `host` opens with: `ssh_legacy`, with the older
+/// algorithms offered after the modern ones, only where the person allowed
+/// them for this device (`RunOptions::legacy_ssh`), and the log says so;
+/// `ssh` everywhere else. Never chosen because a device would not agree.
+fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
+    if options.legacy_ssh.contains(host) {
+        run.log.push(format!("older SSH algorithms offered to {host}, as allowed for it"));
+        "ssh_legacy"
+    } else {
+        "ssh"
+    }
+}
+
+/// The algorithms an SSH session agreed on, in the log, where the engine
+/// said: names only.
+fn note_algorithms(opened: &Reply, host: &str, run: &mut DeviceRun) {
+    if let Some(names) = opened.extra.get("ssh_algorithms").and_then(Value::as_str) {
+        run.log.push(format!("SSH with {host}: {names}"));
+    }
 }
 
 /// How long a fingerprint or capability probe may take on the device, in
@@ -157,11 +180,14 @@ pub struct RunOptions {
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
     pub api: BTreeSet<String>,
+    /// The devices, by address, a person allowed the older SSH algorithms
+    /// for: offered to them after the modern ones, and to no other.
+    pub legacy_ssh: BTreeSet<String>,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new() }
+        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new(), legacy_ssh: BTreeSet::new() }
     }
 }
 

@@ -22,6 +22,22 @@ use crate::discovery::CredentialInput;
 
 type CmdResult<T> = Result<T, String>;
 
+/// The addresses the older SSH algorithms were allowed for, each an
+/// address or a host name and nothing else.
+fn legacy_ssh_hosts(hosts: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    if hosts.len() > 1000 {
+        return Err("Older SSH algorithms can be allowed for at most 1000 devices.".into());
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for h in hosts.iter().map(|h| h.trim()).filter(|h| !h.is_empty()) {
+        if h.len() > 255 || h.starts_with('-') || !h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')) {
+            return Err(format!("{h:?} is not an address or a host name, so older SSH algorithms cannot be allowed for it."));
+        }
+        out.insert(h.to_string());
+    }
+    Ok(out)
+}
+
 fn db_err(e: impl std::fmt::Display) -> String {
     format!("Local database error: {e}")
 }
@@ -84,6 +100,11 @@ pub struct CollectionInput {
     /// login port, and what answers collected after the neighbours.
     #[serde(default)]
     pub scan_subnets: Vec<String>,
+    /// The devices, by address, the person allowed the older SSH
+    /// algorithms for. Only the Rust session engine tells them apart; no
+    /// device is offered them otherwise.
+    #[serde(default)]
+    pub legacy_ssh_hosts: Vec<String>,
     /// The saved-login rules: a device, a subnet or a vendor, and the
     /// saved login to offer there first. A device's own login arrives as a
     /// rule for that device. Only vault ids travel.
@@ -1195,6 +1216,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
         api: read_through_api(api_login.as_ref()),
+        legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.
@@ -1525,6 +1547,19 @@ fn import_one(catalogs: &[Catalog], host: &str, files: &[(String, PathBuf)], opt
 
 #[cfg(test)]
 mod tests {
+    /// The older SSH algorithms are allowed only for what is an address or
+    /// a host name, each named once; anything else is refused with its name.
+    #[test]
+    fn older_ssh_algorithms_are_allowed_only_for_named_devices() {
+        let hosts = |h: &[&str]| super::legacy_ssh_hosts(&h.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(hosts(&[" 192.0.2.10 ", "", "old-sw.example.net", "192.0.2.10", "2001:db8::1"]).unwrap().into_iter().collect::<Vec<_>>(), ["192.0.2.10", "2001:db8::1", "old-sw.example.net"]);
+        assert!(hosts(&[]).unwrap().is_empty());
+        for bad in ["192.0.2.10; reload", "-oProxyCommand=x", "a b"] {
+            assert!(hosts(&[bad]).unwrap_err().contains(bad), "{bad}");
+        }
+        assert!(hosts(&vec!["192.0.2.1"; 1001]).is_err());
+    }
+
     /// A collection that cannot be recorded in the ledger fails before its
     /// sidecar is started or any device is dialled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -462,6 +462,9 @@ async fn classify_failure(error: &crate::ssh::SshError, address: &str) -> Failur
         // The device hung up part-way through an answer: the session is
         // gone, as when the transport fails under it.
         SshError::Protocol { .. } | SshError::ClosedMidCommand { .. } => FailureKind::Other,
+        // Only a session engine's handshake bounds these; the device
+        // answered on the port and then went quiet.
+        SshError::Unanswered { .. } => FailureKind::ReachableNoSsh,
         // A hop that did not land. The device before it answered; the
         // one we were reaching for did not become reachable through it.
         SshError::Hop { reason, .. } if reason.contains("reject") => FailureKind::AuthRejected,

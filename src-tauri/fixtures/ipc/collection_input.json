@@ -33,6 +33,9 @@
   "scanSubnets": [
     "192.0.2.0/24"
   ],
+  "legacySshHosts": [
+    "192.0.2.12"
+  ],
   "bindings": [
     {
       "scope": "subnet",

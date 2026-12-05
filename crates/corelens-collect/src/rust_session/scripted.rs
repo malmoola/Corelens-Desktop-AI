@@ -955,15 +955,36 @@ async fn terminal_codes_are_taken_out_of_the_prompt_and_the_reply() {
 
 // --------------------------------------------------------- what is not carried
 
-/// Telnet, a hop and a login by key are answered `unsupported` before
-/// anything is contacted.
+/// A login by key is answered `unsupported`, an unknown transport and a
+/// hop that would start over telnet are refused, and a hop command other
+/// than the one its dialect spells for the next device is `refused`: each
+/// before anything is contacted.
 #[tokio::test]
-async fn what_the_rust_engine_does_not_carry_yet_is_unsupported() {
+async fn what_the_rust_engine_does_not_carry_is_refused_before_anything_is_contacted() {
     let mut s = RustSession::new(Arc::new(Engine::new("/nonexistent")));
     let auth = Auth { username: "u".into(), password: "FIXTURE-password".into(), enable: None, private_key: None };
-    let telnet = s.open_session("a", "192.0.2.1", 23, "cisco_ios", &auth, &ios(), 1000, 1000, None, "telnet", &[]).await;
-    assert_eq!(telnet.status, "unsupported");
     let keyed = Auth { private_key: Some("/nonexistent/key".into()), ..auth.clone() };
     assert_eq!(s.open_session("b", "192.0.2.1", 22, "cisco_ios", &keyed, &ios(), 1000, 1000, None, "ssh", &[]).await.status, "unsupported");
+    assert_eq!(s.open_session("c", "192.0.2.1", 22, "cisco_ios", &auth, &ios(), 1000, 1000, None, "carrier-pigeon", &[]).await.status, "error");
+    let hop = |cmd: &str| ViaHop { host: "192.0.2.2".into(), port: 22, known_host_key: None, hop_command: cmd.into() };
+    let through = [hop("ssh -l u 192.0.2.1")];
+    let telnet = s.open_session("d", "192.0.2.1", 23, "cisco_ios", &auth, &ios(), 1000, 1000, None, "telnet", &through).await;
+    assert_eq!((telnet.status.as_str(), telnet.error.as_deref()), ("error", Some("a hop starts with an SSH session")));
+    for forged in ["ssh -l u 192.0.2.1; reload", "ssh -l u 192.0.2.9", "telnet 192.0.2.1", "ssh -l other 192.0.2.1"] {
+        let r = s.open_session("e", "192.0.2.1", 22, "cisco_ios", &auth, &ios(), 1000, 1000, None, "ssh", &[hop(forged)]).await;
+        assert_eq!(r.status, "refused", "{forged:?}");
+    }
     assert!(s.sessions.is_empty());
+}
+
+/// Each of the four spellings a hop may send is known for what it is,
+/// and only for the next device and the login's own user.
+#[test]
+fn a_hop_command_is_one_of_the_four_spellings() {
+    for d in [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs] {
+        assert_eq!(dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.2"), Some(d));
+        assert_eq!(dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.3"), None);
+    }
+    assert_eq!(dialect_of("ssh -l sim -p 22 127.31.1.2", "sim", "127.31.1.2"), None);
+    assert_eq!(dialect_of("ssh -l sim 127.31.1.2;reload", "sim", "127.31.1.2;reload"), None, "an address that is not one is refused");
 }

@@ -249,6 +249,14 @@ pub enum SshError {
         #[source]
         source: russh::Error,
     },
+    /// The device stopped answering part-way through opening a session:
+    /// `what` was not answered within `wait`.
+    #[error("{host} did not answer {what} within {}s", .wait.as_secs())]
+    Unanswered {
+        host: String,
+        what: &'static str,
+        wait: Duration,
+    },
     /// Reaching `host` through another device's own `ssh` did not
     /// land. `reason` is a class, never a quote of either device's output.
     #[error("could not reach {host} through {via}: {reason}")]
@@ -271,10 +279,59 @@ pub(crate) struct Verifier {
     /// Set when the key differed, so the connect path can report *why* it was
     /// refused rather than a bare handshake failure.
     pub(crate) rejection: Arc<std::sync::Mutex<Option<String>>>,
+    /// The algorithms the key exchange agreed on, once it has.
+    pub(crate) negotiated: Arc<std::sync::Mutex<Option<Negotiated>>>,
+}
+
+/// The algorithms one SSH key exchange agreed on: names only, nothing
+/// secret, for a log line that says what a session runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Negotiated {
+    pub kex: String,
+    pub host_key: String,
+    pub cipher: String,
+    pub mac: String,
+    /// One of them is offered only by [`network_device_algorithms`], not
+    /// among russh's own defaults: the device could not agree on anything
+    /// newer.
+    pub older: bool,
+}
+
+impl Negotiated {
+    fn of(names: &russh::Names) -> Negotiated {
+        let modern = Preferred::DEFAULT;
+        // `none` is the MAC of a cipher that carries its own integrity.
+        let modern_mac = |m: &mac::Name| *m == mac::NONE || modern.mac.contains(m);
+        let older = !modern.kex.contains(&names.kex) || !modern.cipher.contains(&names.cipher) || !modern_mac(&names.client_mac) || !modern_mac(&names.server_mac);
+        Negotiated {
+            kex: names.kex.as_ref().to_string(),
+            host_key: names.key.to_string(),
+            cipher: names.cipher.as_ref().to_string(),
+            mac: names.client_mac.as_ref().to_string(),
+            older,
+        }
+    }
+}
+
+impl std::fmt::Display for Negotiated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "key exchange {}, host key {}, cipher {}, MAC {}", self.kex, self.host_key, self.cipher, self.mac)?;
+        if self.older {
+            write!(f, " (older algorithms)")?;
+        }
+        Ok(())
+    }
 }
 
 impl client::Handler for Verifier {
     type Error = russh::Error;
+
+    async fn kex_done(&mut self, _shared_secret: Option<&[u8]>, names: &russh::Names, _session: &mut client::Session) -> Result<(), Self::Error> {
+        if let Ok(mut n) = self.negotiated.lock() {
+            *n = Some(Negotiated::of(names));
+        }
+        Ok(())
+    }
 
     async fn check_server_key(
         &mut self,
@@ -415,6 +472,29 @@ pub struct Device {
     /// What [`Device::connect`] sent on its own once logged in, each with
     /// what came back (or why nothing did), in order.
     sent_at_login: Vec<(String, Result<String, String>)>,
+    /// The algorithms the key exchange agreed on.
+    negotiated: Option<Negotiated>,
+    /// What the device sent before it answered the shell request, for the
+    /// first [`Device::next_bytes`].
+    early: Vec<u8>,
+}
+
+/// How an engine that drives the conversation itself opens a session
+/// ([`Device::connect_engine`]).
+#[derive(Debug, Clone)]
+pub struct Handshake {
+    /// Offer the older algorithms [`network_device_algorithms`] adds after
+    /// the modern ones. Only for a device a person allowed them for: without
+    /// it only russh's own defaults are offered, and a device that knows
+    /// nothing newer is not reached.
+    pub legacy: bool,
+    /// How long the device may take, once the TCP connection is up, to
+    /// send its SSH banner and finish the key exchange; and, after the
+    /// login, to grant the session channel and to answer the terminal and
+    /// shell requests. A device's management plane can take well over the
+    /// connect timeout to send its banner; one that answers the handshake
+    /// and then nothing is given up on after this, never waited on forever.
+    pub patience: Duration,
 }
 
 impl Device {
@@ -429,7 +509,7 @@ impl Device {
         store: Arc<std::sync::Mutex<HostKeyStore>>,
         progress: Option<mpsc::Sender<SshProgress>>,
     ) -> Result<Self, SshError> {
-        Self::connect_as(host, credentials, options, store, progress, Login::Capture).await
+        Self::connect_as(host, credentials, options, store, progress, Login::Capture, None).await
     }
 
     /// Connects, checks the host key against `store` before any credential
@@ -443,7 +523,29 @@ impl Device {
         options: SshOptions,
         store: Arc<std::sync::Mutex<HostKeyStore>>,
     ) -> Result<Self, SshError> {
-        Self::connect_as(host, credentials, options, store, None, Login::Bare).await
+        Self::connect_as(host, credentials, options, store, None, Login::Bare, None).await
+    }
+
+    /// [`Device::connect_bare`] for a session engine, with the algorithms
+    /// and the patience of `handshake`: the TCP connection within
+    /// `connect_timeout`, the banner and the key exchange within
+    /// `handshake.patience`, the host key checked against `store` before
+    /// any credential is sent, the login within `auth_timeout`, then the
+    /// channel and the shell each within `handshake.patience`. Nothing is
+    /// read past the shell's answer and nothing is typed.
+    pub async fn connect_engine(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+        handshake: &Handshake,
+    ) -> Result<Self, SshError> {
+        Self::connect_as(host, credentials, options, store, None, Login::Bare, Some(handshake)).await
+    }
+
+    /// The algorithms the key exchange agreed on.
+    pub fn negotiated(&self) -> Option<&Negotiated> {
+        self.negotiated.as_ref()
     }
 
     /// `connect`, for a capture, for a person or bare. A session that is
@@ -458,6 +560,7 @@ impl Device {
         store: Arc<std::sync::Mutex<HostKeyStore>>,
         progress: Option<mpsc::Sender<SshProgress>>,
         login: Login,
+        handshake: Option<&Handshake>,
     ) -> Result<Self, SshError> {
         let for_person = login == Login::Person;
         let say = |p: SshProgress| {
@@ -482,20 +585,28 @@ impl Device {
             port: options.port,
             store,
             rejection: Arc::clone(&rejection),
+            negotiated: Default::default(),
         };
 
+        let negotiated = Arc::clone(&verifier.negotiated);
+        // An engine's session offers the older algorithms only where a
+        // person allowed them; every other session offers them last.
+        let preferred = match handshake {
+            Some(h) if !h.legacy => Preferred::DEFAULT,
+            _ => network_device_algorithms(),
+        };
         let config = Arc::new(if for_person {
             client::Config {
                 inactivity_timeout: None,
                 keepalive_interval: None,
                 keepalive_max: 0,
-                preferred: network_device_algorithms(),
+                preferred,
                 ..Default::default()
             }
         } else {
             client::Config {
                 inactivity_timeout: Some(Duration::from_secs(300)),
-                preferred: network_device_algorithms(),
+                preferred,
                 ..Default::default()
             }
         });
@@ -504,8 +615,24 @@ impl Device {
             host: host.to_string(),
         });
 
-        let connect = client::connect(config, (host, options.port), verifier);
-        let mut handle = match timeout(options.connect_timeout, connect).await {
+        let connected = match handshake {
+            None => timeout(options.connect_timeout, client::connect(config, (host, options.port), verifier)).await,
+            Some(h) => {
+                // The TCP connection within the connect timeout; the banner
+                // and the key exchange within the handshake's patience.
+                let stream = match timeout(options.connect_timeout, tokio::net::TcpStream::connect((host, options.port))).await {
+                    Err(_) => return Err(SshError::ConnectTimeout { host: host.to_string(), timeout: options.connect_timeout }),
+                    Ok(Err(source)) => return Err(SshError::Connect { host: host.to_string(), port: options.port, source }),
+                    Ok(Ok(s)) => s,
+                };
+                let _ = stream.set_nodelay(true);
+                match timeout(h.patience, client::connect_stream(config, stream, verifier)).await {
+                    Err(_) => return Err(SshError::Unanswered { host: host.to_string(), what: "the SSH banner and key exchange", wait: h.patience }),
+                    Ok(r) => Ok(r),
+                }
+            }
+        };
+        let mut handle = match connected {
             Err(_) => {
                 return Err(SshError::ConnectTimeout {
                     host: host.to_string(),
@@ -550,7 +677,20 @@ impl Device {
         }
         crate::say!(crate::debuglog::Area::Ssh, "{host}: authenticated");
 
-        let channel = handle.channel_open_session().await.map_err(|e| SshError::Protocol {
+        let negotiated = negotiated.lock().ok().and_then(|n| n.clone());
+        if let Some(n) = &negotiated {
+            crate::say!(crate::debuglog::Area::Ssh, "{host}: {n}");
+        }
+
+        let open = handle.channel_open_session();
+        let opened = match handshake {
+            None => open.await,
+            Some(h) => match timeout(h.patience, open).await {
+                Err(_) => return Err(SshError::Unanswered { host: host.to_string(), what: "the request for a session channel", wait: h.patience }),
+                Ok(r) => r,
+            },
+        };
+        let mut channel = opened.map_err(|e| SshError::Protocol {
             host: host.to_string(),
             source: e,
         })?;
@@ -571,6 +711,28 @@ impl Device {
             source: e,
         })?;
 
+        // The terminal's and the shell's answers, within the patience: a
+        // device that granted the channel and then said nothing would
+        // otherwise be read from until a prompt that never comes.
+        let mut early = Vec::new();
+        if let Some(h) = handshake {
+            let deadline = tokio::time::Instant::now() + h.patience;
+            let mut answers = 0;
+            while answers < 2 {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match timeout(left, channel.wait()).await {
+                    Err(_) => return Err(SshError::Unanswered { host: host.to_string(), what: "the shell request", wait: h.patience }),
+                    Ok(None) | Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) => return Err(SshError::Unanswered { host: host.to_string(), what: "the shell request (the channel closed)", wait: h.patience }),
+                    Ok(Some(ChannelMsg::Success)) => answers += 1,
+                    // A terminal refused is not fatal; a shell refused is.
+                    Ok(Some(ChannelMsg::Failure)) if answers == 0 => answers += 1,
+                    Ok(Some(ChannelMsg::Failure)) => return Err(SshError::Unanswered { host: host.to_string(), what: "the shell request (it was refused)", wait: h.patience }),
+                    Ok(Some(ChannelMsg::Data { ref data } | ChannelMsg::ExtendedData { ref data, .. })) => early.extend_from_slice(data),
+                    Ok(Some(_)) => {}
+                }
+            }
+        }
+
         let mut device = Device {
             host: host.to_string(),
             handle,
@@ -589,6 +751,8 @@ impl Device {
             last_prompt: None,
             answers: Vec::new(),
             sent_at_login: Vec::new(),
+            negotiated,
+            early,
         };
 
         if login == Login::Bare {
@@ -663,6 +827,9 @@ impl Device {
     /// Nothing is logged and nothing is answered: what arrives is the
     /// caller's to read.
     pub async fn next_bytes(&mut self, wait: Duration) -> Received {
+        if !self.early.is_empty() {
+            return Received::Data(std::mem::take(&mut self.early));
+        }
         loop {
             match timeout(wait, self.channel.wait()).await {
                 Err(_) => return Received::Quiet,
@@ -1135,6 +1302,23 @@ impl Device {
         Ok(())
     }
 
+    /// [`Self::hop_to`] for a session engine that reads the prompts itself
+    /// (a session opened with [`Device::connect_engine`]): `from_prompt` is
+    /// the prompt line the device the hop starts from drew last. The same
+    /// command, the same answers and the same landing; nothing is sent
+    /// once landed, so paging and the rest stay the engine's.
+    pub async fn hop_from(
+        &mut self,
+        from_prompt: &str,
+        dialect: crate::hop::HopDialect,
+        user: &str,
+        address: &str,
+        password: &Secret,
+    ) -> Result<(), SshError> {
+        self.prompt = find_prompt(from_prompt).unwrap_or_else(|| Prompt { text: from_prompt.trim().to_string(), ..Prompt::default() });
+        self.hop_into(dialect, user, address, password, None).await
+    }
+
     /// The hop itself, and nothing after it: this `Device` ends at the far
     /// device's prompt with that device exactly as it was found. What a
     /// capture wants next — paging off — is [`Self::hop_to`]'s to add; a
@@ -1295,6 +1479,7 @@ impl Shell {
             port: options.port,
             store,
             rejection: Arc::clone(&rejection),
+            negotiated: Default::default(),
         };
 
         let config = Arc::new(client::Config {
@@ -1739,7 +1924,7 @@ pub async fn open_shell_through(
     let mut rejected = None;
     let mut found = None;
     for (taken, login) in logins.iter().enumerate() {
-        match Device::connect_as(via, login, options.clone(), Arc::clone(&store), progress.clone(), Login::Person).await {
+        match Device::connect_as(via, login, options.clone(), Arc::clone(&store), progress.clone(), Login::Person, None).await {
             Ok(device) => {
                 found = Some((device, login, taken));
                 break;

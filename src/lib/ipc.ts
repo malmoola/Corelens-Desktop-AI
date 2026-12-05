@@ -1597,6 +1597,9 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
+  /** The devices, by address, the older SSH algorithms are allowed for.
+   *  Only the Rust session engine tells them apart. */
+  legacySshHosts?: string[];
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
   bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
@@ -2917,7 +2920,8 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store' }> {
+  /** `sessionEngine`: which engine carries a collection's sessions. */
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar' }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }
