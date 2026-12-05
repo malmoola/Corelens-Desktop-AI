@@ -843,3 +843,67 @@ fn only_the_pasted_certificates_are_kept() {
     let stored: String = state.db.lock().unwrap().query_row("SELECT ca_pem FROM syslog_forward WHERE project_id = ?1", [P], |r| r.get(0)).unwrap();
     assert_eq!(stored, shown);
 }
+
+/// A server that reads `chunk` bytes of what it is sent every `every`, as
+/// a collector applying backpressure does; over TLS when given a config.
+fn trickling_server(tls: Option<Arc<rustls::ServerConfig>>, chunk: usize, every: Duration, stop: Arc<AtomicBool>) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let thread = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let mut stream: Box<dyn Read> = match tls {
+            None => Box::new(sock),
+            Some(config) => Box::new(rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), sock)),
+        };
+        let mut buf = vec![0u8; chunk];
+        while !stop.load(Ordering::SeqCst) {
+            let mut read = 0;
+            while read < chunk && !stop.load(Ordering::SeqCst) {
+                match stream.read(&mut buf[read..]) {
+                    Ok(0) => return,
+                    Ok(n) => read += n,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                    Err(_) => return,
+                }
+            }
+            std::thread::sleep(every);
+        }
+    });
+    (port, thread)
+}
+
+/// A message being written to a server that keeps reading, only slowly,
+/// gives up once its time is spent, however much each write moved: the
+/// gate it holds, which turning forwarding off waits for, is held no longer
+/// than that.
+#[test]
+fn a_message_is_written_within_its_time_or_not_at_all() {
+    let (ca, tls) = authority("Example syslog CA");
+    for (transport, config) in [(Transport::Tcp, None), (Transport::Tls, Some(tls))] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (port, server) = trickling_server(config, 64 * 1024, Duration::from_millis(10), stop.clone());
+        let ca = (transport == Transport::Tls).then(|| ca.clone());
+        let to = Destination::checked("127.0.0.1", Some(port), transport, ca.as_deref()).unwrap();
+        let mut link = Link::open(&to).unwrap();
+        let within = Duration::from_millis(1000);
+        // Far more than the trickle takes away in that time, once the
+        // buffers between are full; each write still moves some of it.
+        let message = vec![b'x'; 16 * 1024 * 1024];
+        let mut gave_up = false;
+        for _ in 0..16 {
+            let started = Instant::now();
+            let sent = link.send_within(&message, within);
+            let took = started.elapsed();
+            assert!(took < within + Duration::from_millis(700), "{transport:?}: a send took {took:?}, more than its {within:?}");
+            if sent.is_err() {
+                gave_up = true;
+                break;
+            }
+        }
+        assert!(gave_up, "{transport:?}: the buffers never filled");
+        stop.store(true, Ordering::SeqCst);
+        drop(link);
+        server.join().unwrap();
+    }
+}

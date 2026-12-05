@@ -22,8 +22,8 @@
 //! while a slow connection was being opened), nothing is written and the
 //! connection is dropped, and a body erased meanwhile goes as erased.
 //! Turning off waits only for a message already being written, at most the
-//! write timeout. The connection itself is closed by the worker on its next
-//! pass.
+//! write timeout, which bounds the whole message, not each write. The
+//! connection itself is closed by the worker on its next pass.
 //!
 //! **The ledger is the queue.** Records are never copied anywhere to wait:
 //! while the server cannot be reached, the cursor stays where it is and the
@@ -115,6 +115,8 @@ pub const DATAGRAM_LIMIT: usize = 8 * 1024;
 /// come.
 const BATCH: usize = 1000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest a read waits, and the longest one whole message may take to
+/// write.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the worker looks for records written without waking it.
 const POLL: Duration = Duration::from_secs(2);
@@ -698,6 +700,15 @@ impl Link {
     }
 
     fn send(&mut self, message: &[u8]) -> std::io::Result<()> {
+        self.send_within(message, IO_TIMEOUT)
+    }
+
+    /// Writes one message, whole within `within` or not at all: a server
+    /// that keeps reading, only slowly, does not hold the gate longer than
+    /// that, however much each write moves. A message not written whole
+    /// fails the connection, so it is dropped and opened again.
+    fn send_within(&mut self, message: &[u8], within: Duration) -> std::io::Result<()> {
+        let deadline = std::time::Instant::now() + within;
         match self {
             Link::Udp(s) => {
                 let n = s.send(message)?;
@@ -706,16 +717,48 @@ impl Link {
                 }
                 Ok(())
             }
-            Link::Tcp(s) => {
-                s.write_all(&framed(message))?;
-                s.flush()
-            }
+            Link::Tcp(s) => write_by(s, &framed(message), deadline),
             Link::Tls(t) => {
-                t.write_all(&framed(message))?;
-                t.flush()
+                // Sealed here, then written by the same deadline: rustls's
+                // own writing loops on the socket without one.
+                let plain = framed(message);
+                let mut wire = Vec::with_capacity(plain.len() + plain.len() / 8 + 64);
+                let mut at = 0;
+                while at < plain.len() {
+                    let n = t.conn.writer().write(&plain[at..])?;
+                    at += n;
+                    let mut drained = false;
+                    while t.conn.wants_write() {
+                        t.conn.write_tls(&mut wire)?;
+                        drained = true;
+                    }
+                    if n == 0 && !drained {
+                        return Err(std::io::Error::other("the TLS connection took nothing"));
+                    }
+                }
+                write_by(&mut t.sock, &wire, deadline)
             }
         }
     }
+}
+
+/// Writes all of `data` before `deadline`, or fails: each write is given
+/// only the time left.
+fn write_by(sock: &mut TcpStream, mut data: &[u8], deadline: std::time::Instant) -> std::io::Result<()> {
+    while !data.is_empty() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the message was not taken in time"));
+        }
+        sock.set_write_timeout(Some(left))?;
+        match sock.write(data) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
