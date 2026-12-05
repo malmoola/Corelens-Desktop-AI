@@ -1,0 +1,25 @@
+HPE Comware Software, Version 7.1.070, Release 2612
+Copyright (c) 2010-2024 Hewlett Packard Enterprise Development LP
+HPE 5940 48XGT 6QSFP+ Switch uptime is 0 weeks, 3 days, 4 hours, 12 minutes
+Last reboot reason : User reboot
+
+Boot image: flash:/5940-cmw710-boot-r2612.bin
+Boot image version: 7.1.070, Release 2612
+  Compiled Mar 12 2024 11:00:00
+System image: flash:/5940-cmw710-system-r2612.bin
+System image version: 7.1.070, Release 2612
+  Compiled Mar 12 2024 11:00:00
+
+Slot 1:
+Uptime is 0 weeks,3 days,4 hours,12 minutes
+5940 48XGT 6QSFP+ with 2 Processors
+BOARD TYPE:         5940 48XGT 6QSFP+
+DRAM:               4096M bytes
+FLASH:              512M bytes
+PCB 1 Version:      VER.B
+Bootrom Version:    127
+CPLD 1 Version:     002
+Release Version:    HPE 5940 48XGT 6QSFP+ Switch-2612
+Patch Version  :    None
+Reboot Cause  :     UserReboot
+[SubSlot 0] 48XGT+6QSFP Plus

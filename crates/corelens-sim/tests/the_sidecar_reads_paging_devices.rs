@@ -169,7 +169,7 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             chosen.insert(key, one);
         }
     }
-    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Panos", "RuckusIcx"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
         if net.devices[0].spec.os_hint.is_some() {
@@ -186,6 +186,9 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             // Its `show version` is three lines, shorter than a page.
             Platform::CiscoS300 => "show system",
             Platform::CiscoViptela => "show system status",
+            Platform::HpeComware => "display version",
+            Platform::Fortiswitch => "get system status",
+            Platform::HuaweiVrp => "display version",
             _ => "show version",
         };
         let name = net.devices[0].spec.name.clone();

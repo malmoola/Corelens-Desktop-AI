@@ -1,0 +1,15 @@
+Aruba Operating System Software.
+ArubaOS (MODEL: 7030), Version 8.10.0.10
+Website: http://www.arubanetworks.com
+(c) Copyright 2024 Hewlett Packard Enterprise Development LP.
+Compiled on 2024-02-14 at 10:12:11 UTC (build 88573) by jenkins
+
+ROM: System Bootstrap, Version CPBoot 1.2.1.0 (build 72911)
+Built: 2019-04-15 10:51:13
+
+Switch uptime is 3 days 4 hours 21 minutes 7 seconds
+Reboot Cause: User reboot (Intent:cause:register 78:86:50:2)
+Supervisor Card
+Processor (XLP208 Rev B1 (Secure Boot) , 1000 MHz) with 3887M bytes of memory.
+32K bytes of non-volatile configuration memory.
+7604M bytes of Supervisor Card System flash (model=NANDFLASH).

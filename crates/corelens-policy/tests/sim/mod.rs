@@ -37,6 +37,12 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         CiscoS300 => "cisco_s300",
         CiscoViptela => "cisco_viptela",
         CiscoWlcAireos => "cisco_wlc_aireos",
+        HpeComware => "hpe_comware",
+        Fortiswitch => "fortiswitch",
+        ArubaOs => "aruba_os",
+        ExtremeExos => "extreme_exos",
+        RuckusIcx => "ruckus_icx",
+        HuaweiVrp => "huawei_vrp",
     }
 }
 

@@ -16,6 +16,17 @@ mod s300;
 mod viptela;
 pub(crate) mod aireos;
 
+pub mod dialect;
+
+mod comware;
+mod vrp;
+mod icx;
+mod exos;
+mod arubaos;
+mod fortiswitch;
+
+use dialect::Dialect;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
@@ -41,6 +52,14 @@ pub enum Platform {
     CiscoViptela,
     /// AireOS, the Cisco wireless LAN controllers (`platform/aireos.rs`).
     CiscoWlcAireos,
+    // Each platform below is a module of its own, built from its vendor's
+    // documentation (see `dialect`).
+    HpeComware,
+    HuaweiVrp,
+    RuckusIcx,
+    ExtremeExos,
+    ArubaOs,
+    Fortiswitch,
 }
 
 /// Where in the CLI a session is.
@@ -72,7 +91,37 @@ impl Platform {
             (CiscoS300, mode) => s300::prompt(host, mode),
             (CiscoViptela, mode) => viptela::prompt(host, mode),
             (CiscoWlcAireos, mode) => aireos::prompt(host, mode),
+            (HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch, _) => self.added(|d| d.prompt(host, user, mode, 0)),
         }
+    }
+
+    /// The prompt after `count` commands typed in the session: the same as
+    /// [`Platform::prompt`] but where the platform's prompt counts them.
+    pub fn prompt_after(self, host: &str, user: &str, mode: &Mode, count: usize) -> String {
+        match self.dialect() {
+            Some(d) => d.prompt(host, user, mode, count),
+            None => self.prompt(host, user, mode),
+        }
+    }
+
+    /// The module of a platform that answers through [`Dialect`]; `None` for
+    /// the first eight and for those whose modules the matches here call.
+    pub fn dialect(self) -> Option<&'static dyn Dialect> {
+        use Platform::*;
+        match self {
+            CiscoIos | CiscoNxos | CiscoAsa | CiscoFtd | Fortios | Panos | AristaEos | Junos => None,
+            Aoscx | Aoss | CiscoIosxr | CiscoS300 | CiscoViptela | CiscoWlcAireos => None,
+            HpeComware => Some(&comware::Comware),
+            HuaweiVrp => Some(&vrp::Vrp),
+            RuckusIcx => Some(&icx::Icx),
+            ExtremeExos => Some(&exos::Exos),
+            ArubaOs => Some(&arubaos::ArubaOs),
+            Fortiswitch => Some(&fortiswitch::FortiSwitch),
+        }
+    }
+
+    fn added<T>(self, f: impl FnOnce(&dyn Dialect) -> T) -> T {
+        f(self.dialect().expect("an added platform has its dialect"))
     }
 
     /// The reply to a command the device does not have.
@@ -92,6 +141,7 @@ impl Platform {
             CiscoS300 => s300::unknown(),
             CiscoViptela => viptela::unknown(command),
             CiscoWlcAireos => aireos::unknown(),
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.unknown(command)),
         }
     }
 
@@ -114,6 +164,8 @@ impl Platform {
             CiscoS300 => s300::is_session_command(&c),
             CiscoViptela => viptela::is_session_command(&c),
             CiscoWlcAireos => aireos::is_session_command(&c),
+            // Their session commands are the dialect's `said`.
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => false,
         }
     }
 
@@ -121,6 +173,9 @@ impl Platform {
     pub fn escalates(self, command: &str) -> bool {
         if matches!(self, Platform::Aoscx | Platform::Aoss | Platform::CiscoS300) {
             return command.trim() == "enable";
+        }
+        if let Some(d) = self.dialect() {
+            return d.escalates(command);
         }
         matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
     }
@@ -141,6 +196,8 @@ impl Platform {
             Platform::CiscoS300 => s300::enters_config(c),
             Platform::CiscoViptela => viptela::enters_config(c),
             Platform::CiscoWlcAireos => aireos::enters_config(c),
+            // Entered through the dialect's `said`.
+            Platform::HpeComware | Platform::HuaweiVrp | Platform::RuckusIcx | Platform::ExtremeExos | Platform::ArubaOs | Platform::Fortiswitch => false,
         }
     }
 
@@ -151,7 +208,7 @@ impl Platform {
     /// The page length a session starts with when its device pages: a vty's
     /// 24 lines on every platform simulated.
     pub fn page_length(self) -> usize {
-        24
+        self.dialect().map(|d| d.page_length()).unwrap_or(24)
     }
 
     /// What a session command does to paging, where it is one that sets it:
@@ -174,6 +231,7 @@ impl Platform {
             (CiscoS300, words) => s300::sets_paging(words, self.page_length()),
             (CiscoViptela, words) => viptela::sets_paging(words, self.page_length()),
             (CiscoWlcAireos, words) => aireos::sets_paging(words, self.page_length()),
+            // Set through the dialect's `said`.
             _ => None,
         }
     }
@@ -199,6 +257,7 @@ impl Platform {
             CiscoS300 => s300::MORE.into(),
             CiscoViptela => viptela::MORE.into(),
             CiscoWlcAireos => aireos::MORE.into(),
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.more(from, to, total)),
         }
     }
 
@@ -214,6 +273,7 @@ impl Platform {
             CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela | CiscoWlcAireos => format!("\r{}\r", " ".repeat(width)),
             Aoscx => aoscx::WIPE.into(),
             Aoss => aoss::WIPE.into(),
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.wipe(marker)),
         }
     }
 

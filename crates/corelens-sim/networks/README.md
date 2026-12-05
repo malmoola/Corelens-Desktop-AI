@@ -40,7 +40,8 @@ devices:
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
                            # fortios, panos, arista_eos, junos, aoscx,
                            # aoss, cisco_iosxr, cisco_s300, cisco_viptela,
-                           # cisco_wlc_aireos
+                           # cisco_wlc_aireos; and those in "Platforms
+                           # added from documentation"
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport, os_hint
@@ -101,6 +102,12 @@ the key is pressed:
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
 | aoscx, aoss | `-- MORE --, next page: Space, next line: Enter, quit: Control-C` | an erase-line code | `no page` |
+| hpe_comware | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length disable` |
+| huawei_vrp | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length 0 temporary` |
+| ruckus_icx | `--More--, next page: Space, next line: Return key, quit: Control-c` | spaces between carriage returns | `skip-page-display` |
+| extreme_exos | `Press <SPACE> to continue or <Q> to quit:` | spaces between carriage returns | `disable clipaging` |
+| aruba_os | `--More-- (q) quit (u) pageup (/) search (n) repeat` | spaces between carriage returns | `no paging` (enable mode only) |
+| fortiswitch | `--More-- ` | spaces between carriage returns | none read-only: each marker is answered |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -119,7 +126,7 @@ own replies say whether its console pages.
 `login_banner` is sent with the SSH handshake, before the login (as `banner
 login` or a pre-login banner reaches an SSH client). `banner` is printed
 after the login, before the first prompt. `banner_accept: true` (FortiOS
-only) follows the banner with `(Press 'a' to accept):`: the prompt comes
+and FortiSwitchOS only) follows the banner with `(Press 'a' to accept):`: the prompt comes
 once `a` is pressed, and any other key ends the session.
 
 ## FTD and EOS
@@ -179,6 +186,25 @@ there is answered as at the top. FortiOS's `global` scope reads
 A name the device does not have is refused, and a device with no contexts
 has no `changeto` or `target-vsys`. A scenario's overrides change the
 replies at the top only. `firewall-contexts` is the network that uses them.
+
+## Platforms added from documentation
+
+Each platform after the first eight is a module of its own under
+`src/platform/`, built from its vendor's public documentation (named in the
+module's doc comment), never from a device: what it shows a session is no
+evidence about hardware, and its catalog's `session_verified` stays
+`unverified`. `office-mixed` (above) carries six of them; `multivendor-campus`
+carries those below, which answer through the `Dialect` trait in
+`src/platform/dialect.rs`.
+
+| Platform | Prompt | Leaves with | Refuses with |
+|---|---|---|---|
+| hpe_comware | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `% Unrecognized command found at '^' position.` |
+| huawei_vrp | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `Error: Unrecognized command found at '^' position.` |
+| ruckus_icx | `SSH@SW>`, `SSH@SW#` after `enable`, `SSH@SW(config)#` | `exit` (a mode back, or out of user EXEC) | `Invalid input -> <command>` |
+| extreme_exos | `SW.N # `, N the number of the next command | `exit`, `logout`, `quit` | `%% Invalid input detected at '^' marker.` |
+| aruba_os | `(SW) >`, `(SW) #` after `enable`, `(SW) (config) #` | `exit` (out of configuration, or the session), `disable` | `% Invalid input detected at '^' marker.` |
+| fortiswitch | `SW # `, `SW (object) # ` inside `config` | `end` (out of configuration), `exit` | `Unknown action 0` |
 
 ## The answer key
 

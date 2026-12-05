@@ -1,0 +1,26 @@
+
+Destinations : 22        Routes : 22
+
+Destination/Mask   Proto   Pre Cost        NextHop         Interface
+0.0.0.0/0          O_ASE2  150 1           10.62.100.2     Vlan100
+0.0.0.0/32         Direct  0   0           127.0.0.1       InLoop0
+10.62.10.0/24      Direct  0   0           10.62.10.1      Vlan10
+10.62.10.1/32      Direct  0   0           127.0.0.1       InLoop0
+10.62.10.255/32    Direct  0   0           10.62.10.1      Vlan10
+10.62.20.0/24      Direct  0   0           10.62.20.1      Vlan20
+10.62.20.1/32      Direct  0   0           127.0.0.1       InLoop0
+10.62.20.255/32    Direct  0   0           10.62.20.1      Vlan20
+10.62.30.0/24      Direct  0   0           10.62.30.1      Vlan30
+10.62.30.1/32      Direct  0   0           127.0.0.1       InLoop0
+10.62.30.255/32    Direct  0   0           10.62.30.1      Vlan30
+10.62.100.0/30     Direct  0   0           10.62.100.1     Vlan100
+10.62.100.1/32     Direct  0   0           127.0.0.1       InLoop0
+10.62.100.3/32     Direct  0   0           10.62.100.1     Vlan100
+10.62.200.0/24     O_INTRA 10  2           10.62.100.2     Vlan100
+10.255.62.0/24     Direct  0   0           10.255.62.1     Vlan99
+10.255.62.1/32     Direct  0   0           127.0.0.1       InLoop0
+10.255.62.255/32   Direct  0   0           10.255.62.1     Vlan99
+127.0.0.0/8        Direct  0   0           127.0.0.1       InLoop0
+127.0.0.1/32       Direct  0   0           127.0.0.1       InLoop0
+224.0.0.0/4        Direct  0   0           0.0.0.0         NULL0
+255.255.255.255/32 Direct  0   0           127.0.0.1       InLoop0

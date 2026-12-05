@@ -1,0 +1,14 @@
+MAC Address    VLAN ID  State            Port/NickName            Aging
+0262-0a00-0021 10       Learned          XGE1/0/1                 Y
+0262-0a00-0022 10       Learned          XGE1/0/4                 Y
+0262-0a00-0023 10       Learned          XGE1/0/5                 Y
+0262-0a00-0024 10       Learned          XGE1/0/7                 Y
+0262-1400-0031 20       Learned          XGE1/0/1                 Y
+0262-1e00-0051 30       Learned          XGE1/0/6                 Y
+02a0-6202-0000 99       Learned          XGE1/0/1                 Y
+02e0-fc62-0300 99       Learned          XGE1/0/3                 Y
+029c-9f62-0400 99       Learned          XGE1/0/4                 Y
+0204-9662-0500 99       Learned          XGE1/0/5                 Y
+020b-8662-0600 99       Learned          XGE1/0/6                 Y
+0209-0f62-0700 99       Learned          XGE1/0/7                 Y
+02e0-fc62-0364 100      Learned          XGE1/0/3                 Y

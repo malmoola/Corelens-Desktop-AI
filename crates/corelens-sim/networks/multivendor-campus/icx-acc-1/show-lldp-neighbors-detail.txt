@@ -1,0 +1,17 @@
+Local port: 1/2/1
+  Neighbor: Ten-GigabitEthernet1/0/4, TTL 104 seconds
+    + Chassis ID (MAC address): 02a0.6201.0000
+    + Port ID (interface name): Ten-GigabitEthernet1/0/4
+    + Time to live: 121 seconds
+    + System name         : "CW-CORE-1"
+    + Port description    : "TO-ICX-ACC-1"
+    + System description  : "HPE Comware Platform Software, Software Version 7.1.070, Release 6710"
+    + System capabilities : bridge, router
+      Enabled capabilities: bridge, router
+    + 802.3 MAC/PHY          : auto-negotiation enabled
+      Advertised capabilities: 10GBaseT-FD
+      Operational MAU type   : 10GBaseR
+    + Link aggregation: not capable
+    + Maximum frame size: 9416 octets
+    + Port VLAN ID: 1
+    + Management address (IPv4): 10.255.62.1

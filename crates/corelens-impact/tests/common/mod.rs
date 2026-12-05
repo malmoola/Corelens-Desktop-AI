@@ -71,6 +71,12 @@ impl Campus {
             Platform::CiscoS300 => "cisco_s300",
             Platform::CiscoViptela => "cisco_viptela",
             Platform::CiscoWlcAireos => "cisco_wlc_aireos",
+            Platform::HpeComware => "hpe_comware",
+            Platform::Fortiswitch => "fortiswitch",
+            Platform::ArubaOs => "aruba_os",
+            Platform::ExtremeExos => "extreme_exos",
+            Platform::RuckusIcx => "ruckus_icx",
+            Platform::HuaweiVrp => "huawei_vrp",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

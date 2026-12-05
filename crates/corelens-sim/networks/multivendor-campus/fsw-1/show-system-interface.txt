@@ -1,0 +1,15 @@
+config system interface
+    edit "mgmt"
+        set mode dhcp
+        set allowaccess ping https ssh
+        set type physical
+        set snmp-index 52
+        set defaultgw enable
+    next
+    edit "internal"
+        set ip 10.255.62.7 255.255.255.0
+        set allowaccess ping https ssh snmp
+        set type physical
+        set snmp-index 51
+    next
+end

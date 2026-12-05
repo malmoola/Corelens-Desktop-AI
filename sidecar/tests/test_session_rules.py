@@ -50,7 +50,7 @@ class FakeChannel:
         if isinstance(answer, Exception):
             raise answer
         # Split after each pager marker, the marker kept with its page.
-        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---|-- MORE --, next page: Space, next line: Enter, quit: Control-C|More: <space>,  Quit: q or CTRL\+Z, One line: <return> )", answer)
+        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More--, next page: Space, next line: Return key, quit: Control-c|--More-- \(q\) quit \(u\) pageup \(/\) search \(n\) repeat|Press <SPACE> to continue or <Q> to quit:|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---|  ---- More ----|-- MORE --, next page: Space, next line: Enter, quit: Control-C|More: <space>,  Quit: q or CTRL\+Z, One line: <return> )", answer)
         whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
@@ -189,6 +189,24 @@ def test_a_catalog_s_escalate_prompt_is_read_as_a_pattern_as_the_rust_engine_rea
         assert not pattern.search(f"{level['escalate']}\nSW1#".encode()), (os_name, step[1])
 
 
+def test_an_escalate_prompt_is_waited_for_as_the_pattern_it_is():
+    # scrapli takes an expected response that is not wrapped in ^...$ as a
+    # literal string, so a catalog's `(?i)password` would never be seen and
+    # the session would time out at the device's "Password:" (ArubaOS,
+    # ProCurve, the Small Business switches on the generic driver).
+    from scrapli.channel.base_channel import BaseChannel
+
+    for escalate_prompt, asked in (("(?i)password", "Password: "), ("(username|login|user name|password)", "Username: "), ("^[pP]assword:\\s?$", "Password:")):
+        spec = {"privilege_levels": {"exec": {"pattern": ">\\s*$"}, "privilege_exec": {"pattern": "#\\s*$", "escalate": "enable", "escalate_auth": True, "escalate_prompt": escalate_prompt}}, "default_privilege": "privilege_exec"}
+        conn = FakeConn(prompt="(MC-1) >")
+        s = session(spec, conn=conn)
+        s.open()
+        (steps,) = conn.interactive
+        expected = BaseChannel._get_prompt_pattern("unused", steps[0][1])
+        assert expected.search(("\n" + asked).encode()), (escalate_prompt, expected.pattern)
+        assert not expected.search(b"\n(MC-1) >"), escalate_prompt
+
+
 def test_a_paging_fortigate_is_read_page_by_page_and_its_console_is_never_changed():
     # FortiOS stops paging only by a configuration change; the session answers --More-- instead.
     spec = {
@@ -252,6 +270,7 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
     bs = "\x08" * 10 + " " * 10 + "\x08" * 10
     aruba = "-- MORE --, next page: Space, next line: Enter, quit: Control-C"
     s300 = "More: <space>,  Quit: q or CTRL+Z, One line: <return> "
+    cw = "\x1b[16D" + " " * 16 + "\x1b[16D"
     cases = {
         "SW1#": "Cisco IOS Software\nline 2\n --More-- " + bs + "SW1 uptime is 1 week\nline 4\n --More-- " + bs + "last",
         "N9K#": "Cisco Nexus Operating System\nline 2\n\x1b[7m--More--\x1b[m\r\x1b[KN9K uptime is 1 week\nline 4\n\x1b[7m--More--\x1b[m\r\x1b[Klast",
@@ -265,8 +284,16 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
         # The Cisco 300 series: its line of keys, spaces over it between
         # carriage returns.
         "SG1#": "SW version\nline 2\n" + s300 + "\r" + " " * len(s300) + "\rSG1 up 1 day\nline 4\n" + s300 + "\r" + " " * len(s300) + "\rlast",
+        # Comware and VRP put two spaces before `---- More ----` and wipe it
+        # by moving the cursor back over it, blanking it and moving back.
+        "<SW1>": "HPE Comware Software\nline 2\n  ---- More ----" + cw + "SW1 uptime is 1 week\nline 4\n  ---- More ----" + cw + "last",
     }
-    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week", "CX1#": "CX1 uptime is 1 week", "SG1#": "SG1 up 1 day"}
+    # FastIron, ExtremeXOS and ArubaOS draw longer markers, wiped with their
+    # width in spaces between carriage returns: each is taken out whole.
+    for prompt, marker in (("ICX#", "--More--, next page: Space, next line: Return key, quit: Control-c"), ("X440.1 #", "Press <SPACE> to continue or <Q> to quit:"), ("(MC-1) #", "--More-- (q) quit (u) pageup (/) search (n) repeat")):
+        wipe = "\r" + " " * len(marker) + "\r"
+        cases[prompt] = "Version\nline 2\n" + marker + wipe + "SW1 uptime is 1 week\nline 4\n" + marker + wipe + "last"
+    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week", "<SW1>": "SW1 uptime is 1 week", "ICX#": "SW1 uptime is 1 week", "X440.1 #": "SW1 uptime is 1 week", "(MC-1) #": "SW1 uptime is 1 week", "CX1#": "CX1 uptime is 1 week", "SG1#": "SG1 up 1 day"}
     for prompt, answer in cases.items():
         s = session(conn=FakeConn({"show version": answer}, prompt=prompt))
         status, raw, _ = s.run("show version", 5000)

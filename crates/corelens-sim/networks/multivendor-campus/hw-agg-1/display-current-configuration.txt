@@ -1,0 +1,62 @@
+!Software Version V200R021C10SPC600
+#
+sysname HW-AGG-1
+#
+vlan batch 99 to 100 200
+#
+stp instance 0 priority 8192
+#
+lldp enable
+#
+aaa
+ local-user sim password irreversible-cipher not-a-real-cipher
+ local-user sim privilege level 15
+ local-user sim service-type ssh
+#
+interface Vlanif99
+ description MGMT
+ ip address 10.255.62.3 255.255.255.0
+#
+interface Vlanif100
+ description TO-CW-CORE-1
+ ip address 10.62.100.2 255.255.255.252
+#
+interface Vlanif200
+ description SERVERS
+ ip address 10.62.200.1 255.255.255.0
+#
+interface MEth0/0/1
+#
+interface XGigabitEthernet0/0/1
+ description TO-CW-CORE-1
+ port link-type trunk
+ undo port trunk allow-pass vlan 1
+ port trunk allow-pass vlan 99 to 100
+#
+interface XGigabitEthernet0/0/2
+ description SERVERS
+ port link-type access
+ port default vlan 200
+#
+interface XGigabitEthernet0/0/24
+ shutdown
+#
+interface NULL0
+#
+ospf 1 router-id 10.62.255.3
+ default-route-advertise
+ area 0.0.0.0
+  network 10.62.100.0 0.0.0.3
+  network 10.62.200.0 0.0.0.255
+#
+ip route-static 0.0.0.0 0.0.0.0 10.62.200.254
+#
+stelnet server enable
+ssh user sim authentication-type password
+ssh user sim service-type stelnet
+#
+user-interface vty 0 4
+ authentication-mode aaa
+ protocol inbound ssh
+#
+return

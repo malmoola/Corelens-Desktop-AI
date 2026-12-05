@@ -1,0 +1,9 @@
+*down: administratively down
+(s): spoofing  (l): loopback
+Interface                Physical Protocol IP address      VPN instance Description
+M-GE0/0/0                down     down     --              --           --
+Vlan10                   up       up       10.62.10.1      --           STAFF
+Vlan20                   up       up       10.62.20.1      --           VOICE
+Vlan30                   up       up       10.62.30.1      --           WIRELESS
+Vlan99                   up       up       10.255.62.1     --           MGMT
+Vlan100                  up       up       10.62.100.1     --           TO-HW-AGG-1

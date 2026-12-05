@@ -1,0 +1,134 @@
+GigabitEthernet1/1/1 is up, line protocol is up
+  Port up for 3 day(s) 4 hour(s) 20 minute(s) 2 second(s)
+  Hardware is GigabitEthernet, address is 029c.9f62.0400 (bia 029c.9f62.0400)
+  Configured speed auto, actual 1Gbit, configured duplex fdx, actual fdx
+  Configured mdi mode AUTO, actual MDI
+  Member of L2 VLAN ID 10, port is untagged, port state is FORWARDING
+  BPDU guard is Disabled, ROOT protect is Disabled, Designated protect is Disabled
+  Link Error Dampening is Disabled
+  STP configured to ON, priority is level0, mac-learning is enabled
+  Flow Control is config enabled, oper enabled, negotiation disabled
+  Mirror disabled, Monitor disabled
+  Mac-notification is disabled
+  Not member of any active trunks
+  Not member of any configured trunks
+  Port name is STAFF
+  IPG MII 0 bits-time, IPG GMII 0 bits-time
+  MTU 1500 bytes
+  300 second input rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  300 second output rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  48211 packets input, 24684032 bytes, 0 no buffer
+  Received 0 broadcasts, 0 multicasts, 48211 unicasts
+  0 input errors, 0 CRC, 0 frame, 0 ignored
+  0 runts, 0 giants
+  51302 packets output, 26266624 bytes, 0 underruns
+  Transmitted 0 broadcasts, 0 multicasts, 51302 unicasts
+  0 output errors, 0 collisions
+  Relay Agent Information option: Disabled
+GigabitEthernet1/1/2 is down, line protocol is down
+  Port down for 3 day(s) 4 hour(s) 20 minute(s) 2 second(s)
+  Hardware is GigabitEthernet, address is 029c.9f62.0401 (bia 029c.9f62.0401)
+  Configured speed auto, actual unknown, configured duplex fdx, actual unknown
+  Configured mdi mode AUTO, actual unknown
+  Member of L2 VLAN ID 10, port is untagged, port state is DISABLED
+  BPDU guard is Disabled, ROOT protect is Disabled, Designated protect is Disabled
+  Link Error Dampening is Disabled
+  STP configured to ON, priority is level0, mac-learning is enabled
+  Flow Control is config enabled, oper disabled, negotiation disabled
+  Mirror disabled, Monitor disabled
+  Mac-notification is disabled
+  Not member of any active trunks
+  Not member of any configured trunks
+  Port name is STAFF
+  IPG MII 0 bits-time, IPG GMII 0 bits-time
+  MTU 1500 bytes
+  300 second input rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  300 second output rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  0 packets input, 0 bytes, 0 no buffer
+  Received 0 broadcasts, 0 multicasts, 0 unicasts
+  0 input errors, 0 CRC, 0 frame, 0 ignored
+  0 runts, 0 giants
+  0 packets output, 0 bytes, 0 underruns
+  Transmitted 0 broadcasts, 0 multicasts, 0 unicasts
+  0 output errors, 0 collisions
+  Relay Agent Information option: Disabled
+GigabitEthernet1/1/13 is up, line protocol is up
+  Port up for 3 day(s) 4 hour(s) 20 minute(s) 2 second(s)
+  Hardware is GigabitEthernet, address is 029c.9f62.040c (bia 029c.9f62.040c)
+  Configured speed auto, actual 1Gbit, configured duplex fdx, actual fdx
+  Configured mdi mode AUTO, actual MDI
+  Member of L2 VLAN ID 20, port is untagged, port state is FORWARDING
+  BPDU guard is Disabled, ROOT protect is Disabled, Designated protect is Disabled
+  Link Error Dampening is Disabled
+  STP configured to ON, priority is level0, mac-learning is enabled
+  Flow Control is config enabled, oper enabled, negotiation disabled
+  Mirror disabled, Monitor disabled
+  Mac-notification is disabled
+  Not member of any active trunks
+  Not member of any configured trunks
+  Port name is PHONE
+  IPG MII 0 bits-time, IPG GMII 0 bits-time
+  MTU 1500 bytes
+  300 second input rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  300 second output rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  1204 packets input, 616448 bytes, 0 no buffer
+  Received 0 broadcasts, 0 multicasts, 1204 unicasts
+  0 input errors, 0 CRC, 0 frame, 0 ignored
+  0 runts, 0 giants
+  1388 packets output, 710656 bytes, 0 underruns
+  Transmitted 0 broadcasts, 0 multicasts, 1388 unicasts
+  0 output errors, 0 collisions
+  Relay Agent Information option: Disabled
+GigabitEthernet1/1/24 is disabled, line protocol is down
+  Port down for 3 day(s) 4 hour(s) 20 minute(s) 2 second(s)
+  Hardware is GigabitEthernet, address is 029c.9f62.0417 (bia 029c.9f62.0417)
+  Configured speed auto, actual unknown, configured duplex fdx, actual unknown
+  Configured mdi mode AUTO, actual unknown
+  Member of L2 VLAN ID 1, port is untagged, port state is DISABLED
+  BPDU guard is Disabled, ROOT protect is Disabled, Designated protect is Disabled
+  Link Error Dampening is Disabled
+  STP configured to ON, priority is level0, mac-learning is enabled
+  Flow Control is config enabled, oper disabled, negotiation disabled
+  Mirror disabled, Monitor disabled
+  Mac-notification is disabled
+  Not member of any active trunks
+  Not member of any configured trunks
+  IPG MII 0 bits-time, IPG GMII 0 bits-time
+  MTU 1500 bytes
+  300 second input rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  300 second output rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  0 packets input, 0 bytes, 0 no buffer
+  Received 0 broadcasts, 0 multicasts, 0 unicasts
+  0 input errors, 0 CRC, 0 frame, 0 ignored
+  0 runts, 0 giants
+  0 packets output, 0 bytes, 0 underruns
+  Transmitted 0 broadcasts, 0 multicasts, 0 unicasts
+  0 output errors, 0 collisions
+  Relay Agent Information option: Disabled
+10GigabitEthernet1/2/1 is up, line protocol is up
+  Port up for 3 day(s) 4 hour(s) 20 minute(s) 2 second(s)
+  Hardware is 10GigabitEthernet, address is 029c.9f62.0418 (bia 029c.9f62.0418)
+  Configured speed auto, actual 10Gbit, configured duplex fdx, actual fdx
+  Configured mdi mode AUTO, actual MDI
+  Member of 3 L2 VLANs, port is tagged, port state is FORWARDING
+  BPDU guard is Disabled, ROOT protect is Disabled, Designated protect is Disabled
+  Link Error Dampening is Disabled
+  STP configured to ON, priority is level0, mac-learning is enabled
+  Flow Control is config enabled, oper enabled, negotiation disabled
+  Mirror disabled, Monitor disabled
+  Mac-notification is disabled
+  Not member of any active trunks
+  Not member of any configured trunks
+  Port name is TO-CW-CORE-1
+  IPG MII 0 bits-time, IPG GMII 0 bits-time
+  MTU 9216 bytes
+  300 second input rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  300 second output rate: 0 bits/sec, 0 packets/sec, 0.00% utilization
+  902114 packets input, 461882368 bytes, 0 no buffer
+  Received 0 broadcasts, 0 multicasts, 902114 unicasts
+  0 input errors, 0 CRC, 0 frame, 0 ignored
+  0 runts, 0 giants
+  883020 packets output, 452106240 bytes, 0 underruns
+  Transmitted 0 broadcasts, 0 multicasts, 883020 unicasts
+  0 output errors, 0 collisions
+  Relay Agent Information option: Disabled

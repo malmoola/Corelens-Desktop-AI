@@ -513,7 +513,7 @@
   "on_close_source": "scrapli_community.huawei.vrp.sync_driver.default_sync_on_close",
   "on_open": [
    "screen-length 0 temporary",
-   "screen-width 256\\ny\\n\\n"
+   "screen-width 256\ny\n\n"
   ],
   "on_open_source": "scrapli_community.huawei.vrp.sync_driver.default_sync_on_open",
   "privilege_levels": {

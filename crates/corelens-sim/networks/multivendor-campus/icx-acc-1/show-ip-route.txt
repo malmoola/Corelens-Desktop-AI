@@ -1,0 +1,9 @@
+Total number of IP routes: 2
+Type Codes - B:BGP D:Connected I:ISIS O:OSPF R:RIP S:Static; Cost - Dist/Metric
+BGP  Codes - i:iBGP e:eBGP
+ISIS Codes - L1:Level-1 L2:Level-2
+OSPF Codes - i:Inter Area 1:External Type 1 2:External Type 2 s:Sham Link
+STATIC Codes - d:DHCPv6
+        Destination        Gateway         Port          Cost          Type Uptime src-vrf
+1       0.0.0.0/0          10.255.62.1     ve 99         1/1           S    3d4h   -
+2       10.255.62.0/24     DIRECT          ve 99         0/0           D    3d4h   -

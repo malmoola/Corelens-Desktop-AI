@@ -128,14 +128,15 @@ PLATFORMS = {
 }
 
 # A pager's prompt where a reply stops for a key (IOS's and EOS's
-# ` --More-- `, `-- More --`, the ASA's and FTD's `<--- More --->`; Junos's
+# ` --More-- `, `-- More --`, the ASA's and FTD's `<--- More --->`,
+# Comware's and VRP's `  ---- More ----` with both its spaces; FastIron's,
+# ArubaOS's and ExtremeXOS's longer markers whole; Junos's
 # `---(more 40%)---`; less's `lines 1-24` at the start of a line, as PAN-OS
 # pages; AOS-CX's and AOS-S's `-- MORE --` with its line of help, and the
-# Cisco 300 series' line of keys, each one's end what the last forty
-# characters hold), and terminal colour and cursor
-# codes. The erase-line code is kept while a reply is read: after a pager's
-# marker it is the marker's wipe.
-_MORE = re.compile(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?")
+# Cisco 300 series' line of keys), and terminal colour and cursor codes,
+# looked for in a reply's last 80 characters. The erase-line code is kept
+# while a reply is read: after a pager's marker it is the marker's wipe.
+_MORE = re.compile(r" {0,2}<?-{2,} ?More ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # Where a marker was taken out (its width between NULs) and what erases it
@@ -642,7 +643,7 @@ class Session:
                     time.sleep(0.02)
                     continue
                 buf += _ANSI_BUT_ERASE.sub("", chunk.decode(errors="replace"))
-                if _MORE.search(buf[-40:]):
+                if _MORE.search(buf[-80:]):
                     buf = _MORE.sub(lambda m: f"\x00{len(m.group())}\x00", buf)
                     ch.write(" ")
                     continue

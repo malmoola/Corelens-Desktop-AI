@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::effects::{normalise, Effects};
 use crate::network::{in_context, slug, Device};
+use crate::platform::dialect::Said;
 use crate::platform::{Mode, Platform};
 use crate::Journal;
 
@@ -85,6 +86,8 @@ pub struct Console {
     hop: Option<Box<Console>>,
     /// A documented platform's question waiting for its key or line.
     quirk: Option<Quirk>,
+    /// Commands typed so far, which a prompt that counts them shows.
+    count: usize,
 }
 
 /// The question a command asked before it finishes.
@@ -93,6 +96,9 @@ enum Awaiting {
     CopyName(String),
     /// `configure replace <file>` without `force`: whether to go ahead.
     ReplaceConfirm(String),
+    /// A session command's own question: what is printed after a `y`, and
+    /// after anything else.
+    Question { yes: String, no: String },
 }
 
 /// What IOS asks before `configure replace` without `force`.
@@ -197,6 +203,7 @@ impl Console {
             hop_to: None,
             hop: None,
             quirk: None,
+            count: 0,
         }
     }
 
@@ -261,7 +268,7 @@ impl Console {
     pub fn prompt(&self) -> String {
         let user = self.device.spec.prompt_user.clone().unwrap_or_else(|| self.user.clone());
         let host = self.platform().in_context(&self.device.spec.name, self.context.as_deref());
-        self.platform().prompt(&host, &user, &self.mode)
+        self.platform().prompt_after(&host, &user, &self.mode, self.count)
     }
 
     /// What the device prints when the shell opens: its banner, then the
@@ -404,6 +411,7 @@ impl Console {
         if command.is_empty() {
             return format!("{echo}{}", self.prompt()).into_bytes();
         }
+        self.count += 1;
         let body = self.answer(command);
         if self.closed {
             return echo.into_bytes();
@@ -534,6 +542,9 @@ impl Console {
             return reply;
         }
         let p = self.platform();
+        if let Some(said) = p.dialect().and_then(|d| d.said(command, &self.mode)) {
+            return self.said(said);
+        }
         if p.is_logout(command) && !matches!(self.mode, Mode::Config(_)) {
             self.closed = true;
             return String::new();
@@ -693,6 +704,34 @@ impl Console {
         None
     }
 
+    /// What one of a dialect's session commands does: nothing is recorded,
+    /// as no session command of the first eight platforms is.
+    fn said(&mut self, said: Said) -> String {
+        match said {
+            Said::Setting { reply, paging } => {
+                if let Some(page) = paging {
+                    self.page = page;
+                }
+                reply
+            }
+            Said::Asks { question, yes, no } => {
+                self.awaiting = Some(Awaiting::Question { yes, no });
+                question
+            }
+            Said::Moves(mode) => {
+                if matches!(self.mode, Mode::Config(_)) && !matches!(mode, Mode::Config(_)) {
+                    self.typed.push(String::new());
+                }
+                self.mode = mode;
+                String::new()
+            }
+            Said::Ends => {
+                self.closed = true;
+                String::new()
+            }
+        }
+    }
+
     /// The line typed in answer to a command's question, and what the
     /// command then says.
     fn answered(&mut self, waiting: Awaiting, typed: &str) -> String {
@@ -713,6 +752,13 @@ impl Console {
                     self.replace_from(&file)
                 } else {
                     String::new()
+                }
+            }
+            Awaiting::Question { yes, no } => {
+                if matches!(typed.to_ascii_lowercase().as_str(), "y" | "yes") {
+                    yes
+                } else {
+                    no
                 }
             }
         }

@@ -1,0 +1,7 @@
+Port   Display String        Description String
+=====  ====================  ==================================================
+1                            STAFF
+2                            STAFF
+13                           PHONE
+24
+25                           TO-CW-CORE-1

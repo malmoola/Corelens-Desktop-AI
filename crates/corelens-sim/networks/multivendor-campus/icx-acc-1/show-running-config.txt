@@ -1,0 +1,56 @@
+Current configuration:
+!
+ver 08.0.95hT211
+!
+stack unit 1
+  module 1 icx7150-24p-poe-port-management-module
+  module 2 icx7150-2-copper-port-2g-module
+  module 3 icx7150-4-sfp-plus-port-40g-module
+!
+global-stp
+!
+vlan 1 name DEFAULT-VLAN by port
+ spanning-tree
+!
+vlan 10 name STAFF by port
+ tagged ethe 1/2/1
+ untagged ethe 1/1/1 to 1/1/12
+ spanning-tree
+!
+vlan 20 name VOICE by port
+ tagged ethe 1/2/1
+ untagged ethe 1/1/13 to 1/1/20
+ spanning-tree
+!
+vlan 99 name MGMT by port
+ tagged ethe 1/2/1
+ router-interface ve 99
+!
+aaa authentication login default local
+aaa authentication enable default enable
+enable super-user-password 8 not-a-real-cipher
+hostname ICX-ACC-1
+ip route 0.0.0.0/0 10.255.62.1
+!
+username sim password 8 not-a-real-cipher
+!
+lldp run
+!
+interface ethernet 1/1/1
+ port-name STAFF
+!
+interface ethernet 1/1/13
+ port-name PHONE
+!
+interface ethernet 1/1/24
+ disable
+!
+interface ethernet 1/2/1
+ port-name TO-CW-CORE-1
+!
+interface ve 99
+ ip address 10.255.62.4 255.255.255.0
+!
+ip ssh  authentication-retries 3
+!
+end

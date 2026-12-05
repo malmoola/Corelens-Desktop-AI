@@ -62,6 +62,9 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         Aoss => "show system",
         CiscoViptela => "show system status",
         CiscoWlcAireos => "show sysinfo",
+        HpeComware => "display version",
+        Fortiswitch => "get system status",
+        HuaweiVrp => "display version",
         _ => "show version",
     }
 }

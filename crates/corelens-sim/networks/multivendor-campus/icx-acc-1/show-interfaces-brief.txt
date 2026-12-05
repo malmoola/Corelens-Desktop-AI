@@ -1,0 +1,9 @@
+
+Port       Link    State   Dupl Speed Trunk Tag Pvid Pri MAC             Name
+1/1/1      Up      Forward Full 1G    None  No  10   0   029c.9f62.0400  STAFF
+1/1/2      Down    None    None None  None  No  10   0   029c.9f62.0401  STAFF
+1/1/13     Up      Forward Full 1G    None  No  20   0   029c.9f62.040c  PHONE
+1/1/24     Disable None    None None  None  No  1    0   029c.9f62.0417
+1/2/1      Up      Forward Full 10G   None  Yes N/A  0   029c.9f62.0418  TO-CW-CORE-1
+mgmt1      Down    None    None None  None  No  None 0   029c.9f62.0400
+ve99       Up      N/A     N/A  N/A   None  N/A N/A  N/A 029c.9f62.0400  MGMT

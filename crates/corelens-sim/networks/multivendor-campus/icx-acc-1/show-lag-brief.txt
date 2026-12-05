@@ -1,0 +1,6 @@
+Total number of LAGs:          0
+Total number of deployed LAGs: 0
+Total number of trunks created:0 (256 available)
+LACP System Priority / ID:     1 / 029c.9f62.0400
+LACP Long timeout:             120, default: 120
+LACP Short timeout:            3, default: 3

@@ -322,6 +322,12 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         CiscoS300 => "cisco_s300",
         CiscoViptela => "cisco_viptela",
         CiscoWlcAireos => "cisco_wlc_aireos",
+        HpeComware => "hpe_comware",
+        Fortiswitch => "fortiswitch",
+        ArubaOs => "aruba_os",
+        ExtremeExos => "extreme_exos",
+        RuckusIcx => "ruckus_icx",
+        HuaweiVrp => "huawei_vrp",
     }
 }
 
@@ -349,6 +355,16 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
     // ntc-templates' 300-series switchport template reads one port; the
     // catalog asks for every port, one block after another.
     ("SG-ACC-2", "cisco_s300", "show interfaces switchport"),
+    // The Comware catalog reads `display ip interface brief` with
+    // ntc-templates' template for `display ip interface`, whose layout the
+    // brief table is not.
+    ("CW-CORE-1", "hpe_comware", "display ip interface brief"),
+    ("CW-ACC-1", "hpe_comware", "display ip interface brief"),
+    // The ArubaOS catalog reads `show version` and `show vlan` with
+    // ntc-templates' templates for an ArubaOS-Switch's layouts; a mobility
+    // controller prints its own.
+    ("MC-1", "aruba_os", "show version"),
+    ("MC-1", "aruba_os", "show vlan"),
 ];
 
 #[test]
@@ -356,7 +372,7 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
     let mut read = 0;
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos", "office-mixed"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos", "office-mixed", "multivendor-campus"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -646,9 +662,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         // `show version` has no hostname, and the inventory's NAME column
         // is read as one), so its cable to VEDGE-1 is not found by name.
         ("office-mixed", 5, 4, 4, 0, 0, 0),
+        ("multivendor-campus", 7, 7, 7, 0, 0, 6),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed", "multivendor-campus"] {
         let d = discovered(n);
         report.push(format!(
             "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",
