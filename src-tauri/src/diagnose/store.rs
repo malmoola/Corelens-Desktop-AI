@@ -90,6 +90,17 @@ pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result
         .collect())
 }
 
+/// The reports of a project's diagnoses run inside investigation
+/// `investigation_id` that started at or after `since_ms`, oldest first.
+pub fn inside(conn: &Connection, project_id: &str, investigation_id: &str, since_ms: i64) -> rusqlite::Result<Vec<Report>> {
+    if investigation_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT body FROM diagnostic_runs WHERE project_id = ?1 AND started_ms >= ?2 ORDER BY started_ms, id")?;
+    let rows = stmt.query_map(params![project_id, since_ms], |r| r.get::<_, String>(0))?;
+    Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str::<Report>(&b).ok()).filter(|r| r.inside.as_deref() == Some(investigation_id)).collect())
+}
+
 pub fn clear(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM diagnostic_runs WHERE (?1 IS NULL OR project_id = ?1)", params![project_id])
 }

@@ -384,6 +384,46 @@ pub struct Report {
     /// what they left unknown.
     #[serde(default)]
     pub investigation: Option<Investigation>,
+    /// Every command the run sent a device, in the order each device was
+    /// asked, with when it was answered. Empty in a report stored before
+    /// runs kept it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
+    /// The investigation the engineer approved that an assistant ran this
+    /// inside, by its id; none for any other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
+}
+
+/// One command a run sent a device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asked {
+    pub device: String,
+    /// The command as sent.
+    pub command: String,
+    /// When the reply arrived, Corelens's clock, in milliseconds since the
+    /// epoch; 0 when not known.
+    pub at_ms: i64,
+    /// What went wrong instead of an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Asked {
+    /// The commands `devices` were sent, in the order each was asked:
+    /// every output but a command listed as not asked.
+    pub fn of(devices: &[DeviceInput]) -> Vec<Asked> {
+        devices
+            .iter()
+            .flat_map(|d| {
+                d.outputs
+                    .iter()
+                    .filter(|o| o.text.is_some() || !o.error.as_deref().is_some_and(|e| e.starts_with("not asked")))
+                    .map(|o| Asked { device: d.name.clone(), command: o.command.clone(), at_ms: o.at_ms, error: if o.text.is_some() { None } else { o.error.clone() } })
+            })
+            .collect()
+    }
 }
 
 /// How an automatic run went after the quick checks: each check it chose,

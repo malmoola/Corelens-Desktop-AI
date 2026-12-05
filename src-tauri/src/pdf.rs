@@ -79,6 +79,12 @@ pub fn svgs_to_pdf(svgs: &[String]) -> Result<Vec<u8>, String> {
     Ok(pdf.finish())
 }
 
+/// Serif faces, in preference order: Times New Roman, which a label set in
+/// serif names first, then the open faces drawn to its measure.
+const SERIF: [&str; 6] = [
+    "Times New Roman", "Liberation Serif", "Tinos", "DejaVu Serif", "Noto Serif", "Georgia",
+];
+
 /// Bind `sans-serif` and friends to a family the machine has, so text is
 /// never dropped for want of a font nobody installed.
 pub(crate) fn resolve_generic_families(options: &mut svg2pdf::usvg::Options) {
@@ -110,9 +116,12 @@ pub(crate) fn resolve_generic_families(options: &mut svg2pdf::usvg::Options) {
         "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Courier New",
     ];
     let mono = MONO.iter().find(|name| has(db, name)).map(|s| s.to_string());
+    // A label set in a serif face asks for `serif` last: a serif face where
+    // the machine has one, so it is not drawn in the sans.
+    let serif = SERIF.iter().find(|name| has(db, name)).map(|s| s.to_string());
     if let Some(family) = sans {
         db.set_sans_serif_family(family.clone());
-        db.set_serif_family(family.clone());
+        db.set_serif_family(serif.unwrap_or_else(|| family.clone()));
         db.set_cursive_family(family.clone());
         db.set_fantasy_family(family.clone());
         db.set_monospace_family(mono.unwrap_or_else(|| family.clone()));
@@ -263,5 +272,26 @@ mod text_check {
             let has_paths = text.contains(" m\n") || text.contains(" l\n") || text.contains(" c\n");
             assert!(has_paths || text.contains("/Font"), "text in {family:?} vanished: {} bytes", bytes.len());
         }
+    }
+    /// `serif` is bound to a serif face where the machine has one, so a
+    /// label set in serif is not drawn in the sans; without one it falls
+    /// back to the sans rather than dropping the text.
+    #[test]
+    fn serif_is_a_serif_face_where_there_is_one() {
+        use svg2pdf::usvg::fontdb::Family;
+        let mut options = svg2pdf::usvg::Options::default();
+        options.fontdb_mut().load_system_fonts();
+        resolve_generic_families(&mut options);
+        let db = options.fontdb_mut();
+        let has = |name: &str| db.faces().any(|f| f.families.iter().any(|(fam, _)| fam == name));
+        let serif = db.family_name(&Family::Serif).to_string();
+        match SERIF.iter().find(|name| has(name)) {
+            Some(first) => assert_eq!(&serif, first),
+            None => assert_eq!(serif, db.family_name(&Family::SansSerif)),
+        }
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100"><text x="10" y="50" font-family="'Times New Roman', 'Liberation Serif', Times, serif" font-size="20" fill="#000000">CORE-SW1</text></svg>"##;
+        let bytes = svg_to_pdf(svg).expect("pdf");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(" m\n") || text.contains(" l\n") || text.contains(" c\n") || text.contains("/Font"), "the serif label vanished");
     }
 }

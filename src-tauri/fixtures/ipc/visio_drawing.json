@@ -60,7 +60,14 @@
             30
           ],
           "outline": true,
-          "image": "image-1"
+          "image": "image-1",
+          "font": {
+            "face": "Times New Roman",
+            "size": 14,
+            "bold": true,
+            "italic": true,
+            "color": "#112233"
+          }
         }
       ],
       "links": [
@@ -95,7 +102,15 @@
               "label": "Kind",
               "value": "cable"
             }
-          ]
+          ],
+          "labelFont": {
+            "face": "Arial",
+            "size": 12
+          },
+          "portFont": {
+            "face": "Consolas",
+            "bold": true
+          }
         }
       ],
       "zones": [
@@ -115,7 +130,11 @@
           "x": 200,
           "y": 200,
           "width": 160,
-          "height": 60
+          "height": 60,
+          "font": {
+            "face": "Consolas",
+            "size": 13
+          }
         }
       ]
     }

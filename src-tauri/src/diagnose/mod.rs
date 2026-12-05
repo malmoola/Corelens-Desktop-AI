@@ -157,8 +157,8 @@ pub struct RunArgs {
     /// the playbooks' own count.
     #[serde(default)]
     pub budget: Option<usize>,
-    /// Taken off by the tool layer; present only so a call that carries it
-    /// is not refused as unknown.
+    /// The investigation the tool layer admitted the run under, which the
+    /// report names; the tool layer takes off any other.
     #[serde(default)]
     pub investigation_id: Option<String>,
     /// The domain specialists to call on alone (switching, routing, …);
@@ -877,6 +877,7 @@ pub async fn run(host: &Host<'_>, project_id: &str, args: &RunArgs, run_id: &str
         }
     }
     report.investigation = investigation;
+    report.inside = args.investigation_id.clone().filter(|id| !id.trim().is_empty());
     report.summary = corelens_diagnose::report::summary(&report);
     report.timeline = timeline;
     assess_plan(&mut report, &inputs);

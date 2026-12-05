@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { alignedX, cssOf, isStyled, safeColour, safeSize, svgTextAttrs } from './textStyle';
+import { alignedX, cssOf, fontStack, isStyled, safeColour, safeSize, svgTextAttrs, TEXT_FONTS, visioFace } from './textStyle';
 
 describe('rich text on labels', () => {
   it('turns a style into CSS', () => {
@@ -37,5 +37,25 @@ describe('rich text on labels', () => {
     expect(alignedX('left', 100, 80)).toEqual({ x: 60, anchor: 'start' });
     expect(alignedX('right', 100, 80)).toEqual({ x: 140, anchor: 'end' });
     expect(alignedX(undefined, 100, 80)).toEqual({ x: 100, anchor: 'middle' });
+  });
+});
+
+describe('a chosen face', () => {
+  it('is drawn from a short list, each a stack ending in its generic family', () => {
+    expect(TEXT_FONTS).toEqual(['sans', 'serif', 'mono']);
+    expect(fontStack('sans')).toMatch(/sans-serif$/);
+    expect(fontStack('serif')).toMatch(/, serif$/);
+    expect(fontStack('mono')).toMatch(/monospace$/);
+    expect(fontStack(undefined)).toBeUndefined();
+    expect(fontStack('comic' as never)).toBeUndefined();
+    expect(TEXT_FONTS.map(visioFace)).toEqual(['Arial', 'Times New Roman', 'Consolas']);
+  });
+
+  it('reaches the canvas and the export, and only a face on the list does', () => {
+    expect(cssOf({ font: 'serif' }).fontFamily).toBe(fontStack('serif'));
+    expect(svgTextAttrs({ font: 'mono' }, { size: 12, fill: '#000000' })).toContain(`font-family="${fontStack('mono')}"`);
+    expect(svgTextAttrs({ font: 'x" onload="y' as never }, { size: 12, fill: '#000000' })).not.toContain('font-family');
+    expect(cssOf({ font: 'x' as never }).fontFamily).toBeUndefined();
+    expect(isStyled({ font: 'sans' })).toBe(true);
   });
 });

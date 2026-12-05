@@ -40,7 +40,7 @@ import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
 import { linkPath } from './linkPath';
 import { CLOUD_PATH, type LinkLayout, layoutLinks, outlineOf } from './linkLayout';
-import { alignedX, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
+import { alignedX, fontStack, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
 import { drawnLegend, lineColourOf } from './drawnLinks';
@@ -344,6 +344,8 @@ function nodeMarkup(
       lines[room - 1] = { ...last, text: `${kept.trimEnd()}…` };
     }
     const ink = notePalette(d.variant ?? 'plain', 'light');
+    const family = fontStack(d.font);
+    const face = family ? ` font-family="${family}"` : '';
     const body = lines
       .map(({ text, bold, dx }, i) => {
         // A line that is nearly the note's width is held to the width it
@@ -351,7 +353,7 @@ function nodeMarkup(
         // past the note's edge, and a viewer narrows it to this instead.
         const measured = textWidth(text, fs, bold);
         const held = measured >= (inner - dx) * 0.8 ? ` textLength="${round2(measured)}" lengthAdjust="spacingAndGlyphs"` : '';
-        return `<text x="${round2(x + 11 + dx)}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${bold ? ' font-weight="700"' : ''}${held}>${esc(text)}</text>`;
+        return `<text x="${round2(x + 11 + dx)}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${face}${bold ? ' font-weight="700"' : ''}${held}>${esc(text)}</text>`;
       })
       .join('');
     return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${esc(d.background ?? ink.background)}" stroke="${esc(d.borderColor ?? ink.border)}" stroke-width="1.5"/>${body}</g>`;
@@ -765,7 +767,7 @@ function edgeMarkup(
     // The port's name is read most and written smallest: full ink, as on
     // the canvas, not the muted tone.
     return `<g>${filled ? `<rect x="${px - w / 2}" y="${py - 8}" width="${w}" height="15" rx="3" fill="${filled}"/>` : ''}` +
-      `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: on.ink, weight: 600 })} font-family="ui-monospace, SFMono-Regular, Menlo, monospace"${filled ? '' : halo(on.halo)}>${esc(text)}</text></g>`;
+      `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: on.ink, weight: 600 })}${fontStack(ps?.font) ? '' : ' font-family="ui-monospace, SFMono-Regular, Menlo, monospace"'}${filled ? '' : halo(on.halo)}>${esc(text)}</text></g>`;
   };
   const sNode = nodes.get(e.source);
   const tNode = nodes.get(e.target);
