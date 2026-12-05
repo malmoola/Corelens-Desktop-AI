@@ -17,9 +17,11 @@ static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> =
 
 /// A pager's marker where a reply stops for a key: IOS's and EOS's
 /// ` --More-- `, `-- More --`, the ASA's `<--- More --->`, Comware's and
-/// VRP's `  ---- More ----` with both its spaces, Junos's
-/// `---(more 40%)---`, and less's `lines 1-24` at the start of a line.
-static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" {0,2}<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
+/// VRP's `  ---- More ----` with both its spaces, FastIron's, ArubaOS's
+/// and ExtremeXOS's longer markers whole, Junos's `---(more 40%)---`, and
+/// less's `lines 1-24` at the start of a line; looked for in a reply's last
+/// 80 characters.
+static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" {0,2}<?-{2,} ?More ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
 
 /// A terminal code, and one that is not the erase-line code (kept while
 /// a paged reply is read: after a marker it is the marker's wipe).
@@ -164,7 +166,7 @@ impl<'a> PagedReply<'a> {
         self.buf.push_str(&ANSI_BUT_ERASE.replace_all(&text, ""));
         let tail: String = {
             let n = self.buf.chars().count();
-            self.buf.chars().skip(n.saturating_sub(40)).collect()
+            self.buf.chars().skip(n.saturating_sub(80)).collect()
         };
         if MORE.is_match(&tail).unwrap_or(false) {
             let mut out = String::with_capacity(self.buf.len());
@@ -275,6 +277,25 @@ mod tests {
         let wipe = format!("\x1b[16D{}\x1b[16D", " ".repeat(16));
         assert_eq!(r.feed(&chunk(format!("{wipe}line three\n  indented\n<SW-1>").as_bytes())), Paged::Whole);
         assert_eq!(r.finish(), "line one\nline two\nline three\n  indented");
+    }
+
+    /// The longer markers of FastIron, ExtremeXOS and ArubaOS, each wiped
+    /// with its width in spaces between carriage returns: the whole marker
+    /// is answered and taken out, not just a `--More--` inside it.
+    #[test]
+    fn fastiron_exos_and_arubaos_markers_are_answered_and_wiped_whole() {
+        let p = Regex::new(r"(?mi)^\S+[>#]\s?$").unwrap();
+        for marker in [
+            "--More--, next page: Space, next line: Return key, quit: Control-c",
+            "Press <SPACE> to continue or <Q> to quit:",
+            "--More-- (q) quit (u) pageup (/) search (n) repeat",
+        ] {
+            let mut r = PagedReply::new(&p);
+            assert_eq!(r.feed(&chunk(format!("\nline one\nline two\n{marker}").as_bytes())), Paged::PressKey, "{marker}");
+            let wipe = format!("\r{}\r", " ".repeat(marker.len()));
+            assert_eq!(r.feed(&chunk(format!("{wipe}line three\n  indented\nSW-1#").as_bytes())), Paged::Whole, "{marker}");
+            assert_eq!(r.finish(), "line one\nline two\nline three\n  indented", "{marker}");
+        }
     }
 
     /// less's `lines 1-24`, at the start of a line only, wiped by an

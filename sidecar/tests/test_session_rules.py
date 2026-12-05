@@ -50,7 +50,7 @@ class FakeChannel:
         if isinstance(answer, Exception):
             raise answer
         # Split after each pager marker, the marker kept with its page.
-        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---|  ---- More ----)", answer)
+        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More--, next page: Space, next line: Return key, quit: Control-c|--More-- \(q\) quit \(u\) pageup \(/\) search \(n\) repeat|Press <SPACE> to continue or <Q> to quit:|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---|  ---- More ----)", answer)
         whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
@@ -238,7 +238,12 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
         # by moving the cursor back over it, blanking it and moving back.
         "<SW1>": "HPE Comware Software\nline 2\n  ---- More ----" + cw + "SW1 uptime is 1 week\nline 4\n  ---- More ----" + cw + "last",
     }
-    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week", "<SW1>": "SW1 uptime is 1 week"}
+    # FastIron, ExtremeXOS and ArubaOS draw longer markers, wiped with their
+    # width in spaces between carriage returns: each is taken out whole.
+    for prompt, marker in (("ICX#", "--More--, next page: Space, next line: Return key, quit: Control-c"), ("X440.1 #", "Press <SPACE> to continue or <Q> to quit:"), ("(MC-1) #", "--More-- (q) quit (u) pageup (/) search (n) repeat")):
+        wipe = "\r" + " " * len(marker) + "\r"
+        cases[prompt] = "Version\nline 2\n" + marker + wipe + "SW1 uptime is 1 week\nline 4\n" + marker + wipe + "last"
+    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week", "<SW1>": "SW1 uptime is 1 week", "ICX#": "SW1 uptime is 1 week", "X440.1 #": "SW1 uptime is 1 week", "(MC-1) #": "SW1 uptime is 1 week"}
     for prompt, answer in cases.items():
         s = session(conn=FakeConn({"show version": answer}, prompt=prompt))
         status, raw, _ = s.run("show version", 5000)
