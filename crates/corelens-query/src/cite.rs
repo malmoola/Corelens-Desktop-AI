@@ -217,6 +217,40 @@ mod tests {
     }
 
     #[test]
+    fn a_cite_and_each_coverage_state_keep_their_json() {
+        let cite = Cite {
+            run: "col-1".into(),
+            run_source: "live".into(),
+            device: "dev-a".into(),
+            table: "arp".into(),
+            command: Some("show ip arp".into()),
+            seq: Some(3),
+            at: Some(1_767_225_600_000),
+            at_kind: AtKind::Reply,
+            handle: "ev:col-1/dev-a/3/arp/0123456789ab".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&cite).unwrap(),
+            r#"{"run":"col-1","runSource":"live","device":"dev-a","table":"arp","command":"show ip arp","seq":3,"at":1767225600000,"atKind":"reply","handle":"ev:col-1/dev-a/3/arp/0123456789ab"}"#
+        );
+        let bare = Cite { run_source: "import".into(), command: None, seq: None, at: None, at_kind: AtKind::Import, handle: "ev:col-1/dev-a/0/arp/0123456789ab".into(), ..cite };
+        assert_eq!(
+            serde_json::to_string(&bare).unwrap(),
+            r#"{"run":"col-1","runSource":"import","device":"dev-a","table":"arp","command":null,"seq":null,"at":null,"atKind":"import","handle":"ev:col-1/dev-a/0/arp/0123456789ab"}"#
+        );
+        let cases = [
+            (Coverage::Collected { rows: 3 }, r#"{"state":"collected","rows":3}"#),
+            (Coverage::RanEmpty { command: "show ip arp".into(), at: Some(5), at_kind: AtKind::Import }, r#"{"state":"ranEmpty","command":"show ip arp","at":5,"atKind":"import"}"#),
+            (Coverage::Failed { command: "show vlan".into(), status: "timeout".into(), error: None }, r#"{"state":"failed","command":"show vlan","status":"timeout","error":null}"#),
+            (Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some("auth".into()) }, r#"{"state":"notRun","command":null,"status":"deviceFailed","reason":"auth"}"#),
+            (Coverage::NotPlanned, r#"{"state":"notPlanned"}"#),
+        ];
+        for (c, want) in cases {
+            assert_eq!(serde_json::to_string(&c).unwrap(), want);
+        }
+    }
+
+    #[test]
     fn a_handle_names_its_row_by_what_it_says() {
         assert_eq!(row_handle("col-1", "dev-a", Some(3), "arp", "0123456789ab"), "ev:col-1/dev-a/3/arp/0123456789ab");
         assert_eq!(row_handle("col-1", "dev-a", None, "arp", "0123456789ab"), "ev:col-1/dev-a/0/arp/0123456789ab");
