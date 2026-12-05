@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { anchorPoint } from './floatingAnchor';
 import { glyphBox } from './glyphExtents';
-import { anchorSide, labelledPortAnchor, nearestPort, portAnchor, portCountOf, portFromLabel, portName, portsAlong, sideToward } from './portPoints';
+import { anchorSide, drawingBox, labelledPortAnchor, nearestPort, portAnchor, portCountOf, portFromLabel, portName, portedOf, portsAlong, sideToward } from './portPoints';
 
 const box = { x: 100, y: 100, w: 96, h: 96 };
 const sw = { deviceType: 'core-switch', portCount: 4, portNaming: 'Gi1/0/{n}' };
@@ -60,5 +60,28 @@ describe('ports as connection points', () => {
     expect(a).not.toBeNull();
     expect(anchorPoint(box, a!).x).toBeCloseTo(g.x + (g.w * 3) / 8);
     expect(labelledPortAnchor(box, sw, 'Po1', { x: 148, y: 900 })).toBeNull();
+  });
+
+  it('lays an imported icon\'s ports along the whole square it is drawn in', () => {
+    // A switch drawn with an imported icon: the icon fills the node's square,
+    // so its ports sit on the square's edge, not on the built-in glyph's tile.
+    const art = portedOf({ deviceType: 'core-switch', portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' });
+    expect(art.art).toBe(true);
+    expect(portedOf({ deviceType: 'core-switch' }).art).toBeUndefined();
+    expect(drawingBox(box, art)).toEqual(box);
+    const bottom = portsAlong(box, art, 'b');
+    expect(bottom.map((p) => p.name)).toEqual(['Gi1/0/1', 'Gi1/0/2', 'Gi1/0/3', 'Gi1/0/4']);
+    expect(bottom[0]!.at).toEqual({ x: box.x + box.w / 8, y: box.y + box.h });
+    expect(bottom[3]!.at.x).toBeCloseTo(box.x + (box.w * 7) / 8);
+    // The glyph's tile is shorter than the square: the same device drawn as
+    // a glyph has its bottom row higher up.
+    expect(portsAlong(box, sw, 'b')[0]!.at.y).toBeLessThan(box.y + box.h - 1);
+    // The side facing the other end is read off the square: a point below
+    // and to the right, nearer the bottom edge's line than the right one's.
+    expect(sideToward(box, art, { x: 260, y: 400 })).toBe('b');
+    expect(sideToward(box, art, { x: 400, y: 190 })).toBe('r');
+    expect(anchorSide(box, art, portAnchor(box, art, 'b', 4, 4))).toBe('b');
+    // A press near the bottom edge of the square finds the port there.
+    expect(nearestPort(box, art, { x: box.x + box.w * 0.6, y: box.y + box.h + 6 }, 12)?.k).toBe(3);
   });
 });

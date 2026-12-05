@@ -25,6 +25,23 @@ describe('what a point near a device lands on', () => {
     expect(hit?.port).toBeTruthy();
   });
 
+  it('an imported icon offers its ports along the square it fills', () => {
+    const art = 'data:image/svg+xml;base64,AAAA';
+    // A router's glyph is a circle inside the square; an imported icon fills it.
+    const plain = glyph('r', 0, 0, { portCount: 4 });
+    const icon = glyph('r', 0, 0, { portCount: 4, imageDataUrl: art });
+    // Just below the square's bottom edge, under port 3 of 4.
+    const p = { x: 76 * (2.5 / 4), y: 79 };
+    const hit = endTargetAt([icon], p, { zoom: 1, shapeOf });
+    expect(hit?.port).toEqual({ k: 3, name: 'port 3' });
+    expect(hit?.anchor.y).toBeCloseTo(1, 9);
+    expect(hit?.anchor.x).toBeCloseTo(2.5 / 4, 9);
+    // The same press on the built-in glyph is measured against its circle.
+    expect(endTargetAt([plain], p, { zoom: 1, shapeOf })?.anchor.y).toBeLessThan(1);
+    // A new link from the icon's band starts on that port as well.
+    expect(outlinePointAt(icon, shapeOf(icon), p, 1).port?.k).toBe(3);
+  });
+
   it('a point of the ring is the bearing through it, eased onto the eighths within five degrees', () => {
     const r = glyph('r', 0, 0);
     const near45 = endTargetAt([r], onRing(48), { zoom: 1, shapeOf });

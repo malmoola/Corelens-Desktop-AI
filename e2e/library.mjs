@@ -111,6 +111,85 @@ check("a library shape can be dropped on the canvas",
 check("it arrives carrying its artwork",
   (await page.locator(".react-flow__node img").count()) >= 1);
 
+// ------------------------------------------------------------- an imported icon is a device like any other
+
+// The icon just dropped is given four ports and set where the numbers below
+// can be worked out, with a built-in router under it and a link between them
+// labelled with the icon's first port.
+const vp = async () => {
+  const origin = await page.locator(".react-flow").first().boundingBox();
+  const m = await page.evaluate(() => getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
+  const n = (m.match(/-?\d+(\.\d+)?/g) ?? ["1", "0", "0", "1", "0", "0"]).map(Number);
+  return { k: n[0], tx: n[4], ty: n[5], ox: origin.x, oy: origin.y };
+};
+const pathEnds = async (edgeId) => {
+  const d = await page.locator(`.react-flow__edge[data-id="${edgeId}"] path`).first().getAttribute("d");
+  const nums = d.match(/-?\d+(\.\d+)?/g).map(Number);
+  return { d, start: { x: nums[0], y: nums[1] }, end: { x: nums[nums.length - 2], y: nums[nums.length - 1] } };
+};
+const iconId = await page.evaluate(() => {
+  const s = window.__cvStore.getState();
+  s.setCanvas({ nodeStyle: "glyph" });
+  const doc = window.__cvStore.getState().doc;
+  const page0 = doc.pages.find((p) => p.id === doc.activePageId);
+  const icon = page0.nodes.find((n) => n.type === "device" && n.data.imageDataUrl);
+  const peer = { id: "peer", type: "device", position: { x: 600, y: 500 }, width: 76, height: 76,
+    data: { label: "Peer", deviceType: "router", tags: [], addresses: [], locked: false, maintenance: false } };
+  const link = { id: "art-link", source: "peer", target: icon.id, type: "live",
+    data: { targetPortLabel: "Gi0/0/1", label: "", pathType: "straight", direction: "none", width: 2,
+      enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "healthy" } } };
+  const nodes = page0.nodes.map((n) => n.id === icon.id
+    ? { ...n, position: { x: 600, y: 200 }, width: 76, height: 76, data: { ...n.data, portCount: 4, portNaming: "Gi0/0/{n}" } }
+    : n);
+  const pages = doc.pages.map((p) => (p.id === doc.activePageId ? { ...p, nodes: [...nodes, peer], edges: [...p.edges, link] } : p));
+  window.__cvStore.setState({ doc: { ...doc, pages } });
+  return icon.id;
+});
+await page.waitForTimeout(600);
+{
+  // The icon fills its 76 square at (600, 200): port 1 of 4 along the bottom
+  // is at (609.5, 276), and the link meets the ring round the icon, 44 from
+  // its centre (638, 238), on that port's bearing. A built-in glyph's ports
+  // would sit on its own smaller tile; an icon left out of the ports would
+  // be met straight below its centre.
+  const end = (await pathEnds("art-link")).end;
+  const dx = 609.5 - 638, dy = 276 - 238, len = Math.hypot(dx, dy);
+  const want = { x: 638 + (dx / len) * 44, y: 238 + (dy / len) * 44 };
+  check("a link labelled with an imported icon's port lands on that port",
+    Math.hypot(end.x - want.x, end.y - want.y) < 2, JSON.stringify({ end, want }));
+
+  // Its other end is moved by hand towards the icon's bottom edge: the
+  // icon's ports show as ticks along its square, and the end snaps to one.
+  await page.locator('.cv-edge-hit path[data-id="art-link"]').first().click({ force: true });
+  await page.waitForTimeout(300);
+  const ends = page.locator(".cv-edge-endpoint");
+  check("the link is selected, with a handle at each end", (await ends.count()) === 2, String(await ends.count()));
+  const v = await vp();
+  const toScreen = (fx, fy) => ({ x: v.ox + v.tx + fx * v.k, y: v.oy + v.ty + fy * v.k });
+  const handle = await ends.nth(1).boundingBox();
+  const port3 = toScreen(600 + 76 * 2.5 / 4, 276);
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(port3.x + 12, port3.y + 10, { steps: 8 });
+  await page.waitForTimeout(150);
+  const ticks = await page.locator(`.cv-port-ticks[data-node="${iconId}"] circle`).evaluateAll((cs) => cs.map((c) => ({ x: Number(c.getAttribute("cx")), y: Number(c.getAttribute("cy")) })));
+  check("during an end drag the imported icon shows its four ports as ticks",
+    ticks.length === 4 && (await page.locator(".cv-port-ticks").getAttribute("data-side")) === "b", JSON.stringify(ticks));
+  check("and they lie along the bottom of the square the icon fills",
+    ticks.length === 4 && ticks.every((p) => Math.abs(p.y - 276) < 0.5) && Math.abs(ticks[0].x - 609.5) < 0.5 && Math.abs(ticks[3].x - 666.5) < 0.5, JSON.stringify(ticks));
+  await page.mouse.move(port3.x + 1, port3.y + 2, { steps: 6 });
+  await page.waitForTimeout(150);
+  check("snapped to one of its ports, the ring names it",
+    (await page.locator(".cv-connection-snap-name").textContent().catch(() => "none")) === "Gi0/0/3",
+    await page.locator(".cv-connection-snap-name").textContent().catch(() => "none"));
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const data = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "art-link").data);
+  check("dropped there, the end takes the port's name and its place on the square",
+    data.targetPortLabel === "Gi0/0/3" && data.targetAnchor && Math.abs(data.targetAnchor.x - 0.625) < 0.01 && Math.abs(data.targetAnchor.y - 1) < 0.01,
+    JSON.stringify({ label: data.targetPortLabel, anchor: data.targetAnchor }));
+}
+
 if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/library.png` });
 await browser.close();
 console.log(failures === 0 ? "\nall icon library checks passed" : `\n${failures} failed`);
