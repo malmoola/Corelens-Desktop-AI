@@ -9,7 +9,7 @@ const meta: ProjectMeta = { id: 'p1', name: 'Example project', description: '', 
 const device = (id: string, label: string, x: number, over: Record<string, unknown> = {}): TopoNode =>
   ({
     id, type: 'device', position: { x, y: 0 }, width: 176, height: 96,
-    data: { label, deviceType: 'switch', tags: [], addresses: [], locked: false, maintenance: false, showDetails: true, ...over },
+    data: { label, deviceType: 'access-switch', tags: [], addresses: [], locked: false, maintenance: false, showDetails: true, ...over },
   }) as TopoNode;
 const link = (id: string, source: string, target: string, sp: string, tp: string): TopoEdge =>
   ({ id, source, target, data: { sourcePortLabel: sp, targetPortLabel: tp, label: '', pathType: 'straight', width: 2, enabled: true, maintenance: false, healthRule: { type: 'manual', manualStatus: 'healthy' } } }) as TopoEdge;
