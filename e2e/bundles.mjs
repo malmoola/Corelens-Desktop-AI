@@ -17,8 +17,11 @@ const check = (name, ok, detail = "") => {
   else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
 };
 
+// The links' port labels (Gi0/1…) do not fit the devices' own port naming,
+// so they name no port the device has and the links may fold; a link on a
+// named port, or a crawled link on an interface, is always drawn.
 const dev = (id, label, x, y) => ({ id, type: "device", position: { x, y }, width: 76, height: 76,
-  data: { label, deviceType: "router", tags: [], addresses: [], locked: false, maintenance: false, showDetails: false } });
+  data: { label, deviceType: "router", tags: [], addresses: [], locked: false, maintenance: false, showDetails: false, portCount: 8, portNaming: "Gi1/0/{n}" } });
 const wire = (id, source, target, port = "") => ({ id, source, target, type: "live",
   data: { sourcePortLabel: port, targetPortLabel: port, label: "", direction: "none", width: 2, enabled: true, maintenance: false, pathType: "bezier", healthRule: { type: "manual", manualStatus: id === "e3" ? "down" : "healthy" } } });
 const base = { gridEnabled: false, snapEnabled: false, minimap: false, nodeStyle: "glyph" };
