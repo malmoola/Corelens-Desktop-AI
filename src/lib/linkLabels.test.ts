@@ -205,6 +205,23 @@ describe('labels kept off devices, names, other labels and lines', () => {
     for (const s of untouched) expect(after.get(s.id), s.id).toEqual(before.shifts.get(s.id));
   });
 
+  it('are placed by what is on the page now, not by where they were before', () => {
+    // A device over the label's place: it goes to the next place along.
+    const a: LabelSpot = { id: 'A', x: 200, y: 100, w: 60, h: 14, movable: true, alts: [{ x: 100, y: 100, nx: 0, ny: -1 }] };
+    const blocked = { boxes: [{ l: 170, t: 90, r: 230, b: 110 }], lines: new Map() };
+    const before = placeLabels([a], blocked);
+    expect(before.get('A')).toEqual({ dx: -100, dy: 0 });
+    // The device is dragged away; the link is as it was. What the canvas
+    // shows is what a fresh placement (the export, the project reopened)
+    // gives: the label back at its own place.
+    const cleared = { boxes: [], lines: new Map() };
+    const fresh = placeLabels([a], cleared);
+    expect(fresh.get('A')).toBeUndefined();
+    const region = { l: 100, t: 60, r: 300, b: 140 };
+    expect(placeLabels([a], cleared, { spots: new Map([['A', a]]), shifts: before, region }).get('A')).toEqual(fresh.get('A'));
+    expect(placeLabels([a], cleared, { spots: new Map([['A', a]]), shifts: before }).get('A')).toEqual(fresh.get('A'));
+  });
+
   it('placed by hand, stay where they were put', () => {
     const fixed = { id: 'f', x: 100, y: 100, w: 60, h: 14, movable: false };
     const shifts = placeLabels([fixed], { boxes: [{ l: 80, t: 90, r: 120, b: 110 }], lines: new Map() });

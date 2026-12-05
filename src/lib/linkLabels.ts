@@ -285,11 +285,14 @@ function segHitsRect(x0: number, y0: number, x1: number, y1: number, r: Rect): b
  * of space above or below where it would be, keeping off other labels only,
  * as before.
  *
- * Labels placed by hand stay, and the rest keep off them. A label whose spot
- * is the same object as in `previous` (its link did not change) keeps the
- * place it had while that place is still free, and is placed before the
- * labels that moved: so a drag moves the labels of the links it moved, and
- * no other. The same spots, scene and previous give the same answer.
+ * Labels placed by hand stay, and the rest keep off them. Where a label
+ * goes depends on the page as it is, never on where it was before: the
+ * canvas, a picture export and the project opened again place it alike.
+ * `previous` only spares work: a label whose spot is the same object as
+ * there (its link did not change) and that lies away from `previous.region`,
+ * where the page changed, keeps its place without being worked out again,
+ * since nothing near it changed. The same spots and scene give the same
+ * answer.
  */
 export function placeLabels(
   spots: readonly LabelSpot[],
@@ -368,27 +371,23 @@ export function placeLabels(
   };
 
   for (const s of spots) if (!s.movable && (!previous?.region || overlaps(rectAt(s, s.x, s.y), previous.region))) claim(rectAt(s, s.x, s.y));
-  const pending: LabelSpot[] = [];
-  // What did not change keeps its place, while that place is free.
+  // Each label in turn, as a placement from nothing would place it: where it
+  // lands depends on the page as it is and never on where it was before, so
+  // the canvas, the export and the project opened again agree. Only a label
+  // that did not change and lies away from every change since keeps its
+  // place without being worked out again: nothing placed near a change can
+  // reach it, and nothing near it changed.
   for (const s of spots) {
     if (!s.movable) continue;
-    if (previous && previous.spots.get(s.id) === s) {
+    if (previous?.region && previous.spots.get(s.id) === s) {
       const was = previous.shifts.get(s.id) ?? { dx: 0, dy: 0 };
       const r = rectAt(s, s.x + was.dx, s.y + was.dy);
-      if (previous.region && !overlaps(r, previous.region)) {
-        // Away from every change: kept, and nothing placed near a change
-        // can reach it.
+      if (!overlaps(r, previous.region)) {
+        claim(r);
         if (was.dx !== 0 || was.dy !== 0) out.set(s.id, was);
         continue;
       }
-      if (free(r, s.id)) {
-        take(s, was.dx, was.dy);
-        continue;
-      }
     }
-    pending.push(s);
-  }
-  for (const s of pending) {
     let placed = false;
     const tries: [number, number][] = [[s.x, s.y]];
     for (const a of s.alts ?? []) {
