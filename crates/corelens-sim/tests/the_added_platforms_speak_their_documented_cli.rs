@@ -100,8 +100,44 @@ fn vrp_turns_paging_off_for_the_terminal_and_asks_before_it_changes_the_width() 
     assert!(typed(&mut c, "display version").ends_with("line 6\r\n<SW-1>"), "no pager once it is off");
 }
 
+// ----------------------------------------------------------------- ICX
+
+#[test]
+fn icx_names_ssh_in_its_prompt_takes_the_enable_password_and_exits_a_mode_at_a_time() {
+    let mut c = console(device("ruckus_icx", ", privileged: false", &[]));
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("SSH@SW-1>"));
+    assert!(typed(&mut c, "enable").ends_with("Password: "));
+    assert!(typed(&mut c, "not-a-real-enable").ends_with("SSH@SW-1#"));
+    assert!(typed(&mut c, "configure terminal").ends_with("SSH@SW-1(config)#"));
+    assert!(typed(&mut c, "exit").ends_with("SSH@SW-1#"));
+    assert!(typed(&mut c, "exit").ends_with("SSH@SW-1>"));
+    typed(&mut c, "exit");
+    assert!(c.is_closed(), "exit in user EXEC ends the session");
+}
+
+#[test]
+fn icx_refuses_a_command_it_does_not_have_with_its_own_words() {
+    let mut c = console(device("ruckus_icx", "", &[]));
+    let out = typed(&mut c, "display version");
+    assert!(out.contains("Invalid input -> display version\r\nType ? for a list"), "{out:?}");
+    assert!(out.ends_with("SSH@SW-1#"));
+}
+
+#[test]
+fn icx_pages_at_its_long_marker_blanks_it_and_skip_page_display_stops_it() {
+    let d = device("ruckus_icx", ", page_lines: 3", &[("show-version", lines(6))]);
+    let mut c = console(Arc::clone(&d));
+    let marker = "--More--, next page: Space, next line: Return key, quit: Control-c";
+    assert!(typed(&mut c, "show version").ends_with(&format!("line 3\r\n{marker}")));
+    let next = String::from_utf8_lossy(&c.input(b" ")).into_owned();
+    assert!(next.starts_with(&format!("\r{}\rline 4", " ".repeat(marker.len()))), "{next:?}");
+    let mut c = console(d);
+    assert_eq!(typed(&mut c, "skip-page-display"), "skip-page-display\r\nSSH@SW-1#");
+    assert!(typed(&mut c, "show version").ends_with("line 6\r\nSSH@SW-1#"));
+}
+
 /// Each added platform by its catalog's name.
-const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp)];
+const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx)];
 
 #[test]
 fn the_added_platforms_are_named_as_their_catalogs() {

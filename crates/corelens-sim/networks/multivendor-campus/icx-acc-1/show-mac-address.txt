@@ -1,0 +1,6 @@
+Total active entries from all ports = 4
+MAC Address     Port      Age      VLAN    Type
+02a0.6201.0000  1/2/1     0        99      Dynamic
+02a0.6201.000a  1/2/1     0        10      Dynamic
+0262.0a00.0041  1/1/1     0        10      Dynamic
+0262.1400.0051  1/1/13    0        20      Dynamic

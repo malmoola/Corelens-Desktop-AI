@@ -7,6 +7,7 @@ cables:
   - [CW-CORE-1, Ten-GigabitEthernet1/0/1, CW-ACC-1, Ten-GigabitEthernet1/0/49]
   - [CW-CORE-1, Ten-GigabitEthernet1/0/2, CW-ACC-1, Ten-GigabitEthernet1/0/50]
   - [CW-CORE-1, Ten-GigabitEthernet1/0/3, HW-AGG-1, XGigabitEthernet0/0/1]
+  - [CW-CORE-1, Ten-GigabitEthernet1/0/4, ICX-ACC-1, 10GigabitEthernet1/2/1]
 # Hosts on access ports, each where its MAC address is: placed by the MAC
 # tables, the uplinks' entries told apart by the neighbours on them.
 endpoints:
@@ -15,3 +16,5 @@ endpoints:
   # Named as VRP's MAC table names it: the scoring compares ports without
   # the device's dialect, and without it XGE is no one long form.
   - [0262.c800.0010, HW-AGG-1, XGE0/0/2]
+  # Named as FastIron's MAC table names it, for the same reason.
+  - [0262.0a00.0041, ICX-ACC-1, 1/1/1]

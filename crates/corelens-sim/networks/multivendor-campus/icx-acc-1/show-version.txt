@@ -1,0 +1,22 @@
+  Copyright (c) Ruckus Networks, Inc. All rights reserved.
+    UNIT 1: compiled on Mar  4 2024 at 07:12:40 labeled as SPR08095h
+      (34003842 bytes) from Primary SPR08095h.bin
+        SW: Version 08.0.95hT211
+  Boot-Monitor Image size = 786944, Version:10.1.26T215 (mnz10126)
+  HW: Stackable ICX7150-24P-4X1G
+==========================================================================
+UNIT 1: SL 1: ICX7150-24P POE 24-port Management Module
+         Serial  #: FAKE62040001
+         License: ICX7150_L3_SOFT_PACKAGE   (LID: fakeLID0001)
+         P-ENGINE  0: type B160, rev 11
+==========================================================================
+UNIT 1: SL 2: ICX7150-2X1GC 2-port 2G Module
+==========================================================================
+UNIT 1: SL 3: ICX7150-4X10GF 4-port 40G Module
+==========================================================================
+ 1000 MHz ARM processor ARMv7 88 MHz bus
+ 2048 MB DRAM
+STACKID 1  system uptime is 3 day(s) 4 hour(s) 21 minute(s) 7 second(s)
+The system started at 05:40:11 GMT+00 Mon Dec 01 2026
+
+ The system : started=warm start   reloaded=by "reload"

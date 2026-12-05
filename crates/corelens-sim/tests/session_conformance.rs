@@ -91,6 +91,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "juniper_junos" => Platform::Junos,
         "hpe_comware" => Platform::HpeComware,
         "huawei_vrp" => Platform::HuaweiVrp,
+        "ruckus_icx" => Platform::RuckusIcx,
         _ => return None,
     })
 }
@@ -106,6 +107,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::AristaEos => "arista_eos",
         Platform::Junos => "junos",
         Platform::HpeComware => "hpe_comware",
+        Platform::RuckusIcx => "ruckus_icx",
         Platform::HuaweiVrp => "huawei_vrp",
     }
 }
