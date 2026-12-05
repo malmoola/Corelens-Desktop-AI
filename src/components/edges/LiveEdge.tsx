@@ -658,7 +658,10 @@ function LiveEdgeInner(props: EdgeProps) {
   // The ring band of a device takes hold of this link's ends through here.
   const startEndRef = useRef(dragAnchorEnd);
   startEndRef.current = dragAnchorEnd;
-  useEffect(() => registerEndDrag(id, (which, e) => startEndRef.current(which)(e)), [id]);
+  // A fold of parallel links stands for several links and has no ends of
+  // its own to move.
+  const isFold = fold !== undefined;
+  useEffect(() => (isFold ? undefined : registerEndDrag(id, (which, e) => startEndRef.current(which)(e))), [id, isFold]);
 
   // A step link's segment grip. Dragging slides the run orthogonally
   // (dragSegment keeps every corner at 90°); a press-and-hold that never moves

@@ -101,7 +101,12 @@ export function dropEnd(opts: {
   const { edgeId: id, which, source, target, final, drawn, shapeOf } = opts;
   const nodeId = which === 'source' ? source : target;
   const otherId = which === 'source' ? target : source;
-  const pageNodes = activePage(useStore.getState().doc).nodes;
+  const page = activePage(useStore.getState().doc);
+  // A line that is not one of the page's links (a fold of parallel links,
+  // drawn for them) has no end to move: nothing is changed, and no step is
+  // taken that would wipe what Redo holds.
+  if (!page.edges.some((e) => e.id === id)) return;
+  const pageNodes = page.nodes;
   // The device the end snapped to is the one it was let go on, whatever
   // else lies under the pointer; snapped to its own device, it stays and
   // slides round it. A section comes before the devices standing in it, so

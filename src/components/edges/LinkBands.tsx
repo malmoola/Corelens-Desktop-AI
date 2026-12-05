@@ -39,6 +39,7 @@ import {
   type HitNode,
   type PublishedEnd,
 } from '../../lib/ringHit';
+import { isFoldId } from '../../lib/bundles';
 import { createLink } from '../../lib/createLink';
 import { beginEndDrag, useLinkGesture } from './endDrag';
 
@@ -116,7 +117,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   /** The ends of a link selected on its own, which have grips of their own. */
   const selectedEnds = useCallback((): PublishedEnd[] => {
     const chosen = flowStore.getState().edges.filter((x) => x.selected);
-    if (chosen.length !== 1) return [];
+    if (chosen.length !== 1 || isFoldId(chosen[0]!.id)) return [];
     const lay = linkLayoutOf(chosen[0]!.id);
     return lay
       ? [
@@ -131,7 +132,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
       const out: PublishedEnd[] = [];
       for (const e of flowStore.getState().edges) {
         if (e.source !== id && e.target !== id) continue;
-        if (e.source === e.target) continue;
+        if (e.source === e.target || isFoldId(e.id)) continue;
         const lay = linkLayoutOf(e.id);
         if (!lay) continue;
         if (e.source === id) out.push({ edgeId: e.id, which: 'source', x: lay.s.x, y: lay.s.y });
