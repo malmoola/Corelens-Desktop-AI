@@ -175,6 +175,35 @@ describe('the layered (ELK) layout', () => {
     expect(useStore.getState().elkBusy).toBe(false);
   });
 
+  it('applies nothing when ELK answers just as the project is being closed', async () => {
+    scattered();
+    // ELK's answer, worked out beforehand, so it can be handed over the
+    // moment the project starts closing.
+    let answer: unknown;
+    const real = new ELK();
+    setElkEngine(async () => ({
+      layout: async (graph) => {
+        answer = await real.layout(JSON.parse(JSON.stringify(graph)) as never);
+        return answer as never;
+      },
+      terminateWorker: () => undefined,
+    }));
+    await useStore.getState().elkLayout();
+    scattered();
+    let handOver: ((r: unknown) => void) | null = null;
+    setElkEngine(async () => ({
+      layout: () => new Promise((resolve) => { handOver = resolve as never; }),
+      terminateWorker: () => undefined,
+    }));
+    const running = useStore.getState().elkLayout();
+    await tick();
+    expect(handOver).not.toBeNull();
+    handOver!(JSON.parse(JSON.stringify(answer)));
+    const closing = useStore.getState().closeProject();
+    expect((await running).outcome).toBe('stopped');
+    await closing;
+  });
+
   it(`refuses a page of more than ${ELK_LIMIT.toLocaleString()} devices without starting`, async () => {
     page(Array.from({ length: ELK_LIMIT + 1 }, (_, i) => dev(`d${i}`, i, 0, 'access-switch')));
     let started = false;

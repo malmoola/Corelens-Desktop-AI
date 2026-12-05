@@ -2401,6 +2401,10 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async closeProject() {
+    // A layout still being worked out was for this project's page: stopped
+    // before anything below waits, so its answer cannot land while the
+    // project is being saved and let go.
+    elkStop?.abort();
     // Closing always stops probing first (test cases 14, 15). Now
     // this cannot throw: a stop that met an error is still a stop.
     if (get().session.state !== 'stopped') await get().stopValidation();
@@ -2452,8 +2456,6 @@ export const useStore = create<Store>((set, get) => ({
     // What was copied, and what each panel keeps of its own.
     clipboard = null;
     copiedAt = null;
-    // A layout still being worked out was for this project's page.
-    elkStop?.abort();
     projectLeft();
     set({
       meta: null,
