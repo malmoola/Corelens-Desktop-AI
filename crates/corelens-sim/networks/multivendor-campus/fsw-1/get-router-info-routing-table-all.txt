@@ -1,0 +1,7 @@
+Codes: K - kernel route, C - connected, L - local, S - static,
+       > - selected route, * - FIB route, q - queued, r - rejected, b - backup, ^ - HW install failed
+
+VRF default:
+S>*  0.0.0.0/0 [10/0] via 10.255.62.1, internal, 4d04h21m
+C>*  10.255.62.0/24 is directly connected, internal, 4d04h21m
+L>*  10.255.62.7/32 is directly connected, internal, 4d04h21m

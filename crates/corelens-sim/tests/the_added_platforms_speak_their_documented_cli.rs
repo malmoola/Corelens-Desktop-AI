@@ -198,8 +198,37 @@ fn arubaos_pages_at_its_marker_and_blanks_it() {
     assert!(next.starts_with(&format!("\r{}\rline 4", " ".repeat(marker.len()))), "{next:?}");
 }
 
+// --------------------------------------------------------- FortiSwitch
+
+#[test]
+fn fortiswitch_shows_its_prompt_and_object_and_exit_ends_the_session() {
+    let mut c = console(device("fortiswitch", "", &[]));
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("SW-1 # "));
+    assert!(typed(&mut c, "config system interface").ends_with("SW-1 (interface) # "));
+    assert!(typed(&mut c, "end").ends_with("SW-1 # "));
+    let out = typed(&mut c, "show version");
+    assert!(out.contains("Unknown action 0\r\nCommand fail. Return code -1"), "{out:?}");
+    typed(&mut c, "exit");
+    assert!(c.is_closed());
+}
+
+#[test]
+fn fortiswitch_pages_at_more_and_blanks_it() {
+    let mut c = console(device("fortiswitch", ", page_lines: 3", &[("get-system-status", lines(6))]));
+    assert!(typed(&mut c, "get system status").ends_with("line 3\r\n--More-- "));
+    let next = String::from_utf8_lossy(&c.input(b" ")).into_owned();
+    assert!(next.starts_with(&format!("\r{}\rline 4", " ".repeat(9))), "{next:?}");
+}
+
+#[test]
+fn fortiswitch_may_wait_for_its_banner_to_be_accepted() {
+    let mut c = console(device("fortiswitch", ", banner: simulated, banner_accept: true", &[]));
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("(Press 'a' to accept):"));
+    assert!(String::from_utf8_lossy(&c.input(b"a")).ends_with("SW-1 # "));
+}
+
 /// Each added platform by its catalog's name.
-const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx), ("extreme_exos", Platform::ExtremeExos), ("aruba_os", Platform::ArubaOs)];
+const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx), ("extreme_exos", Platform::ExtremeExos), ("aruba_os", Platform::ArubaOs), ("fortiswitch", Platform::Fortiswitch)];
 
 #[test]
 fn the_added_platforms_are_named_as_their_catalogs() {

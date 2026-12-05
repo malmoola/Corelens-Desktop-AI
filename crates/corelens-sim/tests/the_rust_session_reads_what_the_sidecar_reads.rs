@@ -172,7 +172,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "ExtremeExos", "Fortios", "HpeComware", "HuaweiVrp", "Junos", "Panos", "RuckusIcx"];
+    let want = ["AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Panos", "RuckusIcx"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -188,6 +188,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             "Junos" => "juniper_junos",
             "Panos" => "panos",
             "HpeComware" => "hpe_comware",
+            "Fortiswitch" => "fortiswitch",
             "ArubaOs" => "aruba_os",
             "ExtremeExos" => "extreme_exos",
             "RuckusIcx" => "ruckus_icx",
@@ -224,6 +225,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
             Platform::HpeComware => "display version",
+            Platform::Fortiswitch => "get system status",
             Platform::HuaweiVrp => "display version",
             _ => "show version",
         };
@@ -372,6 +374,38 @@ async fn a_fortigate_banner_to_accept_is_answered_alike_by_both_engines() {
     engine.quit().await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert!(run.results.iter().any(|r| r.step.context.is_some() && r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{:?}", run.log);
+    if let Some(location) = dev_sidecar() {
+        let sim = Simulator::start(&net, None, 0).await.unwrap();
+        let mut engine = Sidecar::spawn(&location).await.expect("the sidecar starts");
+        let other = collect_device(&mut engine, &catalogs, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &Quiet).await;
+        engine.quit().await;
+        assert_eq!(other.failure, None, "through the sidecar: {:?}", other.log);
+        let (got, expected) = (shape(&run).3, shape(&other).3);
+        assert_eq!(got.len(), expected.len(), "the engines ran other steps past the banner");
+        for (r, s) in got.iter().zip(&expected) {
+            assert_eq!(r, s, "`{}` differs between the engines past the banner", s.0);
+        }
+    }
+}
+
+/// A FortiSwitch whose post-login banner must be accepted, opened as
+/// FortiSwitchOS: both engines answer the catalog's banner question and
+/// collect it whole with the same rows, answering its pager as they go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fortiswitch_banner_to_accept_is_answered_alike_by_both_engines() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let mut net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/multivendor-campus")).unwrap().paging_on();
+    net.devices.retain(|d| d.spec.name == "FSW-1");
+    net.devices[0].spec.banner_accept = true;
+    let d = net.devices[0].clone();
+    let target = |port| Target { host: d.spec.address.clone(), port, os_hint: Some("fortiswitch".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+    let rust = RustStart::new(templates());
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let mut engine = rust.start().await.unwrap();
+    let run = collect_device(&mut engine, &catalogs, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &Quiet).await;
+    engine.quit().await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert!(run.results.iter().any(|r| r.step.cmd == "get switch lldp neighbors-detail" && r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{:?}", run.log);
     if let Some(location) = dev_sidecar() {
         let sim = Simulator::start(&net, None, 0).await.unwrap();
         let mut engine = Sidecar::spawn(&location).await.expect("the sidecar starts");

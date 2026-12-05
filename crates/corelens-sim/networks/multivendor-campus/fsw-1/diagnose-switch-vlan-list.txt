@@ -1,0 +1,6 @@
+VlanId  Ports
+  ______  ___________________________________________________
+  1       port2 port48 port50 internal
+  10      port1 port49 internal
+  20      port49
+  99      port49 internal

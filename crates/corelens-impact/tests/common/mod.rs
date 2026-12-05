@@ -66,6 +66,7 @@ impl Campus {
             Platform::AristaEos => "arista_eos",
             Platform::Junos => "juniper_junos",
             Platform::HpeComware => "hpe_comware",
+            Platform::Fortiswitch => "fortiswitch",
             Platform::ArubaOs => "aruba_os",
             Platform::ExtremeExos => "extreme_exos",
             Platform::RuckusIcx => "ruckus_icx",

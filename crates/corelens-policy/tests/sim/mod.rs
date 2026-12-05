@@ -32,6 +32,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
         HpeComware => "hpe_comware",
+        Fortiswitch => "fortiswitch",
         ArubaOs => "aruba_os",
         ExtremeExos => "extreme_exos",
         RuckusIcx => "ruckus_icx",

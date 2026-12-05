@@ -101,6 +101,7 @@ the key is pressed:
 | ruckus_icx | `--More--, next page: Space, next line: Return key, quit: Control-c` | spaces between carriage returns | `skip-page-display` |
 | extreme_exos | `Press <SPACE> to continue or <Q> to quit:` | spaces between carriage returns | `disable clipaging` |
 | aruba_os | `--More-- (q) quit (u) pageup (/) search (n) repeat` | spaces between carriage returns | `no paging` (enable mode only) |
+| fortiswitch | `--More-- ` | spaces between carriage returns | none read-only: each marker is answered |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -119,7 +120,7 @@ own replies say whether its console pages.
 `login_banner` is sent with the SSH handshake, before the login (as `banner
 login` or a pre-login banner reaches an SSH client). `banner` is printed
 after the login, before the first prompt. `banner_accept: true` (FortiOS
-only) follows the banner with `(Press 'a' to accept):`: the prompt comes
+and FortiSwitchOS only) follows the banner with `(Press 'a' to accept):`: the prompt comes
 once `a` is pressed, and any other key ends the session.
 
 ## FTD and EOS
@@ -164,6 +165,7 @@ evidence about hardware, and its catalog's `session_verified` stays
 | ruckus_icx | `SSH@SW>`, `SSH@SW#` after `enable`, `SSH@SW(config)#` | `exit` (a mode back, or out of user EXEC) | `Invalid input -> <command>` |
 | extreme_exos | `SW.N # `, N the number of the next command | `exit`, `logout`, `quit` | `%% Invalid input detected at '^' marker.` |
 | aruba_os | `(SW) >`, `(SW) #` after `enable`, `(SW) (config) #` | `exit` (out of configuration, or the session), `disable` | `% Invalid input detected at '^' marker.` |
+| fortiswitch | `SW # `, `SW (object) # ` inside `config` | `end` (out of configuration), `exit` | `Unknown action 0` |
 
 ## The answer key
 

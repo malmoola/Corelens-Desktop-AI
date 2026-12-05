@@ -10,6 +10,7 @@ cables:
   - [CW-CORE-1, Ten-GigabitEthernet1/0/4, ICX-ACC-1, 10GigabitEthernet1/2/1]
   - [CW-CORE-1, Ten-GigabitEthernet1/0/5, EXOS-ACC-1, "25"]
   - [CW-CORE-1, Ten-GigabitEthernet1/0/6, MC-1, GigabitEthernet0/0/0]
+  - [CW-CORE-1, Ten-GigabitEthernet1/0/7, FSW-1, port49]
 # Hosts on access ports, each where its MAC address is: placed by the MAC
 # tables, the uplinks' entries told apart by the neighbours on them.
 endpoints:
@@ -21,3 +22,4 @@ endpoints:
   # Named as FastIron's MAC table names it, for the same reason.
   - [0262.0a00.0041, ICX-ACC-1, 1/1/1]
   - [0262.0a00.0061, EXOS-ACC-1, "1"]
+  - [0262.0a00.0081, FSW-1, port1]

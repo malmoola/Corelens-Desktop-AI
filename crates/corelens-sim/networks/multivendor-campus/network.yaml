@@ -30,6 +30,8 @@ description: A campus of switches from six vendors around an HPE Comware core - 
 #   MC-1           Aruba 7030 mobility controller (ArubaOS 8.10); vlan 99 10.255.62.6,
 #                  vlan 30 10.62.30.2; two APs in group campus on VLAN 30; logs in to user
 #                  mode and takes the enable password
+#   FSW-1          FortiSwitch-248E-FPOE (FortiSwitchOS 7.4); internal 10.255.62.7, default
+#                  route to 10.255.62.1; a banner after the login; staff port1 (VLAN 10)
 #   The devices answer on 127.62.1.x; their management addresses are 10.255.62.x.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
@@ -40,3 +42,4 @@ devices:
   - {name: ICX-ACC-1, address: 127.62.1.4, mgmt: 10.255.62.4, platform: ruckus_icx, privileged: false}
   - {name: EXOS-ACC-1, address: 127.62.1.5, mgmt: 10.255.62.5, platform: extreme_exos}
   - {name: MC-1, address: 127.62.1.6, mgmt: 10.255.62.6, platform: aruba_os, privileged: false}
+  - {name: FSW-1, address: 127.62.1.7, mgmt: 10.255.62.7, platform: fortiswitch, banner: "This is a simulated FortiSwitch. Nothing here is a real network."}

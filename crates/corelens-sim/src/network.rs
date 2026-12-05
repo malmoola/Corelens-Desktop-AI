@@ -344,8 +344,8 @@ impl Network {
             if !d.contexts.is_empty() && !matches!(d.platform, Platform::CiscoAsa | Platform::Fortios | Platform::Panos) {
                 return Err(LoadError::Invalid(format!("{}: `{}` has contexts, which only an ASA, a FortiGate or a Palo Alto has", path.display(), d.name)));
             }
-            if d.banner_accept && (d.platform != Platform::Fortios || d.banner.is_none()) {
-                return Err(LoadError::Invalid(format!("{}: `{}`: banner_accept is FortiOS's, after a banner", path.display(), d.name)));
+            if d.banner_accept && (!matches!(d.platform, Platform::Fortios | Platform::Fortiswitch) || d.banner.is_none()) {
+                return Err(LoadError::Invalid(format!("{}: `{}`: banner_accept is FortiOS's and FortiSwitchOS's, after a banner", path.display(), d.name)));
             }
             let dir = root.join(d.dir.clone().unwrap_or_else(|| d.name.to_lowercase()));
             let mut replies = replies_in(&dir)?;

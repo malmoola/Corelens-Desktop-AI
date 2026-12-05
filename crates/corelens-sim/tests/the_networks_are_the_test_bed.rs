@@ -60,6 +60,7 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         Fortios => "get system status",
         Panos => "show system info",
         HpeComware => "display version",
+        Fortiswitch => "get system status",
         HuaweiVrp => "display version",
         _ => "show version",
     }

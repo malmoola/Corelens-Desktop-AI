@@ -85,7 +85,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "cisco_ios" => Platform::CiscoIos,
         "cisco_nxos" => Platform::CiscoNxos,
         "cisco_asa" => Platform::CiscoAsa,
-        "fortios" | "fortiswitch" => Platform::Fortios,
+        "fortios" => Platform::Fortios,
         "panos" => Platform::Panos,
         "arista_eos" => Platform::AristaEos,
         "juniper_junos" => Platform::Junos,
@@ -94,6 +94,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "ruckus_icx" => Platform::RuckusIcx,
         "extreme_exos" => Platform::ExtremeExos,
         "aruba_os" => Platform::ArubaOs,
+        "fortiswitch" => Platform::Fortiswitch,
         _ => return None,
     })
 }
@@ -109,6 +110,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::AristaEos => "arista_eos",
         Platform::Junos => "junos",
         Platform::HpeComware => "hpe_comware",
+        Platform::Fortiswitch => "fortiswitch",
         Platform::ArubaOs => "aruba_os",
         Platform::ExtremeExos => "extreme_exos",
         Platform::RuckusIcx => "ruckus_icx",
