@@ -188,7 +188,7 @@ fn every_reader_reads_reaches_nothing_and_is_offered_as_it_should_be() {
     let report = (mcp_tools::find("write_report").unwrap().schema)();
     let mut args: Vec<&str> = report["properties"].as_object().unwrap().keys().map(String::as_str).collect();
     args.sort_unstable();
-    assert_eq!(args, ["kind", "run"]);
+    assert_eq!(args, ["firewall", "investigation", "kind", "map", "run", "to"]);
 }
 
 /// What an external assistant is told names every reader, how to cite,
