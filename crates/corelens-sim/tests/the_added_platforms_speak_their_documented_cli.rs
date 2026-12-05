@@ -170,8 +170,36 @@ fn exos_pages_at_its_press_space_prompt_blanks_it_and_disable_clipaging_stops_it
     assert!(typed(&mut c, "show version").ends_with("line 6\r\nSW-1.4 # "));
 }
 
+// ------------------------------------------------------------- ArubaOS
+
+#[test]
+fn arubaos_names_its_host_in_parentheses_takes_the_enable_password_and_pages_off_only_once_enabled() {
+    let d = device("aruba_os", ", privileged: false, page_lines: 3", &[("show-version", lines(6))]);
+    let mut c = console(d);
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("(SW-1) >"));
+    assert!(typed(&mut c, "no paging").contains("% Invalid input detected at '^' marker."), "not in user mode");
+    assert!(typed(&mut c, "enable").ends_with("Password: "));
+    assert!(typed(&mut c, "not-a-real-enable").ends_with("(SW-1) #"));
+    assert!(typed(&mut c, "configure terminal").ends_with("(SW-1) (config) #"));
+    assert!(typed(&mut c, "exit").ends_with("(SW-1) #"));
+    assert_eq!(typed(&mut c, "no paging"), "no paging\r\n(SW-1) #");
+    assert!(typed(&mut c, "show version").ends_with("line 6\r\n(SW-1) #"));
+    assert!(typed(&mut c, "disable").ends_with("(SW-1) >"));
+    typed(&mut c, "exit");
+    assert!(c.is_closed());
+}
+
+#[test]
+fn arubaos_pages_at_its_marker_and_blanks_it() {
+    let mut c = console(device("aruba_os", ", page_lines: 3", &[("show-version", lines(6))]));
+    let marker = "--More-- (q) quit (u) pageup (/) search (n) repeat";
+    assert!(typed(&mut c, "show version").ends_with(&format!("line 3\r\n{marker}")));
+    let next = String::from_utf8_lossy(&c.input(b" ")).into_owned();
+    assert!(next.starts_with(&format!("\r{}\rline 4", " ".repeat(marker.len()))), "{next:?}");
+}
+
 /// Each added platform by its catalog's name.
-const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx), ("extreme_exos", Platform::ExtremeExos)];
+const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx), ("extreme_exos", Platform::ExtremeExos), ("aruba_os", Platform::ArubaOs)];
 
 #[test]
 fn the_added_platforms_are_named_as_their_catalogs() {

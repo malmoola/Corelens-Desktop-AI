@@ -13,6 +13,7 @@ mod comware;
 mod vrp;
 mod icx;
 mod exos;
+mod arubaos;
 
 use dialect::Dialect;
 
@@ -35,6 +36,7 @@ pub enum Platform {
     HuaweiVrp,
     RuckusIcx,
     ExtremeExos,
+    ArubaOs,
 }
 
 /// Where in the CLI a session is.
@@ -60,7 +62,7 @@ impl Platform {
             (Fortios, _) => format!("{host} # "),
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
-            (HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos, _) => self.added(|d| d.prompt(host, user, mode, 0)),
+            (HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs, _) => self.added(|d| d.prompt(host, user, mode, 0)),
         }
     }
 
@@ -83,6 +85,7 @@ impl Platform {
             HuaweiVrp => Some(&vrp::Vrp),
             RuckusIcx => Some(&icx::Icx),
             ExtremeExos => Some(&exos::Exos),
+            ArubaOs => Some(&arubaos::ArubaOs),
         }
     }
 
@@ -101,7 +104,7 @@ impl Platform {
             Fortios => "Unknown action 0\nCommand fail. Return code -1\n".into(),
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
-            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos => self.added(|d| d.unknown(command)),
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs => self.added(|d| d.unknown(command)),
         }
     }
 
@@ -119,7 +122,7 @@ impl Platform {
             Panos => starts("set cli"),
             Junos => starts("set cli"),
             // Their session commands are the dialect's `said`.
-            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos => false,
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs => false,
         }
     }
 
@@ -142,7 +145,7 @@ impl Platform {
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
             // Entered through the dialect's `said`.
-            Platform::HpeComware | Platform::HuaweiVrp | Platform::RuckusIcx | Platform::ExtremeExos => false,
+            Platform::HpeComware | Platform::HuaweiVrp | Platform::RuckusIcx | Platform::ExtremeExos | Platform::ArubaOs => false,
         }
     }
 
@@ -190,7 +193,7 @@ impl Platform {
             // PAN-OS pages through `less`, which names the lines on screen.
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
-            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos => self.added(|d| d.more(from, to, total)),
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs => self.added(|d| d.more(from, to, total)),
         }
     }
 
@@ -204,7 +207,7 @@ impl Platform {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
-            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos => self.added(|d| d.wipe(marker)),
+            HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs => self.added(|d| d.wipe(marker)),
         }
     }
 

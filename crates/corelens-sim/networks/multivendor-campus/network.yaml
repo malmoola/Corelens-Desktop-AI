@@ -27,6 +27,9 @@ description: A campus of switches from six vendors around an HPE Comware core - 
 #                  logs in to user EXEC and takes the enable password
 #   EXOS-ACC-1     Extreme X440G2-24p-10G4 (ExtremeXOS 31.7); VLAN MGMT 10.255.62.5, default
 #                  route to 10.255.62.1; staff ports 1-12 (VLAN 10), phones 13-20 (VLAN 20)
+#   MC-1           Aruba 7030 mobility controller (ArubaOS 8.10); vlan 99 10.255.62.6,
+#                  vlan 30 10.62.30.2; two APs in group campus on VLAN 30; logs in to user
+#                  mode and takes the enable password
 #   The devices answer on 127.62.1.x; their management addresses are 10.255.62.x.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
@@ -36,3 +39,4 @@ devices:
   - {name: HW-AGG-1, address: 127.62.1.3, mgmt: 10.255.62.3, platform: huawei_vrp}
   - {name: ICX-ACC-1, address: 127.62.1.4, mgmt: 10.255.62.4, platform: ruckus_icx, privileged: false}
   - {name: EXOS-ACC-1, address: 127.62.1.5, mgmt: 10.255.62.5, platform: extreme_exos}
+  - {name: MC-1, address: 127.62.1.6, mgmt: 10.255.62.6, platform: aruba_os, privileged: false}

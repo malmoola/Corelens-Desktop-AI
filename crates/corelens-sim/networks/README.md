@@ -100,6 +100,7 @@ the key is pressed:
 | huawei_vrp | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length 0 temporary` |
 | ruckus_icx | `--More--, next page: Space, next line: Return key, quit: Control-c` | spaces between carriage returns | `skip-page-display` |
 | extreme_exos | `Press <SPACE> to continue or <Q> to quit:` | spaces between carriage returns | `disable clipaging` |
+| aruba_os | `--More-- (q) quit (u) pageup (/) search (n) repeat` | spaces between carriage returns | `no paging` (enable mode only) |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -162,6 +163,7 @@ evidence about hardware, and its catalog's `session_verified` stays
 | huawei_vrp | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `Error: Unrecognized command found at '^' position.` |
 | ruckus_icx | `SSH@SW>`, `SSH@SW#` after `enable`, `SSH@SW(config)#` | `exit` (a mode back, or out of user EXEC) | `Invalid input -> <command>` |
 | extreme_exos | `SW.N # `, N the number of the next command | `exit`, `logout`, `quit` | `%% Invalid input detected at '^' marker.` |
+| aruba_os | `(SW) >`, `(SW) #` after `enable`, `(SW) (config) #` | `exit` (out of configuration, or the session), `disable` | `% Invalid input detected at '^' marker.` |
 
 ## The answer key
 
