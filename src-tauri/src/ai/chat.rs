@@ -5,7 +5,8 @@
 //!
 //! What a tool returns is cut to a length (head and tail kept, the middle
 //! said to be missing) before it is sent, and a turn may call at most so
-//! many tools (15 unless Settings says otherwise).
+//! many tools ([`DEFAULT_MAX_TOOL_CALLS`]; the window offers no setting
+//! for it).
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -495,7 +496,7 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         if refused_for_limit {
             over_limit += 1;
             if over_limit >= 2 {
-                emit(ChatEvent::Notice { message: format!("Stopped: this turn reached its limit of {} tool calls (Settings → AI).", cfg.max_tool_calls) });
+                emit(ChatEvent::Notice { message: format!("Stopped: this turn reached its limit of {} tool calls. Ask again to continue from here.", cfg.max_tool_calls) });
                 break;
             }
         }

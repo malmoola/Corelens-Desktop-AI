@@ -165,3 +165,28 @@ describe('what is said of a change before it is approved', () => {
     expect(read('docs/MCP.md')).toMatch(/deny, or let 10 minutes pass \(\*Settings → AI\*\), and no configuration command is sent\./);
   });
 });
+
+describe('what the chat guide says of its limits and of devices', () => {
+  const chat = () => read('docs/AI-CHAT.md');
+  const rust = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
+  const component = (name: string) => rust(`src/components/${name}`);
+
+  it('gives the tool limit the code has, and no setting for it', () => {
+    const limit = /DEFAULT_MAX_TOOL_CALLS: usize = (\d+);/.exec(rust('src-tauri/src/ai/chat.rs'))?.[1];
+    expect(limit).toBeDefined();
+    expect(chat()).toMatch(new RegExp(`at most ${limit} tools`));
+    expect(chat()).not.toMatch(/unless \*Settings/);
+    expect(chat()).not.toMatch(/tools \(\*Settings\*\)/);
+    expect(component('AiSettings.tsx')).not.toMatch(/maxToolCalls|aiMaxToolCalls/);
+  });
+
+  it('says a device is reached only inside an approved investigation', () => {
+    expect(rust('src-tauri/src/mcp/mod.rs')).toMatch(/matches!\(source, Source::Mcp \{ \.\. \} \| Source::Chat \{ \.\. \}\)/);
+    expect(chat()).toMatch(/only inside an \*\*investigation\*\* you approved/);
+    for (const tool of ['propose_investigation', 'close_investigation', 'run_show_command', 'run_diagnostic']) {
+      expect(chat(), tool).toContain(`\`${tool}\``);
+    }
+    const idle = /IDLE_MS: i64 = (\d+) \* 60 \* 1000;/.exec(rust('src-tauri/src/mcp/investigations.rs'))?.[1];
+    expect(chat()).toMatch(new RegExp(`after ${idle} minutes unused`));
+  });
+});
