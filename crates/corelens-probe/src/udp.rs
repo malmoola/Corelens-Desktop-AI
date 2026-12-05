@@ -152,20 +152,38 @@ mod tests {
         assert!(r.summary.contains("17 bytes"));
     }
 
+    /// A port that is closed and stays closed while the test runs: bound
+    /// here, so no other process can be handed it, and connected to a peer
+    /// that never sends, so the kernel delivers nothing else to it and
+    /// answers anything sent to it with a port-unreachable.
+    #[cfg(unix)]
+    async fn a_closed_port() -> (UdpSocket, u16) {
+        let held = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        held.connect(elsewhere.local_addr().unwrap()).await.unwrap();
+        let port = held.local_addr().unwrap().port();
+        (held, port)
+    }
+
+    /// Windows has no such socket to hold: bound and let go, nothing
+    /// listens there unless another program is handed the same port.
+    #[cfg(not(unix))]
+    async fn a_closed_port() -> ((), u16) {
+        ((), UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port())
+    }
+
     #[tokio::test]
     async fn a_closed_port_is_refused_and_a_silent_one_says_so() {
-        // Bound then dropped: nothing listens there now. Linux sends at most
-        // about one port-unreachable a second to a host, so when other tests
-        // have just probed closed ports the answer can be held back; the
-        // probe then rightly says nothing answered. It is asked again past
-        // that window, and must be refused in the end.
-        let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        // Linux rate-limits the port-unreachables it sends, so while other
+        // programs on this machine are probing closed ports the answer can be
+        // held back and the probe then rightly says nothing answered. A
+        // closed port must still be refused: it is asked again until the
+        // host's answer comes, and the deadline is only there so a port that
+        // never says it is closed fails rather than hangs.
+        let (_held, closed) = a_closed_port().await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let mut r = probe_udp("p", "127.0.0.1", u32::from(closed), None, 1_000, 0).await;
-        for _ in 0..3 {
-            if r.outcome != Outcome::NoAnswer {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        while r.outcome == Outcome::NoAnswer && std::time::Instant::now() < deadline {
             r = probe_udp("p", "127.0.0.1", u32::from(closed), None, 1_000, 0).await;
         }
         assert_eq!(r.outcome, Outcome::Refused, "{}", r.summary);
