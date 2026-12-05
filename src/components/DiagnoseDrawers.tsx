@@ -8,7 +8,7 @@
 import { useMemo } from 'react';
 
 import { t } from '../i18n';
-import { hopEvidence, nodeIdsByName } from '../lib/diagnosisOverlay';
+import { hopEvidence, hopNodeOnPage, nodeIdsByName } from '../lib/diagnosisOverlay';
 import type { DiagnoseFinding } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
@@ -16,10 +16,11 @@ import { useStore } from '../state/store';
 /** When an answer was read, in local time, or that it was not recorded. */
 const when = (ms: number | null | undefined) => (ms && ms > 0 ? new Date(ms).toLocaleString() : t('diagnose.drawer.notRecorded'));
 
-function SelectDevice({ name }: { name: string }) {
+/** Selects a device on the canvas: the one given, or the first of a name. */
+function SelectDevice({ name, nodeId }: { name: string; nodeId?: string | null }) {
   const page = useStore((s) => activePage(s.doc));
   const select = useStore((s) => s.select);
-  const id = useMemo(() => nodeIdsByName(page.nodes)(name)[0] ?? null, [page.nodes, name]);
+  const id = useMemo(() => (nodeId !== undefined ? nodeId : (nodeIdsByName(page.nodes)(name)[0] ?? null)), [page.nodes, name, nodeId]);
   return id ? (
     <button type="button" className="cv-btn cv-btn-small" data-action="diagnosis-select-device" onClick={() => select(id, null)}>
       {t('drawer.selectOnCanvas')}
@@ -55,13 +56,17 @@ function FindingBlock({ f }: { f: DiagnoseFinding }) {
 export function DiagnoseHopDrawer({ runId, leg, hop }: { runId: string; leg: number; hop: number }) {
   const report = useStore((s) => (s.diagnosis?.report.id === runId ? s.diagnosis.report : null));
   const ev = useMemo(() => (report ? hopEvidence(report, leg, hop) : null), [report, leg, hop]);
+  // The device the map marks for this hop, which among several of one name
+  // is the one linked to the hops either side.
+  const page = useStore((s) => activePage(s.doc));
+  const nodeId = useMemo(() => (report ? hopNodeOnPage(page, report, leg, hop) : null), [page, report, leg, hop]);
   if (!report || !ev) return <Gone />;
   const tables = [...new Set(ev.rows.map((r) => r.table))];
   return (
     <div className="cv-drawer-diagnosis" data-region="diagnosis-hop" data-hop={`${leg}:${hop}`} data-state={ev.state}>
       <h2 className="cv-inspector-title">{t('diagnose.drawer.hopTitle', { n: hop + 1, device: ev.device })}</h2>
       <p className={`cv-diag-drawer-state is-${ev.state}`} data-hint="diagnosis-hop-state">{t(`diagnose.map.state.${ev.state}`)}</p>
-      <SelectDevice name={ev.device} />
+      <SelectDevice name={ev.device} nodeId={nodeId} />
       <div className="cv-drawer-facts">
         <div className="cv-drawer-fact"><span className="cv-help">{t('diagnose.drawer.inPort')}</span> <span className="cv-mono">{ev.inPort || '—'}</span></div>
         <div className="cv-drawer-fact"><span className="cv-help">{t('diagnose.drawer.outPort')}</span> <span className="cv-mono">{ev.outPort || '—'}</span></div>

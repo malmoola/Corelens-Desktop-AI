@@ -23,7 +23,7 @@ import { useStore as useFlowStore, type ReactFlowState } from '@xyflow/react';
 import { t } from '../../i18n';
 import { canvasPalette, statusColors } from '../../theme';
 import { activePage } from '../../lib/pages';
-import { findingMarks, legsOf, pathOverlay, type FindingMarks, type PathOverlay } from '../../lib/diagnosisOverlay';
+import { badgeHops, findingMarks, legsOf, pathOverlay, type FindingMarks, type PathOverlay } from '../../lib/diagnosisOverlay';
 import { linkPath } from '../../lib/linkPath';
 import { measurePath } from '../../lib/pathMeasure';
 import type { DiagnoseReport } from '../../lib/ipc';
@@ -227,6 +227,10 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
   const keptEdges = path ? path.edgeIds : (marks?.links.map((l) => l.edgeId) ?? []);
 
   const hoverNode = hover && path ? (path.legs[hover.leg]?.hopNodes[hover.hop] ?? null) : null;
+  // One ring and one badge per box drawn: hops folded behind one chip are
+  // marked once, for the worst of them.
+  const marked = useMemo(() => (path ? badgeHops(path.hops, drawnAs) : []), [path, drawnAs]);
+  const hoverAt = hoverNode ? drawnAs(hoverNode) : null;
   const vars = {
     '--diag-path': palette.pathTrace,
     '--diag-degraded': palette.pathDegraded,
@@ -274,7 +278,7 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
               </g>
             ),
           )}
-          {path?.hops.map((h) => {
+          {marked.map((h) => {
             const b = boxOf(h.nodeId);
             if (!b || (h.state !== 'break' && h.state !== 'degraded')) return null;
             const pad = 8 * scale;
@@ -315,16 +319,16 @@ function DiagnosisDrawn({ report, onChip, onOpenFold }: DiagnosisOverlayProps & 
           })}
         </svg>
 
-        {path?.hops.map((h) => {
+        {marked.map((h) => {
           const b = boxOf(h.nodeId);
           if (!b) return null;
           const name = legs[h.leg]?.hops[h.hop]?.device ?? '';
           const chip = onChip.get(h.nodeId);
           return (
-            <span key={`b:${h.nodeId}`} className="cv-diag-badge-at" style={badgeAt(b)}>
+            <span key={`b:${h.at}`} className="cv-diag-badge-at" style={badgeAt(b)}>
               <button
                 type="button"
-                className={`cv-diag-badge nodrag nopan is-${h.state}${hoverNode === h.nodeId ? ' is-hover' : ''}`}
+                className={`cv-diag-badge nodrag nopan is-${h.state}${hoverAt === h.at ? ' is-hover' : ''}`}
                 data-hop={`${h.leg}:${h.hop}`}
                 data-node={h.nodeId}
                 data-state={h.state}

@@ -4,7 +4,7 @@ import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
 import { hiddenByAll } from './collapseBranch';
-import { findingMarks, foldsFor, hopEvidence, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, reportLegs, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
+import { badgeHops, findingMarks, foldsFor, hopEvidence, hopNodeOnPage, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, reportLegs, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
   ({
@@ -496,6 +496,33 @@ describe('pathOverlay', () => {
     expect(leg0).toEqual(['ab:true', 'bc2:true', 'gap:false']);
     expect(o.edgeIds).toContain('be');
     expect(o.edgeIds).not.toContain('bc1');
+  });
+
+  it("a hop's own device is the one the map marks, where two devices share its name", () => {
+    // Two devices called SW1; only the second is linked to the hop before.
+    const twins = page('t', [device('core', { label: 'CORE1' }), device('s1', { label: 'SW1' }), device('s2', { label: 'SW1' })], [link('cs', 'core', 's2')]);
+    const r = { path: { src: 'CORE1', dst: 'SW1', hops: [rhop('CORE1', '', ''), rhop('SW1', '', '', [check('up', false)])], firstBreak: 1, probe: [], note: '' } };
+    expect(pathOverlay(twins, r as never).breakNode).toBe('s2');
+    expect(hopNodeOnPage(twins, r as never, 0, 1)).toBe('s2');
+    expect(hopNodeOnPage(twins, r as never, 0, 0)).toBe('core');
+    expect(hopNodeOnPage(twins, r as never, 0, 5)).toBeNull();
+    expect(hopNodeOnPage(twins, r as never, 3, 0)).toBeNull();
+  });
+
+  it('one badge per box drawn: hops on one chip are one mark, the worst of them', () => {
+    const hops = [
+      { leg: 0, hop: 0, nodeId: 'a', state: 'ok' as const },
+      { leg: 0, hop: 1, nodeId: 'b', state: 'break' as const },
+      { leg: 0, hop: 2, nodeId: 'c', state: 'unreached' as const },
+      { leg: 0, hop: 3, nodeId: 'd', state: 'unreached' as const },
+    ];
+    // b and c are folded behind the chip of 'fan'.
+    const chips = new Map([['b', 'fan'], ['c', 'fan']]);
+    const out = badgeHops(hops, (id) => chips.get(id) ?? id);
+    expect(out.map((h) => `${h.at}:${h.nodeId}:${h.state}`)).toEqual(['a:a:ok', 'fan:b:break', 'd:d:unreached']);
+    // The worst wins whichever comes first.
+    const later = badgeHops([hops[2]!, hops[1]!], (id) => chips.get(id) ?? id);
+    expect(later.map((h) => `${h.at}:${h.nodeId}:${h.state}`)).toEqual(['fan:b:break']);
   });
 });
 

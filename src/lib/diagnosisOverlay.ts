@@ -742,6 +742,33 @@ export function pathOverlay(page: Pick<ProjectPage, 'nodes' | 'edges'>, report: 
   return { legs: placed.legs, hops: [...byNode.values()], steps, breakNode, nodeIds: placed.nodeIds, edgeIds: placed.edgeIds };
 }
 
+/** The device a hop of a path report is drawn as on a page: the one the map
+ *  marks for it, chosen among several of one name by the hops either side,
+ *  or null where the page does not draw it. */
+export function hopNodeOnPage(page: Pick<ProjectPage, 'nodes' | 'edges'>, report: Pick<DiagnoseReport, 'path'>, leg: number, hop: number): string | null {
+  return pathOnPage(page, legsOf(report)).legs[leg]?.hopNodes[hop] ?? null;
+}
+
+/** A drawn hop as its badge stands: `at` is the box it is drawn on. */
+export type BadgeHop = OverlayHop & { at: string };
+
+/**
+ * One badge per box drawn. Hops folded behind one chip are drawn on that
+ * chip, and badges for each would be stacked on one point with the last
+ * on top; they are one badge instead, for the worst state among them and
+ * the first hop in that state, so a break folded away still shows as the
+ * break.
+ */
+export function badgeHops(hops: readonly OverlayHop[], drawnAs: (nodeId: string) => string): BadgeHop[] {
+  const byBox = new Map<string, BadgeHop>();
+  for (const h of hops) {
+    const at = drawnAs(h.nodeId);
+    const was = byBox.get(at);
+    if (!was || STATE_RANK[h.state] > STATE_RANK[was.state]) byBox.set(at, { ...h, at });
+  }
+  return [...byBox.values()];
+}
+
 // ---------------------------------------------------------------------------
 // A hop's evidence
 
