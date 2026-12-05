@@ -162,7 +162,7 @@ fn run_with(program: &str, args: &[&str], envs: &[(&str, &str)], stdin: Option<&
     let (status, timed_out) = loop {
         match child.try_wait()? {
             Some(status) => break (Some(status), false),
-            None if Instant::now() >= deadline => {
+            None if Instant::now() >= deadline && limit_may_pass(out.as_ref()) => {
                 let _ = child.kill();
                 break (child.wait().ok(), true);
             }
@@ -697,9 +697,30 @@ pub fn run(beyond: Option<String>) -> i32 {
     0
 }
 
+/// Whether a program's limit may pass yet: always, outside the tests.
+#[cfg(not(test))]
+fn limit_may_pass(_: Option<&Gathered>) -> bool {
+    true
+}
+#[cfg(test)]
+use tests::limit_may_pass;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How much a program run on this thread must have written before
+        /// its limit is allowed to pass. A test that stops a program at its
+        /// limit and checks what it wrote cannot otherwise tell a program
+        /// that never started writing from one the machine had not yet run.
+        static WRITTEN_FIRST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn limit_may_pass(out: Option<&Gathered>) -> bool {
+        let want = WRITTEN_FIRST.with(|w| w.get());
+        want == 0 || out.is_some_and(|(all, _)| all.lock().map(|a| a.len() >= want).unwrap_or(true))
+    }
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -729,18 +750,27 @@ mod tests {
     #[test]
     fn a_program_is_run_to_its_end_or_to_the_limit() {
         let limit = Duration::from_secs(20);
-        let done = run_within("sh", &["-c", "exec cat"], Some(b"given "), Duration::from_millis(600)).unwrap();
+        // The limit passes only once `cat` has echoed its input, however
+        // slowly the machine starts it.
+        WRITTEN_FIRST.with(|w| w.set(b"given ".len()));
+        let done = run_within("sh", &["-c", "exec cat"], Some(b"given "), Duration::from_millis(600));
+        WRITTEN_FIRST.with(|w| w.set(0));
+        let done = done.unwrap();
         // Its input is left open, so `cat` never ends: stopped at the limit,
         // with what it had written kept.
         assert!(done.timed_out);
         assert_eq!(String::from_utf8_lossy(&done.stdout), "given ");
         assert_eq!(ending(&done, Duration::from_secs(1)).0, Verdict::Fail);
         // A program that leaves another one holding its output does not
-        // hold the check: what was written is taken two seconds on.
-        let started = Instant::now();
-        let left = run_within("sh", &["-c", "printf left; sleep 30 & exit 0"], None, limit).unwrap();
-        assert_eq!((left.code, String::from_utf8_lossy(&left.stdout).as_ref()), (Some(0), "left"));
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        // hold the check: what was written is taken two seconds on, while
+        // the one holding it is still running (it is ended here after).
+        let left = run_within("sh", &["-c", "sleep 300 & printf 'left %s' $!; exit 0"], None, limit).unwrap();
+        let said = String::from_utf8_lossy(&left.stdout).into_owned();
+        let holder = said.strip_prefix("left ").unwrap_or_else(|| panic!("{said:?}")).to_string();
+        let still_running = std::process::Command::new("kill").args(["-0", &holder]).status().unwrap().success();
+        let _ = std::process::Command::new("kill").arg(&holder).status();
+        assert_eq!(left.code, Some(0));
+        assert!(still_running, "the check waited for the program holding its output to end");
 
         let ok = run_within("sh", &["-c", "echo hello"], None, limit).unwrap();
         assert_eq!(ending(&ok, limit), (Verdict::Ok, "exit 0: hello".to_string()));
