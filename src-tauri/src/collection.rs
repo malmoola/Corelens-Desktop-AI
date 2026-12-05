@@ -1325,44 +1325,47 @@ pub(crate) fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
 /// capture writes them (`NNN-show-ip-arp.txt`) or by hand
 /// (`show ip arp.txt`) — through the identical pipeline with no device:
 /// fingerprint from the version file, capabilities from the probe files,
-/// the plan, then every step whose file exists parsed by the sidecar's
-/// `parse` op. VRF-expanded commands are found by their file names.
+/// the plan, then every step whose file exists read in Rust as a live
+/// run's reply is read (`reply::outcome_from_reply`), with no sidecar.
+/// VRF-expanded commands are found by their file names.
 #[tauri::command]
 pub async fn import_captures(app: AppHandle, state: State<'_, AppState>, project_id: String, folder: String) -> CmdResult<String> {
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, &project_id)?;
-    let root = PathBuf::from(&folder);
-    if !root.is_dir() {
+    if !Path::new(&folder).is_dir() {
         return Err("That folder does not exist.".into());
     }
     let catalogs = load_catalogs(&app)?;
-    let location = sidecar_location(&app)?;
-    let stamp = crate::db::now_ms();
-    let run_id = format!("imp-{stamp}");
+    let options = RunOptions { engine: Some(rust_engine(&app)?), shadow: shadow_on(&state, &project_id), ..Default::default() };
+    let (run_id, imported) = import_folder(&state, &project_id, &folder, &catalogs, &options)?;
+    crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id.clone(), devices: imported, failed: 0, cancelled: false, not_visited: 0, device_limit: None });
+    crate::intent::run_finished(&app, &state, epoch, &project_id, &run_id);
+    Ok(run_id)
+}
+
+/// The import itself: one run of the project, a device per host folder,
+/// each persisted as a collection persists it. (run id, devices imported).
+fn import_folder(state: &AppState, project_id: &str, folder: &str, catalogs: &[Catalog], options: &RunOptions) -> CmdResult<(String, usize)> {
+    let root = PathBuf::from(folder);
+    let run_id = format!("imp-{}", crate::db::now_ms());
     {
         let conn = state.db.lock().map_err(db_err)?;
-        cdb::open_run(&conn, &run_id, &project_id, &folder, false, Some(&folder), "import").map_err(db_err)?;
+        cdb::open_run(&conn, &run_id, project_id, folder, false, Some(folder), "import").map_err(db_err)?;
     }
-    let options = RunOptions { engine: Some(rust_engine(&app)?), shadow: shadow_on(&state, &project_id), ..Default::default() };
-    let mut sidecar = Sidecar::spawn(&location).await.map_err(|e| e.to_string())?;
     let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root).map_err(|e| e.to_string())?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
     hosts.sort();
     let mut imported = 0usize;
     for host_dir in hosts {
         let host = host_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let files = capture_files(&host_dir);
-        let run = import_one(&mut sidecar, &catalogs, &host, &files, &options).await;
-        persist_device(&state, &run_id, &run, None, &[])?;
+        let run = import_one(catalogs, &host, &files, options);
+        persist_device(state, &run_id, &run, None, &[])?;
         imported += 1;
     }
-    sidecar.quit().await;
     let conn = state.db.lock().map_err(db_err)?;
     cdb::finish_run(&conn, &run_id, "finished").map_err(db_err)?;
-    cdb::prune_raw(&conn, &project_id, cdb::RAW_KEPT_RUNS).map_err(db_err)?;
-    drop(conn);
-    crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id.clone(), devices: imported, failed: 0, cancelled: false, not_visited: 0, device_limit: None });
-    crate::intent::run_finished(&app, &state, epoch, &project_id, &run_id);
-    Ok(run_id)
+    cdb::prune_raw(&conn, project_id, cdb::RAW_KEPT_RUNS).map_err(db_err)?;
+    Ok((run_id, imported))
 }
 
 /// (slug, path) for every `.txt` in a host's folder; the numeric prefix the
@@ -1444,7 +1447,7 @@ fn vrfs_from_files(catalog: &Catalog, files: &[(String, PathBuf)]) -> Vec<String
     vrfs
 }
 
-async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, files: &[(String, PathBuf)], options: &RunOptions) -> DeviceRun {
+fn import_one(catalogs: &[Catalog], host: &str, files: &[(String, PathBuf)], options: &RunOptions) -> DeviceRun {
     use corelens_catalog::{plan, Facts};
     use corelens_collect::capabilities::{apply_probe, initial_facts};
     use corelens_collect::fingerprint::{identify, probes};
@@ -1499,27 +1502,15 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
     let p = plan(catalog, &facts);
     run.plan = Some(p.clone());
     for step in &p.steps {
-        let command = catalog.commands.iter().find(|c| c.id == step.id);
-        let also: Vec<String> = command.map(|c| c.also.clone()).unwrap_or_default();
-        let candidates: Vec<PathBuf> = files_for(files, &step.cmd).into_iter().map(|(_, p)| p).collect();
-        let Some(path) = candidates.first() else { continue };
-        let raw = read(path);
-        let parser = corelens_collect::run::sidecar_parser(step, catalog, options);
-        let outcome = match sidecar.parse(&catalog.os, &step.cmd, &parser, &also, &raw).await {
-            Ok(r) => {
-                let mut o: CommandOutcome = r.into();
-                // A capture's reply was answered whenever it was captured,
-                // which this file does not say; the time of the import is
-                // not when the device said it.
-                o.finished_ms = 0;
-                corelens_collect::run::settle(&mut o, step, catalog, &also, options);
-                if step.parser == "raw" {
-                    o.raw = corelens_collect::scrub::scrub(&o.raw);
-                }
-                o
-            }
-            Err(e) => CommandOutcome { status: "error".into(), error: Some(e.to_string()), ..Default::default() },
-        };
+        let Some((_, path)) = files_for(files, &step.cmd).into_iter().next() else { continue };
+        // A capture's reply was answered whenever it was captured, which
+        // the file does not say: `finished_ms` stays 0 rather than the
+        // time of the import.
+        let mut outcome = corelens_collect::reply::outcome_from_reply(step, &read(&path), catalog, options);
+        // A configuration is scrubbed as a live run scrubs it.
+        if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
+            outcome.raw = corelens_collect::scrub::scrub(&outcome.raw);
+        }
         run.results.push(StepResult { step: step.clone(), outcome });
     }
     run.role = facts.role.clone();
@@ -1738,6 +1729,66 @@ mod tests {
     use crate::collection_db as cdb;
     use corelens_collect::tables::normalise;
     use serde_json::json;
+
+    /// A simulated device's replies as a host folder of captures. Its
+    /// structured replies are named as a kept diagnostic names them, after
+    /// the command as sent, suffix and all (`show-interface-brief-json.txt`).
+    fn captured(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten().filter(|e| e.path().is_file()) {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+
+    /// Capture import needs no sidecar: an NX-OS folder of JSON replies
+    /// and a Junos folder of XML replies become a run whose structured
+    /// steps were read in Rust into the tables, and a secret in a
+    /// structured reply is not in the reply kept with the run.
+    #[test]
+    fn captures_are_imported_with_no_sidecar() {
+        let networks = super::repo_root().join("crates/corelens-sim/networks");
+        let folder = tempfile::tempdir().unwrap();
+        captured(&networks.join("fabric/leaf-1"), &folder.path().join("leaf-1"));
+        captured(&networks.join("access-junos/acc-j1"), &folder.path().join("acc-j1"));
+        // A secret in each kind of structured reply; obviously fake values.
+        let edit = |path: std::path::PathBuf, from: &str, to: &str| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(from), "{}", path.display());
+            std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+        };
+        edit(folder.path().join("acc-j1/show-interfaces-terse-display-xml.txt"), "<physical-interface>", "<physical-interface>\n<authentication-key>not-a-real-xml-secret</authentication-key>");
+        edit(folder.path().join("leaf-1/show-interface-description-json.txt"), "{", "{\n  \"note\": \"ppp chap password 0 not-a-real-json-secret\",");
+
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let catalogs = corelens_catalog::load_dir(&super::repo_root().join("resources/catalog")).unwrap();
+        let options = super::RunOptions { engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(super::repo_root().join("resources/templates/ntc")))), ..Default::default() };
+        let (run_id, imported) = super::import_folder(&state, "p1", &folder.path().to_string_lossy(), &catalogs, &options).unwrap();
+        assert_eq!(imported, 2);
+
+        let conn = state.db.lock().unwrap();
+        let devices = cdb::list_devices(&conn, &run_id).unwrap();
+        let os: std::collections::BTreeMap<String, Option<String>> = devices.iter().map(|d| (d.host.clone(), d.os.clone())).collect();
+        assert_eq!(os.get("leaf-1").cloned().flatten().as_deref(), Some("cisco_nxos"), "{devices:?}");
+        assert_eq!(os.get("acc-j1").cloned().flatten().as_deref(), Some("juniper_junos"), "{devices:?}");
+        let log = cdb::list_log(&conn, &run_id, None).unwrap();
+        for (host, parser, cmd) in [("leaf-1", "json", "show interface brief | json"), ("leaf-1", "json", "show interface description | json"), ("acc-j1", "xml", "show interfaces terse | display xml"), ("acc-j1", "xml", "show lldp neighbors | display xml")] {
+            let device = devices.iter().find(|d| d.host == host).unwrap();
+            let e = log.iter().find(|e| e.device_id == device.device_id && e.cmd == cmd).unwrap_or_else(|| panic!("{host}: `{cmd}` was not imported: {:?}", log.iter().filter(|e| e.device_id == device.device_id).map(|e| (&e.cmd, &e.parser, &e.status, e.rows)).collect::<Vec<_>>()));
+            assert_eq!((e.parser.as_str(), e.status.as_str(), e.engine.as_deref()), (parser, "ok", Some("rust")), "{host} `{cmd}`: {:?}", e.error);
+            assert!(e.rows > 0, "{host} `{cmd}` gave no rows");
+        }
+        for host in ["leaf-1", "acc-j1"] {
+            let device = devices.iter().find(|d| d.host == host).unwrap();
+            assert!(!cdb::read_table(&conn, &run_id, "interface", Some(&device.device_id)).unwrap().is_empty(), "{host} has interfaces");
+        }
+        for (host, cmd, secret) in [("acc-j1", "show interfaces terse | display xml", "not-a-real-xml-secret"), ("leaf-1", "show interface description | json", "not-a-real-json-secret")] {
+            let device = devices.iter().find(|d| d.host == host).unwrap();
+            let e = log.iter().find(|e| e.device_id == device.device_id && e.cmd == cmd).unwrap();
+            let kept = cdb::read_raw(&conn, &run_id, e.raw_ref.as_deref().expect("the reply is kept")).unwrap().expect("kept");
+            assert!(!kept.contains(secret), "{host} `{cmd}` kept: {kept}");
+            assert!(kept.contains("TABLE_interface") || kept.contains("physical-interface"), "the rest of the reply is kept: {kept}");
+        }
+    }
 
     /// With no diagnostic folder asked for, every reply is still kept with
     /// the run, redacted, and the command log points at it.

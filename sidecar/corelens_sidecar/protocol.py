@@ -36,6 +36,43 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
+# The collector reads a line as standard JSON in valid UTF-8, nested no
+# deeper than this; a line it cannot read leaves its request unanswered.
+LINE_MAX_DEPTH = 127
+
+
+def _too_deep(value, room: int) -> bool:
+    if isinstance(value, (dict, list)):
+        if room == 0:
+            return True
+        items = value.values() if isinstance(value, dict) else value
+        return any(_too_deep(v, room - 1) for v in items)
+    return False
+
+
+def _dump(body: dict) -> str:
+    """`body` as one line the collector can read; ValueError when it cannot be one."""
+    try:
+        if _too_deep(body, LINE_MAX_DEPTH):
+            raise ValueError(f"nested deeper than {LINE_MAX_DEPTH} levels")
+        text = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("a string holds an unpaired surrogate") from None
+    except RecursionError:
+        raise ValueError(f"nested deeper than {LINE_MAX_DEPTH} levels") from None
+    return text
+
+
+def _plain(value):
+    """`value` if it can go on a line by itself, else None."""
+    try:
+        _dump({"v": value})
+    except ValueError:
+        return None
+    return value
+
+
 STATUSES = ("ok", "unsupported", "timeout", "auth", "host_key", "parse_error", "refused", "error")
 OPS = ("hello", "open", "run", "switch", "parse", "close", "quit")
 
@@ -58,7 +95,17 @@ class Response:
         body = asdict(self)
         extra = body.pop("extra")
         body.update(extra)
-        return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        try:
+            return _dump(body)
+        except ValueError as e:
+            # Still exactly one answer to the request, as an error the
+            # collector can read, rather than a line it cannot.
+            raw = _plain(self.raw)
+            return _dump({
+                "id": _plain(self.id), "status": "error", "session": _plain(self.session), "device": _plain(self.device),
+                "cmd": _plain(self.cmd), "rows": [], "raw": raw if raw is not None else "", "duration_ms": self.duration_ms,
+                "error": f"the answer could not be sent as JSON: {e}",
+            })
 
 
 @dataclass
@@ -70,7 +117,10 @@ class Event:
     def line(self) -> str:
         body = {"event": self.event, "session": self.session}
         body.update(self.extra)
-        return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        try:
+            return _dump(body)
+        except ValueError as e:
+            return _dump({"event": "log", "session": _plain(self.session), "level": "error", "msg": f"a {_plain(self.event) or 'sidecar'} event could not be sent as JSON: {e}"})
 
 
 class BadRequest(ValueError):
