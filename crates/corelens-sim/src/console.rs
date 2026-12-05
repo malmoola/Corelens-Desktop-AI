@@ -11,6 +11,16 @@ use crate::network::{in_context, slug, Device};
 use crate::platform::{Mode, Platform};
 use crate::Journal;
 
+// The quirks of platforms built from vendor documentation: logins asked in
+// the shell, keys that answer a question, one module each.
+mod aoss;
+
+/// A documented platform's question that the next key or line answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Quirk {
+    Aoss(aoss::Waiting),
+}
+
 /// What a session sent and when: the simulator's record of every command,
 /// which the engine's score counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +81,8 @@ pub struct Console {
     /// The session on another device this one's `ssh` landed on: every
     /// byte goes to it until it ends.
     hop: Option<Box<Console>>,
+    /// A documented platform's question waiting for its key or line.
+    quirk: Option<Quirk>,
 }
 
 /// The question a command asked before it finishes.
@@ -182,6 +194,7 @@ impl Console {
             neighbours: Arc::new(Vec::new()),
             hop_to: None,
             hop: None,
+            quirk: None,
         }
     }
 
@@ -215,6 +228,31 @@ impl Console {
         self.device.spec.platform
     }
 
+    /// A documented platform's own greeting, where it has one.
+    fn documented_greeting(&mut self) -> Option<Vec<u8>> {
+        match self.platform() {
+            Platform::Aoss => Some(self.aoss_greeting()),
+            _ => None,
+        }
+    }
+
+    /// A key that answers a documented platform's question, where one is
+    /// waiting for a key.
+    fn documented_key(&mut self, b: u8) -> Option<Vec<u8>> {
+        match self.quirk.clone()? {
+            Quirk::Aoss(waiting) => Some(self.aoss_key(waiting, b)),
+        }
+    }
+
+    /// A documented platform's own reply to a command (its logout's
+    /// questions), where it has one.
+    fn documented_answer(&mut self, command: &str) -> Option<String> {
+        match self.platform() {
+            Platform::Aoss => self.aoss_answer(command),
+            _ => None,
+        }
+    }
+
     pub fn prompt(&self) -> String {
         let user = self.device.spec.prompt_user.clone().unwrap_or_else(|| self.user.clone());
         let host = self.platform().in_context(&self.device.spec.name, self.context.as_deref());
@@ -225,6 +263,9 @@ impl Console {
     /// prompt, or on a FortiGate whose banner must be accepted, the
     /// question that waits for `a`.
     pub fn greeting(&mut self) -> Vec<u8> {
+        if let Some(greeting) = self.documented_greeting() {
+            return greeting;
+        }
         let banner = self.device.spec.banner.as_deref().map(crlf).unwrap_or_default();
         if self.device.spec.banner_accept {
             self.awaiting_banner = true;
@@ -273,6 +314,10 @@ impl Console {
         for &b in data {
             if self.closed {
                 break;
+            }
+            if let Some(answered) = self.documented_key(b) {
+                out.extend(answered);
+                continue;
             }
             // At the banner's question one key answers it.
             if self.awaiting_banner {
@@ -361,7 +406,7 @@ impl Console {
         if self.awaiting_enable || self.hop_to.is_some() {
             return format!("{echo}Password: ").into_bytes();
         }
-        if self.awaiting.is_some() {
+        if self.awaiting.is_some() || self.quirk.is_some() {
             // A question waits on its own line, with no prompt after it.
             return format!("{echo}{}", body.replace('\n', "\r\n")).into_bytes();
         }
@@ -480,6 +525,9 @@ impl Console {
 
     /// The reply to one command, and any change of mode it makes.
     fn answer(&mut self, command: &str) -> String {
+        if let Some(reply) = self.documented_answer(command) {
+            return reply;
+        }
         let p = self.platform();
         if p.is_logout(command) && !matches!(self.mode, Mode::Config(_)) {
             self.closed = true;

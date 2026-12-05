@@ -118,7 +118,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -173,7 +173,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["Aoscx", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -189,6 +189,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             "Junos" => "juniper_junos",
             "Panos" => "panos",
             "Aoscx" => "aoscx",
+            "Aoss" => "aoss",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
@@ -220,6 +221,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
         let probe = match net.devices[0].spec.platform {
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
+            Platform::Aoss => "show system",
             _ => "show version",
         };
         let (plain, _) = recognise(rust.start().await.unwrap(), net, probe).await;

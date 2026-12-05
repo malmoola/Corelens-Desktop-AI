@@ -362,6 +362,20 @@ async fn prompt_pattern_ends_a_reply_and_is_taken_out_of_it() {
     assert!(!failed);
 }
 
+/// The AOS-S catalog's prompt is the switch's whole name and its `#` or
+/// `>`, not the last character alone, so it is one of the catalog's
+/// privilege levels and a reply loses no `#` or `>` of its own.
+#[tokio::test]
+async fn the_aoss_prompt_is_read_whole() {
+    let console = Console::new("SW-ACC-1# ").reply("show trunks", "  Port   | Name   Type  | Group Type\n  49     | uplink 10GbE | Trk1  LACP");
+    let mut l = live(catalog_session("aoss"), console);
+    assert_eq!(l.get_prompt().await.unwrap(), "SW-ACC-1#");
+    l.acquire_privilege().await.unwrap();
+    let (out, failed) = l.send(&allowed("show trunks"), Duration::from_secs(5), &[]).await.unwrap();
+    assert_eq!(out, "  Port   | Name   Type  | Group Type\n  49     | uplink 10GbE | Trk1  LACP");
+    assert!(!failed);
+}
+
 /// No prompt in the time given is a timeout, not a reply.
 #[tokio::test]
 async fn a_prompt_that_never_comes_is_a_timeout() {
@@ -494,6 +508,20 @@ async fn the_generic_pass_asks_for_no_paging_first() {
     l.os = "generic".into();
     l.prepare().await.unwrap();
     assert_eq!(said(&t), ["terminal length 0"]);
+}
+
+/// Before it types anything the pass ends a line and waits for the
+/// prompt, as scrapli's generic driver does when it opens: a switch still
+/// holding a notice on "Press any key to continue" takes that line end as
+/// its key, not the `t` of `terminal length 0`.
+#[tokio::test]
+async fn the_generic_pass_waits_for_a_prompt_before_it_types() {
+    let console = Console::new("SW1# ");
+    let t = console.typed();
+    let mut l = live(json!({}), console);
+    l.os = "generic".into();
+    l.prepare().await.unwrap();
+    assert_eq!(typed(&t), ["", "terminal length 0"]);
 }
 
 // ------------------------------------------------------------------- paging

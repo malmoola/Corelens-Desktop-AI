@@ -823,6 +823,10 @@ impl<L: Link> Live<L> {
         self.shell_login().await?;
         self.answer_banner().await?;
         if self.os == "generic" {
+            // A line end and the prompt first, as scrapli's generic driver
+            // opens: a switch still holding a notice for any key takes the
+            // line end, not the start of the first command.
+            self.get_prompt().await?;
             // The pass that recognises a device knows nothing of it yet;
             // most CLIs take this and the rest answer with an error, which
             // is ignored.

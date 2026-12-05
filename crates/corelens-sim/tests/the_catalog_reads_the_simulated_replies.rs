@@ -317,6 +317,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
         Aoscx => "aoscx",
+        Aoss => "aoss",
     }
 }
 
@@ -329,6 +330,12 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
     // The AOS-CX catalog reads `show interface brief` with ntc-templates'
     // `show interface` template, which refuses the brief table's lines.
     ("CX-CORE-1", "aoscx", "show interface brief"),
+    // ntc-templates' ProCurve `show version` template reads an Aruba
+    // access point's `show version`, not a switch's image stamp, and its
+    // `show vlans` template refuses the Mode column `show vlans ports all
+    // detail` adds; the AOS-S catalog reads both commands with them.
+    ("SW-ACC-1", "aoss", "show version"),
+    ("SW-ACC-1", "aoss", "show vlans ports all detail"),
 ];
 
 #[test]

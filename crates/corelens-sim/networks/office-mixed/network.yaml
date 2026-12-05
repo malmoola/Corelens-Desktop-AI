@@ -28,3 +28,24 @@ devices:
     banner: |
       Last login: 2026-11-30 08:12:40 from 10.61.100.21
       User "sim" has logged in 3 times in the past 30 days
+  - name: SW-ACC-1
+    address: 127.61.1.4
+    mgmt: 10.61.0.4
+    platform: aoss
+    banner: |
+      HPE Networking JL256A 2930F-48G-PoE+-4SFP+ Switch
+      Software revision WC.16.11.0021
+
+      (C) Copyright 2025 Hewlett Packard Enterprise Development LP
+
+                             RESTRICTED RIGHTS LEGEND
+       Confidential computer software. Valid license from Hewlett Packard
+       Enterprise Development LP required for possession, use or copying.
+
+      We'd like to keep you up to date about:
+        * Software feature updates
+        * New product announcements
+        * Special events
+
+      Please register your products now at: https://example.net/register
+

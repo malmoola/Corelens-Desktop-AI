@@ -10,6 +10,7 @@ use serde::Deserialize;
 // Platforms built from vendor documentation for the Rust session engine's
 // per-OS agreement work, one module each. None is hardware evidence.
 mod aoscx;
+pub(crate) mod aoss;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +27,8 @@ pub enum Platform {
     Junos,
     /// AOS-CX, the Aruba CX switches (`platform/aoscx.rs`).
     Aoscx,
+    /// AOS-S, the ArubaOS-Switch and ProCurve switches (`platform/aoss.rs`).
+    Aoss,
 }
 
 /// Where in the CLI a session is.
@@ -52,6 +55,7 @@ impl Platform {
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
             (Aoscx, mode) => aoscx::prompt(host, mode),
+            (Aoss, mode) => aoss::prompt(host, mode),
         }
     }
 
@@ -67,6 +71,7 @@ impl Platform {
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
             Aoscx => aoscx::unknown(command),
+            Aoss => aoss::unknown(command),
         }
     }
 
@@ -84,12 +89,13 @@ impl Platform {
             Panos => starts("set cli"),
             Junos => starts("set cli"),
             Aoscx => aoscx::is_session_command(&c),
+            Aoss => aoss::is_session_command(&c),
         }
     }
 
     /// The command that asks to be privileged, where there is one.
     pub fn escalates(self, command: &str) -> bool {
-        if matches!(self, Platform::Aoscx) {
+        if matches!(self, Platform::Aoscx | Platform::Aoss) {
             return command.trim() == "enable";
         }
         matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
@@ -106,6 +112,7 @@ impl Platform {
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
             Platform::Aoscx => aoscx::enters_config(c),
+            Platform::Aoss => aoss::enters_config(c),
         }
     }
 
@@ -134,6 +141,7 @@ impl Platform {
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
             (Aoscx, words) => aoscx::sets_paging(words, self.page_length()),
+            (Aoss, words) => aoss::sets_paging(words, self.page_length()),
             _ => None,
         }
     }
@@ -154,6 +162,7 @@ impl Platform {
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
             Aoscx => aoscx::MORE.into(),
+            Aoss => aoss::MORE.into(),
         }
     }
 
@@ -168,6 +177,7 @@ impl Platform {
             CiscoNxos | Panos => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
             Aoscx => aoscx::WIPE.into(),
+            Aoss => aoss::WIPE.into(),
         }
     }
 

@@ -61,3 +61,54 @@ fn an_aoscx_operator_enables_with_the_password() {
     assert!(said(&mut c, "enable\n").ends_with("Password: "));
     assert!(said(&mut c, "not-a-real-enable\n").ends_with("SW-1#"));
 }
+
+/// AOS-S holds its notice on "Press any key to continue" until a key
+/// arrives, which is not typed into the first line.
+#[test]
+fn aoss_waits_on_any_key_before_its_first_prompt() {
+    let (mut c, _) = console(device("aoss", true, &[("show-version", "WC.16.11.0021")]));
+    let hello = String::from_utf8_lossy(&c.greeting()).into_owned();
+    assert!(hello.ends_with("\x1b[2KPress any key to continue"), "{hello:?}");
+    assert!(!hello.contains("SW-1#"), "no prompt before the key: {hello:?}");
+    assert_eq!(said(&mut c, "\n"), "\r\nSW-1# ");
+    assert!(said(&mut c, "show version\n").contains("WC.16.11.0021"));
+}
+
+/// AOS-S's `logout` asks whether to log out, one key answering: `n`
+/// stays, `y` ends the session. With configuration typed and unsaved it
+/// first asks whether to save. A length of 0 is refused, `no page` stops
+/// the pager, and `exit` at the manager's level is the operator's prompt.
+#[test]
+fn aoss_asks_before_it_logs_out_and_pages_until_no_page() {
+    let (mut c, _) = console(device("aoss", true, &[]));
+    c.greeting();
+    said(&mut c, "\n");
+    assert!(said(&mut c, "logout\n").ends_with("Do you want to log out [y/n]? "));
+    assert_eq!(said(&mut c, "x"), "", "only y or n answers");
+    assert_eq!(said(&mut c, "n"), "n\r\nSW-1# ");
+    said(&mut c, "logout\n");
+    assert_eq!(said(&mut c, "y"), "y\r\n");
+    assert!(c.is_closed());
+
+    let (mut c, _) = console(device("aoss", true, &[]));
+    c.greeting();
+    said(&mut c, "\n");
+    said(&mut c, "configure\n");
+    said(&mut c, "hostname SW-2\n");
+    said(&mut c, "end\n");
+    assert!(said(&mut c, "logout\n").ends_with("Do you want to save current configuration [y/n/^C]? "));
+    assert_eq!(said(&mut c, "n"), "n\r\nDo you want to log out [y/n]? ");
+    said(&mut c, "y");
+    assert!(c.is_closed());
+
+    let mut c = paging("aoss", 2);
+    c.greeting();
+    said(&mut c, "\n");
+    assert!(said(&mut c, "terminal length 0\n").contains("Invalid input: 0"));
+    assert!(said(&mut c, "show long\n").ends_with("-- MORE --, next page: Space, next line: Enter, quit: Control-C"));
+    said(&mut c, "q");
+    assert!(said(&mut c, "no page\n").ends_with("SW-1# "));
+    assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1# "));
+    assert!(said(&mut c, "exit\n").ends_with("SW-1> "));
+    assert!(said(&mut c, "exit\n").ends_with("Do you want to log out [y/n]? "));
+}

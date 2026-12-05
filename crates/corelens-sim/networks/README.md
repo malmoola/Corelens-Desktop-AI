@@ -38,7 +38,8 @@ devices:
     address: 127.31.1.1    # where it answers: a loopback address, unique
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
-                           # fortios, panos, arista_eos, junos, aoscx
+                           # fortios, panos, arista_eos, junos, aoscx,
+                           # aoss
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport
@@ -95,7 +96,7 @@ the key is pressed:
 | fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
-| aoscx | `-- MORE --, next page: Space, next line: Enter, quit: Control-C` | an erase-line code | `no page` |
+| aoscx, aoss | `-- MORE --, next page: Space, next line: Enter, quit: Control-C` | an erase-line code | `no page` |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -136,10 +137,16 @@ its vendor's CLI guides and nothing else (each platform's module in
 | Platform | Device | Prompt | Refusal |
 |---|---|---|---|
 | aoscx | CX-CORE-1, an AOS-CX 6300M | `CX-CORE-1#` | `Invalid input: <word>` |
+| aoss | SW-ACC-1, an ArubaOS-Switch 2930F | `SW-ACC-1# ` | `Invalid input: <word>` |
 
 Their agreement says the two engines read the same text the same way; it
 is no evidence about the hardware, and each catalog's session stays
 `session_verified: unverified`.
+
+The AOS-S switch holds its banner on "Press any key to continue" until a
+key arrives, and its `logout` asks "Do you want to log out [y/n]?" (after
+"Do you want to save current configuration [y/n/^C]?" where configuration
+was typed), each answered by one key with no Enter.
 
 ## Contexts
 

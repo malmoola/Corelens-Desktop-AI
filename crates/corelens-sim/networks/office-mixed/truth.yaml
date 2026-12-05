@@ -3,4 +3,5 @@
 # network.yaml, not from anything a discovery found. One line per cable,
 # each end as device and full port name. Cables to what is not simulated
 # are not listed.
-cables: []
+cables:
+  - [CX-CORE-1, 1/1/2, SW-ACC-1, "49"]

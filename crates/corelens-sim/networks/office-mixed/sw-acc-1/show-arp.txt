@@ -1,0 +1,7 @@
+
+ IP ARP table
+
+  IP Address      MAC Address       Type    Port
+  --------------- ----------------- ------- ----
+  10.61.0.3       02aa61-000301     dynamic 49
+

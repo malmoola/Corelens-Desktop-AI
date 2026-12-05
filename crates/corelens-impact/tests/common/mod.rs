@@ -66,6 +66,7 @@ impl Campus {
             Platform::AristaEos => "arista_eos",
             Platform::Junos => "juniper_junos",
             Platform::Aoscx => "aoscx",
+            Platform::Aoss => "aoss",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }
