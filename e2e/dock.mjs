@@ -56,6 +56,12 @@ await page.waitForTimeout(700);
 const st = (fn, arg) => page.evaluate(fn, arg);
 const box = (sel) => page.locator(sel).first().boundingBox();
 
+// With no monitored link there are no dots, and their canvas is not kept as
+// a layer of its own for nothing.
+check("with no dots to draw, the dots canvas is not a layer of its own",
+  (await page.evaluate(() => getComputedStyle(document.querySelector("canvas.cv-link-dots")).willChange)) === "auto",
+  await page.evaluate(() => getComputedStyle(document.querySelector("canvas.cv-link-dots")).willChange));
+
 // ------------------------------------------------------------- the groups
 
 const groups = page.locator(".cv-panel .cv-tabs .cv-tab-group");

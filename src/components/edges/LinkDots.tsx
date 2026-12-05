@@ -43,6 +43,12 @@ export const LinkDots = memo(function LinkDots() {
     // carried by a transform while the view is moved by hand.
     const drawnFor = { tx: 0, ty: 0, zoom: 1 };
     let carried = false;
+    // A stream added, changed or taken away, or the muted links changed,
+    // since the dots were last drawn: what is carried is out of date.
+    let changed = false;
+    // Whether the canvas is kept as a layer of its own (`is-live`): only
+    // while there are dots to draw.
+    let live = false;
     const domNode = () => flow.getState().domNode;
 
     const fit = () => {
@@ -57,12 +63,17 @@ export const LinkDots = memo(function LinkDots() {
     const draw = (now: number) => {
       frame = 0;
       const streams = dotStreams();
+      if (live !== streams.size > 0) {
+        live = streams.size > 0;
+        el.classList.toggle('is-live', live);
+      }
       // While the view is panned or zoomed by hand (`data-moving`, set by the
       // canvas) the dots stand still where they were and are carried with
       // the drawing by a transform, which the compositor applies: redrawn
       // on every frame of a gesture, they had the browser paint and layer
-      // the drawing again for each. They move on once it ends.
-      if (drawn && !document.hidden && streams.size > 0 && domNode()?.hasAttribute('data-moving')) {
+      // the drawing again for each. They move on once it ends. A change to
+      // what is drawn is drawn at once, and carried from there.
+      if (drawn && !changed && !document.hidden && streams.size > 0 && domNode()?.hasAttribute('data-moving')) {
         const [tx, ty, zoom] = flow.getState().transform;
         const k = zoom / drawnFor.zoom;
         el.style.transform = `translate(${tx - k * drawnFor.tx}px, ${ty - k * drawnFor.ty}px) scale(${k})`;
@@ -77,6 +88,7 @@ export const LinkDots = memo(function LinkDots() {
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       if (drawn) ctx.clearRect(0, 0, width, height);
       drawn = false;
+      changed = false;
       if (streams.size === 0 || document.hidden) return; // and no next frame
       const [tx, ty, zoom] = flow.getState().transform;
       drawnFor.tx = tx;
@@ -132,7 +144,10 @@ export const LinkDots = memo(function LinkDots() {
       wake();
     });
     resized.observe(el);
-    const unsubscribe = subscribeDots(wake);
+    const unsubscribe = subscribeDots(() => {
+      changed = true;
+      wake();
+    });
     document.addEventListener('visibilitychange', wake);
     wake();
     return () => {
