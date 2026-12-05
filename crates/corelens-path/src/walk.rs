@@ -565,7 +565,12 @@ impl Ctx<'_> {
             choices.retain(|c| {
                 let link_down = c.out_if.as_deref().is_some_and(|i| self.port_down(b_idx, i));
                 let dev_down = match &c.toward {
-                    Toward::NextHop(nh) => self.device_of(b_idx, &c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string()), *nh, c.out_if.as_deref()).map(|t| self.down.contains(&t)).unwrap_or(false),
+                    Toward::NextHop(nh) => {
+                        let nh_vrf = c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string());
+                        // An FHRP address whose group has no member left
+                        // is down though no device of it is.
+                        self.vip_owners(*nh, &nh_vrf).is_some_and(|o| o.none_left) || self.device_of(b_idx, &nh_vrf, *nh, c.out_if.as_deref()).map(|t| self.down.contains(&t)).unwrap_or(false)
+                    }
                     _ => false,
                 };
                 !(link_down || dev_down)
@@ -607,15 +612,16 @@ impl Ctx<'_> {
         }
         if let Some(b) = net.box_at(vrf, nh) {
             // An address that is also an FHRP VIP belongs to whoever is active.
-            if let Some((owners, how)) = self.vip_owners(nh) {
-                return (owners, arp_mac, Some(how));
+            if let Some(o) = self.vip_owners(nh, vrf) {
+                return (o.devices, arp_mac, Some(o.how));
             }
             return (vec![b], arp_mac, None);
         }
-        if let Some((owners, how)) = self.vip_owners(nh) {
-            return (owners, arp_mac, Some(how));
+        if let Some(o) = self.vip_owners(nh, vrf) {
+            return (o.devices, arp_mac, Some(o.how));
         }
-        let listed = fhrp_owners(net, nh, false);
+        let mut listed: Vec<usize> = vip_rows(net, nh, vrf).into_iter().map(|(i, _)| i).collect();
+        listed.dedup();
         if !listed.is_empty() {
             return (listed, arp_mac, Some("an FHRP address whose active router the collection did not show".into()));
         }
@@ -1269,10 +1275,6 @@ fn trim_l2(steps: Vec<L2Step>, out_if: Option<&str>) -> Vec<L2Step> {
     steps
 }
 
-fn fhrp_owners(net: &Net, vip: IpAddr, active_only: bool) -> Vec<usize> {
-    net.boxes.iter().enumerate().filter(|(_, b)| b.fhrp.iter().any(|f| f.vip == vip && (!active_only || f.active()))).map(|(i, _)| i).collect()
-}
-
 // ------------------------------------------------------------ FHRP groups
 
 /// One FHRP group as the collection showed it: each member's row.
@@ -1482,15 +1484,26 @@ impl Ctx<'_> {
         }
     }
 
-    /// The devices forwarding for an FHRP address, and how to say so:
-    /// None when the run showed no member of its groups forwarding.
-    fn vip_owners(&self, vip: IpAddr) -> Option<(Vec<usize>, String)> {
-        let (mut owners, mut moved, mut glbp) = (Vec::new(), false, false);
-        for g in groups_of(self.net, vip, None) {
+    /// The devices forwarding for an FHRP address reached in `vrf`, and how
+    /// to say so: None when the run showed no member of its groups
+    /// forwarding. Only members whose group interface is in that VRF and
+    /// on the address's subnet are read, as the same group number and
+    /// address in another VRF is another group; a member whose interface
+    /// address was not collected is read.
+    fn vip_owners(&self, vip: IpAddr, vrf: &str) -> Option<Owners> {
+        let net = self.net;
+        let rows = vip_rows(net, vip, vrf);
+        let (mut owners, mut moved, mut glbp, mut dead) = (Vec::new(), false, false, false);
+        for g in groups_of(net, vip, Some(&rows)) {
             let Some(e) = self.elect(&g) else { continue };
             if let Some(w) = e.warning {
                 self.warn(w);
                 moved = true;
+            }
+            // A group with no member left forwards for no one.
+            if e.none_left {
+                dead = true;
+                continue;
             }
             glbp |= g.proto == "glbp";
             for o in e.forwarders {
@@ -1500,7 +1513,7 @@ impl Ctx<'_> {
             }
         }
         if owners.is_empty() {
-            return None;
+            return dead.then(|| Owners { devices: vec![], how: "an FHRP address whose group has no member left".into(), none_left: true });
         }
         let how = if moved {
             "the FHRP router taken to forward for that address in place of one marked down"
@@ -1509,8 +1522,36 @@ impl Ctx<'_> {
         } else {
             "the active FHRP router for that address"
         };
-        Some((owners, how.into()))
+        Some(Owners { devices: owners, how: how.into(), none_left: false })
     }
+}
+
+/// The FHRP rows holding `vip` reached in `vrf`, as (device, row index):
+/// those whose member's group interface is in that VRF and on the
+/// address's subnet, and those whose interface address was not collected.
+fn vip_rows(net: &Net, vip: IpAddr, vrf: &str) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    for (i, b) in net.boxes.iter().enumerate() {
+        for (n, f) in b.fhrp.iter().enumerate().filter(|(_, f)| f.vip == vip) {
+            let on_iface = f.iface.as_deref().and_then(|p| b.addrs.iter().find(|a| a.ip.is_ipv6() == vip.is_ipv6() && a.ip != vip && a.iface.as_deref().is_some_and(|x| key(x) == key(p))));
+            let here = match on_iface.or_else(|| b.addr_on_subnet(vip)) {
+                Some(a) => a.vrf == vrf && a.subnet().is_none_or(|s| s.contains(vip)),
+                None => true,
+            };
+            if here {
+                rows.push((i, n));
+            }
+        }
+    }
+    rows
+}
+
+/// Who forwards for an FHRP address a route names as its next hop.
+struct Owners {
+    devices: Vec<usize>,
+    how: String,
+    /// What-if: every group holding the address was left with no member.
+    none_left: bool,
 }
 
 // ------------------------------------------------------------ the source

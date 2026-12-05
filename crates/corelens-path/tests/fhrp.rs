@@ -385,3 +385,74 @@ fn a_next_hop_whose_group_has_no_member_left_is_no_way() {
     assert!(!t.paths.is_empty() && t.paths.iter().all(|p| matches!(&p.ending, Ending::Dropped { at, .. } if at == "R1")), "{:#?}", t.paths);
     assert!(t.warnings.iter().any(|w| w.contains("no member of the group is left") && w.contains("192.0.2.129")), "{:?}", t.warnings);
 }
+
+/// GW-A, the active router, also holds 10.20.1.0/24, where R1's route
+/// by the group's address leads.
+fn holding_the_destination(mut n: Vec<DeviceIn>) -> Vec<DeviceIn> {
+    let a = &mut n[0];
+    a.tables.get_mut("ip_address").unwrap().push(addr("Gi1/0/2", "10.20.1.254", "24"));
+    a.tables.get_mut("route").unwrap().push(route("10.20.1.0", "24", "C", "", "Gi1/0/2"));
+    n
+}
+
+fn trace_links(devices: &[DeviceIn], from: &str, to: &str, down: &[&str], links: &[(&str, &str)]) -> Trace {
+    let req = Request {
+        from: from.into(),
+        to: to.into(),
+        down_devices: down.iter().map(|d| d.to_string()).collect(),
+        down_links: links.iter().map(|(d, i)| DownLink { device: d.to_string(), interface: i.to_string() }).collect(),
+        no_reverse: true,
+        ..Default::default()
+    };
+    corelens_path::trace_run(devices, &req).forward
+}
+
+/// The group's only forwarder with its group interface marked down leaves
+/// the group with no member: a route by the group's address is no way,
+/// though the device itself is up.
+#[test]
+fn a_next_hop_whose_only_member_has_its_group_interface_down_is_no_way() {
+    let n = holding_the_destination(net(&[("GW-A", vec![g("hsrp", "192.0.2.129", "Active", "110")])]));
+    let base = trace(&n, "R1", "10.20.1.1", &[]);
+    assert!(matches!(&base.paths[0].ending, Ending::Delivered { .. }), "{:#?}", base.paths);
+    let t = trace_links(&n, "R1", "10.20.1.1", &[], &[("GW-A", "Vlan30")]);
+    assert!(!t.paths.is_empty() && t.paths.iter().all(|p| matches!(&p.ending, Ending::Dropped { at, .. } if at == "R1")), "{:#?}", t.paths);
+    assert!(t.warnings.iter().any(|w| w.contains("no member of the group is left") && w.contains("192.0.2.129")), "{:?}", t.warnings);
+}
+
+/// The same with the active router's group interface down and the
+/// standby router itself down.
+#[test]
+fn a_next_hop_whose_group_lost_one_member_by_interface_and_one_by_device_is_no_way() {
+    let n = holding_the_destination(net(&[("GW-A", vec![g("hsrp", "192.0.2.129", "Active", "110")]), ("GW-B", vec![g("hsrp", "192.0.2.129", "Standby", "100")])]));
+    let t = trace_links(&n, "R1", "10.20.1.1", &["GW-B"], &[("GW-A", "Vlan30")]);
+    assert!(!t.paths.is_empty() && t.paths.iter().all(|p| matches!(&p.ending, Ending::Dropped { at, .. } if at == "R1")), "{:#?}", t.paths);
+    assert!(t.warnings.iter().any(|w| w.contains("no member of the group is left") && w.contains("192.0.2.129")), "{:?}", t.warnings);
+}
+
+/// Puts a device's interface, its address and its attached route, in a VRF.
+fn into_vrf(d: &mut DeviceIn, iface: &str, vrf: &str) {
+    for t in ["ip_address", "route"] {
+        for r in d.tables.get_mut(t).unwrap().iter_mut().filter(|r| r.columns.get("interface").is_some_and(|i| i == iface)) {
+            r.columns.insert("vrf".into(), vrf.into());
+        }
+    }
+}
+
+/// The same group number and address in another VRF is another tenant's
+/// group: a route by the address in the default VRF moves to the default
+/// VRF's standby router, never to the other tenant's active one.
+#[test]
+fn a_next_hop_group_is_read_from_the_members_in_its_own_vrf() {
+    let mut n = net(&[
+        ("GW-A", vec![g("hsrp", "192.0.2.129", "Active", "110")]),
+        ("GW-B", vec![g("hsrp", "192.0.2.129", "Standby", "100")]),
+        ("GW-C", vec![g("hsrp", "192.0.2.129", "Active", "120")]),
+    ]);
+    into_vrf(&mut n[2], "Vlan30", "TENANT-B");
+    let base = trace(&n, "R1", "10.20.1.1", &[]);
+    assert_eq!(base.paths.iter().map(|p| p.hops[0].next_device.clone()).collect::<Vec<_>>(), [Some("GW-A".to_string())], "{:#?}", base.paths);
+    let t = trace(&n, "R1", "10.20.1.1", &["GW-A"]);
+    assert_eq!(t.paths.iter().map(|p| p.hops[0].next_device.clone()).collect::<Vec<_>>(), [Some("GW-B".to_string())], "{:#?}", t.paths);
+    assert!(t.warnings.iter().any(|w| w.contains("GW-B is taken to become active") && !w.contains("GW-C")), "{:?}", t.warnings);
+}
