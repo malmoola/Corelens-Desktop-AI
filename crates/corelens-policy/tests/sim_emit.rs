@@ -128,12 +128,14 @@ fn the_palo_alto_as_either() {
     let r = emit(&set, Target::Fortios, &map);
     accounted(&set, &r, 4);
     assert_eq!(r.not_mapped.iter().filter(|n| n.code == "app_id").count(), 7);
-    // The rule written by object names: its objects, under their names.
+    // The rule written by object names keeps them, each defined as the
+    // configuration defines it.
     let mgmt = policy(&r.text, "it-to-dmz-mgmt");
     assert!(mgmt.contains("set srcintf \"inside\"\n        set dstintf \"dmz\"") && mgmt.contains("set srcaddr \"IT-NET\"") && mgmt.contains("set dstaddr \"DMZ-SERVERS\"") && mgmt.contains("set service \"SVC-DMZ-MGMT\""), "{mgmt}");
     assert!(r.text.contains("    edit \"DMZ-SERVERS\"\n        set member \"WEB-SERVER\" \"MAIL-RELAY\"\n    next\n"), "{}", r.text);
     assert!(r.text.contains("    edit \"SVC-DMZ-MGMT\"\n        set member \"SVC-WEB-ADMIN\" \"SVC-SSH-ALT\"\n    next\n"), "{}", r.text);
     assert!(r.text.contains("    edit \"SVC-SSH-ALT\"\n        set tcp-portrange 2222\n    next\n"), "{}", r.text);
+    assert!(r.text.contains("    edit \"SVC-WEB-ADMIN\"\n        set tcp-portrange 8443\n    next\n"), "{}", r.text);
     let hq = policy(&r.text, "trust-to-hq");
     assert!(hq.contains("set srcintf \"inside\"\n        set dstintf \"vpn\"") && hq.contains("set srcaddr \"n-10.60.0.0_16\""), "{hq}");
     no_secret_in(&r.text);

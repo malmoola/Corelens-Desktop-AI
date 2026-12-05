@@ -221,8 +221,26 @@ export interface LicenceView {
   seats: number | null;
   features: string[];
   problem: string | null;
+  /** The reason a licence file is not used, as a short name the page words
+   *  itself; null when there is none. Older backends send nothing. */
+  problemKind?: LicenceProblemKind | null;
+  /** The expiry date of a licence refused as expired. */
+  problemExpiry?: string | null;
+  /** This computer's request code, which a licence for it is issued for. */
+  requestCode?: string | null;
+  /** Why this computer has no request code. */
+  machineProblem?: string | null;
   clockBack: boolean;
   edition: 'direct' | 'store';
+}
+/** Why a licence was not used or not loaded. `file` is a file that could not
+ *  be read at all. */
+export type LicenceProblemKind = 'otherComputer' | 'unbound' | 'signature' | 'expired' | 'noMachine' | 'malformed' | 'newer' | 'invalid' | 'file';
+/** What licence_load rejects with. */
+export interface LicenceLoadError {
+  kind: LicenceProblemKind;
+  message: string;
+  expiry: string | null;
 }
 
 /** The AI bridge as Settings shows it. */
@@ -3017,6 +3035,13 @@ export const ipc = {
   async licenceLoad(): Promise<LicenceView | null> {
     if (!isDesktop) return null;
     return invoke<LicenceView | null>('licence_load');
+  },
+  /** Saves a request file for this computer where the person chooses, with
+   *  the system's save dialog; the path, or null when the dialog was closed.
+   *  Nothing is sent: the person sends the file. */
+  async licenceSaveRequest(label: string | null): Promise<string | null> {
+    if (!isDesktop) return null;
+    return invoke<string | null>('licence_save_request', { label });
   },
   async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
     if (!isDesktop) return () => {};

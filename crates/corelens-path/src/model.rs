@@ -1060,6 +1060,12 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
         return Some(m);
     }
     if service {
+        // A service row that names neither a protocol nor a port says
+        // nothing it matches: never read as every service, whatever
+        // source port it names.
+        if opt(r, "protocol").is_none() && opt(r, "port_op").is_none() && opt(r, "port_start").is_none() {
+            return None;
+        }
         let item = object_service(r);
         return Some(match object_source(r) {
             Some(src) => format!("{item} source {src}"),

@@ -528,6 +528,10 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
             devices.push(d.label().to_string());
         }
     }
+    // Through the gate whole, then cut: a secret across the cut would
+    // otherwise be cut in two and its first part kept and shown.
+    let symptom = super::redact::gate(symptom, &super::vault_secrets(host.state)).map_err(|_| "propose_investigation: the symptom looked as if it held a password or a key; describe it without one.".to_string())?;
+    let symptom = super::redact::cut(&symptom, 500);
     let minutes = super::changes::timeout_minutes(host.state);
     let now = now_ms();
     Ok(Investigation {
@@ -535,7 +539,7 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
         project_id: project_id.into(),
         proposer: who(&host.source),
         source: host.source.kind().into(),
-        symptom: symptom.chars().take(500).collect(),
+        symptom,
         devices,
         budget,
         used: 0,
@@ -886,6 +890,22 @@ mod tests {
             }
             assert!(!proposed_by(&i, &Source::Operator.describe()) && !proposed_by(&i, &Source::Diagnose { run: "d1".into() }.describe()));
         }
+    }
+
+    /// A symptom longer than what is kept, with the vault's login across
+    /// the place it is cut: cut first, its first part is no longer what the
+    /// gate knows it by, and it is kept and shown.
+    #[test]
+    fn a_symptom_cut_short_never_keeps_a_part_of_a_secret() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let emit = |_: &super::super::Activity| {};
+        let emit_change = |_: &super::super::changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Mcp { client: Some("asker".into()) }, app: None };
+        let password = crate::mcp::fake_device::PASSWORD;
+        let symptom = format!("{}{password} is what the login uses", "s".repeat(490));
+        let inv = proposal(&host, "p1", &serde_json::json!({ "symptom": symptom, "devices": ["SW1"], "budget": 3 })).unwrap();
+        assert!(!inv.symptom.contains("correct-ho"), "{}", &inv.symptom[480..]);
+        assert!(inv.symptom.chars().count() <= 500 && !inv.symptom.replace(super::super::redact::MARK, "").contains('<'));
     }
 
     fn inv(state: State, last_used_ms: i64) -> Investigation {

@@ -2,16 +2,17 @@
 //!
 //! ```text
 //! corelens-licence-issuer keygen --out <private key file>
-//! corelens-licence-issuer issue --key <private key file> --customer <name> --seats <n>
-//!     --expiry YYYY-MM-DD --id <licence id> --out <licence file>
+//! corelens-licence-issuer issue --key <private key file> --request <request code or file>
+//!     --customer <name> --seats <n> --expiry YYYY-MM-DD --id <licence id> --out <file.lic>
 //!     [--features a,b] [--issued YYYY-MM-DD]
 //! ```
 //!
 //! `keygen` makes an Ed25519 key pair, writes the private key to the one path
 //! given (never inside a git working tree, never over an existing file) and
 //! prints the public key, which is what the application embeds. `issue` signs
-//! a licence with that private key. This tool is not part of the application
-//! and no installer carries it.
+//! a licence with that private key for the one computer whose request code
+//! (or request file, saved from Settings → Licence) the customer sent. This
+//! tool is not part of the application and no installer carries it.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -21,7 +22,7 @@ use std::process::ExitCode;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use corelens_licence::ed25519_dalek::SigningKey;
-use corelens_licence::{public_key_text, publisher_key, sign, verify_signed, Date, Licence, VERSION};
+use corelens_licence::{public_key_text, publisher_key, sign, verify_signed, Date, Licence, MachineCode, Request, VERSION};
 
 /// The first line of a private key file; the second is the 32-byte seed in
 /// base64.
@@ -30,9 +31,13 @@ const KEY_FILE_HEADER: &str = "corelens-licence-signing-key v1";
 const USAGE: &str = "\
 Usage:
   corelens-licence-issuer keygen --out <private key file>
-  corelens-licence-issuer issue --key <private key file> --customer <name> --seats <n>
-      --expiry YYYY-MM-DD --id <licence id> --out <licence file>
+  corelens-licence-issuer issue --key <private key file> --request <request code or file>
+      --customer <name> --seats <n> --expiry YYYY-MM-DD --id <licence id> --out <file.lic>
       [--features a,b] [--issued YYYY-MM-DD]
+
+A licence works on one computer: the one whose request code is given with
+--request, as the customer copied it from Settings → Licence, or the request
+file they saved there. Each computer needs its own licence.
 ";
 
 fn main() -> ExitCode {
@@ -53,7 +58,7 @@ fn run(args: &[String], today: Date) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(&Flags::parse(&args[1..], &["out"])?),
         Some("issue") => issue(
-            &Flags::parse(&args[1..], &["key", "customer", "seats", "expiry", "id", "out", "features", "issued"])?,
+            &Flags::parse(&args[1..], &["key", "request", "customer", "seats", "expiry", "id", "out", "features", "issued"])?,
             today,
         ),
         Some("help" | "--help" | "-h") | None => Ok(USAGE.to_string()),
@@ -178,8 +183,34 @@ fn read_key(path: &Path) -> Result<SigningKey, String> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
+/// The computer a licence is for, and the label its request gave it: from a
+/// request code as typed, or from a request file (or a file holding only the
+/// code).
+fn read_request(given: &str) -> Result<(MachineCode, Option<String>), String> {
+    let code_error = match MachineCode::parse(given) {
+        Ok(code) => return Ok((code, None)),
+        Err(e) => e,
+    };
+    let path = Path::new(given);
+    if !path.is_file() {
+        return Err(format!("--request “{given}” is not a request code ({code_error}) nor a request file."));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Cannot read the request {}: {e}", path.display()))?;
+    if meta.len() > 16 * 1024 {
+        return Err(format!("{} is far larger than a request file.", path.display()));
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("Cannot read the request {}: {e}", path.display()))?;
+    if !text.trim_start_matches('\u{feff}').trim_start().starts_with('{') {
+        let code = MachineCode::parse(text.trim()).map_err(|e| format!("{} holds no request code: {e}.", path.display()))?;
+        return Ok((code, None));
+    }
+    let request = Request::parse(&text).map_err(|e| format!("{} cannot be used: {e}.", path.display()))?;
+    Ok((request.machine()?, request.label))
+}
+
 fn issue(flags: &Flags, today: Date) -> Result<String, String> {
     let key = read_key(Path::new(flags.required("key")?))?;
+    let (machine, label) = read_request(flags.required("request")?)?;
     let seats_text = flags.required("seats")?;
     let seats: u32 = seats_text
         .parse()
@@ -204,8 +235,12 @@ fn issue(flags: &Flags, today: Date) -> Result<String, String> {
         issued,
         expiry,
         features,
+        machine: machine.to_string(),
     };
     let out = Path::new(flags.required("out")?);
+    if out.extension().and_then(|e| e.to_str()) != Some("lic") {
+        return Err(format!("--out {} must end in .lic, the extension Corelens opens a licence by.", out.display()));
+    }
     let text = sign(&licence, &key).map_err(|e| format!("Not issued: {e}."))?;
     // What was written is read back the way the application will read it.
     let public = key.verifying_key();
@@ -215,15 +250,17 @@ fn issue(flags: &Flags, today: Date) -> Result<String, String> {
 
     let matches = public == publisher_key();
     Ok(format!(
-        "Licence {} written to {}.\n  customer  {}\n  seats     {}\n  issued    {}\n  expiry    {}\n  features  {}\n\
+        "Licence {} written to {}.\n  customer  {}\n  computer  {}{}\n  seats     {}\n  issued    {}\n  expiry    {}\n  features  {}\n\
          Signed by public key {}{}\n",
         licence.id,
         out.display(),
         licence.customer,
+        licence.machine,
+        label.map(|l| format!(" ({l})")).unwrap_or_default(),
         licence.seats,
         licence.issued,
         licence.expiry,
-        if licence.features.is_empty() { "(none)".to_string() } else { licence.features.join(", ") },
+        if licence.features.is_empty() { "none named (the licence covers the whole app)".to_string() } else { licence.features.join(", ") },
         public_key_text(&public),
         if matches {
             ", the key this build of Corelens checks against."

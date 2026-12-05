@@ -21,6 +21,10 @@ mod ipc_contract;
 mod file_properties;
 #[cfg(test)]
 mod test_wait;
+#[cfg(test)]
+mod sim_tests {
+    mod phase6;
+}
 mod commands;
 mod discovery;
 mod collection;
@@ -466,6 +470,7 @@ fn main() {
             commands::app_info,
             licence::licence_status,
             licence::licence_load,
+            licence::licence_save_request,
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,

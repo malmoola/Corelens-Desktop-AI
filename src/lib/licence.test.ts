@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LicenceView } from './ipc';
-import { licenceNotice, licenceSentence } from './licence';
+import { licenceLoadFailure, licenceNotice, licenceReason, licenceSentence } from './licence';
 
 const base: LicenceView = {
   state: 'trial', readOnly: false, daysLeft: 14, trialEnds: '2026-12-17', customer: null, licenceId: null,
@@ -41,5 +41,22 @@ describe('the licence state in words', () => {
     const store = { ...base, state: 'notRequired' as const, daysLeft: null, edition: 'store' as const };
     expect(licenceNotice(store)).toBeNull();
     expect(licenceSentence(store)).toContain('App Store');
+  });
+
+  it('says why a licence is not used in its own words, for each reason it knows', () => {
+    expect(licenceReason('otherComputer', 'backend')).toMatch(/issued for another computer/);
+    expect(licenceReason('otherComputer', 'backend')).toMatch(/request code/);
+    expect(licenceReason('unbound', 'backend')).toMatch(/not tied to a computer/);
+    expect(licenceReason('signature', 'backend')).toMatch(/signature does not match/);
+    expect(licenceReason('expired', 'backend', '2026-11-30')).toBe('This licence expired on 2026-11-30.');
+    expect(licenceReason('noMachine', 'backend')).toMatch(/could not read this computer’s identifier/);
+    // A reason it has no words for is said in the backend's sentence.
+    expect(licenceReason('malformed', 'This is not a readable Corelens licence file: x.')).toBe('This is not a readable Corelens licence file: x.');
+    expect(licenceReason(null, 'as sent')).toBe('as sent');
+  });
+
+  it('reads a refused load whether it came as a reason or as a sentence', () => {
+    expect(licenceLoadFailure({ kind: 'otherComputer', message: 'x', expiry: null })).toMatch(/another computer/);
+    expect(licenceLoadFailure('a sentence')).toBe('a sentence');
   });
 });

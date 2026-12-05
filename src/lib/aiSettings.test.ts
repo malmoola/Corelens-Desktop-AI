@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { readAiSettings } from './aiSettings';
+import { chatReady, readAiSettings } from './aiSettings';
+import type { AiSettingsDto } from './ipc';
 
 const full = {
   chatEnabled: false,
@@ -35,5 +36,31 @@ describe('readAiSettings', () => {
 
   it('leaves the browser preview, which has no backend, as no settings', () => {
     expect(readAiSettings(null)).toBeNull();
+  });
+});
+
+describe('chatReady', () => {
+  const ready = { ...full, chatEnabled: true, provider: 'ollama', agreed: true } as AiSettingsDto;
+
+  it('is ready with the chat on, a provider that can answer and the person agreed', () => {
+    expect(chatReady(ready)).toBe(true);
+    expect(chatReady({ ...ready, provider: 'anthropic', keys: { anthropic: true } })).toBe(true);
+  });
+
+  it('is not ready with the chat off, without an agreement, or with a provider that has no key', () => {
+    expect(chatReady(null)).toBe(false);
+    expect(chatReady({ ...ready, chatEnabled: false })).toBe(false);
+    expect(chatReady({ ...ready, agreed: false })).toBe(false);
+    expect(chatReady({ ...ready, agreed: undefined })).toBe(false);
+    expect(chatReady({ ...ready, provider: 'anthropic', keys: { anthropic: false } })).toBe(false);
+  });
+
+  it('is never ready for a remote provider, or an Ollama elsewhere, while local only is on', () => {
+    expect(chatReady({ ...ready, localOnly: true })).toBe(true);
+    expect(chatReady({ ...ready, localOnly: true, provider: 'anthropic', keys: { anthropic: true } })).toBe(false);
+    expect(chatReady({ ...ready, localOnly: true, provider: 'openai', keys: { openai: true } })).toBe(false);
+    expect(chatReady({ ...ready, localOnly: true, ollamaBaseUrl: 'http://192.0.2.7:11434' })).toBe(false);
+    expect(chatReady({ ...ready, localOnly: true, ollamaBaseUrl: 'http://127.0.0.1:11434' })).toBe(true);
+    expect(chatReady({ ...ready, localOnly: true, ollamaBaseUrl: 'http://[::1]:11434' })).toBe(true);
   });
 });
