@@ -286,6 +286,7 @@ export const en = {
   'canvas.linkEndDevice': 'a device',
   'canvas.linkEndNote': 'a note',
   'canvas.bandHint': 'Drag from here to draw a link. Let go on another device\'s ring to put the end there, or on its middle to let it be placed.',
+  'canvas.gripHint': 'Drag to move this end of the link. Double-click to let it be placed automatically. Hold Alt to draw a new link from here instead.',
   'canvas.linkToFolded': 'A folded group is several devices in one box, so a link cannot be drawn to the box. Open the group and draw the link to the device it goes to.',
   'canvas.deleteLinks': 'Delete {count} selected links',
   'canvas.boxed': { one: 'Drew a box round {count} object, behind everything. Fill and border are in its properties.', other: 'Drew a box round {count} objects, behind everything. Fill and border are in its properties.' },

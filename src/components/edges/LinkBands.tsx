@@ -113,22 +113,36 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
 
   const nodesNow = useCallback(() => flowStore.getState().nodes as TopoNode[], [flowStore]);
 
-  /** The link ends a press on a band can take hold of. */
-  const endsAt = useCallback(
-    (): PublishedEnd[] => {
-      // Only the ends of a link selected on its own have grips of their own.
-      const chosen = flowStore.getState().edges.filter((x) => x.selected);
-      if (chosen.length !== 1) return [];
-      const lay = linkLayoutOf(chosen[0]!.id);
-      return lay
-        ? [
-            { edgeId: chosen[0]!.id, which: 'source', x: lay.s.x, y: lay.s.y },
-            { edgeId: chosen[0]!.id, which: 'target', x: lay.t.x, y: lay.t.y },
-          ]
-        : [];
+  /** The ends of a link selected on its own, which have grips of their own. */
+  const selectedEnds = useCallback((): PublishedEnd[] => {
+    const chosen = flowStore.getState().edges.filter((x) => x.selected);
+    if (chosen.length !== 1) return [];
+    const lay = linkLayoutOf(chosen[0]!.id);
+    return lay
+      ? [
+          { edgeId: chosen[0]!.id, which: 'source', x: lay.s.x, y: lay.s.y },
+          { edgeId: chosen[0]!.id, which: 'target', x: lay.t.x, y: lay.t.y },
+        ]
+      : [];
+  }, [flowStore]);
+  /** Every link end drawn at a device, as the layout published it. */
+  const deviceEnds = useCallback(
+    (id: string): PublishedEnd[] => {
+      const out: PublishedEnd[] = [];
+      for (const e of flowStore.getState().edges) {
+        if (e.source !== id && e.target !== id) continue;
+        if (e.source === e.target) continue;
+        const lay = linkLayoutOf(e.id);
+        if (!lay) continue;
+        if (e.source === id) out.push({ edgeId: e.id, which: 'source', x: lay.s.x, y: lay.s.y });
+        else out.push({ edgeId: e.id, which: 'target', x: lay.t.x, y: lay.t.y });
+      }
+      return out;
     },
     [flowStore],
   );
+  /** The link ends a press on device `id`'s band can take hold of. */
+  const endsAt = useCallback((id: string): PublishedEnd[] => [...deviceEnds(id), ...selectedEnds()], [deviceEnds, selectedEnds]);
 
   // Which device the pointer is on, worked out once a frame from where it
   // is. A press that is moving something else, a pan, or a drag, hides the
@@ -160,7 +174,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
         if (dev && !drawing) {
           const locked = Boolean((dev.data as { locked?: boolean }).locked);
           if (dev.selected && !locked && onResizer(shapeOf(dev), f, k)) yieldHere = true;
-          if (!yieldHere && linkEndAt(endsAt(), f, k)) yieldHere = true;
+          if (!yieldHere && linkEndAt(selectedEnds(), f, k)) yieldHere = true;
         }
         setYielding(yieldHere);
       }
@@ -180,7 +194,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
       dom.removeEventListener('pointerleave', onLeave);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [flowStore, rf, shapeOf, nodesNow, endsAt]);
+  }, [flowStore, rf, shapeOf, nodesNow, selectedEnds]);
 
   /** A press on the band: a new link from that point of the outline. */
   const startLink = useCallback(
@@ -250,7 +264,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
       const f = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
       const dev = nodesNow().find((n) => n.id === id);
       const locked = Boolean((dev?.data as { locked?: boolean } | undefined)?.locked);
-      const end = linkEndAt(endsAt(), f, k);
+      const end = linkEndAt(endsAt(id), f, k);
       const gesture = bandGesture({ resizer: Boolean(dev?.selected && !locked && onResizer(shapeOf(dev), f, k)), end: end !== null, alt: e.altKey });
       e.stopPropagation();
       e.preventDefault();
@@ -273,6 +287,24 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
     [startLink, endsAt, flowStore, rf, nodesNow, shapeOf],
   );
 
+  /** A double-click on an end's grip puts that end back on automatic; the
+   *  other end, if placed, stays where it was. */
+  const release = useCallback((e: React.MouseEvent<SVGElement>) => {
+    e.stopPropagation();
+    const el = e.currentTarget as SVGElement;
+    const edgeId = el.getAttribute('data-edge');
+    const which = el.getAttribute('data-end');
+    if (!edgeId || (which !== 'source' && which !== 'target')) return;
+    const store = useStore.getState();
+    const link = activePage(store.doc).edges.find((x) => x.id === edgeId);
+    if (!link) return;
+    const other = which === 'source' ? link.data?.targetAnchor : link.data?.sourceAnchor;
+    store.commit();
+    store.updateEdgeData(edgeId, which === 'source'
+      ? { sourceAnchor: undefined, pinnedSides: other ? true : undefined }
+      : { targetAnchor: undefined, pinnedSides: other ? true : undefined });
+  }, []);
+
   const nodes = live || selectedKey ? nodesNow() : [];
   const byId = (id: string) => nodes.find((n) => n.id === id);
   const k = Math.max(0.01, zoom);
@@ -282,6 +314,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   const selected = selectedKey ? selectedKey.split('\n') : [];
   const hovered = hover ? byId(hover) : undefined;
   const from = ghost ? byId(ghost.from) : undefined;
+  const grips = hovered && !ghost ? deviceEnds(hovered.id) : [];
   if (!hovered && !ghost && selected.length === 0) return null;
   return (
     <ViewportPortal>
@@ -303,6 +336,23 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
             title={ghost ? undefined : t('canvas.bandHint')}
           />
         )}
+        {hovered && !ghost &&
+          grips.map((g) => (
+            <circle
+              key={`${g.edgeId}:${g.which}`}
+              className="cv-link-grip"
+              data-node={hovered.id}
+              data-edge={g.edgeId}
+              data-end={g.which}
+              cx={g.x}
+              cy={g.y}
+              r={4.5 / k}
+              onPointerDown={press}
+              onDoubleClick={release}
+            >
+              <title>{t('canvas.gripHint')}</title>
+            </circle>
+          ))}
         {ghost && <line className="cv-link-ghost" x1={ghost.start.x} y1={ghost.start.y} x2={ghost.to.x} y2={ghost.to.y} />}
       </svg>
       {ghost?.target && (

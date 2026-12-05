@@ -494,20 +494,30 @@ await page.waitForTimeout(600);
 // TraceFade's own rule; the app stylesheet mentions the class too.
 const fading = () => page.evaluate(() =>
   [...document.querySelectorAll("style")].some((s) => s.textContent.includes(".react-flow__edge:not(.selected):not([data-id=")));
-// A point really on the link, where what is under the pointer belongs to it.
-const onLine = await page.evaluate(() => {
+// A point really on the link, where what is under the pointer belongs to it
+// with the pointer there: a device pointed at shows its ring band, drawn over
+// the links that end on it.
+const candidates = await page.evaluate(() => {
   const path = document.querySelector('.react-flow__edge[data-id="e1"] .react-flow__edge-path');
-  if (!path) return null;
+  if (!path) return [];
   const m = path.getScreenCTM();
   const len = path.getTotalLength();
+  const out = [];
   for (let i = 1; i < 40; i++) {
     const p = path.getPointAtLength((len * i) / 40);
-    const at = { x: p.x * m.a + p.y * m.c + m.e, y: p.x * m.b + p.y * m.d + m.f };
-    const el = document.elementFromPoint(at.x, at.y);
-    if (el?.closest?.('.cv-edge-hit [data-id="e1"], .react-flow__edge[data-id="e1"]')) return at;
+    out.push({ x: p.x * m.a + p.y * m.c + m.e, y: p.x * m.b + p.y * m.d + m.f });
   }
-  return null;
+  return out;
 });
+let onLine = null;
+for (const at of candidates) {
+  await page.mouse.move(at.x, at.y);
+  await page.waitForTimeout(50);
+  const ours = await page.evaluate((at) => Boolean(document.elementFromPoint(at.x, at.y)?.closest?.('.cv-edge-hit [data-id="e1"], .react-flow__edge[data-id="e1"]')), at);
+  if (ours) { onLine = at; break; }
+}
+await page.mouse.move(5, 5);
+await page.waitForTimeout(200);
 check("a point on the link can be found to point at", onLine !== null);
 if (onLine) {
   await page.mouse.move(onLine.x - 40, onLine.y - 40);

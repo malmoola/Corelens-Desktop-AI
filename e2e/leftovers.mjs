@@ -212,8 +212,9 @@ async function touchIntoLine() {
 {
   const edges = () => page.evaluate(() => { const s = window.__cvStore.getState(); return s.doc.pages.find((p) => p.id === s.doc.activePageId).edges.length; });
   const drawn = () => page.locator(".cv-link-ghost, .cv-link-snap, .cv-link-band").count();
-  /** Presses on ANCHOR-A's band and drags to `to`; returns once moved. */
-  const pressBand = async (to) => {
+  /** Presses on ANCHOR-A's band, at the side named (a new place each time,
+   *  so it is not the grip of a link drawn before), and drags to `to`. */
+  const pressBand = async (to, side) => {
     await page.mouse.move(20, 600);
     const a = await named("ANCHOR-A").boundingBox();
     await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2, { steps: 3 });
@@ -221,7 +222,8 @@ async function touchIntoLine() {
     const band = await page.locator(".cv-link-band.is-live").first().boundingBox();
     check("the device under the pointer shows its band", band !== null);
     if (!band) return false;
-    await page.mouse.move(band.x + band.width / 2, band.y + band.height - 4);
+    const at = { bottom: [band.x + band.width / 2, band.y + band.height - 4], top: [band.x + band.width / 2, band.y + 4], left: [band.x + 4, band.y + band.height / 2] }[side];
+    await page.mouse.move(at[0], at[1]);
     await page.waitForTimeout(80);
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 10 });
@@ -231,14 +233,14 @@ async function touchIntoLine() {
   };
   const b = await named("ANCHOR-B").boundingBox();
   let n0 = await edges();
-  if (await pressBand({ x: b.x + b.width / 2, y: b.y + b.height / 2 })) {
+  if (await pressBand({ x: b.x + b.width / 2, y: b.y + b.height / 2 }, "bottom")) {
     await page.mouse.up();
     await page.waitForTimeout(200);
     check("let go on a device, a link is made", (await edges()) === n0 + 1);
     check("…and the line, the mark and the bands are gone", (await drawn()) === 0, `${await drawn()} left`);
   }
   n0 = await edges();
-  if (await pressBand({ x: b.x + b.width / 2, y: b.y + b.height / 2 })) {
+  if (await pressBand({ x: b.x + b.width / 2, y: b.y + b.height / 2 }, "top")) {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(150);
     check("Escape while drawing takes the line and the bands away", (await drawn()) === 0, `${await drawn()} left`);
@@ -246,7 +248,7 @@ async function touchIntoLine() {
     await page.waitForTimeout(200);
     check("…and makes nothing", (await edges()) === n0);
   }
-  if (await pressBand({ x: b.x + b.width / 2, y: b.y + 300 })) {
+  if (await pressBand({ x: b.x + b.width / 2, y: b.y + 300 }, "left")) {
     await page.mouse.up();
     await page.waitForTimeout(200);
     check("let go on empty canvas, nothing is made", (await edges()) === n0);
