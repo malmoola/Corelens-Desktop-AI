@@ -25,6 +25,17 @@
 # rest by hand from step 4. Afterwards, run the whole suite and compare
 # again what the tests that read the Rust source find: a scan main added
 # since may need the same care.
+#
+# The script will not start while <branch>-before-refmt exists, nor on a
+# branch with nothing after its formatting commit (one a stopped run left
+# half rebuilt): run again, it would otherwise keep that half-built branch
+# in place of the only copy of the old one. To start over after a stopped
+# run: git cherry-pick --abort; git checkout -B <branch> <branch>-before-refmt;
+# git branch -D <branch>-before-refmt.
+#
+# Merge the rebuilt branch with a merge commit, not "Squash and merge" or
+# "Rebase and merge": those put a different commit on main, and git blame
+# silently ignores a hash in .git-blame-ignore-revs that it does not know.
 set -euo pipefail
 
 branch=${1:-style/rustfmt}
@@ -57,7 +68,14 @@ old_fmt=$(find_commit "$fmt_subject")
 git merge-base --is-ancestor "$old_toml" "$old_fmt" || die "the rustfmt.toml commit must come before the formatting commit"
 mapfile -t later < <(git rev-list --reverse "$old_fmt..$branch")
 
-git branch -f "$branch-before-refmt" "$branch"
+if git rev-parse -q --verify "refs/heads/$branch-before-refmt" >/dev/null; then
+  die "$branch-before-refmt already exists: an earlier run kept $branch there. If that run stopped,
+start over from it (git cherry-pick --abort; git checkout -B $branch $branch-before-refmt).
+Then delete it (git branch -D $branch-before-refmt) and run this again."
+fi
+[ "${#later[@]}" -gt 0 ] || die "$branch has nothing after its formatting commit $old_fmt: a stopped run may have left it half rebuilt"
+
+git branch "$branch-before-refmt" "$branch"
 echo "fmt-at-merge: $branch was $(git rev-parse --short "$branch"), kept as $branch-before-refmt"
 
 git checkout -q -B "$branch" "$base"
@@ -88,9 +106,11 @@ for c in "${later[@]}"; do
 done
 
 grep -qx "$new_fmt" .git-blame-ignore-revs || die ".git-blame-ignore-revs does not name $new_fmt"
-! grep -q "$old_fmt" .git-blame-ignore-revs || die ".git-blame-ignore-revs still names $old_fmt"
+# (The same commit again where nothing it is made from has changed.)
+[ "$new_fmt" = "$old_fmt" ] || ! grep -q "$old_fmt" .git-blame-ignore-revs || die ".git-blame-ignore-revs still names $old_fmt"
 "${cargo[@]}" fmt --all --check || die "cargo fmt --all --check fails after the cherry-picks"
 
 echo "fmt-at-merge: $branch rebuilt on $(git rev-parse --short "$base"):"
 git log --oneline "$base..$branch"
 echo "fmt-at-merge: now run the whole suite, and check what the source-reading tests find."
+echo "fmt-at-merge: merge it with a merge commit, not squash or rebase: .git-blame-ignore-revs names $(git rev-parse --short "$new_fmt"), which must reach main as it is."

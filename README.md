@@ -798,6 +798,12 @@ line rather than who formatted it. Point git at it once in each checkout:
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
+The branch that brings a formatting commit is merged with a merge commit,
+never "Squash and merge" or "Rebase and merge": those put a different commit
+on main, and git blame silently ignores a hash in `.git-blame-ignore-revs`
+that it does not know. `scripts/fmt-at-merge.sh` redoes the formatting on
+the main of the day just before such a merge.
+
 ### Build installers
 
 ```sh
