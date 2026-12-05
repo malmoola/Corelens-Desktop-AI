@@ -5,8 +5,9 @@
  * panel calls the send IPC. A source scan, so that the next file added
  * there is held to it too.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 const root = new URL('../../', import.meta.url);
 
@@ -17,7 +18,7 @@ function files(dir: string, keep: (name: string) => boolean): string[] {
     .map((f) => `${dir}${f}`);
 }
 
-const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
+const read = (path: string) => readText(new URL(path, root));
 
 describe('the assistants never type into a terminal', () => {
   it('no backend AI or MCP module names ssh_send or the session instructions', () => {

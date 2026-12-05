@@ -134,3 +134,71 @@ export function workspacePrivacy(appLocalOnly: boolean, settings: WorkspaceSetti
     assistantsIn: !localOnly && settings.mcpAllowed === '1',
   };
 }
+
+/**
+ * What an export says of the workspace it came from: its name (none for
+ * Unassigned) and whether local only held and assistants could use the
+ * project there. Nothing else of the workspace travels.
+ */
+export interface WorkspaceStamp {
+  name: string | null;
+  localOnly: boolean;
+  assistants: boolean;
+}
+
+/**
+ * A stamp as a file carries it, read as Rust reads it: none where the
+ * file has none (an export from before workspaces), and never towards
+ * less — a switch present but not `false` counts as local only on and
+ * assistants out.
+ */
+export function readStamp(raw: unknown): WorkspaceStamp | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { name: null, localOnly: true, assistants: false };
+  const r = raw as { name?: unknown; localOnly?: unknown; assistants?: unknown };
+  const name = typeof r.name === 'string' ? r.name.trim() : '';
+  // eslint-disable-next-line no-control-regex
+  const nameOk = name !== '' && [...name].length <= 80 && !/[\u0000-\u001f\u007f-\u009f]/.test(name);
+  const localOnly = r.localOnly !== false;
+  return { name: nameOk ? name : null, localOnly, assistants: !localOnly && r.assistants === true };
+}
+
+/** The workspace of the same name, ignoring case and surrounding space: the one an import proposes. */
+export function sameNamed(tree: WorkspaceTree, name: string | null): Workspace | null {
+  if (!name) return null;
+  const key = name.trim().toLowerCase();
+  return tree.workspaces.find((w) => !w.unassigned && w.name.trim().toLowerCase() === key) ?? null;
+}
+
+/** What bringing a project into a workspace does, and what that workspace then allows. */
+export type ImportNote = 'noStamp' | 'madeLocalOnly' | 'keptAssistantsOut' | 'notLocalOnly' | 'appLocalOnly' | 'assistantsIn' | 'settingsUnknown';
+
+/**
+ * The notes the import question shows for one choice. `target` is the
+ * chosen workspace's settings, `{}` for one about to be made and null
+ * when they could not be read. Joining never relaxes what the project
+ * came from: the backend makes the workspace local only, and keeps
+ * assistants out of it, where the stamp says so; these say it first.
+ */
+export function importNotes(stamp: WorkspaceStamp | null, target: WorkspaceSettings | null, appLocalOnly: boolean): ImportNote[] {
+  const notes: ImportNote[] = [];
+  if (!stamp) notes.push('noStamp');
+  if (!target) {
+    notes.push('settingsUnknown');
+    return notes;
+  }
+  const ownLocal = target.aiLocalOnly === '1';
+  const allowed = target.mcpAllowed === '1';
+  const madeLocal = Boolean(stamp?.localOnly) && !ownLocal;
+  const keptOut = stamp !== null && !stamp.assistants && allowed;
+  if (madeLocal) notes.push('madeLocalOnly');
+  if (keptOut) notes.push('keptAssistantsOut');
+  const after = workspacePrivacy(appLocalOnly, {
+    aiLocalOnly: ownLocal || madeLocal ? '1' : undefined,
+    mcpAllowed: allowed && !keptOut ? '1' : undefined,
+  });
+  if (!after.localOnly) notes.push('notLocalOnly');
+  else if (after.localOnlyBy === 'app' && !madeLocal) notes.push('appLocalOnly');
+  if (after.assistantsIn) notes.push('assistantsIn');
+  return notes;
+}

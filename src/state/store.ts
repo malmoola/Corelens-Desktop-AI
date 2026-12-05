@@ -6,13 +6,13 @@ import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
-import { EMPTY_WORKSPACES, type WorkspaceTree } from '../lib/workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, type WorkspaceTree } from '../lib/workspaces';
 import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -37,6 +37,7 @@ import {
   type CustomFieldDraft,
 } from '../lib/ipamMeta';
 import { tidyLayout as evenOutSpacing } from '../lib/tidyLayout';
+import { t } from '../i18n';
 import { readDockPlacements } from '../lib/dockPlacement';
 import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
@@ -222,7 +223,14 @@ export interface SshTab {
 
 /** A `.corelens` file as exported: the project's details, its document,
  *  and its sealed credentials when it was exported with them. */
-export type ProjectPackageFile = { meta: ProjectMeta; document: ProjectDocument; vault?: unknown };
+export type ProjectPackageFile = {
+  meta: ProjectMeta;
+  document: ProjectDocument;
+  vault?: unknown;
+  /** The workspace it was exported from, as `readStamp` reads it; absent
+   *  in a file from before workspaces. */
+  workspace?: unknown;
+};
 
 /** Reads a `.corelens` file's text, refusing what is not a project. */
 export function parseProjectPackage(text: string): ProjectPackageFile {
@@ -644,7 +652,9 @@ interface Store {
   stopKeepingShared: () => Promise<void>;
   /** Opens a project from the shared folder, bringing it onto this
    *  machine first when it is not here yet. */
-  openSharedProject: (entry: SharedEntry) => Promise<void>;
+  /** Opens a project listed in the shared folder; one not on this machine
+   *  yet is brought in, into the workspace the person chose. */
+  openSharedProject: (entry: SharedEntry, target?: ImportTarget) => Promise<void>;
   openProject: (id: string) => Promise<void>;
   closeProject: () => Promise<void>;
   /** `over`: the stamp of a stored copy this save may replace, when that
@@ -1571,25 +1581,44 @@ function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullabl
   });
 }
 
-/** The shared copy of a kept project, read as this project and no other. */
-async function readSharedCopy(id: string): Promise<ProjectPackage> {
-  const shared = JSON.parse(await ipc.readKeptProject(id)) as Partial<ProjectPackage>;
+/**
+ * The shared copy of a kept project, read as this project and no other,
+ * and what reading it made stricter in the project's workspace here, to
+ * be said: the copy's content lands in that workspace whichever copy is
+ * kept as the project, so the backend first makes it at least as strict
+ * as the one the copy was kept from.
+ */
+async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null; workspaceId: string }> {
+  const { text, placed } = await ipc.readKeptProject(id);
+  const to = get().workspaceTree.workspaces.find((w) => w.id === placed.workspaceId)?.name ?? placed.workspaceId;
+  const said = [placed.madeLocalOnly ? t('shared.copy.madeLocalOnly', { to }) : null, placed.keptAssistantsOut ? t('shared.copy.keptAssistantsOut', { to }) : null].filter(Boolean);
+  const stricter = said.length ? said.join(' ') : null;
+  const shared = JSON.parse(text) as Partial<ProjectPackage>;
   if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
-  return { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document };
+  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter, workspaceId: placed.workspaceId };
 }
+
+/** Two notices as one status line. */
+const andThen = (first: string | null, then: string | null): string | null => (first && then ? `${first} ${then}` : (first ?? then));
 
 /**
  * Keeps a copy that is not going to be the open one as a project of its
  * own, on this machine only, and gives back the name it was kept under.
  * Whichever of two copies is chosen, the work in the other is still there.
+ *
+ * `workspaceId` is the project's workspace as the backend gave it, where
+ * it did: a shared copy's content goes into the workspace the backend made
+ * at least as strict as the copy, never into one guessed from the page's
+ * cached list, which can be stale or, failed to load, empty (and so
+ * Unassigned).
  */
-async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window'): Promise<string> {
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
   if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
   // Beside the project it is a copy of, in its workspace and its folder.
-  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, get().workspaceTree.placement[pkg.meta.id] ?? null);
+  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, workspaceId ?? get().workspaceTree.placement[pkg.meta.id] ?? null);
   const folder = get().folderTree.placement[pkg.meta.id];
   if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
   return meta.name;
@@ -2131,9 +2160,14 @@ export const useStore = create<Store>((set, get) => ({
       let notice = choice.notice;
       const theirsAt = status?.updatedAt ?? null;
       let shared: ProjectPackage | null = null;
+      // What reading the shared copy made stricter here, said whichever
+      // copy opens.
+      let stricter: string | null = null;
+      // The project's workspace, as the backend gave it with the copy.
+      let sharedWs: string | undefined;
       if (choice.use !== 'local') {
         try {
-          shared = await readSharedCopy(id);
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, id));
         } catch (err) {
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
@@ -2158,16 +2192,17 @@ export const useStore = create<Store>((set, get) => ({
         const by = status?.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
         const answer = await askWhichCopy(set, { id, name: local.meta.name, localAt: local.meta.updatedAt, sharedAt: theirsAt ?? shared.meta.updatedAt, by });
         if (answer === 'shared') {
-          const aside = await keepAside(get, local, 'local');
+          const aside = await keepAside(get, local, 'local', sharedWs);
           await takeShared(shared);
           notice = `Opened the shared copy. This computer's copy is now the project “${aside}”.`;
         } else {
-          const aside = await keepAside(get, shared, 'shared');
+          const aside = await keepAside(get, shared, 'shared', sharedWs);
           keptSeenAt = theirsAt;
           writeFolder = true;
           notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
         }
       }
+      notice = andThen(notice, stricter);
       if (notice) set({ statusMessage: notice });
     }
     storedAt = { id, at: pkg.meta.updatedAt };
@@ -2482,8 +2517,10 @@ export const useStore = create<Store>((set, get) => ({
         keptSeenAt = status.updatedAt;
       } else {
         let shared: ProjectPackage;
+        let stricter: string | null;
+        let sharedWs: string;
         try {
-          shared = await readSharedCopy(meta.id);
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, meta.id));
         } catch (err) {
           await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
@@ -2494,18 +2531,18 @@ export const useStore = create<Store>((set, get) => ({
         if (answer === 'shared') {
           // What is open here is kept as a project of its own, and the
           // folder's copy becomes this project.
-          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local');
+          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local', sharedWs);
           await ipc.saveProject(shared);
           await ipc.noteKeptSeen(meta.id, status.updatedAt).catch(() => undefined);
           clearRecovery(meta.id);
           set({ dirty: false });
           await get().openProject(meta.id);
-          set({ statusMessage: `Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.` });
+          set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, stricter) });
           return dir;
         }
-        const aside = await keepAside(get, shared, 'shared');
+        const aside = await keepAside(get, shared, 'shared', sharedWs);
         keptSeenAt = status.updatedAt;
-        set({ statusMessage: `Kept in the shared folder. The copy that was there is now the project “${aside}”.` });
+        set({ statusMessage: andThen(`Kept in the shared folder. The copy that was there is now the project “${aside}”.`, stricter) });
       }
     }
     // Written now, whether or not anything has changed, so the folder
@@ -2526,17 +2563,21 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ settings: { ...s.settings, projectFolder: null }, sharedNotice: null }));
   },
 
-  async openSharedProject(entry) {
+  async openSharedProject(entry, target) {
     if (get().projects.some((p) => p.id === entry.id)) {
       await get().openProject(entry.id);
       return;
     }
-    // Not on this machine yet: the shared copy is saved here under its
-    // own id, and the folder remembered as the project's, before it opens.
-    const text = await ipc.adoptSharedProject(entry.folder);
+    // Not on this machine yet: it joins no workspace until the person
+    // has chosen one.
+    if (!target) throw new Error('Choose the workspace this project joins first.');
+    // The shared copy is saved here under its own id, in the workspace
+    // chosen, and the folder remembered as the project's, before it opens.
+    const { text, placed } = await ipc.adoptSharedProject(entry.folder, target);
+    privacyChanged();
     const pkg = JSON.parse(text) as Partial<ProjectPackage>;
     if (!pkg?.meta?.id || !pkg.meta.name || !pkg.document) throw new Error(`${entry.folder} does not hold a Corelens project.`);
-    await ipc.saveProject({ meta: pkg.meta, documentVersion: pkg.documentVersion ?? 1, document: pkg.document });
+    await ipc.saveProject({ meta: pkg.meta, documentVersion: pkg.documentVersion ?? 1, document: pkg.document }, null, placed.workspaceId);
     await get().refreshProjects();
     await get().openProject(pkg.meta.id);
   },

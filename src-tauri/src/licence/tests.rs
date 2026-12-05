@@ -723,10 +723,24 @@ fn approving_a_rollback_stays_open_while_read_only_and_a_keep_does_not() {
     assert!(keep.contains("read-only"), "{keep}");
 }
 
-fn body<'a>(text: &'a str, head: &str) -> &'a str {
+fn body(text: &str, head: &str) -> String {
+    let text = crate::source_scan::text(text);
     let from = text.find(head).unwrap_or_else(|| panic!("{head} not found"));
     let to = from + text[from..].find("\n}\n").expect("a function's end");
-    &text[from..to]
+    text[from..to].to_string()
+}
+
+/// A Windows checkout may end the source's lines with CR LF: a function's
+/// body is found there as it is on any other system.
+#[test]
+fn a_function_s_body_is_found_in_source_with_cr_lf_line_ends() {
+    let lf = "pub fn a() {\n    crate::licence::permit(x);\n}\n\npub fn b() {\n    other();\n}\n";
+    let crlf = lf.replace('\n', "\r\n");
+    for text in [lf.to_string(), crlf] {
+        let a = body(&text, "pub fn a(");
+        assert!(a.contains("permit(") && !a.contains("other()"), "{a:?}");
+        assert!(body(&text, "pub fn b(").contains("other()"));
+    }
 }
 
 /// Where each gated action starts in Rust, it asks the licence first; the
@@ -753,6 +767,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("query.rs", include_str!("../query.rs")),
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
+        ("workspace_transfer.rs", include_str!("../workspace_transfer.rs")),
         ("incident.rs", include_str!("../incident.rs")),
         ("migrate.rs", include_str!("../migrate.rs")),
     ];
@@ -821,6 +836,12 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),
+        // A project brought in from the shared folder or a file, and the
+        // workspace it names in an export: data already kept, no device.
+        ("shared.rs", "pub fn adopt_shared_project("),
+        ("shared.rs", "pub fn keep_project("),
+        ("workspace_transfer.rs", "pub fn project_workspace_stamp("),
+        ("workspace_transfer.rs", "pub fn place_imported_project("),
         // Workspaces arrange projects; they reach no device.
         ("commands.rs", "pub fn list_workspaces("),
         ("commands.rs", "pub fn create_workspace("),

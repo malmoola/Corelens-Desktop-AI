@@ -12,10 +12,11 @@
  * So a component asks through `lib/ask`, which is drawn by the window, and
  * this fails on the next native dialog in one.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -29,7 +30,7 @@ describe('native dialogs', () => {
   it('are not used by the page', () => {
     const found: string[] = [];
     for (const file of sources(join(process.cwd(), 'src'))) {
-      readFileSync(file, 'utf8')
+      readText(file)
         .split('\n')
         .forEach((line, n) => {
           // What a comment says about them is not a use of them.

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { DEVICE_LABEL, ICONS, PALETTE_GROUPS } from '../components/icons';
@@ -11,6 +10,7 @@ import {
   portNames,
   shapeDefaultFields,
 } from './shapeCatalog';
+import { readText } from './sourceText.fixture';
 
 const ALL = Object.keys(DEVICE_LABEL) as DeviceType[];
 
@@ -112,7 +112,7 @@ describe('the classes a stencil manifest may name', () => {
   });
 
   it('are exactly the list Rust validates a manifest against', () => {
-    const rust = readFileSync('src-tauri/src/stencil_manifest.rs', 'utf8');
+    const rust = readText('src-tauri/src/stencil_manifest.rs');
     const block = /pub const CLASSES: &\[&str\] = &\[([\s\S]*?)\];/.exec(rust)?.[1] ?? '';
     const names = [...block.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
     expect(names.length).toBeGreaterThan(10);

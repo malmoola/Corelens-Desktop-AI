@@ -23,6 +23,8 @@ mod file_properties;
 #[cfg(test)]
 mod test_wait;
 #[cfg(test)]
+mod source_scan;
+#[cfg(test)]
 mod sim_tests {
     mod phase6;
 }
@@ -50,6 +52,7 @@ mod library;
 mod db;
 mod workspaces;
 mod workspace_settings;
+mod workspace_transfer;
 mod device_ledger;
 mod edition;
 mod licence;
@@ -554,6 +557,8 @@ fn main() {
             shared::link_project_folder,
             shared::unlink_project_folder,
             shared::adopt_shared_project,
+            workspace_transfer::project_workspace_stamp,
+            workspace_transfer::place_imported_project,
             shared::kept_project_status,
             shared::note_kept_seen,
             shared::read_kept_project,

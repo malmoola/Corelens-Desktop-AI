@@ -1,10 +1,11 @@
-import { readdirSync, readFileSync, statSync } from 'fs';
+import { readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { en } from './en';
 import { addCatalogue, locale, setLocale, t } from './index';
+import { readText } from '../lib/sourceText.fixture';
 
 /** Every `t('key'` literal in the source, by file. */
 function usedKeys(dir: string, out = new Map<string, string>()): Map<string, string> {
@@ -12,7 +13,7 @@ function usedKeys(dir: string, out = new Map<string, string>()): Map<string, str
     const path = join(dir, name);
     if (statSync(path).isDirectory()) usedKeys(path, out);
     else if (/\.tsx?$/.test(name) && !name.endsWith('.test.ts')) {
-      for (const m of readFileSync(path, 'utf8').matchAll(/\bt\(\s*'([\w.]+)'/g)) out.set(m[1]!, path);
+      for (const m of readText(path).matchAll(/\bt\(\s*'([\w.]+)'/g)) out.set(m[1]!, path);
     }
   }
   return out;
