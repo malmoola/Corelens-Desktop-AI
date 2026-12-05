@@ -16,9 +16,10 @@ static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))").expect("a fixed pattern"));
 
 /// A pager's marker where a reply stops for a key: IOS's and EOS's
-/// ` --More-- `, `-- More --`, the ASA's `<--- More --->`, Junos's
+/// ` --More-- `, `-- More --`, the ASA's `<--- More --->`, Comware's and
+/// VRP's `  ---- More ----` with both its spaces, Junos's
 /// `---(more 40%)---`, and less's `lines 1-24` at the start of a line.
-static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
+static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" {0,2}<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
 
 /// A terminal code, and one that is not the erase-line code (kept while
 /// a paged reply is read: after a marker it is the marker's wipe).
@@ -260,6 +261,20 @@ mod tests {
         assert_eq!(r.feed(format!("{wipe}three\n").as_bytes()), Paged::More);
         assert_eq!(r.feed(b"SW1#"), Paged::Whole);
         assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// Comware's and VRP's `  ---- More ----`, two spaces and all, wiped
+    /// by moving the cursor back over it, blanking it and moving back: the
+    /// reply reads as if it never paged, with no blank of the marker left
+    /// in front of the next page's first line.
+    #[test]
+    fn a_marker_with_two_spaces_before_it_and_a_cursor_wipe_leave_nothing() {
+        let p = Regex::new(r"(?mi)^<[a-z0-9.\-_@()/:]{1,48}>\s*$").unwrap();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(&chunk(b"\nline one\nline two\n  ---- More ----")), Paged::PressKey);
+        let wipe = format!("\x1b[16D{}\x1b[16D", " ".repeat(16));
+        assert_eq!(r.feed(&chunk(format!("{wipe}line three\n  indented\n<SW-1>").as_bytes())), Paged::Whole);
+        assert_eq!(r.finish(), "line one\nline two\nline three\n  indented");
     }
 
     /// less's `lines 1-24`, at the start of a line only, wiped by an

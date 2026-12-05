@@ -50,7 +50,7 @@ class FakeChannel:
         if isinstance(answer, Exception):
             raise answer
         # Split after each pager marker, the marker kept with its page.
-        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---)", answer)
+        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---|  ---- More ----)", answer)
         whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
@@ -226,6 +226,7 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
     # the FTD wipe with spaces between carriage returns: none of it is left
     # in the reply.
     bs = "\x08" * 10 + " " * 10 + "\x08" * 10
+    cw = "\x1b[16D" + " " * 16 + "\x1b[16D"
     cases = {
         "SW1#": "Cisco IOS Software\nline 2\n --More-- " + bs + "SW1 uptime is 1 week\nline 4\n --More-- " + bs + "last",
         "N9K#": "Cisco Nexus Operating System\nline 2\n\x1b[7m--More--\x1b[m\r\x1b[KN9K uptime is 1 week\nline 4\n\x1b[7m--More--\x1b[m\r\x1b[Klast",
@@ -233,8 +234,11 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
         # Where the carriage returns are dropped the wipe is the marker's
         # width in spaces, and an indent after it is the line's own.
         "FW#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->" + " " * 14 + "   FW up 1 week\nline 4\n<--- More --->" + " " * 14 + "last",
+        # Comware and VRP put two spaces before `---- More ----` and wipe it
+        # by moving the cursor back over it, blanking it and moving back.
+        "<SW1>": "HPE Comware Software\nline 2\n  ---- More ----" + cw + "SW1 uptime is 1 week\nline 4\n  ---- More ----" + cw + "last",
     }
-    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week"}
+    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week", "<SW1>": "SW1 uptime is 1 week"}
     for prompt, answer in cases.items():
         s = session(conn=FakeConn({"show version": answer}, prompt=prompt))
         status, raw, _ = s.run("show version", 5000)
