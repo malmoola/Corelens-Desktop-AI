@@ -27,6 +27,7 @@ const DOCUMENTED: &[(Platform, &str, &str)] = &[
     (Platform::Vyos, "vyos", "edge-and-rack"),
     (Platform::Cumulus, "cumulus", "edge-and-rack"),
     (Platform::CumulusNvue, "cumulus_nvue", "edge-and-rack"),
+    (Platform::Sonic, "sonic", "edge-and-rack"),
 ];
 
 fn repo() -> PathBuf {

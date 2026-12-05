@@ -70,6 +70,7 @@ impl Campus {
             Platform::Vyos => "vyos",
             Platform::Cumulus => "cumulus",
             Platform::CumulusNvue => "cumulus_nvue",
+            Platform::Sonic => "sonic",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

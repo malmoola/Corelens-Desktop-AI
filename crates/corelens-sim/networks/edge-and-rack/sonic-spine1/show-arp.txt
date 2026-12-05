@@ -1,0 +1,5 @@
+Address      MacAddress         Iface      Vlan
+-----------  -----------------  ---------  ------
+10.65.0.1    02:00:5e:65:0b:33  Ethernet0  -
+10.65.0.3    02:00:5e:65:0d:34  Ethernet4  -
+Total number of entries 2

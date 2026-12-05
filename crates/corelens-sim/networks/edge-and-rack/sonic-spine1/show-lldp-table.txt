@@ -1,0 +1,7 @@
+Capability codes: (R) Router, (B) Bridge, (O) Other
+LocalPort    RemoteDevice    RemotePortID    Capability    RemotePortDescr
+-----------  --------------  --------------  ------------  -----------------
+Ethernet0    cl-leaf1        swp51           BR            swp51
+Ethernet4    nv-leaf2        swp52           BR            swp52
+--------------------------------------------------
+Total entries displayed:  2

@@ -1,0 +1,61 @@
+{
+    "DEVICE_METADATA": {
+        "localhost": {
+            "hostname": "sonic-spine1",
+            "hwsku": "Simulated-Spine-32x100G",
+            "platform": "x86_64-simulated_spine-r0",
+            "bgp_asn": "65100",
+            "type": "SpineRouter"
+        }
+    },
+    "BGP_NEIGHBOR": {
+        "10.65.0.1": {
+            "asn": "65111",
+            "name": "cl-leaf1",
+            "local_addr": "10.65.0.0"
+        },
+        "10.65.0.3": {
+            "asn": "65112",
+            "name": "nv-leaf2",
+            "local_addr": "10.65.0.2"
+        }
+    },
+    "INTERFACE": {
+        "Ethernet0": {},
+        "Ethernet0|10.65.0.0/31": {},
+        "Ethernet4": {},
+        "Ethernet4|10.65.0.2/31": {}
+    },
+    "LOOPBACK_INTERFACE": {
+        "Loopback0": {},
+        "Loopback0|10.65.255.31/32": {}
+    },
+    "MGMT_INTERFACE": {
+        "eth0|10.255.63.31/24": {
+            "gwaddr": "10.255.63.1"
+        }
+    },
+    "PORT": {
+        "Ethernet0": {
+            "alias": "etp1",
+            "lanes": "25,26,27,28",
+            "mtu": "9100",
+            "speed": "100000",
+            "admin_status": "up"
+        },
+        "Ethernet4": {
+            "alias": "etp2",
+            "lanes": "29,30,31,32",
+            "mtu": "9100",
+            "speed": "100000",
+            "admin_status": "up"
+        },
+        "Ethernet8": {
+            "alias": "etp3",
+            "lanes": "33,34,35,36",
+            "mtu": "9100",
+            "speed": "100000",
+            "admin_status": "up"
+        }
+    }
+}

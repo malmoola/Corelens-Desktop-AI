@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 mod cumulus;
 mod routeros;
+mod sonic;
 mod vyatta;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -37,6 +38,8 @@ pub enum Platform {
     /// NVIDIA Cumulus Linux with NVUE, from its documentation
     /// (`platform/cumulus.rs`).
     CumulusNvue,
+    /// SONiC, from its command reference (`platform/sonic.rs`).
+    Sonic,
 }
 
 /// Where in the CLI a session is.
@@ -65,6 +68,7 @@ impl Platform {
             (MikrotikRouteros, _) => routeros::prompt(host, user),
             (UbiquitiEdgeos | Vyos, mode) => vyatta::prompt(host, user, matches!(mode, Mode::Config(_))),
             (Cumulus | CumulusNvue, _) => cumulus::prompt(host, user),
+            (Sonic, _) => sonic::prompt(host, user),
         }
     }
 
@@ -83,6 +87,7 @@ impl Platform {
             UbiquitiEdgeos | Vyos => vyatta::unknown(command),
             Cumulus => cumulus::unknown(cumulus::Cli::Nclu, command),
             CumulusNvue => cumulus::unknown(cumulus::Cli::Nvue, command),
+            Sonic => sonic::unknown(command),
         }
     }
 
@@ -102,7 +107,7 @@ impl Platform {
             MikrotikRouteros => false,
             UbiquitiEdgeos => vyatta::is_session_command(vyatta::Shell::Edgeos, command),
             Vyos => vyatta::is_session_command(vyatta::Shell::Vyos, command),
-            Cumulus | CumulusNvue => false,
+            Cumulus | CumulusNvue | Sonic => false,
         }
     }
 
@@ -123,7 +128,7 @@ impl Platform {
             Platform::CiscoFtd => false,
             Platform::MikrotikRouteros => false,
             Platform::UbiquitiEdgeos | Platform::Vyos => vyatta::enters_config(c),
-            Platform::Cumulus | Platform::CumulusNvue => false,
+            Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic => false,
         }
     }
 
@@ -178,7 +183,7 @@ impl Platform {
             MikrotikRouteros => routeros::MORE.into(),
             UbiquitiEdgeos | Vyos => vyatta::MORE.into(),
             // A Linux shell has no pager (`pages`).
-            Cumulus | CumulusNvue => String::new(),
+            Cumulus | CumulusNvue | Sonic => String::new(),
         }
     }
 
@@ -194,14 +199,14 @@ impl Platform {
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
             MikrotikRouteros => format!("\r{}\r", " ".repeat(width)),
             UbiquitiEdgeos | Vyos => vyatta::WIPE.into(),
-            Cumulus | CumulusNvue => String::new(),
+            Cumulus | CumulusNvue | Sonic => String::new(),
         }
     }
 
-    /// Whether the CLI has a pager at all: a Linux shell (Cumulus) pages
+    /// Whether the CLI has a pager at all: a Linux shell (Cumulus, SONiC) pages
     /// nothing, whatever a device's `page_lines` says.
     pub fn pages(self) -> bool {
-        !matches!(self, Platform::Cumulus | Platform::CumulusNvue)
+        !matches!(self, Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic)
     }
 
     /// The user a login was for and the rows its options set, where the

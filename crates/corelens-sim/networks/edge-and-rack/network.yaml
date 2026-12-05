@@ -1,5 +1,5 @@
 name: edge-and-rack
-description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device; it has no answer key.
+description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE, SONiC - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device; it has no answer key.
 # Each platform's console is written from its vendor's documentation (see
 # crates/corelens-sim/src/platform/). The replies are written by hand in the
 # layouts those documents and ntc-templates' captures show. Invented names
@@ -29,6 +29,9 @@ description: A branch's edge on routers that speak their own shells - MikroTik R
 #           (BGP unnumbered, AS 65112), bond1 in VLAN 20, vlan20
 #           10.65.20.2/24, lo 10.65.255.12/32, eth0 management
 #           10.255.63.23/24 in VRF mgmt.
+#   sonic-spine1  SONiC 202311, the spine: Ethernet0 to cl-leaf1 and
+#           Ethernet4 to nv-leaf2 (BGP unnumbered, AS 65100), Loopback0
+#           10.65.255.1/32, eth0 management 10.255.63.31/24.
 source: authored
 login: {username: sim, password: not-a-real-password}
 devices:
@@ -38,3 +41,4 @@ devices:
   - {name: vyos-edge1, address: 127.63.1.11, mgmt: 10.255.63.11, platform: vyos}
   - {name: cl-leaf1, address: 127.63.1.21, mgmt: 10.255.63.21, platform: cumulus}
   - {name: nv-leaf2, address: 127.63.1.23, mgmt: 10.255.63.23, platform: cumulus_nvue}
+  - {name: sonic-spine1, address: 127.63.1.31, mgmt: 10.255.63.31, platform: sonic}

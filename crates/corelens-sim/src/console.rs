@@ -1259,4 +1259,22 @@ mod tests {
         assert!(said(&mut c, "net show configuration commands\n").ends_with("swp29 link speed 25000\r\nu@leaf-sim:mgmt:~$ "));
         assert!(said(&mut c, "nv show system\n").contains("-bash: nv: command not found"));
     }
+
+    // --------------------------------------------------- SONiC (documentation)
+
+    /// SONiC's bash prompt, no pager, click's refusal of an unknown `show`
+    /// word and bash's of a program the switch lacks.
+    #[test]
+    fn sonic_answers_from_bash_and_refuses_in_click_s_words() {
+        let mut d = (*device(Platform::Sonic, true)).clone();
+        d.spec.name = "spine-sim".into();
+        d.spec.page_lines = Some(4);
+        let long: Vec<String> = (0..30).map(|i| format!("Ethernet{i}  up")).collect();
+        d.replies.insert("show-interfaces-status".into(), long.join("\n"));
+        let mut c = Console::new(Arc::new(d), "admin", Arc::new(Mutex::new(Vec::new())));
+        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("admin@spine-sim:~$ "));
+        assert!(said(&mut c, "show interfaces status\n").ends_with("Ethernet29  up\r\nadmin@spine-sim:~$ "));
+        assert!(said(&mut c, "show nosuch\n").contains("Error: No such command \"nosuch\"."));
+        assert!(said(&mut c, "net show system\n").contains("-bash: net: command not found"));
+    }
 }
