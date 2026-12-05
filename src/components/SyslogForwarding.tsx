@@ -1,0 +1,157 @@
+/**
+ * Settings → Audit, inside a project: forwarding the project's ledger to
+ * the person's own syslog server. Off until turned on; the server, port,
+ * transport and an optional CA certificate are set here, and the form is
+ * locked while forwarding is on, so records queued for one server are
+ * never sent to another. Local only turns forwarding off; the page says
+ * so when that is why it is off. Rust checks everything again.
+ */
+import { useCallback, useEffect, useState } from 'react';
+
+import { t } from '../i18n';
+import { ipc, isDesktop, type ForwardStatus, type ForwardTransport } from '../lib/ipc';
+
+const TRANSPORTS: ForwardTransport[] = ['tls', 'tcp', 'udp'];
+const DEFAULT_PORT: Record<ForwardTransport, number> = { tls: 6514, tcp: 514, udp: 514 };
+
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function SyslogForwarding({ projectId }: { projectId: string | null }) {
+  const [status, setStatus] = useState<ForwardStatus | null>(null);
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('');
+  const [transport, setTransport] = useState<ForwardTransport>('tls');
+  const [caPem, setCaPem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const shown = useCallback((s: ForwardStatus, fill: boolean) => {
+    setStatus(s);
+    if (fill && s.configured) {
+      setHost(s.host);
+      setPort(String(s.port));
+      setTransport(s.transport);
+      setCaPem(s.caPem ?? '');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop || !projectId) return;
+    let live = true;
+    ipc
+      .forwardStatus(projectId)
+      .then((s) => live && shown(s, true))
+      .catch((e: unknown) => live && setProblem(said(e)));
+    return () => {
+      live = false;
+    };
+  }, [projectId, shown]);
+
+  // While it is on, what has been sent and what waits moves on its own.
+  const on = status?.enabled ?? false;
+  useEffect(() => {
+    if (!on || !projectId) return;
+    const timer = window.setInterval(() => {
+      ipc.forwardStatus(projectId).then((s) => shown(s, false)).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [on, projectId, shown]);
+
+  const turn = async (enabled: boolean) => {
+    if (!projectId) return;
+    setProblem(null);
+    setBusy(true);
+    try {
+      const typed = port.trim();
+      const s = await ipc.forwardSet(
+        projectId,
+        enabled,
+        enabled ? { host: host.trim(), port: typed ? Number(typed) : null, transport, caPem: transport === 'tls' && caPem.trim() ? caPem : null } : null,
+      );
+      shown(s, true);
+    } catch (e) {
+      setProblem(said(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!projectId) return null;
+  return (
+    <div className="cv-ai-part" data-region="audit-forward" data-on={on ? 'true' : 'false'}>
+      <h3>{t('forward.title')}</h3>
+      <p className="cv-help">{t('forward.lead')}</p>
+      <p className="cv-help" data-hint="forward-content">{t('forward.content')}</p>
+      <div className="cv-row cv-audit-filters">
+        <label className="cv-field">
+          <span className="cv-field-label">{t('forward.host')}</span>
+          <input className="cv-input cv-mono" data-field="forward-host" value={host} disabled={on || busy} spellCheck={false} autoComplete="off"
+            placeholder={t('forward.hostPlaceholder')} onChange={(e) => setHost(e.target.value)} />
+        </label>
+        <label className="cv-field cv-field-narrow">
+          <span className="cv-field-label">{t('forward.transport')}</span>
+          <select className="cv-input" data-field="forward-transport" value={transport} disabled={on || busy}
+            onChange={(e) => setTransport(e.target.value as ForwardTransport)}>
+            {TRANSPORTS.map((x) => (
+              <option key={x} value={x}>{t(`forward.transport.${x}`)}</option>
+            ))}
+          </select>
+        </label>
+        <label className="cv-field cv-field-narrow">
+          <span className="cv-field-label">{t('forward.port')}</span>
+          <input className="cv-input cv-mono" data-field="forward-port" inputMode="numeric" value={port} disabled={on || busy}
+            placeholder={String(DEFAULT_PORT[transport])} onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ''))} />
+        </label>
+      </div>
+      {transport === 'tls' ? (
+        <label className="cv-field">
+          <span className="cv-field-label">{t('forward.caCertificate')}</span>
+          <textarea className="cv-input cv-mono" data-field="forward-ca" rows={3} value={caPem} disabled={on || busy} spellCheck={false}
+            placeholder="-----BEGIN CERTIFICATE-----" onChange={(e) => setCaPem(e.target.value)} />
+          <span className="cv-help">{t('forward.caHint')}</span>
+        </label>
+      ) : (
+        <p className="cv-help cv-update-problem" data-hint="forward-plain" role="note">
+          {t('forward.plainWarning')}
+          {transport === 'udp' && <> {t('forward.udpWarning')}</>}
+        </p>
+      )}
+      {transport !== 'udp' && <p className="cv-help" data-hint="forward-delivery">{t('forward.streamNote')}</p>}
+      <div className="cv-row">
+        {on ? (
+          <button type="button" className="cv-btn cv-btn-small" data-action="forward-off" disabled={busy} onClick={() => void turn(false)}>{t('forward.turnOff')}</button>
+        ) : (
+          <button type="button" className="cv-btn cv-btn-small" data-action="forward-on" disabled={busy || !host.trim() || !isDesktop} onClick={() => void turn(true)}>{t('forward.turnOn')}</button>
+        )}
+      </div>
+      {status && (
+        <div role="status" data-region="forward-status">
+          <p className="cv-help" data-hint="forward-state">
+            {status.enabled ? t('forward.on', { host: status.host, port: status.port, transport: t(`forward.transport.${status.transport}`) }) : t('forward.off')}
+          </p>
+          {status.enabled && (
+            <p className="cv-help" data-hint="forward-queue">
+              {status.pending > 0 ? t('forward.queue', { count: status.pending }) : t('forward.upToDate', { seq: status.sentSeq })}
+              {status.lastSentMs !== null && <> {t('forward.lastSent', { when: new Date(status.lastSentMs).toLocaleString() })}</>}
+            </p>
+          )}
+          {!status.enabled && status.offReason === 'localOnly' && (
+            <p className="cv-help cv-update-problem" data-hint="forward-local-only-off" role="note">
+              {t('forward.offLocalOnly', { when: new Date(status.lastErrorMs ?? Date.now()).toLocaleString() })}
+            </p>
+          )}
+          {status.enabled && status.lastError && (
+            <p className="cv-help cv-update-problem" data-hint="forward-error">
+              {t('forward.problem', { when: new Date(status.lastErrorMs ?? Date.now()).toLocaleString(), why: status.lastError })}
+            </p>
+          )}
+          {status.enabled && <p className="cv-help" data-hint="forward-change">{t('forward.changeWhileOn')}</p>}
+        </div>
+      )}
+      <p className="cv-help" data-hint="forward-off-stops">{t('forward.offStops')}</p>
+      <p className="cv-help" data-hint="forward-local-only">{t('forward.localOnly')}</p>
+      <p className="cv-help" data-hint="forward-licence">{t('forward.licence')}</p>
+      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
