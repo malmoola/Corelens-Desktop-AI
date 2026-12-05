@@ -157,7 +157,10 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
         let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
-        let page = device.spec.page_lines.filter(|n| *n > 0);
+        // A platform that takes terminal options on the user name
+        // (RouterOS) pages at the rows they set.
+        let (user, rows) = device.spec.platform.login(user);
+        let page = rows.or(device.spec.page_lines).filter(|n| *n > 0);
         Console {
             device,
             user: user.to_string(),
@@ -350,10 +353,18 @@ impl Console {
         }
         let command = line.trim();
         // The line itself was echoed as it was typed; its end is echoed here.
-        let echo = "\r\n".to_string();
+        let mut echo = "\r\n".to_string();
         if command.is_empty() {
             return format!("{echo}{}", self.prompt()).into_bytes();
         }
+        // What some platforms draw after the line end (RouterOS: the
+        // prompt and the command again), and a command that asks for its
+        // reply unpaged.
+        echo.push_str(&self.platform().after_echo(&self.prompt(), command));
+        let (command, unpaged) = match self.platform().unpaged(command) {
+            Some(c) => (c, true),
+            None => (command, false),
+        };
         let body = self.answer(command);
         if self.closed {
             return echo.into_bytes();
@@ -365,9 +376,9 @@ impl Console {
             // A question waits on its own line, with no prompt after it.
             return format!("{echo}{}", body.replace('\n', "\r\n")).into_bytes();
         }
-        let whole = format!("{}{}", crlf(&body), self.prompt());
+        let whole = format!("{}{}", crlf(&body), self.platform().closing_prompt(self.prompt()));
         match self.page {
-            Some(n) if whole.split("\r\n").count() > n + 1 => {
+            Some(n) if !unpaged && whole.split("\r\n").count() > n + 1 => {
                 let mut lines: Vec<String> = whole.split("\r\n").map(str::to_string).collect();
                 self.total = lines.len() - 1;
                 let rest = lines.split_off(n);
@@ -1153,5 +1164,45 @@ mod tests {
         assert!(said(&mut c, "ssh -l u 127.31.0.99\n").contains("Connection timed out"));
         assert!(said(&mut c, "ssh -l u 127.31.0.3\n").contains("Connection refused"));
         assert!(!c.is_closed());
+    }
+
+    // ------------------------------------------------ RouterOS (documentation)
+
+    fn routeros(user: &str, page_lines: Option<usize>) -> Console {
+        let mut d = (*device(Platform::MikrotikRouteros, true)).clone();
+        d.spec.name = "mt-sim".into();
+        d.spec.page_lines = page_lines;
+        let long: Vec<String> = (0..30).map(|i| format!(" {i}  10.0.0.{i}")).collect();
+        d.replies.insert("ip-route-print".into(), long.join("\n"));
+        d.replies.insert("system-resource-print".into(), "  version: 7.14.3 (stable)\n platform: MikroTik".into());
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        Console::new(Arc::new(d), user, journal)
+    }
+
+    /// RouterOS draws the prompt and the command again after the line end,
+    /// and ends a reply with its prompt drawn twice; the user's login
+    /// options are not part of the prompt's user.
+    #[test]
+    fn routeros_echoes_twice_and_ends_a_reply_with_its_prompt_drawn_twice() {
+        let mut c = routeros("u+cet511w4098h", None);
+        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("[u@mt-sim] > "));
+        let out = said(&mut c, "/system resource print\r\n");
+        assert_eq!(out, "/system resource print\r\n[u@mt-sim] > /system resource print\r\n  version: 7.14.3 (stable)\r\n platform: MikroTik\r\n[u@mt-sim] > \r[u@mt-sim] > ");
+        assert!(said(&mut c, "show clock\r\n").contains("bad command name show (line 1 column 1)"));
+        said(&mut c, "/quit\r\n");
+        assert!(c.is_closed());
+    }
+
+    /// The rows the login options set are where the pager stops: `h4098`
+    /// pages nothing a page of 24 would; with no options the device's own
+    /// length holds, and `without-paging` asks for the whole reply.
+    #[test]
+    fn routeros_pages_at_the_rows_its_login_options_set() {
+        let mut c = routeros("u+cet511w4098h", Some(24));
+        assert!(!said(&mut c, "/ip route print\r\n").contains("-- [Q quit|D dump|down]"));
+        let mut c = routeros("u", Some(24));
+        assert!(said(&mut c, "/ip route print\r\n").ends_with("-- [Q quit|D dump|down]"));
+        said(&mut c, "q");
+        assert!(!said(&mut c, "/ip route print without-paging\r\n").contains("-- [Q quit|D dump|down]"));
     }
 }

@@ -112,7 +112,9 @@ impl server::Handler for Handler {
         if let Ok(mut l) = self.ssh_logins.lock() {
             l.push(self.device.spec.name.clone());
         }
-        if !self.refuse && user == self.device.login.username && password == self.device.login.password {
+        // RouterOS takes terminal options after a `+` on the user name.
+        let (name, _) = self.device.spec.platform.login(user);
+        if !self.refuse && name == self.device.login.username && password == self.device.login.password {
             self.user = user.to_string();
             Ok(Auth::Accept)
         } else {

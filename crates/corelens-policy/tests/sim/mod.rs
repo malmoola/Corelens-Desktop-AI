@@ -31,6 +31,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Panos => "panos",
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
+        MikrotikRouteros => "mikrotik_routeros",
     }
 }
 

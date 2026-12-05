@@ -1,0 +1,1 @@
+ 0 instance=default-v2 area=backbone router-id=10.63.0.1 address=10.63.0.1 interface=ether2 priority=128 dr-address=0.0.0.0 backup-dr-address=0.0.0.0 state="Full" state-changes=5 ls-retransmits=0 ls-requests=0 db-summaries=0 adjacency=1w6d21h58m40s

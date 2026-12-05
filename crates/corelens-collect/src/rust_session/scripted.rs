@@ -1030,3 +1030,31 @@ async fn the_first_prompt_of_a_hop_is_never_a_banner_line() {
     let mut plain = Chunks(VecDeque::from([b"\r\nCORE-1#".to_vec()]));
     assert_eq!(first_prompt(&mut plain, &Patterns::default(), Duration::from_secs(1)).await.unwrap(), "CORE-1#");
 }
+
+/// Every catalog's closing steps are inside the session-step vocabulary:
+/// one outside it is refused before it is typed, and the Rust session
+/// would close the channel without logging out.
+#[test]
+fn every_catalog_s_closing_steps_are_inside_the_session_vocabulary() {
+    let dir = format!("{}/../../resources/catalog", env!("CARGO_MANIFEST_DIR"));
+    let mut refused = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|x| x != "yaml") {
+            continue;
+        }
+        let os = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let session = catalog_session(&os);
+        let mut specs = vec![session.clone()];
+        specs.extend(session.get("variants").and_then(Value::as_array).cloned().unwrap_or_default());
+        for spec in specs {
+            let on_close = spec.get("on_close").cloned().unwrap_or(Value::Null);
+            let steps = match &on_close {
+                Value::Object(o) => strings(o.get("steps").unwrap_or(&Value::Null)),
+                other => strings(other),
+            };
+            refused.extend(steps.into_iter().filter(|s| SessionStep::new(s).is_err()).map(|s| format!("{os}: {s:?}")));
+        }
+    }
+    assert!(refused.is_empty(), "closing steps the session-step vocabulary refuses: {refused:?}");
+}

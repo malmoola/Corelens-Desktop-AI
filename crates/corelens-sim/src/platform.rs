@@ -7,6 +7,8 @@
 
 use serde::Deserialize;
 
+mod routeros;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
@@ -20,6 +22,8 @@ pub enum Platform {
     Panos,
     AristaEos,
     Junos,
+    /// MikroTik RouterOS, from its documentation (`platform/routeros.rs`).
+    MikrotikRouteros,
 }
 
 /// Where in the CLI a session is.
@@ -45,6 +49,7 @@ impl Platform {
             (Fortios, _) => format!("{host} # "),
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
+            (MikrotikRouteros, _) => routeros::prompt(host, user),
         }
     }
 
@@ -59,6 +64,7 @@ impl Platform {
             Fortios => "Unknown action 0\nCommand fail. Return code -1\n".into(),
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
+            MikrotikRouteros => routeros::unknown(command),
         }
     }
 
@@ -75,6 +81,7 @@ impl Platform {
             Fortios => starts("set output") || starts("set console"),
             Panos => starts("set cli"),
             Junos => starts("set cli"),
+            MikrotikRouteros => false,
         }
     }
 
@@ -93,11 +100,15 @@ impl Platform {
             // FortiOS: every `config <path>` nests one deeper.
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
+            Platform::MikrotikRouteros => false,
         }
     }
 
     pub fn is_logout(self, command: &str) -> bool {
-        matches!(command.trim(), "exit" | "logout" | "quit")
+        match self {
+            Platform::MikrotikRouteros => routeros::is_logout(command),
+            _ => matches!(command.trim(), "exit" | "logout" | "quit"),
+        }
     }
 
     /// The page length a session starts with when its device pages: a vty's
@@ -139,6 +150,7 @@ impl Platform {
             // PAN-OS pages through `less`, which names the lines on screen.
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
+            MikrotikRouteros => routeros::MORE.into(),
         }
     }
 
@@ -152,6 +164,43 @@ impl Platform {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
+            MikrotikRouteros => format!("\r{}\r", " ".repeat(width)),
+        }
+    }
+
+    /// The user a login was for and the rows its options set, where the
+    /// platform takes options on the user name (RouterOS's `+cet511w4098h`).
+    pub fn login(self, user: &str) -> (&str, Option<usize>) {
+        match self {
+            Platform::MikrotikRouteros => routeros::login(user),
+            _ => (user, None),
+        }
+    }
+
+    /// What follows the line end of a typed command before its reply,
+    /// where the platform draws more than the echo (RouterOS draws the
+    /// prompt and the command again).
+    pub fn after_echo(self, prompt: &str, line: &str) -> String {
+        match self {
+            Platform::MikrotikRouteros => routeros::second_echo(prompt, line),
+            _ => String::new(),
+        }
+    }
+
+    /// The prompt as it ends a reply.
+    pub fn closing_prompt(self, prompt: String) -> String {
+        match self {
+            Platform::MikrotikRouteros => routeros::closing_prompt(&prompt),
+            _ => prompt,
+        }
+    }
+
+    /// A command that asks for its reply unpaged, as the command itself
+    /// (RouterOS's `print without-paging`).
+    pub fn unpaged(self, command: &str) -> Option<&str> {
+        match self {
+            Platform::MikrotikRouteros => routeros::without_paging(command),
+            _ => None,
         }
     }
 

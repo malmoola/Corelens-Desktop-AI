@@ -1,0 +1,8 @@
+Flags: R - RUNNING; S - SLAVE
+Columns: NAME, TYPE, ACTUAL-MTU, L2MTU, MAX-L2MTU, MAC-ADDRESS
+ #    NAME     TYPE    ACTUAL-MTU  L2MTU  MAX-L2MTU  MAC-ADDRESS      
+ 0    ether1   ether         1500   1596       2028  02:00:5E:63:02:01
+ 1 R  ether2   ether         1500   1596       2028  02:00:5E:63:02:02
+ 2 RS ether3   ether         1500   1596       2028  02:00:5E:63:02:03
+ 3 R  ether5   ether         1500   1596       2028  02:00:5E:63:02:05
+ 4 R  bridge1  bridge        1500   1596             02:00:5E:63:02:03

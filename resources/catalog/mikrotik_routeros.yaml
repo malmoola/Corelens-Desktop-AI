@@ -27,8 +27,11 @@ fingerprint:
 session:
   source: scrapli_community scrapli_community.mikrotik.routeros.sync_driver.MikrotikRouterOSDriver
   prompt_pattern: \[[a-z0-9@.\-_+\s]{1,48}@[a-z0-9.\-_\s]{1,64}\].{1,16}>
+  # `quit` at the root menu, where a session always is: `/quit` is outside
+  # the session-step vocabulary, so the Rust session would close the
+  # channel without logging out.
   on_close:
-    - /quit
+    - quit
   paging:
     suffix: " without-paging"
     source: Corelens routeros dialect; RouterOS has no session-wide paging switch

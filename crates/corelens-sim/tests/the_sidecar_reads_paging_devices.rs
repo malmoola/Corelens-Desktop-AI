@@ -170,6 +170,9 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
         }
     }
     let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    // The platforms built since from vendor documentation are read in
+    // tests of their own (`the_documented_platforms_read_alike.rs`).
+    chosen.retain(|k, _| want.contains(&k.as_str()));
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
         let probe = match net.devices[0].spec.platform {

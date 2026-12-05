@@ -171,8 +171,11 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
-    let chosen = one_per_platform();
     let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    // The platforms built since from vendor documentation are read alike
+    // in tests of their own (`the_documented_platforms_read_alike.rs`).
+    let mut chosen = one_per_platform();
+    chosen.retain(|k, _| want.contains(&k.as_str()));
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();

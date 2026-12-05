@@ -1,0 +1,18 @@
+                   uptime: 1w6d22h3m51s
+                  version: 7.14.3 (stable)
+               build-time: Apr/17/2024 09:12:40
+         factory-software: 7.1
+              free-memory: 204.9MiB
+             total-memory: 256.0MiB
+                      cpu: MIPS 1004Kc V2.15
+                cpu-count: 4
+            cpu-frequency: 880MHz
+                 cpu-load: 1%
+           free-hdd-space: 3.2MiB
+          total-hdd-space: 16.0MiB
+  write-sect-since-reboot: 812
+         write-sect-total: 40371
+               bad-blocks: 0%
+        architecture-name: mmips
+               board-name: SIM-hEX
+                 platform: MikroTik
