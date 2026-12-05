@@ -1,6 +1,7 @@
 //! Every `json` and `xml` step of every catalog, read in Rust with no
 //! sidecar, gives the rows the sidecar gives for the same reply: the same
-//! status, the same decoded rows, and so the same table rows. Each step is
+//! status, the same decoded rows (and so the same table rows), and the
+//! same error, word for word. Each step is
 //! read on its simulated networks' replies (scenario replies included)
 //! where there are any, and on a set of edge-case replies that every step
 //! is read on too, since how a reply is decoded depends only on the parser.
@@ -255,8 +256,8 @@ async fn every_json_and_xml_step_gives_the_sidecar_s_rows() {
                 continue;
             }
             let sidecar_outcome = through_the_sidecar(&mut sidecar, catalog, c, &raw).await;
-            if rust.status != sidecar_outcome.status || rust.rows != sidecar_outcome.rows || rust.raw != sidecar_outcome.raw {
-                differences.push(format!("{} `{}` ({}) on {name}: rust {} {:?} / sidecar {} {:?} {:?}", catalog.os, c.cmd, c.parser, rust.status, rust.rows, sidecar_outcome.status, sidecar_outcome.rows, sidecar_outcome.error));
+            if rust.status != sidecar_outcome.status || rust.rows != sidecar_outcome.rows || rust.raw != sidecar_outcome.raw || rust.error != sidecar_outcome.error {
+                differences.push(format!("{} `{}` ({}) on {name}: rust {} {:?} {:?} / sidecar {} {:?} {:?}", catalog.os, c.cmd, c.parser, rust.status, rust.rows, rust.error, sidecar_outcome.status, sidecar_outcome.rows, sidecar_outcome.error));
                 continue;
             }
             if rust.status == "ok" {

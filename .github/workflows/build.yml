@@ -422,7 +422,8 @@ jobs:
 
   # The simulator tests too long for every push, such as the evidence test
   # that resolves every row of the simulated campus (about 142 s; the
-  # sampled one beside it runs in the test job). They are marked #[ignore]
+  # sampled one beside it runs in the test job), and the session
+  # conformance suite (about 4 minutes). They are marked #[ignore]
   # and run here only: nightly when main has changed, on the build box's
   # self-hosted runners, never on a push or a pull request.
   nightly-sim:
@@ -464,6 +465,23 @@ jobs:
 
       - name: The ignored simulator tests
         run: cargo test -p corelens-desktop-ai -- --ignored sim_tests
+
+      # The session conformance suite: every fixture a session engine can be
+      # run against, through the Python sidecar and through the Rust session
+      # engine, compared exactly (scripts/session-conformance.sh). It needs
+      # the sidecar's Python, and fails without it.
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: sidecar/.python-version
+
+      - name: The sidecar's Python for the conformance suite
+        working-directory: sidecar
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -q --require-hashes -r requirements.txt
+
+      - name: Session conformance, both engines on every fixture
+        run: bash scripts/session-conformance.sh
 
   # The canvas speed gate on the self-hosted runner, on a run by hand with
   # `bench` ticked and nothing else:
