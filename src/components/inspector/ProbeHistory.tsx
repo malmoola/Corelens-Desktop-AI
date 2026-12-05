@@ -28,6 +28,7 @@ export function ProbeHistory({ probeId }: { probeId: string }) {
 
   useEffect(() => {
     if (span === 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setStored(null);
       return;
     }

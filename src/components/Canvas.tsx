@@ -415,6 +415,7 @@ export function Canvas() {
   const paletteRequest = useStore((s) => s.commandPaletteRequest);
   useEffect(() => {
     if (!paletteRequest) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setPalette(true);
     useStore.getState().requestCommandPalette(false);
   }, [paletteRequest]);
@@ -1223,6 +1224,7 @@ export function Canvas() {
       { id: 'tab-visio', label: 'Import from a drawing', hint: 'Import', run: () => s().setImportOpen('visio') },
       tab('events', 'Event timeline'),
     ];
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   }, [fitEverything, zoomToSelection]);
 
   // Something asked for the page to be fitted — landing on a
@@ -1235,6 +1237,7 @@ export function Canvas() {
   // canvas. It is read through a ref so the effect always calls the current
   // one without depending on it.
   const fitEverythingRef = useRef(fitEverything);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   fitEverythingRef.current = fitEverything;
   const fitRequest = useStore((s) => s.fitRequest);
   useEffect(() => {
@@ -1712,6 +1715,7 @@ export function Canvas() {
   // so they are one set of ids to leave out of the drawing.
   const manualCollapsed = useStore((s) => s.collapsed);
   const autoCollapsed = useStore((s) => s.autoCollapsed);
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const collapsed = useMemo(
     () => (autoCollapsed.length === 0 ? manualCollapsed : [...new Set([...manualCollapsed, ...autoCollapsed])]),
     [manualCollapsed, autoCollapsed],
@@ -1765,8 +1769,10 @@ export function Canvas() {
       const held = pg.nodes.filter((n) => n.type === 'device' && foldKeyOf(n, folded) === key);
       out.push({ id: node.id, kind: 'site', node, held, label: (node.data as DeviceNodeData).label });
     }
+    /* eslint-disable react-hooks/refs -- keeps the previous result so its identity stays stable across renders */
     chipsShown.current = keepChips(chipsShown.current, out);
     return chipsShown.current;
+    /* eslint-enable react-hooks/refs */
   }, [collapsed, shownNodes, folder, pg.nodes, folded, presenting, printing]);
   /** Brings the view to a set of devices, by where the document has them
    *  — folded or not, so a chip's fan is framed where it will open. */
@@ -1824,6 +1830,7 @@ export function Canvas() {
   }, [diagFolds]);
   const diagOnChip = diagFolds?.onChip ?? NO_CHIPS;
   const chipsNow = useRef(chips);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   chipsNow.current = chips;
   const openFold = useCallback(
     (chipId: string) => {
@@ -1836,6 +1843,7 @@ export function Canvas() {
   // page it opened on has been laid out.
   const diagFit = diagnosis?.fit ?? 0;
   const diagnosedNow = useRef(diagnosedIds);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   diagnosedNow.current = diagnosedIds;
   useEffect(() => {
     if (diagFit === 0) return;
@@ -1913,6 +1921,7 @@ export function Canvas() {
   // node it is no longer given: the next Delete, nudge, copy or align took
   // it too, unseen. The marks are let go as the drawing changes.
   const drawn = useMemo<ReadonlySet<string>>(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   drawnNow.current = drawn;
   useEffect(() => {
     const st = useStore.getState();

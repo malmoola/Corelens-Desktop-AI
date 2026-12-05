@@ -139,6 +139,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     return () => clearTimeout(t);
   }, [savedAck]);
 
+  // eslint-disable-next-line react-hooks/purity -- the save indicator reads the clock; its own timer re-renders it
   const save = saveIndicator({ dirty, lastSavedAt, savedAck, now: Date.now() });
 
   // A bare <details> opens and then stays open: neither Escape nor a click
@@ -429,6 +430,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         diagrams = [{ name: t('asbuilt.diagramName', { run: asBuilt.run.id }), svg, stamp: asBuiltView(asBuilt).stamp }];
       }
       const diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[] = [];
+      // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
       const made = Date.now();
       if (sections.includes('diffs')) {
         const sessions = (await ipc.listSessions(meta.id)).slice().sort((a, b) => b.startedAt - a.startedAt);
@@ -731,6 +733,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       nodeCount: allNodes(scopedDoc()).filter((n) => n.type === 'device').length,
       linkCount: allEdges(scopedDoc()).length,
       sessionStart: session.startedAt,
+      // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
       sessionEnd: session.state === 'stopped' ? Date.now() : null,
       cables: cableSchedule(doc),
       // The pages asked for, drawn into the report.

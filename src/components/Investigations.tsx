@@ -20,6 +20,7 @@ function useNow(on: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a ticking clock starts from the current time
     setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);

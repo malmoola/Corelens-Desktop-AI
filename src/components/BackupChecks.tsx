@@ -93,6 +93,7 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
   // it has nothing to offer them.
   const showRuns = useMemo(() => runs.filter((r) => r.kinds.includes('show-commands')), [runs]);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     setRun((prev) => (prev && showRuns.some((r) => r.stamp === prev) ? prev : showRuns[0]?.stamp ?? ''));
   }, [showRuns]);
 

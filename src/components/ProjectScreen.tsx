@@ -96,6 +96,7 @@ export function ProjectScreen() {
   const [wsNotice, setWsNotice] = useState<string | null>(null);
   // A workspace that has gone shows the whole list again.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     if (wsHere && !wsTree.workspaces.some((w) => w.id === wsHere)) setWsHere(null);
   }, [wsTree, wsHere]);
   const live = projects.filter((p) => !p.archived);

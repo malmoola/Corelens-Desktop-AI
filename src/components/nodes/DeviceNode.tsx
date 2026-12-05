@@ -111,6 +111,7 @@ function EditableLabel({
 
   useEffect(() => {
     if (!startEditing) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setDraft(value);
     setEditing(true);
     onStarted?.();

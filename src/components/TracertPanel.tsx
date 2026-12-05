@@ -125,6 +125,7 @@ export function TracertPanel() {
   useEffect(() => {
     if (!busy || trace.began === null) return;
     const began = trace.began;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a ticking clock starts from the current time
     setElapsed(Math.floor((Date.now() - began) / 1000));
     const tick = window.setInterval(() => setElapsed(Math.floor((Date.now() - began) / 1000)), 1000);
     return () => window.clearInterval(tick);

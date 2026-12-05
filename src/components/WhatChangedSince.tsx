@@ -35,8 +35,10 @@ export function WhatChangedSince({ projectId, runId }: { projectId: string; runI
   // An answer is about one run: another run in focus clears it, and an
   // answer that arrives after the focus moved is dropped.
   const current = useRef(runId);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   current.current = runId;
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     setAnswer(null);
     setProblem(null);
   }, [projectId, runId]);

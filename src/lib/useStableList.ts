@@ -10,6 +10,7 @@ import { useRef } from 'react';
  */
 export function useStableList<T>(items: readonly T[], same: (a: T, b: T) => boolean): readonly T[] {
   const ref = useRef(items);
+  /* eslint-disable react-hooks/refs -- keeps the previous result so its identity stays stable across renders */
   const prev = ref.current;
   if (
     prev !== items &&
@@ -18,4 +19,5 @@ export function useStableList<T>(items: readonly T[], same: (a: T, b: T) => bool
     ref.current = items;
   }
   return ref.current;
+  /* eslint-enable react-hooks/refs */
 }

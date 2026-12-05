@@ -169,6 +169,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
   const active = tabs.some((tab) => tab.id === front)
     ? front
     : (tabs.find((tab) => tab.id === lastFront[kind])?.id ?? tabs[tabs.length - 1]?.id ?? null);
+  // eslint-disable-next-line react-hooks/immutability -- remembers the session in front across remounts; written during render on purpose
   lastFront[kind] = active;
   const setActive = useStore((s) => s.setSshActive);
   const terminal = useStore((s) => s.settings.terminal);

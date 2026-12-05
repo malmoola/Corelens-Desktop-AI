@@ -78,6 +78,7 @@ function Menu({ x, y, items, onClose }: MenuProps) {
   // the canvas's own Escape handler ran first, re-rendered, and the menu's
   // listener was swapped out from under the same keypress.
   const close = useRef(onClose);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   close.current = onClose;
 
   useEffect(() => {

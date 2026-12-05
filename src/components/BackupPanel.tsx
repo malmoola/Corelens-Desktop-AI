@@ -288,6 +288,7 @@ export function BackupPanel({
     // crawl found that is not drawn yet left the list at once, the button
     // went on reading "Back up 3" over nothing, and pressing it backed up
     // nothing and said nothing.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setHanded(fromCrawl);
     setPicked(new Set(fromCrawl.map((t) => t.address)));
     onConsumed?.();

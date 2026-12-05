@@ -84,6 +84,7 @@ export function ReportViewer({ source, intent = 'view', onClose, onHandled, onDe
   // Prepared again whenever the mask is turned on or off; the latest answer wins.
   useEffect(() => {
     const n = ++asked.current;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setReport(null);
     setProblem(null);
     const preparing = crashName !== null

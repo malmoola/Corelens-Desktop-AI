@@ -330,6 +330,7 @@ export function CrawlPanel({
   const requestedSeed = useStore((s) => s.requestedSeed);
   useEffect(() => {
     if (!restored || !requestedSeed) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setSeed(requestedSeed);
     useStore.getState().requestSeed(null);
   }, [restored, requestedSeed]);

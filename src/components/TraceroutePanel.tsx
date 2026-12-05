@@ -25,6 +25,7 @@ export function TraceroutePanel({ target, onClose }: { target: string; onClose: 
 
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setHops(null);
     setError(null);
     setComplete(true);

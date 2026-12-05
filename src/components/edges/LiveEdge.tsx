@@ -593,6 +593,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // drop it, and stops propagation so React Flow starts no selection.
   const [wpDrag, setWpDrag] = useState<{ points: { x: number; y: number }[] } | null>(null);
   const wpDragRef = useRef<{ points: { x: number; y: number }[] } | null>(null);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   wpDragRef.current = wpDrag;
   const dragWaypoint = (startPoints: { x: number; y: number }[], index: number) =>
     (e: React.PointerEvent) => {
@@ -619,6 +620,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // A ref alongside the state a plain closure over `anchorDrag` would go
   // stale on — `up` runs long after the render that created it.
   const anchorDragRef = useRef(anchorDrag);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   anchorDragRef.current = anchorDrag;
   const dragAnchorEnd = (which: 'source' | 'target') => (e: PressLike) => {
     if (e.button !== 0) return;
@@ -647,6 +649,7 @@ function LiveEdgeInner(props: EdgeProps) {
       useLinkGesture.getState().set(false);
     };
     const up = () => {
+      // eslint-disable-next-line react-hooks/refs -- read inside a pointer listener, not during render
       const final = anchorDragRef.current;
       finish();
       if (!final) return;
@@ -657,6 +660,7 @@ function LiveEdgeInner(props: EdgeProps) {
   };
   // The ring band of a device takes hold of this link's ends through here.
   const startEndRef = useRef(dragAnchorEnd);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   startEndRef.current = dragAnchorEnd;
   // A fold of parallel links stands for several links and has no ends of
   // its own to move.

@@ -418,6 +418,7 @@ export function RackPanel() {
         if ((e.ctrlKey || e.metaKey) && !typing && (e.key === 'c' || e.key === 'v') && target) {
           e.preventDefault();
           e.stopPropagation();
+          // eslint-disable-next-line react-hooks/globals -- the layout clipboard is module state on purpose, written from a key handler
           if (e.key === 'c') { layoutClip = layoutOf(target); setMessage(`${target.name}: layout copied — ${layoutClip.items.length} items. Choose another rack and press Ctrl+V.`); }
           else if (!layoutClip) setMessage('Nothing copied yet — Ctrl+C on a rack first.');
           else setMessage(store().pasteLayout(target.id, layoutClip));
@@ -854,6 +855,7 @@ function RackView({
   const [where, setWhere] = useState(false);
   const place = placeOf(rack);
   // The side view shows every placed box, from the rail it is mounted on.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const sideItems = useMemo(() => members.map((d) => ({ device: d, span: spanOf(d) })).filter((x): x is { device: Rackable; span: { bottom: number; top: number } } => x.span !== null && x.span.top <= rack.units), [members, rack.units]);
   const zeroHere = elev.zeroU.filter((d) => view === 'side' || (d.rackFace === 'rear') === (face === 'rear'));
   // Down the right post unless the item says left; the faceplates stop
@@ -866,6 +868,7 @@ function RackView({
   const cords = useMemo(() => (view === 'rear' && links.length >= 0 ? powerCordsFor(rack.name, items) : []), [view, rack.name, items, links.length]);
   const pdus = members.filter(isPdu);
   // What a planner would tell you about this rack.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const advice = useMemo(() => rackAdvice(rack, members, stacks, links), [rack, members, stacks, links]);
   // The links that leave for devices in no rack, per box.
   const linksOut = useMemo(() => linksOutOf(patch), [patch]);
@@ -881,6 +884,7 @@ function RackView({
 
   // The cables of every stack with a member placed in this rack, on
   // the face its ports are on.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const cables = useMemo(() => {
     const out: { stack: Stack; colour: string; index: number; preset: ReturnType<typeof stackPreset>; lines: { fromId: string; toId: string; fromPort: string; toPort: string; kind: string; elsewhere?: string }[] }[] = [];
     if (view === 'side') return out;
@@ -903,6 +907,7 @@ function RackView({
       out.push({ stack, colour: stackColour(index), index, preset, lines });
     });
     return out;
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   }, [stacks, items, rack.name, face, view]);
 
   // The rails count from the bottom or the top as the rack says;

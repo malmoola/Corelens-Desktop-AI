@@ -274,6 +274,7 @@ function BulkNumber({
 }) {
   const current = value.kind === 'same' && value.value !== undefined ? String(value.value) : '';
   const [text, setText] = useState(current);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
   useEffect(() => setText(current), [current]);
   const commit = () => {
     const clean = text.trim();
@@ -512,6 +513,7 @@ export function Inspector() {
 function BulkText({ label, shared: value, onSet }: { label: string; shared: Shared<string>; onSet: (v: string) => void }) {
   const current = value.kind === 'same' ? value.value : '';
   const [text, setText] = useState(current);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
   useEffect(() => setText(current), [current]);
   const commit = () => {
     if (value.kind === 'same' && text.trim() === current) return;
@@ -2027,6 +2029,7 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
     ? tr('inspector.status.noCheck')
     : lastMs === 0
       ? tr('inspector.status.notYet')
+      // eslint-disable-next-line react-hooks/purity -- elapsed time as of this render; live results re-render it
       : `${shortDuration(Date.now() - lastMs)} ${tr('inspector.status.ago')}${live?.lastSummary ? ` · ${live.lastSummary}` : ''}`;
   const plugged: string[] = [];
   for (const page of pages) {

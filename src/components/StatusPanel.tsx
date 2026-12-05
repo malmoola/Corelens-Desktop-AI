@@ -257,6 +257,7 @@ export function StatusPanel() {
   // A health count in the top bar sets the list's filter and opens it.
   useEffect(() => {
     if (!dockFilterRequest) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setProblems(dockFilterRequest);
     setQuery('');
     setTab('objects');
@@ -269,6 +270,7 @@ export function StatusPanel() {
   const backupHandover = useStore((s) => s.backupHandover);
   useEffect(() => {
     if (!backupHandover) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setHandedOver(backupHandover);
     setTab('backup');
     useStore.getState().requestBackup(null);
@@ -439,6 +441,7 @@ export function StatusPanel() {
   // and the drawing answer the question together. Plain words search every
   // device on the page, as they always did; a field or an exclusion
   // (`status:down`, `-tag:lab`) means the devices the table kept.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const lit = useMemo(() => {
     if (!query.trim()) return NOTHING_LIT;
     const plain = terms.every((term) => term.field === null && !term.negated);

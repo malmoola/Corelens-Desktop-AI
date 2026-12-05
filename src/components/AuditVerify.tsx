@@ -37,6 +37,7 @@ export function AuditVerify({ scope, names = {} }: { scope: AuditScope; names?: 
   const [problem, setProblem] = useState<string | null>(null);
   // A verdict belongs to the scope it was asked for.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     setCheck(null);
     setProblem(null);
   }, [scope.kind, scope.id]);

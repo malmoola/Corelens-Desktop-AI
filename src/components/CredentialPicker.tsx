@@ -95,6 +95,7 @@ export function CredentialPicker({
   // touched a moment ago is not another project's business leaking in — it is
   // the one you were just using.
   const touched = useRef<Set<string>>(new Set());
+  // eslint-disable-next-line react-hooks/refs -- remembers what was chosen while mounted so it stays offered
   if (chosen) touched.current.add(chosen);
   // SNMP too. A project keeps a list of SNMP credentials because a
   // scan tries each in turn; the first is the one everything falls back to.
@@ -140,6 +141,7 @@ export function CredentialPicker({
     () =>
       showEverything
         ? saved
+        // eslint-disable-next-line react-hooks/refs -- remembers what was chosen while mounted so it stays offered
         : saved.filter((c) => mine.has(c.id) || c.id === chosen || touched.current.has(c.id)),
     [saved, mine, chosen, showEverything],
   );

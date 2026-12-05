@@ -6131,6 +6131,7 @@ export function useRuntimeSlowly(everyMs = 1000): Map<string, ProbeRuntime> {
       setValue(useStore.getState().runtime);
     };
     // The run may have moved on between the first render and this effect.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the store value is read again at subscription in case it moved after render
     setValue(useStore.getState().runtime);
     const unsubscribe = useStore.subscribe((s, prev) => {
       if (s.runtime === prev.runtime) return;

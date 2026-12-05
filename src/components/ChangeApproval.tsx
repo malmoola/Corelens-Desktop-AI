@@ -78,6 +78,7 @@ export function ChangeApproval() {
   // unless one is already being looked at.
   const toOpen = nextToOpen(changes, dismissed);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     if (asked) setShown(asked);
     else if (!shown && toOpen) setShown(toOpen);
   }, [asked, toOpen, shown]);
