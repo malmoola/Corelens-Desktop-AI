@@ -47,6 +47,18 @@
 //! the application's files is checked either; in particular the Python
 //! sidecar's packages are not covered, so the LGPL component among them
 //! stays replaceable as its licence requires.
+//!
+//! **What ties a licence to a computer, and what it cannot stop.** The
+//! request code hashes what the system calls this computer
+//! (`corelens-machine`). On Windows that is `MachineGuid` with the
+//! firmware's system UUID, so a registry edit or a disk image restored on
+//! other hardware does not carry a licence across. On a Mac it is the
+//! hardware UUID: a reinstall keeps the code, and a Mac sold after it was
+//! erased keeps its code for whoever has the licence file. On Linux it is
+//! `machine-id` alone, since the firmware's UUID is readable only by root:
+//! root can write another computer's `machine-id` into `/etc/machine-id`,
+//! and a disk image or a virtual machine cloned without resetting it keeps
+//! it, and no offline check can tell such a copy from the original.
 
 pub mod machine;
 pub mod marker;

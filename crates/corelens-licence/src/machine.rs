@@ -1,9 +1,10 @@
 //! The computer a licence is issued for, and the request a customer sends.
 //!
 //! **The request code.** SHA-256 over a domain string of this product and the
-//! identifier the operating system keeps for its installation (Windows's
-//! `MachineGuid`, a Mac's `IOPlatformUUID`, Linux's `machine-id`), cut to its
-//! first 128 bits. The hash goes one way and is salted by the product, so the
+//! identifier `corelens-machine` reads for the computer (Windows's
+//! `MachineGuid` with the firmware's system UUID, a Mac's `IOPlatformUUID`,
+//! which is its hardware UUID, Linux's `machine-id`), cut to its first 128
+//! bits. The hash goes one way and is salted by the product, so the
 //! code says nothing about the computer and matches no other program's use
 //! of the same identifier.
 //!
