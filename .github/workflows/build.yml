@@ -313,6 +313,12 @@ jobs:
       - name: Backend tests
         run: cargo test -p corelens-desktop-ai -- ${{ steps.scores.outputs.skip }}
 
+      # The proxy's refusal store opens, locks and renames files, which
+      # Windows treats differently; its tests run on Windows too.
+      - name: Refusal store tests (Windows)
+        if: matrix.os == 'windows-latest'
+        run: cargo test -p corelens-mcp --lib refusals
+
       # Every other crate's tests: the engine, the simulator, the collector,
       # discovery, the builders, the catalogs, the tools' bridge. A failing
       # crate does not stop the rest from running.
