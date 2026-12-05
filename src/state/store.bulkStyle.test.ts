@@ -125,6 +125,18 @@ describe('a bulk change', () => {
     }
   });
 
+  it('with the grid on, leaves resized shapes on the grid', () => {
+    page([dev('a', { deviceType: 'rectangle' })]);
+    useStore.setState((s) => ({ doc: { ...s.doc, gridSnap: true } }));
+    try {
+      useStore.getState().resizeNodes(['a'], { kind: 'step', direction: 1 });
+      expect(byId('a').position).toEqual({ x: 96, y: 96 });
+      expect(byId('a').width).toBe(220);
+    } finally {
+      useStore.setState((s) => ({ doc: { ...s.doc, gridSnap: false } }));
+    }
+  });
+
   it('pastes nothing when nothing was copied', () => {
     page([dev('a')]);
     expect(useStore.getState().pasteStyle(['a'], true)).toEqual({ changed: 0, skipped: 0 });

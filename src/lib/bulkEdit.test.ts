@@ -222,6 +222,25 @@ describe('resizing a selection', () => {
     expect(planResize([card('a')], { kind: 'set', width: 176, height: 96 }, 'card').changed).toEqual([]);
   });
 
+  it('with the grid on, keeps each shape’s top left corner on the grid, so a row keeps its top edge', () => {
+    const glyph = sized(device('g'), 76, 76, 120, 120);
+    const up = planResize([glyph], { kind: 'step', direction: 1 }, 'glyph', 12).changed[0]!;
+    expect([up.width, up.height]).toEqual([95, 95]);
+    expect(up.position).toEqual({ x: 120, y: 120 });
+    const small = sized(device('s'), 72, 72, 120, 120);
+    expect(planResize([small], { kind: 'set', width: 90 }, 'glyph', 12).changed[0]!.position).toEqual({ x: 120, y: 120 });
+    // A row along y = 120, of different heights, made one size.
+    const row = [sized(device('a', { deviceType: 'rectangle' }), 100, 60, 0, 120), sized(device('b', { deviceType: 'rectangle' }), 100, 96, 144, 120)];
+    const same = planResize(row, { kind: 'match', to: { width: 100, height: 96 } }, 'card', 12).changed;
+    expect(same.map((n) => n.position.y)).toEqual([120]);
+    // A shape that was off the grid is put on it.
+    const off = sized(device('o', { deviceType: 'rectangle' }), 100, 60, 113, 118);
+    expect(planResize([off], { kind: 'set', width: 120 }, 'card', 12).changed[0]!.position).toEqual({ x: 108, y: 120 });
+    // Pasting a size does the same.
+    const sample = { kind: 'device' as const, size: { width: 240, height: 120 } };
+    expect(planPasteStyle([sized(device('p', { deviceType: 'rectangle' }), 100, 60, 120, 120)], sample, true, 'card', 12).changed[0]!.position).toEqual({ x: 120, y: 120 });
+  });
+
   it('says what size the selection shares, or that it is mixed', () => {
     expect(describeSelection([card('a'), card('b')]).width).toEqual({ kind: 'same', value: 176 });
     const s = describeSelection([card('a'), sized(device('b'), 100, 96)]);

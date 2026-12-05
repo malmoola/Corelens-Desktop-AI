@@ -1,5 +1,6 @@
 import { moveSession, nudgeSession } from '../lib/sshOrder';
 import { planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
+import { BASE_MINOR } from '../lib/gridScale';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
 import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
@@ -4565,7 +4566,9 @@ export const useStore = create<Store>((set, get) => ({
     const page = activePage(get().doc);
     const wanted = new Set(ids);
     const mode = page.canvas.nodeStyle ?? 'glyph';
-    const { changed, skipped } = planResize(page.nodes.filter((n) => wanted.has(n.id)), op, mode);
+    // The grid at 100 %, whose lines every finer grid also draws.
+    const grid = get().doc.gridSnap ? BASE_MINOR : undefined;
+    const { changed, skipped } = planResize(page.nodes.filter((n) => wanted.has(n.id)), op, mode, grid);
     replaceNodesAsOneStep(changed, 'Resize');
     return { changed: changed.length, skipped };
   },
@@ -4594,7 +4597,8 @@ export const useStore = create<Store>((set, get) => ({
     const page = activePage(get().doc);
     const wanted = new Set(ids);
     const mode = page.canvas.nodeStyle ?? 'glyph';
-    const { changed, skipped } = planPasteStyle(page.nodes.filter((n) => wanted.has(n.id)), sample, withSize, mode);
+    const grid = get().doc.gridSnap ? BASE_MINOR : undefined;
+    const { changed, skipped } = planPasteStyle(page.nodes.filter((n) => wanted.has(n.id)), sample, withSize, mode, grid);
     replaceNodesAsOneStep(changed, 'Paste style');
     return { changed: changed.length, skipped };
   },

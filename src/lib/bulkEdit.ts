@@ -178,9 +178,13 @@ export function minSizeOf(n: TopoNode, mode: NodeStyleMode): Size {
 }
 
 /** The shape at a new size about its own centre, so nothing beside it is
- *  pushed and the links into it stay where they meet it. `null` when the
- *  size it would take is the size it has. */
-export function resizedAboutCentre(n: TopoNode, want: Size, mode: NodeStyleMode): TopoNode | null {
+ *  pushed and the links into it stay where they meet it. With a `grid`
+ *  step (the grid is snapped to) it keeps its top left corner instead, on
+ *  the grid, as a drag would leave it: resizing about the centre puts a
+ *  corner between grid lines, and shapes of different sizes in a row along
+ *  one edge would each move by a different amount. `null` when the size
+ *  it would take is the size it has. */
+export function resizedAboutCentre(n: TopoNode, want: Size, mode: NodeStyleMode, grid?: number): TopoNode | null {
   const min = minSizeOf(n, mode);
   const clamp = (v: number, lo: number) => Math.round(Math.min(MAX_SHAPE_SIZE, Math.max(lo, v)));
   let width = clamp(want.width, min.width);
@@ -188,10 +192,14 @@ export function resizedAboutCentre(n: TopoNode, want: Size, mode: NodeStyleMode)
   if (keepsSquare(n, mode)) height = width = clamp(want.width, min.width);
   const was = sizeOfNode(n);
   if (Math.round(was.width) === width && Math.round(was.height) === height) return null;
-  const position = {
-    x: Math.round((n.position.x + was.width / 2 - width / 2) * 100) / 100,
-    y: Math.round((n.position.y + was.height / 2 - height / 2) * 100) / 100,
-  };
+  const step = grid && Number.isFinite(grid) && grid > 0 ? grid : 0;
+  const toGrid = (v: number) => Math.round(v / step) * step;
+  const position = step
+    ? { x: toGrid(n.position.x), y: toGrid(n.position.y) }
+    : {
+        x: Math.round((n.position.x + was.width / 2 - width / 2) * 100) / 100,
+        y: Math.round((n.position.y + was.height / 2 - height / 2) * 100) / 100,
+      };
   return { ...n, position, width, height } as TopoNode;
 }
 
@@ -208,7 +216,7 @@ export type ResizeOp =
  * holds a shape where and as it is — and are counted so the person can be
  * told. Only shapes whose size changes are returned.
  */
-export function planResize(nodes: TopoNode[], op: ResizeOp, mode: NodeStyleMode): { changed: TopoNode[]; skipped: number } {
+export function planResize(nodes: TopoNode[], op: ResizeOp, mode: NodeStyleMode, grid?: number): { changed: TopoNode[]; skipped: number } {
   const changed: TopoNode[] = [];
   let skipped = 0;
   for (const n of nodes) {
@@ -232,7 +240,7 @@ export function planResize(nodes: TopoNode[], op: ResizeOp, mode: NodeStyleMode)
     } else {
       want = { ...op.to };
     }
-    const next = resizedAboutCentre(n, want, mode);
+    const next = resizedAboutCentre(n, want, mode, grid);
     if (next) changed.push(next);
   }
   return { changed, skipped };
@@ -370,7 +378,7 @@ function assign<T extends object>(into: T, from: Partial<T>, keys: (keyof T)[]):
  * shares — the face, the size and the colour. With `withSize` it also takes
  * the sample's size about its centre, unless it is locked.
  */
-export function withStyle(n: TopoNode, sample: StyleSample, withSize: boolean, mode: NodeStyleMode): { node: TopoNode | null; sizeSkipped: boolean } {
+export function withStyle(n: TopoNode, sample: StyleSample, withSize: boolean, mode: NodeStyleMode, grid?: number): { node: TopoNode | null; sizeSkipped: boolean } {
   let next: TopoNode = n;
   if (n.type === 'device') {
     const d = n.data as DeviceNodeData;
@@ -407,18 +415,18 @@ export function withStyle(n: TopoNode, sample: StyleSample, withSize: boolean, m
   let sizeSkipped = false;
   if (withSize) {
     if (isLocked(n)) sizeSkipped = true;
-    else next = resizedAboutCentre(next, sample.size, mode) ?? next;
+    else next = resizedAboutCentre(next, sample.size, mode, grid) ?? next;
   }
   return { node: next === n ? null : next, sizeSkipped };
 }
 
 /** A sample put on a whole selection: the shapes it changes, and how many
  *  were not resized because they are locked. */
-export function planPasteStyle(nodes: TopoNode[], sample: StyleSample, withSize: boolean, mode: NodeStyleMode): { changed: TopoNode[]; skipped: number } {
+export function planPasteStyle(nodes: TopoNode[], sample: StyleSample, withSize: boolean, mode: NodeStyleMode, grid?: number): { changed: TopoNode[]; skipped: number } {
   const changed: TopoNode[] = [];
   let skipped = 0;
   for (const n of nodes) {
-    const { node, sizeSkipped } = withStyle(n, sample, withSize, mode);
+    const { node, sizeSkipped } = withStyle(n, sample, withSize, mode, grid);
     if (node) changed.push(node);
     if (sizeSkipped) skipped += 1;
   }

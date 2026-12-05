@@ -3475,7 +3475,7 @@ export const en = {
   'bulk.larger': 'Larger',
   'bulk.sameSizeAs': 'Same size as',
   'bulk.sameSizeAsMenu': 'Same size as…',
-  'bulk.sizeHint': 'Each keeps its centre; links follow. A symbol stays square.',
+  'bulk.sizeHint': 'Each keeps its centre, or its top left corner on the grid while snapping is on; links follow. A symbol stays square.',
   'bulk.mixedTyping': 'Mixed — typing sets them all',
   'bulk.mixedChoosing': 'Mixed — choosing one sets them all',
   'bulk.resized': { one: 'Resized {count} shape.', other: 'Resized {count} shapes.' },
