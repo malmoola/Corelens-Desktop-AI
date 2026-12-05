@@ -3540,6 +3540,8 @@ export const en = {
   'migrate.mapHelp': 'The interface each source zone becomes on the target. A zone left empty is not mapped, and its rules are listed as not translated.',
   'migrate.zone': 'Source zone',
   'migrate.interface': 'Target interface',
+  'migrate.mapHelpZones': 'The zone each source zone becomes on the target, whose rules name zones. A zone left empty is not mapped, and its rules are listed as not translated.',
+  'migrate.targetZone': 'Target zone',
   'migrate.translate': 'Translate',
   'migrate.translating': 'Translating…',
   'migrate.close': 'Close',

@@ -409,7 +409,7 @@ fn report() -> Value {
             "run": { "type": "string", "minLength": 1, "description": "A run id; the newest if omitted." },
             "investigation": { "type": "string", "minLength": 1 },
             "firewall": { "type": "string" },
-            "to": { "type": "string", "enum": ["asa", "fortios"] },
+            "to": { "type": "string", "enum": ["asa", "fortios", "panos", "srx"] },
             "map": { "type": "object", "additionalProperties": { "type": "string" } }
         },
         "required": ["kind"],

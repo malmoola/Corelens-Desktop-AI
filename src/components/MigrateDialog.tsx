@@ -2,8 +2,9 @@
  * The migration assistant: a firewall's policy from a collection run,
  * translated for another vendor for the engineer to review.
  *
- * The source firewall is picked from a run, the target vendor and the map
- * of its zones to the target's interfaces given, and Corelens writes the
+ * The source firewall is picked from a run, the target vendor (Cisco ASA,
+ * FortiOS, PAN-OS or Juniper SRX) and the map of its zones to the target's
+ * interfaces, or to its zones for PAN-OS and SRX, given, and Corelens writes the
  * text in Rust from what the run collected. Three tabs: the text, what did
  * not map (each with why and the rows it rests on), and where the text and
  * its source decide differently in Corelens's model.
@@ -24,6 +25,14 @@ import { useStore } from '../state/store';
 type Tab = 'text' | 'not-mapped' | 'differences';
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The targets a translation can be written for, as the vendors name their products. */
+export const TARGET_LABELS: Record<string, string> = { asa: 'Cisco ASA', fortios: 'FortiOS', panos: 'PAN-OS', srx: 'Juniper SRX' };
+
+/** Whether a target's rules name zones, so the map gives a zone for each source zone. */
+export function mapsToZones(target: string): boolean {
+  return target === 'panos' || target === 'srx';
+}
 
 /** The runs a firewall can be translated from, newest first. */
 export function translatableRuns(runs: CollectionRunSummary[]): CollectionRunSummary[] {
@@ -196,7 +205,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
                 <span>{t('migrate.target')}</span>
                 <select className="cv-input" data-field="migrate-target" value={target} onChange={(ev) => { setTarget(ev.target.value); setResult(null); }}>
                   {(source?.targets ?? []).map((x) => (
-                    <option key={x} value={x}>{x === 'asa' ? 'Cisco ASA' : 'FortiOS'}</option>
+                    <option key={x} value={x}>{TARGET_LABELS[x] ?? x}</option>
                   ))}
                 </select>
               </label>
@@ -206,10 +215,10 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
         {source && (
           <section data-region="migrate-map">
             <h3>{t('migrate.map')}</h3>
-            <p className="cv-help">{t('migrate.mapHelp')}</p>
+            <p className="cv-help">{mapsToZones(target) ? t('migrate.mapHelpZones') : t('migrate.mapHelp')}</p>
             <table className="cv-tr-table">
               <thead>
-                <tr><th>{t('migrate.zone')}</th><th>{t('migrate.interface')}</th></tr>
+                <tr><th>{t('migrate.zone')}</th><th>{mapsToZones(target) ? t('migrate.targetZone') : t('migrate.interface')}</th></tr>
               </thead>
               <tbody>
                 {source.zones.map((z) => (
@@ -220,7 +229,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
                         className="cv-input cv-mono"
                         data-field="migrate-map"
                         data-zone={z}
-                        aria-label={`${t('migrate.interface')}: ${z}`}
+                        aria-label={`${mapsToZones(target) ? t('migrate.targetZone') : t('migrate.interface')}: ${z}`}
                         spellCheck={false}
                         value={map[z] ?? ''}
                         onChange={(ev) => setMap({ ...map, [z]: ev.target.value })}

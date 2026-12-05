@@ -1,5 +1,5 @@
 //! A policy set written as another vendor's configuration, for a person to
-//! review.
+//! review: Cisco ASA, FortiOS, PAN-OS or Juniper SRX.
 //!
 //! The text is never sent anywhere by Corelens: it is shown, copied or
 //! exported, and says at its top that it is untested on a device. Each
@@ -12,19 +12,26 @@
 //!
 //! Only names, addresses, ports and the vendor's keywords are written: no
 //! description, remark or other free text of the source reaches the text.
+//!
+//! The PAN-OS and SRX texts are written from the vendors' documentation of
+//! their configuration-mode `set` syntax, not checked against a device's
+//! parser, and each says so at its top.
 
 pub mod asa;
 pub mod fortios;
+pub mod panos;
+pub mod srx;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::model::{literal_addr, literal_svc, Addr, AddrRef, Cite, ObjectKind, PolicySet, Rule, Side, Svc, SvcRef};
+use crate::model::{literal_addr, literal_svc, Addr, AddrRef, Cite, ObjectKind, PolicySet, Rule, Side, Svc, SvcRef, Vendor};
 use crate::report::{rule_gaps, NotMapped, Target};
 
 /// The engineer's map: each source zone or interface, by the name the
-/// source's rules use, to the target interface it becomes.
+/// source's rules use, to the target interface it becomes (ASA, FortiOS)
+/// or the target zone (PAN-OS, SRX, whose rules name zones).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Map {
     pub interfaces: BTreeMap<String, String>,
@@ -74,6 +81,17 @@ pub fn emit(set: &PolicySet, target: Target, map: &Map) -> Report {
     match target {
         Target::Asa => asa::emit(set, map),
         Target::Fortios => fortios::emit(set, map),
+        Target::Panos => panos::emit(set, map),
+        Target::Srx => srx::emit(set, map),
+    }
+}
+
+/// What the map gives a target: interfaces, or zones.
+fn place(target: Target) -> &'static str {
+    if target.by_zone() {
+        "zone"
+    } else {
+        "interface"
     }
 }
 
@@ -109,7 +127,23 @@ fn gaps(set: &PolicySet, rule: &Rule, target: Target, map: &Map) -> Vec<NotMappe
     let mut out = rule_gaps(set, rule, target);
     for side in [&rule.from, &rule.to] {
         if let Err(missing) = map_side(side, map) {
-            out.push(NotMapped::new(rule.label(), "zone", format!("Not translated: the map gives no {} interface for {}.", target.label(), missing.join(", ")), vec![rule.cite.clone()]));
+            out.push(NotMapped::new(rule.label(), "zone", format!("Not translated: the map gives no {} {} for {}.", target.label(), place(target), missing.join(", ")), vec![rule.cite.clone()]));
+        }
+    }
+    // Two source zones in one target zone: each one's rules would match the
+    // other's traffic, and one's last deny would come before the other's
+    // rules.
+    if target.by_zone() {
+        for z in rule.from.zones.iter().chain(&rule.to.zones) {
+            let Some(t) = map.get(z) else { continue };
+            let others: Vec<&str> = map.interfaces.iter().filter(|(k, v)| *v == t && !k.eq_ignore_ascii_case(z)).map(|(k, _)| k.as_str()).collect();
+            if others.is_empty() {
+                continue;
+            }
+            let x = NotMapped::new(rule.label(), "zone", format!("Not translated: the map puts {z} and {} in one {} zone, {t}, so this rule would match their traffic as well as {z}'s, and the order of their rules would change.", others.join(", "), target.label()), vec![rule.cite.clone()]);
+            if !out.contains(&x) {
+                out.push(x);
+            }
         }
     }
     let v6 = rule.src.iter().chain(&rule.dst).flat_map(|a| &a.resolved).any(|a| match a {
@@ -121,6 +155,24 @@ fn gaps(set: &PolicySet, rule: &Rule, target: Target, map: &Map) -> Vec<NotMappe
         out.push(NotMapped::new(rule.label(), "address", "Not translated: it names IPv6 addresses, which this translation does not write.".into(), vec![rule.cite.clone()]));
     }
     out
+}
+
+/// Whether a rule side that matches every address matches every IPv4
+/// address only: FortiOS's `all`, or an `any4`, a `0.0.0.0/0` or an
+/// object holding it, which read as any but leave IPv6 out. Only a bare
+/// `any` matches both families.
+fn any_is_v4(set: &PolicySet, refs: &[AddrRef]) -> bool {
+    if set.vendor == Vendor::Fortios {
+        return true;
+    }
+    let any: Vec<&AddrRef> = refs.iter().filter(|r| r.resolved.contains(&Addr::Any)).collect();
+    !any.is_empty() && !any.iter().any(|r| !r.named && matches!(r.written.trim().to_ascii_lowercase().as_str(), "any" | "*"))
+}
+
+/// The assumption a text's IPv4-only `any` rests on.
+fn any_v4_assumption(set: &PolicySet, name: &str, target: &str, cites: Vec<Cite>) -> Assumption {
+    let what = if set.vendor == Vendor::Fortios { "FortiOS's `all` matches".to_string() } else { "An address written as `any4` or `0.0.0.0/0`, or an object holding it, matches".to_string() };
+    Assumption { text: format!("{what} every IPv4 address and no IPv6 one; it is written as {name}, since {target}'s `any` matches IPv6 as well."), cites }
 }
 
 /// A member of a group: another definition by name, or a literal.
@@ -346,13 +398,21 @@ impl Book {
 }
 
 /// A name as the target accepts it: an ASA name has no spaces and at most
-/// 64 characters; a FortiOS name no quote and at most 79.
+/// 64 characters; a FortiOS name no quote and at most 79; a PAN-OS or SRX
+/// name letters, digits, `-`, `_` and `.`, at most 63, written here
+/// without spaces so that no line needs quoting.
 fn clean(target: Target, name: &str) -> String {
     let (max, ok): (usize, fn(char) -> bool) = match target {
         Target::Asa => (64, |c: char| c.is_ascii_graphic() && c != '"' && c != '?'),
         Target::Fortios => (79, |c: char| !c.is_control() && c != '"' && c != '\\'),
+        Target::Panos | Target::Srx => (63, |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c)),
     };
-    let s: String = name.trim().chars().map(|c| if ok(c) { c } else { '_' }).collect();
+    let mut s: String = name.trim().chars().map(|c| if ok(c) { c } else { '_' }).collect();
+    // A PAN-OS or SRX name starts with a letter or digit, and Junos keeps
+    // names starting `junos-` for its own applications.
+    if target.by_zone() && (!s.starts_with(|c: char| c.is_ascii_alphanumeric()) || s.starts_with("junos-")) {
+        s = format!("x{s}");
+    }
     s.chars().take(max).collect()
 }
 
@@ -395,6 +455,9 @@ fn header(set: &PolicySet, target: Target, comment: &str, not_mapped: &[NotMappe
     let mut out = String::new();
     out.push_str(&format!("{comment} Translated by Corelens from {} ({}) to {}, for review.\n", set.name, set.vendor.label(), target.label()));
     out.push_str(&format!("{comment} Untested on a device. Corelens has not sent it anywhere.\n"));
+    if target.by_zone() {
+        out.push_str(&format!("{comment} Written from {} documentation of the configuration-mode set syntax; not checked against a device.\n", if target == Target::Srx { "Juniper's" } else { "Palo Alto Networks'" }));
+    }
     if not_mapped.is_empty() {
         out.push_str(&format!("{comment} Everything read from the source is translated below.\n"));
     } else {

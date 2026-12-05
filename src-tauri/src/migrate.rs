@@ -3,8 +3,9 @@
 //! review, copy and export.
 //!
 //! The source firewall is read from the run (`corelens_policy::model`),
-//! written for the target under the engineer's map of zones to interfaces
-//! (`corelens_policy::emit`), and the text is read back and compared with
+//! written for the target (Cisco ASA, FortiOS, PAN-OS or Juniper SRX)
+//! under the engineer's map of zones to the target's interfaces, or to its
+//! zones where its rules name zones (`corelens_policy::emit`), and the text is read back and compared with
 //! the source in Corelens's model (`corelens_policy::equiv`). The answer
 //! holds the text, what was not translated and why, what the text
 //! assumes, and where the two differ, each with the evidence handles of
@@ -59,7 +60,7 @@ pub struct SourceFirewall {
     /// The zones (or interfaces) its rules and NAT name, for the map.
     pub zones: Vec<String>,
     pub rules: usize,
-    /// The targets it can be written for: `asa`, `fortios`.
+    /// The targets it can be written for: `asa`, `fortios`, `panos`, `srx`.
     pub targets: Vec<String>,
 }
 
@@ -71,7 +72,7 @@ pub struct Migration {
     pub device: String,
     pub name: String,
     pub vendor: String,
-    /// `asa` or `fortios`, and how it is named.
+    /// `asa`, `fortios`, `panos` or `srx`, and how it is named.
     pub target: String,
     pub target_label: String,
     pub map: BTreeMap<String, String>,
@@ -151,20 +152,18 @@ fn zones_of(set: &PolicySet) -> Vec<String> {
     out
 }
 
+/// Every target but the source's own vendor.
 fn targets_for(vendor: Vendor) -> Vec<Target> {
     match vendor {
-        Vendor::Asa => vec![Target::Fortios],
-        Vendor::Fortios => vec![Target::Asa],
-        Vendor::Panos => vec![Target::Asa, Target::Fortios],
+        Vendor::Asa => vec![Target::Fortios, Target::Panos, Target::Srx],
+        Vendor::Fortios => vec![Target::Asa, Target::Panos, Target::Srx],
+        Vendor::Panos => vec![Target::Asa, Target::Fortios, Target::Srx],
         Vendor::Other => Vec::new(),
     }
 }
 
 fn target_word(t: Target) -> &'static str {
-    match t {
-        Target::Asa => "asa",
-        Target::Fortios => "fortios",
-    }
+    t.word()
 }
 
 fn source_of(set: &PolicySet) -> SourceFirewall {
@@ -187,8 +186,8 @@ pub(crate) fn sources(state: &AppState, project_id: &str, run_id: Option<&str>) 
 }
 
 /// The engineer's map, held to the source's zones and to names an
-/// interface can have.
-fn map_of(asked: &BTreeMap<String, String>, zones: &[String]) -> Result<Map, String> {
+/// interface or a zone can have.
+fn map_of(asked: &BTreeMap<String, String>, zones: &[String], target: Target) -> Result<Map, String> {
     if asked.len() > MAP_MAX {
         return Err(format!("A map names at most {MAP_MAX} zones."));
     }
@@ -201,7 +200,15 @@ fn map_of(asked: &BTreeMap<String, String>, zones: &[String]) -> Result<Map, Str
         let to = to.trim();
         let ok = !to.is_empty() && to.len() <= 48 && to.chars().all(|c| c.is_ascii_alphanumeric() || "._/:-".contains(c));
         if !ok {
-            return Err(format!("\"{to}\" is not an interface name: up to 48 letters, digits and . _ / : -"));
+            let what = if target.by_zone() { "a zone name" } else { "an interface name" };
+            return Err(format!("\"{to}\" is not {what}: up to 48 letters, digits and . _ / : -"));
+        }
+        // A word the target reads as every zone or interface, or keeps for
+        // its own, would widen each rule written for it.
+        let lower = to.to_ascii_lowercase();
+        if matches!(lower.as_str(), "any" | "all" | "multicast") || lower.starts_with("junos-") {
+            let what = if target.by_zone() { "a zone" } else { "an interface" };
+            return Err(format!("\"{to}\" is a word {} keeps for itself, not {what} of its own; name {what} for {known}.", target.label()));
         }
         pairs.insert(known.clone(), to.to_string());
     }
@@ -269,22 +276,17 @@ pub(crate) fn translate(state: &AppState, app: Option<&tauri::AppHandle>, templa
         let names: Vec<String> = sets.iter().map(|s| format!("{} ({})", s.name, s.vendor.label())).collect();
         return Err(if names.is_empty() { format!("Collection run {} holds no firewall policy to translate.", run.id) } else { format!("Collection run {} has no firewall \"{want}\". Its firewalls: {}.", run.id, names.join(", ")) });
     };
-    let target = match ask.target.trim().to_ascii_lowercase().as_str() {
-        "asa" => Target::Asa,
-        "fortios" => Target::Fortios,
-        other => return Err(format!("The target is asa or fortios, not \"{other}\".")),
+    let Some(target) = Target::of_word(&ask.target) else {
+        return Err(format!("The target is asa, fortios, panos or srx, not \"{}\".", ask.target.trim()));
     };
     if !targets_for(set.vendor).contains(&target) {
         return Err(format!("{} ({}) is translated to {} only.", set.name, set.vendor.label(), targets_for(set.vendor).iter().map(|t| t.label()).collect::<Vec<_>>().join(" or ")));
     }
     let zones = zones_of(set);
-    let map = map_of(&ask.map, &zones)?;
+    let map = map_of(&ask.map, &zones, target)?;
     let source = devices.iter().find(|d| d.device_id == set.device).ok_or("The firewall's rows could not be read.")?;
     let catalogs = crate::asbuilt::catalogs(app)?;
-    let os = match target {
-        Target::Asa => "cisco_asa",
-        Target::Fortios => "fortios",
-    };
+    let os = target.os();
     let catalog = catalogs.iter().find(|c| c.os == os).ok_or_else(|| format!("The {os} catalog is not installed."))?;
     let options = corelens_collect::run::RunOptions { engine: Some(engine(app, templates)), ..Default::default() };
     let report = emit(set, target, &map);
@@ -518,8 +520,8 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
     let device = word("firewall")?.unwrap_or_default();
     let target = word("to")?.unwrap_or_default();
     let map: BTreeMap<String, String> = match obj.get("map") {
-        Some(Value::Object(m)) => m.iter().map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())).ok_or_else(|| format!("The map gives each zone an interface name as text, not {v}."))).collect::<Result<_, _>>()?,
-        _ => return Err("write_report of kind migration needs map: each source zone to the target interface it becomes.".into()),
+        Some(Value::Object(m)) => m.iter().map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())).ok_or_else(|| format!("The map gives each zone an interface or zone name as text, not {v}."))).collect::<Result<_, _>>()?,
+        _ => return Err("write_report of kind migration needs map: each source zone to the target interface it becomes, or the target zone for panos and srx.".into()),
     };
     let m = translate(host.state, host.app.as_ref(), host.templates.as_deref(), project, &Ask { run_id, device, target, map })?;
     let path = write_file(&crate::asbuilt::reports_dir(project), &m.run.id, &m.device, &m.markdown)?;
@@ -635,7 +637,7 @@ mod tests {
     fn a_translation_cites_the_run_s_rows_and_says_it_is_untested() {
         let (state, run) = with_run("site-asa");
         let fw = fw_of(&state);
-        assert_eq!((fw.name.as_str(), fw.targets.clone()), ("FW-1", vec!["fortios".to_string()]));
+        assert_eq!((fw.name.as_str(), fw.targets.clone()), ("FW-1", vec!["fortios".to_string(), "panos".to_string(), "srx".to_string()]));
         assert_eq!(fw.zones, vec!["outside", "inside", "dmz", "management"]);
         let m = translate(&state, None, None, "p1", &Ask { run_id: None, device: fw.device.clone(), target: "fortios".into(), map: asa_map() }).unwrap();
         assert_eq!(m.run.id, run);
@@ -659,6 +661,33 @@ mod tests {
         assert!(m.markdown.contains("Equivalent in Corelens's model, not proven on a device."));
     }
 
+    fn zone_map() -> BTreeMap<String, String> {
+        [("outside", "untrust"), ("inside", "trust"), ("dmz", "dmz"), ("management", "mgmt")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    /// The site's ASA for PAN-OS and for an SRX, as the dialog's target
+    /// picker asks for them: each text says it is untested on a device and
+    /// written from documentation, each item cites the run's rows, the
+    /// comparison finds no difference in the classes it compared, and the
+    /// SRX's static NAT is read back.
+    #[test]
+    fn the_asa_for_panos_and_srx_is_said_untested_and_compared() {
+        let (state, run) = with_run("site-asa");
+        for (word, label, docs) in [("panos", "PAN-OS", "Palo Alto Networks'"), ("srx", "Juniper SRX", "Juniper's")] {
+            let m = translate(&state, None, None, "p1", &Ask { run_id: None, device: "FW-1".into(), target: word.into(), map: zone_map() }).unwrap();
+            assert_eq!((m.target.as_str(), m.target_label.as_str()), (word, label));
+            assert!(m.text.contains("# Untested on a device. Corelens has not sent it anywhere.") && m.text.contains(&format!("# Written from {docs} documentation")), "{}", m.text);
+            assert!(m.withheld.is_empty(), "{:?}", m.withheld);
+            assert_eq!(m.equivalence["differences"], json!([]), "{word}: {:#}", m.equivalence["differences"]);
+            assert_eq!(m.equivalence["unread"], json!([]), "{word}");
+            let gap = m.not_mapped.as_array().unwrap().iter().find(|g| g["code"] == "not_applied").unwrap();
+            assert!(gap["cites"][0]["handle"].as_str().unwrap().starts_with(&format!("ev:{run}/")), "{gap}");
+            let web = m.equivalence["nat"].as_array().unwrap().iter().find(|n| n["subject"] == "NAT section 2 rule 1").unwrap();
+            assert_eq!(web["outcome"], if word == "srx" { "carried" } else { "not_carried" }, "{web}");
+            assert!(m.markdown.starts_with(&format!("# Migration: FW-1 (Cisco ASA) to {label}")) && m.markdown.contains(UNTESTED), "{}", m.markdown);
+        }
+    }
+
     /// What is refused, and with what: a firewall the run lacks (with its
     /// firewalls), the vendor it already is, a zone its rules do not name
     /// (with its zones), an interface name that is no name, too big a map.
@@ -668,15 +697,32 @@ mod tests {
         let ask = |device: &str, target: &str, map: BTreeMap<String, String>| translate(&state, None, None, "p1", &Ask { run_id: None, device: device.into(), target: target.into(), map });
         let e = ask("FW-9", "fortios", asa_map()).unwrap_err();
         assert!(e.contains("no firewall \"FW-9\"") && e.contains("FW-1 (Cisco ASA)"), "{e}");
-        assert!(ask("FW-1", "asa", asa_map()).unwrap_err().contains("translated to FortiOS only"));
-        assert!(ask("FW-1", "srx", asa_map()).unwrap_err().contains("asa or fortios"));
+        assert!(ask("FW-1", "asa", asa_map()).unwrap_err().contains("translated to FortiOS or PAN-OS or Juniper SRX only"));
+        let e = ask("FW-1", "checkpoint", asa_map()).unwrap_err();
+        assert!(e.contains("asa, fortios, panos or srx") && e.contains("\"checkpoint\""), "{e}");
         let e = ask("FW-1", "fortios", [("lan".to_string(), "port2".to_string())].into()).unwrap_err();
         assert!(e.contains("no zone \"lan\"") && e.contains("outside, inside, dmz, management"), "{e}");
         assert!(ask("FW-1", "fortios", [("inside".to_string(), "port2\" set action accept".to_string())].into()).unwrap_err().contains("not an interface name"));
+        // A zone-based target's map gives zones, held to the same names.
+        assert!(ask("FW-1", "srx", [("inside".to_string(), "trust; set system".to_string())].into()).unwrap_err().contains("not a zone name"));
         let big: BTreeMap<String, String> = (0..65).map(|i| (format!("z{i}"), "port1".to_string())).collect();
         assert!(ask("FW-1", "fortios", big).unwrap_err().contains("at most 64"));
         let e = translate(&state, None, None, "p1", &Ask { run_id: Some("col-elsewhere".into()), device: "FW-1".into(), target: "fortios".into(), map: asa_map() }).unwrap_err();
         assert!(e.contains("not a collection run of the open project"), "{e}");
+    }
+
+    /// A target zone or interface named by a word the target reads as every
+    /// zone or keeps for its own is refused, from the dialog or the tool
+    /// alike: `from any` would match every zone's traffic.
+    #[test]
+    fn a_reserved_word_is_no_zone_or_interface() {
+        let (state, _) = with_run("site-asa");
+        let ask = |target: &str, to: &str| translate(&state, None, None, "p1", &Ask { run_id: None, device: "FW-1".into(), target: target.into(), map: [("inside".to_string(), to.to_string()), ("outside".to_string(), "untrust".to_string())].into() });
+        for (target, word) in [("panos", "any"), ("panos", "ANY"), ("panos", "multicast"), ("srx", "any"), ("srx", "junos-host"), ("fortios", "any"), ("fortios", "all")] {
+            let e = ask(target, word).unwrap_err();
+            assert!(e.contains(&format!("\"{word}\"")) && e.contains("keeps for itself") && e.contains("inside"), "{target} {word}: {e}");
+        }
+        assert!(ask("panos", "trust").is_ok());
     }
 
     /// The tool, as an assistant calls it: the report is written into the
@@ -688,6 +734,12 @@ mod tests {
         let host = host(&state);
         let args = json!({ "kind": "migration", "firewall": "FW-1", "to": "fortios", "map": asa_map() });
         let out = crate::mcp::execute(&host, "write_report", args.clone()).await;
+        // A zone-based target through the tool: written, and said to be untested.
+        let srx = crate::mcp::execute(&host, "write_report", json!({ "kind": "migration", "firewall": "FW-1", "to": "srx", "map": zone_map() })).await;
+        assert!(!srx.is_error && srx.text.contains("to Juniper SRX from collection run") && srx.text.contains(UNTESTED), "{}", srx.text);
+        let srx_path = PathBuf::from(srx.text.split(&format!("run {run} to ")).nth(1).unwrap().split(".\n").next().unwrap());
+        assert!(std::fs::read_to_string(&srx_path).unwrap().contains("set security policies default-policy deny-all"));
+        let _ = std::fs::remove_file(&srx_path);
         assert!(!out.is_error, "{}", out.text);
         let dir = crate::asbuilt::reports_dir("p1");
         let path = PathBuf::from(out.text.split(&format!("run {run} to ")).nth(1).unwrap().split(".\n").next().unwrap());
@@ -714,6 +766,7 @@ mod tests {
         assert_eq!(written, 1, "only the one report was written");
         let schema = (corelens_mcp::tools::find("write_report").unwrap().schema)();
         assert_eq!(schema["properties"]["kind"]["enum"], json!(["asbuilt", "incident", "migration"]));
+        assert_eq!(schema["properties"]["to"]["enum"], json!(["asa", "fortios", "panos", "srx"]));
         assert!(schema["properties"].get("path").is_none() && schema["properties"].get("file").is_none());
         assert_eq!(schema["additionalProperties"], false);
         let _ = std::fs::remove_file(&path);
