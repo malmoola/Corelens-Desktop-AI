@@ -200,8 +200,11 @@ impl Destination {
             if pem.contains("PRIVATE KEY") {
                 return Err("That text holds a private key. Paste only the CA’s certificate; its key stays with the CA.".into());
             }
-            certificates(pem)?;
         }
+        // Only the certificates found are kept, written out again: whatever
+        // else was pasted beside them (a key in a form without that header
+        // among it) is neither stored nor shown back.
+        let ca_pem = ca_pem.as_deref().map(certificates).transpose()?.map(|certs| as_pem(&certs));
         Ok(Destination { host, port, transport, ca_pem })
     }
 }
@@ -214,6 +217,22 @@ fn certificates(pem: &str) -> Result<Vec<rustls_pki_types::CertificateDer<'stati
         return Err("No certificate was found in that text: paste it as PEM, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.".into());
     }
     Ok(certs)
+}
+
+/// Certificates as PEM, 64 characters of base64 to a line.
+fn as_pem(certs: &[rustls_pki_types::CertificateDer<'_>]) -> String {
+    use base64::Engine;
+    let mut out = String::new();
+    for cert in certs {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(cert.as_ref());
+        out.push_str("-----BEGIN CERTIFICATE-----\n");
+        for line in b64.as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(line).unwrap_or_default());
+            out.push('\n');
+        }
+        out.push_str("-----END CERTIFICATE-----\n");
+    }
+    out
 }
 
 /// The table: one row per project that ever had forwarding set.

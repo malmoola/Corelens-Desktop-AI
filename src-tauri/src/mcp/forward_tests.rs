@@ -819,3 +819,27 @@ fn the_page_sets_only_the_project_it_was_sent_from() {
     assert!(!forward_set_for(&state, P, false, None, None, None, None).unwrap().enabled);
     assert!(!enabled(P));
 }
+
+/// Only the certificates of a pasted CA are kept: a key in a form without
+/// a "PRIVATE KEY" header pasted beside it (a PuTTY key file, bare base64)
+/// is never stored, nor shown back to the page.
+#[test]
+fn only_the_pasted_certificates_are_kept() {
+    let state = state();
+    let (ca, _) = authority("Example syslog CA");
+    let putty = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: fixture\nPublic-Lines: 2\nAAAAC3NzaC1lZDI1NTE5AAAAIFIXTUREFIXTUREFIXTUREFIXTUREFIXTUREFIXTUR\nPrivate-Lines: 1\nAAAAIFIXTUREPRIVATEFIXTUREPRIVATEFIXTUREPRIVATEFIXTUREPRIV\nPrivate-MAC: 0000000000000000000000000000000000000000000000000000000000000000\n";
+    let bare = "MC4CAQAwBQYDK2VwBCIEIFIXTUREFIXTUREFIXTUREFIXTUREFIXTUREFIXTUREFIX\n";
+    for extra in [putty, bare] {
+        for paste in [format!("{ca}\n{extra}"), format!("{extra}\n{ca}")] {
+            let to = Destination::checked("127.0.0.1", Some(9), Transport::Tls, Some(&paste)).unwrap();
+            let kept = to.ca_pem.clone().unwrap();
+            assert!(!kept.contains("FIXTURE") && !kept.contains("PuTTY") && !kept.contains("Private-"), "only the certificate is kept: {kept}");
+            assert_eq!(certificates(&kept).unwrap(), certificates(&ca).unwrap(), "the certificate itself is kept whole");
+        }
+    }
+    let shown = set(&state, P, true, Some("127.0.0.1"), Some(9), Some("tls"), Some(&format!("{ca}\n{putty}"))).unwrap();
+    let shown = shown.ca_pem.unwrap();
+    assert!(!shown.contains("PuTTY") && !shown.contains("FIXTURE"), "the page is shown only the certificate: {shown}");
+    let stored: String = state.db.lock().unwrap().query_row("SELECT ca_pem FROM syslog_forward WHERE project_id = ?1", [P], |r| r.get(0)).unwrap();
+    assert_eq!(stored, shown);
+}
