@@ -707,7 +707,7 @@ fn shown(c: &Change) -> Value {
                 "mechanism": t.mechanism,
                 "alsoUndoes": diff::render(&t.also_undoes),
                 "blastRadius": t.blast_radius,
-                "configBeforeSha256": ledger::sha256_hex(t.snapshot.as_bytes()),
+                "configBeforeSha256": record::read_sha256(&t.snapshot),
             })
         })
         .collect();
@@ -961,9 +961,18 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if platform == Platform::PanOs && matches!(l.split_whitespace().next(), Some("run" | "load" | "revert" | "save" | "request" | "validate")) {
                 return Err(format!("`{}` is not a configuration line: on PAN-OS a change proposes only the lines typed into the candidate (set, delete, and the like); loading, reverting, saving and committing the candidate are Corelens's own procedure, and operational commands are none of a change's.", line.trim()));
             }
+            if let Some(verb) = exec_verb(platform, &l) {
+                return Err(format!("`{}` is not a configuration line: {verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config).", show::shown(line.trim())));
+            }
             if platform == Platform::CiscoAsa {
                 if let Some(why) = diff::asa_unmodelled(line) {
                     return Err(format!("`{}` was refused: {why}.", show::shown(line.trim())));
+                }
+                // The device printed this value only as its mask: typed, the
+                // line would set the secret to the mask itself, while the
+                // dialog shows it redacted and the read afterwards matches it.
+                if diff::masked(line) {
+                    return Err(format!("`{}` was refused: it holds {}, which the ASA prints in place of a secret it keeps; typed, it would set the secret to those asterisks. Give the value itself, or leave the line out.", show::shown(line.trim()), diff::ASA_MASK));
                 }
             }
             out.push(line.to_string());
@@ -981,6 +990,46 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
         return Err(format!("{} lines is more than one proposal takes (200); split it.", out.len()));
     }
     Ok(out)
+}
+
+/// The privileged commands a platform runs as they are from configuration
+/// mode, as the first word of a line (`l`, lower case) may abbreviate them:
+/// copying, saving or loading a configuration, deleting or renaming a file,
+/// reloading, and running commands on another unit. ASA, EOS and NX-OS take
+/// them there without `do`, and AOS-CX takes some. IOS refuses them in
+/// configuration mode, where a proposal of one is held back by its risk
+/// instead. Each needs at least the letters that tell it from the
+/// configuration commands beginning the same way.
+fn exec_verb(platform: Platform, l: &str) -> Option<&'static str> {
+    if !matches!(platform, Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoAsa) {
+        return None;
+    }
+    let mut words = l.split_whitespace();
+    let first = words.next()?;
+    const VERBS: [(&str, usize); 14] = [
+        ("copy", 3),
+        ("write", 2),
+        ("configure", 4),
+        ("delete", 3),
+        ("erase", 3),
+        ("format", 4),
+        ("rename", 3),
+        ("reload", 3),
+        ("more", 3),
+        ("mkdir", 2),
+        ("rmdir", 2),
+        ("fsck", 3),
+        ("cd", 2),
+        ("dir", 3),
+    ];
+    if let Some((verb, _)) = VERBS.iter().find(|(verb, least)| first.len() >= *least && verb.starts_with(first)) {
+        return Some(verb);
+    }
+    // `failover exec` and `cluster exec` run a command on another unit.
+    if matches!(first, "failover" | "cluster") && words.next().is_some_and(|w| w.len() >= 2 && "exec".starts_with(w)) {
+        return Some(if first == "failover" { "failover exec" } else { "cluster exec" });
+    }
+    None
 }
 
 /// A device ready to be worked on: logged in, privileged, identified,
@@ -1536,7 +1585,7 @@ fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
     let targets: Vec<Value> = c
         .targets
         .iter()
-        .map(|t| json!({ "seq": t.seq, "device": t.device, "status": t.status, "message": t.message, "actualDiff": diff::render(&t.actual), "configAfterSha256": ledger::sha256_hex(t.after.as_bytes()), "confirmByMs": t.confirm_by_ms }))
+        .map(|t| json!({ "seq": t.seq, "device": t.device, "status": t.status, "message": t.message, "actualDiff": diff::render(&t.actual), "configAfterSha256": record::read_sha256(&t.after), "confirmByMs": t.confirm_by_ms }))
         .collect();
     note_logged(host, c, "change.finished", ledger::CORELENS, json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }), secrets);
     sign_ledger(host, c, "final state");
@@ -2360,7 +2409,7 @@ pub(crate) enum Reading {
 fn rollback_hint(platform: Platform) -> &'static str {
     match platform {
         Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the commit Corelens made, found by its comment in the commit log, only where no other commit came after it, and shows what committing it would change first.",
-        Platform::CiscoIosXr => "Nothing is rolled back unless you approve a rollback, which goes back with rollback configuration to the commit the change made, only where no other commit came after it, and reads the device's preview of it first.",
+        Platform::CiscoIosXr => "Nothing is rolled back unless you approve a rollback, which goes back to before the commit the change made by loading its rollback changes under configure exclusive and committing them, only where no other commit came after it, and reads the device's preview of it first.",
         _ => "Nothing is rolled back unless you approve a rollback, which names the one way it is done; where the device would restore its copy whole, its preview is read first and nothing is restored if it would undo anything else.",
     }
 }
@@ -3292,6 +3341,56 @@ mod tests {
         let out = normalise(Platform::CiscoIos, &["configure terminal".into(), "interface Gi1/0/24\n description X".into(), "end".into()]).unwrap();
         assert_eq!(out, ["interface Gi1/0/24", " description X"]);
         assert!(normalise(Platform::CiscoIos, &["conf t".into(), "end".into()]).is_err());
+    }
+
+    // ASA prints a key it keeps as `*****`. A line copied from its
+    // running configuration would set the key to those five asterisks, the
+    // dialog shows the value redacted, and the read afterwards matches the
+    // mask, so the line has to be refused before it is proposed.
+    #[test]
+    fn an_asa_line_holding_the_mask_is_refused() {
+        for line in [" ikev1 pre-shared-key *****", "aaa-server LAB (inside) host 192.0.2.5\n key *****", "no snmp-server host inside 192.0.2.9 community *****"] {
+            let e = normalise(Platform::CiscoAsa, &["tunnel-group 198.51.100.7 ipsec-attributes".into(), line.into()]).expect_err(line);
+            assert!(e.contains("*****") && e.contains("was refused"), "{line}: {e}");
+        }
+        assert!(normalise(Platform::CiscoAsa, &["tunnel-group 198.51.100.7 ipsec-attributes".into(), " ikev1 pre-shared-key fixture-not-a-key".into()]).is_ok());
+    }
+
+    // ASA, EOS and NX-OS run privileged commands from configuration mode
+    // as they are: a save, a merge of another configuration, a copy over
+    // a file or a reload typed as a configuration line would get past the
+    // separate approval a save needs and every check of what a change
+    // writes.
+    #[test]
+    fn an_exec_command_typed_in_configuration_mode_is_refused() {
+        let exec = [
+            "copy /noconfirm running-config startup-config",
+            "copy running-config disk0:/x.cfg",
+            "cop run start",
+            "wr memory",
+            "wri mem",
+            "write net",
+            "configure memory",
+            "configure net tftp://192.0.2.9/x.cfg",
+            "conf replace flash:x",
+            "delete /noconfirm disk0:/corelens-x.cfg",
+            "erase flash:",
+            "format disk0:",
+            "rename disk0:/a disk0:/b",
+            "reload in 5",
+            "more system:running-config",
+            "failover exec mate write memory",
+            "cluster exec copy run start",
+        ];
+        for p in [Platform::CiscoAsa, Platform::AristaEos, Platform::CiscoNxOs] {
+            for line in exec {
+                let e = normalise(p, &[line.to_string()]).expect_err(&format!("{p:?} {line}"));
+                assert!(e.contains("is not a configuration line") || e.contains("propose_save_config") || e.contains("not proposed on Arista EOS"), "{p:?} {line}: {e}");
+            }
+            for line in ["interface Ethernet5", " description copy of the uplink", " delay 10", "failover lan unit primary", "snmp-server location write-protected room"] {
+                assert!(normalise(p, &[line.to_string()]).is_ok(), "{p:?} {line}");
+            }
+        }
     }
 
     #[test]

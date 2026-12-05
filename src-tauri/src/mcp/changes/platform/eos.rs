@@ -35,9 +35,27 @@
 //! NAPALM's EOS driver sends them; `diff <from> <to>` as a published
 //! walkthrough uses it. The range of the timer is Corelens's own bound:
 //! the manual gives its form, not its range. None of this has met a
-//! device.
+//! device, and the parts from secondary sources least of all: the
+//! `diff running-config flash:…` preview, the confirm and abort sent from
+//! privileged exec, and the 1 to 120 minute bound. [`verified_against_hardware`]
+//! is `false` until they have.
 
 use super::{diff, refused, Cli};
+
+/// Whether the EOS procedure has met an EOS switch: `false`. It was built
+/// from Arista's manual and, for the `diff running-config flash:…`
+/// preview, the confirm (`configure session <name> commit`) and abort
+/// sent from privileged exec, and the timer's range, from secondary
+/// sources (NAPALM's driver, a published walkthrough, Corelens's own
+/// bound); the fake switch it is tested on replies as those say,
+/// reconstructed, not captured. What earns `true`: a change, its confirm,
+/// a timer left to run out and a rollback run end to end on a lab EOS
+/// switch, with the diff's output, the exec-mode confirm and abort, and
+/// `commit timer` at 1 and 120 minutes captured and put in the fake's
+/// place; say which switch and release in the commit.
+pub fn verified_against_hardware() -> bool {
+    false
+}
 
 /// What reads the sessions, and whether one waits on its commit timer.
 pub const SESSIONS: &str = "show configuration sessions";
@@ -230,11 +248,17 @@ pub fn beyond_lines(diffs: &str, running: &str, commands: &[String]) -> Vec<Stri
 
 /// A unified diff (`diff`, `show session-config diffs`) as the lines the
 /// preview reader takes: each `+` or `-` set after the line's own indent,
-/// context lines as they are, the headers and hunk lines left out.
+/// context lines as they are, the headers left out. Each hunk's `@@` line
+/// is kept as it is: a hunk's lines are read under the blocks its own
+/// context shows, never under one an earlier hunk opened.
 pub fn as_marked_after_indent(output: &str) -> String {
     let mut out = String::new();
     for line in output.lines().map(|l| l.trim_end_matches('\r')) {
-        if line.starts_with("---") || line.starts_with("+++") || line.starts_with("@@") || line.is_empty() {
+        if line.starts_with("@@") {
+            out.push_str(&format!("{line}\n"));
+            continue;
+        }
+        if line.starts_with("---") || line.starts_with("+++") || line.is_empty() {
             continue;
         }
         let (mark, rest) = match line.chars().next() {
@@ -330,6 +354,11 @@ mod tests {
     const NEW: &str = "Maximum number of completed sessions: 1\nMaximum number of pending sessions: 5\nMerge on commit is disabled\nAutosave to startup-config on commit is disabled\nSession with pending commit timer: ntp_change\nTime left until commit timer expiry: 1m47s\n  Name          State           User    Terminal\n  ---------- --------------- ---------- --------\n  ntp_change    committed\n";
     const NONE: &str = "Maximum number of completed sessions: 1\nMaximum number of pending sessions: 5\nMerge on commit is disabled\nAutosave to startup-config on commit is disabled\n  Name    State       User    Terminal\n  ---- ----------- ---------- --------\n";
 
+    #[test]
+    fn the_procedure_says_it_has_not_met_a_switch() {
+        assert!(!verified_against_hardware(), "built from documentation and secondary sources until a lab switch answers");
+    }
+
     // Both forms Arista prints, as its manual and a later capture show them.
     #[test]
     fn a_session_waiting_on_its_commit_timer_is_read_in_either_form() {
@@ -385,7 +414,22 @@ mod tests {
     #[test]
     fn a_unified_diff_is_read_with_each_mark_after_its_indent() {
         let d = "--- system:/running-config\n+++ flash:x\n@@ -1 +1 @@\n interface Ethernet5\n-   description LAB\n+   description spare\n";
-        assert_eq!(as_marked_after_indent(d), "interface Ethernet5\n   -description LAB\n   +description spare\n");
+        assert_eq!(as_marked_after_indent(d), "@@ -1 +1 @@\ninterface Ethernet5\n   -description LAB\n   +description spare\n");
+    }
+
+    // Each hunk is read on its own: a line in a later hunk whose block
+    // line is outside that hunk's context is never read under a block an
+    // earlier hunk opened.
+    #[test]
+    fn a_line_of_a_later_hunk_is_never_read_under_an_earlier_hunk_s_block() {
+        let d = "--- system:/running-config\n+++ flash:x\n@@ -1 +1 @@\n interface Ethernet5\n    description spare\n    shutdown\n+   mtu 9000\n    speed forced 10000full\n@@ -1 +1 @@\n    speed forced 10000full\n    load-interval 30\n    logging event link-status\n+   mtu 9000\n !\n";
+        let lines = super::super::preview_lines(super::super::Platform::AristaEos, d);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], ('+', vec!["interface Ethernet5".to_string(), "mtu 9000".to_string()]));
+        assert_eq!(lines[1].0, '+');
+        assert_ne!(lines[1].1.first().map(String::as_str), Some("interface Ethernet5"), "{lines:?}");
+        assert_eq!(lines[1].1.last().map(String::as_str), Some("mtu 9000"));
+        assert!(lines[1].1.len() > 1, "a line set in under a block is never read as a top-level line: {lines:?}");
     }
 
     #[test]

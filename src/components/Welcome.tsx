@@ -9,7 +9,7 @@
  * only Finish with it ticked turns the check on. Skip, Finish and Escape all
  * mark the welcome seen, so it does not come back by itself.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc } from '../lib/ipc';
@@ -30,8 +30,12 @@ export function Welcome() {
   const [wsLocalOnly, setWsLocalOnly] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Read by the Escape handler, which is set up once per opening.
+  const busyNow = useRef(false);
+  busyNow.current = busy;
   // A workspace this opening made that could not be marked local only:
-  // Finish again with the same name marks it instead of making another.
+  // until it is, Finish marks it instead of making another, whatever the
+  // name field holds, and the name and the tick stay as they were.
   const [made, setMade] = useState<Workspace | null>(null);
 
   // Each opening starts at the beginning, with the update box unticked.
@@ -58,12 +62,17 @@ export function Welcome() {
     };
   }, [open]);
 
-  // Escape is Skip, wherever the focus is.
+  // Escape is Skip, wherever the focus is, except while Finish is still at
+  // work: closed then, its failure would be said to nobody.
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
+      if (busyNow.current) {
+        e.preventDefault();
+        return;
+      }
       void useStore.getState().closeWelcome();
     };
     window.addEventListener('keydown', onKey, true);
@@ -82,12 +91,13 @@ export function Welcome() {
   const finish = async () => {
     if (busy) return;
     const name = wsName.trim();
-    if (name) {
+    if (made || name) {
       setBusy(true);
+      busyNow.current = true;
       setProblem(null);
       try {
-        if (made && made.name === name) {
-          if (wsLocalOnly) await markLocalOnly(made);
+        if (made) {
+          await markLocalOnly(made);
         } else {
           const choice = { id: NEW_WORKSPACE, newName: name, localOnly: wsLocalOnly };
           if (choiceReady(choice)) await workspaceFor(choice);
@@ -97,12 +107,14 @@ export function Welcome() {
         if (e instanceof MadeNotLocalOnly) setMade(e.workspace);
         setProblem(e instanceof Error ? e.message : String(e));
         setBusy(false);
+        busyNow.current = false;
         void useStore.getState().refreshProjects();
         return;
       }
       void useStore.getState().refreshProjects();
     }
     setBusy(false);
+    busyNow.current = false;
     await useStore.getState().closeWelcome(!store && updateCheck);
   };
 
@@ -169,10 +181,10 @@ export function Welcome() {
             <label className="cv-field">
               <span className="cv-field-label">{t('workspaces.name')}</span>
               <input className="cv-input" data-field="welcome-workspace-name" maxLength={80} value={wsName}
-                onChange={(e) => setWsName(e.target.value)} />
+                readOnly={busy || made !== null} onChange={(e) => setWsName(e.target.value)} />
             </label>
             <label className="cv-check">
-              <input type="checkbox" data-field="welcome-workspace-local-only" checked={wsLocalOnly} disabled={!wsName.trim()}
+              <input type="checkbox" data-field="welcome-workspace-local-only" checked={wsLocalOnly} disabled={!wsName.trim() || busy || made !== null}
                 onChange={(e) => setWsLocalOnly(e.target.checked)} />
               {t('workspaces.localOnlyTick')}
             </label>
@@ -188,7 +200,7 @@ export function Welcome() {
             </button>
           )}
           {at > 0 && (
-            <button type="button" className="cv-btn" data-action="welcome-back" onClick={() => setAt(at - 1)}>
+            <button type="button" className="cv-btn" data-action="welcome-back" disabled={busy} onClick={() => setAt(at - 1)}>
               {t('welcome.back')}
             </button>
           )}

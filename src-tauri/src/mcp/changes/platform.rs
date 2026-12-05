@@ -11,7 +11,7 @@
 //! | FortiOS | — (a unit that saves only by hand, `cfg-save manual`, is told so; one in `cfg-save revert` is refused) | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed: a revision restore reboots the unit and is never offered | `execute cfg save` under `cfg-save manual`, otherwise already persistent |
 //! | PAN-OS | `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own | a lock (`request commit-lock add`, or `request config-lock add` before 10.0, whose CLI has no revert limited to one administrator), `configure`, the lines, `commit partial admin <login>` (`commit` before 10.0, nobody else having pending changes) | `revert config partial admin <login>`: this login's candidate changes only (`revert config` before 10.0) | — | under the configuration lock as well as the commit lock, the saved file loaded (`load config from …`), previewed with `show config diff`, committed for this login only, and only while no administrator has pending changes; where the load cannot be reverted, both locks are kept so that nobody commits it | already persistent |
 //! | Arista EOS | `copy running-config flash:corelens-<id>.cfg`; `show configuration sessions` read, and nothing opened beside a session left open or waiting on its timer | `configure session corelens-<id>`, the lines, `show session-config diffs` (aborted where it shows more than the lines), `commit timer hh:mm:ss` | `abort` (this session) | `configure session corelens-<id> commit` (confirms) | `configure session corelens-<id> abort` while the timer runs; `configure replace flash:…` once it is settled, after the preview `diff running-config flash:…` | `write memory` |
-//! | IOS XR | the newest commit recorded (`show configuration commit list 1`); refused while a configuration inconsistency alarm is raised (`show configuration history alarm`) and while another configuration session is open (`show configuration sessions`) | `configure exclusive`, the newest commit read again, the lines, `show commit changes diff`, `commit confirmed <seconds>`; the session stays in configuration mode, its reads sent with `do` | `abort` (this session's target configuration; nothing was committed) | `commit`, in the same session, then `end` | `rollback configuration to <id>`, `<id>` the change's own commit, the oldest after the one recorded, only where no other commit came after it; its preview `show configuration rollback changes to <id>`; unconfirmed, the device reverts by itself when its timer runs out or the session that committed it ends | already persistent |
+//! | IOS XR | the newest commit recorded (`show configuration commit list 1`); refused while a configuration inconsistency alarm is raised (`show configuration history alarm`) and while another configuration session is open (`show configuration sessions`) | `configure exclusive`, the newest commit read again, the lines, `show commit changes diff`, `commit confirmed <seconds>`; the session stays in configuration mode, its reads sent with `do` | `abort` (this session's target configuration; nothing was committed) | `commit`, in the same session, then `end` | `configure exclusive`, the commit list read again, `load rollback changes to <id>`, `show commit changes diff`, `commit`, `<id>` the change's own commit, the oldest after the one recorded, only where no other commit came after it; its preview `show configuration rollback changes to <id>`; unconfirmed, the device reverts by itself when its timer runs out or the session that committed it ends | already persistent |
 //! | Cisco ASA | `copy running-config disk0:/corelens-<id>.cfg` | `configure terminal` … `end` | the reverse of the lines typed, never one holding `*****` | — | the reverse lines, an access list's entries put back at their `line N`; a line ASA shows as `*****` is restored by hand | `write memory` |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
@@ -195,6 +195,30 @@ impl Platform {
             Platform::AristaEos => Some(eos::SESSIONS),
             Platform::CiscoIosXr => Some(XR_NEWEST),
             _ => None,
+        }
+    }
+
+    /// Whether this platform's procedure has met a device of its kind:
+    /// `false` for every one. Each was built from vendor documentation and
+    /// run only against the fakes of [`crate::mcp::fake_device`], whose
+    /// replies are reconstructed, not captured. What earns `true`: a change,
+    /// its confirm where there is one, and its rollback run end to end on a
+    /// lab device of the kind, with the replies the procedure reads captured
+    /// and put in its fake's place; flip one only then, and say which device
+    /// in the commit.
+    pub fn verified_against_hardware(self) -> bool {
+        match self {
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::Junos | Platform::FortiOs | Platform::PanOs => false,
+            Platform::AristaEos => eos::verified_against_hardware(),
+            Platform::CiscoAsa => asa::verified_against_hardware(),
+            // IOS XR's commands are its command reference's, but how a
+            // session answers them is not: its prompts (the route processor
+            // in front of the hostname, a trial commit reverting as the
+            // session that made it ends) and the layouts of the commit list,
+            // the alarm history and the session list are from posted
+            // sessions and the reference's examples. Earned as above, with
+            // those captured from a lab router.
+            Platform::CiscoIosXr => false,
         }
     }
 
@@ -1527,6 +1551,10 @@ pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<St
     }
 }
 
+/// What a preview line's path starts with where the line is set in under a
+/// block the preview does not show.
+pub const UNSEEN_BLOCK: &str = "(a block the device's diff does not show)";
+
 /// The marked lines of a preview, each as `(mark, path)`: the line itself
 /// last, trimmed, and before it the lines of the blocks it is in, since
 /// the same words under another block are another line.
@@ -1593,6 +1621,12 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
         if body.is_empty() || body == "!" {
             continue;
         }
+        // A new hunk of a unified diff: the blocks the last one showed are
+        // not this one's.
+        if platform == Platform::AristaEos && raw.starts_with("@@") {
+            open.clear();
+            continue;
+        }
         let depth = raw.len() - body.len();
         let (mark, text) = marked(body);
         if text.is_empty() {
@@ -1603,6 +1637,12 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
         }
         if let Some(m) = mark {
             let mut path: Vec<String> = open.iter().map(|(_, t)| t.clone()).collect();
+            // A line of EOS's diff set in under a block whose own line the
+            // hunk's context does not show: which block it is in cannot be
+            // told, so it is never taken for a line of the change's.
+            if platform == Platform::AristaEos && depth > 0 && open.first().is_none_or(|(d, _)| *d != 0) {
+                path.insert(0, UNSEEN_BLOCK.to_string());
+            }
             path.push(text.clone());
             out.push((m, path));
         }
@@ -1626,6 +1666,13 @@ pub async fn save(cli: &mut Cli<'_, '_>, command: &str) -> Result<Vec<Exchange>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_procedure_claims_hardware_it_has_not_met() {
+        for p in Platform::ALL {
+            assert!(!p.verified_against_hardware(), "{p:?} claims hardware it has not met");
+        }
+    }
 
     #[test]
     fn every_platform_the_live_reads_speak_but_one_takes_changes() {

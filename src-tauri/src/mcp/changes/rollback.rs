@@ -376,7 +376,7 @@ fn lines_of(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> Vec<Stri
         (Mechanism::DeviceCopy, Some(Checkpoint::EosSession { file, .. })) => vec![platform::eos::replace_command(file)],
         (Mechanism::DeviceCopy, Some(Checkpoint::XrCommit { ours, .. })) => {
             let id = ours.first().cloned().unwrap_or_default();
-            vec![platform::XR_LIST.into(), format!("show configuration rollback changes to {id}"), platform::XR_LIST.into(), format!("rollback configuration to {id}")]
+            vec![platform::XR_LIST.into(), format!("show configuration rollback changes to {id}"), "configure exclusive".into(), format!("do {}", platform::XR_LIST), format!("load rollback changes to {id}"), "show commit changes diff".into(), "commit".into(), "end".into()]
         }
         (Mechanism::DeviceCopy, _) => ["show system commit", "configure exclusive", "run show system commit", "show | compare rollback <n>", "rollback <n>", "show | compare", "commit", "exit"].iter().map(|s| s.to_string()).collect(),
         (Mechanism::ReverseLines, _) => reverse.clone().unwrap_or_default(),
@@ -393,7 +393,7 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
             let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
             format!("First `{preview}` is read, then `{}`: the session is aborted only if the diff shows nothing beyond the diff here and the one session waiting on the commit timer is this change's own; otherwise nothing is sent and a new proposal says what else would be undone. {only}", platform::eos::SESSIONS)
         }
-        (_, Platform::CiscoIosXr) => format!("The commit list is read, and the change's own commit is the one it goes back from: the configuration from before it is restored, which is the commit recorded before the push. Nothing is written where that commit is not listed, or where any commit but the change's own came after it, since going back would undo that one too. `show configuration rollback changes to <id>` is read, and the rollback goes ahead only if what it would type takes the device to the configuration from before the change and nothing else; the list is read once more right before it. {only}"),
+        (_, Platform::CiscoIosXr) => format!("The commit list is read, and the change's own commit is the one it goes back from: the configuration from before it is restored, which is the commit recorded before the push. Nothing is written where that commit is not listed, or where any commit but the change's own came after it, since going back would undo that one too. `show configuration rollback changes to <id>` is read, and the rollback goes ahead only if what it would type takes the device to the configuration from before the change and nothing else. It is then loaded with load rollback changes to <id> under `configure exclusive`, where no other session can commit, the list is read once more there, and it is committed; anything refused discards it with abort. {only}"),
         (_, Platform::Junos) => format!("The commit the change made is found in `show system commit` by its comment, which names the change, and <n> is the entry before it: the configuration from before the change. Nothing is written where that commit is not found, or where any commit but the change's own confirm came after it, since going back would undo that one too. Under `configure exclusive` the log is read again and `show | compare rollback <n>` read, and rollback <n> is loaded and committed only if that shows nothing beyond the diff here; otherwise nothing is committed and a new proposal says what else would be undone. {only}"),
         _ => {
             let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
@@ -1313,16 +1313,18 @@ async fn panos_unload(cli: &mut Cli<'_, '_>, admin: &platform::Admin, file: &str
     ))
 }
 
-/// IOS XR's rollback: `rollback configuration to` the change's own commit,
+/// IOS XR's rollback: back to before the change's own commit,
 /// the oldest after the one recorded before the push, goes back to the
 /// configuration from before it (the reference: it undoes that commit and
 /// every one after it). Only where every commit after it is the change's
 /// own, and only where the device's preview, `show configuration rollback
 /// changes to <id>`, applied to the running configuration, gives the one
-/// from before the change and nothing else. The list is read again right
-/// before the rollback, which runs in exec mode and so cannot be held
-/// under `configure exclusive`; what the device holds after it is read
-/// and compared by the caller.
+/// from before the change and nothing else. The rollback is then loaded
+/// into a session of its own under `configure exclusive` (`load rollback
+/// changes to <id>`), the list read again there, and committed, so no
+/// other administrator's commit can come in between the last read and the
+/// write; what the device holds after it is read and compared by the
+/// caller.
 async fn xr_restore(cli: &mut Cli<'_, '_>, pt: &Target, now: &str, before_raw: Option<&str>, secrets: &redact::Secrets, held: impl Fn(String, Vec<DiffLine>) -> Step) -> Step {
     let Some(Checkpoint::XrCommit { ours, .. }) = &pt.checkpoint else {
         return Step::Failed("the record holds no commit this change made, so nothing was written".into());
@@ -1369,19 +1371,33 @@ async fn xr_restore(cli: &mut Cli<'_, '_>, pt: &Target, now: &str, before_raw: O
     if extra.iter().any(|d| d.mark != " ") {
         return held(format!("`{command}` shows the rollback would not give the configuration from before this change: it would leave or also undo {}", said_lines(&extra)), extra);
     }
-    // Read once more right before: a commit that came in since would be
-    // undone too.
-    match cli.run(platform::XR_LIST).await {
-        Ok(out) => {
-            if let Err(e) = check(&out) {
-                return Step::Failed(e);
-            }
-        }
-        Err(e) => return Step::Failed(format!("`{}` could not be read again ({e}), so nothing was written", platform::XR_LIST)),
+    // Loaded and committed under `configure exclusive`, where no other
+    // session commits, after the list is read once more there: a commit
+    // that came in at any time before would be undone too, and none can
+    // come in after.
+    if let Err(e) = cli.must("configure exclusive").await {
+        return Step::Failed(format!("`configure exclusive` was refused ({}), so nothing was written", gate_line(&e, secrets)));
     }
-    match cli.must(&format!("rollback configuration to {id}")).await {
-        Ok(_) => Step::Ran,
-        Err(e) => Step::Failed(e),
+    let locked: Result<(), String> = async {
+        let again = cli.run(&format!("do {}", platform::XR_LIST)).await.map_err(|e| format!("`{}` could not be read again under `configure exclusive` ({e}), so nothing was written", platform::XR_LIST))?;
+        check(&again)?;
+        cli.must(&format!("load rollback changes to {id}")).await?;
+        cli.must("show commit changes diff").await?;
+        cli.must("commit").await?;
+        Ok(())
+    }
+    .await;
+    match locked {
+        Ok(()) => {
+            let _ = cli.run("end").await;
+            Step::Ran
+        }
+        Err(e) => {
+            // The target configuration is discarded: nothing it loaded is
+            // committed.
+            let _ = cli.run("abort").await;
+            Step::Failed(e)
+        }
     }
 }
 

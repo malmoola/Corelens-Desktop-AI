@@ -936,6 +936,9 @@ impl server::Handler for Handler {
             if !command.is_empty() {
                 let mut sh = self.shared.lock().unwrap();
                 sh.elsewhere_on(&command, true);
+                if sh.kind == FakeKind::IosXr {
+                    sh.xr_after(&command);
+                }
                 if sh.drop_unanswered.as_ref().is_some_and(|n| command.contains(n.as_str())) {
                     drop(sh);
                     session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
@@ -1395,6 +1398,19 @@ impl FakeDevice {
         let typed: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         let target = tree_lines(&diff::apply(&diff::parse(&s.running.join("\n")), &typed));
         s.xr_commit("admin", target);
+    }
+
+    /// IOS XR: another administrator commits `lines` right after the
+    /// device answers the `n`th read of the whole commit list from now on,
+    /// unless a session holds `configure exclusive` then.
+    pub fn xr_commit_elsewhere_after_list_read(&self, n: usize, lines: &[&str]) {
+        self.shared.lock().unwrap().xr.commit_after_list = Some((n, lines.iter().map(|l| l.to_string()).collect()));
+    }
+
+    /// IOS XR: whether the commit [`Self::xr_commit_elsewhere_after_list_read`]
+    /// set went in, `None` until it was tried.
+    pub fn xr_commit_elsewhere_landed(&self) -> Option<bool> {
+        self.shared.lock().unwrap().xr.commit_after_landed
     }
 
     /// IOS XR: another administrator sits in a configuration session of

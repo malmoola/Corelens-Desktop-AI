@@ -13,8 +13,10 @@
 //! that read in which the session waiting is named on a line of its own
 //! with the time left, and NAPALM's EOS driver for the confirm and the
 //! abort of a timed commit from privileged exec. `diff` prints a unified
-//! diff; the wording of the refusals is this fake's. None of it is a
-//! capture.
+//! diff, as a published walkthrough shows it; the wording of the refusals
+//! is this fake's. Every reply here is reconstructed, not captured, which
+//! is why the EOS procedure reports `verified_against_hardware() ==
+//! false`.
 
 use super::*;
 

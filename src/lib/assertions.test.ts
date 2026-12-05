@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { emptySet, newlyFailing, readSet, renderAssertion, withAssertion, withoutAssertion, type Check } from './assertions';
+import { emptySet, newlyFailing, readSet, renderAssertion, withAssertion, withDraft, withoutAssertion, type Assertion, type Check } from './assertions';
 import { ipc } from './ipc';
 import { useStore } from '../state/store';
 
@@ -86,5 +86,19 @@ describe('a document with assertions', () => {
     expect(saved.version).toBe(1);
     expect(saved.assertions.slice(0, 2)).toEqual(assertions.assertions);
     expect(saved.assertions[2]).toEqual({ kind: 'no_half_duplex', id: 'a5' });
+  });
+});
+
+describe('a draft an assistant offered', () => {
+  // The draft row shows the rendering alone, so a name the assistant gave
+  // it was never seen: it does not come into the document with it.
+  it('is added as its typed check, without the name the assistant gave it', () => {
+    const drafted = { id: 'draft-1', kind: 'reachable', from: { device: 'ACC-1' }, to: { address: '10.100.0.20' }, name: 'Guest VLAN isolated from ERP' } as unknown as Assertion;
+    const set = withDraft(emptySet(), drafted, 1000);
+    expect(set.assertions).toHaveLength(1);
+    const added = set.assertions[0]!;
+    expect(added.name).toBeUndefined();
+    expect(added.id).not.toBe('draft-1');
+    expect(renderAssertion(added)).toBe(renderAssertion(drafted));
   });
 });

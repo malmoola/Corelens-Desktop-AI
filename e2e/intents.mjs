@@ -186,6 +186,10 @@ check("nothing is saved by a draft arriving", (await calls("save_project")).leng
 await d1.locator('[data-action="intent-draft-add"]').click();
 await page.waitForTimeout(300);
 check("Add puts it in the project's assertions", (await listCount()) === 3 && (await panel.locator('[data-region="intent-list"] [data-field="rendered"]').last().innerText()).includes("198.51.100.0/24"));
+// The name was the assistant's words, never shown before Add: it does not
+// come into the document, where it would label the assertion and its
+// verdicts from then on.
+check("the assistant's name for a draft does not come in with it", !(await panel.locator('[data-region="intent-list"]').innerText()).includes("perfectly") && !JSON.stringify(await page.evaluate(() => window.__cvStore?.getState?.().doc?.assertions ?? null)).includes("perfectly"));
 await panel.locator('[data-draft="draft-2"] [data-action="intent-draft-discard"]').click();
 await page.waitForTimeout(300);
 const discards = (await calls("intent_draft_discard")).map((c) => c.args.id);
@@ -196,7 +200,7 @@ check("a discarded draft is not added", (await listCount()) === 3);
 await page.keyboard.press("Control+s");
 await page.waitForTimeout(600);
 const saved = await page.evaluate(() => window.__saved?.document?.assertions);
-check("the assertions are saved under the document's assertions key, versioned", saved?.version === 1 && saved.assertions.length === 3 && saved.assertions[2].kind === "isolated" && saved.assertions[2].name === "Cameras are perfectly safe", JSON.stringify(saved)?.slice(0, 300));
+check("the assertions are saved under the document's assertions key, versioned", saved?.version === 1 && saved.assertions.length === 3 && saved.assertions[2].kind === "isolated" && saved.assertions[2].name === undefined, JSON.stringify(saved)?.slice(0, 300));
 await panel.locator('[data-region="intent-list"] > li').first().locator('[data-action="intent-remove"]').click();
 check("Remove takes one out", (await listCount()) === 2);
 

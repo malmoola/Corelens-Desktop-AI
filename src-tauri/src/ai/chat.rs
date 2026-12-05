@@ -162,8 +162,9 @@ pub struct ChatConfig<'a> {
     pub tool_output_chars: usize,
     /// The plan library, when the provider is Snowflake and one is set.
     pub library: Option<super::snowflake::Library>,
-    /// The terminal lines a copilot question is about. Such a turn is
-    /// offered only the tools that read Corelens's own model and evidence.
+    /// The terminal lines a copilot question is about. Such a turn runs
+    /// only the tools that read Corelens's own model and evidence; the
+    /// others stay listed, as in every turn, and are refused when called.
     pub copilot: Option<super::copilot::Copilot>,
 }
 
@@ -227,6 +228,43 @@ pub(crate) fn whole(kept: Vec<Message>) -> Vec<Message> {
     out
 }
 
+/// The kept conversation as it is sent with the next question.
+///
+/// Anthropic binds each thinking block it writes to everything before it:
+/// the system prompt, the tools and every earlier message. A block sent
+/// back after any of them has changed is refused, and the conversation
+/// with it. So what was sent is sent again as it was, and where something
+/// before has to change the thinking from there on is left out, which is
+/// always accepted:
+///
+/// - where the gate now removes something it let through before (a login
+///   saved since, the vault unlocked), the message goes in its new form and
+///   the thinking from it on is taken out;
+/// - where the conversation is longer than what is sent, its beginning is
+///   no longer sent, and every thinking block is taken out.
+///
+/// What changes is written back, so the next question is sent the same.
+pub(crate) fn conversation(conn: &rusqlite::Connection, project_id: &str, secrets: &mcp::redact::Secrets, now_ms: i64) -> rusqlite::Result<Vec<Message>> {
+    let _ = transcript::prune(conn, now_ms);
+    let mut rows = transcript::list(conn, project_id, HISTORY + 1)?;
+    let cut = rows.len() as i64 > HISTORY;
+    if cut {
+        rows.remove(0);
+    }
+    let mut changed = cut;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let gated = gate_message(&row.message, secrets);
+        changed |= gated != row.message;
+        let m = if changed { without_thinking(&gated) } else { gated };
+        if m != row.message {
+            transcript::set_message(conn, row.id, &m)?;
+        }
+        out.push(m);
+    }
+    Ok(whole(out))
+}
+
 /// Runs one turn to its end, a turn's worth of tool calls included.
 pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, user_text: &str, emit: &(dyn Fn(ChatEvent) + Send + Sync), last_body: &(dyn Fn(&Value) + Send + Sync)) -> Result<(), String> {
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -260,17 +298,18 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
             used.push(id.to_string());
         }
     };
-    let messages: Vec<Message> = {
+    let mut messages: Vec<Message> = {
         let c = host.state.db.lock().map_err(|_| "busy")?;
-        let _ = transcript::prune(&c, now());
-        transcript::list(&c, project_id, HISTORY).map_err(|e| e.to_string())?.into_iter().map(|r| r.message).collect()
+        conversation(&c, project_id, &secrets, now()).map_err(|e| e.to_string())?
     };
-    let mut messages = whole(messages);
     // A copilot question goes with its excerpt; the record keeps the
     // question and a note in its place, so the terminal's lines are held in
     // memory only.
+    // Its instructions go with it too: the system prompt and the tools are
+    // the conversation's own and stay as they are for every question, since
+    // the model's earlier thinking is bound to them.
     let (user, kept) = match &cfg.copilot {
-        Some(c) => (Message::User { text: gate(&format!("{}\n\n{user_text}", c.block)) }, Message::User { text: gate(&format!("{user_text}\n{}", c.note)) }),
+        Some(c) => (Message::User { text: gate(&format!("{}\n\n{}\n\n{user_text}", super::copilot::PROMPT.trim(), c.block)) }, Message::User { text: gate(&format!("{user_text}\n{}", c.note)) }),
         None => {
             let m = Message::User { text: gate(user_text) };
             (m.clone(), m)
@@ -280,14 +319,15 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
     messages.push(user);
     emit(ChatEvent::Started);
     crate::applog::verbose_with("chat", || format!("turn started on {pid} {model} with {} earlier message(s)", messages.len() - 1));
-    let mut tools = if cfg.copilot.is_some() { super::copilot::tool_defs() } else { tool_defs() };
+    // The same system prompt and the same tools for every question of the
+    // conversation: Anthropic binds each thinking block it sends to both,
+    // and refuses a block sent back under any other. A tool this turn may
+    // not use stays listed and is refused when it is called.
+    let mut tools = tool_defs();
     let mut system = SYSTEM_PROMPT.to_string();
     if cfg.library.is_some() && cfg.copilot.is_none() {
         tools.push(library_def());
         system.push_str(LIBRARY_PROMPT);
-    }
-    if cfg.copilot.is_some() {
-        system.push_str(super::copilot::PROMPT);
     }
     let mut excerpt_sent = false;
     let mut calls_made = 0usize;
@@ -333,7 +373,9 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
         let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body).await.map_err(|e| e.to_string())?;
         result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
         turn_usage.add(&result.usage);
-        let said = Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() };
+        // Kept as it is sent with the next request, so that it is sent the
+        // same way with every later question.
+        let said = gate_message(&Message::Assistant { text: result.text.clone(), calls: result.calls.clone(), native: result.native.clone(), provider: pid.into() }, &secrets);
         // A copilot turn's answers explain the terminal's lines and quote
         // them, so they are held in memory as the lines are: the record
         // keeps a note in their place once the turn ends.
@@ -386,12 +428,15 @@ pub async fn run_turn(host: &Host<'_>, project_id: &str, cfg: &ChatConfig<'_>, u
                     }
                 }
             } else if corelens_mcp::tools::find(&call.name).is_none() || !tools.iter().any(|t| t.name == call.name) {
-                // Only a tool this turn was offered runs: a copilot turn's
-                // model asking for one that reaches a device is told there
-                // is none.
                 wasted += 1;
                 let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
                 (format!("There is no tool called {}. The tools are: {}.", call.name, names.join(", ")), true)
+            } else if cfg.copilot.is_some() && !corelens_mcp::tools::find(&call.name).is_some_and(super::copilot::offered) {
+                // A question from the terminal reads Corelens's own model and
+                // evidence only: nothing that reaches a device, changes or
+                // records anything, or waits on a person runs from it.
+                wasted += 1;
+                (super::copilot::refused(&call.name), true)
             } else if call.arguments.get("__invalid_json").is_some() || !call.arguments.is_object() {
                 wasted += 1;
                 (format!("{}: the arguments were not valid JSON (cut off?); call it again.", call.name), true)

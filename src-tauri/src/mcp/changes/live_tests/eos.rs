@@ -137,6 +137,42 @@ async fn eos_a_rollback_whose_diff_shows_more_than_the_change_restores_nothing()
     assert!(t.message.contains("Nothing was written") && t.message.contains("fixture-other"), "{}", t.message);
 }
 
+// Another administrator takes an mtu out of a second interface after the
+// change took one out of the first. The device's diff shows that line in a
+// hunk of its own whose `interface` line is outside its context: read under
+// the block of the hunk before, it looks like the change's own line, and
+// restoring the copy would put their line back.
+#[tokio::test(flavor = "multi_thread")]
+async fn eos_a_rollback_diff_line_in_a_later_hunk_is_never_read_under_an_earlier_hunk_s_block() {
+    let lab = lab_as(FakeKind::Eos).await;
+    lab.dev.configure(&[
+        "interface Ethernet5",
+        " mtu 9000",
+        " speed forced 10000full",
+        " load-interval 30",
+        " logging event link-status",
+        "interface Ethernet9",
+        " speed forced 10000full",
+        " load-interval 30",
+        " logging event link-status",
+        " mtu 9000",
+    ]);
+    let args = json!({ "target": "SW1", "commands": ["interface Ethernet5", "   no mtu 9000"], "reason": "back to the default mtu" });
+    let (_, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::Verified, "{}", c.targets[0].message);
+    lab.dev.configure(&["interface Ethernet9", " no mtu 9000"]);
+    let changed = lab.dev.running();
+    let mark = lab.dev.asked().len();
+    let back = lab.rollback(&c.id, 0).await;
+    let asked = lab.asked_since(mark);
+    assert!(asked.iter().any(|a| a.starts_with("diff running-config")), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("configure replace")), "{asked:?}");
+    assert_eq!(lab.dev.running(), changed, "the other administrator's change stays");
+    let t = &back.targets[0];
+    assert_eq!(t.status, TargetStatus::RollbackFailed, "{}", t.message);
+    assert!(t.message.contains("Nothing was written") && t.message.contains("mtu 9000"), "{}", t.message);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn eos_a_rollback_while_the_timer_waits_aborts_the_change_s_own_session() {
     let lab = lab_as(FakeKind::Eos).await;

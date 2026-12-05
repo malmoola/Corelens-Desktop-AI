@@ -102,7 +102,7 @@ await page.addInitScript(({ p, runs, built, samples }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "Example Co", site: "HQ", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({});
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_collection_runs") return Promise.resolve(runs);
       if (cmd === "asbuilt_data" && window.__asbuiltFails) return Promise.reject(new Error("That collection run no longer exists."));
