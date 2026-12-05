@@ -7,8 +7,9 @@
 import ELK from 'elkjs';
 import { describe, expect, it } from 'vitest';
 
-import { buildElkGraph, placeFromElk, type ElkDevice, type ElkGraphNode, type ElkLayoutInput, type ElkLink } from './elkLayout';
+import { buildElkGraph, elkArrangement, placeFromElk, seededGraph, type ElkDevice, type ElkGraphNode, type ElkLayoutInput, type ElkLink } from './elkLayout';
 import { countCrossings } from './linkCrossings';
+import { hierarchicalLayout } from './hierarchyLayout';
 import type { DeviceType } from '../types/domain';
 
 const dev = (id: string, deviceType: DeviceType, over: Partial<ElkDevice> = {}): ElkDevice => ({
@@ -16,11 +17,13 @@ const dev = (id: string, deviceType: DeviceType, over: Partial<ElkDevice> = {}):
 });
 const link = (id: string, source: string, target: string, over: Partial<ElkLink> = {}): ElkLink => ({ id, source, target, ...over });
 
+const runInProcess = async (graph: ElkGraphNode) =>
+  (await new ELK().layout(JSON.parse(JSON.stringify(graph)) as never)) as unknown as ElkGraphNode;
+
 async function layOut(input: ElkLayoutInput) {
-  const { graph, plan } = buildElkGraph(input);
-  const elk = new ELK();
-  const result = (await elk.layout(JSON.parse(JSON.stringify(graph)) as never)) as unknown as ElkGraphNode;
-  return { graph, plan, placed: placeFromElk(result, plan, input) };
+  const { graph } = buildElkGraph(input);
+  const { plan, placed, crossings, layerCrossings, reordered } = await elkArrangement(input, runInProcess);
+  return { graph, plan, placed, crossings, layerCrossings, reordered };
 }
 
 /** Two firewalls, a core pair, two distribution pairs and dual-homed access
@@ -243,4 +246,96 @@ describe('the layout ELK returns', () => {
     const a = span('a'), b = span('b');
     expect(a.right <= b.left || b.right <= a.left, `building A ${JSON.stringify(a)} and B ${JSON.stringify(b)} interleave`).toBe(true);
   });
+});
+
+/** Two cores over every distribution switch, and access switches under
+ *  them, some dual-homed: `pairs` are [distribution, access] cables. */
+function meshed(distribution: number, access: number, pairs: [number, number][]): ElkLayoutInput {
+  const devices: ElkDevice[] = [dev('c0', 'core-switch'), dev('c1', 'core-switch')];
+  const links: ElkLink[] = [];
+  for (let i = 0; i < distribution; i += 1) {
+    devices.push(dev(`d${i}`, 'distribution-switch'));
+    links.push(link(`u0${i}`, 'c0', `d${i}`), link(`u1${i}`, 'c1', `d${i}`));
+  }
+  for (let i = 0; i < access; i += 1) devices.push(dev(`a${i}`, 'access-switch'));
+  pairs.forEach(([d, a], k) => links.push(link(`x${k}`, `d${d}`, `a${a}`)));
+  devices.forEach((d, i) => { d.x = (i * 379) % 1100; d.y = (i * 233) % 700; });
+  return { devices, links, origin: { x: 80, y: 80 } };
+}
+
+const crossingsAfter = (input: ElkLayoutInput, moved: Map<string, { x: number; y: number }>) =>
+  countCrossings(input.devices.map((d) => ({ id: d.id, width: d.width, height: d.height, ...(moved.get(d.id) ?? { x: d.x, y: d.y }) })), input.links);
+
+describe('crossings, against Arrange by layer', () => {
+  const byLayer = (input: ElkLayoutInput) => crossingsAfter(input, hierarchicalLayout(input.devices, input.links).moved);
+
+  it('crosses no more links than Arrange by layer on meshed campuses where ELK alone crossed more', async () => {
+    const one = meshed(4, 10, [[3, 0], [1, 1], [0, 2], [0, 3], [1, 3], [3, 4], [2, 4], [1, 5], [3, 5], [3, 6], [1, 7], [2, 7], [1, 8], [0, 8], [0, 9]]);
+    const two = meshed(3, 6, [[0, 0], [2, 0], [1, 1], [2, 2], [0, 3], [1, 3], [2, 4], [1, 5], [0, 5]]);
+    for (const input of [one, two]) {
+      const { placed } = await layOut(input);
+      expect(crossingsAfter(input, placed.moved)).toBeLessThanOrEqual(byLayer(input));
+    }
+  });
+
+  it('runs ELK again in Arrange by layer’s order when its own crosses more, and keeps the better', async () => {
+    const input = meshed(4, 10, [[3, 0], [1, 1], [0, 2], [0, 3], [1, 3], [3, 4], [2, 4], [1, 5], [3, 5], [3, 6], [1, 7], [2, 7], [1, 8], [0, 8], [0, 9]]);
+    // ELK's own order crosses 14 links here, the tree 9.
+    const seen: ElkGraphNode[] = [];
+    const r = await elkArrangement(input, (g) => { seen.push(g); return runInProcess(g); });
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.layoutOptions!['elk.layered.crossingMinimization.strategy']).toBe('INTERACTIVE');
+    expect(r.reordered).toBe(true);
+    expect(r.crossings).toBeLessThanOrEqual(r.layerCrossings);
+    expect(r.crossings).toBe(crossingsAfter(input, r.placed.moved));
+  });
+
+  it('is not run twice when ELK’s own order is no worse', async () => {
+    let runs = 0;
+    const r = await elkArrangement(campus(), (g) => { runs += 1; return runInProcess(g); });
+    expect(runs).toBe(1);
+    expect(r.reordered).toBe(false);
+    expect(r.crossings).toBeLessThanOrEqual(r.layerCrossings);
+  });
+
+  it('seeds a graph with sections, a site box and a locked section, which ELK still lays out', async () => {
+    const input = campus();
+    input.devices.forEach((d) => {
+      if (/^[da]a\d$/.test(d.id)) { d.x = 40 + Number(d.id.slice(-1)) * 100; d.y = d.id.startsWith('d') ? 2040 : 2300; }
+      if (/^[da]b\d$/.test(d.id)) d.site = d.id.startsWith('d') ? 'North' : 'South';
+      if (d.id === 'fw2') { d.x = 5040; d.y = 40; }
+    });
+    input.sections = [{ id: 'bldg', x: 0, y: 2000, width: 1500, height: 600 }, { id: 'edge', x: 5000, y: 0, width: 300, height: 200, locked: true }];
+    const { graph, plan } = buildElkGraph(input);
+    const xs = new Map(input.devices.map((d, i) => [d.id, i * 50]));
+    const seeded = seededGraph(graph, plan, xs);
+    const result = await runInProcess(seeded);
+    const placed = placeFromElk(result, plan, input);
+    expect(placed.moved.has('fw2')).toBe(false);
+    expect(placed.moved.size).toBe(input.devices.length - 1);
+    // The graph handed over first is left as it was.
+    expect(graph.layoutOptions!['elk.layered.crossingMinimization.strategy']).toBeUndefined();
+  });
+
+  it('crosses no more links than Arrange by layer on any of sixty random meshed campuses', async () => {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const worse: string[] = [];
+    for (let n = 0; n < 60; n += 1) {
+      const distribution = 2 + Math.floor(rnd() * 4);
+      const access = 3 + Math.floor(rnd() * 10);
+      const pairs: [number, number][] = [];
+      for (let a = 0; a < access; a += 1) {
+        const d = Math.floor(rnd() * distribution);
+        pairs.push([d, a]);
+        if (rnd() < 0.5) pairs.push([(d + 1 + Math.floor(rnd() * (distribution - 1))) % distribution, a]);
+      }
+      const input = meshed(distribution, access, pairs);
+      const { placed } = await layOut(input);
+      const elk = crossingsAfter(input, placed.moved);
+      const layer = byLayer(input);
+      if (elk > layer) worse.push(`case ${n}: ELK ${elk}, Arrange by layer ${layer}`);
+    }
+    expect(worse).toEqual([]);
+  }, 60_000);
 });

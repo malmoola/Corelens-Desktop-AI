@@ -188,7 +188,10 @@ hosts in a block under it, for an MDF or IDF drawing. **Layered (ELK)**, on
 the Arrange menu and the canvas's right-click menu, keeps the same tiers but
 lets the Eclipse Layout Kernel order each tier so that fewer links cross: it
 suits a meshed estate, dual-homed access switches and core and distribution
-pairs, better than Arrange by layer's tree. Drawn sections, and devices that
+pairs, better than Arrange by layer's tree. Its result is counted against
+what Arrange by layer would make of the same devices; where ELK's own order
+crosses more links, it is run again keeping Arrange by layer's order in each
+tier, and the status line says so. Drawn sections, and devices that
 name two or more sites, are kept together as boxes. It works in the
 background: the status line says so while it runs, **Stop layout** beside the
 Arrange menu ends it with nothing moved, and it stops by itself after a

@@ -49,7 +49,7 @@ import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayer
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
 import { forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
-import { buildElkGraph, ELK_LIMIT, ELK_TIMEOUT_MS, placeFromElk, type ElkLayoutInput } from '../lib/elkLayout';
+import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
 import { ElkStopped, runElk } from '../lib/elkRunner';
 import type { CredentialRule } from '../lib/credentialBindings';
 import { readProfile, withProfile, type CrawlProfile } from '../lib/crawlProfiles';
@@ -1800,6 +1800,13 @@ export interface ElkLayoutOutcome {
   count?: number;
   seconds?: number;
   error?: string;
+  /** Links crossing in the result, and in what Arrange by layer would have
+   *  made of the same devices. */
+  crossings?: number;
+  layerCrossings?: number;
+  /** ELK's own order crossed more links than Arrange by layer's, and ELK
+   *  run again in that order did better. */
+  reordered?: boolean;
 }
 
 /** Whether two versions of a page have the same nodes in the same places
@@ -4672,13 +4679,14 @@ export const useStore = create<Store>((set, get) => ({
         ? { x: Math.min(...devices.map((n) => n.position.x)), y: Math.min(...devices.map((n) => n.position.y)) }
         : { x: 80, y: 80 },
     };
-    const { graph, plan } = buildElkGraph(input);
     const stop = new AbortController();
     elkStop = stop;
     set({ elkBusy: true });
-    let result;
+    // One time limit for the whole layout, a second run included.
+    const deadline = Date.now() + ELK_TIMEOUT_MS;
+    let arranged;
     try {
-      result = await runElk(graph, { signal: stop.signal, timeoutMs: ELK_TIMEOUT_MS });
+      arranged = await elkArrangement(input, (graph) => runElk(graph, { signal: stop.signal, timeoutMs: Math.max(0, deadline - Date.now()) }));
     } catch (err) {
       if (err instanceof ElkStopped) return { ...base, outcome: err.reason, seconds: Math.round(ELK_TIMEOUT_MS / 1000) };
       return { ...base, outcome: 'failed', error: err instanceof Error ? err.message : String(err) };
@@ -4690,12 +4698,15 @@ export const useStore = create<Store>((set, get) => ({
     // device moved, added or deleted meanwhile would be put back by an
     // answer worked out without it.
     if (get().doc.activePageId !== doc.activePageId || !samePlaces(activePage(get().doc), page)) return { ...base, outcome: 'changed' };
-    const placed = placeFromElk(result, plan, input);
+    const { plan, placed } = arranged;
     const moved = new Map([...placed.moved].filter(([id, at]) => {
       const n = devices.find((d) => d.id === id)!;
       return n.position.x !== at.x || n.position.y !== at.y;
     }));
-    const kept = { tiers: placed.tiers, locked: placed.locked, pinned: placed.pinned, scope, sections: plan.sections.length, sites: plan.sites.length };
+    const kept = {
+      tiers: placed.tiers, locked: placed.locked, pinned: placed.pinned, scope, sections: plan.sections.length, sites: plan.sites.length,
+      crossings: arranged.crossings, layerCrossings: arranged.layerCrossings, reordered: arranged.reordered,
+    };
     if (moved.size === 0) return { ...kept, moved: 0, outcome: 'done' };
     // Every device stands in the sections it stood in before, by where its
     // middle is, or nothing is applied: one that came to stand in another

@@ -55,7 +55,8 @@
  * seed, so the same diagram laid out twice lands the same way twice.
  */
 import type { DeviceType } from '../types/domain';
-import { RANK_GAP, SIBLING_GAP, tiersFor, type HierarchyEdge } from './hierarchyLayout';
+import { hierarchicalLayout, RANK_GAP, SIBLING_GAP, tiersFor, type HierarchyEdge } from './hierarchyLayout';
+import { countCrossings } from './linkCrossings';
 
 /** Larger than this, ELK is not started: past it the wait stops being a
  *  pause and becomes a stall (measured: 1,000 devices in about a second
@@ -602,4 +603,89 @@ export function placeFromElk(result: ElkGraphNode, plan: ElkPlan, input: ElkLayo
     taken.push({ ...r, x });
   }
   return { moved, tiers: plan.tierCount, locked, pinned, anchor };
+}
+
+/**
+ * ELK's graph again, with each tier started in the order a given
+ * arrangement has it and ELK told to keep that order: what is run when
+ * ELK's own order crosses more links than Arrange by layer's. A box starts
+ * where the first of what it holds does.
+ */
+export function seededGraph(graph: ElkGraphNode, plan: ElkPlan, xs: ReadonlyMap<string, number>): ElkGraphNode {
+  const copy = JSON.parse(JSON.stringify(graph)) as ElkGraphNode;
+  // Where each graph node starts: a device where the arrangement put it, a
+  // locked section where the first of what it holds is.
+  const start = new Map<string, number>();
+  for (const [id, x] of xs) {
+    const n = plan.nodeOf.get(id) ?? id;
+    start.set(n, Math.min(start.get(n) ?? Infinity, x));
+  }
+  // A box starts at the least of what it holds; each node's x is then made
+  // relative to its parent's, as ELK reads it.
+  const least = (n: ElkGraphNode): number => {
+    if (!n.children?.length) return start.get(n.id) ?? Infinity;
+    let x = Infinity;
+    for (const c of n.children) x = Math.min(x, least(c));
+    return x;
+  };
+  const place = (n: ElkGraphNode, parentX: number) => {
+    const own = least(n);
+    const x = Number.isFinite(own) ? own : parentX;
+    n.x = x - parentX;
+    for (const c of n.children ?? []) place(c, x);
+  };
+  for (const c of copy.children ?? []) place(c, 0);
+  const keepOrder = (n: ElkGraphNode) => {
+    if (!n.children?.length) return;
+    n.layoutOptions = { ...n.layoutOptions, 'elk.layered.crossingMinimization.strategy': 'INTERACTIVE' };
+    for (const c of n.children) keepOrder(c);
+  };
+  keepOrder(copy);
+  return copy;
+}
+
+/** A layered (ELK) arrangement, and how it compares with Arrange by layer. */
+export interface ElkArrangement {
+  plan: ElkPlan;
+  placed: ElkPlacement;
+  /** Links crossing, each as the straight line between its devices. */
+  crossings: number;
+  /** The same count for what Arrange by layer would make of the devices. */
+  layerCrossings: number;
+  /** ELK's own order crossed more links than Arrange by layer's, so ELK was
+   *  run again keeping that order, and that came out better. */
+  reordered: boolean;
+}
+
+/**
+ * The whole layered layout: ELK's graph, ELK run on it by `run`, its answer
+ * placed on the page. ELK's ordering is a heuristic, and on some meshed
+ * estates it crosses more links than the tree Arrange by layer draws; so
+ * the result is counted against what Arrange by layer would make of the
+ * same devices, and where ELK did worse it is run once more starting from
+ * Arrange by layer's order and told to keep it, and whichever of the two
+ * crosses fewer links is the answer.
+ */
+export async function elkArrangement(
+  input: ElkLayoutInput,
+  run: (graph: ElkGraphNode) => Promise<ElkGraphNode>,
+): Promise<ElkArrangement> {
+  const { graph, plan } = buildElkGraph(input);
+  const count = (moved: Map<string, { x: number; y: number }>) =>
+    countCrossings(
+      input.devices.map((d) => ({ id: d.id, width: d.width, height: d.height, ...(moved.get(d.id) ?? { x: d.x, y: d.y }) })),
+      input.links,
+    );
+  const placed = placeFromElk(await run(graph), plan, input);
+  const crossings = count(placed.moved);
+  const layer = hierarchicalLayout(input.devices, input.links);
+  const layerCrossings = count(layer.moved);
+  if (crossings <= layerCrossings) return { plan, placed, crossings, layerCrossings, reordered: false };
+
+  const xs = new Map(input.devices.map((d) => [d.id, (layer.moved.get(d.id) ?? d).x]));
+  const again = placeFromElk(await run(seededGraph(graph, plan, xs)), plan, input);
+  const againCrossings = count(again.moved);
+  return againCrossings < crossings
+    ? { plan, placed: again, crossings: againCrossings, layerCrossings, reordered: true }
+    : { plan, placed, crossings, layerCrossings, reordered: false };
 }

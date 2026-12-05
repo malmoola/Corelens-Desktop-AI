@@ -2885,6 +2885,8 @@ export const en = {
   'canvasTools.elkStopHint': 'Stop the layered layout. Nothing is moved.',
   'canvasTools.elkDone': 'Laid out {devices} {where} in {layers} with ELK.',
   'canvasTools.elkBoxes': '{boxes} kept as boxes.',
+  'canvasTools.elkReordered': 'ELK’s own order crossed more links than Arrange by layer’s, so each tier keeps Arrange by layer’s order.',
+  'canvasTools.elkMoreCrossings': 'Arrange by layer crosses fewer links on this page ({layer} against {crossings}).',
   'canvasTools.elkStopped': 'Layout stopped. Nothing was moved.',
   'canvasTools.elkTimeout': 'The layout took more than {seconds} seconds and was stopped. Nothing was moved. Select part of the diagram and try again.',
   'canvasTools.elkLimit': 'The layered layout is limited to {limit} devices at once, and this is {count}. Select part of the diagram and try again.',

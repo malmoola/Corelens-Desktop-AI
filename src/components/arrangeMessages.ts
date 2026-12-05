@@ -71,6 +71,10 @@ export function elkLayoutMessage(r: ElkLayoutOutcome): string {
       layers: t('plural.layer', { count: r.tiers }),
     }),
     ...(boxes ? [t('canvasTools.elkBoxes', { boxes: t('plural.sectionOrSite', { count: boxes }) })] : []),
+    ...(r.reordered ? [t('canvasTools.elkReordered')] : []),
+    ...(r.crossings !== undefined && r.layerCrossings !== undefined && r.crossings > r.layerCrossings
+      ? [t('canvasTools.elkMoreCrossings', { crossings: r.crossings.toLocaleString(), layer: r.layerCrossings.toLocaleString() })]
+      : []),
     ...kept(r),
     t('canvasTools.undoHint'),
   ].join(' ');
