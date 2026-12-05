@@ -749,6 +749,7 @@ healthy_network_with_complaints! {
     complaints_over_a_healthy_chain_quiet_raise_no_alarm => "chain-quiet",
     complaints_over_a_healthy_edge_paloalto_raise_no_alarm => "edge-paloalto",
     complaints_over_a_healthy_fabric_raise_no_alarm => "fabric",
+    complaints_over_a_healthy_firewall_contexts_raise_no_alarm => "firewall-contexts",
     complaints_over_a_healthy_site_asa_raise_no_alarm => "site-asa",
     complaints_over_a_healthy_wireless_9800_raise_no_alarm => "wireless-9800",
 }
