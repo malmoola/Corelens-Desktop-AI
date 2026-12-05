@@ -198,3 +198,45 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
         eprintln!("{platform:10} {name:10} `{probe}` read past its pager");
     }
 }
+
+/// Each firewall of firewall-contexts lists the contexts it has, nothing
+/// from a header or a total line, and a session of its catalog enters each
+/// one and reads that context's own reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_firewall_lists_its_own_contexts_and_the_session_enters_each() {
+    let Some(location) = dev_sidecar() else {
+        eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+        return;
+    };
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/firewall-contexts")).unwrap();
+    let (runs, sim) = collect_all(&location, &catalogs, &net).await;
+    for d in &net.devices {
+        let mut want = d.spec.contexts.clone();
+        want.sort();
+        assert_eq!(runs[&d.spec.name].contexts, want, "{}: the contexts listed", d.spec.name);
+    }
+    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    for (name, cmd, key) in [("ASA-MC", "show route", "show-route"), ("PA-MV", "show running security-policy", "show-running-security-policy")] {
+        let d = net.device(name).unwrap();
+        let run = &runs[name];
+        let catalog = catalogs.iter().find(|c| Some(&c.os) == run.os.as_ref()).unwrap();
+        let kind = run.context_kind.clone().unwrap();
+        let auth = Auth { username: d.login.username.clone(), password: d.login.password.clone(), enable: d.login.enable.clone(), private_key: None };
+        let spec = serde_json::to_value(&catalog.session).unwrap();
+        let opened = sidecar.open(name, &d.spec.address, sim.port(), &catalog.os, &auth, &spec, 5000, 5000, None, "ssh", &[]).await.unwrap();
+        assert_eq!(opened.status, "ok", "{name}: {:?}", opened.error);
+        for ctx in &run.contexts {
+            let switched = sidecar.switch(name, &kind, Some(ctx)).await.unwrap();
+            assert_eq!(switched.status, "ok", "{name} {ctx}: {:?}", switched.error);
+            let reply = sidecar.run(name, cmd, "none", &[], 15000).await.unwrap();
+            let own = &d.replies[&corelens_sim::network::in_context(ctx, key)];
+            let lines = |t: &str| t.trim().lines().map(|l| l.trim_end().to_string()).collect::<Vec<_>>();
+            assert_eq!(lines(&reply.raw), lines(own), "{name} {ctx}: `{cmd}` is not the context's own reply");
+        }
+        let _ = sidecar.close(name).await;
+    }
+    sidecar.quit().await;
+    let refused: Vec<_> = sim.asked().into_iter().filter(|a| !a.answered).map(|a| format!("{}: {}", a.device, a.command)).collect();
+    assert!(!refused.iter().any(|r| r.contains("changeto") || r.contains("target-vsys")), "a context switch was refused: {refused:?}");
+}
