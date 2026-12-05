@@ -684,7 +684,8 @@ fn vip_names(set: &PolicySet, zone: &str, dst: u32) -> Vec<String> {
 fn ask(b: &Box_, set: &PolicySet, from: &[String], to: &[String], src: u32, dst: u32, svc: &SvcAtom) -> FwVerdict {
     let names = vip_names(set, from.first().map(String::as_str).unwrap_or(""), dst);
     let k = firewall::kind(b).unwrap_or(firewall::Kind::Other);
-    let flow = Flow { zones_in: from, zones_out: to, src: Ipv4Addr::from(src).into(), dst: Ipv4Addr::from(dst).into(), proto: Some(svc.proto), port: port_of(svc), dst_names: &names };
+    // A flow class is drawn from destination ports only; it names no source port.
+    let flow = Flow { zones_in: from, zones_out: to, src: Ipv4Addr::from(src).into(), dst: Ipv4Addr::from(dst).into(), proto: Some(svc.proto), port: port_of(svc), src_port: None, dst_names: &names };
     firewall::verdict(b, k, &flow)
 }
 
