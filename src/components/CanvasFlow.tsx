@@ -22,13 +22,13 @@ import {
   ConnectionMode,
   SelectionMode,
   type NodeChange,
-  type OnConnect,
 } from '@xyflow/react';
 
 import { t } from '../i18n';
 import { DeviceNode } from './nodes/DeviceNode';
 import { NoteNode } from './nodes/NoteNode';
 import { LiveEdge } from './edges/LiveEdge';
+import { LinkBands } from './edges/LinkBands';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
@@ -180,7 +180,6 @@ export interface CanvasFlowProps {
   guidesLive: MutableRefObject<boolean>;
   /** React Flow has a device, or a selection of them, in a drag. */
   dragHeld: MutableRefObject<boolean>;
-  onConnect: OnConnect;
   onEdgeDoubleClick: (event: React.MouseEvent, edge: TopoEdge) => void;
   onPaneClick: () => void;
   onNodeContextMenu: (event: React.MouseEvent, node: TopoNode) => void;
@@ -223,7 +222,6 @@ export const CanvasFlow = memo(function CanvasFlow({
   altDown,
   guidesLive,
   dragHeld,
-  onConnect,
   onEdgeDoubleClick,
   onPaneClick,
   onNodeContextMenu,
@@ -669,22 +667,16 @@ export const CanvasFlow = memo(function CanvasFlow({
       elevateNodesOnSelect={false}
       onNodesChange={onNodesChange}
       onEdgesChange={useStore.getState().onEdgesChange}
-      onConnect={onConnect}
       onNodeDragStart={onNodeDragStart}
       onSelectionDragStart={onSelectionDragStart}
       onSelectionDragStop={onSelectionDragStop}
       onNodeDragStop={onNodeDragStop}
-      /* Every side of a device is a source, so a link can leave whichever
-         side faces where it is going. Loose mode is what lets one of those
-         sources also be the end of a link. */
+      /* A new link is drawn from a device's ring band (LinkBands), not from
+         React Flow's handles, which stay on every device, hidden and not
+         connectable, because React Flow measures them. Loose mode stays: in
+         strict mode a link's end is looked for only among target handles,
+         and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
-      /* A new link dropped anywhere on a device lands on it. The connection
-         dots are on the ring, outside the device's box, and React Flow only
-         joins a link to a dot within this distance of where it was let go;
-         at its default (20) a drop on the middle of a device — where
-         everyone aims — missed all four. Which dot it finds does not
-         matter: the link leaves by whichever side faces its other end. */
-      connectionRadius={48}
       minZoom={0.01}
       maxZoom={100}
       onNodeClick={onNodeClick}
@@ -740,6 +732,7 @@ export const CanvasFlow = memo(function CanvasFlow({
       defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
     >
       {children}
+      <LinkBands nodeStyle={nodeStyle} />
     </ReactFlow>
   );
 });

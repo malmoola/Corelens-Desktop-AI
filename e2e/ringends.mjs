@@ -159,28 +159,105 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await page.close();
 }
 
-// ------------------------------------------------------------- a new link, dropped on a device
+// ------------------------------------------------------------- a new link, from the ring band
 {
   const page = await open(browser, fixture("smoothstep"));
-  const countBefore = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.length);
-  const s1 = await page.locator('.react-flow__node[data-id="s1"]').boundingBox();
-  const s2 = await page.locator('.react-flow__node[data-id="s2"]').boundingBox();
-  await page.mouse.move(s1.x + s1.width / 2, s1.y + s1.height / 2);
-  await page.waitForTimeout(250);
-  const dot = await page.locator('.react-flow__node[data-id="s1"] .react-flow__handle-right').boundingBox();
-  const ringX = s1.x + s1.width + 6 * (s1.width / 76);
-  check("a device's connection dots sit on its ring", Math.abs(dot.x + dot.width / 2 - ringX) < 2, `${(dot.x + dot.width / 2).toFixed(1)} vs ${ringX.toFixed(1)}`);
-  await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2);
+  const errors = [];
+  page.on("console", (m) => { if (/\b008\b/.test(m.text())) errors.push(m.text()); });
+  const view = await page.evaluate(() => {
+    const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
+    const b = document.querySelector(".react-flow__pane").getBoundingClientRect();
+    return { k: m.a, x: b.x + m.e, y: b.y + m.f };
+  });
+  const screen = (fx, fy) => ({ x: view.x + fx * view.k, y: view.y + fy * view.k });
+  const ring = (cx, cy, deg, r = 44) => screen(cx + Math.cos((deg * Math.PI) / 180) * r, cy + Math.sin((deg * Math.PI) / 180) * r);
+  const count = () => page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.length);
+  const drawnCount = () => page.evaluate(() => document.querySelectorAll(".react-flow__edge").length);
+  const countBefore = await count();
+  check("every link of the document is drawn after open", (await drawnCount()) === countBefore, `${await drawnCount()} vs ${countBefore}`);
+
+  // ESX 1 is at (240, 640): centre (278, 678). ESX 2 at (380, 640): centre (418, 678).
+  const s1 = { x: 278, y: 678 }, s2 = { x: 418, y: 678 };
+  const start = ring(s1.x, s1.y, 30);
+  await page.mouse.move(start.x - 30, start.y + 30);
+  await page.mouse.move(start.x, start.y, { steps: 4 });
+  await page.waitForTimeout(150);
+  const band = await page.locator('.cv-link-band.is-live[data-node="s1"]').count();
+  check("the device under the pointer shows its ring band", band === 1);
+  const handlesHidden = await page.evaluate(() => [...document.querySelectorAll('.react-flow__node[data-id="s1"] .react-flow__handle')].every((h) => getComputedStyle(h).visibility === "hidden" && getComputedStyle(h).pointerEvents === "none"));
+  check("…and its four handles stay hidden and untouchable", handlesHidden);
+  const bandOnRing = await page.evaluate(() => {
+    const el = document.querySelector('.cv-link-band.is-live[data-node="s1"]');
+    return { rx: Number(el.getAttribute("rx")), cx: Number(el.getAttribute("cx")) };
+  });
+  check("…which sits on the ring, not on four dots", Math.abs(bandOnRing.rx - 42) < 0.6 && Math.abs(bandOnRing.cx - 278) < 0.6, JSON.stringify(bandOnRing));
   await page.mouse.down();
-  // Let go on the middle of the other device, which is where anyone aims.
-  await page.mouse.move(s2.x + s2.width / 2, s2.y + s2.height / 2, { steps: 12 });
+  const end = ring(s2.x, s2.y, 200);
+  await page.mouse.move(end.x, end.y, { steps: 14 });
+  await page.waitForTimeout(120);
+  check("while it is drawn, a line follows the pointer", (await page.locator(".cv-link-ghost").count()) === 1);
+  check("…and the ring it will land on is marked", (await page.locator(".cv-link-snap").count()) === 1);
   await page.mouse.up();
   await page.waitForTimeout(400);
-  const countAfter = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.length);
-  check("a new link let go on the middle of a device connects to it", countAfter === countBefore + 1, `${countBefore} -> ${countAfter}`);
+  check("a link drawn from 30° on one ring to 200° on another is made", (await count()) === countBefore + 1);
+  check("…and the line and the mark are gone", (await page.locator(".cv-link-ghost, .cv-link-snap").count()) === 0);
   const all = await links(page);
   const fresh = all[all.length - 1];
-  check("…and meets both devices on their rings", fresh.startOff < 1.5 && fresh.endOff < 1.5, JSON.stringify([fresh.start, fresh.end]));
+  const deg = (p, c) => (Math.atan2(p[1] - c.y, p[0] - c.x) * 180) / Math.PI;
+  check("…and starts at 30° on the first ring", Math.abs(deg(fresh.start, s1) - 30) < 1 && fresh.startOff < 1.5, JSON.stringify(fresh.start));
+  check("…and ends at 200° on the other", Math.abs(((deg(fresh.end, s2) + 360) % 360) - 200) < 1 && fresh.endOff < 1.5, JSON.stringify(fresh.end));
+  check("…with both ends saved", fresh.anchors[0] !== null && fresh.anchors[1] !== null, JSON.stringify(fresh.anchors));
+  const selected = await page.evaluate(() => window.__cvStore.getState().selectedEdgeId);
+  check("…and the new link is selected", selected === fresh.id, String(selected));
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(300);
+  check("one Undo takes the link away", (await count()) === countBefore, `${await count()}`);
+
+  // Let go on the middle of the other device, which is where anyone aims:
+  // that end is left for the layout to place.
+  const a = ring(s1.x, s1.y, 0);
+  await page.mouse.move(a.x, a.y, { steps: 3 });
+  await page.waitForTimeout(150);
+  await page.mouse.down();
+  const mid = screen(s2.x, s2.y);
+  await page.mouse.move(mid.x, mid.y, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  check("a new link let go on the middle of a device connects to it", (await count()) === countBefore + 1);
+  const all2 = await links(page);
+  const fresh2 = all2[all2.length - 1];
+  check("…and meets both devices on their rings", fresh2.startOff < 1.5 && fresh2.endOff < 1.5, JSON.stringify([fresh2.start, fresh2.end]));
+  check("…with the end let go on the middle left to the layout", fresh2.anchors[1] === null, JSON.stringify(fresh2.anchors));
+
+  // Let go on empty canvas: nothing.
+  const n0 = await count();
+  await page.mouse.move(a.x, a.y, { steps: 3 });
+  await page.waitForTimeout(150);
+  await page.mouse.down();
+  const empty = screen(s1.x + 60, s1.y + 200);
+  await page.mouse.move(empty.x, empty.y, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  check("a new link let go on empty canvas makes nothing", (await count()) === n0);
+  // Let go on its own device: nothing.
+  await page.mouse.move(a.x, a.y, { steps: 3 });
+  await page.waitForTimeout(150);
+  await page.mouse.down();
+  const own = screen(s1.x, s1.y);
+  await page.mouse.move(own.x, own.y, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  check("a new link let go on its own device makes nothing", (await count()) === n0);
+
+  // The drawn links follow the document after a resize and a renamed device.
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    s.onNodesChange([{ type: "dimensions", id: "s2", dimensions: { width: 96, height: 96 }, setAttributes: true, resizing: false }]);
+    s.updateNodeData("s1", { label: "ESX 1 with a much longer name than before" });
+  });
+  await page.waitForTimeout(500);
+  check("after a resize and a renamed device, every link is still drawn", (await drawnCount()) === (await count()), `${await drawnCount()} vs ${await count()}`);
+  check("…and React Flow reported no missing handle", errors.length === 0, errors.join(" | ").slice(0, 300));
   await page.close();
 }
 

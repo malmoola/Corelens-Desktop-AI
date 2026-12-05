@@ -6,15 +6,13 @@ import {
   useReactFlow,
   useStoreApi,
   useStore as useFlowStore,
-  type Connection,
-  type OnConnect,
   getNodesBounds,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 import { EdgeMarkerDefs, nearestFractionOnPath } from './edges/LiveEdge';
 import { allPaths } from './edges/pathRegistry';
-import { STATUS_COLOR_DARK, canvasPalette, statusColors, type Ground } from '../theme';
+import { canvasPalette, statusColors, type Ground } from '../theme';
 import { ContextMenu, submenu, type MenuItem } from './ContextMenu';
 import { FindBox } from './FindBox';
 import { ColourLegend } from './ColourLegend';
@@ -497,70 +495,6 @@ export function Canvas() {
   const presenting = useStore((s) => s.presenting);
   // The page being drawn — this component renders exactly one.
   const pg = activePage(doc);
-
-  const onConnect: OnConnect = useCallback(
-    (c: Connection) => {
-      if (!c.source || !c.target) return;
-      // Loose connections let any side reach any side, which also means a
-      // node can be dropped on itself. A link from a device to itself is
-      // never what someone meant to draw.
-      if (c.source === c.target) return;
-      // A folded group's box stands for several devices and is none of
-      // them: a link to it has nowhere to be kept. Said, not made.
-      if (isCollapsed(c.source) || isCollapsed(c.target)) {
-        useStore.getState().setStatusMessage(t('canvas.linkToFolded'));
-        return;
-      }
-
-      // A line out of a piece of text is a leader, not a cable. Drawing one
-      // from a note and then having to turn off its health, its arrow and its
-      // packet dots by hand is three steps to say something obvious.
-      const annotation = (id: string) => {
-        const n = activePage(useStore.getState().doc).nodes.find((x) => x.id === id);
-        if (!n) return false;
-        if (n.type === 'note') return true;
-        const kind = (n.data as { deviceType?: string }).deviceType;
-        return kind === 'text' || kind === 'callout';
-      };
-      const leader = annotation(c.source) || annotation(c.target);
-      const edge = {
-        id: uid(),
-        source: c.source,
-        target: c.target,
-        sourceHandle: c.sourceHandle ?? null,
-        targetHandle: c.targetHandle ?? null,
-        type: 'live',
-        data: {
-          ...(leader ? { kind: 'leader' as const } : {}),
-          sourcePortLabel: '',
-          targetPortLabel: '',
-          label: '',
-          // A leader to a note is straight on purpose — a curved pointer at a
-          // label is just harder to follow — and it points at nothing, so it
-          // has no direction. A real link between two devices names neither:
-          // `useStore.getState().addEdge` gives it the document's default style, which is
-          // Bezier unless the operator saved something else.
-          ...(leader
-            ? {
-                pathType: 'straight' as const,
-                direction: 'none' as const,
-                width: 2,
-                // A stored default, not a drawn one: what is saved in the
-                // document must not depend on which ground the person who
-                // drew it was using.
-                color: STATUS_COLOR_DARK.unknown,
-              }
-            : {}),
-          enabled: true,
-          maintenance: false,
-          healthRule: leader ? { type: 'manual' } : { type: 'both-endpoints' },
-        },
-      } as unknown as TopoEdge;
-      useStore.getState().addEdge(edge);
-      useStore.getState().select(null, edge.id);
-    },
-    [],
-  );
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -2103,7 +2037,6 @@ export function Canvas() {
         altDown={altDown}
         guidesLive={guidesLive}
         dragHeld={dragHeld}
-        onConnect={onConnect}
         onEdgeDoubleClick={onEdgeDoubleClick}
         onPaneClick={onPaneClick}
         onNodeContextMenu={onNodeContextMenu}

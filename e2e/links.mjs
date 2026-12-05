@@ -330,23 +330,27 @@ const pathEnds = async (edgeId) => {
     made.halo !== null && made.halo.opacity === "1" && Math.abs(Number(made.halo.strokeOpacity) - 0.13) < 0.005, JSON.stringify(made.halo));
   check("a device's connection dots are hidden, not only transparent, and placed without a transform",
     made.handles.length === 4 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
-  // Pointed at, the dots show, each centred on its point of the ring: 6 out
-  // from the middle of each side of the box.
+  // Pointed at, the dots stay hidden and untouchable, and the ring band
+  // shows instead: centred on the device, its stroke reaching 8 px inside
+  // the ring (6 out from the box) and 4 px outside it, on screen.
   const n = made.node;
   await page.mouse.move((n.left + n.right) / 2, (n.top + n.bottom) / 2);
   await page.waitForTimeout(300);
-  const dots = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')].map((h) => {
-    const r = h.getBoundingClientRect();
-    return [h.dataset.handlepos, { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, visibility: getComputedStyle(h).visibility }];
-  })));
-  const k = (await vp()).k;
-  const near = (p, x, y) => p && Math.abs(p.x - x) < 1 && Math.abs(p.y - y) < 1;
+  const pointed = await page.evaluate(() => ({
+    dots: [...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')].map((h) => [getComputedStyle(h).visibility, getComputedStyle(h).pointerEvents]),
+    band: (() => {
+      const el = document.querySelector('.cv-link-band.is-live[data-node="rtr"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, stroke: getComputedStyle(el).strokeWidth };
+    })(),
+  }));
   const cx = (n.left + n.right) / 2, cy = (n.top + n.bottom) / 2;
-  check("pointed at, a device shows its dots, each centred on the ring beside its side",
-    Object.values(dots).every((d) => d.visibility === "visible") &&
-      near(dots.top, cx, n.top - 6 * k) && near(dots.bottom, cx, n.bottom + 6 * k) &&
-      near(dots.left, n.left - 6 * k, cy) && near(dots.right, n.right + 6 * k, cy),
-    JSON.stringify({ dots, node: n, k }));
+  check("pointed at, a device's dots stay hidden and untouchable",
+    pointed.dots.length === 4 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
+  check("…and its ring band shows, centred on it",
+    pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && pointed.band.stroke === "12px",
+    JSON.stringify({ band: pointed.band, cx, cy }));
   await page.mouse.move(5, 5);
   await page.waitForTimeout(200);
 }
