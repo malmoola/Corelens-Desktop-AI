@@ -1,0 +1,6 @@
+# Commits that git blame looks past. GitHub reads this file by itself; in a
+# checkout, run once:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# Format the Rust code with rustfmt's defaults (cargo fmt --all, nothing else).
+831db91ec06775035f7dc77c956baf7dd8174ffa

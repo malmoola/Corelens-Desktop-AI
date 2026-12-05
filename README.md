@@ -786,6 +786,18 @@ signatures and the `latest.json` the app's update check reads. The Linux bundle 
 the AppImage in a container with no WebKit installed are in the workflow,
 switched off.
 
+### Formatting
+
+The Rust code is kept in rustfmt's default style (`rustfmt.toml`). Run
+`cargo fmt --all` before committing; CI runs `cargo fmt --all --check` and
+fails on anything it would change. The commit that first formatted the tree
+is listed in `.git-blame-ignore-revs`, so that `git blame` shows who wrote a
+line rather than who formatted it. Point git at it once in each checkout:
+
+```sh
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 ### Build installers
 
 ```sh
