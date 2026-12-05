@@ -135,3 +135,24 @@ def test_a_fortiswitch_runs_on_the_generic_driver_with_the_catalog_s_prompt():
     assert s.generic
     assert s.conn.comms_prompt_pattern == catalog["session"]["prompt_pattern"]
     assert s._answers_more()
+
+
+def test_a_shell_catalog_with_no_prompt_pattern_waits_for_its_privilege_levels_prompt():
+    # ESXi, a Linux host and Windows name only their level's prompt. The loose
+    # pattern any CLI matches also matches a JSON reply's last line (`...}]`),
+    # so the reply was cut there; the level's pattern is the prompt, as the
+    # Rust session engine takes it. The pass that recognises a device, which
+    # knows no catalog, keeps the loose one.
+    import pathlib
+    import re
+
+    import yaml
+
+    for os_name in ("esxi", "hosts", "windows"):
+        catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / f"resources/catalog/{os_name}.yaml").read_text())
+        s = Session("t", "192.0.2.1", 22, os_name, AUTH, catalog["session"], TIMEOUTS, lambda *a, **k: None)
+        assert s.generic
+        assert s.conn.comms_prompt_pattern == "(?:" + catalog["session"]["privilege_levels"]["exec"]["pattern"] + ")", os_name
+        assert not re.search(s.conn.comms_prompt_pattern, '[{"Name": "vmnic0", "MTU": 9000}]', re.M | re.I), os_name
+    loose = Session("t", "192.0.2.1", 22, "generic", AUTH, {}, TIMEOUTS, lambda *a, **k: None)
+    assert loose.conn.comms_prompt_pattern == r"^.*[>#$%\]]\s*$"

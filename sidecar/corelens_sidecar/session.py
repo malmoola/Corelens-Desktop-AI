@@ -158,6 +158,16 @@ SESSION_STEP = re.compile(
 )
 
 
+def _catalog_prompt(spec: dict) -> Optional[str]:
+    """The prompt a catalog names: its `prompt_pattern`, or else every
+    privilege level's pattern together (a shell's catalog names only its
+    level), or None. As the Rust session engine takes it."""
+    if spec.get("prompt_pattern"):
+        return spec["prompt_pattern"]
+    levels = [lvl.get("pattern") for lvl in (spec.get("privilege_levels") or {}).values() if isinstance(lvl, dict) and lvl.get("pattern")]
+    return "|".join(f"(?:{p})" for p in levels) or None
+
+
 def fingerprint_of(key) -> str:
     """OpenSSH's SHA-256 fingerprint, the form Corelens's host-key store keeps:
     `SHA256:` and the unpadded base64 of the digest of the key blob."""
@@ -266,7 +276,7 @@ class Session:
             # catalog's prompt pattern, or a loose one that matches every CLI.
             # GenericDriver knows no privilege levels, so no auth_secondary.
             del common["auth_secondary"]
-            prompt = (None if self.via else self.spec.get("prompt_pattern")) or r"^.*[>#$%\]]\s*$"
+            prompt = (None if self.via else _catalog_prompt(self.spec)) or r"^.*[>#$%\]]\s*$"
             # A banner whose question waits for an answer (FortiOS) is read
             # before anything is typed: the generic driver's own opening
             # sends a line end to find the prompt, and any key but the
