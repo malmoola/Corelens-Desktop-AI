@@ -41,7 +41,7 @@ import { t } from '../i18n';
 import { readDockPlacements } from '../lib/dockPlacement';
 import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
-import { laidOut, refitZones, standingFree, zoneDeltas } from '../lib/zones';
+import { isZone, laidOut, refitZones, standingFree, zoneDeltas } from '../lib/zones';
 import { isCollapsed } from '../lib/collapse';
 import { alignTo, distribute } from '../lib/alignment';
 import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
@@ -49,6 +49,8 @@ import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayer
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
 import { forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
+import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
+import { ElkStopped, runElk } from '../lib/elkRunner';
 import type { CredentialRule } from '../lib/credentialBindings';
 import { readProfile, withProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import type { IntentRule } from '../lib/intentChecks';
@@ -647,6 +649,8 @@ interface Store {
   recentSamples: Map<string, Sample[]>;
   events: EventRow[];
   statusMessage: string | null;
+  /** A layered (ELK) layout is running in its worker. */
+  elkBusy: boolean;
 
   // --- history
   past: HistoryEntry[];
@@ -725,6 +729,13 @@ interface Store {
    *  deliberately moves things: it is for a topology that arrived without an
    *  arrangement worth keeping. */
   flowLayout: () => { moved: number; tiers: number; locked: number; pinned: number };
+  /** The layered layout from the Eclipse Layout Kernel, run in a worker: on
+   *  the selection when two or more devices are selected, otherwise the
+   *  page. Applied as one undo step when it finishes, unless the page was
+   *  changed meanwhile. */
+  elkLayout: () => Promise<ElkLayoutOutcome>;
+  /** Stops a running ELK layout; nothing is moved. */
+  stopElkLayout: () => void;
   /** Releases the devices somebody moved by hand after an arrangement, so
    *  the next arrangement moves them again. Returns how many there were. */
   unpinMoved: () => number;
@@ -1420,6 +1431,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   pathQuestion: { to: '', app: '', protocol: 'tcp' as const, port: '', vrf: '' },
   whereIsRequest: null,
   statusMessage: null,
+  elkBusy: false,
   panelRequest: null,
   dockFilterRequest: null,
   pendingCrawlResult: null,
@@ -1771,6 +1783,59 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
 }
 
 
+/** The ELK layout running now, so it can be stopped. */
+let elkStop: AbortController | null = null;
+
+/** How an ELK layout ended, for the status line. */
+export interface ElkLayoutOutcome {
+  outcome: 'done' | 'busy' | 'tooMany' | 'stopped' | 'timeout' | 'changed' | 'failed' | 'noRoom';
+  moved: number;
+  tiers: number;
+  locked: number;
+  pinned: number;
+  scope: 'selection' | 'page';
+  sections?: number;
+  sites?: number;
+  limit?: number;
+  count?: number;
+  seconds?: number;
+  error?: string;
+  /** Links crossing in the result, and in what Arrange by layer would have
+   *  made of the same devices. */
+  crossings?: number;
+  layerCrossings?: number;
+  /** ELK's own order crossed more links than Arrange by layer's, and ELK
+   *  run again in that order did better. */
+  reordered?: boolean;
+}
+
+/** Whether two versions of a page have the same nodes in the same places
+ *  and the same links: selecting something does not count as a change. */
+function samePlaces(a: ProjectPage, b: ProjectPage): boolean {
+  if (a === b) return true;
+  if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length) return false;
+  for (let i = 0; i < a.nodes.length; i += 1) {
+    const x = a.nodes[i]!;
+    const y = b.nodes[i]!;
+    if (x.id !== y.id || x.position.x !== y.position.x || x.position.y !== y.position.y || x.width !== y.width || x.height !== y.height) return false;
+    if (x.data !== y.data && (x.data as DeviceNodeData).locked !== (y.data as DeviceNodeData).locked) return false;
+  }
+  for (let i = 0; i < a.edges.length; i += 1) {
+    const x = a.edges[i]!;
+    const y = b.edges[i]!;
+    if (x.id !== y.id || x.source !== y.source || x.target !== y.target) return false;
+  }
+  return true;
+}
+
+/** Whether something of a size, at a place, has its middle inside a box:
+ *  what makes it stand in a section. */
+function standsIn(at: { x: number; y: number }, size: { width: number; height: number }, box: { x: number; y: number; width: number; height: number }): boolean {
+  const cx = at.x + size.width / 2;
+  const cy = at.y + size.height / 2;
+  return cx >= box.x && cx <= box.x + box.width && cy >= box.y && cy <= box.y + box.height;
+}
+
 /** Hierarchy edges for devices that name the switch they hang off.
  *
  * `switchPort` is written as `LAB-CORE-SW1 Gi1/0/11` by a crawl that read the
@@ -2082,6 +2147,7 @@ export const useStore = create<Store>((set, get) => ({
   recentSamples: new Map(),
   events: [],
   statusMessage: null,
+  elkBusy: false,
   presenting: false,
   printing: false,
   panelRequest: null,
@@ -2342,6 +2408,10 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async closeProject() {
+    // A layout still being worked out was for this project's page: stopped
+    // before anything below waits, so its answer cannot land while the
+    // project is being saved and let go.
+    elkStop?.abort();
     // Closing always stops probing first (test cases 14, 15). Now
     // this cannot throw: a stop that met an error is still a stop.
     if (get().session.state !== 'stopped') await get().stopValidation();
@@ -4552,6 +4622,120 @@ export const useStore = create<Store>((set, get) => ({
       return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
     });
     return { moved: moved.size, tiers, locked, pinned };
+  },
+
+  async elkLayout() {
+    if (get().elkBusy) return { outcome: 'busy', moved: 0, tiers: 0, locked: 0, pinned: 0, scope: 'page' };
+    const doc = get().doc;
+    const page = activePage(doc);
+    // What Arrange by layer places, and on the same rule: the selection when
+    // two or more are selected, otherwise the page.
+    const all = laidOut(page.nodes);
+    const selected = all.filter((n) => n.selected);
+    const scope: 'selection' | 'page' = selected.length >= 2 ? 'selection' : 'page';
+    const devices = scope === 'selection' ? selected : all;
+    const base = { moved: 0, tiers: 0, locked: 0, pinned: 0, scope };
+    if (devices.length === 0) return { ...base, outcome: 'done' };
+    if (devices.length > ELK_LIMIT) return { ...base, outcome: 'tooMany', limit: ELK_LIMIT, count: devices.length };
+    const chosen = new Set(devices.map((n) => n.id));
+    const size = (n: TopoNode) => ({ width: n.width ?? n.measured?.width ?? 76, height: n.height ?? n.measured?.height ?? 76 });
+    const zones = page.nodes.filter((n) => isZone(n)).map((n) => ({
+      id: n.id,
+      locked: Boolean((n.data as DeviceNodeData).locked),
+      rect: { x: n.position.x, y: n.position.y, width: n.width ?? n.measured?.width ?? 320, height: n.height ?? n.measured?.height ?? 220 },
+    }));
+    // A section the selection takes only some of is not the selection's to
+    // move or redraw: the devices of it that are selected are laid out, and
+    // it stays as it is.
+    const partial = new Set(
+      scope === 'selection'
+        ? zones.filter((z) => {
+            const held = all.filter((n) => standsIn(n.position, size(n), z.rect));
+            return held.some((n) => chosen.has(n.id)) && held.some((n) => !chosen.has(n.id));
+          }).map((z) => z.id)
+        : [],
+    );
+    const input: ElkLayoutInput = {
+      devices: devices.map((n) => {
+        const d = n.data as DeviceNodeData;
+        return { id: n.id, deviceType: d.deviceType, ...size(n), x: n.position.x, y: n.position.y, locked: d.locked, pinned: d.placedBy === 'hand', site: d.site };
+      }),
+      links: [
+        ...page.edges
+          // A leader points a note at something; it is not a cable.
+          .filter((e) => chosen.has(e.source) && chosen.has(e.target) && (e.data as LinkData | undefined)?.kind !== 'leader')
+          .map((e) => {
+            const l = e.data as LinkData | undefined;
+            return { id: e.id, source: e.source, target: e.target, sourcePort: l?.sourcePortLabel, targetPort: l?.targetPortLabel, direction: l?.direction };
+          }),
+        // The same evidence Arrange by layer reads: what a MAC table says
+        // hangs off which switch.
+        ...hangsOffLinks(devices).map((l, i) => ({ id: `~hangs:${i}`, ...l })),
+      ],
+      sections: zones.map((z) => ({ ...z.rect, id: z.id, locked: z.locked, partial: partial.has(z.id) })),
+      // What a selection leaves out stays, and nothing is put on it.
+      obstacles: scope === 'selection' ? all.filter((n) => !chosen.has(n.id)).map((n) => ({ x: n.position.x, y: n.position.y, ...size(n) })) : [],
+      origin: scope === 'selection'
+        ? { x: Math.min(...devices.map((n) => n.position.x)), y: Math.min(...devices.map((n) => n.position.y)) }
+        : { x: 80, y: 80 },
+    };
+    const stop = new AbortController();
+    elkStop = stop;
+    set({ elkBusy: true });
+    // One time limit for the whole layout, a second run included.
+    const deadline = Date.now() + ELK_TIMEOUT_MS;
+    let arranged;
+    try {
+      arranged = await elkArrangement(input, (graph) => runElk(graph, { signal: stop.signal, timeoutMs: Math.max(0, deadline - Date.now()) }));
+    } catch (err) {
+      if (err instanceof ElkStopped) return { ...base, outcome: err.reason, seconds: Math.round(ELK_TIMEOUT_MS / 1000) };
+      return { ...base, outcome: 'failed', error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (elkStop === stop) elkStop = null;
+      set({ elkBusy: false });
+    }
+    // The page as it was when the layout began, or nothing is applied: a
+    // device moved, added or deleted meanwhile would be put back by an
+    // answer worked out without it.
+    if (get().doc.activePageId !== doc.activePageId || !samePlaces(activePage(get().doc), page)) return { ...base, outcome: 'changed' };
+    const { plan, placed } = arranged;
+    const moved = new Map([...placed.moved].filter(([id, at]) => {
+      const n = devices.find((d) => d.id === id)!;
+      return n.position.x !== at.x || n.position.y !== at.y;
+    }));
+    const kept = {
+      tiers: placed.tiers, locked: placed.locked, pinned: placed.pinned, scope, sections: plan.sections.length, sites: plan.sites.length,
+      crossings: arranged.crossings, layerCrossings: arranged.layerCrossings, reordered: arranged.reordered,
+    };
+    if (moved.size === 0) return { ...kept, moved: 0, outcome: 'done' };
+    // Every device stands in the sections it stood in before, by where its
+    // middle is, or nothing is applied: one that came to stand in another
+    // section would move with it from then on.
+    const frames = refitZones(page.nodes, moved);
+    for (const id of partial) frames.delete(id);
+    const zoneAt = (z: (typeof zones)[number]) => {
+      const f = frames.get(z.id);
+      return f ? { x: f.x, y: f.y, width: f.width, height: f.height } : z.rect;
+    };
+    const holders = (n: TopoNode, at: { x: number; y: number }, rect: (z: (typeof zones)[number]) => typeof zones[number]['rect']) =>
+      zones.filter((z) => standsIn(at, size(n), rect(z))).map((z) => z.id).join('|');
+    if (all.some((n) => holders(n, n.position, (z) => z.rect) !== holders(n, moved.get(n.id) ?? n.position, zoneAt))) {
+      return { ...kept, moved: 0, outcome: 'noRoom' };
+    }
+    get().commit('Layered layout (ELK)');
+    set((state) => {
+      const nodes = activePage(state.doc).nodes.map((n) => {
+        const at = moved.get(n.id);
+        // Signed by the layout, so a later hand move pins the device.
+        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
+      });
+      return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
+    });
+    return { ...kept, moved: moved.size, outcome: 'done' };
+  },
+
+  stopElkLayout() {
+    elkStop?.abort();
   },
 
   unpinMoved() {

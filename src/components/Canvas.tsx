@@ -42,6 +42,7 @@ import { isDesktop } from '../lib/ipc';
 import { t } from '../i18n';
 import { diagnoseArgs } from '../lib/diagnose';
 import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
+import { arrangeWithElk } from './elkArrange';
 import { uid } from '../lib/id';
 import { DEVICE_LABEL } from './icons';
 import { shapeDefaultFields } from '../lib/shapeCatalog';
@@ -1010,6 +1011,10 @@ export function Canvas() {
         label: t('canvasTools.arrangeLayers'),
         onSelect: () => useStore.getState().setStatusMessage(arrangeByLayerMessage(useStore.getState().flowLayout())),
       },
+      {
+        label: t('canvasTools.layoutElk'),
+        onSelect: () => void arrangeWithElk(),
+      },
       ...(['health', 'role', 'subnet', 'tag', 'vlan'] as const)
         .filter((by) => by !== (pg.canvas.colourBy ?? 'health'))
         .map((by) => ({
@@ -1155,6 +1160,7 @@ export function Canvas() {
       { id: 'grid', label: 'Toggle snapping to the grid', hint: 'Ctrl+Shift+G', run: () => s().setGridSnap(!s().doc.gridSnap) },
       { id: 'page', label: 'Add a page', run: () => s().addPage('Page') },
       { id: 'arrange', label: t('canvasTools.arrangeLayers'), run: () => s().setStatusMessage(arrangeByLayerMessage(s().flowLayout())) },
+      { id: 'arrange-elk', label: t('canvasTools.layoutElk'), run: () => void arrangeWithElk() },
       { id: 'start', label: 'Start checks', run: () => void s().startValidation() },
       { id: 'stop', label: 'Stop validation', run: () => void s().stopValidation() },
       { id: 'help', label: 'Keyboard shortcuts', hint: '?', run: () => setHelp(true) },

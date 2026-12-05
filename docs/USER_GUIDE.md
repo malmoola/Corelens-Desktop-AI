@@ -319,9 +319,26 @@ menu releases them. **Lay out radially**, on the Arrange menu, puts the device
 fewest links from everything — usually the core — in the middle with the rest
 in rings. Right-click the canvas for **Lay out as a mesh**, which lets links
 pull and devices push, and **Lay out on a grid**, which puts each device's
-hosts in a block under it, for an MDF or IDF drawing. With two or more devices
-selected, only the selection is laid out. Locked devices stay put, and one undo
-puts everything back.
+hosts in a block under it, for an MDF or IDF drawing. **Layered (ELK)**, on
+the Arrange menu and the canvas's right-click menu, keeps the same tiers but
+lets the Eclipse Layout Kernel order each tier so that fewer links cross: it
+suits a meshed estate, dual-homed access switches and core and distribution
+pairs, better than Arrange by layer's tree. Its result is counted against
+what Arrange by layer would make of the same devices; where ELK's own order
+crosses more links, it is run again keeping Arrange by layer's order in each
+tier, and the status line says so. Drawn sections, and devices that
+name two or more sites, are kept together as boxes. It works in the
+background: the status line says so while it runs, **Stop layout** beside the
+Arrange menu ends it with nothing moved, and it stops by itself after a
+minute. It takes up to 5,000 devices at once; select part of a larger page.
+A locked device, or a locked section with all it holds, stays exactly where
+it is and the rest is placed around it; a section is moved whole and never
+comes to overlap another. With two or more devices selected, only the
+selection is laid out, clear of everything else on the page; a section that
+also holds devices outside the selection keeps its size and place, and if
+the arrangement would take a device out of its section, or into another,
+nothing is moved and the status line says so. One undo puts everything
+back.
 
 **Saved views.** Right-click the canvas and choose **Save this view** to remember
 where you are and how far in, as *View 1*, *View 2* and so on for that page.
