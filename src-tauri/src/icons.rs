@@ -28,6 +28,12 @@ const MAX_ICONS: usize = 2000;
 /// again, and inlined into every device drawn with it: a picture past this
 /// is a photograph, not an icon.
 const MAX_RASTER_BYTES: u64 = 2 * 1024 * 1024;
+/// The widest or tallest a PNG or JPG icon may say it is. Every place that
+/// draws the icon (the palette, each device, the PDF) decodes it to its
+/// full size in pixels, and a file of a few hundred kilobytes can declare
+/// a picture that decodes to gigabytes: the size it declares is checked,
+/// not only its bytes.
+const MAX_RASTER_SIDE: u32 = 4096;
 
 /// The kind of bitmap a file holds, read from its first bytes rather than
 /// trusted from its name.
@@ -105,16 +111,19 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// the palette, the canvas and every export take it exactly as they take a
 /// drawn icon. The picture travels inside as a data URI, which an image
 /// cannot use to reach anything.
-fn raster_svg(bytes: &[u8]) -> Result<String, &'static str> {
+fn raster_svg(bytes: &[u8]) -> Result<String, String> {
     use base64::Engine as _;
     let (kind, size) = if let Some(size) = png_size(bytes) {
         (Raster::Png, size)
     } else if let Some(size) = jpeg_size(bytes) {
         (Raster::Jpeg, size)
     } else {
-        return Err("not a PNG or JPEG picture");
+        return Err("not a PNG or JPEG picture".to_string());
     };
     let (w, h) = size;
+    if w > MAX_RASTER_SIDE || h > MAX_RASTER_SIDE {
+        return Err(format!("{w} × {h} pixels, larger than {MAX_RASTER_SIDE} × {MAX_RASTER_SIDE} for an icon"));
+    }
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}"><image width="{w}" height="{h}" preserveAspectRatio="xMidYMid meet" href="data:{};base64,{data}"/></svg>"#,
@@ -1427,6 +1436,23 @@ mod folder_tests {
         let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
         assert!(lib.icons.is_empty());
         assert!(lib.skipped.iter().any(|s| s.contains("photo.png") && s.contains("larger than")), "{:?}", lib.skipped);
+    }
+
+    /// A small file whose header declares a huge picture would be decoded
+    /// to gigabytes of pixels by every place that draws the icon: refused by
+    /// the size it declares, not only by its bytes.
+    #[test]
+    fn a_picture_whose_header_declares_a_huge_size_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("huge.png"), png(40000, 40000)).unwrap();
+        fs::write(dir.path().join("wide.jpg"), jpeg(65535, 16)).unwrap();
+        fs::write(dir.path().join("fine.png"), png(512, 512)).unwrap();
+        let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
+        let ids: Vec<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["fine"], "skipped {:?}", lib.skipped);
+        for name in ["huge.png", "wide.jpg"] {
+            assert!(lib.skipped.iter().any(|s| s.contains(name) && s.contains("pixels")), "{name}: {:?}", lib.skipped);
+        }
     }
 
     #[test]
