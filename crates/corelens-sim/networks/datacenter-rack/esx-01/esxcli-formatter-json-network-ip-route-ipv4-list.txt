@@ -1,0 +1,1 @@
+[{"Gateway": "10.255.84.1", "Interface": "vmk0", "Netmask": "0.0.0.0", "Network": "default", "Source": "MANUAL"}, {"Gateway": "0.0.0.0", "Interface": "vmk0", "Netmask": "255.255.255.0", "Network": "10.255.84.0", "Source": "MANUAL"}, {"Gateway": "0.0.0.0", "Interface": "vmk1", "Netmask": "255.255.255.0", "Network": "10.84.30.0", "Source": "MANUAL"}]

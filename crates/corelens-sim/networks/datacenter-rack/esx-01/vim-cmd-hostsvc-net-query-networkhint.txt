@@ -1,0 +1,36 @@
+(vim.host.PhysicalNic.NetworkHint) [
+   (vim.host.PhysicalNic.NetworkHint) {
+      device = "vmnic0",
+      subnet = (vim.host.PhysicalNic.NetworkHint.IpNetwork) [
+         (vim.host.PhysicalNic.NetworkHint.IpNetwork) {
+            vlanId = 30,
+            ipSubnet = "10.84.30.1-10.84.30.31"
+         }
+      ],
+      network = <unset>,
+      connectedSwitchPort = (vim.host.PhysicalNic.CdpInfo) null,
+      lldpInfo = (vim.host.PhysicalNic.LldpInfo) {
+         chassisId = "00:02:c9:a8:40:00",
+         portId = "Eth1/1",
+         timeToLive = 120,
+         parameter = (vim.KeyAnyValue) [
+            (vim.KeyAnyValue) {
+               key = "System Name",
+               value = "ONYX-1"
+            },
+            (vim.KeyAnyValue) {
+               key = "Port Description",
+               value = "ESX-01 vmnic0"
+            }
+         ]
+      }
+   },
+   (vim.host.PhysicalNic.NetworkHint) {
+      device = "vmnic1",
+      subnet = (vim.host.PhysicalNic.NetworkHint.IpNetwork) [
+      ],
+      network = <unset>,
+      connectedSwitchPort = (vim.host.PhysicalNic.CdpInfo) null,
+      lldpInfo = (vim.host.PhysicalNic.LldpInfo) null
+   }
+]

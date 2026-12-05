@@ -13,8 +13,29 @@ description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with th
 #            mgmt 10.255.84.12. Its catalog has no session block and no
 #            commands yet: it is recognised and its session opened and
 #            closed, nothing more.
+#   esx-01   ESXi 8.0 U2 with the shell enabled, root's login; vmnic0 on
+#            ONYX-1 Eth1/1; vmk0 10.255.84.21/24 (management), vmk1
+#            10.84.30.21/24 (VLAN 30). Its login notice is ESXi's own.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
 devices:
   - {name: ONYX-1, address: 127.84.1.1, mgmt: 10.255.84.11, platform: onyx, privileged: false}
   - {name: OS10-1, address: 127.84.1.2, mgmt: 10.255.84.12, platform: dell_os10}
+  - name: esx-01
+    address: 127.84.1.3
+    mgmt: 10.255.84.21
+    platform: esxi
+    login: {username: root, password: not-a-real-password}
+    banner: |
+      The time and date of this login have been sent to the system logs.
+
+      WARNING:
+         All commands run on the ESXi shell are logged and may be included in
+         support bundles. Do not provide passwords directly on the command line.
+         Most tools can prompt for secrets or accept them from standard input.
+
+      VMware offers supported, powerful system administration tools.  Please
+      see www.vmware.com/go/sysadmintools for details.
+
+      The ESXi Shell can be disabled by an administrative user. See the
+      vSphere Security documentation for more information.
