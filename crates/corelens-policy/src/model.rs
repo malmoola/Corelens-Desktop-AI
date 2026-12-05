@@ -89,15 +89,18 @@ pub struct Cite {
     pub h12: String,
 }
 
-/// What a run's row carries beside its own columns: the command as sent
-/// and its log line. Not part of the fact, so not hashed.
+/// What a run's row carries beside its own columns: the command as sent,
+/// its log line, and the hash its evidence handle names it by, which a run
+/// read from the database keeps beside the row. Not part of the fact, so
+/// not hashed and not a setting of the rule.
 const CMD: &str = "_cmd";
 const SEQ: &str = "_seq";
+const HASH: &str = "_h";
 
 impl Cite {
     pub fn of(device: &str, table: &str, r: &Row) -> Cite {
         let columns: serde_json::Map<String, Value> = r.columns.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
-        let extra: serde_json::Map<String, Value> = r.extra.iter().filter(|(k, _)| k.as_str() != SEQ).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let extra: serde_json::Map<String, Value> = r.extra.iter().filter(|(k, _)| k.as_str() != SEQ && k.as_str() != HASH).map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut text = String::new();
         canonical(&serde_json::json!({ "columns": columns, "extra": extra }), &mut text);
         let h12 = Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
@@ -686,7 +689,7 @@ impl PolicySet {
             };
             let lower = v.to_ascii_lowercase();
             let neutral = match (self.vendor, k.as_str()) {
-                (_, SEQ) | (_, "q_origin_key") | (_, "uuid") | (_, "policyid") | (_, "name") => true,
+                (_, SEQ) | (_, HASH) | (_, "q_origin_key") | (_, "uuid") | (_, "policyid") | (_, "name") => true,
                 (Vendor::Asa, "text") => {
                     if v.split_whitespace().any(|t| t == "log") {
                         log = Some("log".into());
@@ -1092,6 +1095,19 @@ mod tests {
         assert_eq!(c.h12, want);
         assert_eq!((c.command.as_deref(), c.seq), (Some("show x"), Some(7)));
         assert_eq!(c.handle("run-1"), format!("ev:run-1/fw-1/7/fw_policy/{want}"));
+    }
+
+    #[test]
+    fn the_hash_a_run_keeps_beside_a_row_is_neither_hashed_nor_a_setting() {
+        let plain = row("show_firewall_policy", &[("seq", "1"), ("src_zones", "lan"), ("dst_zones", "wan1"), ("src_addr", "all"), ("dst_addr", "all"), ("services", "ALL"), ("action", "accept")], serde_json::json!({"_seq": 3}));
+        let mut kept = plain.clone();
+        let h = Cite::of("fgt", "fw_policy", &plain).h12;
+        kept.extra.insert(HASH.into(), Value::String(h.clone()));
+        assert_eq!(Cite::of("fgt", "fw_policy", &kept).h12, h);
+        let d = DeviceIn { device_id: "fgt".into(), os: Some("fortios".into()), tables: [("fw_policy".to_string(), vec![kept])].into(), ..Default::default() };
+        let set = PolicySet::read(&d);
+        assert!(set.rules[0].attributes.is_empty(), "{:?}", set.rules[0].attributes);
+        assert_eq!(set.rules[0].cite.h12, h);
     }
 
     #[test]

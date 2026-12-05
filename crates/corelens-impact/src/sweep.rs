@@ -161,7 +161,8 @@ struct Marks<'a> {
 impl<'a> Marks<'a> {
     fn of(net: &'a Net, down: &Down) -> Marks<'a> {
         let devices = down.devices.iter().filter_map(|d| net.find_box(d)).collect();
-        let links = down.links.iter().filter_map(|l| net.find_box(&l.device).map(|b| (b, port_key(&l.interface)))).collect();
+        // A port by every name it goes by: an ASA's routes name it by its `nameif`.
+        let links = down.links.iter().filter_map(|l| net.find_box(&l.device).map(|b| net.boxes[b].port_keys(&l.interface).into_iter().map(move |k| (b, k)))).flatten().collect();
         Marks { net, devices, links }
     }
 

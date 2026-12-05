@@ -456,6 +456,21 @@ impl Box_ {
         self.stp_blocked.iter().any(|(inst, p)| p == &k && (inst.is_none() || vlan.is_none() || inst.as_deref() == vlan))
     }
 
+    /// Every key one port goes by on this box: its own, and on an ASA both
+    /// the interface and its `nameif`, since the routes and ARP entries
+    /// name the port by its `nameif` and the interface table by its name.
+    pub fn port_keys(&self, port: &str) -> BTreeSet<String> {
+        let k = key(port);
+        let mut out = BTreeSet::from([k.clone()]);
+        for (zone, ports) in self.zones.iter().filter(|(z, _)| self.security.contains_key(*z)) {
+            if key(zone) == k || ports.contains(&k) {
+                out.insert(key(zone));
+                out.extend(ports.iter().cloned());
+            }
+        }
+        out
+    }
+
     /// The zones an interface is in, and the interface's own name — FortiOS
     /// writes interfaces where other vendors write zones.
     pub fn zones_of(&self, iface: Option<&str>) -> Vec<String> {
@@ -1106,6 +1121,20 @@ fn expand_policies(b: &mut Box_) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_asa_port_goes_by_its_interface_and_its_nameif() {
+        let mut b = Box_::default();
+        b.zones.insert("dmz".into(), [key("GigabitEthernet1/3"), key("dmz")].into());
+        b.security.insert("dmz".into(), 50);
+        // A FortiOS zone of two ports is no other name of either.
+        b.zones.insert("lan".into(), [key("port2"), key("port3")].into());
+        let dmz: BTreeSet<String> = [key("GigabitEthernet1/3"), key("dmz")].into();
+        assert_eq!(b.port_keys("Gi1/3"), dmz);
+        assert_eq!(b.port_keys("dmz"), dmz);
+        assert_eq!(b.port_keys("port2"), [key("port2")].into());
+        assert_eq!(b.port_keys("lan"), [key("lan")].into());
+    }
 
     #[test]
     fn prefixes_in_every_spelling() {

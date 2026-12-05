@@ -388,7 +388,18 @@ impl<'a> Over<'a> {
     /// How many rows of `table` meet every condition, against `count`.
     fn fact(&self, table: &str, conditions: &[Condition], count: Count, scope: &[usize], named: bool) -> (Verdict, Vec<Gap>) {
         let table = table.trim().strip_prefix("d_").unwrap_or(table.trim());
-        let gaps = self.gaps(scope, &[table]);
+        // A count reads the table itself: a device holding none of its
+        // rows is a gap even where another table says what this one would
+        // (a switchport's settings stand in for the trunk table only for
+        // the kinds that read the port).
+        let gaps: Vec<Gap> = scope
+            .iter()
+            .filter(|&&i| self.run.devices[i].rows(table).is_empty())
+            .map(|&i| {
+                let d = &self.run.devices[i];
+                Gap { device: d.device_id.clone(), name: self.names[i].clone(), table: table.to_string(), coverage: self.run.coverage_of(&d.device_id, table) }
+            })
+            .collect();
         let held: Vec<usize> = scope.iter().copied().filter(|&i| !self.run.devices[i].rows(table).is_empty()).collect();
         if held.is_empty() {
             return (unjudged(format!("No device in scope holds a row of {table} in this run."), gaps), Vec::new());
