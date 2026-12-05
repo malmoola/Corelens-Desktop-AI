@@ -1351,6 +1351,9 @@ mod tests {
         ];
         // Every file under these is compiled only into test builds.
         const TEST_DIRS: &[&str] = &["live_tests"];
+        // A method chain wrapped over several lines (`hub.investigations`
+        // then `.decide(` on the next) is read as one line.
+        let chain = regex::Regex::new(r"\n[ \t]*\.").unwrap();
         let mut out = Vec::new();
         let mut dirs = vec![std::path::PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1371,8 +1374,19 @@ mod tests {
                 if !name.ends_with(".rs") || TEST_FILES.contains(&name.as_str()) {
                     continue;
                 }
-                let text = crate::source_scan::read(&p);
-                let mut cut = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
+                let text = chain
+                    .replace_all(&crate::source_scan::read(&p), ".")
+                    .into_owned();
+                // Cut before the test module written in the file. A
+                // `#[cfg(test)] mod tests;` declaration is not a cut: its
+                // module is a file of its own, left out above, and the
+                // shipped code around the declaration is read.
+                const TEST_MODULE: &str = "#[cfg(test)]\nmod tests";
+                let mut cut = text
+                    .match_indices(TEST_MODULE)
+                    .map(|(i, _)| i)
+                    .find(|&i| !text[i + TEST_MODULE.len()..].starts_with(';'))
+                    .unwrap_or(text.len());
                 if name == "investigations.rs" {
                     cut = cut.min(
                         text.find("/// The id of the investigation the shared test fixture")

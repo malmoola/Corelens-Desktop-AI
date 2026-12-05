@@ -1985,36 +1985,9 @@ mod lock_order_tests {
         let mut wrong = Vec::new();
         let mut both = 0;
         for (file, source) in sources {
-            // (name of the guard, depth of the block it lives in)
-            let mut held: Vec<(String, i32)> = Vec::new();
-            let mut depth = 0i32;
-            for (number, line) in source.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                if code.contains("vault_key.lock()") && !code.contains("fn the_vault_is_locked") {
-                    if !held.is_empty() {
-                        wrong.push(format!(
-                            "{file}:{}: the vault is locked while `{}` holds the database",
-                            number + 1,
-                            held[0].0
-                        ));
-                    }
-                    both += 1;
-                }
-                if let Some(rest) = code.trim_start().strip_prefix("let ") {
-                    if code.contains(".db.lock()") && code.trim_end().ends_with(';') {
-                        let name = rest
-                            .trim_start_matches("mut ")
-                            .split([' ', ':', '='])
-                            .next()
-                            .unwrap_or("")
-                            .to_string();
-                        held.push((name, depth));
-                    }
-                }
-                held.retain(|(name, _)| !code.contains(&format!("drop({name})")));
-                depth += code.matches('{').count() as i32 - code.matches('}').count() as i32;
-                held.retain(|(_, at)| *at <= depth);
-            }
+            let reading = read(file, source);
+            both += reading.vault;
+            wrong.extend(reading.wrong);
         }
         assert!(
             both > 5,
@@ -2023,30 +1996,149 @@ mod lock_order_tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// The reading above does catch the thing it is for.
+    /// What the reading finds in one file: how many places lock the vault,
+    /// the database guards it saw bound, and every vault lock taken while
+    /// one of those was held.
+    struct Reading {
+        vault: usize,
+        guards: Vec<String>,
+        wrong: Vec<String>,
+    }
+
+    fn read(file: &str, source: &str) -> Reading {
+        let mut reading = Reading {
+            vault: 0,
+            guards: Vec::new(),
+            wrong: Vec::new(),
+        };
+        // (name of the guard, depth of the block it lives in)
+        let mut held: Vec<(String, i32)> = Vec::new();
+        let mut depth = 0i32;
+        for (number, code) in statements(source) {
+            if code.contains("vault_key.lock()") && !code.contains("fn the_vault_is_locked") {
+                if !held.is_empty() {
+                    reading.wrong.push(format!(
+                        "{file}:{}: the vault is locked while `{}` holds the database",
+                        number + 1,
+                        held[0].0
+                    ));
+                }
+                reading.vault += 1;
+            }
+            if let Some(rest) = code.strip_prefix("let ") {
+                if code.contains(".db.lock()") && code.ends_with(';') {
+                    let name = rest
+                        .trim_start_matches("mut ")
+                        .split([' ', ':', '='])
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    reading.guards.push(name.clone());
+                    held.push((name, depth));
+                }
+            }
+            held.retain(|(name, _)| !code.contains(&format!("drop({name})")));
+            depth += code.matches('{').count() as i32 - code.matches('}').count() as i32;
+            held.retain(|(_, at)| *at <= depth);
+        }
+        reading
+    }
+
+    /// The source as the statements the reading works on, each with the
+    /// number of the line it starts on, its comments left out. rustfmt
+    /// wraps a statement over several lines where it is long, and the
+    /// reading looks for a guard's `let`, the lock and the `;` in one
+    /// statement, so the wrapped pieces are joined again: a method chain
+    /// continued on the next line (`state` / `.db` / `.lock()`), the
+    /// arguments of a call or the items of a list until its bracket closes,
+    /// a value wrapped after its `=`, a `let ... else {` up to the `};` that
+    /// ends it, and a block opened at the end of a line that holds no
+    /// statement of its own (a closure rustfmt gave braces to). A block
+    /// that does hold statements (an `async` body, a closure of several
+    /// lines) is not joined: the statements inside it are read one by one.
+    fn statements(source: &str) -> Vec<(usize, String)> {
+        // Written so that no line of this file holds an unmatched brace or
+        // bracket: the reading counts them in this file too.
+        let braces = |s: &str| s.matches('{').count() as i32 - s.matches('}').count() as i32;
+        let brackets =
+            |s: &str| s.matches(['(', '[']).count() as i32 - s.matches([')', ']']).count() as i32;
+        let lines: Vec<&str> = source
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or("").trim())
+            .collect();
+        // The line that closes a block opened on line `at`, where no line
+        // inside the block ends a statement.
+        let expression_block_end = |at: usize| {
+            let mut depth = 1;
+            for (n, line) in lines.iter().enumerate().skip(at + 1) {
+                depth += braces(line);
+                if depth <= 0 {
+                    return Some(n);
+                }
+                if line.ends_with(';') {
+                    return None;
+                }
+            }
+            None
+        };
+        let mut out: Vec<(usize, String)> = Vec::new();
+        let mut join_through = None;
+        for (number, &code) in lines.iter().enumerate() {
+            let chained = code.starts_with('.') || code.starts_with('?');
+            if let Some((_, last)) = out.last_mut() {
+                let let_else =
+                    last.starts_with("let ") && last.contains(" else \x7b") && braces(last) > 0;
+                let in_call = brackets(last) > 0 && !last.ends_with('\x7b');
+                let in_block = join_through.is_some_and(|end| number <= end);
+                if chained || in_call || in_block || last.ends_with('=') || let_else {
+                    if !chained && !code.is_empty() {
+                        last.push(' ');
+                    }
+                    last.push_str(code);
+                } else {
+                    out.push((number, code.to_string()));
+                }
+            } else {
+                out.push((number, code.to_string()));
+            }
+            if code.ends_with('\x7b') && !join_through.is_some_and(|end| number < end) {
+                join_through = expression_block_end(number);
+            }
+        }
+        out
+    }
+
+    /// The reading above does catch the thing it is for, in source laid
+    /// out by hand and in source as rustfmt lays it out.
     #[test]
     fn the_reading_sees_a_database_guard_still_held() {
-        let held_at = |source: &str| {
-            let mut held: Vec<i32> = Vec::new();
-            let mut depth = 0i32;
-            let mut found = false;
-            for line in source.lines() {
-                if line.contains("vault_key.lock()") && !held.is_empty() {
-                    found = true;
-                }
-                if line.trim_start().starts_with("let ")
-                    && line.contains(".db.lock()")
-                    && line.trim_end().ends_with(';')
-                {
-                    held.push(depth);
-                }
-                depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-                held.retain(|at| *at <= depth);
-            }
-            found
-        };
+        let held_at = |source: &str| !read("f.rs", source).wrong.is_empty();
         assert!(held_at("fn f() {\n    let conn = state.db.lock().unwrap();\n    let key = state.vault_key.lock().unwrap();\n}\n"));
         assert!(!held_at("fn f() {\n    let row = {\n        let conn = state.db.lock().unwrap();\n        read(&conn)\n    };\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        // A guard's chain wrapped one call per line.
+        assert!(held_at("fn f() {\n    let conn = state\n        .db\n        .lock()\n        .map_err(|_| \"busy\".to_string())?;\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        // The vault's lock wrapped the same way.
+        assert!(held_at("fn f() {\n    let conn = state.db.lock().unwrap();\n    let key = host\n        .state\n        .vault_key\n        .lock()\n        .unwrap();\n}\n"));
+        // A value wrapped after its `=`.
+        assert!(held_at("fn f() {\n    let conn =\n        state.db.lock().map_err(|_| Unsigned::Failed(\"the database\".into()))?;\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        // A guard bound with `let ... else`, its `else` on lines of its own.
+        assert!(held_at("fn f() {\n    let Ok(conn) = state.db.lock() else {\n        return;\n    };\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        // A closure rustfmt gave braces to is still one statement.
+        assert_eq!(read("f.rs", "fn f() {\n    let load = || {\n        state\n            .db\n            .lock()\n            .ok()\n    };\n}\n").guards, ["load"]);
+        // A block opened at the end of a line is read statement by statement.
+        assert!(held_at("fn f() {\n    tokio::spawn(async move {\n        let conn = state.db.lock().unwrap();\n        let key = state.vault_key.lock().unwrap();\n    });\n}\n"));
+        // So is a block opened after an `else`.
+        assert!(held_at("fn f() {\n    let known = if again {\n        Default::default()\n    } else {\n        let conn = state.db.lock().unwrap();\n        let key = state.vault_key.lock().unwrap();\n        read(&conn)\n    };\n}\n"));
+        // Dropped before the vault is locked, a wrapped guard is no longer held.
+        assert!(!held_at("fn f() {\n    let conn = state\n        .db\n        .lock()\n        .unwrap();\n    drop(conn);\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        assert_eq!(
+            read(
+                "f.rs",
+                "fn f() {\n    let Ok(conn) = state.db.lock() else {\n        return;\n    };\n}\n"
+            )
+            .guards,
+            ["Ok(conn)"]
+        );
     }
 }
 
@@ -3231,9 +3323,12 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        assert!(code.contains(
+        // Read without whitespace: rustfmt puts each parameter on a line
+        // of its own.
+        let squeezed = |s: &str| s.split_whitespace().collect::<String>();
+        assert!(squeezed(code).contains(&squeezed(
             "pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String,"
-        ));
+        )));
     }
 
     /// The count of a workspace's logins is only a number, and is answered

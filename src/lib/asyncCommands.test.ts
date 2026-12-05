@@ -18,8 +18,8 @@ import { readText } from './sourceText.fixture';
 
 const root = new URL('../../src-tauri/src/', import.meta.url);
 
-/** Things a command body does that belong off the UI thread. */
-const BLOCKING = /state\.db\.lock\(|std::fs::|\bdb::|crate::db\b|read_to_string|Command::new|\.output\(\)|shapeconv::|icons::|visio|drawio|spreadsheet::|pdf::|walkfile|nmap_import|keychain::/;
+/** Things a command body does that belong off the UI thread. A chain rustfmt wraps (`state` / `.db` / `.lock()`) is matched too. */
+const BLOCKING = /state\s*\.db\s*\.lock\(|std::fs::|\bdb::|crate::db\b|read_to_string|Command::new|\.output\(\)|shapeconv::|icons::|visio|drawio|spreadsheet::|pdf::|walkfile|nmap_import|keychain::/;
 
 interface Command {
   file: string;
