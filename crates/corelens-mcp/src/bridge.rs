@@ -35,7 +35,7 @@ pub const CALL_LIMIT: Duration = Duration::from_secs(120);
 /// longest wait Settings allows, plus the change itself.
 pub const LONG_CALL_LIMIT: Duration = Duration::from_secs(75 * 60);
 
-pub const NOT_LISTENING: &str = "Corelens Desktop AI is not running, or \"Let Claude use Corelens\" is off in its Settings → AI. \
+pub const NOT_LISTENING: &str = "Corelens Desktop AI is not running, or \"Let AI assistants use Corelens\" is off in its Settings → AI (on the start screen). \
 Start the app, open the customer's project, switch it on, and try again.";
 pub const LOCAL_ONLY: &str = "Local-only mode is on in Corelens Desktop AI, for every workspace or for the workspace of the project open in it, \
 so its AI bridge is off and refuses every tool call: nothing Corelens holds reaches an outside assistant while it is. To use the bridge, \
@@ -246,8 +246,8 @@ async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> std
 /// build: its tool list is not the window's.
 pub const STALE_PROXY: &str = "Warning: the Corelens MCP server this client started (corelens-desktop-ai --mcp) is not from the same build as the Corelens window, \
 so the tools this client was given are not the window's - it may have no propose_config_change, propose_save_config or get_change_status. \
-Tell the engineer: in Corelens, Settings → AI → Let Claude use Corelens, copy the setup command again and run it (it names this installation's \
-executable), then restart the client or reconnect it (/mcp in Claude Code).";
+Tell the engineer: in Corelens, Settings → AI → Let AI assistants use Corelens, copy the setup command again and run it (it names this installation's \
+executable), then restart the client or reconnect its MCP servers.";
 
 /// The proxy's half of one call on an open stream.
 pub async fn call_over<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8], tool: &str, arguments: Value, client: Option<&str>) -> Outcome {
@@ -525,6 +525,30 @@ mod tests {
     fn refusals_name_the_workspace_switch() {
         for text in [LOCAL_ONLY, NOT_ALLOWED, STATUS_NOT_ALLOWED] {
             assert!(text.contains("This workspace"), "{text}");
+        }
+    }
+
+    /// The bridge's own switch, as the English catalogue labels it.
+    fn bridge_switch_label() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/i18n/en.ts");
+        let source = std::fs::read_to_string(&path).expect("the English catalogue").replace("\r\n", "\n");
+        let line = source
+            .lines()
+            .find(|l| l.trim_start().starts_with("'ai.enable':"))
+            .expect("the bridge switch's key in the catalogue");
+        let value = line.split_once(':').unwrap().1.trim().trim_end_matches(',');
+        value.trim_matches('\'').to_string()
+    }
+
+    /// Text that sends the engineer to the bridge's switch names it by its
+    /// label in the app, and names no particular assistant.
+    #[test]
+    fn texts_name_the_bridge_switch_as_the_app_labels_it() {
+        let label = bridge_switch_label();
+        assert!(label.starts_with("Let ") && !label.is_empty(), "{label}");
+        for text in [NOT_LISTENING, STALE_PROXY] {
+            assert!(text.contains(&label), "{text} should name \"{label}\"");
+            assert!(!text.contains("Claude"), "{text}");
         }
     }
 
