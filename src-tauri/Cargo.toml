@@ -147,3 +147,6 @@ proptest = "1"
 # that it contains the right substrings. Was exactly this: a tag-count
 # bug that a substring check would not have caught.
 roxmltree = "0.20"
+# A syslog server with a small receive buffer, so a connection to it
+# fills after little.
+socket2 = "0.6"

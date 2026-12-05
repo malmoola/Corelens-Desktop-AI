@@ -58,12 +58,12 @@ struct Server {
 
 impl Server {
     fn start(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>) -> Server {
-        Server::start_slow(port, tls, got, Duration::ZERO)
+        Server::start_held(port, tls, got, None)
     }
 
-    /// A server that waits `delay` after accepting a connection before it
-    /// answers on it: over TLS, before the handshake.
-    fn start_slow(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>, delay: Duration) -> Server {
+    /// A server that, after accepting a connection, waits while `held` is
+    /// set before it answers on it: over TLS, before the handshake.
+    fn start_held(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>, held: Option<Arc<AtomicBool>>) -> Server {
         let deadline = Instant::now() + Duration::from_secs(10);
         let listener = loop {
             match TcpListener::bind(("127.0.0.1", port)) {
@@ -82,7 +82,9 @@ impl Server {
                 match listener.accept() {
                     Ok((sock, _)) => {
                         *c.lock().unwrap() += 1;
-                        std::thread::sleep(delay);
+                        while held.as_ref().is_some_and(|h| h.load(Ordering::SeqCst)) && !s.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                         sock.set_nonblocking(false).unwrap();
                         sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
                         match &t {
@@ -126,6 +128,16 @@ impl Server {
         // And a moment more, so one too many would be seen.
         std::thread::sleep(Duration::from_millis(50));
         self.received()
+    }
+
+    /// Waits until a connection has been accepted: the worker is then
+    /// opening it, held until the server is released.
+    fn wait_for_connection(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while *self.connections.lock().unwrap() == 0 {
+            assert!(Instant::now() < deadline, "the worker never dialled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -503,7 +515,8 @@ fn nothing_is_dialled_while_it_is_off() {
 fn turning_it_off_while_the_connection_opens_sends_nothing() {
     let state = state();
     let (ca, tls) = authority("Example syslog CA");
-    let server = Server::start_slow(0, Some(tls), Default::default(), Duration::from_millis(800));
+    let held = Arc::new(AtomicBool::new(true));
+    let server = Server::start_held(0, Some(tls), Default::default(), Some(held.clone()));
     turn_on_to(&state, server.port, "tls", Some(&ca));
     std::thread::scope(|s| {
         let pumping = s.spawn(|| {
@@ -511,9 +524,11 @@ fn turning_it_off_while_the_connection_opens_sends_nothing() {
             let sent = pump(&state, P, &mut links);
             (sent, links.0.is_empty())
         });
-        std::thread::sleep(Duration::from_millis(300));
+        server.wait_for_connection();
         let off = set(&state, P, false, None, None, None, None).unwrap();
         assert!(!off.enabled, "{off:?}");
+        assert!(!pumping.is_finished(), "the connection is still being opened");
+        held.store(false, Ordering::SeqCst);
         let (sent, closed) = pumping.join().unwrap();
         assert_eq!(sent.unwrap(), 0);
         assert!(closed, "the connection is closed");
@@ -527,16 +542,19 @@ fn turning_it_off_while_the_connection_opens_sends_nothing() {
 fn a_body_erased_while_the_connection_opens_goes_as_erased() {
     let state = state();
     let (ca, tls) = authority("Example syslog CA");
-    let server = Server::start_slow(0, Some(tls), Default::default(), Duration::from_millis(800));
+    let held = Arc::new(AtomicBool::new(true));
+    let server = Server::start_held(0, Some(tls), Default::default(), Some(held.clone()));
     turn_on_to(&state, server.port, "tls", Some(&ca));
     let first = head_seq(&state);
     std::thread::scope(|s| {
         let pumping = s.spawn(|| pump(&state, P, &mut Links::default()));
-        std::thread::sleep(Duration::from_millis(300));
+        server.wait_for_connection();
         {
             let conn = state.db.lock().unwrap();
             ledger::erase(&conn, &ledger::project_chain(P), first, first, "held a secret", 5, "test").unwrap();
         }
+        assert!(!pumping.is_finished(), "the connection is still being opened");
+        held.store(false, Ordering::SeqCst);
         assert_eq!(pumping.join().unwrap().unwrap(), 2, "the record, and the record of erasing it");
     });
     let got = server.wait_for(2);
@@ -909,9 +927,16 @@ fn a_message_is_written_within_its_time_or_not_at_all() {
 }
 
 /// A server that accepts and reads nothing until told to, then reads every
-/// frame it is sent.
+/// frame it is sent. Its receive buffer is made as small as the system
+/// allows before the connection is accepted, so the connection fills after
+/// little more than one record whatever the system's loopback would hold.
 fn held_server(go: Arc<AtomicBool>, got: Arc<Mutex<Vec<Got>>>, stop: Arc<AtomicBool>) -> (u16, JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+    socket.listen(1).unwrap();
+    let listener: TcpListener = socket.into();
     let port = listener.local_addr().unwrap().port();
     let thread = std::thread::spawn(move || {
         let (sock, _) = listener.accept().unwrap();
@@ -924,6 +949,26 @@ fn held_server(go: Arc<AtomicBool>, got: Arc<Mutex<Vec<Got>>>, stop: Arc<AtomicB
     (port, thread)
 }
 
+/// Waits until the worker writing to `port` is held inside one write: a
+/// record begun and not finished, and no other begun, for `still`. Returns
+/// how many records it had begun, the held one included.
+fn held_in_a_write(port: u16, still: Duration, finished: impl Fn() -> bool) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = writing::to(port);
+    let mut since = Instant::now();
+    loop {
+        assert!(!finished(), "the worker finished: the connection never filled");
+        let now = writing::to(port);
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        } else if now.1 && since.elapsed() >= still {
+            return now.0;
+        }
+        assert!(Instant::now() < deadline, "the worker was never held inside a write: {now:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Local only coming on waits for a record already being written, and
 /// once the change is saved nothing more is written: no record checked
 /// before it leaves after it.
@@ -934,18 +979,17 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
     let (go, stop, got) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
     let (port, server) = held_server(go.clone(), got.clone(), stop.clone());
     turn_on_to(&state, port, "tcp", None);
-    // More than the connection holds while the server reads nothing. Windows
-    // buffers several megabytes on a loopback connection, far more than
-    // Linux, so the records add up to well beyond that.
+    // More than the connection holds while the server reads nothing, even
+    // where the system will not make the buffers small.
     let pad = "x".repeat(60_000);
     for n in 0..600 {
         ledger::note(&state, &Secrets::default(), Some(P), "note", "test", json!({ "n": n, "pad": pad })).unwrap();
     }
     std::thread::scope(|s| {
         let pumping = s.spawn(|| pump(&state, P, &mut Links::default()));
-        // The pump is now stuck writing a record it checked under local only off.
-        std::thread::sleep(Duration::from_millis(1500));
-        assert!(!pumping.is_finished(), "the connection filled");
+        // The worker is now stuck writing a record it checked under local
+        // only off.
+        let held = held_in_a_write(port, Duration::from_secs(1), || pumping.is_finished());
         let saved = Arc::new(AtomicBool::new(false));
         let saving = {
             let saved = saved.clone();
@@ -956,14 +1000,27 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
                 state.db.lock().unwrap().query_row("SELECT sent_seq FROM syslog_forward WHERE project_id = ?1", [P], |r| r.get::<_, i64>(0)).unwrap()
             })
         };
-        std::thread::sleep(Duration::from_millis(500));
+        // As long as that record is still being written, the save waits.
+        let watched = Instant::now();
+        while watched.elapsed() < Duration::from_millis(500) {
+            let done = saved.load(Ordering::SeqCst);
+            assert!(!(done && writing::to(port) == (held, true)), "local only is not saved while a record checked before it is still being written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(writing::to(port), (held, true), "the record is still being written");
         assert!(!saved.load(Ordering::SeqCst), "local only is not saved while a record checked before it is still being written");
         go.store(true, Ordering::SeqCst);
         let sent_when_saved = saving.join().unwrap();
         let refused = pumping.join().unwrap().unwrap_err();
         assert!(refused.contains("Local only"), "{refused}");
-        // Everything that ever leaves was handed over before the save.
-        std::thread::sleep(Duration::from_millis(500));
+        // The worker has closed the connection: once the server has read to
+        // its end, it holds everything that ever left, and all of it was
+        // handed over before the save.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.is_finished() {
+            assert!(Instant::now() < deadline, "the server never saw the connection end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let received = seqs(&got.lock().unwrap());
         assert!(received.iter().all(|s| *s <= sent_when_saved), "sent after local only was saved: {received:?} beyond {sent_when_saved}");
         assert!(!status_of(&state).enabled);
