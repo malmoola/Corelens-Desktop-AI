@@ -31,6 +31,7 @@ struct Executables {
     /// Runs the fake sidecar with the script and contexts in its working folder.
     wrapper: PathBuf,
     /// An interpreter that cannot load its shared library and exits at once.
+    #[cfg_attr(windows, allow(dead_code))]
     dies_at_start: PathBuf,
 }
 
