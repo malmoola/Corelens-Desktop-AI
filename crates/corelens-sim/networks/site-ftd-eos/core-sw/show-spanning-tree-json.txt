@@ -1,0 +1,59 @@
+{
+  "spanningTreeInstances": {
+    "MST0": {
+      "protocol": "mstp",
+      "bridge": {
+        "priority": 4096,
+        "systemIdExtension": 0,
+        "macAddress": "00:1c:73:00:0a:01",
+        "helloTime": 2.0,
+        "maxAge": 20,
+        "forwardDelay": 15
+      },
+      "rootBridge": {
+        "priority": 4096,
+        "systemIdExtension": 0,
+        "macAddress": "00:1c:73:00:0a:01",
+        "helloTime": 2.0,
+        "maxAge": 20,
+        "forwardDelay": 15
+      },
+      "interfaces": {
+        "Port-Channel1": {
+          "state": "forwarding",
+          "role": "designated",
+          "priority": 128,
+          "portNumber": 2001,
+          "cost": 1000,
+          "isEdgePort": false,
+          "inconsistentFeatures": {},
+          "linkType": "p2p",
+          "boundaryType": "none"
+        },
+        "Ethernet3": {
+          "state": "forwarding",
+          "role": "designated",
+          "priority": 128,
+          "portNumber": 3,
+          "cost": 2000,
+          "isEdgePort": true,
+          "inconsistentFeatures": {},
+          "linkType": "p2p",
+          "boundaryType": "none"
+        },
+        "Ethernet4": {
+          "state": "forwarding",
+          "role": "designated",
+          "priority": 128,
+          "portNumber": 4,
+          "cost": 2000,
+          "isEdgePort": true,
+          "inconsistentFeatures": {},
+          "linkType": "p2p",
+          "boundaryType": "none"
+        }
+      }
+    }
+  },
+  "spanningTreeVlanInstances": {}
+}

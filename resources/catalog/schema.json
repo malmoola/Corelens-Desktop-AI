@@ -105,7 +105,22 @@
         "login": { "type": "object" },
         "structured": { "type": "object" },
         "ansi": { "type": "object" },
-        "strip_context_lines": { "type": "object" }
+        "strip_context_lines": { "type": "object" },
+        "variants": {
+          "type": "array",
+          "description": "Other forms of the OS whose command line differs (an FTD under the ASA catalog): the first whose `when` matches the device's answer to the fingerprint probe is opened as `os` with its own `session` and runs this catalog's commands.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["when", "os", "session"],
+            "properties": {
+              "when": { "type": "string" },
+              "os": { "type": "string" },
+              "source": { "type": "string" },
+              "session": { "$ref": "#/$defs/session" }
+            }
+          }
+        }
       }
     }
   }

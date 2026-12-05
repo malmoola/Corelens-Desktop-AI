@@ -62,9 +62,11 @@ fn reads_rows(parser: &str) -> bool {
 
 /// Whether the device refused the command: the reply holds one of the
 /// session's refusal markers (`failed_when_contains`), which the sidecar
-/// checks before it hands a reply to any parser.
+/// checks before it hands a reply to any parser. A reply read without its
+/// session cannot say which form of the OS gave it (an FTD under the ASA
+/// catalog), so the markers of every form count.
 pub fn refused(catalog: &Catalog, raw: &str) -> bool {
-    catalog.session.failed_when_contains.iter().any(|m| !m.is_empty() && raw.contains(m.as_str()))
+    catalog.refusal_markers().any(|m| raw.contains(m))
 }
 
 /// The sidecar's part, for a reply that never went through it: JSON

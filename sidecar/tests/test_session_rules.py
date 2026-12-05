@@ -1,5 +1,7 @@
 """The session's rules, without a network."""
 
+import re
+
 import pytest
 from scrapli.exceptions import ScrapliTimeout
 
@@ -17,8 +19,10 @@ class Reply:
 
 class FakeChannel:
     """Scrapli's channel as the paged reader uses it: what is typed is
-    recorded, Enter answers from the script, and an answer holding
-    `--More-- ` stops there until a space is typed."""
+    recorded, Enter answers from the script, and an answer holding a pager
+    marker (`--More-- `, the ASA's and FTD's `<--- More --->`, less's
+    `lines 1-24 `, Junos's `---(more 40%)---`) stops there until a space is
+    typed."""
 
     def __init__(self, conn):
         self.conn = conn
@@ -45,8 +49,9 @@ class FakeChannel:
         answer = self.conn.script.get(cmd, "")
         if isinstance(answer, Exception):
             raise answer
-        parts = answer.split("--More-- ")
-        whole = [p + "--More-- " for p in parts[:-1]] + [parts[-1] + "\n" + self.conn.prompt]
+        # Split after each pager marker, the marker kept with its page.
+        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---)", answer)
+        whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
 
@@ -166,3 +171,79 @@ def test_a_private_key_given_as_text_is_refused_without_being_quoted():
         Session("t", "192.0.2.1", 22, "generic", auth, {}, TIMEOUTS, lambda *a, **k: None)
     assert "fixture-not-a-real-key" not in str(e.value)
     assert e.value.status == "auth"
+
+
+def test_the_pass_that_recognises_a_device_reads_past_less_and_junos_pagers():
+    # Before the OS is known nothing has turned paging off: a Palo Alto pages
+    # through less, which names the lines on screen and erases the line with
+    # an escape code; Junos says how far through the reply it is.
+    conn = FakeConn({
+        "show system info": "hostname: PA-1\nlines 1-1 \r\x1b[Kmodel: PA-3220\nlines 2-2 \r\x1b[Kmulti-vsys: off",
+        "show version": "Hostname: ex-1\n---(more 33%)---\r                \rModel: ex2300-24p\n---(more 66%)---\r                \rJunos: 23.4R1",
+    }, prompt="admin@PA-1>")
+    s = session(conn=conn)
+    status, raw, _ = s.run("show system info", 5000)
+    assert status == "ok"
+    assert raw.split("\n") == ["hostname: PA-1", "model: PA-3220", "multi-vsys: off"], repr(raw)
+    status, raw, _ = s.run("show version", 5000)
+    assert status == "ok"
+    assert raw.split("\n") == ["Hostname: ex-1", "Model: ex2300-24p", "Junos: 23.4R1"], repr(raw)
+
+
+def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
+    # IOS and EOS stop at ` --More-- ` and wipe it with backspaces, NX-OS
+    # draws its marker in reverse video and erases the line, the ASA and
+    # the FTD wipe with spaces between carriage returns: none of it is left
+    # in the reply.
+    bs = "\x08" * 10 + " " * 10 + "\x08" * 10
+    cases = {
+        "SW1#": "Cisco IOS Software\nline 2\n --More-- " + bs + "SW1 uptime is 1 week\nline 4\n --More-- " + bs + "last",
+        "N9K#": "Cisco Nexus Operating System\nline 2\n\x1b[7m--More--\x1b[m\r\x1b[KN9K uptime is 1 week\nline 4\n\x1b[7m--More--\x1b[m\r\x1b[Klast",
+        "ASA#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->\r              \rASA up 1 week\nline 4\n<--- More --->\r              \rlast",
+        # Where the carriage returns are dropped the wipe is the marker's
+        # width in spaces, and an indent after it is the line's own.
+        "FW#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->" + " " * 14 + "   FW up 1 week\nline 4\n<--- More --->" + " " * 14 + "last",
+    }
+    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week"}
+    for prompt, answer in cases.items():
+        s = session(conn=FakeConn({"show version": answer}, prompt=prompt))
+        status, raw, _ = s.run("show version", 5000)
+        assert status == "ok"
+        assert raw.split("\n")[1:] == ["line 2", answered[prompt], "line 4", "last"], (prompt, repr(raw))
+
+
+def _ftd_session():
+    import pathlib
+
+    import yaml
+
+    catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / "resources/catalog/cisco_asa.yaml").read_text())
+    (ftd,) = [v for v in catalog["session"]["variants"] if v["os"] == "cisco_ftd"]
+    conn = FakeConn({
+        "show version": "-------------------[ FTD-1 ]--------------------\nModel : Cisco Firepower 1120 Threat Defense\n<--- More --->\r              \rUUID : 0\n------------------------------------------------\n<--- More --->\r              \rCisco Adaptive Security Appliance Software Version 9.20(2)",
+        "show conn": "Invalid command: show conn",
+        "show xlate": "Syntax error: Illegal parameter",
+        "show nat detail": "                ^\nERROR: % Invalid input detected at '^' marker.",
+    }, prompt="> ")
+    conn.comms_prompt_pattern = ftd["session"]["prompt_pattern"]
+    return session(spec=ftd["session"], os_name="cisco_ftd", conn=conn)
+
+
+def test_an_ftd_reads_past_its_pager_at_its_bare_prompt():
+    # No paging command is sent to an FTD: each `<--- More --->` is
+    # answered and taken out with its wipe, and the reply ends at `> `.
+    s = _ftd_session()
+    s.open()
+    assert s.conn.sent == [], "nothing is typed on an FTD before its commands"
+    status, raw, _ = s.run("show version", 5000)
+    assert status == "ok"
+    assert raw.split("\n")[1:] == ["Model : Cisco Firepower 1120 Threat Defense", "UUID : 0", "------------------------------------------------", "Cisco Adaptive Security Appliance Software Version 9.20(2)"], repr(raw)
+    assert "<" not in raw and "More" not in raw
+
+
+def test_a_command_an_ftd_refuses_is_refused_not_answered():
+    # CLISH's own refusals and the ones its LINA commands give.
+    s = _ftd_session()
+    for cmd in ("show conn", "show xlate", "show nat detail"):
+        status, _, _ = s.run(cmd, 5000)
+        assert status == "unsupported", cmd

@@ -1,0 +1,11 @@
+access-list cached ACL log flows: total 0, denied 0 (deny-flow-max 4096)
+            alert-interval 300
+access-list dmz_access_in; 5 elements; name hash: 0xe136c1c6
+access-list dmz_access_in line 1 remark nothing from the DMZ to the site networks
+access-list dmz_access_in line 2 extended deny ip any object-group SITE-NETWORKS log informational interval 300 (hitcnt=2) 0x32c44340
+  access-list dmz_access_in line 2 extended deny ip any 10.50.0.0 255.255.0.0 log informational interval 300 (hitcnt=2) 0x20195c5c
+  access-list dmz_access_in line 2 extended deny ip any 10.255.50.0 255.255.255.0 log informational interval 300 (hitcnt=0) 0x2e5edc7b
+access-list dmz_access_in line 3 remark the web server's own lookups, time and updates
+access-list dmz_access_in line 4 extended permit udp host 172.20.50.10 any eq domain (hitcnt=21877) 0x254966df
+access-list dmz_access_in line 5 extended permit udp host 172.20.50.10 any eq ntp (hitcnt=1532) 0x46c49287
+access-list dmz_access_in line 6 extended permit tcp host 172.20.50.10 any eq https (hitcnt=644) 0x3557ee99

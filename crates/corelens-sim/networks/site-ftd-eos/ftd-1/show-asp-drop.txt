@@ -1,0 +1,22 @@
+
+Frame drop:
+  Invalid encapsulation (invalid-encap)                                       1240
+  No route to host (no-route)                                                  213
+  Flow is denied by configured rule (acl-drop)                             1844213
+  First TCP packet not SYN (tcp-not-syn)                                     40122
+  TCP failed 3 way handshake (tcp-3whs-failed)                                1307
+  TCP RST/FIN out of order (tcp-rstfin-ooo)                                   8812
+  TCP packet SEQ past window (tcp-seq-past-win)                                442
+  Slowpath security checks failed (sp-security-failed)                         317
+  Expired flow (flow-expired)                                                   29
+  Interface is down (interface-down)                                            12
+  Dispatch queue tail drops (dispatch-queue-limit)                               3
+
+Last clearing: 08:00:12 UTC Nov 3 2026 by netadmin
+
+Flow drop:
+  Flow is denied by access rule (acl-drop)                                    2711
+  NAT reverse path failed (nat-rpf-failed)                                      41
+  Inspection failure (inspect-fail)                                             96
+
+Last clearing: 08:00:12 UTC Nov 3 2026 by netadmin

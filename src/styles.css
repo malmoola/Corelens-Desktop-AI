@@ -4416,3 +4416,7 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-timeline-tag.is-good { border-color: var(--accent); color: var(--text); }
 .cv-timeline-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .cv-timeline-cite { display: inline-block; margin: 2px 4px 0 0; font-size: var(--text-xs); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; color: var(--text-dim); }
+.cv-timeline-intents { flex-basis: 100%; font-size: var(--text-sm); }
+.cv-timeline-intents ul { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cv-timeline-intents li { display: flex; align-items: center; gap: 8px; }
+.cv-intent-list li.is-focused { outline: 1px solid var(--accent); background: var(--accent-soft); border-radius: 4px; }

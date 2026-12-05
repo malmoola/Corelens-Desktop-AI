@@ -1,0 +1,10 @@
+{
+  "vrfs": {
+    "default": {
+      "routingDisabled": true,
+      "allRoutesProgrammedHardware": true,
+      "allRoutesProgrammedKernel": true,
+      "routes": {}
+    }
+  }
+}

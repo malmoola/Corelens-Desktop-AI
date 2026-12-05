@@ -438,6 +438,36 @@ describe('what Corelens is allowed to ship', () => {
     }
   });
 
+  it('points the EPL components at their exact Source Code, not at a package of compiled files', () => {
+    const section = notices.split('## Eclipse Public License 2.0 components')[1]?.split('\n## ')[0] ?? '';
+    expect(section).not.toBe('');
+    const elk = (JSON.parse(read('package-lock.json')) as { packages: Record<string, { version: string }> }).packages['node_modules/elkjs']!.version;
+    const entry = section.split('\n').find((l) => l.startsWith(`- **elkjs ${elk}**`));
+    expect(entry).toBeDefined();
+    // The npm package holds only what was compiled from Java; the source is
+    // the elkjs build at its tag and the Eclipse Layout Kernel it compiles.
+    expect(entry).not.toMatch(/npmjs\.com/);
+    expect(entry).toContain(`https://github.com/kieler/elkjs/tree/${elk}`);
+    expect(entry).toMatch(/https:\/\/github\.com\/eclipse-elk\/elk\/tree\/v\d+\.\d+\.\d+/);
+    expect(section).not.toMatch(/https:\/\/github\.com\/kieler\/elkjs(?!\/tree\/)/);
+  });
+
+  it('says how the EPL files reach the application as the build does it', () => {
+    const section = notices.split('## Eclipse Public License 2.0 components')[1]?.split('\n## ')[0] ?? '';
+    // The worker is copied byte for byte; the interface is bundled and
+    // re-minified into a chunk of the application's script.
+    expect(section).toMatch(/`elk-worker\.min\.js`[^.]*unmodified/);
+    expect(section).toMatch(/`elk-api\.js`[^.]*re-minified/);
+    expect(section).not.toMatch(/compiled into the application/);
+    expect(section).not.toMatch(/distributes these files unmodified/);
+  });
+
+  it('says what is taken from a choice of licences without naming one licence for all', () => {
+    const choices = notices.split('## Components offering a choice of licence')[1]?.split('\n## ')[0] ?? '';
+    expect(choices).not.toBe('');
+    expect(choices).not.toMatch(/otherwise\s+the\s+file-level\s+copyleft\s+EPL-2\.0/);
+  });
+
   it('names the MPL components and where their source is', () => {
     // MPL-2.0 is copyleft per file: fine to link, and the source has to be
     // pointed at. Saying so is the whole obligation.
