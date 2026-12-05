@@ -376,3 +376,27 @@ async fn verify_audit_refuses_a_match_in_a_chain_that_does_not_verify() {
     assert!(out.contains("record.json: NOT CONFIRMED: matches no change-record export"), "{out}");
     assert!(!out.contains("matches the export of change"), "{out}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_audit_refuses_an_export_record_added_before_the_chains_start() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    let genuine = exported(&lab, &c.id, record::Format::Json);
+    let (ledger, fp) = ledger_export(&lab);
+
+    // A line numbered 0, which no chain holds, vouching for another file.
+    let forged = b"{\"change\":\"forged\"}".to_vec();
+    let line = json!({
+        "type": "record", "chain": chain::project_chain("p1"), "seq": 0, "atMs": 0, "kind": "change.record_exported",
+        "projectId": "p1", "actor": "app", "bodyHash": "00", "prevHash": "00", "hash": "00",
+        "body": { "change": "c-forged", "format": "pdf", "sha256": chain::sha256_hex(&forged), "length": forged.len() },
+    });
+    let mut lines: Vec<String> = ledger.lines().map(str::to_string).collect();
+    lines.insert(1, line.to_string());
+    let tampered: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let (code, out) = verify_audit(&tampered, &[&fp], &[("forged.pdf", &forged), ("record.json", &genuine)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("project:p1: BROKEN at record 0"), "{out}");
+    assert!(out.contains("forged.pdf: NOT CONFIRMED"), "{out}");
+    assert!(!out.contains("matches the export of change"), "{out}");
+}
