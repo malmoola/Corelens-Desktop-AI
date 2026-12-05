@@ -2532,6 +2532,9 @@ export type StoredSettings = Partial<{
   backupFolder: string;
   exportFolder: string;
   iconLibraryDir: string;
+  /** What each imported icon stands for: a device class per icon id, as
+   *  one JSON object. */
+  iconClasses: string;
   addressPreference: string;
   // How the last discovery run was set up, so it can be repeated
   // without retyping. None of these is a secret — the passwords behind
@@ -3318,8 +3321,9 @@ export const ipc = {
   diagnoseExportMd(runId: string) {
     return invoke<string>('diagnose_export_md', { runId });
   },
-  async diagnoseExportPdf(runId: string): Promise<Uint8Array> {
-    return new Uint8Array(await invoke<number[]>('diagnose_export_pdf', { runId }));
+  /** The report as a PDF; `mapSvg`, where given, is drawn as its map page. */
+  async diagnoseExportPdf(runId: string, mapSvg: string | null = null): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('diagnose_export_pdf', { runId, mapSvg }));
   },
   diagnosePropose(runId: string, seq: number) {
     return invoke<void>('diagnose_propose', { runId, seq });

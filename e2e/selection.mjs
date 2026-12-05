@@ -176,6 +176,40 @@ await drawBox("a", "c");
 }
 await reset();
 
+// ------------------------------- a device, and a link, with a ring band up
+await reset();
+{
+  // The pointer on SW-X shows its band; a click on the device still selects it.
+  const x = await box("x");
+  await page.mouse.move(x.x + x.width / 2, x.y + x.height / 2, { steps: 3 });
+  await settle();
+  check("(pointed at, the device shows its ring band)", (await page.locator('.cv-link-band.is-live[data-node="x"]').count()) === 1);
+  await page.mouse.click(x.x + x.width / 2, x.y + x.height / 2);
+  await settle();
+  check("a click on a device with its band up selects the device", JSON.stringify(await picture()) === JSON.stringify({ marked: "x", named: "x" }), JSON.stringify(await picture()));
+  // And a click on the band itself, without moving, is a click on the device.
+  await st(() => window.__cvStore.getState().selectNone());
+  const band = await page.locator('.cv-link-band.is-live[data-node="x"]').boundingBox();
+  await page.mouse.move(band.x + band.width / 2, band.y + 4);
+  await page.waitForTimeout(80);
+  await page.mouse.click(band.x + band.width / 2, band.y + 4);
+  await settle();
+  check("a click on the band selects the device too, and draws no link", JSON.stringify(await picture()) === JSON.stringify({ marked: "x", named: "x" }) && (await st(() => window.__cvStore.getState().doc.pages[0].edges.length)) === 1, JSON.stringify(await picture()));
+  // A click on the link, clear of the band, selects the link.
+  const at = await st(() => {
+    const path = document.querySelector('.react-flow__edge[data-id="e1"] path.react-flow__edge-path');
+    const p = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM());
+    return { x: p.x, y: p.y };
+  });
+  await page.mouse.move(at.x, at.y, { steps: 4 });
+  await page.waitForTimeout(80);
+  await page.mouse.click(at.x, at.y);
+  await settle();
+  const now = await st(() => { const pg = window.__cvStore.getState().doc.pages[0]; return { nodes: pg.nodes.filter((n) => n.selected).map((n) => n.id).join(","), edges: pg.edges.filter((e) => e.selected).map((e) => e.id).join(",") }; });
+  check("a click on a link selects the link", now.nodes === "" && now.edges === "e1", JSON.stringify(now));
+}
+await reset();
+
 // ------------------------------------------------ a link, with devices selected
 await pick("SW-A", "SW-B");
 {

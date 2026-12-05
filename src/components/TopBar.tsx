@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
+import { useFoldView } from '../state/foldView';
 import { migrateDocument } from '../lib/migrate';
 import { ipc } from '../lib/ipc';
 import { openOutside } from '../lib/externalLink';
@@ -97,7 +98,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const updateWaiting = useStore((s) => (s.update.state === 'available' ? s.update.version : null));
   const [busy, setBusy] = useState<string | null>(null);
   // Replace imported stencils with built-in shapes in what is exported.
-  const [vendorSafe, setVendorSafe] = useState(false);
+  const vendorSafe = useStore((s) => s.exportVendorSafe);
+  const setVendorSafe = useStore((s) => s.setExportVendorSafe);
+  // A diagnosis shown on the map is drawn in the picture exports too.
+  const diagnosisShown = useStore((s) => s.diagnosis?.report ?? null);
   // Greys on white, for paper.
   const [printFriendly, setPrintFriendly] = useState(false);
   // Whether drawing exports cover the page in view or every page.
@@ -254,6 +258,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       nodeStyle: page.canvas.nodeStyle ?? 'glyph',
       lineJumps: page.canvas.lineJumps ?? true,
       glyphVariant: page.canvas.glyphVariant ?? 'outline',
+      foldParallel: page.canvas.foldParallel === true,
+      openFolds: useFoldView.getState().open,
       ink: page.canvas.inkHidden ? [] : page.canvas.ink,
       print: printFriendly,
       // What you are looking at is what comes out. Exporting dark from a
@@ -262,6 +268,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // A page on screen has no paper, and its devices can be clicked.
       page: sheet.w > 0 && !options.interactive ? { width: sheet.w, height: sheet.h } : undefined,
       tagNodes: options.interactive,
+      diagnosis: diagnosisShown,
       // The on-screen sheet, computed from the same function the canvas
       // draws it with, and from the same visible nodes — hidden views do
       // not hold the exported sheet open either.
@@ -323,11 +330,14 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           nodeStyle: pg.canvas.nodeStyle ?? 'glyph',
           lineJumps: pg.canvas.lineJumps ?? true,
           glyphVariant: pg.canvas.glyphVariant ?? 'outline',
+          foldParallel: pg.canvas.foldParallel === true,
+          openFolds: useFoldView.getState().open,
           ink: pg.canvas.inkHidden ? [] : pg.canvas.ink,
           print: printFriendly,
           ground: settings.ground,
           page: { width: sheet.w, height: sheet.h },
           tile: { x: t.x, y: t.y, w: t.w, h: t.h },
+          diagnosis: diagnosisShown,
         });
         last = await saveExport(
           `${slug(meta.name)}-sheet-r${t.row + 1}c${t.col + 1}.svg`,

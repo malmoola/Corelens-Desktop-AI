@@ -1078,6 +1078,12 @@ mod export_tests {
     }
 
     #[test]
+    fn what_each_imported_icon_stands_for_is_kept_for_the_computer() {
+        assert!(super::SETTABLE.contains(&"iconClasses"));
+        assert!(!crate::db::is_project_key("iconClasses"));
+    }
+
+    #[test]
     fn the_welcome_is_remembered_for_the_computer_not_a_project() {
         assert!(super::SETTABLE.contains(&"welcomeSeen"));
         assert!(!crate::db::is_project_key("welcomeSeen"));
@@ -1227,7 +1233,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 46] = [
+const SETTABLE: [&str; 47] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1239,6 +1245,10 @@ const SETTABLE: [&str; 46] = [
     // which could otherwise have a project's files written anywhere.
     "sharedProjectsFolder",
     "iconLibraryDir",
+    // What each icon in that folder stands for — a device class per icon id,
+    // as one JSON object — chosen in the palette and kept on this computer,
+    // never written into the folder.
+    "iconClasses",
     "addressPreference",
     "scanSeed",
     "scanSubnets",

@@ -21,21 +21,27 @@ import {
   useStoreApi,
   ConnectionMode,
   SelectionMode,
+  type EdgeChange,
   type NodeChange,
-  type OnConnect,
 } from '@xyflow/react';
 
 import { t } from '../i18n';
 import { DeviceNode } from './nodes/DeviceNode';
 import { NoteNode } from './nodes/NoteNode';
 import { LiveEdge } from './edges/LiveEdge';
+import { LinkBands } from './edges/LinkBands';
+import { setChipObstacles } from './edges/chipRegistry';
+import { foldsOf, isFoldId, type Fold } from '../lib/bundles';
+import { useFoldView } from '../state/foldView';
+import { foldOpening } from '../lib/diagnosisOverlay';
+import type { LinkLayout } from '../lib/linkLayout';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
-import { labelSpots, settleLabels, type LabelSpot, type SpotCache } from '../lib/linkLabels';
+import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
 import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/layers';
@@ -78,7 +84,18 @@ function nameClicked(event: React.MouseEvent, nodeId: string | null, edgeId: str
   st.select(nodeId, edgeId);
 }
 const onNodeClick = (event: React.MouseEvent, n: TopoNode) => nameClicked(event, n.id, null);
-const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => nameClicked(event, null, e.id);
+const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => {
+  // A click on parallel links folded into one opens them.
+  if (isFoldId(e.id)) {
+    useFoldView.getState().openFold(e.id);
+    return;
+  }
+  nameClicked(event, null, e.id);
+};
+const NO_FOLDS: Fold[] = [];
+/** How far round what changed labels are looked at again: a label and its
+ *  places beside the line reach this far from the link. */
+const REACH = 220;
 
 const boxOf = (n: TopoNode): Box => ({
   id: n.id,
@@ -180,7 +197,6 @@ export interface CanvasFlowProps {
   guidesLive: MutableRefObject<boolean>;
   /** React Flow has a device, or a selection of them, in a drag. */
   dragHeld: MutableRefObject<boolean>;
-  onConnect: OnConnect;
   onEdgeDoubleClick: (event: React.MouseEvent, edge: TopoEdge) => void;
   onPaneClick: () => void;
   onNodeContextMenu: (event: React.MouseEvent, node: TopoNode) => void;
@@ -223,7 +239,6 @@ export const CanvasFlow = memo(function CanvasFlow({
   altDown,
   guidesLive,
   dragHeld,
-  onConnect,
   onEdgeDoubleClick,
   onPaneClick,
   onNodeContextMenu,
@@ -292,10 +307,41 @@ export const CanvasFlow = memo(function CanvasFlow({
     () => layoutLinks(view.nodes, view.edges, { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current }),
     [view.nodes, view.edges, nodeStyle],
   );
+  // Parallel links folded into one line, where the page asks for it: worked
+  // out from the page's shape, not from a drag, and drawn along the middle
+  // member's own route, so folding and opening move no end.
+  const foldOn = pg.canvas.foldParallel === true;
+  const openFolds = useFoldView((s) => s.open);
+  const diagnosis = useStore((s) => (foldOn ? s.diagnosis : null));
+  const allFolds = useMemo(() => {
+    if (!foldOn) return NO_FOLDS;
+    const opening = foldOpening(pg, diagnosis?.report);
+    for (const e of structure.view.edges) if (e.selected) opening.add(e.id);
+    const edges = structure.view.edges.filter((e) => structure.drawn.has(e.source) && structure.drawn.has(e.target));
+    return foldsOf(edges, new Map(structure.view.nodes.map((n) => [n.id, n])), undefined, opening);
+  }, [foldOn, structure.view, structure.drawn, diagnosis, pg]);
+  // Those opened by hand are drawn link by link; the middle one of each
+  // offers to fold them again.
+  const { folds, foldOfMiddle } = useMemo(() => {
+    const shut = allFolds.filter((f) => !openFolds.has(f.id));
+    const middles = new Map(allFolds.filter((f) => openFolds.has(f.id)).map((f) => [f.middle, f.id]));
+    return { folds: shut.length ? shut : NO_FOLDS, foldOfMiddle: middles };
+  }, [allFolds, openFolds]);
+  const foldsRef = useRef(folds);
+  foldsRef.current = folds;
+  const shownLayout = useMemo(() => {
+    if (folds.length === 0) return linkLayout;
+    const out = new Map<string, LinkLayout>(linkLayout);
+    for (const f of folds) {
+      const lay = linkLayout.get(f.middle);
+      if (lay) out.set(f.id, lay);
+    }
+    return out;
+  }, [linkLayout, folds]);
   const publishedLayout = useRef<typeof linkLayout | null>(null);
-  if (publishedLayout.current !== linkLayout) {
-    publishedLayout.current = linkLayout;
-    setLinkLayout(linkLayout);
+  if (publishedLayout.current !== shownLayout) {
+    publishedLayout.current = shownLayout;
+    setLinkLayout(shownLayout);
   }
   // Two links' labels that would be written on one another are each given a
   // line of space, by the rule the export uses. After the layout is
@@ -303,12 +349,23 @@ export const CanvasFlow = memo(function CanvasFlow({
   // was: a label is worked out again only for a link whose layout or data
   // changed, so moving a device costs its own links' labels and no others.
   const spotCache = useRef<SpotCache>(new WeakMap());
-  const settled = useRef<{ spots: readonly LabelSpot[]; shifts: Map<string, number> } | null>(null);
+  const lineCache = useRef<LineCache>(new WeakMap());
+  const settled = useRef<{
+    spots: readonly LabelSpot[];
+    nodes: readonly TopoNode[];
+    nodeById: Map<string, TopoNode>;
+    layout: ReadonlyMap<string, LinkLayout>;
+    byId: Map<string, LabelSpot>;
+    shifts: Map<string, LabelShift>;
+  } | null>(null);
   const labelShifts = useMemo(() => {
     let byId: Map<string, TopoNode> | null = null;
     const shapeOf = canvasShapeOf(nodeStyle);
+    // The links drawn: a folded line's members are not.
+    const hidden = folds.length ? new Set(folds.flatMap((f) => f.members)) : null;
+    const edges = hidden ? view.edges.filter((e) => !hidden.has(e.id)) : view.edges;
     const spots = labelSpots(
-      view.edges,
+      edges,
       linkLayout,
       (nodeId, lay) => {
         byId ??= new Map(view.nodes.map((n) => [n.id, n]));
@@ -318,20 +375,74 @@ export const CanvasFlow = memo(function CanvasFlow({
       },
       spotCache.current,
     );
-    // The same labels in the same places: the same answer, not worked out
-    // again (a selection, a status, a hover all come through here).
+    // The same labels in the same places, among the same devices: the same
+    // answer, not worked out again (a selection, a status, a hover all come
+    // through here).
     const was = settled.current;
-    if (was && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
-    const shifts = settleLabels(spots);
-    settled.current = { spots, shifts };
+    if (was && was.nodes === view.nodes && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
+    const nodeById = new Map(view.nodes.map((n) => [n.id, n]));
+    // Where the page changed since the labels were last placed: the devices
+    // that moved, the links laid out again and the labels that changed. Only
+    // there is anything worked out again; a drag frame costs the labels near
+    // what it moves.
+    let region: Rect | undefined;
+    if (was) {
+      const r = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+      const add = (l: number, t: number, rr: number, b: number) => {
+        r.l = Math.min(r.l, l);
+        r.t = Math.min(r.t, t);
+        r.r = Math.max(r.r, rr);
+        r.b = Math.max(r.b, b);
+      };
+      for (const n of view.nodes) {
+        const before = was.nodeById.get(n.id);
+        if (before === n) continue;
+        // A drag hands in copies of the devices it does not move: what
+        // counts is where each is and how big, and its name.
+        const now = shapeOf(n);
+        const then = before ? shapeOf(before) : null;
+        if (then && then.x === now.x && then.y === now.y && then.w === now.w && then.h === now.h && before!.data === n.data) continue;
+        for (const b of then ? [then, now] : [now]) add(b.x, b.y, b.x + b.w, b.y + b.h + 80);
+      }
+      for (const [id, lay] of shownLayout) {
+        const before = was.layout.get(id);
+        if (before === lay) continue;
+        for (const l of before ? [before, lay] : [lay]) add(Math.min(l.s.x, l.t.x), Math.min(l.s.y, l.t.y), Math.max(l.s.x, l.t.x), Math.max(l.s.y, l.t.y));
+      }
+      for (const sp of spots) if (was.byId.get(sp.id) !== sp) add(sp.x - sp.w / 2, sp.y - sp.h / 2, sp.x + sp.w / 2, sp.y + sp.h / 2);
+      if (r.l <= r.r) region = { l: r.l - REACH, t: r.t - REACH, r: r.r + REACH, b: r.b + REACH };
+      else region = { l: 0, t: 0, r: 0, b: 0 };
+    }
+    const scene = spots.some((sp) => sp.movable)
+      ? sceneOf(view.nodes, edges, shownLayout, shapeOf as never, (n) => nameBlockHeight(n.data as DeviceNodeData), lineCache.current, region)
+      : undefined;
+    // Labels of links that did not change keep their places: a drag moves the
+    // labels of the links it moves.
+    const shifts = placeLabels(spots, scene, was ? { spots: was.byId, shifts: was.shifts, region } : undefined);
+    settled.current = { spots, nodes: view.nodes, nodeById, layout: shownLayout, byId: new Map(spots.map((sp) => [sp.id, sp])), shifts };
     return shifts;
-  }, [linkLayout, view.nodes, view.edges, nodeStyle]);
+  }, [linkLayout, shownLayout, folds, view.nodes, view.edges, nodeStyle]);
   const publishedShifts = useRef<typeof labelShifts | null>(null);
   if (publishedShifts.current !== labelShifts) {
     publishedShifts.current = labelShifts;
     setLabelShifts(labelShifts);
   }
-  useLayoutEffect(() => notifyLinkLayout(), [linkLayout, labelShifts]);
+  useLayoutEffect(() => notifyLinkLayout(), [shownLayout, labelShifts]);
+
+  // Port chips keep off the devices: their boxes, from the page's shape, so
+  // a drag frame does not work them out again.
+  const structureNodes = structure.view.nodes;
+  useLayoutEffect(() => {
+    const shapeOf = canvasShapeOf(nodeStyle);
+    const boxes = structureNodes
+      .filter((n) => !(n.type === 'device' && (n.data as { deviceType?: string }).deviceType === 'zone'))
+      .map((n) => {
+        const b = shapeOf(n);
+        const ring = b.round ? 12 : 0;
+        return { x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w + ring, h: b.h + ring };
+      });
+    setChipObstacles(boxes);
+  }, [structureNodes, nodeStyle]);
 
   const { shown, drawn, lit, hiding, collapsed, folder, names } = structure;
   // The devices drawn: out of a drag, the canvas's; in one, the same
@@ -405,6 +516,7 @@ export const CanvasFlow = memo(function CanvasFlow({
   // and the list is made again only when the links or what is drawn change,
   // so a drag hands React Flow the same links on every frame.
   const derivedEdges = useRef(new WeakMap<TopoEdge, { ariaLabel: string; dimmed: boolean; zIndex: number; out: TopoEdge }>());
+  const foldLines = useRef(new Map<string, { key: string; middle: TopoEdge; out: TopoEdge }>());
   // Over the shapes at the back of the stack, under everything else.
   const linkLevel = levels.links;
   const shownEdges = useMemo(() => {
@@ -412,7 +524,7 @@ export const CanvasFlow = memo(function CanvasFlow({
     const nameOf = (id: string) => names.get(id) ?? unnamed;
     // A link with an end that is not drawn has nowhere to land.
     const edges = view.edges.filter((e) => drawn.has(e.source) && drawn.has(e.target));
-    return edges.map((e) => {
+    const shown = edges.map((e) => {
       const ariaLabel = edgeAriaLabel(e, nameOf);
       const dimmed = !hiding && lit !== null && !(lit.has(e.source) && lit.has(e.target));
       const was = derivedEdges.current.get(e);
@@ -422,7 +534,43 @@ export const CanvasFlow = memo(function CanvasFlow({
       derivedEdges.current.set(e, { ariaLabel, dimmed, zIndex, out });
       return out;
     });
-  }, [view.edges, names, drawn, lit, hiding, linkLevel]);
+    if (folds.length === 0 && foldOfMiddle.size === 0) return shown;
+    // Each fold's members give way to one line, made again only when what
+    // it is made of changes.
+    const byId = new Map(shown.map((e) => [e.id, e]));
+    const hidden = new Set<string>();
+    const lines: TopoEdge[] = [];
+    for (const f of folds) {
+      const middle = byId.get(f.middle);
+      if (!middle) continue;
+      for (const m of f.members) hidden.add(m);
+      const key = `${f.members.join(',')}|${nameOf(f.a)}|${nameOf(f.b)}`;
+      const was = foldLines.current.get(f.id);
+      if (was && was.key === key && was.middle === middle) {
+        lines.push(was.out);
+        continue;
+      }
+      const d = (middle.data ?? {}) as Record<string, unknown>;
+      const out = {
+        ...middle,
+        id: f.id,
+        selected: false,
+        className: `${middle.className ?? ''} is-fold`.trim(),
+        ariaLabel: t('link.fold.aria', { count: f.members.length, a: nameOf(f.a), b: nameOf(f.b) }),
+        data: { ...d, label: '', sourcePortLabel: '', targetPortLabel: '', waypoints: undefined, fold: { count: f.members.length, members: f.members } },
+      } as unknown as TopoEdge;
+      foldLines.current.set(f.id, { key, middle, out });
+      lines.push(out);
+    }
+    return [
+      ...shown.filter((e) => !hidden.has(e.id)).map((e) => {
+        // The middle of a group opened by hand offers to fold it again.
+        const g = foldOfMiddle.get(e.id);
+        return g ? { ...e, data: { ...(e.data ?? {}), foldOpen: g } } as TopoEdge : e;
+      }),
+      ...lines,
+    ];
+  }, [view.edges, names, drawn, lit, hiding, linkLevel, folds, foldOfMiddle]);
 
   /** Sends a batch of node changes where it belongs: positions still
    *  in flight to the drag overlay, everything else — and a drag's last
@@ -638,6 +786,21 @@ export const CanvasFlow = memo(function CanvasFlow({
     [rf, route, altDown, guidesLive],
   );
 
+  /** A selection of a folded line is a selection of the links it holds,
+   *  which opens it; nothing else is asked of a fold. */
+  const onEdgesChange = useCallback((changes: EdgeChange<TopoEdge>[]) => {
+    const out: EdgeChange<TopoEdge>[] = [];
+    for (const c of changes) {
+      if ('id' in c && isFoldId(c.id)) {
+        const f = foldsRef.current.find((x) => x.id === c.id);
+        if (f && c.type === 'select') for (const m of f.members) out.push({ ...c, id: m });
+        continue;
+      }
+      out.push(c);
+    }
+    if (out.length) useStore.getState().onEdgesChange(out);
+  }, []);
+
   const onNodeDragStart = useCallback(() => {
     guidesLive.current = true;
     dragHeld.current = true;
@@ -668,23 +831,17 @@ export const CanvasFlow = memo(function CanvasFlow({
       // backward or to the back — the very moment it is selected.
       elevateNodesOnSelect={false}
       onNodesChange={onNodesChange}
-      onEdgesChange={useStore.getState().onEdgesChange}
-      onConnect={onConnect}
+      onEdgesChange={onEdgesChange}
       onNodeDragStart={onNodeDragStart}
       onSelectionDragStart={onSelectionDragStart}
       onSelectionDragStop={onSelectionDragStop}
       onNodeDragStop={onNodeDragStop}
-      /* Every side of a device is a source, so a link can leave whichever
-         side faces where it is going. Loose mode is what lets one of those
-         sources also be the end of a link. */
+      /* A new link is drawn from a device's ring band (LinkBands), not from
+         React Flow's handles, which stay on every device, hidden and not
+         connectable, because React Flow measures them. Loose mode stays: in
+         strict mode a link's end is looked for only among target handles,
+         and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
-      /* A new link dropped anywhere on a device lands on it. The connection
-         dots are on the ring, outside the device's box, and React Flow only
-         joins a link to a dot within this distance of where it was let go;
-         at its default (20) a drop on the middle of a device — where
-         everyone aims — missed all four. Which dot it finds does not
-         matter: the link leaves by whichever side faces its other end. */
-      connectionRadius={48}
       minZoom={0.01}
       maxZoom={100}
       onNodeClick={onNodeClick}
@@ -740,6 +897,7 @@ export const CanvasFlow = memo(function CanvasFlow({
       defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
     >
       {children}
+      <LinkBands nodeStyle={nodeStyle} />
     </ReactFlow>
   );
 });

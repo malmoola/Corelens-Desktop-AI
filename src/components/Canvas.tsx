@@ -6,15 +6,13 @@ import {
   useReactFlow,
   useStoreApi,
   useStore as useFlowStore,
-  type Connection,
-  type OnConnect,
   getNodesBounds,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 import { EdgeMarkerDefs, nearestFractionOnPath } from './edges/LiveEdge';
 import { allPaths } from './edges/pathRegistry';
-import { STATUS_COLOR_DARK, canvasPalette, statusColors, type Ground } from '../theme';
+import { canvasPalette, statusColors, type Ground } from '../theme';
 import { ContextMenu, submenu, type MenuItem } from './ContextMenu';
 import { FindBox } from './FindBox';
 import { ColourLegend } from './ColourLegend';
@@ -57,10 +55,26 @@ import { Rulers } from './Rulers';
 import { TraceFade } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
 import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
+import { isFoldId } from '../lib/bundles';
 import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
+
+/** Links caught by a box or a lasso, with a folded line standing for the
+ *  links it holds. */
+function withFoldMembers(ids: ReadonlySet<string>, drawn: readonly { id: string; data?: unknown }[]): Set<string> {
+  const out = new Set<string>();
+  for (const id of ids) {
+    if (!isFoldId(id)) {
+      out.add(id);
+      continue;
+    }
+    const members = (drawn.find((e) => e.id === id)?.data as { fold?: { members: string[] } } | undefined)?.fold?.members ?? [];
+    for (const m of members) out.add(m);
+  }
+  return out;
+}
 
 /** How big a shape arrives. A section is an area, so it arrives as one — a
  *  176x96 section would have to be resized before it could hold anything. */
@@ -331,7 +345,7 @@ export function Canvas() {
       if (box || !lines) return;
       // Let go: what was marked is selected, beside whatever the box caught
       // by its devices.
-      const ids = caught;
+      const ids = withFoldMembers(caught, s.edges);
       lines = null;
       mark(new Set());
       if (ids.size === 0) return;
@@ -498,70 +512,6 @@ export function Canvas() {
   // The page being drawn — this component renders exactly one.
   const pg = activePage(doc);
 
-  const onConnect: OnConnect = useCallback(
-    (c: Connection) => {
-      if (!c.source || !c.target) return;
-      // Loose connections let any side reach any side, which also means a
-      // node can be dropped on itself. A link from a device to itself is
-      // never what someone meant to draw.
-      if (c.source === c.target) return;
-      // A folded group's box stands for several devices and is none of
-      // them: a link to it has nowhere to be kept. Said, not made.
-      if (isCollapsed(c.source) || isCollapsed(c.target)) {
-        useStore.getState().setStatusMessage(t('canvas.linkToFolded'));
-        return;
-      }
-
-      // A line out of a piece of text is a leader, not a cable. Drawing one
-      // from a note and then having to turn off its health, its arrow and its
-      // packet dots by hand is three steps to say something obvious.
-      const annotation = (id: string) => {
-        const n = activePage(useStore.getState().doc).nodes.find((x) => x.id === id);
-        if (!n) return false;
-        if (n.type === 'note') return true;
-        const kind = (n.data as { deviceType?: string }).deviceType;
-        return kind === 'text' || kind === 'callout';
-      };
-      const leader = annotation(c.source) || annotation(c.target);
-      const edge = {
-        id: uid(),
-        source: c.source,
-        target: c.target,
-        sourceHandle: c.sourceHandle ?? null,
-        targetHandle: c.targetHandle ?? null,
-        type: 'live',
-        data: {
-          ...(leader ? { kind: 'leader' as const } : {}),
-          sourcePortLabel: '',
-          targetPortLabel: '',
-          label: '',
-          // A leader to a note is straight on purpose — a curved pointer at a
-          // label is just harder to follow — and it points at nothing, so it
-          // has no direction. A real link between two devices names neither:
-          // `useStore.getState().addEdge` gives it the document's default style, which is
-          // Bezier unless the operator saved something else.
-          ...(leader
-            ? {
-                pathType: 'straight' as const,
-                direction: 'none' as const,
-                width: 2,
-                // A stored default, not a drawn one: what is saved in the
-                // document must not depend on which ground the person who
-                // drew it was using.
-                color: STATUS_COLOR_DARK.unknown,
-              }
-            : {}),
-          enabled: true,
-          maintenance: false,
-          healthRule: leader ? { type: 'manual' } : { type: 'both-endpoints' },
-        },
-      } as unknown as TopoEdge;
-      useStore.getState().addEdge(edge);
-      useStore.getState().select(null, edge.id);
-    },
-    [],
-  );
-
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
@@ -575,6 +525,8 @@ export function Canvas() {
         // icon; the bundled set backs it, then whatever this
         // project has captured from its own canvas.
         iconLibrary: [...iconLibrary, ...bundledIcons, ...(doc.customShapes ?? [])],
+        // What the person said each imported icon stands for.
+        iconClasses: useStore.getState().iconClasses,
       });
       if (node) useStore.getState().addNode(node);
     },
@@ -1081,6 +1033,11 @@ export function Canvas() {
         label: (pg.canvas.lineJumps ?? true) ? 'Stop hopping crossed links' : 'Hop crossed links',
         onSelect: () =>
           useStore.getState().setCanvas({ lineJumps: !(pg.canvas.lineJumps ?? true) }),
+      },
+      {
+        // Three or more parallel links drawn as one line with a count.
+        label: pg.canvas.foldParallel ? t('canvas.unfoldParallel') : t('canvas.foldParallel'),
+        onSelect: () => useStore.getState().setCanvas({ foldParallel: !pg.canvas.foldParallel }),
       },
       {
         label: 'Let every link follow its devices',
@@ -2082,7 +2039,7 @@ export function Canvas() {
                 .map((n) => ({ type: 'select', id: n.id, selected: caught.has(n.id) || (adding && Boolean(n.selected)) })),
             );
             // And the links its outline goes across, the same way.
-            const across = new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow)));
+            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
             useStore.getState().onEdgesChange(
               activePage(useStore.getState().doc).edges
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))
@@ -2126,7 +2083,6 @@ export function Canvas() {
         altDown={altDown}
         guidesLive={guidesLive}
         dragHeld={dragHeld}
-        onConnect={onConnect}
         onEdgeDoubleClick={onEdgeDoubleClick}
         onPaneClick={onPaneClick}
         onNodeContextMenu={onNodeContextMenu}

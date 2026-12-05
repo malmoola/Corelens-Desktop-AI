@@ -79,8 +79,10 @@ import {
   linkStatus as computeLinkStatus,
   nodeStatus as computeNodeStatus,
 } from '../health/evaluate';
+import { iconArtwork, parseIconClasses } from '../lib/paletteDrop';
 import type {
   DeviceNodeData,
+  DeviceType,
   EventRow,
   HealthStatus,
   LinkData,
@@ -129,6 +131,11 @@ export interface ProjectPage {
     /** Management links are on the page and not drawn: the network
      *  without the ports it is managed through. */
     hideManagement?: boolean;
+    /** Three or more parallel links between two devices drawn as one line
+     *  labelled with how many there are. A view of the page only: the
+     *  links are kept and exported one by one wherever a reader cannot
+     *  open a fold. A page saved without it draws every link. */
+    foldParallel?: boolean;
     /** The sheet the diagram is drawn on. On by default; turning it off gives
      *  back the endless desk for a diagram that is not going on paper. Named
      *  apart from "page" so the print-sheet boundary of one drawing
@@ -541,6 +548,10 @@ interface Store {
   highlightOwner: HighlightOwner | null;
   /** A diagnosis drawn on the map. Window state, never the document. */
   diagnosis: DiagnosisShown | null;
+  /** Exports draw built-in shapes in place of imported stencils. One
+   *  choice for every export of the window, the diagram's and a diagnosis's
+   *  map page alike; window state, never the document. */
+  exportVendorSafe: boolean;
   /** The devices of a traced path in the order a packet meets them, so the
    *  links along it can carry arrows the way it goes. */
   canvasPath: string[] | null;
@@ -564,6 +575,10 @@ interface Store {
   iconLibrary: IconLibEntry[];
   iconLibraryDir: string | null;
   iconLibraryError: string | null;
+  /** What each imported icon stands for, by icon id: a device class the
+   *  person chose in the library. Kept in this computer's settings, never
+   *  written into the icon folder. */
+  iconClasses: Record<string, DeviceType>;
   /** What the last scan said about the folder, a line each, and the files
    *  it could not use, each named. */
   iconLibraryReport: { lines: string[]; problems: string[] } | null;
@@ -763,6 +778,7 @@ interface Store {
   showDiagnosis: (report: DiagnoseReport) => void;
   /** Takes the diagnosis off the map; with `runId`, only that run. */
   clearDiagnosis: (runId?: string) => void;
+  setExportVendorSafe: (on: boolean) => void;
   /** The hop a pointer is on in the report, lit on the map. */
   setDiagnosisHover: (at: HopAt | null) => void;
   setCanvasPath: (ids: string[] | null) => void;
@@ -1191,6 +1207,11 @@ interface Store {
   chooseFolder: (which: 'backupFolder' | 'exportFolder') => Promise<string | null>;
   clearFolder: (which: 'backupFolder' | 'exportFolder') => Promise<void>;
   loadIconLibrary: (dir: string) => Promise<void>;
+  /** Says what an imported icon stands for, or forgets it with null. */
+  setIconClass: (iconId: string, cls: DeviceType | null) => void;
+  /** Draws every device of `type` on the page with the icon, as one undo
+   *  step. Returns how many devices changed. */
+  applyIconToType: (iconId: string, type: DeviceType, label: string) => number;
   ensureNodeCheck: (id: string) => void;
   clearIconLibrary: () => Promise<void>;
   /** Permanent — restored only by reinstalling the app. Refreshes
@@ -1390,6 +1411,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   canvasHighlight: null,
   highlightOwner: null,
   diagnosis: null,
+  exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
@@ -1966,6 +1988,7 @@ export const useStore = create<Store>((set, get) => ({
   canvasHighlight: null,
   highlightOwner: null,
   diagnosis: null,
+  exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
   fitRequest: 0,
@@ -1974,6 +1997,7 @@ export const useStore = create<Store>((set, get) => ({
   iconLibrary: [],
   iconLibraryDir: null,
   iconLibraryError: null,
+  iconClasses: {},
   iconLibraryReport: null,
   iconLibraryLoading: false,
   bundledIcons: [],
@@ -4762,6 +4786,10 @@ export const useStore = create<Store>((set, get) => ({
     });
   },
 
+  setExportVendorSafe(on) {
+    set((s) => (s.exportVendorSafe === on ? s : { exportVendorSafe: on }));
+  },
+
   setDiagnosisHover(at) {
     set((s) => (s.diagnosis ? { diagnosis: { ...s.diagnosis, hover: at } } : s));
   },
@@ -5577,6 +5605,7 @@ export const useStore = create<Store>((set, get) => ({
         updateCheckOnStart: stored.updateCheckOnStart === '1',
       },
       iconLibraryDir: stored.iconLibraryDir ?? s.iconLibraryDir,
+      iconClasses: parseIconClasses(stored.iconClasses),
     }));
     if (stored.iconLibraryDir) {
       // Re-index the folder rather than trusting a remembered list: the icons
@@ -5711,6 +5740,32 @@ export const useStore = create<Store>((set, get) => ({
         ? { iconLibraryLoading: false }
         : { iconLibrary: [], iconLibraryError: String(e), iconLibraryReport: null, iconLibraryLoading: false });
     }
+  },
+
+  setIconClass(iconId, cls) {
+    const next = { ...get().iconClasses };
+    if (cls) next[iconId] = cls;
+    else delete next[iconId];
+    set({ iconClasses: next });
+    void ipc.setSetting('iconClasses', Object.keys(next).length ? JSON.stringify(next) : null).catch(() => {
+      /* chosen for this session even where remembering it failed */
+    });
+  },
+
+  applyIconToType(iconId, type, label) {
+    const s = get();
+    const icon = [...s.iconLibrary, ...s.bundledIcons, ...(s.doc.customShapes ?? [])].find((i) => i.id === iconId);
+    if (!icon) return 0;
+    const art = iconArtwork(icon);
+    const ids = activePage(s.doc)
+      .nodes.filter((n) => {
+        if (n.type !== 'device') return false;
+        const d = n.data as DeviceNodeData;
+        return d.deviceType === type && d.imageDataUrl !== art.imageDataUrl;
+      })
+      .map((n) => n.id);
+    s.updateManyNodeData(ids, art, label);
+    return ids.length;
   },
 
   /** Forget the library folder: empty the palette section and clear the

@@ -330,23 +330,27 @@ const pathEnds = async (edgeId) => {
     made.halo !== null && made.halo.opacity === "1" && Math.abs(Number(made.halo.strokeOpacity) - 0.13) < 0.005, JSON.stringify(made.halo));
   check("a device's connection dots are hidden, not only transparent, and placed without a transform",
     made.handles.length === 4 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
-  // Pointed at, the dots show, each centred on its point of the ring: 6 out
-  // from the middle of each side of the box.
+  // Pointed at, the dots stay hidden and untouchable, and the ring band
+  // shows instead: centred on the device, its stroke reaching 8 px inside
+  // the ring (6 out from the box) and 4 px outside it, on screen.
   const n = made.node;
   await page.mouse.move((n.left + n.right) / 2, (n.top + n.bottom) / 2);
   await page.waitForTimeout(300);
-  const dots = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')].map((h) => {
-    const r = h.getBoundingClientRect();
-    return [h.dataset.handlepos, { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, visibility: getComputedStyle(h).visibility }];
-  })));
-  const k = (await vp()).k;
-  const near = (p, x, y) => p && Math.abs(p.x - x) < 1 && Math.abs(p.y - y) < 1;
+  const pointed = await page.evaluate(() => ({
+    dots: [...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')].map((h) => [getComputedStyle(h).visibility, getComputedStyle(h).pointerEvents]),
+    band: (() => {
+      const el = document.querySelector('.cv-link-band.is-live[data-node="rtr"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, stroke: getComputedStyle(el).strokeWidth };
+    })(),
+  }));
   const cx = (n.left + n.right) / 2, cy = (n.top + n.bottom) / 2;
-  check("pointed at, a device shows its dots, each centred on the ring beside its side",
-    Object.values(dots).every((d) => d.visibility === "visible") &&
-      near(dots.top, cx, n.top - 6 * k) && near(dots.bottom, cx, n.bottom + 6 * k) &&
-      near(dots.left, n.left - 6 * k, cy) && near(dots.right, n.right + 6 * k, cy),
-    JSON.stringify({ dots, node: n, k }));
+  check("pointed at, a device's dots stay hidden and untouchable",
+    pointed.dots.length === 4 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
+  check("…and its ring band shows, centred on it",
+    pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && pointed.band.stroke === "12px",
+    JSON.stringify({ band: pointed.band, cx, cy }));
   await page.mouse.move(5, 5);
   await page.waitForTimeout(200);
 }
@@ -499,6 +503,68 @@ const openFresh = async (served = null) => {
   const lost = said.filter((s) => /React Flow/.test(s) && /\b008\b/.test(s));
   check("and React Flow never says it could not draw a link", lost.length === 0, lost.slice(0, 2).join(" | "));
   await fresh.close();
+}
+
+// ------------------------------------------------------------- labels keep off things
+// A dense page: two rows of switches, each top one wired to the two below it,
+// every link labelled and its ends named. Every label, read back by its box
+// on screen, lies on no device, no other label and no other link's line, and
+// no port chip lies on a device.
+{
+  const node = (id, x, y) => device(id, `SW-${id}`, x, y, "access-switch", { showDetails: false, addresses: [] });
+  const nodes = [...[0, 1, 2, 3].map((i) => node(`t${i}`, i * 240, 0)), ...[0, 1, 2, 3].map((i) => node(`b${i}`, i * 240 + 60, 320))];
+  const wire = (id, s, t, label) => ({ id, source: s, target: t, type: "live",
+    data: { sourcePortLabel: "Gi0/1", targetPortLabel: "Gi0/2", label, pathType: "straight", direction: "none", width: 2, enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "healthy" } } });
+  const edges = [0, 1, 2, 3].flatMap((i) => [wire(`d${i}a`, `t${i}`, `b${i}`, `Uplink ${i}a`), wire(`d${i}b`, `t${i}`, `b${(i + 1) % 4}`, `Uplink ${i}b`)]);
+  const dense = { ...project, meta: { ...project.meta, id: "dense", name: "Dense" }, document: { ...project.document, nodes, edges } };
+  const tab = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  await tab.addInitScript(({ p }) => {
+    localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
+    let next = 1;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback() { return next++; },
+      invoke(cmd) {
+        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+        return Promise.resolve([]);
+      },
+    };
+  }, { p: dense });
+  await tab.goto(URL, { waitUntil: "networkidle" });
+  await tab.locator(".cv-project-open").first().click();
+  await tab.waitForSelector(".react-flow__node", { timeout: 15000 });
+  await tab.waitForTimeout(1200);
+  const read = await tab.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+    const devices = [...document.querySelectorAll(".react-flow__node .cv-glyph-art")].map(box);
+    const names = [...document.querySelectorAll(".react-flow__node .cv-glyph-label")].map(box);
+    const labels = [...document.querySelectorAll(".cv-edge-center")].map((el) => ({ id: el.closest("[data-edge]")?.getAttribute("data-edge") ?? el.getAttribute("data-edge"), ...box(el) }));
+    const chips = [...document.querySelectorAll(".cv-edge-label:not(.cv-edge-center)")].map(box);
+    const lines = [...document.querySelectorAll(".react-flow__edge")].map((g) => {
+      const path = g.querySelector("path.react-flow__edge-path");
+      const m = path.getScreenCTM();
+      const len = path.getTotalLength();
+      const pts = [];
+      for (let i = 0; i <= 60; i++) { const p = path.getPointAtLength((len * i) / 60); pts.push([p.x * m.a + m.e, p.y * m.d + m.f]); }
+      return { id: g.getAttribute("data-id"), pts };
+    });
+    return { devices, names, labels, chips, lines };
+  });
+  const meets = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
+  check("(the dense page draws every label)", read.labels.length === 8, `${read.labels.length}`);
+  const onDevice = read.labels.filter((l) => [...read.devices, ...read.names].some((d) => meets(l, d)));
+  check("no centre label meets a device or a name", onDevice.length === 0, JSON.stringify(onDevice));
+  const onLabel = read.labels.filter((l, i) => read.labels.some((o, j) => j !== i && meets(l, o)));
+  check("no centre label meets another label", onLabel.length === 0, JSON.stringify(onLabel));
+  const onLine = read.labels.filter((l) => read.lines.some((ln) => ln.id !== l.id && ln.pts.some(([x, y]) => x > l.l + 1 && x < l.r - 1 && y > l.t + 1 && y < l.b - 1)));
+  check("no label sits on another link's line", onLine.length === 0, JSON.stringify(onLine.map((l) => l.id)));
+  const chipOnDevice = read.chips.filter((c) => read.devices.some((d) => meets(c, d)));
+  check("no port chip meets a device", chipOnDevice.length === 0, JSON.stringify(chipOnDevice));
+  await tab.close();
 }
 
 await browser.close();
