@@ -14,7 +14,8 @@
 //! - the changes proposed inside it, each as its change record, made from
 //!   the project's ledger: every one its diagnoses' fix plans proposed
 //!   (a step proposed again included), and every one the assistant that
-//!   asked for it proposed itself while it was open. Each is named by the
+//!   asked for it proposed itself while it was open and no other
+//!   investigation it asked for was. Each is named by the
 //!   SHA-256 of the newest JSON export of its record the ledger holds, so
 //!   the hash is of a file someone has.
 //!
@@ -279,7 +280,7 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
             }
         }
     }
-    for c in proposed_while_open(&inv, &recs) {
+    for c in proposed_while_open(conn, &inv, &recs) {
         if !proposals.iter().any(|(p, _)| *p == c) {
             proposals.push((c, String::new()));
         }
@@ -400,15 +401,12 @@ fn next_of(r: &Report) -> Vec<Next> {
     out
 }
 
-/// The changes whoever asked for investigation `inv` proposed themselves
-/// while it was open, by the ledger: after its approval and before it was
-/// closed or expired, or until now where it is still open. Such a change
-/// is not admitted under an investigation, so this is how it is known.
-fn proposed_while_open(inv: &Investigation, recs: &[record::Rec]) -> Vec<String> {
-    let of_it = |x: &&record::Rec| x.body["investigation"] == inv.id.as_str();
-    let Some(start) = recs.iter().filter(of_it).find(|x| matches!(x.kind.as_str(), "investigation.approved" | "investigation.approved_live")).map(|x| x.seq) else {
-        return Vec::new();
-    };
+/// When investigation `id` was open by the ledger: from its approval to
+/// its close, expiry, withdrawal or denial, or on to now where it is still
+/// open, as ledger sequence numbers either side.
+fn open_window(recs: &[record::Rec], id: &str) -> Option<(i64, i64)> {
+    let of_it = |x: &&record::Rec| x.body["investigation"] == id;
+    let start = recs.iter().filter(of_it).find(|x| matches!(x.kind.as_str(), "investigation.approved" | "investigation.approved_live")).map(|x| x.seq)?;
     let end = recs
         .iter()
         .filter(of_it)
@@ -416,8 +414,24 @@ fn proposed_while_open(inv: &Investigation, recs: &[record::Rec]) -> Vec<String>
         .find(|x| matches!(x.kind.as_str(), "investigation.closed" | "investigation.expired" | "investigation.withdrawn" | "investigation.denied" | "investigation.timed_out"))
         .map(|x| x.seq)
         .unwrap_or(i64::MAX);
+    Some((start, end))
+}
+
+/// The changes whoever asked for investigation `inv` proposed themselves
+/// while it was open, by the ledger: after its approval and before it was
+/// closed or expired, or until now where it is still open. Such a change
+/// is not admitted under an investigation, so this is how it is known. A
+/// change proposed while another investigation the same proposer could
+/// have asked for was open too cannot be told to be of this one, so it is
+/// left out; so is one proposed while an investigation that can no longer
+/// be read was open.
+fn proposed_while_open(conn: &Connection, inv: &Investigation, recs: &[record::Rec]) -> Vec<String> {
+    let Some((start, end)) = open_window(recs, &inv.id) else { return Vec::new() };
+    let ids: BTreeSet<&str> = recs.iter().filter(|x| matches!(x.kind.as_str(), "investigation.approved" | "investigation.approved_live")).filter_map(|x| x.body["investigation"].as_str()).filter(|id| *id != inv.id).collect();
+    let others: Vec<(Option<Investigation>, (i64, i64))> = ids.into_iter().filter_map(|id| Some((investigations::get(conn, id).ok().flatten(), open_window(recs, id)?))).filter(|(_, (s, e))| *s < end && *e > start).collect();
     recs.iter()
         .filter(|x| x.seq > start && x.seq < end && x.kind == "change.proposed" && investigations::proposed_by(inv, &x.actor))
+        .filter(|x| !others.iter().any(|(o, (s, e))| x.seq > *s && x.seq < *e && o.as_ref().is_none_or(|o| investigations::proposed_by(o, &x.actor))))
         .filter_map(|x| x.body["change"].as_str().map(str::to_string))
         .collect()
 }
@@ -1387,6 +1401,36 @@ mod tests {
         // The engineer's own timeline still says why.
         let eng = markdown(&i, Audience::Engineer, &secrets, None).unwrap();
         assert!(eng.contains("sw2.mgmt.acme.internal"), "{eng}");
+    }
+
+    /// A change an assistant proposes itself carries no investigation. One
+    /// proposed while two investigations of the same proposer were open
+    /// cannot be told to be of either, so neither report lists it; one
+    /// proposed while only this one was open is listed.
+    #[test]
+    fn a_change_proposed_while_another_investigation_of_the_same_proposer_was_open_is_not_listed() {
+        use crate::mcp::investigations::TEST_ID;
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let conn = state.db.lock().unwrap();
+        investigations::seed_approved(&conn, "p1");
+        let mut other = investigations::get(&conn, TEST_ID).unwrap().unwrap();
+        other.id = "i-other".into();
+        investigations::put(&conn, &other).unwrap();
+        let chain = ledger::project_chain("p1");
+        let note = |kind: &str, actor: &str, body: Value| ledger::append(&conn, &chain, &ledger::Record { at_ms: 1_756_000_000_000, kind: kind.into(), project_id: Some("p1".into()), actor: actor.into(), body }).unwrap();
+        note("investigation.approved", ledger::ENGINEER, json!({ "investigation": TEST_ID, "result": "approved" }));
+        note("change.proposed", "test (MCP)", json!({ "change": "c-mine" }));
+        note("investigation.approved", ledger::ENGINEER, json!({ "investigation": "i-other", "result": "approved" }));
+        note("change.proposed", "test (MCP)", json!({ "change": "c-for-other" }));
+        note("investigation.closed", ledger::ENGINEER, json!({ "investigation": "i-other" }));
+        note("change.proposed", "test (MCP)", json!({ "change": "c-mine-again" }));
+        let secrets = redact::Secrets::default();
+        let ids = |inv: &str| build(&conn, "p1", inv, &secrets, 1_756_000_100_000).unwrap().changes.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(TEST_ID), vec!["c-mine".to_string(), "c-mine-again".to_string()]);
+        assert!(ids("i-other").is_empty(), "{:?}", ids("i-other"));
+        let i = build(&conn, "p1", TEST_ID, &secrets, 1_756_000_100_000).unwrap();
+        let md = markdown(&i, Audience::Customer, &secrets, None).unwrap();
+        assert_eq!(md.matches("### A change to").count(), 2, "{md}");
     }
 
     /// The AI audit record removes old rows under its retention and its
