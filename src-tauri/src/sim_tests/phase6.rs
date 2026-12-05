@@ -1226,8 +1226,28 @@ fn the_asa_as_fortios_translates_each_rule_whole_or_lists_it() {
             assert!(r.assumptions.iter().any(|a| a.text.contains("dstintf any") && a.cites.contains(&rule.cite)), "{what}: where it leaves is an assumption");
         }
     }
+    // An ASA denies what enters and leaves by one interface, so each target
+    // interface that stands for exactly one of the ASA's opens with a deny to
+    // itself; after them come the ASA's rules, in its order, and no more.
+    let own: Vec<String> = map.targets().into_iter().filter(|i| map.interfaces.values().filter(|v| *v == i).count() == 1).collect();
+    assert!(!own.is_empty(), "{map:?}");
     let order: Vec<String> = policies.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(order, translated, "the policies keep the ASA's order and are no more than its rules");
+    let (head, rest) = order.split_at(own.len().min(order.len()));
+    for (name, p) in head.iter().zip(policies.iter()) {
+        assert!(name.starts_with("same-interface-"), "{name} opens the policy, not a deny within one interface: {order:?}");
+        let i = Fgt::names(&p["srcintf"]);
+        assert_eq!(i.len(), 1, "{p}");
+        assert!(own.contains(&i[0]), "{name}: {} is not an interface standing for one of the ASA's: {own:?}", i[0]);
+        assert_eq!(Fgt::names(&p["dstintf"]), i, "{p}");
+        assert_eq!(p["action"].as_str(), Some("deny"), "{p}");
+        assert_eq!((Fgt::names(&p["srcaddr"]), Fgt::names(&p["dstaddr"]), Fgt::names(&p["service"])), (vec!["all".to_string()], vec!["all".to_string()], vec!["ALL".to_string()]), "{p}");
+    }
+    let mut denied: Vec<String> = head.iter().zip(policies.iter()).map(|(_, p)| Fgt::names(&p["srcintf"])[0].clone()).collect();
+    denied.sort();
+    let mut want = own.clone();
+    want.sort();
+    assert_eq!(denied, want, "one deny within each interface standing for one of the ASA's");
+    assert_eq!(rest, translated.as_slice(), "after them the policies keep the ASA's order and are no more than its rules");
     assert!(translated.len() >= 10, "{translated:?}");
 }
 
