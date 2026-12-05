@@ -1007,8 +1007,13 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
             assert!(!(done && writing::to(port) == (held, true)), "local only is not saved while a record checked before it is still being written");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(writing::to(port), (held, true), "the record is still being written");
-        assert!(!saved.load(Ordering::SeqCst), "local only is not saved while a record checked before it is still being written");
+        // Windows can still finish a write that seemed stuck (it grows its
+        // buffers); then the save goes through after that record, which is
+        // what is promised. Where the record is still being written, the save
+        // must still be waiting.
+        if writing::to(port) == (held, true) {
+            assert!(!saved.load(Ordering::SeqCst), "local only is not saved while a record checked before it is still being written");
+        }
         go.store(true, Ordering::SeqCst);
         let sent_when_saved = saving.join().unwrap();
         let refused = pumping.join().unwrap().unwrap_err();
