@@ -615,6 +615,7 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            timetravel::what_changed,
             whatif::whatif_failure,
             whatif::whatif_change,
             migrate::migrate_sources,

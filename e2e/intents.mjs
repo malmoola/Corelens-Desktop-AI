@@ -1,6 +1,9 @@
 // Intent checks over collection runs, driven through the real app with the
-// Tauri bridge stubbed: assertions built by kind and kept in the project
-// document, a run checked with every verdict cited, a run that finished
+// Tauri bridge stubbed: the run chosen on the Collect tab's run timeline, a
+// run there that holds nothing to judge named with why and not checked,
+// assertions built by kind and kept in the project document, a run checked
+// with every verdict cited, what changed since the run marked as working
+// with the run it compares with named, a run that finished
 // checked against the one before with what newly fails said first, the
 // engineer's words sent to the chat only where a provider is ready and
 // agreed to, and a draft an assistant offered shown as Corelens renders it,
@@ -32,11 +35,28 @@ const runs = [
   { id: "col-3", projectId: "intents", seed: "192.0.2.10", startedMs: NOW + 90000000, finishedMs: null, status: "running", planOnly: false, diagnosticDir: null, source: "live", devices: 1 },
 ];
 
+// The timeline the backend reports for those runs: col-1 marked as working.
+const timeline = {
+  runs: [...runs].sort((a, b) => b.startedMs - a.startedMs).map((r) => ({ id: r.id, startedMs: r.startedMs, finishedMs: r.finishedMs, status: r.status, source: r.source, planOnly: r.planOnly, devices: r.devices, mark: r.id === "col-1" ? { knownGood: true, pinned: false, note: "before the change window", markedAt: NOW } : null, changes: null })),
+  pinned: 0, maxPinned: 20, keptRuns: 10,
+};
+// What changed in col-2 since col-1, the run marked as working.
+const hcite = (device, command, at) => ({ device, command, at, when: new Date(at).toISOString().replace("T", " ").slice(0, 19) + " UTC" });
+const whatChanged = {
+  op: "what_changed",
+  before: { run: "col-1", source: "live", started: "2025-08-24 01:46:40 UTC", times: "Corelens's clock when each reply arrived", chosen: "knownGood", note: "before the change window" },
+  after: { run: "col-2", source: "live", started: "2025-08-25 01:46:40 UTC", times: "Corelens's clock when each reply arrived" },
+  scope: "all", citedTo: "command", counts: [], notVisited: [], coverage: [], withheld: [], shown: 1, total: 1,
+  groups: [{ rank: "all", label: "Every device either run collected", devices: [], changes: [], facts: [
+    { device: "DIST-1", table: "trunk", key: "Po13", change: "changed", columns: [{ column: "allowed_vlans", before: "10,20,30", after: "10,20" }], before: [hcite("DIST-1", "show interfaces trunk", NOW + 12000)], after: [hcite("DIST-1", "show interfaces trunk", NOW + 86412000)] },
+  ] }],
+};
+
 const aiReady = { chatEnabled: true, provider: "ollama", models: { anthropic: "", openai: "", ollama: "qwen3", snowflake: "" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 10, toolOutputChars: 8000, chatRetentionDays: 30, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: {}, agreed: true };
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
-await page.addInitScript(({ p, runs, aiReady }) => {
+await page.addInitScript(({ p, runs, aiReady, timeline, whatChanged }) => {
   const callbacks = {}, listeners = {};
   let next = 1;
   window.__calls = [];
@@ -74,6 +94,12 @@ await page.addInitScript(({ p, runs, aiReady }) => {
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_collection_runs") return Promise.resolve(runs);
+      if (cmd === "collection_run") return Promise.resolve({ run: runs.find((r) => r.id === args.id), devices: [], log: [], tables: [] });
+      if (cmd === "run_timeline") return Promise.resolve(timeline);
+      if (cmd === "what_changed") {
+        if (args.runId !== "col-2") return Promise.reject("No run is marked as working; mark one or name it. Corelens does not guess which run was working.");
+        return Promise.resolve(whatChanged);
+      }
       if (cmd === "ai_settings") return Promise.resolve(window.__ai);
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
       if (cmd === "intent_evaluate") {
@@ -89,7 +115,7 @@ await page.addInitScript(({ p, runs, aiReady }) => {
       return Promise.resolve([]);
     },
   };
-}, { p: project, runs, aiReady });
+}, { p: project, runs, aiReady, timeline, whatChanged });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 
@@ -104,10 +130,17 @@ const open = async () => {
 };
 await open();
 const panel = page.locator('[data-region="intents"]');
+const timelineRegion = page.locator('[data-region="run-timeline"]');
+const row = (id) => timelineRegion.locator(`li[data-run="${id}"]`);
+const choose = async (id) => { await row(id).locator(".cv-timeline-run").click(); await page.waitForTimeout(150); };
+const chosenRun = () => panel.locator('[data-region="chosen-run"]');
 
 check("the panel starts with no assertions and says so", await panel.locator('[data-hint="intents-none"]').isVisible());
-const offered = await panel.locator('[data-region="intent-run"] select option').evaluateAll((os) => os.map((o) => o.value));
-check("only runs that collected are offered, newest first", JSON.stringify(offered) === '["col-2","col-1"]', JSON.stringify(offered));
+check("there is one run picker, the timeline, and the panel keeps no list of its own", (await page.locator('[data-region="run-timeline"]').count()) === 1 && (await panel.locator("select:not([data-field])").count()) === 0 && (await panel.locator('[data-region="run-timeline"]').count()) === 0);
+await timelineRegion.locator("li[data-run]").first().waitFor();
+const checkable = await timelineRegion.locator("li[data-run]").evaluateAll((ls) => ls.map((l) => `${l.getAttribute("data-run")}:${l.getAttribute("data-checkable")}`));
+check("only runs that collected are offered, newest first", JSON.stringify(checkable) === '["col-3:no","col-2:yes","col-1:yes","col-0:no"]' && (await chosenRun().getAttribute("data-run")) === "col-2", JSON.stringify(checkable));
+check("a run that cannot be checked is shown with why", ((await row("col-0").locator('[data-field="not-checkable"]').textContent()) ?? "").includes("only planned its commands") && ((await row("col-3").locator('[data-field="not-checkable"]').textContent()) ?? "").includes("still running"));
 check("Check is off with nothing to check", await panel.locator('[data-action="intent-check"]').isDisabled());
 
 // Built by kind: a trunk check, then a path through the firewall.
@@ -129,7 +162,12 @@ await builder.locator('[data-action="intent-add"]').click();
 const listed = await panel.locator('[data-region="intent-list"] [data-field="rendered"]').allInnerTexts();
 check("both are listed as Corelens renders them", listed.length === 2 && listed[1].includes("passes only through FW-1"), JSON.stringify(listed));
 
-// Checked over the newer run, against the run before it.
+// A dry run chosen on the timeline is named with why, and nothing is checked.
+await choose("col-0");
+check("a dry run chosen on the timeline is not checked, and the panel says why", (await chosenRun().getAttribute("data-refused")) === "col-0" && ((await chosenRun().textContent()) ?? "").includes("only planned its commands") && (await panel.locator('[data-action="intent-check"]').isDisabled()) && (await panel.locator('[data-action="what-changed"]').isDisabled()));
+// Checked over the newer run, chosen on the timeline, against the run before it.
+await choose("col-2");
+check("the run chosen on the timeline is the one the panel checks", (await chosenRun().getAttribute("data-run")) === "col-2" && (await row("col-2").locator(".cv-timeline-run").getAttribute("aria-pressed")) === "true");
 await panel.locator('[data-action="intent-check"]').click();
 await page.waitForSelector('[data-verdict="fail"]');
 const evaluated = (await calls("intent_evaluate")).at(-1).args;
@@ -147,10 +185,13 @@ await page.waitForSelector('[data-region="cite-detail"] [data-hint="cite-label"]
 check("a cite opens to the command, the device and the time", (await panel.locator('[data-region="cite-detail"]').innerText()).includes("show interfaces trunk on DIST-1"));
 
 // A run that finished asks to be checked against the one before.
+await choose("col-1");
+check("another run chosen on the timeline does not keep the verdicts of the last", (await panel.locator('[data-verdict]').count()) === 0 && (await chosenRun().getAttribute("data-run")) === "col-1");
 await page.evaluate(() => window.__cvEmit("corelens://intents", { projectId: "intents", runId: "col-2", previous: "col-1" }));
 await page.waitForTimeout(400);
 const after = (await calls("intent_evaluate")).at(-1).args;
 check("a finished run is checked against the run before it, unasked", after.runId === "col-2" && after.against === "col-1" && (await panel.locator('[data-hint="intents-new-run"]').innerText()).includes("Run col-2 finished"));
+check("and is brought into focus on the timeline, for both panels", (await row("col-2").locator(".cv-timeline-run").getAttribute("aria-pressed")) === "true" && (await chosenRun().getAttribute("data-run")) === "col-2" && (await page.locator('[data-region="whatif"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-2" && (await panel.locator('[data-verdict="fail"]').count()) === 1);
 await page.evaluate(() => window.__cvEmit("corelens://intents", { projectId: "another", runId: "col-9", previous: null }));
 await page.waitForTimeout(300);
 check("another project's run is not checked here", (await calls("intent_evaluate")).at(-1).args.runId === "col-2");
@@ -166,6 +207,40 @@ const asked = (await chatInput.count()) ? await chatInput.inputValue() : "";
 check("the chat opens with the words and the instruction to draft", asked.includes("VLAN 20 never reaches the cameras") && asked.includes("op draft") && asked.includes("investigation"), asked.slice(0, 200));
 check("nothing was sent to a provider by that alone", (await calls("ai_chat_send")).length === 0);
 await page.locator('[data-region="ai-chat-collapse"]').click();
+
+// What changed since it last worked: compared with the run marked as
+// working, which the answer names, each fact cited on both sides.
+const wc = panel.locator('[data-region="what-changed"]');
+await wc.locator('[data-action="what-changed"]').click();
+await wc.locator('[data-region="what-changed-answer"]').waitFor();
+const wcCall = (await calls("what_changed")).at(-1).args;
+check("what changed is asked for the run in focus, the baseline left to the backend", wcCall.projectId === "intents" && wcCall.runId === "col-2" && wcCall.since === null, JSON.stringify(wcCall));
+const against = (await wc.locator('[data-hint="what-changed-against"]').textContent()) ?? "";
+check("it names the run it compares with, and why that one", against.includes("compared with run col-1") && against.includes("marked as working") && against.includes("before the change window"), against);
+const wcChips = await wc.locator("[data-cite]").allTextContents();
+check("each fact is cited to its command on both sides", (await wc.locator('li[data-device="DIST-1"][data-table="trunk"]').count()) === 1 && wcChips.length === 2 && wcChips.every((c) => c.includes("DIST-1 · show interfaces trunk")), JSON.stringify(wcChips));
+await wc.locator('[data-action="what-changed-ask"]').waitFor({ timeout: 3000 }).catch(() => {});
+check("Ask AI about it is offered with the chat on, a provider ready and agreed", (await wc.locator('[data-action="what-changed-ask"]').count()) === 1);
+await page.evaluate((ai) => { window.__ai = { ...ai, agreed: false }; }, aiReady);
+await wc.locator('[data-action="what-changed-ask"]').click();
+await page.waitForTimeout(200);
+const handed = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { draft: s.aiChatDraft, open: s.aiChatOpen }; });
+check("Ask AI hands nothing over once the agreement is gone", handed.draft === null && handed.open === false, JSON.stringify(handed).slice(0, 200));
+await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
+await wc.locator('[data-action="what-changed"]').click();
+await page.waitForTimeout(200);
+await wc.locator('[data-action="what-changed-ask"]').click();
+await page.waitForTimeout(300);
+const wcAsked = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft ?? document.querySelector('[data-field="ai-chat-input"]')?.value ?? null }; });
+check("Ask AI writes the facts as a question, naming both runs and the commands, for the person to send", wcAsked.ctx === null && typeof wcAsked.draft === "string" && wcAsked.draft.includes("since it last worked") && wcAsked.draft.includes("compared with run col-1") && wcAsked.draft.includes("show interfaces trunk"), JSON.stringify(wcAsked).slice(0, 300));
+check("nothing was sent to a provider by that alone, either", (await calls("ai_chat_send")).length === 0);
+if (await page.locator('[data-region="ai-chat-collapse"]').count()) await page.locator('[data-region="ai-chat-collapse"]').click();
+await choose("col-1");
+check("another run in focus clears the answer", (await wc.locator('[data-region="what-changed-answer"]').count()) === 0);
+await wc.locator('[data-action="what-changed"]').click();
+await wc.locator('[data-hint="what-changed-problem"]').waitFor();
+check("with no earlier run marked as working, it says so and compares nothing, never guessing one", ((await wc.locator('[data-hint="what-changed-problem"]').textContent()) ?? "").includes("No run before this one is marked as working") && (await wc.locator('[data-region="what-changed-answer"]').count()) === 0);
+await choose("col-2");
 const savesBefore = (await calls("save_project")).length;
 
 // A draft an assistant offered.
@@ -210,6 +285,10 @@ await page.evaluate(() => sessionStorage.setItem("ai-off", "1"));
 await open();
 check("the saved assertions come back with the project", (await listCount()) === 3);
 check("Write it in English is not offered without an agreed provider", (await panel.locator('[data-region="intent-english"]').count()) === 0);
+await panel.locator('[data-action="what-changed"]').click();
+await panel.locator('[data-region="what-changed-answer"]').waitFor();
+await page.waitForTimeout(200);
+check("nor is Ask AI about what changed", (await panel.locator('[data-action="what-changed-ask"]').count()) === 0);
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

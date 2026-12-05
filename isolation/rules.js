@@ -232,6 +232,7 @@
     run_diff: ["before", "after"],
     run_mark_set: ["runId", "knownGood", "pinned", "note"],
     run_timeline: ["projectId"],
+    what_changed: ["projectId", "runId", "since"],
     whatif_failure: ["projectId", "runId", "downDevices", "downLinks", "flows"],
     whatif_change: ["projectId", "runId", "device", "lines", "flows"],
     migrate_sources: ["projectId", "runId"],

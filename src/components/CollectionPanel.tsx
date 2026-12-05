@@ -289,8 +289,8 @@ export function CollectionPanel() {
           </table>
         )}
       </section>
-      <IntentPanel runs={runs} />
-      <WhatIfPanel runs={runs} />
+      <IntentPanel runs={runs} selected={selected} onSelect={setSelected} />
+      <WhatIfPanel runs={runs} selected={selected} />
       <MigrateSection runs={runs} />
       {detail && (
         <>

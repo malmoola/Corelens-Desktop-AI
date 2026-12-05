@@ -153,6 +153,7 @@ check("a run marked working shows its mark", (await tlr.locator('li[data-run="co
 check("a run's change counts are shown", ((await tlr.locator('li[data-run="col-1"] [data-field="changes"]').textContent()) ?? "").includes("1 changes, 2 table facts"));
 await tlr.locator('li[data-run="col-0"] .cv-timeline-run').click();
 check("choosing a row selects that run for the rest of the tab", (await region.locator('[data-region="collect-runs"] select').inputValue()) === "col-0");
+check("and for the intent checks and the what-if, which keep no picker of their own", (await region.locator('[data-region="intents"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-0" && (await region.locator('[data-region="whatif"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-0" && (await region.locator('[data-region="run-timeline"]').count()) === 1);
 await tlr.locator('li[data-run="col-x"] .cv-timeline-run').click();
 await tlr.locator('li[data-run="col-x"] [data-action="mark-good"]').click();
 await page.waitForTimeout(150);
