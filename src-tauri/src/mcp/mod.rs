@@ -858,6 +858,10 @@ pub(crate) fn local_only_noted(state: &AppState, data_dir: &std::path::Path, cau
 /// A change that may have turned local only on or off, followed: the
 /// marker, the audit row, and the listener stopped or started again.
 pub fn local_only_followed(app: &AppHandle, cause: Cause, before: &Scope, after: &Scope) {
+    // Forwarding of any project local only now holds for is turned off at
+    // once, the open one or not, so nothing written from now on waits to be
+    // sent once local only is turned off again.
+    forward::follow_local_only(&app.state::<AppState>());
     if local_only_noted(&app.state::<AppState>(), &db::data_dir(), cause, before, after) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {

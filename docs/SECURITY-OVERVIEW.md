@@ -36,7 +36,9 @@ a ping sweep, the DNS server or file server a probe or an SNMP backup
 names, and the syslog server you name for a project in Settings → Audit, which
 receives that project's ledger records only while you have forwarding turned
 on (it is off by default, never while Local only is on for that project's
-workspace or this computer; over TLS its certificate is always checked). Each is
+workspace or this computer: Local only coming on turns it off, and nothing
+written while Local only is on is ever sent; over TLS its certificate is
+always checked). Each is
 reached only when you start the thing that needs it.
 
 **3. Names that appear in the source and are never contacted:** XML

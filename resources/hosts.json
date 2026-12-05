@@ -84,7 +84,7 @@
     {
       "hosts": [],
       "what": "The syslog server the person names for a project in Settings → Audit, which receives that project's ledger records as RFC 5424 messages over TLS (the default, the certificate always checked), TCP or UDP.",
-      "when": "Only while the person has turned forwarding on for that project; it is off by default, never while local only is on for that project's workspace or this computer, and turning it off stops the next record.",
+      "when": "Only while the person has turned forwarding on for that project; it is off by default, never while local only is on for that project's workspace or this computer (local only coming on turns forwarding off, and nothing written while local only is on is ever sent), and turning it off stops the next record.",
       "files": ["src-tauri/src/mcp/forward.rs"]
     },
     {

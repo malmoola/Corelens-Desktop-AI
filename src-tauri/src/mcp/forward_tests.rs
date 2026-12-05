@@ -699,6 +699,7 @@ fn local_only_turns_forwarding_off_with_its_reason() {
         let s = status_of(&state);
         assert!(!s.enabled, "{how:?}: off: {s:?}");
         assert!(s.last_error.as_deref().is_some_and(|e| e.contains("Local only")), "{how:?}: the reason is kept: {s:?}");
+        assert_eq!(s.off_reason.as_deref(), Some("localOnly"), "{how:?}: {s:?}");
         let c = config(&state.db.lock().unwrap(), P).unwrap().unwrap();
         assert!(c.generation > generation, "{how:?}: a new generation, as turning it off by hand makes");
         let kept = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain(P)).unwrap();
@@ -742,5 +743,31 @@ fn records_written_while_local_only_was_on_are_never_sent() {
         assert!(sent.contains(&after), "{how:?}: what is written after turning on again is sent: {sent:?}");
         assert_eq!(got.iter().filter(|g| g.record["kind"] == ON_KIND).count(), 2, "{how:?}: both turnings on are sent");
         assert!(got.iter().all(|g| g.record["kind"] != OFF_KIND), "{how:?}: the turning off under local only is not");
+    }
+}
+
+/// Turning a local-only switch on, or moving the project, turns forwarding
+/// off at once, before any pass of the worker: local only turned off again
+/// before the next pass sends nothing written meanwhile either.
+#[test]
+fn local_only_coming_on_is_followed_at_once() {
+    for how in [Strict::Computer, Strict::Workspace, Strict::Moved] {
+        let state = state();
+        let server = Server::start(0, None, Default::default());
+        let switch = local_only_switch(&state, how);
+        turn_on_to(&state, server.port, "tcp", None);
+        let mut links = Links::default();
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 1);
+        server.wait_for(1);
+        assert_eq!(follow_local_only(&state), 0, "{how:?}: local only is off: nothing changes");
+        assert!(status_of(&state).enabled);
+        switch(&state, true);
+        assert_eq!(follow_local_only(&state), 1, "{how:?}");
+        note(&state, 1);
+        switch(&state, false);
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 0, "{how:?}");
+        let s = status_of(&state);
+        assert!(!s.enabled && s.off_reason.as_deref() == Some("localOnly"), "{how:?}: {s:?}");
+        assert_eq!(server.settle().len(), 1, "{how:?}: nothing more was sent");
     }
 }

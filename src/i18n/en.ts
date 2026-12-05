@@ -2519,6 +2519,8 @@ export const en = {
   'forward.turnOff': 'Turn off',
   'forward.on': 'On: sending to {host}:{port} over {transport}.',
   'forward.off': 'Off: nothing is sent.',
+  'forward.offLocalOnly': 'Local only was turned on for this project’s workspace or this computer at {when}, so forwarding was turned off. Nothing written while local only is on is ever sent: turn local only off, then turn forwarding on again, and it sends what is written from then on.',
+  'forward.localOnly': 'Local only keeps the ledger on this computer: forwarding cannot be turned on while it is on for this project’s workspace or this computer, and it turns forwarding off as soon as it comes on. Nothing written while it is on is ever sent, not even once it is turned off again.',
   'forward.queue': { one: '{count} record is waiting to be sent.', other: '{count} records are waiting to be sent.' },
   'forward.upToDate': 'Every record up to number {seq} has been sent.',
   'forward.lastSent': 'Last sent at {when}.',

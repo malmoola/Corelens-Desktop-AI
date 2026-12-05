@@ -399,6 +399,8 @@ export interface ForwardStatus {
   lastSentMs: number | null;
   lastError: string | null;
   lastErrorMs: number | null;
+  /** Why it is off when it was not turned off by hand: local only turned it off. */
+  offReason: 'localOnly' | null;
 }
 
 /** Where forwarding is turned on to. */

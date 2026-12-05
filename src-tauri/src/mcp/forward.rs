@@ -58,12 +58,17 @@
 //!
 //! **Local only keeps it here.** Forwarding sends the ledger off this
 //! computer, so it is refused while local only is on, for this computer or
-//! for the project's workspace: it cannot be turned on, and forwarding
-//! already on sends nothing more once local only is turned on or the
-//! project is moved into a local-only workspace. Both are read again just
-//! before each record is written. The records wait in the ledger, as they
-//! do while the server cannot be reached, and the reason is kept for the
-//! page.
+//! for the project's workspace: it cannot be turned on, and local only
+//! coming on (either switch, or the project moved into a local-only
+//! workspace) turns forwarding already on off, as turning it off by hand
+//! does: a new generation, the cursor left where it is, and a record in
+//! the ledger saying it was turned off because of local only. That is done
+//! at once when a switch is turned or a project moved, on every pass of
+//! the worker whether or not anything was written, and just before each
+//! record is written. Nothing written while local only is on waits to be
+//! sent: turning forwarding on again, once local only is off, starts from
+//! the chain's head as turning it on always does. The reason is kept for
+//! the page.
 //!
 //! **TLS verifies the server.** Its certificate is checked against the
 //! system's trusted certificates, plus the CA certificate the person may
@@ -255,6 +260,9 @@ pub struct Status {
     pub last_sent_ms: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_ms: Option<i64>,
+    /// Why forwarding is off when it was not turned off by hand:
+    /// `localOnly` when local only turned it off.
+    pub off_reason: Option<String>,
 }
 
 /// A project's row, as the worker reads it.
@@ -316,8 +324,10 @@ pub fn status(conn: &Connection, project_id: &str) -> rusqlite::Result<Status> {
             last_sent_ms: None,
             last_error: None,
             last_error_ms: None,
+            off_reason: None,
         });
     };
+    let off_reason = (!c.enabled && c.last_error.as_deref() == Some(LOCAL_ONLY_TURNED_OFF)).then(|| "localOnly".to_string());
     let pending = if c.enabled { conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1 AND seq > ?2", params![chain, c.sent_seq], |r| r.get(0))? } else { 0 };
     Ok(Status {
         configured: true,
@@ -333,6 +343,7 @@ pub fn status(conn: &Connection, project_id: &str) -> rusqlite::Result<Status> {
         last_sent_ms: c.last_sent_ms,
         last_error: c.last_error,
         last_error_ms: c.last_error_ms,
+        off_reason,
     })
 }
 
@@ -380,6 +391,56 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
 
 /// Why nothing is forwarded while local only is on.
 pub const LOCAL_ONLY_REFUSAL: &str = "Local only is on for this project's workspace or this computer: the ledger is not forwarded off this computer. Turn local only off to forward it.";
+
+/// Why forwarding is off after local only turned it off, kept for the page.
+pub const LOCAL_ONLY_TURNED_OFF: &str = "Local only was turned on for this project's workspace or this computer, so forwarding was turned off. Nothing written while local only is on is ever sent: turn local only off, then turn forwarding on again, and it sends what is written from then on.";
+
+/// Turns forwarding off because local only was seen on, as turning it off
+/// by hand does, the reason kept; the ledger says so. Whoever calls holds
+/// the project's gate. Returns whether it was on.
+fn off_for_local_only(state: &AppState, project_id: &str) -> Result<bool, String> {
+    let (was_on, before) = {
+        let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+        let before = status(&conn, project_id).map_err(db_err)?;
+        let n = conn
+            .execute(
+                "UPDATE syslog_forward SET enabled = 0, generation = generation + 1, last_error = ?1, last_error_ms = ?2 WHERE project_id = ?3 AND enabled = 1",
+                params![LOCAL_ONLY_TURNED_OFF, super::now_ms(), project_id],
+            )
+            .map_err(db_err)?;
+        (n > 0, before)
+    };
+    if was_on {
+        let body = json!({ "host": before.host, "port": before.port, "transport": before.transport.word(), "sentSeq": before.sent_seq, "notSent": before.pending, "reason": "localOnly", "osAccount": ledger::os_account() });
+        ledger::note_logged(state, &redact::Secrets::default(), Some(project_id), OFF_KIND, ledger::CORELENS, body);
+    }
+    Ok(was_on)
+}
+
+/// Turns forwarding off for every project local only now holds for.
+/// Called when a local-only switch is turned or a project is moved, and on
+/// every pass of the worker, so local only coming on is followed even if
+/// nothing more is written. Returns how many were turned off.
+pub fn follow_local_only(state: &AppState) -> usize {
+    let on = match state.db.lock() {
+        Ok(conn) => enabled_projects(&conn).unwrap_or_default(),
+        Err(_) => return 0,
+    };
+    let mut turned = 0;
+    for (project, _) in on {
+        let gate = gate(&project);
+        let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let kept_here = state.db.lock().map(|conn| local_only(&conn, &project)).unwrap_or(true);
+        if kept_here {
+            match off_for_local_only(state, &project) {
+                Ok(true) => turned += 1,
+                Ok(false) => {}
+                Err(e) => crate::applog::warn("forward", &e),
+            }
+        }
+    }
+    turned
+}
 
 /// Whether local only holds for a project: this computer's switch or its
 /// workspace's. A switch or workspace that cannot be read counts as on.
@@ -717,7 +778,10 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
         };
         if kept_here {
             links.0.remove(project_id);
-            return Err(failed(state, project_id, c.generation, LOCAL_ONLY_REFUSAL));
+            let gate = gate(project_id);
+            let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+            off_for_local_only(state, project_id)?;
+            return Err(LOCAL_ONLY_TURNED_OFF.into());
         }
         if let Some(open) = links.0.get_mut(project_id) {
             let health = if open.generation == c.generation { open.link.health() } else { Health::Closed };
@@ -750,7 +814,8 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
             if local_only(&conn, project_id) {
                 drop(conn);
                 links.0.remove(project_id);
-                return Err(failed(state, project_id, c.generation, LOCAL_ONLY_REFUSAL));
+                off_for_local_only(state, project_id)?;
+                return Err(LOCAL_ONLY_TURNED_OFF.into());
             }
             match config(&conn, project_id).map_err(db_err)? {
                 Some(now) if now.enabled && now.generation == c.generation && now.sent_seq == c.sent_seq => next_record(&conn, &chain, c.sent_seq).map_err(db_err)?,
@@ -826,6 +891,9 @@ pub fn start(app: AppHandle) {
         let mut retry: HashMap<String, (i64, i64, i64)> = HashMap::new();
         loop {
             let state = app.state::<AppState>();
+            // Local only that came on since the last pass, written to or
+            // not, and whatever the wait before the next attempt.
+            follow_local_only(&state);
             let on = state.db.lock().ok().and_then(|c| enabled_projects(&c).ok()).unwrap_or_default();
             links.drop_all_but(&on);
             retry.retain(|p, (g, _, _)| on.iter().any(|(k, kg)| k == p && kg == g));

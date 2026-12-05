@@ -3,7 +3,8 @@
  * the person's own syslog server. Off until turned on; the server, port,
  * transport and an optional CA certificate are set here, and the form is
  * locked while forwarding is on, so records queued for one server are
- * never sent to another. Rust checks everything again.
+ * never sent to another. Local only turns forwarding off; the page says
+ * so when that is why it is off. Rust checks everything again.
  */
 import { useCallback, useEffect, useState } from 'react';
 
@@ -132,6 +133,11 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
               {status.lastSentMs !== null && <> {t('forward.lastSent', { when: new Date(status.lastSentMs).toLocaleString() })}</>}
             </p>
           )}
+          {!status.enabled && status.offReason === 'localOnly' && (
+            <p className="cv-help cv-update-problem" data-hint="forward-local-only-off" role="note">
+              {t('forward.offLocalOnly', { when: new Date(status.lastErrorMs ?? Date.now()).toLocaleString() })}
+            </p>
+          )}
           {status.enabled && status.lastError && (
             <p className="cv-help cv-update-problem" data-hint="forward-error">
               {t('forward.problem', { when: new Date(status.lastErrorMs ?? Date.now()).toLocaleString(), why: status.lastError })}
@@ -141,6 +147,7 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
         </div>
       )}
       <p className="cv-help" data-hint="forward-off-stops">{t('forward.offStops')}</p>
+      <p className="cv-help" data-hint="forward-local-only">{t('forward.localOnly')}</p>
       <p className="cv-help" data-hint="forward-licence">{t('forward.licence')}</p>
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
     </div>

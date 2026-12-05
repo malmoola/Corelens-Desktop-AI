@@ -3,7 +3,8 @@
 // and the warnings for TCP and UDP; turning on sends the server, port,
 // transport and CA certificate as typed; while on the form is locked, what
 // waits and what was sent is shown, and a server that was not reached is
-// said; turning off is one click. The stub answers as Rust does and records
+// said; turning off is one click; forwarding local only turned off reads as
+// off with the reason. The stub answers as Rust does and records
 // every message the page sends. Invented names and documentation addresses
 // only.
 import { chromium } from "playwright";
@@ -28,7 +29,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
 await page.addInitScript(({ p, now }) => {
   window.__calls = [];
-  window.__forward = { configured: false, enabled: false, host: "", port: 6514, transport: "tls", caPem: null, optedInMs: null, sentSeq: 0, headSeq: 12, pending: 0, lastSentMs: null, lastError: null, lastErrorMs: null };
+  window.__forward = { configured: false, enabled: false, host: "", port: 6514, transport: "tls", caPem: null, optedInMs: null, sentSeq: 0, headSeq: 12, pending: 0, lastSentMs: null, lastError: null, lastErrorMs: null, offReason: null };
   let next = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
@@ -54,7 +55,7 @@ await page.addInitScript(({ p, now }) => {
           if (!args.host) return Promise.reject("Name the syslog server: a host name or an address.");
           const transport = args.transport ?? "tls";
           const port = args.port ?? (transport === "tls" ? 6514 : 514);
-          window.__forward = { ...f, configured: true, enabled: true, host: args.host, port, transport, caPem: args.caPem, optedInMs: now, sentSeq: 12, headSeq: 13, pending: 1, lastError: null, lastErrorMs: null };
+          window.__forward = { ...f, configured: true, enabled: true, host: args.host, port, transport, caPem: args.caPem, optedInMs: now, sentSeq: 12, headSeq: 13, pending: 1, lastError: null, lastErrorMs: null, offReason: null };
         } else {
           window.__forward = { ...f, enabled: false, pending: 0 };
         }
@@ -149,6 +150,20 @@ check("Turn off sends one message, off, with nothing else", set.length === 2 && 
 check("it is off again, the server kept in the form",
   (await part.getAttribute("data-on")) === "false" && (await part.locator('[data-field="forward-host"]').inputValue()) === "syslog.example.net" && !(await part.locator('[data-field="forward-host"]').isDisabled()));
 check("it says turning off stops the next record", /Turning it off stops the next record at once/.test(await part.innerText()));
+check("it says local only turns it off and nothing written meanwhile is ever sent",
+  /turns forwarding off as soon as it comes on\. Nothing written while it is on is ever sent/.test(await part.locator('[data-hint="forward-local-only"]').innerText()));
+check("turned off by hand, no local-only reason is shown", (await part.locator('[data-hint="forward-local-only-off"]').count()) === 0);
+
+// Local only turned it off: the page reads it as off, and says why.
+await part.locator('[data-action="forward-on"]').click();
+await page.waitForTimeout(300);
+check("on again", (await part.getAttribute("data-on")) === "true");
+await page.evaluate(({ now }) => { window.__forward = { ...window.__forward, enabled: false, pending: 0, lastError: "Local only was turned on for this project's workspace or this computer, so forwarding was turned off.", lastErrorMs: now, offReason: "localOnly" }; }, { now: NOW });
+await page.waitForTimeout(3500);
+const why = await part.locator('[data-hint="forward-local-only-off"]').innerText().catch(() => "");
+check("forwarding local only turned off reads as off, with the reason and that nothing meanwhile is sent",
+  (await part.getAttribute("data-on")) === "false" && /Off: nothing is sent/.test(await part.locator('[data-hint="forward-state"]').innerText())
+  && /Local only was turned on .+ so forwarding was turned off\. Nothing written while local only is on is ever sent/.test(why), why);
 
 // What Rust refuses is said.
 await page.evaluate(() => { window.__calls = []; });
