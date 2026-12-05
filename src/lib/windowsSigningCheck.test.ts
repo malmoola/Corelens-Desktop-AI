@@ -1,7 +1,7 @@
-import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * The job that proves the cloud signing command, held to what it is for: it
@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
 // LF line ends however the checkout wrote them, so the scans below match.
-const workflow = readFileSync(join(root, '.github/workflows/windows-signing-check.yml'), 'utf8').replace(/\r\n/g, '\n');
+const workflow = readText(join(root, '.github/workflows/windows-signing-check.yml'));
 
 /** The workflow without its comments. */
 const code = workflow

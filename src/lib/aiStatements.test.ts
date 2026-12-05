@@ -1,7 +1,7 @@
-import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 import { en } from '../i18n/en';
+import { readText } from './sourceText.fixture';
 
 /**
  * What the application and its documents say the AI features send, held to
@@ -16,7 +16,7 @@ import { en } from '../i18n/en';
  * here in the form that is true, and the form that was not may not return.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = (p: string) => readFileSync(`${root}/${p}`, 'utf8').replace(/\s+/g, ' ');
+const read = (p: string) => readText(`${root}/${p}`).replace(/\s+/g, ' ');
 
 /** The documents that describe the AI features to a person deciding whether
  *  to turn them on. Release notes are history and are not rewritten. */
@@ -64,7 +64,7 @@ describe('what is said of Ollama', () => {
 });
 
 describe('asking before a question goes to an AI provider', () => {
-  const component = (name: string) => readFileSync(`${root}/src/components/${name}`, 'utf8');
+  const component = (name: string) => readText(`${root}/src/components/${name}`);
 
   it('asks where questions may go, names the place and says what a question carries', () => {
     const question = en['aiAgree.chat'];
@@ -168,7 +168,7 @@ describe('what is said of a change before it is approved', () => {
 
 describe('what the chat guide says of its limits and of devices', () => {
   const chat = () => read('docs/AI-CHAT.md');
-  const rust = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
+  const rust = (p: string) => readText(`${root}/${p}`);
   const component = (name: string) => rust(`src/components/${name}`);
 
   it('gives the tool limit the code has, and no setting for it', () => {

@@ -12,8 +12,9 @@
  * being written without it. It reads the Rust the way `isolationRules.test.ts`
  * does, so the rule cannot drift from the code.
  */
-import { readdirSync, readFileSync } from 'fs';
+import { readdirSync } from 'fs';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 const root = new URL('../../src-tauri/src/', import.meta.url);
 
@@ -32,7 +33,7 @@ function commands(): Command[] {
   const out: Command[] = [];
   // Modules in folders of their own (`mcp/`) included.
   for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.rs'))) {
-    const src = readFileSync(new URL(file.replaceAll('\\', '/'), root), 'utf8');
+    const src = readText(new URL(file.replaceAll('\\', '/'), root));
     const re = /#\[tauri::command([^\]]*)\]\s*(?:#\[[^\]]*\]\s*)*pub (async )?fn (\w+)/g;
     for (const m of src.matchAll(re)) {
       const attr = m[1] ?? '';

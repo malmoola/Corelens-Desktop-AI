@@ -1,7 +1,7 @@
-import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * The pass a copy shows to download its updates.
@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
 // LF line ends however the checkout wrote them, so the scans below match.
-const read = (p: string) => readFileSync(join(root, p), 'utf8').replace(/\r\n/g, '\n');
+const read = (p: string) => readText(join(root, p));
 
 const build = read('.github/workflows/build.yml');
 const INSTALLERS = 'Ritaj-LLC/corelens-desktop-ai-installers';

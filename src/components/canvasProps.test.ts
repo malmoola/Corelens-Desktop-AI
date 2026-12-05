@@ -13,11 +13,12 @@
  * both elements are checked. This fails on the next one, the way
  * chromeIcons.test.ts fails on the next symbol.
  */
-import { readdirSync, readFileSync, statSync } from 'fs';
+import { readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { readText } from '../lib/sourceText.fixture';
 
 // Every source file of the front end, wherever a <ReactFlow> or a
 // <CanvasFlow> may be written.
@@ -230,7 +231,7 @@ describe('the props React Flow is given', () => {
     const offenders: string[] = [];
     const seen = new Set<string>();
     for (const path of files(root)) {
-      const source = readFileSync(path, 'utf8');
+      const source = readText(path);
       const tags = [...FLOW_TAGS].filter((tag) => source.includes(`<${tag}`));
       if (tags.length === 0) continue;
       for (const tag of tags) seen.add(tag);

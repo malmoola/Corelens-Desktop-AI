@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * The licence promises, checked rather than trusted.
@@ -13,7 +14,7 @@ import { describe, expect, it } from 'vitest';
  * not ship. Each is one commit away at any time, so none is left to memory.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = (p: string) => readFileSync(`${root}/${p}`, 'utf8');
+const read = (p: string) => readText(`${root}/${p}`);
 
 const LICENCE_ID = 'LicenseRef-Ritaj-Commercial';
 const PUBLISHER = 'Ritaj LLC';
