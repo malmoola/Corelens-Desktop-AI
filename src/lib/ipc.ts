@@ -1740,8 +1740,9 @@ export type TimelineRun = {
 /** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
 export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
-/** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`). */
-export type WhatIfCite = { device: string; command: string; at: number; when: string };
+/** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`).
+ *  A row a proposed change adds is `proposed`: its command is the proposed line, with no time. */
+export type WhatIfCite = { device: string; command: string; at: number | null; when: string; proposed?: true };
 /** A prefix a device would hold with no way left once the failure is modelled. */
 export type WhatIfPrefix = {
   device: string; vrf: string; vlan: string | null; prefix: string;
@@ -1749,8 +1750,90 @@ export type WhatIfPrefix = {
 };
 export type WhatIfHop = {
   device: string; inInterface?: string; outInterface?: string; nextHop?: string; nextDevice?: string; route?: string;
-  l2?: { device: string; inPort: string | null; outPort: string | null; vlan: string | null }[]; nat?: PathRewrite[]; cites: WhatIfCite[];
+  l2?: { device: string; inPort: string | null; outPort: string | null; vlan: string | null }[]; nat?: PathRewrite[];
+  /** A firewall's verdict on the flow and the rule that decided it. */
+  firewall?: { verdict: 'allow' | 'deny' | 'undetermined'; policy: string | null; action: string | null; reason: string };
+  cites: WhatIfCite[];
 };
+/** A firewall of a run whose policy can be translated. */
+export interface MigrateSource {
+  device: string;
+  name: string;
+  vendor: string;
+  os: string | null;
+  /** The zones (or interfaces) its rules and NAT name. */
+  zones: string[];
+  rules: number;
+  /** `asa`, `fortios`. */
+  targets: string[];
+}
+/** A row a migration item rests on, by its evidence handle. */
+export interface MigrationCite {
+  handle: string;
+  device: string;
+  table: string;
+  command: string;
+  at: number | null;
+  when: string | null;
+}
+export interface MigrationGap {
+  subject: string;
+  code: string;
+  reason: string;
+  cites: MigrationCite[];
+}
+export interface MigrationFlow {
+  from: string;
+  to: string;
+  src: string;
+  dst: string;
+  protocol: number;
+  port: number | null;
+}
+export interface MigrationDecision {
+  verdict: 'allow' | 'deny' | 'undetermined';
+  rule: string | null;
+  reason: string;
+}
+/** The comparison of a translation with its source, in Corelens's model only. */
+export interface MigrationEquivalence {
+  statement: string;
+  cap: number;
+  compared: number;
+  capped: boolean;
+  notAllCompared: string[];
+  notSampled: string[];
+  equal: number;
+  differences: { flow: MigrationFlow; source: MigrationDecision; target: MigrationDecision; sourceRule: string | null; cites: MigrationCite[] }[];
+  byRule: { rule: string | null; flows: MigrationFlow[]; cites: MigrationCite[] }[];
+  undetermined: number;
+  unjudged: { flow: MigrationFlow; source: MigrationDecision; target: MigrationDecision }[];
+  shadowed: { rule: string; kind: 'shadowed' | 'redundant'; by: string[]; reason: string; cites: MigrationCite[] }[];
+  nat: { subject: string; outcome: 'carried' | 'model_only' | 'not_carried' | 'differs'; detail: string; cites: MigrationCite[] }[];
+  unread: string[];
+  limits: string[];
+}
+/** A firewall's policy translated for another vendor: text for review, never sent anywhere. */
+export interface Migration {
+  run: { id: string; source: string; times: string };
+  device: string;
+  name: string;
+  vendor: string;
+  target: string;
+  targetLabel: string;
+  map: Record<string, string>;
+  /** Untested on a device; said wherever the text is shown. */
+  untested: string;
+  statement: string;
+  /** Empty when withheld. */
+  text: string;
+  notMapped: MigrationGap[];
+  assumptions: { text: string; cites: MigrationCite[] }[];
+  /** `null` when withheld. */
+  equivalence: MigrationEquivalence | null;
+  withheld: string[];
+  markdown: string;
+}
 export type WhatIfResult =
   | { kind: 'no_path_in_collected_routes' | 'rerouted' | 'ecmp_narrowed' | 'verdict_changed' | 'nat_changed' | 'unchanged' }
   | { kind: 'unjudged'; reason: string };
@@ -1760,9 +1843,34 @@ export type WhatIfFlow = {
   before: { hops: WhatIfHop[]; ending: PathEnding }[]; after: { hops: WhatIfHop[]; ending: PathEnding }[];
   narrowed: { device: string; before: number; after: number; cite: WhatIfCite | null }[]; warnings: string[];
 };
-/** A device or link failure modelled over a run; `limits` is always to be shown first. */
+/** One model edit a proposed line makes, or why the line is not modelled. */
+export type WhatIfEdit =
+  | { kind: 'interface_shutdown'; interface: string }
+  | { kind: 'trunk_vlan_add' | 'trunk_vlan_remove'; interface: string; vlan: number }
+  | { kind: 'static_route_add'; vrf: string; prefix: string; nextHop: string | null; interface: string | null; distance: number | null }
+  | { kind: 'static_route_remove'; vrf: string; prefix: string; nextHop: string | null; interface: string | null }
+  | { kind: 'acl_entry_add'; acl: string; at: number | null; entry: string }
+  | { kind: 'acl_entry_remove'; acl: string; entry: string }
+  | { kind: 'acl_remark'; acl: string; at: number | null; removed: boolean }
+  | { kind: 'policy_bind' | 'policy_unbind'; policy: string; interface: string | null; direction: string }
+  | { kind: 'nat_rule_add' | 'nat_rule_remove'; rule: WhatIfNatRule }
+  | { kind: 'unknown'; reason: string };
+/** An ASA NAT rule as typed: `section` 1 manual, 2 object, 3 after-auto; `destination` is [arrives as, leaves as]. */
+export type WhatIfNatRule = {
+  realIf: string; mappedIf: string; kind: string; sourceReal: string; sourceMapped: string;
+  destination: [string, string] | null; service: string | null; section: number; at: number | null;
+};
+/** A flow of interest named on a what-if: `service` as `tcp/443`, `udp/53` or `icmp`, for a firewall's rules. */
+export type WhatIfFlowArg = { from: string; to: string; service?: string };
+/** A proposed change applied to the model: `summary` ("k of n lines modelled") is shown with the limits, first. */
+export type WhatIfChange = {
+  device: string; summary: string; modelled: number; lines: number;
+  edits: { block: string | null; line: string; edits: WhatIfEdit[]; modelled: boolean; note: string | null }[];
+  routes: { vrf: string; prefix: string; change: 'added' | 'removed'; line: string; cites: WhatIfCite[] }[];
+};
+/** A device or link failure, or a proposed change, modelled over a run; `limits` (and a change's summary) are always to be shown first. */
 export type WhatIfAnswer = {
-  op: 'failure'; limits: string[]; run: { id: string; source: string; times: string }; citedTo: 'command';
+  op: 'failure' | 'change'; limits: string[]; change?: WhatIfChange; run: { id: string; source: string; times: string }; citedTo: 'command';
   down: { devices: string[]; links: { device: string; interface: string }[] };
   prefixes: WhatIfPrefix[]; flows: WhatIfFlow[]; withheld: string[];
 };
@@ -1820,6 +1928,25 @@ export type QueryAnswer = {
   total: number;
   more?: string;
 };
+
+/** Who an incident report is written for: the engineer has everything; the customer's has no reply or configuration line, internal id or address. */
+export type IncidentAudience = 'engineer' | 'customer';
+
+/**
+ * A model's summary of an investigation, as `incident_summary` returns it:
+ * only the sentences that cite the investigation's facts (each ending with
+ * the handles it rests on) and name nothing those facts do not hold.
+ */
+export interface IncidentSummary {
+  investigationId: string;
+  /** The provider and model that wrote it. */
+  model: string;
+  sentences: string[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  /** Facts not sent because they still looked as if they held a secret. */
+  withheldFacts: number;
+}
 
 /** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
 export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
@@ -3358,9 +3485,21 @@ export const ipc = {
     const { listen } = await import('@tauri-apps/api/event');
     return listen('corelens://intent-drafts', (e) => handler(e.payload as { projectId: string; id: string }));
   },
+  /** The firewalls of a run of the open project (the newest when none is named) whose policy can be translated. */
+  migrateSources(runId?: string | null) {
+    return invoke<MigrateSource[]>('migrate_sources', { projectId: forProject(), runId: runId ?? null });
+  },
+  /** A firewall's policy translated for another vendor under the engineer's map, for review: never sent anywhere. */
+  migrateTranslate(runId: string | null, device: string, target: string, map: Record<string, string>) {
+    return invoke<Migration>('migrate_translate', { projectId: forProject(), runId, device, target, map });
+  },
   /** Devices and links taken down over a run of the open project (the newest when none is named): what loses its way, and the flows of interest re-traced. */
-  whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: { from: string; to: string }[]) {
+  whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: WhatIfFlowArg[]) {
     return invoke<WhatIfAnswer>('whatif_failure', { projectId: forProject(), runId: runId ?? null, downDevices, downLinks, flows: flows ?? null });
+  },
+  /** A proposed change's lines for one device applied to the model of a run of the open project (the newest when none is named); nothing is sent to the device. */
+  whatIfChange(device: string, lines: string[], runId?: string, flows?: WhatIfFlowArg[]) {
+    return invoke<WhatIfAnswer>('whatif_change', { projectId: forProject(), runId: runId ?? null, device, lines, flows: flows ?? null });
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });
@@ -3396,6 +3535,17 @@ export const ipc = {
   /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
   asbuiltSummary(runId: string) {
     return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
+  },
+  /**
+   * One of the open project's investigations as an incident report, Markdown or PDF, for the engineer or the customer.
+   * A model's summary goes in only with `read` true, and only while every sentence still holds to the investigation's facts.
+   */
+  async incidentReport(investigationId: string, audience: IncidentAudience, format: 'md' | 'pdf', summary: IncidentSummary | null = null, read = false): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('incident_report', { investigationId, audience, format, summary, read }));
+  },
+  /** A model's summary of an investigation, for the engineer to read before it goes into a report. */
+  incidentSummary(investigationId: string) {
+    return invoke<IncidentSummary>('incident_summary', { investigationId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });
