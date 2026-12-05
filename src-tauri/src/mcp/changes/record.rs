@@ -533,7 +533,7 @@ pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> R
     body.insert("throughSeq".into(), record["ledger"]["throughSeq"].clone());
     body.insert("signingKeyFingerprint".into(), fingerprint);
     body.insert("osAccount".into(), json!(ledger::os_account()));
-    ledger::note(state, &secrets, Some(project_id), "change.record_exported", ledger::ENGINEER, Value::Object(body)).map_err(|e| format!("The record was not exported: {e}, and an export is not made unless the ledger holds its hash."))?;
+    ledger::note(state, &secrets, Some(project_id), crate::mcp::ledger_file::RECORD_EXPORTED, ledger::ENGINEER, Value::Object(body)).map_err(|e| format!("The record was not exported: {e}, and an export is not made unless the ledger holds its hash."))?;
     super::super::ledger_sign::checkpoint_logged(state, &chain, "export");
     Ok(bytes)
 }

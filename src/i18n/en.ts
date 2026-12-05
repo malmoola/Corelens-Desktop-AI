@@ -2421,7 +2421,7 @@ export const en = {
     other: 'Records 1 to {count} were removed, being older than the retention, as record {anchor} says; last pruned at {when}.',
   },
   'ledger.erased': { one: '{count} record’s content was erased; its hash is kept.', other: '{count} records’ content was erased; their hashes are kept.' },
-  'ledger.offline': 'To check an export on another computer: corelens-desktop-ai --verify-audit <file> --key <fingerprint>, with --key once for each key. Without --key it never says intact. An export whose first line is not signed, which is one saved while the vault was locked, is never called intact either.',
+  'ledger.offline': 'To check an export on another computer: corelens-desktop-ai --verify-audit <file> --key <fingerprint>, with --key once for each key. Without --key it never says intact. An export whose first line is not signed, which is one saved while the vault was locked, is never called intact either. Add --change-record <file> to check an exported change record, JSON or PDF: it says which change and which record of the chain the file’s exact bytes match, and confirms it only where that chain verifies.',
   'ledger.offlineWindows': 'On Windows, in the Command Prompt: start /wait "" "Corelens Desktop AI.exe" --verify-audit <file> --key <fingerprint>, then echo %errorlevel%, which is 0 only when every chain holds. Without start /wait the prompt does not wait for the result.',
   'ledger.rollbackNote': 'Putting the whole database back to an earlier checkpoint leaves a ledger that agrees with itself, signatures included. Only a copy kept somewhere else, such as an earlier export, shows that.',
   'changes.historyTitle': 'Configuration changes',
