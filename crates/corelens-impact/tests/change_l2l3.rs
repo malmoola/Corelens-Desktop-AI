@@ -168,3 +168,24 @@ fn the_same_change_over_the_same_run_says_the_same_and_changes_nothing_collected
     let trunk = |r: &corelens_impact::Run| r.device("DIST-1").unwrap().rows("trunk").iter().map(|c| c.row.clone()).collect::<Vec<_>>();
     assert_eq!(trunk(&run), trunk(&fresh));
 }
+
+/// A flow the modelled lines leave delivered, by another way or as
+/// before, is not judged while a line was not modelled: the line left out
+/// (here an access list bound on the way) may drop it.
+#[test]
+fn a_flow_still_delivered_is_not_judged_while_a_line_was_not_modelled() {
+    let campus = Campus::new();
+    let (run, inputs) = campus.read(&campus.net);
+    let line = "ip route 10.100.0.20 255.255.255.255 10.0.1.6";
+    let add = on("DIST-1", None, line, Object::Route { vrf: String::new(), prefix: "10.100.0.20".into(), mask: 32 }, Change::Changed);
+    let acl = on("DIST-1", Some("interface Vlan30"), "ip access-group BLOCK out", Object::Acl { name: "BLOCK".into() }, Change::Changed);
+    let named = flows(&[("DIST-1", "10.100.0.20")]);
+    // With the route alone the flow is judged.
+    let alone = change(&inputs, &run, "DIST-1", std::slice::from_ref(&add), &named);
+    assert!(matches!(alone.flows[0].result, FlowVerdict::Rerouted | FlowVerdict::EcmpNarrowed | FlowVerdict::NatChanged), "{:?}", alone.flows[0].result);
+    let c = change(&inputs, &run, "DIST-1", &[add, acl], &named);
+    assert_eq!((c.modelled, c.lines), (1, 2));
+    let f = &c.flows[0];
+    assert!(f.impact.after.iter().any(|p| matches!(p.ending, Ending::Delivered { .. })), "{:#?}", f.impact.after);
+    assert!(matches!(&f.result, FlowVerdict::Unjudged { reason } if reason.contains("1 of 2")), "{:?}", f.result);
+}

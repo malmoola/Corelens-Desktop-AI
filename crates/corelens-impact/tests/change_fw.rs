@@ -248,3 +248,73 @@ fn a_nat_rewrite_cites_the_rule_of_its_own_section() {
     assert!(hop.cites.iter().any(|c| c.command == "show nat"), "{:#?}", hop.cites);
     assert!(!hop.cites.iter().any(|c| c.command.starts_with(PROPOSED)), "the proposed rule translated nothing: {:#?}", hop.cites);
 }
+
+fn nat_rows(d: &[corelens_topology::DeviceIn]) -> Vec<corelens_topology::Row> {
+    d.iter().find(|d| d.device_id == "FW-1").unwrap().tables["nat_rule"].clone()
+}
+
+/// Two NAT rules that differ only in their service are two rules: the
+/// device adds the one without a service beside the one with it, and
+/// removing one by its service leaves the other.
+#[test]
+fn a_nat_rule_differing_only_by_its_service_is_another_rule() {
+    let site = Campus::network("site-asa");
+    let (run, inputs) = site.read(&site.net);
+    let with_svc = "nat (inside,outside) source static SITE-USERS-10 SITE-USERS-10 service SVC-A SVC-A";
+    let (inputs, run, edits, _) = apply(&inputs, &run, "FW-1", &lines(&[with_svc]));
+    assert!(edits[0].modelled, "{edits:#?}");
+    let held = nat_rows(&inputs).len();
+
+    let every = "nat (inside,outside) line 1 source static SITE-USERS-10 SITE-USERS-10";
+    let (after, _, edits, _) = apply(&inputs, &run, "FW-1", &lines(&[every]));
+    assert!(edits[0].modelled, "{edits:#?}");
+    assert!(!edits[0].note.as_deref().is_some_and(|n| n.contains("already holds")), "{edits:#?}");
+    assert_eq!(nat_rows(&after).len(), held + 2, "one more rule as each command read the table");
+
+    // Removed by another service: the device holds no such rule.
+    let other = "no nat (inside,outside) source static SITE-USERS-10 SITE-USERS-10 service SVC-B SVC-B";
+    let (after, _, edits, _) = apply(&inputs, &run, "FW-1", &lines(&[other]));
+    assert!(!edits[0].modelled, "{edits:#?}");
+    assert_eq!(nat_rows(&after).len(), held);
+    // Removed by its own service: it goes, as each command read it.
+    let (after, _, edits, _) = apply(&inputs, &run, "FW-1", &lines(&[&format!("no {with_svc}")]));
+    assert!(edits[0].modelled, "{edits:#?}");
+    assert_eq!(nat_rows(&after).len(), held - 2);
+}
+
+/// ASA reads object NAT's rules static first, then dynamic, each the
+/// fewest real addresses first: a rule for a /24 added beside one for
+/// the /16 it is in is read first, whatever order they were typed in.
+#[test]
+fn an_object_nat_rule_is_read_in_asa_s_most_specific_first_order() {
+    let site = Campus::network("site-asa");
+    let (run, inputs) = site.read(&site.net);
+    // The site with VLAN 10's own rule gone and one for all of SITE-NET.
+    let setup = ["object network SITE-USERS-10", " no nat (inside,outside) dynamic interface", "object network SITE-NET", " nat (inside,outside) dynamic 198.51.100.60"];
+    let (inputs, run, edits, _) = apply(&inputs, &run, "FW-1", &lines(&setup));
+    assert!(edits.iter().all(|e| e.modelled), "{edits:#?}");
+    let c = change(&inputs, &run, "FW-1", &lines(&["object network SITE-USERS-10", " nat (inside,outside) dynamic 198.51.100.50"]), &[to_the_internet("10.50.10.21")]);
+    let f = &c.flows[0];
+    let before = at_fw(&f.impact.before)[0];
+    assert!(before.hop.nat.iter().any(|r| r.field == "source" && r.now == "198.51.100.60"), "{:#?}", before.hop.nat);
+    assert_eq!(c.summary, "1 of 1 line modelled.", "{:#?}", c.edits);
+    let hop = at_fw(&f.impact.after)[0];
+    assert!(hop.hop.nat.iter().any(|r| r.field == "source" && r.now == "198.51.100.50"), "the /24's rule is read before the /16's: {:#?}", hop.hop.nat);
+}
+
+/// A remark removed moves the lines after it up on the device; the policy
+/// table holds no remarks, so a `line N` entry later in the same change
+/// cannot be placed and is not modelled, rather than put ahead of the
+/// rule it would follow.
+#[test]
+fn an_entry_at_a_line_after_a_remark_removed_is_not_placed_where_the_device_would_not() {
+    let site = Campus::network("site-asa");
+    let (run, inputs) = site.read(&site.net);
+    // Line 3 is the remark over the DMZ permit at line 4.
+    let typed = ["no access-list inside_access_in remark public web server in the DMZ", "access-list inside_access_in line 4 extended deny tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https"];
+    let c = change(&inputs, &run, "FW-1", &lines(&typed), &[to_dmz_web()]);
+    assert!(c.edits[0].modelled, "{:#?}", c.edits);
+    // On the device the permit is line 3 now and the deny goes in after it.
+    assert_ne!(c.flows[0].result, FlowVerdict::VerdictChanged, "{:#?}", c.flows[0].impact.after);
+    assert!(!c.edits[1].modelled && matches!(&c.edits[1].edits[..], [Edit::Unknown { reason }] if reason.contains("remark")), "{:#?}", c.edits);
+}

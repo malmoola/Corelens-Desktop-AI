@@ -17,7 +17,11 @@
 //!   find again, as over a port marked down.
 //! - **A static route added or removed** adds or removes the route in the
 //!   routing table and the forwarding table, where each was collected. A
-//!   route added is cited as proposed, not collected.
+//!   route added with the distance of the static routes installed joins
+//!   them, with a lower one takes the place of the routes it beats, and
+//!   with a higher one only floats behind them; where only the forwarding
+//!   table holds the prefix, which does not say its distance, it is not
+//!   modelled. A route added is cited as proposed, not collected.
 //! - **An access-list entry added or removed** on a firewall whose access
 //!   lists are its policy (Cisco ASA) adds or removes the rule in its policy
 //!   table, at the line the device would put it, and the rules after it are
@@ -27,12 +31,16 @@
 //! - **A policy bound or unbound** (`access-group`) adds or removes the
 //!   binding, one list per interface and direction.
 //! - **A NAT rule added or removed** (ASA twice NAT and object NAT) adds or
-//!   removes the rule in its NAT table, in the section ASA reads it in.
+//!   removes the rule in its NAT table, in the section ASA reads it in,
+//!   and in object NAT in ASA's order: static before dynamic, the fewest
+//!   real addresses first. Two rules that differ only by their service are
+//!   two rules.
 //!
 //! Every other line is [`Edit::Unknown`] with the reason, and the result
-//! says how many of the lines were modelled. A result never says nothing
-//! breaks while any line was not modelled: a flow it would call unchanged
-//! is not judged.
+//! says how many of the lines were modelled. A result never says a flow
+//! is still delivered, by the same way or another, while any line was not
+//! modelled: a flow it would call unchanged, rerouted, narrowed, translated
+//! otherwise or now allowed is not judged.
 //!
 //! The flows of interest are traced over the model as collected and over
 //! the model with the change applied, and judged as the failure sweep
@@ -680,13 +688,25 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
         }
         Edit::StaticRouteAdd { vrf, prefix, next_hop, interface, distance } => {
             let Some(net) = net_of(prefix, None) else { return done };
-            done.found = true;
             let ad = u32::from(distance.unwrap_or(1));
-            let best = tables.get("route").into_iter().flatten().filter(|r| route_is(r.row(), vrf, net)).map(|r| distance_of(r.row())).min();
+            let is_static = |r: &Row| proto_word(r.get("proto").unwrap_or("")) == "static";
+            let held: Vec<&Row> = tables.get("route").into_iter().flatten().map(RowOf::row).filter(|r| route_is(r, vrf, net)).collect();
+            let best = held.iter().map(|r| distance_of(r)).min();
             if best.is_some_and(|b| b < ad) {
+                done.found = true;
                 done.note = Some("Not installed: a collected route to the same prefix has a lower distance, so this one only floats behind it.".into());
                 return done;
             }
+            let route_collected = tables.get("route").is_some_and(|rows| !rows.is_empty());
+            if !route_collected && tables.get("fib").into_iter().flatten().any(|r| route_is(r.row(), vrf, net)) {
+                done.refused = Some(format!("The run holds {prefix} in the forwarding table only, which does not say the installed route's distance, so whether this route takes its place, joins it or floats behind it cannot be modelled."));
+                return done;
+            }
+            // Of the same distance as the static routes installed, it joins
+            // them and the device forwards over each; of a lower one, it
+            // takes the place of every route it beats.
+            let joins = best == Some(ad) && held.iter().filter(|r| distance_of(r) == ad).all(|r| is_static(r));
+            done.found = true;
             let mut columns = BTreeMap::from([("prefix".to_string(), net.0.to_string()), ("mask".to_string(), net.1.to_string()), ("proto".to_string(), "S".to_string())]);
             if let Some(h) = next_hop {
                 columns.insert("next_hop".into(), h.clone());
@@ -705,9 +725,8 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
             }
             for table in into {
                 let rows = tables.entry(table.to_string()).or_default();
-                // The route with the lower distance is the one installed.
                 rows.retain(|r| {
-                    let goes = route_is(r.row(), vrf, net) && !(table == "route" && proto_word(r.row().get("proto").unwrap_or("")) == "static");
+                    let goes = route_is(r.row(), vrf, net) && !joins;
                     if goes {
                         done.removed.push((table.to_string(), r.row().clone()));
                     }
@@ -796,7 +815,7 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
             done.found = true;
             match (at, removed) {
                 (Some(n), false) => renumber(rows, acl, *n, true),
-                (_, true) => done.note = Some("A remark decides no traffic; the policy table does not hold remarks, so the line numbers after it are not moved.".into()),
+                (_, true) => done.note = Some("A remark decides no traffic. The device moves the lines after it up; the policy table does not hold remarks, so a line number given later in the change for this list is not modelled.".into()),
                 (None, false) => {}
             }
         }
@@ -829,6 +848,7 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
             }
         }
         Edit::NatRuleAdd { rule } => {
+            let objects: Vec<Row> = tables.get("fw_object").into_iter().flatten().map(|r| r.row().clone()).collect();
             let rows = tables.entry("nat_rule".to_string()).or_default();
             if rows.iter().any(|r| nat_is(r.row(), rule)) {
                 done.found = true;
@@ -867,8 +887,17 @@ fn apply_edit<R: RowOf + Clone>(tables: &mut Tables<R>, edit: &Edit, line: &str,
                 }
                 v
             });
-            for read_as in commands.iter().map(Some).chain(commands.is_empty().then_some(None)).rev() {
-                let place = nat_place(rows, rule, read_as.map(String::as_str));
+            let order: Vec<Option<&String>> = commands.iter().map(Some).chain(commands.is_empty().then_some(None)).rev().collect();
+            if order.iter().any(|read_as| nat_place(rows, rule, read_as.map(String::as_str), &objects).is_none()) {
+                done.note = None;
+                done.refused = Some(format!(
+                    "ASA reads object NAT's rules by how many addresses each object holds, and the run does not say how many {} or a rule already in the section holds, so where this rule is read cannot be modelled.",
+                    rule.source_real
+                ));
+                return done;
+            }
+            for read_as in order {
+                let place = nat_place(rows, rule, read_as.map(String::as_str), &objects).unwrap_or(rows.len());
                 let mut extra = extra.clone();
                 if let Some(c) = read_as {
                     extra.insert(READ_AS.into(), c.clone().into());
@@ -954,20 +983,124 @@ fn nat_command(r: &Row) -> &str {
 }
 
 /// Where among one command's rows ASA reads a NAT rule added: at its
-/// `line`, ahead of the section's dynamic rules for an object static rule,
-/// else after the section's rules and ahead of any later section's.
-fn nat_place<R: RowOf>(rows: &[R], rule: &AsaNat, read_as: Option<&str>) -> usize {
+/// `line` in section 1; in object NAT (section 2) in ASA's own order,
+/// static rules before dynamic ones and each the fewest real addresses
+/// first, then the lowest address, then the object's name; else after the
+/// section's rules and ahead of any later section's. `None` where the
+/// order depends on how many addresses an object holds and the run does
+/// not say.
+fn nat_place<R: RowOf>(rows: &[R], rule: &AsaNat, read_as: Option<&str>, objects: &[Row]) -> Option<usize> {
     let mine: Vec<usize> = (0..rows.len()).filter(|i| read_as.is_none_or(|c| nat_command(rows[*i].row()) == c)).collect();
     let section = |i: &usize| nat_section(rows[*i].row());
     let ours: Vec<usize> = mine.iter().copied().filter(|i| section(i) == Some(rule.section)).collect();
     let later = mine.iter().copied().find(|i| section(i).is_some_and(|s| s > rule.section));
     let end = later.or(ours.last().map(|i| i + 1)).or(mine.last().map(|i| i + 1)).unwrap_or(rows.len());
     match (rule.section, rule.at) {
-        (1, Some(n)) => ours.iter().copied().find(|i| rows[*i].row().get("seq").and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|k| k >= n)).unwrap_or(end),
-        // ASA reads object NAT's static rules before its dynamic ones.
-        (2, _) if rule.kind == "static" => ours.iter().copied().find(|i| rows[*i].row().get("type").is_some_and(|t| t.eq_ignore_ascii_case("dynamic"))).unwrap_or(end),
-        _ => end,
+        (1, Some(n)) => Some(ours.iter().copied().find(|i| rows[*i].row().get("seq").and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|k| k >= n)).unwrap_or(end)),
+        (2, _) if ours.is_empty() => Some(end),
+        (2, _) => {
+            let new = auto_nat_key(&rule.kind, &[&rule.source_real], &rule.source_real, objects)?;
+            for i in &ours {
+                let r = rows[*i].row();
+                let name = r.extra.get("source_real").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()).or_else(|| r.get("orig_src")).unwrap_or("");
+                let written: Vec<&str> = [r.get("orig_src"), r.extra.get("source_real").and_then(|v| v.as_str())].into_iter().flatten().collect();
+                if auto_nat_key(r.get("type").unwrap_or(""), &written, name, objects)? > new {
+                    return Some(*i);
+                }
+            }
+            Some(end)
+        }
+        _ => Some(end),
     }
+}
+
+/// How ASA orders an object NAT rule within its section: static before
+/// dynamic, then the fewest real addresses, the lowest address, and the
+/// object's name. The real source is the first of `written` whose
+/// addresses can be counted: an address list as `show nat detail` prints
+/// it, or an object the run holds.
+fn auto_nat_key(kind: &str, written: &[&str], name: &str, objects: &[Row]) -> Option<(u8, u128, u128, String)> {
+    let rank = u8::from(!kind.trim().eq_ignore_ascii_case("static"));
+    let (count, first) = written.iter().find_map(|w| addresses_of(w, objects, 0))?;
+    Some((rank, count, first, name.trim().to_ascii_lowercase()))
+}
+
+/// An address as a number, in its family's width.
+fn ip_number(ip: IpAddr) -> (u128, u32) {
+    match ip {
+        IpAddr::V4(a) => (u128::from(u32::from(a)), 32),
+        IpAddr::V6(a) => (u128::from(a), 128),
+    }
+}
+
+/// How many addresses a list (`10.50.0.0/16, 10.255.50.0/24`), an address,
+/// a range or a network object names, and the lowest of them.
+fn addresses_of(list: &str, objects: &[Row], depth: usize) -> Option<(u128, u128)> {
+    if depth > 8 {
+        return None;
+    }
+    let mut count: u128 = 0;
+    let mut first = u128::MAX;
+    let mut any = false;
+    for piece in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (n, f) = piece_addresses(piece).or_else(|| object_addresses(piece, objects, depth))?;
+        count = count.saturating_add(n);
+        first = first.min(f);
+        any = true;
+    }
+    any.then_some((count, first))
+}
+
+fn piece_addresses(p: &str) -> Option<(u128, u128)> {
+    match p.to_ascii_lowercase().as_str() {
+        "any" | "any4" => return Some((1u128 << 32, 0)),
+        "any6" => return Some((u128::MAX, 0)),
+        _ => {}
+    }
+    if let Some((a, z)) = p.split_once('-') {
+        let ((a, _), (z, _)) = (ip_number(a.trim().parse().ok()?), ip_number(z.trim().parse().ok()?));
+        return (z >= a).then(|| ((z - a).saturating_add(1), a));
+    }
+    let (addr, mask) = match p.split_once(char::is_whitespace) {
+        Some((a, m)) => (a, Some(m.trim())),
+        None => (p, None),
+    };
+    let (addr, len) = split_prefix(addr, mask);
+    let (n, bits) = ip_number(addr.parse().ok()?);
+    let len = u32::from(len.unwrap_or(bits as u8)).min(bits);
+    let size = 1u128.checked_shl(bits - len).unwrap_or(u128::MAX);
+    let low = if len == 0 { 0 } else { n & !(size.wrapping_sub(1)) };
+    Some((size, low))
+}
+
+/// The addresses a network object or group the run holds stands for.
+fn object_addresses(name: &str, objects: &[Row], depth: usize) -> Option<(u128, u128)> {
+    let rows: Vec<&Row> = objects.iter().filter(|r| r.get("name").is_some_and(|n| n.trim() == name) && corelens_path::model::object_class(r) == corelens_path::model::ObjectClass::Address).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let mut count: u128 = 0;
+    let mut first = u128::MAX;
+    for r in rows {
+        let item = if let Some(m) = r.get("member").filter(|m| !m.trim().is_empty()) {
+            addresses_of(m, objects, depth + 1)?
+        } else if let Some(h) = r.get("host").filter(|h| !h.trim().is_empty()) {
+            piece_addresses(h.trim())?
+        } else if let Some(n) = r.get("network").filter(|n| !n.trim().is_empty()) {
+            match r.get("mask").map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) if m.contains('.') => piece_addresses(&format!("{} {m}", n.trim()))?,
+                Some(m) => piece_addresses(&format!("{}/{m}", n.trim()))?,
+                None => piece_addresses(n.trim())?,
+            }
+        } else if let (Some(a), Some(z)) = (r.get("range_start"), r.get("range_end")) {
+            piece_addresses(&format!("{}-{}", a.trim(), z.trim()))?
+        } else {
+            return None;
+        };
+        count = count.saturating_add(item.0);
+        first = first.min(item.1);
+    }
+    Some((count, first))
 }
 
 /// Each row of the section and the line `show nat` numbers its rule by.
@@ -992,8 +1125,20 @@ fn number_nat<R: RowOf>(rows: &mut [R], section: u8) {
     }
 }
 
-/// Whether a NAT row is the rule: its interfaces, kind, and real and
-/// mapped sources and destinations as written.
+/// A NAT row's service words as written (`tcp www 8080`), where it names
+/// a service: `show nat`'s protocol, real and mapped service, or the
+/// service column of a rule proposed.
+fn nat_service(r: &Row) -> Option<String> {
+    let words: Vec<&str> = ["service_protocol", "service_real", "service_mapped"].iter().filter_map(|k| r.extra.get(*k).and_then(|v| v.as_str())).map(str::trim).filter(|v| !v.is_empty()).collect();
+    if !words.is_empty() {
+        return Some(entry_key(&words.join(" ")));
+    }
+    r.get("service").map(entry_key).filter(|v| !v.is_empty())
+}
+
+/// Whether a NAT row is the rule: its interfaces, kind, real and mapped
+/// sources and destinations, and service, as written. Two rules that
+/// differ only by their service are two rules on the device.
 fn nat_is(r: &Row, rule: &AsaNat) -> bool {
     let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a.trim().eq_ignore_ascii_case(b.trim()));
     // A template writes a field it did not find as empty.
@@ -1009,6 +1154,7 @@ fn nat_is(r: &Row, rule: &AsaNat) -> bool {
             Some((arrives, leaves)) => same(written("destination_real", "orig_dst"), arrives) && same(written("destination_mapped", "trans_dst"), leaves),
             None => written("destination_real", "orig_dst").is_none(),
         }
+        && nat_service(r) == rule.service.as_deref().map(entry_key).filter(|v| !v.is_empty())
 }
 
 /// Why an edit that is modelled could not be applied to this run.
@@ -1041,12 +1187,24 @@ pub fn apply(inputs: &[DeviceIn], run: &Run, device: &str, lines: &[ProposedLine
     let at = run.devices.iter().position(|d| name_key(&d.name) == key);
     let mut out = Vec::new();
     let mut routes: Vec<RouteChange> = Vec::new();
+    // Lists a remark was removed from earlier in the change: the device
+    // moves the lines after it up, and the policy table holds no remarks
+    // to say where it was, so a line number given after it is not known.
+    let mut unnumbered: BTreeSet<String> = BTreeSet::new();
     for l in lines {
         let mut edits = edits_of(l);
         let mut note = None;
         for e in edits.iter_mut() {
-            if matches!(e, Edit::Unknown { .. }) {
-                continue;
+            match &*e {
+                Edit::Unknown { .. } => continue,
+                Edit::AclEntryAdd { acl, at: Some(n), .. } | Edit::AclRemark { acl, at: Some(n), removed: false } if unnumbered.contains(acl) => {
+                    *e = Edit::Unknown { reason: format!("A remark removed from {acl} earlier in the change moves the lines after it up on the device, and the run's policy table holds no remarks to say where it was, so where line {n} falls is not known.") };
+                    continue;
+                }
+                Edit::AclRemark { acl, removed: true, .. } => {
+                    unnumbered.insert(acl.clone());
+                }
+                _ => {}
             }
             let cite = Cite { device: name.clone(), command: format!("{PROPOSED}{}", l.line), ran_at: 0 };
             let mut found = false;
@@ -1152,8 +1310,15 @@ pub fn change(inputs: &[DeviceIn], run: &Run, device: &str, lines: &[ProposedLin
     let flows = retrace_models((&before, run), (&after, &after_run), &down, &vlans_off, flows)
         .into_iter()
         .map(|impact| {
+            // A line not modelled may drop what the lines modelled leave
+            // delivered, or deny what they allow, so neither is said. A
+            // flow they leave with no way, or denied, is still said: a
+            // warning a line left out might undo is shown, not hidden.
+            let delivered = impact.after.iter().any(|p| matches!(p.ending, Ending::Delivered { .. }));
             let result = match judge(&impact) {
+                v @ FlowVerdict::Unjudged { .. } => v,
                 FlowVerdict::Unchanged if modelled < n => FlowVerdict::Unjudged { reason: format!("{} A line not modelled may change it.", summary(modelled, n)) },
+                _ if modelled < n && delivered => FlowVerdict::Unjudged { reason: format!("{} A line not modelled may drop or deny it on the way it takes.", summary(modelled, n)) },
                 v => v,
             };
             FlowSweep { result, impact }
@@ -1338,5 +1503,33 @@ mod tests {
         let remove = Edit::StaticRouteRemove { vrf: String::new(), prefix: "10.9.0.0/16".into(), next_hop: Some("10.0.1.6".into()), interface: None };
         assert!(apply_edit(&mut tables, &remove, "ip route 10.9.0.0 255.255.0.0 10.0.1.6", &|r| r).found);
         assert!(tables["route"].is_empty());
+    }
+
+    /// A static route with the distance of the one installed joins it:
+    /// the device forwards over both, so the forwarding table keeps its
+    /// entry. One with a lower distance takes the place of the one it
+    /// beats, a static one included, and is never merged with it.
+    #[test]
+    fn a_static_route_joins_one_of_equal_distance_and_replaces_one_of_a_higher() {
+        let mut tables: Tables<Row> = BTreeMap::new();
+        tables.insert("route".into(), vec![row("r", &[("prefix", "0.0.0.0"), ("mask", "0"), ("proto", "S*"), ("next_hop", "203.0.113.1")])]);
+        tables.insert("fib".into(), vec![row("show_ip_cef", &[("prefix", "0.0.0.0"), ("mask", "0"), ("next_hop", "203.0.113.1")])]);
+        let add = Edit::StaticRouteAdd { vrf: String::new(), prefix: "0.0.0.0/0".into(), next_hop: Some("203.0.113.9".into()), interface: None, distance: None };
+        let done = apply_edit(&mut tables, &add, "ip route 0.0.0.0 0.0.0.0 203.0.113.9", &|r| r);
+        assert!(done.found && done.note.is_none() && done.removed.is_empty(), "{:?}", done.removed);
+        for table in ["route", "fib"] {
+            let hops: BTreeSet<&str> = tables[table].iter().filter_map(|r| r.get("next_hop")).collect();
+            assert_eq!(hops, BTreeSet::from(["203.0.113.1", "203.0.113.9"]), "{table}");
+        }
+
+        // A static at distance 5, and only the routing table collected.
+        let mut tables: Tables<Row> = BTreeMap::new();
+        tables.insert("route".into(), vec![row("r", &[("prefix", "10.9.0.0"), ("mask", "16"), ("proto", "S"), ("next_hop", "10.0.1.2"), ("ad", "5")])]);
+        let add = Edit::StaticRouteAdd { vrf: String::new(), prefix: "10.9.0.0/16".into(), next_hop: Some("10.0.1.66".into()), interface: None, distance: Some(1) };
+        let done = apply_edit(&mut tables, &add, "ip route 10.9.0.0 255.255.0.0 10.0.1.66 1", &|r| r);
+        assert!(done.found && done.note.is_none());
+        let hops: Vec<&str> = tables["route"].iter().filter_map(|r| r.get("next_hop")).collect();
+        assert_eq!(hops, vec!["10.0.1.66"], "the distance 5 route is no longer installed");
+        assert_eq!(done.removed.len(), 1);
     }
 }
