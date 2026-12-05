@@ -144,6 +144,7 @@ mod tests {
             ("discovery.rs", include_str!("discovery.rs"), "pub async fn read_gateway_arp("),
             ("diagnose/mod.rs", include_str!("diagnose/mod.rs"), "pub async fn diagnose_start("),
         ] {
+            let source = crate::source_scan::text(source);
             let from = source.find(command).unwrap_or_else(|| panic!("{file} has `{command}`"));
             let body = &source[from..];
             let body = &body[..body.find("\n}\n").unwrap_or(body.len())];

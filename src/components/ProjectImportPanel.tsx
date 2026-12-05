@@ -8,14 +8,21 @@
  * re-sealed into this project first and the pages' devices pointed at the
  * ids they have here; left empty, the pages come without them. Undo takes
  * the pages back, not the logins, which stay in Saved logins.
+ *
+ * Pages from a file exported where local only held, or where assistants
+ * were kept out, do not land in a workspace that is laxer: the panel says
+ * what adding them changes for the open project's workspace, and adding
+ * them has the backend make that change first, whatever the page read.
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, isDesktop } from '../lib/ipc';
 import { withCredentialIds } from '../lib/credentialScope';
 import { migrateDocument } from '../lib/migrate';
 import { parseProjectPackage, useStore, type ProjectPackageFile } from '../state/store';
+import { importNotes, readStamp, workspaceOf, type ImportNote } from '../lib/workspaces';
+import { workspaceLabel } from './Workspaces';
 
 export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
   const [pkg, setPkg] = useState<ProjectPackageFile | null>(null);
@@ -24,6 +31,34 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [passphrase, setPassphrase] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  // What adding these pages would change of the open project's workspace;
+  // null while it is read.
+  const [stricter, setStricter] = useState<ImportNote[] | null>([]);
+  const openId = useStore((s) => s.meta?.id ?? '');
+  const tree = useStore((s) => s.workspaceTree);
+  const openWs = workspaceOf(tree, openId);
+  const openWsName = workspaceLabel(tree.workspaces.find((w) => w.id === openWs) ?? tree.workspaces[0]!);
+  const stamp = pkg ? readStamp(pkg.workspace) : null;
+  useEffect(() => {
+    if (!isDesktop || !pkg) {
+      setStricter([]);
+      return;
+    }
+    let live = true;
+    setStricter(null);
+    void (async () => {
+      const [settings, ai] = await Promise.all([ipc.getWorkspaceSettings(openWs).catch(() => null), ipc.aiSettings().catch(() => null)]);
+      if (!live) return;
+      // Unread, the stricter of both is assumed.
+      const notes = settings ? importNotes(stamp, settings, Boolean(ai?.localOnlyApp)) : (['madeLocalOnly', 'keptAssistantsOut'] as ImportNote[]);
+      setStricter(stamp ? notes.filter((n) => n === 'madeLocalOnly' || n === 'keptAssistantsOut') : []);
+    })();
+    return () => {
+      live = false;
+    };
+    // The stamp is read from the file; the file is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pkg, openWs]);
 
   const take = (text: string) => {
     const read = parseProjectPackage(text);
@@ -78,8 +113,26 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
     });
 
   const addPages = async () => {
-    if (!pkg) return;
+    if (!pkg || stricter === null) return;
     setError(null);
+    if (stamp) {
+      // The open workspace made as strict as the file's first. Asked
+      // whenever the file carries a stamp, not only when the page reads
+      // it as stricter: the page's tree can be stale (the project moved
+      // from another window, the workspace list failed to load), and the
+      // backend compares against what the open workspace holds and
+      // refuses one that is not open, so a stale guess fails closed.
+      try {
+        setBusy(true);
+        await ipc.placeImportedProject({ workspaceId: openWs }, stamp);
+        setStricter([]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
     let document = pkg.document;
     let logins: number | null = null;
     if (carriesLogins && passphrase) {
@@ -180,8 +233,18 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
               </label>
             </div>
           )}
+          {stricter !== null && stricter.length > 0 && (
+            <div className="cv-project-import-stricter" data-note="stricter">
+              <p className="cv-muted">{t('importProject.stricter', { to: openWsName })}</p>
+              <ul className="cv-ws-notes">
+                {stricter.map((n) => (
+                  <li key={n} data-note={n} className="is-warn">{t(`workspaces.import.note.${n}`, { to: openWsName, problem: '' })}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="cv-project-import-actions">
-            <button type="button" className="cv-btn cv-btn-primary" data-action="import-as-pages" disabled={chosen.size === 0 || busy} onClick={() => void addPages()}>
+            <button type="button" className="cv-btn cv-btn-primary" data-action="import-as-pages" disabled={chosen.size === 0 || busy || stricter === null} onClick={() => void addPages()}>
               {t('importProject.addPages', { pages: t('plural.page', { count: chosen.size }) })}
             </button>
             <button type="button" className="cv-btn" data-action="import-as-project" onClick={separate}>

@@ -52,6 +52,21 @@ pub struct Request {
     /// again, and NAT is not applied a second time.
     #[serde(skip)]
     pub return_of: Option<Vec<String>>,
+    /// What-if, set by the builder, never by the page: VLANs a proposed
+    /// change takes off trunks. A frame the MAC tables send over such a
+    /// trunk in that VLAN takes the way the spanning tree would find
+    /// again, as over a port marked down.
+    #[serde(skip)]
+    pub vlans_off: Vec<VlanOff>,
+}
+
+/// What-if: a VLAN taken off a trunk's allowed list.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VlanOff {
+    pub device: String,
+    pub interface: String,
+    pub vlan: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -227,8 +242,12 @@ struct Ctx<'a> {
     return_of: Option<Vec<String>>,
     proto: Option<u8>,
     port: Option<u16>,
+    /// The flow's source port, which a service may name.
+    src_port: Option<u16>,
     down: BTreeSet<usize>,
     down_links: Vec<(usize, String)>,
+    /// What-if: (box, port key, VLAN) taken off a trunk.
+    vlans_off: Vec<(usize, String, String)>,
     paths: Vec<Path>,
     warnings: std::cell::RefCell<Vec<String>>,
     truncated: bool,
@@ -687,10 +706,12 @@ impl Ctx<'_> {
             // describe the tree before it went; the path is found again
             // over what is left.
             let next_down = net.across(cur, &out).and_then(|(node, _)| net.by_node.get(&node).copied()).filter(|n| self.down.contains(n) && Some(*n) != target);
-            if next_down.is_some() || self.port_down(cur, &out) {
-                let down_name = match next_down {
-                    Some(n) => net.boxes[n].name.clone(),
-                    None => format!("{} {out}", b.name),
+            let off = vlan.as_deref().filter(|v| self.vlan_off(cur, &out, v));
+            if next_down.is_some() || self.port_down(cur, &out) || off.is_some() {
+                let down_name = match (next_down, off) {
+                    (Some(n), _) => net.boxes[n].name.clone(),
+                    (None, Some(v)) => format!("{} {out} for VLAN {v}", b.name),
+                    (None, None) => format!("{} {out}", b.name),
                 };
                 return match vlan.as_deref() {
                     Some(v) => self.l2_detour(from, egress, m, v, target, &down_name),
@@ -721,6 +742,19 @@ impl Ctx<'_> {
             }
         }
         (steps, None)
+    }
+
+    /// What-if: whether a VLAN was taken off the port's trunk, on this
+    /// device or at the far end of its cable.
+    fn vlan_off(&self, b: usize, port: &str, vlan: &str) -> bool {
+        if self.vlans_off.is_empty() {
+            return false;
+        }
+        let off = |d: usize, p: &str| {
+            let k = key(p);
+            self.vlans_off.iter().any(|(x, q, v)| *x == d && *q == k && v == vlan)
+        };
+        off(b, port) || matches!(self.net.across(b, port), Some((node, Some(far))) if self.net.by_node.get(&node).is_some_and(|&f| off(f, &far)))
     }
 
     /// What-if: whether a port is marked down, on this device or at the
@@ -1018,7 +1052,7 @@ impl Ctx<'_> {
                 let zones_out = b.zones_of(c.out_if.as_deref());
                 // PAN-OS matches policy on the original addresses; the others on what they now are.
                 let (p_dst, names) = if k == Kind::Pan { (at.dst, vec![]) } else { (dst, dst_names.clone()) };
-                let v = firewall::verdict(b, k, &firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: p_dst, proto: self.proto, port: self.port, dst_names: &names });
+                let v = firewall::verdict(b, k, &firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: p_dst, proto: self.proto, port: self.port, src_port: self.src_port, dst_names: &names });
                 let denied = v.verdict == Verdict::Deny;
                 if v.verdict == Verdict::Undetermined {
                     self.warn(format!("{name}: {}", v.reason));
@@ -1042,7 +1076,7 @@ impl Ctx<'_> {
                     }
                     Some(Err(n)) => h.notes.push(n),
                     None => {
-                        let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: if k == Kind::Pan { at.dst } else { dst }, proto: self.proto, port: self.port, dst_names: &[] };
+                        let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst: if k == Kind::Pan { at.dst } else { dst }, proto: self.proto, port: self.port, src_port: self.src_port, dst_names: &[] };
                         match firewall::snat(b, &flow, egress_ip) {
                             Ok(Some(rw)) => {
                                 src = rw.now.parse().unwrap_or(src);
@@ -1056,7 +1090,7 @@ impl Ctx<'_> {
             } else if !b.nat.is_empty() && self.return_of.is_none() {
                 let zones_out = b.zones_of(c.out_if.as_deref());
                 let egress_ip = c.out_if.as_deref().and_then(|i| b.address_on(i));
-                let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst, proto: self.proto, port: self.port, dst_names: &[] };
+                let flow = firewall::Flow { zones_in: &zones_in, zones_out: &zones_out, src: at.src, dst, proto: self.proto, port: self.port, src_port: self.src_port, dst_names: &[] };
                 match firewall::snat(b, &flow, egress_ip) {
                     Ok(Some(rw)) => {
                         src = rw.now.parse().unwrap_or(src);
@@ -1227,7 +1261,7 @@ impl Ctx<'_> {
     /// The devices a tunnel's packets cross to reach its far end, in the
     /// global table — the first path only, and never another tunnel.
     fn underlay(&self, from: usize, remote: IpAddr) -> Vec<String> {
-        let mut sub = Ctx { net: self.net, return_of: None, proto: None, port: None, down: self.down.clone(), down_links: self.down_links.clone(), paths: vec![], warnings: Default::default(), truncated: false, in_underlay: true, cut: Default::default() };
+        let mut sub = Ctx { net: self.net, return_of: None, proto: None, port: None, src_port: None, down: self.down.clone(), down_links: self.down_links.clone(), vlans_off: self.vlans_off.clone(), paths: vec![], warnings: Default::default(), truncated: false, in_underlay: true, cut: Default::default() };
         let src = self.net.boxes[from].addrs.first().map(|a| a.ip).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         sub.step(At { b: from, vrf: "default".into(), in_if: None, src, dst: remote, ttl: 16, seen: vec![] }, vec![]);
         sub.paths.first().map(|p| p.hops.iter().map(|h| h.device.clone()).collect()).unwrap_or_default()
@@ -1733,8 +1767,10 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
         return_of: req.return_of.clone(),
         proto: req.protocol.as_deref().and_then(firewall::proto_number),
         port: req.port,
+        src_port: req.source_port,
         down: BTreeSet::new(),
         down_links: Vec::new(),
+        vlans_off: Vec::new(),
         paths: vec![],
         warnings: Default::default(),
         truncated: false,
@@ -1759,6 +1795,11 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
             }
         }
     }
+    for o in &req.vlans_off {
+        if let Some(b) = net.find_box(&o.device) {
+            ctx.vlans_off.push((b, key(&o.interface), o.vlan.trim().to_string()));
+        }
+    }
     let (starts, source) = match locate(&ctx, &req.from, req.vrf.as_deref()) {
         Ok(x) => x,
         Err(why) => return Trace::refused(req, None, why),
@@ -1781,7 +1822,7 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
         ctx.step(At { b: s.b, vrf: s.vrf, in_if: s.in_if, src: s.src, dst: to, ttl: TTL, seen: vec![] }, vec![]);
     }
     let mut warnings: Vec<String> = ctx.warnings.take();
-    if !req.down_devices.is_empty() || !req.down_links.is_empty() {
+    if !req.down_devices.is_empty() || !req.down_links.is_empty() || !req.vlans_off.is_empty() {
         warnings.push("What-if recomputes from the same collection: only routes each device already held are known, so it approximates how the network would reconverge.".into());
     }
     if ctx.truncated {

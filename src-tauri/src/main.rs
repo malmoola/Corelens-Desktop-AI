@@ -22,6 +22,8 @@ mod file_properties;
 #[cfg(test)]
 mod test_wait;
 #[cfg(test)]
+mod source_scan;
+#[cfg(test)]
 mod sim_tests {
     mod phase6;
 }
@@ -33,7 +35,9 @@ mod cite;
 mod timetravel;
 mod intent;
 mod whatif;
+mod migrate;
 mod asbuilt;
+mod incident;
 mod query;
 mod terminal;
 mod vault_commands;
@@ -47,6 +51,7 @@ mod library;
 mod db;
 mod workspaces;
 mod workspace_settings;
+mod workspace_transfer;
 mod device_ledger;
 mod edition;
 mod licence;
@@ -551,6 +556,8 @@ fn main() {
             shared::link_project_folder,
             shared::unlink_project_folder,
             shared::adopt_shared_project,
+            workspace_transfer::project_workspace_stamp,
+            workspace_transfer::place_imported_project,
             shared::kept_project_status,
             shared::note_kept_seen,
             shared::read_kept_project,
@@ -608,11 +615,16 @@ fn main() {
             timetravel::run_mark_set,
             timetravel::run_timeline,
             whatif::whatif_failure,
+            whatif::whatif_change,
+            migrate::migrate_sources,
+            migrate::migrate_translate,
             asbuilt::asbuilt_data,
             intent::intent_evaluate,
             intent::intent_drafts,
             intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
+            incident::incident_report,
+            incident::incident_summary,
             query::query_run,
             discovery::cancel_crawl,
             discovery::ping_from_device,

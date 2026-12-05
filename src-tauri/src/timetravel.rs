@@ -1661,7 +1661,7 @@ mod tests {
         }
         assert!(files.len() > 10, "{files:?}");
         for f in files {
-            let text = std::fs::read_to_string(&f).unwrap();
+            let text = crate::source_scan::read(&f);
             // Reading marks is allowed; what writes them is not.
             for name in ["run_mark_set", "mark_run", "set_run_mark"] {
                 assert!(!text.contains(name), "{} names {name}", f.display());

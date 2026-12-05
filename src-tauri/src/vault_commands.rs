@@ -975,40 +975,73 @@ pub const SNMP_UPTIME_CHECK: &str = "SNMP uptime check";
 /// project, a workspace's login included, never in the one open by then.
 /// `None` is for a use noted as the command that asked for it starts, and
 /// takes the project open now.
+///
+/// A workspace's login is noted with its workspace too, so the workspace's
+/// view of the log lists it; used where no project of that workspace is
+/// open, it is noted in the workspace's log alone, and in the
+/// application's chain naming that workspace.
 pub fn note_use(state: &AppState, project: Option<&str>, credential_id: &str, purpose: &str, target: &str) {
     let noted = state.db.lock().ok().and_then(|conn| {
-        // In the log of the project that holds the login, or can reach it
-        // through its workspace; a login no project holds has no log to be
-        // written to.
         let open = match project {
             Some(p) => Some(p.to_string()),
             None => crate::commands::open_project(state),
         };
-        let project = db::credential_owner(&conn, open.as_deref(), credential_id).ok().flatten()?;
-        let opened = db::record_credential_use(&conn, &project, credential_id, purpose, target, db::now_ms()).unwrap_or(true);
-        let label = db::credential(&conn, &project, credential_id).ok().flatten().map(|c| c.label).unwrap_or_default();
-        Some((project, label, opened))
+        // A login no project and no workspace holds has no log to be
+        // written to.
+        let place = db::credential_use_place(&conn, open.as_deref(), credential_id).ok().flatten()?;
+        let opened = db::record_credential_use_at(&conn, &place, credential_id, purpose, target, db::now_ms()).unwrap_or(true);
+        let label = db::credential_use_label(&conn, &place, credential_id).unwrap_or_default();
+        Some((place, label, opened))
     });
-    let Some((project, label, opened)) = noted else { return };
+    let Some((place, label, opened)) = noted else { return };
     let periodic = purpose == SNMP_UPTIME_CHECK;
     if !periodic || opened {
-        crate::device_ledger::credential_used(state, Some(&project), credential_id, &label, purpose, target, periodic);
+        if place.project.is_empty() {
+            crate::device_ledger::workspace_credential_used(state, &place.workspace, credential_id, &label, purpose, target, periodic);
+        } else {
+            crate::device_ledger::credential_used(state, Some(&place.project), credential_id, &label, purpose, target, periodic);
+        }
     }
 }
 
-/// Where saved credentials were used, newest first. Read on this
-/// machine and never sent anywhere.
-#[tauri::command(async)]
-pub fn list_credential_use(state: State<'_, AppState>, credential_id: Option<String>, limit: Option<i64>) -> CmdResult<Vec<db::CredentialUseRow>> {
-    let Some(project) = crate::commands::open_project(&state) else { return Ok(Vec::new()) };
-    let conn = state.db.lock().map_err(db_err)?;
-    db::list_credential_use(&conn, &project, credential_id.as_deref(), limit.unwrap_or(500).clamp(1, 5_000)).map_err(db_err)
+/// The open project's workspace, when the log is asked for by workspace:
+/// the view never reaches another workspace's, and Unassigned keeps no
+/// logins, so it has no workspace log. `Ok(None)` is no such log.
+fn use_log_workspace(conn: &rusqlite::Connection, project: &str) -> CmdResult<Option<String>> {
+    db::login_workspace(conn, project).map_err(db_err)
 }
 
+/// Where saved credentials were used, newest first. Read on this
+/// machine and never sent anywhere. With `workspace`, the log of the open
+/// project's workspace: every use of its logins, from any of its projects
+/// or from none.
 #[tauri::command(async)]
-pub fn clear_credential_use(state: State<'_, AppState>) -> CmdResult<usize> {
+pub fn list_credential_use(state: State<'_, AppState>, credential_id: Option<String>, limit: Option<i64>, workspace: Option<bool>) -> CmdResult<Vec<db::CredentialUseRow>> {
+    use_rows(&state, crate::commands::open_project(&state), credential_id, limit, workspace)
+}
+
+/// The log as `list_credential_use` reads it, `open` being the project open.
+fn use_rows(state: &AppState, open: Option<String>, credential_id: Option<String>, limit: Option<i64>, workspace: Option<bool>) -> CmdResult<Vec<db::CredentialUseRow>> {
+    let Some(project) = open else { return Ok(Vec::new()) };
+    let conn = state.db.lock().map_err(db_err)?;
+    let limit = limit.unwrap_or(500).clamp(1, 5_000);
+    if workspace == Some(true) {
+        let Some(w) = use_log_workspace(&conn, &project)? else { return Ok(Vec::new()) };
+        return db::list_workspace_credential_use(&conn, &w, credential_id.as_deref(), limit).map_err(db_err);
+    }
+    db::list_credential_use(&conn, &project, credential_id.as_deref(), limit).map_err(db_err)
+}
+
+/// Clears the open project's log, or with `workspace` its workspace's:
+/// every line of a use of that workspace's logins.
+#[tauri::command(async)]
+pub fn clear_credential_use(state: State<'_, AppState>, workspace: Option<bool>) -> CmdResult<usize> {
     let Some(project) = crate::commands::open_project(&state) else { return Ok(0) };
     let conn = state.db.lock().map_err(db_err)?;
+    if workspace == Some(true) {
+        let Some(w) = use_log_workspace(&conn, &project)? else { return Ok(0) };
+        return db::clear_workspace_credential_use(&conn, &w).map_err(db_err);
+    }
     db::clear_credential_use(&conn, &project).map_err(db_err)
 }
 
@@ -1060,13 +1093,26 @@ fn credential_use_export(rows: &[db::CredentialUseRow], format: &str) -> Result<
 }
 
 /// The open project's credential use log for a program to read, as `csv`
-/// or `json`. Another project's is never in it.
+/// or `json`, or with `workspace` its workspace's. Another project's
+/// lines, or another workspace's, are never in it.
 #[tauri::command(async)]
-pub fn export_credential_use(state: State<'_, AppState>, format: String) -> CmdResult<String> {
-    let project = crate::commands::open_project(&state).ok_or("Open the project whose log you want first.")?;
+pub fn export_credential_use(state: State<'_, AppState>, format: String, workspace: Option<bool>) -> CmdResult<String> {
+    export_use(&state, crate::commands::open_project(&state), &format, workspace)
+}
+
+/// The export as `export_credential_use` makes it, `open` being the project open.
+fn export_use(state: &AppState, open: Option<String>, format: &str, workspace: Option<bool>) -> CmdResult<String> {
+    let project = open.ok_or("Open the project whose log you want first.")?;
     let conn = state.db.lock().map_err(db_err)?;
-    let rows = db::list_credential_use(&conn, &project, None, db::CREDENTIAL_USE_KEPT).map_err(db_err)?;
-    credential_use_export(&rows, &format)
+    let rows = if workspace == Some(true) {
+        let w = use_log_workspace(&conn, &project)?.ok_or("This project is in no customer's workspace, so there is no workspace log to export.")?;
+        // Every line the workspace keeps: each of its projects keeps its
+        // own most recent lines, and so does the workspace for uses in none.
+        db::list_workspace_credential_use(&conn, &w, None, i64::MAX).map_err(db_err)?
+    } else {
+        db::list_credential_use(&conn, &project, None, db::CREDENTIAL_USE_KEPT).map_err(db_err)?
+    };
+    credential_use_export(&rows, format)
 }
 
 /// Every SSH login the open project has, in the order a run tries them after its first login:
@@ -1670,7 +1716,7 @@ mod tests {
     /// travel in.
     #[test]
     fn what_a_listing_carries_has_no_secret_in_it() {
-        let source = include_str!("vault_commands.rs");
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
         let at = code.find("pub struct CredentialSummary").expect("the listing's shape");
         let shape = &code[at..at + code[at..].find("\n}").unwrap()];
@@ -1684,7 +1730,7 @@ mod tests {
     /// only from a project in that workspace now.
     #[test]
     fn every_login_command_is_scoped_to_the_open_project() {
-        let source = include_str!("vault_commands.rs");
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
         for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "export_workspace_vault", "import_workspace_vault", "list_credential_use", "clear_credential_use", "export_credential_use"] {
             let at = code.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("{name} is missing"));
@@ -2170,7 +2216,8 @@ mod tests {
         .unwrap();
         assert_eq!(super::login_count(&state, &w).unwrap(), 1);
         assert_eq!(super::login_count(&state, crate::workspaces::UNASSIGNED).unwrap(), 0);
-        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
+        let code = source.split("#[cfg(test)]").next().unwrap();
         let at = code.find("fn login_count(").unwrap();
         assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"));
         let at = code.find("pub fn workspace_login_count(").unwrap();
@@ -2181,7 +2228,8 @@ mod tests {
     /// kept on this computer and reach no device: neither asks the licence.
     #[test]
     fn a_workspaces_logins_move_while_the_app_is_read_only() {
-        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
+        let code = source.split("#[cfg(test)]").next().unwrap();
         for f in ["fn export_workspace_vault(", "fn export_workspace(", "fn import_workspace_vault(", "fn import_workspace("] {
             let at = code.find(f).unwrap_or_else(|| panic!("{f} is missing"));
             assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"), "{f} asks the licence");
@@ -2323,6 +2371,182 @@ mod workspace_key_tests {
         let conn = state.db.lock().unwrap();
         assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 3);
         assert!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().is_empty());
+    }
+
+    /// A workspace's login used while a project of another workspace is
+    /// open (a credential test, a gateway read, a check: uses noted for the
+    /// project open now) was logged nowhere. It is in its workspace's log,
+    /// with its label and no secret, and never in the open project's or the
+    /// other workspace's. A use from a project of the workspace is in that
+    /// project's log and in the workspace's.
+    #[test]
+    fn a_workspace_logins_use_while_another_workspace_is_open_is_in_its_workspaces_log() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        super::note_use(&state, None, "id-a-shared", "Credential test", "192.0.2.20");
+        {
+            let conn = state.db.lock().unwrap();
+            assert!(db::list_credential_use(&conn, "pb", None, 10).unwrap().is_empty(), "nothing of A's is in B's project's log");
+            assert!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().is_empty(), "nor in B's workspace log");
+            let rows = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap();
+            assert_eq!(rows.len(), 1, "the use is in its workspace's log");
+            assert_eq!((rows[0].label.as_str(), rows[0].target.as_str()), ("a-shared", "192.0.2.20"));
+        }
+        *state.open_project.lock().unwrap() = Some("pa".into());
+        super::note_use(&state, None, "id-a-shared", "Credential test", "192.0.2.21");
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.22");
+        let conn = state.db.lock().unwrap();
+        assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 2, "a use in pa is in pa's log");
+        let rows = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap();
+        assert_eq!(rows.len(), 3, "and in the workspace's, with the one from no project");
+        assert_eq!(db::list_workspace_credential_use(&conn, &a, Some("id-a-shared"), 10).unwrap().len(), 3);
+        let text = serde_json::to_string(&rows).unwrap();
+        assert!(!text.contains(A_SECRET) && !text.contains(A_ENABLE), "no secret in the log: {text}");
+    }
+
+    /// The use log read and exported by workspace: the open project's
+    /// workspace's logins, from each of its projects and from none, never
+    /// a project's own login and never another workspace's. A project in
+    /// Unassigned has no workspace log. Clearing it, or deleting the
+    /// workspace, takes its lines away.
+    #[test]
+    fn the_use_log_is_read_exported_and_cleared_by_workspace() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, _b) = customers(&conn);
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::save(&state, Some("pa".into()), typed("a-own", OWN_SECRET, None, false)).unwrap();
+        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.30");
+        super::note_use(&state, Some("pa"), "id-a-own", "Crawl", "192.0.2.31");
+        super::note_use(&state, Some("pb"), "id-b-shared", "Crawl", "192.0.2.32");
+        *state.open_project.lock().unwrap() = Some("pu".into());
+        super::note_use(&state, None, "id-a-shared", "Credential test", "192.0.2.33");
+        *state.open_project.lock().unwrap() = Some("pa".into());
+
+        let targets = |rows: Vec<db::CredentialUseRow>| {
+            let mut t: Vec<String> = rows.into_iter().map(|r| r.target).collect();
+            t.sort();
+            t
+        };
+        assert_eq!(targets(super::use_rows(&state, crate::commands::open_project(&state), None, None, None).unwrap()), ["192.0.2.30", "192.0.2.31"], "the project's own log");
+        assert_eq!(targets(super::use_rows(&state, crate::commands::open_project(&state), None, None, Some(true)).unwrap()), ["192.0.2.30", "192.0.2.33"], "the workspace's");
+        assert!(super::use_rows(&state, crate::commands::open_project(&state), Some("id-a-own".into()), None, Some(true)).unwrap().is_empty(), "a project's own login is not the workspace's");
+        let csv = super::export_use(&state, crate::commands::open_project(&state), "csv", Some(true)).unwrap();
+        assert!(csv.contains("192.0.2.30") && csv.contains("192.0.2.33") && !csv.contains("192.0.2.31") && !csv.contains("192.0.2.32"), "{csv}");
+        let json = super::export_use(&state, crate::commands::open_project(&state), "json", Some(true)).unwrap();
+        let lines: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l["label"] == "a-shared"));
+        for secret in [A_SECRET, B_SECRET, OWN_SECRET] {
+            assert!(!csv.contains(secret) && !json.contains(secret), "no secret in an export");
+        }
+        let project_csv = super::export_use(&state, crate::commands::open_project(&state), "csv", None).unwrap();
+        assert!(!project_csv.contains("192.0.2.33"), "a use in no project is not in a project's export");
+
+        *state.open_project.lock().unwrap() = Some("pu".into());
+        assert!(super::use_rows(&state, crate::commands::open_project(&state), None, None, Some(true)).unwrap().is_empty(), "Unassigned keeps no workspace log");
+        assert!(super::export_use(&state, crate::commands::open_project(&state), "csv", Some(true)).is_err());
+
+        {
+            let conn = state.db.lock().unwrap();
+            assert_eq!(db::clear_workspace_credential_use(&conn, &a).unwrap(), 2);
+            assert!(db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().is_empty());
+            assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 1, "the project's own login's line stays");
+        }
+        super::note_use(&state, Some("pb"), "id-b-shared", "Crawl", "192.0.2.34");
+        let data = std::env::temp_dir().join(format!("cl-use-log-{}", std::process::id()));
+        let conn = state.db.lock().unwrap();
+        let b = db::login_workspace(&conn, "pb").unwrap().unwrap();
+        assert_eq!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().len(), 2);
+        crate::workspaces::delete(&conn, &data, &b).unwrap();
+        assert!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().is_empty(), "a deleted workspace's lines go with it");
+    }
+
+    /// A project moved to another workspace takes its log with it: the
+    /// lines of its uses of its old workspace's login are its own history,
+    /// so clearing the old workspace's log from one of its projects leaves
+    /// them, and that log no longer lists them. Deleting the old workspace
+    /// still takes every line of its logins.
+    #[test]
+    fn clearing_a_workspaces_log_leaves_a_project_that_moved_out() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        let pkg: db::ProjectPackage = serde_json::from_value(serde_json::json!({
+            "meta": { "id": "pa2", "name": "pa2", "customer": "", "created_at": 1, "updated_at": 1 },
+            "document_version": 1,
+            "document": {}
+        }))
+        .unwrap();
+        db::save_project_into(&conn, &pkg, None, Some(&a)).unwrap();
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.50");
+        super::note_use(&state, Some("pa2"), "id-a-shared", "Crawl", "192.0.2.51");
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspaces::move_project(&conn, "pa2", &b).unwrap();
+            let listed: Vec<String> = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().into_iter().map(|r| r.target).collect();
+            assert_eq!(listed, ["192.0.2.50"], "A's log no longer lists a project now in B");
+            db::clear_workspace_credential_use(&conn, &a).unwrap();
+            assert!(db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().is_empty());
+            assert!(db::list_credential_use(&conn, "pa", None, 10).unwrap().is_empty(), "A's own project's line is cleared");
+            assert_eq!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().len(), 1, "the moved project's own log keeps its line");
+        }
+        let data = std::env::temp_dir().join(format!("cl-use-log-moved-{}", std::process::id()));
+        let conn = state.db.lock().unwrap();
+        crate::workspaces::delete(&conn, &data, &a).unwrap();
+        let left: i64 = conn.query_row("SELECT count(*) FROM credential_use WHERE workspace_id = ?1", [&a], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "deleting A takes every line of its logins");
+    }
+
+    /// A workspace's login used where none of its projects is open is
+    /// recorded in the application's chain, naming the workspace. Deleting
+    /// the workspace erases those bodies too: the device it was used on and
+    /// the login's label do not outlive the customer's workspace, while the
+    /// chain keeps only numbers, hashes and the reason, and still verifies.
+    #[test]
+    fn deleting_a_workspace_erases_its_logins_uses_from_the_applications_chain() {
+        use crate::mcp::ledger::{self, APP_CHAIN};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, _b) = customers(&conn);
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        super::note_use(&state, None, "id-a-shared", "Crawl", "SW-A-EDGE (192.0.2.40)");
+        // A use from B's own project stays where it is.
+        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        *state.open_project.lock().unwrap() = Some("pa".into());
+        super::note_use(&state, None, "id-b-shared", "Crawl", "SW-B-EDGE (192.0.2.41)");
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        let app_text = |state: &AppState| {
+            let conn = state.db.lock().unwrap();
+            ledger::records(&conn, APP_CHAIN).unwrap().into_iter().map(|r| r.3.to_string()).collect::<Vec<_>>().join("\n")
+        };
+        let before = app_text(&state);
+        assert!(before.contains("SW-A-EDGE") && before.contains(&a), "the use is recorded in the application's chain: {before}");
+        let data = std::env::temp_dir().join(format!("cl-ws-app-chain-{}", std::process::id()));
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspaces::delete(&conn, &data, &a).unwrap();
+        }
+        let conn = state.db.lock().unwrap();
+        let bodies: Vec<String> = {
+            let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
+            let rows: Vec<String> = q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            rows
+        };
+        let all = bodies.join("\n");
+        assert!(!all.contains("SW-A-EDGE") && !all.contains("192.0.2.40") && !all.contains("a-shared"), "a deleted workspace's login use outlived it: {all}");
+        assert!(all.contains("SW-B-EDGE"), "another workspace's use stays: {all}");
+        assert!(ledger::verify(&conn, APP_CHAIN).unwrap().ok(), "the application's chain still verifies");
     }
 
     /// A workspace's login is sealed under a key of the workspace's own,

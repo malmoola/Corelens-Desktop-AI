@@ -238,7 +238,8 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("range_end", &["end_ip", "range_end"]),
             ("member", &["net_object", "grp_object", "svc_obj_name", "grp_obj_name", "member"]),
             ("protocol", &["protocol", "svc_protocol", "grp_protocol"]),
-            ("port_op", &["dst_operator", "port_operator"]),
+            // `port_op` itself is what the FMC collector writes.
+            ("port_op", &["port_op", "dst_operator", "port_operator"]),
             ("port_start", &["dst_port_start", "port_start"]),
             ("port_end", &["dst_port_end", "port_end"]),
             ("fqdn", &["fqdn"]),
@@ -434,7 +435,7 @@ fn panos_rule_fixups(table: &str, out: &mut Normalised) {
     if table == "fw_policy" {
         if let Some(list) = out.extra.get("application_service").map(scalar) {
             let entries = pan_list(&list);
-            let mut services: Vec<String> = entries.iter().map(|e| pan_service(e)).collect();
+            let mut services: Vec<String> = entries.iter().map(|e| pan_service(e, true)).collect();
             services.dedup();
             // An application is the first of an entry's four parts; an
             // entry that is one name (a service object) names none.
@@ -446,7 +447,7 @@ fn panos_rule_fixups(table: &str, out: &mut Normalised) {
         }
     } else {
         if let Some(v) = out.columns.get("service") {
-            let v = pan_service(v);
+            let v = pan_service(v, false);
             out.columns.insert("service".into(), v);
         }
         if let Some(t) = out.extra.get("translate_to").map(scalar) {
@@ -469,8 +470,10 @@ fn pan_list(v: &str) -> Vec<String> {
 
 /// `ssl/tcp/any/443` → `tcp/443`; `0:tcp/any/443` → `tcp/443`;
 /// `0:any/any/any` → `any`; a protocol
-/// with any port is the protocol alone. Any other form is kept as written.
-fn pan_service(s: &str) -> String {
+/// with any port is the protocol alone. With `keep_source`, a source port
+/// other than `any` follows as `source <ports>`: `any/udp/514/514` →
+/// `udp/514 source 514`. Any other form is kept as written.
+fn pan_service(s: &str, keep_source: bool) -> String {
     let s = s.trim();
     let s = match s.split_once(':') {
         Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest,
@@ -478,14 +481,18 @@ fn pan_service(s: &str) -> String {
     };
     let parts: Vec<&str> = s.split('/').collect();
     // A security rule's entries name the application first; a NAT rule's do not.
-    let (proto, port) = match parts[..] {
-        [_, proto, _, port] | [proto, _, port] => (proto, port),
+    let (proto, source, port) = match parts[..] {
+        [_, proto, source, port] | [proto, source, port] => (proto, source, port),
         _ => return s.to_string(),
     };
-    match (proto, port) {
-        ("any", _) => "any".into(),
-        (p, "any") => p.into(),
+    let service = match (proto, port) {
+        ("any", _) => return "any".into(),
+        (p, "any") => p.to_string(),
         (p, port) => format!("{p}/{port}"),
+    };
+    match source.trim() {
+        src if keep_source && !src.is_empty() && src != "any" => format!("{service} source {src}"),
+        _ => service,
     }
 }
 
@@ -1917,6 +1924,18 @@ mod tests {
         let n = normalise("device", &rows[0]);
         assert_eq!((n.columns.get("serial").map(String::as_str), n.columns.get("model").map(String::as_str)), (Some("FAKEJN0001"), Some("MX204")));
         assert!(!n.columns.contains_key("hostname"), "{n:#?}");
+    }
+
+    /// A PAN-OS security rule's service entry is
+    /// `application/protocol/source-port/destination-port`; a source port
+    /// other than `any` is kept beside the service, as `source <ports>`.
+    /// A NAT rule's entries are left as they were.
+    #[test]
+    fn a_panos_rule_keeps_a_service_s_source_port() {
+        let n = normalise("fw_policy", &json!({"name": "\"syslog-in; index: 3\"", "application_service": "[ any/udp/514/514 ssl/tcp/any/443 any/tcp/1024-65535/any ]"}));
+        assert_eq!(n.columns.get("services").map(String::as_str), Some("udp/514 source 514, tcp/443, tcp source 1024-65535"), "{n:#?}");
+        let n = normalise("nat_rule", &json!({"seq": "\"dnat-web; index: 1\"", "service": "0:tcp/any/443"}));
+        assert_eq!(n.columns.get("service").map(String::as_str), Some("tcp/443"), "{n:#?}");
     }
 
     #[test]

@@ -326,7 +326,7 @@ fn no_tool_can_approve_confirm_keep_or_roll_back() {
     }
     // What each tool runs: none of them reaches a decision, a rollback's
     // run or a keep.
-    let source = include_str!("../../mod.rs");
+    let source = crate::source_scan::text(include_str!("../../mod.rs"));
     let from = source.find("pub(crate) async fn execute_in(").expect("the tools' dispatch");
     let body = &source[from..from + source[from..].find("\n}\n").expect("its end")];
     for reached in ["decide", "settle", "rollback::", "plan_rollback", "confirm(", "Decision::"] {

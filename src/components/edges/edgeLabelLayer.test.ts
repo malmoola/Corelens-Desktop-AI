@@ -6,10 +6,11 @@
  * into its hosts. A link reaches for one of its own only when no layer is
  * mounted. This fails on the next component that mounts one per link.
  */
-import { readdirSync, readFileSync, statSync } from 'fs';
+import { readdirSync, statSync } from 'fs';
 import { join, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from '../../lib/sourceText.fixture';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -25,7 +26,7 @@ function files(dir: string): string[] {
 function renderers(): string[] {
   const out: string[] = [];
   for (const path of files(root)) {
-    const text = readFileSync(path, 'utf8');
+    const text = readText(path);
     const lines = text.split('\n');
     lines.forEach((line, i) => {
       if (!/<EdgeLabelRenderer[\s>]/.test(line)) return;
@@ -49,7 +50,7 @@ describe('the label layer', () => {
   });
 
   it('draws a link into the shared hosts whenever they are mounted', () => {
-    const src = readFileSync(join(root, 'components/edges/LiveEdge.tsx'), 'utf8');
+    const src = readText(join(root, 'components/edges/LiveEdge.tsx'));
     const body = src.slice(src.indexOf('function InLabelLayer('), src.indexOf('function LiveEdgeInner('));
     expect(body).toMatch(/if \(hosts\) \{[\s\S]*createPortal\(band, hosts\.hit\)[\s\S]*createPortal\(children, hosts\.labels\)/);
     expect(body.indexOf('createPortal(children, hosts.labels)')).toBeLessThan(body.indexOf('<EdgeLabelRenderer>'));

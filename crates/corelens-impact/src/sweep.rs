@@ -459,7 +459,8 @@ fn denied(e: &Ending) -> bool {
     matches!(e, Ending::Denied { .. })
 }
 
-fn judge(f: &FlowImpact) -> FlowVerdict {
+/// What a flow's two traces say happened to it.
+pub fn judge(f: &FlowImpact) -> FlowVerdict {
     let is = |ps: &[CitedPath], want: fn(&Ending) -> bool| ps.iter().any(|p| want(&p.ending));
     if f.before.is_empty() || f.before.iter().all(|p| matches!(p.ending, Ending::Insufficient { .. })) {
         let why = f.before.iter().find_map(|p| unjudged(&p.ending)).unwrap_or_else(|| "it could not be traced over the run as collected".into());

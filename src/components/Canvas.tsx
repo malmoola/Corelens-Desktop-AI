@@ -722,6 +722,29 @@ export function Canvas() {
           } as TopoNode);
         },
       },
+      // A look taken from this shape, put on the selection — or on this
+      // shape alone when it is not part of one.
+      {
+        label: t('bulk.copyStyle'),
+        onSelect: () => {
+          if (useStore.getState().copyStyle(nodeId)) useStore.getState().setStatusMessage(t('bulk.styleCopied'));
+        },
+      },
+      ...([false, true] as const).map((withSize) => ({
+        label: withSize ? t('bulk.pasteStyleAndSize') : t('bulk.pasteStyle'),
+        disabled: !useStore.getState().copiedStyle,
+        onSelect: () => {
+          const st = useStore.getState();
+          const ids = node?.selected ? activePage(st.doc).nodes.filter((n) => n.selected).map((n) => n.id) : [nodeId];
+          const got = st.pasteStyle(ids, withSize);
+          st.setStatusMessage(
+            [
+              got.changed > 0 ? t('bulk.stylePasted', { count: got.changed }) : t('bulk.styleUnchanged'),
+              got.skipped > 0 ? t('bulk.lockedSkipped', { count: got.skipped }) : '',
+            ].filter(Boolean).join(' '),
+          );
+        },
+      })),
       ...(node?.type === 'device'
         ? [
             {

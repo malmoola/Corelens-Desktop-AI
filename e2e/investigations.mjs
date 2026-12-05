@@ -12,8 +12,10 @@
 // assistant over the bridge worked on that its own provider bills it; a total counts each
 // answer once. Changes the window did not cause — commands counted, an
 // investigation closed by an assistant, a live session started or stopped
-// elsewhere — arrive as events and the window follows them. Invented
-// names and documentation-range addresses only.
+// elsewhere — arrive as events and the window follows them. An
+// investigation's incident report is saved for the customer or the
+// engineer, and a summary a model wrote goes in only once ticked as read.
+// Invented names and documentation-range addresses only.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -93,6 +95,10 @@ async function open(seed) {
           return Promise.resolve(view());
         }
         if (cmd === "live_session_stop") { window.__inv.live = null; return Promise.resolve(view()); }
+        if (cmd === "incident_report") return Promise.resolve([37, 80, 68, 70]);
+        if (cmd === "incident_summary") return Promise.resolve({ investigationId: args.investigationId, model: "Anthropic claude-opus-5-5", sentences: ["SW1 was asked show vlan brief at 2025-08-24 01:46:40 UTC [ev:incident/1/0123456789ab]."], dropped: 1, withheldFacts: 0 });
+        if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/reports/${args.filename}` });
+        if (cmd === "save_export") return Promise.resolve();
         return Promise.resolve([]);
       },
     };
@@ -242,6 +248,50 @@ const sign = page.locator('[data-region="live-session"]');
   const c = (await sent("investigation_close")).at(-1)?.args;
   check("Close sends investigation_close for it", c?.id === "i1", JSON.stringify(c));
   check("and the list shows it closed", (await setup.locator('[data-investigation="i1"]').getAttribute("data-state")) === "closed" && (await setup.locator('[data-action="investigation-close"]').count()) === 0);
+}
+
+// ------------------------------------------------- the incident report
+{
+  const report = page.locator('[data-region="incident-report"]');
+  check("a closed investigation offers its report, a denied one does not",
+    (await setup.locator('[data-investigation="i1"] [data-action="investigation-report"]').count()) === 1 && (await setup.locator('[data-investigation="i2"] [data-action="investigation-report"]').count()) === 0);
+  await setup.locator('[data-investigation="i1"] [data-action="investigation-report"]').click();
+  await page.waitForTimeout(200);
+  check("Report opens the dialog for that investigation", (await report.count()) === 1 && (await report.getAttribute("data-investigation")) === "i1");
+  const audiences = await report.locator('[data-field="incident-audience"] input').evaluateAll((els) => els.map((e) => [e.value, e.checked]));
+  check("it asks who the report is for, the customer unless changed", JSON.stringify(audiences) === JSON.stringify([["customer", true], ["engineer", false]]), JSON.stringify(audiences));
+  check("and says what the customer's version leaves out", /no line of any reply or configuration, no internal id and no address/.test(await report.innerText()));
+  check("nothing is asked of a model until asked", (await sent("incident_summary")).length === 0);
+  await report.locator('[data-action="incident-export"]').click();
+  await page.waitForTimeout(300);
+  {
+    const r = (await sent("incident_report")).at(-1)?.args;
+    check("Save asks for the customer's PDF without a summary", JSON.stringify(r) === JSON.stringify({ investigationId: "i1", audience: "customer", format: "pdf", summary: null, read: false }), JSON.stringify(r));
+    const saved = (await sent("pick_export_target")).at(-1)?.args;
+    check("and saves it under the project's name", saved?.filename === "example-project-incident-customer.pdf", JSON.stringify(saved));
+    check("and says where", /Saved to \/reports\/example-project-incident-customer\.pdf/.test(await report.locator('[data-hint="incident-saved"]').innerText()));
+  }
+  await report.locator('[data-field="incident-audience"] input[value="engineer"]').check();
+  await report.locator('[data-field="incident-format"]').selectOption("md");
+  await report.locator('[data-action="incident-summary-ask"]').click();
+  await page.waitForTimeout(300);
+  check("a summary is asked for this investigation only when the engineer asks", JSON.stringify((await sent("incident_summary")).at(-1)?.args) === JSON.stringify({ investigationId: "i1" }));
+  check("it is shown under its label, with what was left out",
+    (await report.locator('[data-hint="incident-summary-label"]').innerText()) === "Written by Anthropic claude-opus-5-5; every sentence cites evidence; read before sending." && /1 sentence the model wrote was left out/.test(await report.innerText()));
+  check("unread, the report cannot be saved", await report.locator('[data-action="incident-export"]').isDisabled() && (await report.locator('[data-hint="incident-summary-unread"]').count()) === 1);
+  const before = (await sent("incident_report")).length;
+  await report.locator('[data-field="incident-summary-read"]').check();
+  await report.locator('[data-action="incident-export"]').click();
+  await page.waitForTimeout(300);
+  {
+    const r = (await sent("incident_report")).at(-1)?.args;
+    check("ticked as read, the engineer's Markdown is asked with the summary and read",
+      (await sent("incident_report")).length === before + 1 && r?.audience === "engineer" && r?.format === "md" && r?.read === true && r?.summary?.investigationId === "i1" && r?.summary?.sentences?.length === 1, JSON.stringify(r));
+  }
+  await report.locator('[data-action="incident-summary-remove"]').click();
+  check("a summary left out needs no tick", !(await report.locator('[data-action="incident-export"]').isDisabled()) && (await report.locator('[data-field="incident-summary-read"]').count()) === 0);
+  await report.locator('[data-action="incident-cancel"]').click();
+  check("Cancel closes it", (await report.count()) === 0);
 }
 
 // ------------------------------------------------- what each investigation used

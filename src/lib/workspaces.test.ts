@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readWorkspaces, readWorkspaceSettings, UNASSIGNED, WORKSPACE_KEYS, workspaceOf, workspacePrivacy, workspaceSign, onPrivacyChanged, privacyChanged } from './workspaces';
+import { readText } from './sourceText.fixture';
 
 describe('workspaces as the page reads them', () => {
   it('keep what has the right shape and always have Unassigned', () => {
@@ -30,7 +30,7 @@ describe('a workspace\'s settings as the page reads them', () => {
   });
 
   it('name the keys the backend accepts, no more and no fewer', () => {
-    const rust = readFileSync('src-tauri/src/workspace_settings.rs', 'utf8');
+    const rust = readText('src-tauri/src/workspace_settings.rs');
     const consts = Object.fromEntries([...rust.matchAll(/pub const (\w+): &str = "(\w+)";/g)].map((m) => [m[1], m[2]]));
     const list = /pub const WORKSPACE_KEYS: \[&str; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1] ?? '';
     const keys = list.split(',').map((s) => s.trim()).filter(Boolean).map((name) => consts[name]);
