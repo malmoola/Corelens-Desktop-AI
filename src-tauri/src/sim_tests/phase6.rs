@@ -886,7 +886,11 @@ fn a_failure_what_if_reports_is_what_the_scenario_shows_and_nothing_changes() {
     let flows = a["flows"].as_array().unwrap();
     assert_eq!(flows.len(), 1);
     for f in flows {
-        assert_eq!(f["result"]["kind"], "no_path_in_collected_routes", "{f}");
+        // Delivered to the DMZ before; after, the default route takes it
+        // out of the collected network, which is no verdict of its own.
+        assert!(f["before"].as_array().unwrap().iter().all(|p| p["ending"]["kind"] == "delivered"), "{f}");
+        assert_eq!(f["result"]["kind"], "unjudged", "{f}");
+        assert!(f["result"]["reason"].as_str().unwrap().starts_with("leaves the collected network at FW-1"), "{f}");
         for p in f["before"].as_array().unwrap().iter().chain(f["after"].as_array().unwrap()) {
             for h in p["hops"].as_array().unwrap() {
                 assert!(!h["cites"].as_array().unwrap().is_empty(), "every hop is cited: {h}");
@@ -909,8 +913,9 @@ fn a_failure_what_if_reports_is_what_the_scenario_shows_and_nothing_changes() {
     let devices = cdb::query_input(&conn, &down).unwrap();
     for f in flows {
         let traced = corelens_path::trace_run(&devices, &corelens_path::Request { from: f["from"].as_str().unwrap().into(), to: "172.20.50.10".into(), ..Default::default() });
-        assert!(!traced.forward.paths.is_empty(), "{f}");
-        assert!(traced.forward.paths.iter().all(|p| !matches!(p.ending, corelens_path::walk::Ending::Delivered { .. })), "{}: the scenario delivers nothing either: {:?}", f["from"], traced.forward.paths.iter().map(|p| &p.ending).collect::<Vec<_>>());
+        let endings: Vec<Value> = traced.forward.paths.iter().map(|p| serde_json::to_value(&p.ending).unwrap()).collect();
+        let predicted: Vec<Value> = f["after"].as_array().unwrap().iter().map(|p| p["ending"].clone()).collect();
+        assert_eq!(endings, predicted, "the scenario ends the flow where what_if said it would");
     }
     drop(conn);
 
