@@ -190,6 +190,9 @@ export function CollectionPanel() {
 
   const current: CollectionDevice | undefined = useMemo(() => detail?.devices.find((d) => d.deviceId === device), [detail, device]);
   const log = useMemo(() => (detail?.log ?? []).filter((l) => !device || l.deviceId === device), [detail, device]);
+  // The timeline reloads when a run comes, goes or changes status: a run
+  // listed while running is checkable once it has finished.
+  const runsKey = useMemo(() => runs.map((r) => `${r.id}:${r.status}:${r.finishedMs ?? ''}`).join('|'), [runs]);
   const columns = useMemo(() => {
     const seen = new Set<string>();
     for (const r of rows) for (const k of Object.keys(r)) if (!k.startsWith('_')) seen.add(k);
@@ -278,7 +281,7 @@ export function CollectionPanel() {
           </select>
         )}
       </section>
-      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runs.length} onOpenIntent={openIntent} />}
+      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runsKey} onOpenIntent={openIntent} />}
       <section data-region="collect-shadow">
         <h3>{t('collect.shadowReport')}</h3>
         <p className="cv-help">{t('collect.shadowHelp')}</p>

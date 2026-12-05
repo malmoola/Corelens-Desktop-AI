@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { assertionLabel, emptySet, type AssertionSet, type Judged } from './assertions';
-import { comparisonFor, comparisonKey, rowFromJudged, transitionKind, verdictWord } from './intentTransitions';
+import { changeKey, comparisonFor, rowFromChanges, rowFromJudged, transitionKind, verdictWord } from './intentTransitions';
 import type { RunLike } from './runChoice';
 
 const run = (id: string, startedMs: number, over: Partial<RunLike> = {}): RunLike => ({ id, startedMs, status: 'finished', planOnly: false, devices: 2, ...over });
@@ -64,6 +64,17 @@ describe('a row from the backend transitions', () => {
   });
 });
 
+describe('a row from the changes known per assertion', () => {
+  const ch = (id: string, from: 'pass' | 'fail' | 'unjudged', to: 'pass' | 'fail' | 'unjudged') => ({ id, from, to, kind: transitionKind({ to }) });
+  it('lists the changes, what fails now first, and leaves out the unchanged', () => {
+    expect(rowFromChanges('c2', [ch('p', 'fail', 'pass'), null, ch('u', 'pass', 'unjudged'), undefined, ch('f', 'pass', 'fail')])).toEqual({ state: 'done', against: 'c2', changes: [ch('f', 'pass', 'fail'), ch('u', 'pass', 'unjudged'), ch('p', 'fail', 'pass')] });
+  });
+  it('is the same row as the whole set judged at once', () => {
+    const whole = rowFromJudged(judged({ transitions: [{ id: 'a', from: 'pass', to: 'fail' }, { id: 'b', from: 'fail', to: 'pass' }] }), 'c3', 'c2');
+    expect(rowFromChanges('c2', [ch('b', 'fail', 'pass'), ch('a', 'pass', 'fail')])).toEqual(whole);
+  });
+});
+
 describe('names and the comparison key', () => {
   const set: AssertionSet = { version: 1, assertions: [{ id: 'a', kind: 'no_half_duplex', name: 'Duplex' }, { id: 'b', kind: 'trunk_ends_agree' }] };
   it('names an assertion by its name, its rendering, or its id when gone', () => {
@@ -71,8 +82,13 @@ describe('names and the comparison key', () => {
     expect(assertionLabel(set, 'b')).toContain('trunk');
     expect(assertionLabel(set, 'gone')).toBe('gone');
   });
-  it('changes with the assertions judged', () => {
-    expect(comparisonKey('c3', 'c2', set)).not.toBe(comparisonKey('c3', 'c2', emptySet()));
-    expect(comparisonKey('c3', 'c2', set)).toBe(comparisonKey('c3', 'c2', JSON.parse(JSON.stringify(set))));
+  it('is one per assertion, and changes with what it is about', () => {
+    const [a, b] = set.assertions as [AssertionSet['assertions'][number], AssertionSet['assertions'][number]];
+    expect(changeKey('p', 'c3', 'c2', set, a)).toBe(changeKey('p', 'c3', 'c2', { version: 1 }, JSON.parse(JSON.stringify(a))));
+    expect(changeKey('p', 'c3', 'c2', set, a)).not.toBe(changeKey('p', 'c3', 'c2', set, b));
+    expect(changeKey('p', 'c3', 'c2', set, a)).not.toBe(changeKey('p', 'c3', 'c2', set, { ...a, name: 'Edited' }));
+    expect(changeKey('p', 'c3', 'c2', set, a)).not.toBe(changeKey('p', 'c3', 'c1', set, a));
+    expect(changeKey('p', 'c3', 'c2', set, a)).not.toBe(changeKey('q', 'c3', 'c2', set, a));
+    expect(changeKey('p', 'c3', 'c2', set, a)).not.toBe(changeKey('p', 'c3', 'c2', { ...emptySet(), version: 2 }, a));
   });
 });

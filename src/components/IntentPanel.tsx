@@ -219,17 +219,22 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
   const judged = lastJudged && lastJudged.run === chosen ? lastJudged : null;
   const field = <K extends keyof Fields>(k: K, v: Fields[K]) => setFields((f) => ({ ...f, [k]: v }));
 
+  // Only the answer to the newest check is shown: an older one that comes
+  // back later would hide the verdicts of the run now in focus.
+  const latest = useRef(0);
   const check = useCallback(
     async (runId: string, against: string | null) => {
       if (!projectId || !runId) return;
+      const seq = ++latest.current;
       setBusy(true);
       setProblem(null);
       try {
-        setJudged(await ipc.intentEvaluate(projectId, runId, useStore.getState().doc.assertions ? readSet(useStore.getState().doc.assertions) : emptySet(), against));
+        const answer = await ipc.intentEvaluate(projectId, runId, useStore.getState().doc.assertions ? readSet(useStore.getState().doc.assertions) : emptySet(), against);
+        if (seq === latest.current) setJudged(answer);
       } catch (e) {
-        setProblem(errorText(e));
+        if (seq === latest.current) setProblem(errorText(e));
       } finally {
-        setBusy(false);
+        if (seq === latest.current) setBusy(false);
       }
     },
     [projectId],

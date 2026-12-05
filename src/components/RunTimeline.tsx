@@ -23,15 +23,16 @@
  * against the run before it that can be checked, each with a button that
  * opens the intent checks on that run with the change in focus. Verdicts
  * are not kept, so they are judged on demand from the runs as kept, through
- * the intent checks' own read-only call, one run at a time and remembered
- * for the assertions judged; no device is asked.
+ * the intent checks' own read-only call, one run at a time, and each
+ * assertion's change is remembered while the app runs, so only an
+ * assertion not judged before is sent; no device is asked.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { chatReady } from '../lib/aiSettings';
 import { assertionLabel, emptySet, readSet, type AssertionSet } from '../lib/assertions';
-import { comparisonFor, comparisonKey, rowFromJudged, type RowIntents, type VerdictWord } from '../lib/intentTransitions';
+import { changeKey, comparisonFor, rowFromChanges, rowFromJudged, type RowChange, type RowIntents, type VerdictWord } from '../lib/intentTransitions';
 import { ipc, type RunTimeline as Timeline, type SourcedDiff, type TimelineRun } from '../lib/ipc';
 import { whyNotCheckable } from '../lib/runChoice';
 import { askContext, citeLabel, knownGoodBefore, newestComparable } from '../lib/runTimeline';
@@ -58,34 +59,45 @@ function changeSummary(r: TimelineRun): string {
   return n + facts === 0 ? t('timeline.unchanged') : t('timeline.changes', { changes: n, facts });
 }
 
-/** Each row's intent transitions, judged one run at a time and remembered per comparison. */
+/**
+ * What each assertion came to in each comparison judged, kept while the app
+ * runs: the runs compared are kept as they were, so coming back to the tab
+ * or taking an assertion out judges nothing again. A missing key is not yet
+ * judged; null is judged and unchanged.
+ */
+const knownChanges = new Map<string, RowChange | null>();
+
+/** Each row's intent transitions, judged one run at a time, only for the assertions not judged before. */
 function useIntentRows(projectId: string, runs: TimelineRun[], set: AssertionSet): Record<string, RowIntents> {
   const [rows, setRows] = useState<Record<string, RowIntents>>({});
-  const known = useRef<{ project: string; rows: Map<string, RowIntents> }>({ project: projectId, rows: new Map() });
   useEffect(() => {
-    if (known.current.project !== projectId) known.current = { project: projectId, rows: new Map() };
-    const remembered = known.current.rows;
     if (set.assertions.length === 0) {
       setRows({});
       return;
     }
     let stopped = false;
+    const keyOf = (id: string, against: string, a: AssertionSet['assertions'][number]) => changeKey(projectId, id, against, set, a);
+    const known = (id: string, against: string): RowIntents | null =>
+      set.assertions.every((a) => knownChanges.has(keyOf(id, against, a))) ? rowFromChanges(against, set.assertions.map((a) => knownChanges.get(keyOf(id, against, a)))) : null;
     const plan = runs.map((r) => ({ id: r.id, c: comparisonFor(runs, r.id) }));
     const first: Record<string, RowIntents> = {};
     for (const { id, c } of plan) {
-      first[id] = c.state === 'compare' ? (remembered.get(comparisonKey(id, c.against, set)) ?? { state: 'checking', against: c.against }) : c;
+      first[id] = c.state === 'compare' ? (known(id, c.against) ?? { state: 'checking', against: c.against }) : c;
     }
     setRows(first);
     void (async () => {
       for (const { id, c } of plan) {
         if (stopped) return;
         if (c.state !== 'compare') continue;
-        const key = comparisonKey(id, c.against, set);
-        if (remembered.has(key)) continue;
+        const missing = set.assertions.filter((a) => !knownChanges.has(keyOf(id, c.against, a)));
+        if (missing.length === 0) continue;
         let row: RowIntents;
         try {
-          row = rowFromJudged(await ipc.intentEvaluate(projectId, id, set, c.against), id, c.against);
-          if (row.state === 'done') remembered.set(key, row);
+          const judged = rowFromJudged(await ipc.intentEvaluate(projectId, id, { ...set, assertions: missing }, c.against), id, c.against);
+          if (judged.state === 'done') {
+            for (const a of missing) knownChanges.set(keyOf(id, c.against, a), judged.changes.find((ch) => ch.id === a.id) ?? null);
+          }
+          row = judged.state === 'done' ? (known(id, c.against) ?? judged) : judged;
         } catch (e) {
           row = { state: 'failed', against: c.against, problem: message(e) };
         }

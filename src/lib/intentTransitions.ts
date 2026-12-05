@@ -64,14 +64,22 @@ const ORDER: Record<TransitionKind, number> = { nowFails: 0, unknown: 1, nowPass
  */
 export function rowFromJudged(judged: Judged, run: string, against: string): RowIntents {
   if (judged.run !== run || judged.against !== against) return { state: 'failed', against, problem: `the answer was not for ${run} against ${against}` };
-  const changes = (judged.transitions ?? [])
-    .map((tr) => ({ id: tr.id, from: verdictWord(tr.from), to: verdictWord(tr.to), kind: transitionKind(tr) }))
-    .filter((c) => c.from !== c.to)
-    .sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
-  return { state: 'done', against, changes };
+  const changes = (judged.transitions ?? []).map((tr) => ({ id: tr.id, from: verdictWord(tr.from), to: verdictWord(tr.to), kind: transitionKind(tr) }));
+  return rowFromChanges(against, changes);
 }
 
-/** The cache key of one comparison: the run, the run before, and the assertions judged. */
-export function comparisonKey(run: string, against: string, set: AssertionSet): string {
-  return `${run}\u0000${against}\u0000${JSON.stringify(set)}`;
+/** A row from changes already known, one per assertion or none: what fails now first, then what became unknown, then what passes now. */
+export function rowFromChanges(against: string, changes: (RowChange | null | undefined)[]): RowIntents {
+  const real = changes.filter((c): c is RowChange => !!c && c.from !== c.to).sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
+  return { state: 'done', against, changes: real };
+}
+
+/**
+ * The cache key of one assertion's verdict change in one comparison: the
+ * project, the run, the run before, the set's version and the assertion as
+ * written. Each assertion is judged on its own, so a set that gains or loses
+ * one keeps what was judged for the others; an edited assertion is a new key.
+ */
+export function changeKey(project: string, run: string, against: string, set: Pick<AssertionSet, 'version'>, assertion: AssertionSet['assertions'][number]): string {
+  return [project, run, against, String(set.version), JSON.stringify(assertion)].join('\u0000');
 }
