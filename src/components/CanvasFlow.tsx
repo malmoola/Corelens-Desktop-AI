@@ -30,6 +30,7 @@ import { DeviceNode } from './nodes/DeviceNode';
 import { NoteNode } from './nodes/NoteNode';
 import { LiveEdge } from './edges/LiveEdge';
 import { LinkBands } from './edges/LinkBands';
+import { setChipObstacles } from './edges/chipRegistry';
 import { foldsOf, isFoldId, type Fold } from '../lib/bundles';
 import { useFoldView } from '../state/foldView';
 import { pathOverlay } from '../lib/diagnosisOverlay';
@@ -40,7 +41,7 @@ import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
-import { labelSpots, settleLabels, type LabelSpot, type SpotCache } from '../lib/linkLabels';
+import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
 import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/layers';
@@ -92,6 +93,9 @@ const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => {
   nameClicked(event, null, e.id);
 };
 const NO_FOLDS: Fold[] = [];
+/** How far round what changed labels are looked at again: a label and its
+ *  places beside the line reach this far from the link. */
+const REACH = 220;
 
 const boxOf = (n: TopoNode): Box => ({
   id: n.id,
@@ -346,12 +350,23 @@ export const CanvasFlow = memo(function CanvasFlow({
   // was: a label is worked out again only for a link whose layout or data
   // changed, so moving a device costs its own links' labels and no others.
   const spotCache = useRef<SpotCache>(new WeakMap());
-  const settled = useRef<{ spots: readonly LabelSpot[]; shifts: Map<string, number> } | null>(null);
+  const lineCache = useRef<LineCache>(new WeakMap());
+  const settled = useRef<{
+    spots: readonly LabelSpot[];
+    nodes: readonly TopoNode[];
+    nodeById: Map<string, TopoNode>;
+    layout: ReadonlyMap<string, LinkLayout>;
+    byId: Map<string, LabelSpot>;
+    shifts: Map<string, LabelShift>;
+  } | null>(null);
   const labelShifts = useMemo(() => {
     let byId: Map<string, TopoNode> | null = null;
     const shapeOf = canvasShapeOf(nodeStyle);
+    // The links drawn: a folded line's members are not.
+    const hidden = folds.length ? new Set(folds.flatMap((f) => f.members)) : null;
+    const edges = hidden ? view.edges.filter((e) => !hidden.has(e.id)) : view.edges;
     const spots = labelSpots(
-      view.edges,
+      edges,
       linkLayout,
       (nodeId, lay) => {
         byId ??= new Map(view.nodes.map((n) => [n.id, n]));
@@ -361,20 +376,74 @@ export const CanvasFlow = memo(function CanvasFlow({
       },
       spotCache.current,
     );
-    // The same labels in the same places: the same answer, not worked out
-    // again (a selection, a status, a hover all come through here).
+    // The same labels in the same places, among the same devices: the same
+    // answer, not worked out again (a selection, a status, a hover all come
+    // through here).
     const was = settled.current;
-    if (was && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
-    const shifts = settleLabels(spots);
-    settled.current = { spots, shifts };
+    if (was && was.nodes === view.nodes && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
+    const nodeById = new Map(view.nodes.map((n) => [n.id, n]));
+    // Where the page changed since the labels were last placed: the devices
+    // that moved, the links laid out again and the labels that changed. Only
+    // there is anything worked out again; a drag frame costs the labels near
+    // what it moves.
+    let region: Rect | undefined;
+    if (was) {
+      const r = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+      const add = (l: number, t: number, rr: number, b: number) => {
+        r.l = Math.min(r.l, l);
+        r.t = Math.min(r.t, t);
+        r.r = Math.max(r.r, rr);
+        r.b = Math.max(r.b, b);
+      };
+      for (const n of view.nodes) {
+        const before = was.nodeById.get(n.id);
+        if (before === n) continue;
+        // A drag hands in copies of the devices it does not move: what
+        // counts is where each is and how big, and its name.
+        const now = shapeOf(n);
+        const then = before ? shapeOf(before) : null;
+        if (then && then.x === now.x && then.y === now.y && then.w === now.w && then.h === now.h && before!.data === n.data) continue;
+        for (const b of then ? [then, now] : [now]) add(b.x, b.y, b.x + b.w, b.y + b.h + 80);
+      }
+      for (const [id, lay] of shownLayout) {
+        const before = was.layout.get(id);
+        if (before === lay) continue;
+        for (const l of before ? [before, lay] : [lay]) add(Math.min(l.s.x, l.t.x), Math.min(l.s.y, l.t.y), Math.max(l.s.x, l.t.x), Math.max(l.s.y, l.t.y));
+      }
+      for (const sp of spots) if (was.byId.get(sp.id) !== sp) add(sp.x - sp.w / 2, sp.y - sp.h / 2, sp.x + sp.w / 2, sp.y + sp.h / 2);
+      if (r.l <= r.r) region = { l: r.l - REACH, t: r.t - REACH, r: r.r + REACH, b: r.b + REACH };
+      else region = { l: 0, t: 0, r: 0, b: 0 };
+    }
+    const scene = spots.some((sp) => sp.movable)
+      ? sceneOf(view.nodes, edges, shownLayout, shapeOf as never, (n) => nameBlockHeight(n.data as DeviceNodeData), lineCache.current, region)
+      : undefined;
+    // Labels of links that did not change keep their places: a drag moves the
+    // labels of the links it moves.
+    const shifts = placeLabels(spots, scene, was ? { spots: was.byId, shifts: was.shifts, region } : undefined);
+    settled.current = { spots, nodes: view.nodes, nodeById, layout: shownLayout, byId: new Map(spots.map((sp) => [sp.id, sp])), shifts };
     return shifts;
-  }, [linkLayout, view.nodes, view.edges, nodeStyle]);
+  }, [linkLayout, shownLayout, folds, view.nodes, view.edges, nodeStyle]);
   const publishedShifts = useRef<typeof labelShifts | null>(null);
   if (publishedShifts.current !== labelShifts) {
     publishedShifts.current = labelShifts;
     setLabelShifts(labelShifts);
   }
   useLayoutEffect(() => notifyLinkLayout(), [shownLayout, labelShifts]);
+
+  // Port chips keep off the devices: their boxes, from the page's shape, so
+  // a drag frame does not work them out again.
+  const structureNodes = structure.view.nodes;
+  useLayoutEffect(() => {
+    const shapeOf = canvasShapeOf(nodeStyle);
+    const boxes = structureNodes
+      .filter((n) => !(n.type === 'device' && (n.data as { deviceType?: string }).deviceType === 'zone'))
+      .map((n) => {
+        const b = shapeOf(n);
+        const ring = b.round ? 12 : 0;
+        return { x: b.x + b.w / 2, y: b.y + b.h / 2, w: b.w + ring, h: b.h + ring };
+      });
+    setChipObstacles(boxes);
+  }, [structureNodes, nodeStyle]);
 
   const { shown, drawn, lit, hiding, collapsed, folder, names } = structure;
   // The devices drawn: out of a drag, the canvas's; in one, the same

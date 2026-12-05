@@ -763,7 +763,9 @@ function LiveEdgeInner(props: EdgeProps) {
   // How far this label is written from its place so as to lie on no other
   // link's label. One placed by hand, or being dragged, is where it is put.
   const pageShift = useLabelShift(id);
-  const labelShift = data.labelAt === undefined && dragAt?.key !== 'label' ? pageShift : 0;
+  const shifted = data.labelAt === undefined && dragAt?.key !== 'label';
+  const labelShift = shifted ? pageShift.dy : 0;
+  const labelShiftX = shifted ? pageShift.dx : 0;
   const labelPoint =
     labelFraction === 0.5 && dragAt?.key !== 'label'
       ? null // untouched links keep React Flow's own midpoint
@@ -785,7 +787,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const sourceInkY = sourcePortPoint ? sourcePortPoint.y : sourcePortAnchorY;
   const targetInkX = targetPortPoint ? targetPortPoint.x : targetPortAnchorX;
   const targetInkY = targetPortPoint ? targetPortPoint.y : targetPortAnchorY;
-  const centreInkX = labelPoint ? labelPoint.x : labelX;
+  const centreInkX = (labelPoint ? labelPoint.x : labelX) + labelShiftX;
   const centreInkY = (labelPoint ? labelPoint.y : labelY) + labelShift;
   const sourceInk = useMemo(() => (data.sourcePortLabel ? fillAmong(fills, sourceInkX, sourceInkY) : undefined), [data.sourcePortLabel, fills, sourceInkX, sourceInkY]);
   const targetInk = useMemo(() => (data.targetPortLabel ? fillAmong(fills, targetInkX, targetInkY) : undefined), [data.targetPortLabel, fills, targetInkX, targetInkY]);
@@ -1048,9 +1050,10 @@ function LiveEdgeInner(props: EdgeProps) {
         {data.label || cableTag(data) ? (
           <div
             className={`cv-edge-label cv-edge-center${ownLines.length > 1 ? ' is-lines' : ''}`}
-            data-shift={labelShift || undefined}
+            data-edge={id}
+            data-shift={labelShift || labelShiftX ? `${labelShiftX},${labelShift}` : undefined}
             style={{
-              transform: `translate(-50%, -50%) translate(${labelPoint ? labelPoint.x : labelX}px, ${
+              transform: `translate(-50%, -50%) translate(${(labelPoint ? labelPoint.x : labelX) + labelShiftX}px, ${
                 (labelPoint ? labelPoint.y : labelY) + labelShift
               }px)`,
               borderColor: color,

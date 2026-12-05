@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { centreLines, labelSize, labelSpots, settleLabels, type LabelSpot, type SpotCache } from './linkLabels';
-import { canvasShapeOf, layoutLinks, type LinkLayout } from './linkLayout';
+import { centreLines, labelSize, labelSpots, placeLabels, sceneOf, settleLabels, type LabelSpot, type SpotCache } from './linkLabels';
+import { canvasShapeOf, layoutLinks, sameLayout, type LinkLayout } from './linkLayout';
 
 describe('a link label\'s lines', () => {
   it('are the breaks that were typed, trimmed, with no empty line', () => {
@@ -125,5 +125,89 @@ describe('a page of five thousand labelled links', () => {
     expect(cold).toBeLessThan(600);
     expect(warm).toBeLessThan(120);
     console.log(`labels of 5,000 links: ${cold.toFixed(1)} ms the first time, ${warm.toFixed(1)} ms after a move`);
+  });
+});
+
+describe('labels kept off devices, names, other labels and lines', () => {
+  // An invented dense page: a row of glyphs on top, a row below, each top
+  // device wired to the two below it, every link labelled.
+  const node = (id: string, x: number, y: number) => ({ id, type: 'device', position: { x, y }, width: 76, height: 76, data: { label: `SW-${id}`, deviceType: 'access-switch', tags: [], addresses: [] } });
+  const nodes = [...[0, 1, 2, 3].map((i) => node(`t${i}`, i * 220, 0)), ...[0, 1, 2, 3].map((i) => node(`b${i}`, i * 220 + 60, 300))];
+  const edges = [0, 1, 2, 3].flatMap((i) => [
+    { id: `e${i}a`, source: `t${i}`, target: `b${i}`, data: { label: `Uplink ${i}a`, pathType: 'straight' } },
+    { id: `e${i}b`, source: `t${i}`, target: `b${(i + 1) % 4}`, data: { label: `Uplink ${i}b`, pathType: 'straight' } },
+  ]);
+  const shapeOf = canvasShapeOf('glyph');
+  const page = (ns: typeof nodes) => {
+    const layout = layoutLinks(ns as never, edges as never, { shapeOf });
+    const spots = labelSpots(edges, layout, (_id, lay) => lay.sBottom + 22);
+    const scene = sceneOf(ns, edges, layout, shapeOf as never, () => 22);
+    return { layout, spots, scene };
+  };
+  const rectOf = (s: LabelSpot, sh?: { dx: number; dy: number }) => ({ l: s.x + (sh?.dx ?? 0) - s.w / 2, r: s.x + (sh?.dx ?? 0) + s.w / 2, t: s.y + (sh?.dy ?? 0) - s.h / 2, b: s.y + (sh?.dy ?? 0) + s.h / 2 });
+  const meet = (a: { l: number; r: number; t: number; b: number }, b: { l: number; r: number; t: number; b: number }) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+
+  it('lie on no device, no name, and no other label where there is room', () => {
+    const { spots, scene } = page(nodes);
+    const shifts = placeLabels(spots, scene);
+    const placed = spots.map((s) => rectOf(s, shifts.get(s.id)));
+    for (let i = 0; i < placed.length; i++) {
+      for (const box of scene.boxes) expect(meet(placed[i]!, box), `${spots[i]!.id} on a device`).toBe(false);
+      for (let j = i + 1; j < placed.length; j++) expect(meet(placed[i]!, placed[j]!), `${spots[i]!.id} on ${spots[j]!.id}`).toBe(false);
+    }
+  });
+
+  it('keep off the other links\' lines', () => {
+    // Two links crossing at their middles: neither label stays on the cross.
+    const ns = [node('a', 0, 0), node('b', 400, 300), node('c', 400, 0), node('d', 0, 300)];
+    const es = [
+      { id: 'x1', source: 'a', target: 'b', data: { label: 'One', pathType: 'straight' } },
+      { id: 'x2', source: 'c', target: 'd', data: { label: 'Two', pathType: 'straight' } },
+    ];
+    const layout = layoutLinks(ns as never, es as never, { shapeOf });
+    const spots = labelSpots(es, layout, () => null);
+    const scene = sceneOf(ns, es, layout, shapeOf as never, () => 22);
+    const shifts = placeLabels(spots, scene);
+    for (const s of spots) {
+      const r = rectOf(s, shifts.get(s.id));
+      const other = scene.lines.get(s.id === 'x1' ? 'x2' : 'x1')!;
+      const [x0, y0, x1, y1] = [other[0]!, other[1]!, other[other.length - 2]!, other[other.length - 1]!];
+      // Sampled along the other line: no point of it inside the label.
+      for (let k = 0; k <= 50; k++) {
+        const px = x0 + ((x1 - x0) * k) / 50;
+        const py = y0 + ((y1 - y0) * k) / 50;
+        expect(px > r.l && px < r.r && py > r.t && py < r.b, `${s.id} on the other line`).toBe(false);
+      }
+    }
+  });
+
+  it('come out the same for the same page', () => {
+    const { spots, scene } = page(nodes);
+    expect([...placeLabels(spots, scene)]).toEqual([...placeLabels(spots, scene)]);
+  });
+
+  it('of links a drag did not touch keep their places', () => {
+    const cache: SpotCache = new WeakMap();
+    const first = layoutLinks(nodes as never, edges as never, { shapeOf });
+    const before = (() => {
+      const spots = labelSpots(edges, first, (_id, lay) => lay.sBottom + 22, cache);
+      return { spots, shifts: placeLabels(spots, sceneOf(nodes, edges, first, shapeOf as never, () => 22)) };
+    })();
+    // b2 moved down a little: only the links at it are laid out again.
+    const moved = nodes.map((n) => (n.id === 'b2' ? { ...n, position: { x: n.position.x, y: n.position.y + 40 } } : n));
+    const layout = layoutLinks(moved as never, edges as never, { shapeOf });
+    // As the canvas publishes it: an entry that did not change is the object it was.
+    for (const [id, lay] of layout) if (sameLayout(first.get(id), lay)) layout.set(id, first.get(id)!);
+    const spots = labelSpots(edges, layout, (_id, lay) => lay.sBottom + 22, cache);
+    const after = placeLabels(spots, sceneOf(moved, edges, layout, shapeOf as never, () => 22), { spots: new Map(before.spots.map((s) => [s.id, s])), shifts: before.shifts });
+    const untouched = spots.filter((s) => before.spots.includes(s));
+    expect(untouched.length).toBeGreaterThan(0);
+    for (const s of untouched) expect(after.get(s.id), s.id).toEqual(before.shifts.get(s.id));
+  });
+
+  it('placed by hand, stay where they were put', () => {
+    const fixed = { id: 'f', x: 100, y: 100, w: 60, h: 14, movable: false };
+    const shifts = placeLabels([fixed], { boxes: [{ l: 80, t: 90, r: 120, b: 110 }], lines: new Map() });
+    expect(shifts.has('f')).toBe(false);
   });
 });

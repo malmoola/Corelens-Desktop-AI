@@ -119,9 +119,15 @@ const CELL = 96;
  * every link works out the same answer — is slid along its own link, away
  * from its device, until it clears the chips already placed. Bounded: a chip
  * that cannot be cleared within a short distance stays at the last place
- * tried rather than wandering off to the far end.
+ * tried rather than wandering off to the far end. A chip on a device is
+ * slid off it the same way.
  */
-export function pushChips(chips: readonly ChipBox[]): Map<string, { x: number; y: number }> {
+export function pushChips(
+  chips: readonly ChipBox[],
+  /** What chips keep off besides each other: the devices, by their middle
+   *  and size, as the chips are given. */
+  obstacles: readonly { x: number; y: number; w: number; h: number }[] = [],
+): Map<string, { x: number; y: number }> {
   const order = [...chips].sort((a, b) => (a.fixed === b.fixed ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : a.fixed ? -1 : 1));
   const grid = new Map<string, { x: number; y: number; w: number; h: number }[]>();
   const cellsOf = (x: number, y: number, w: number, h: number) => {
@@ -139,6 +145,13 @@ export function pushChips(chips: readonly ChipBox[]): Map<string, { x: number; y
     }
     return false;
   };
+  for (const o of obstacles) {
+    for (const cell of cellsOf(o.x, o.y, o.w, o.h)) {
+      const list = grid.get(cell);
+      if (list) list.push(o);
+      else grid.set(cell, [o]);
+    }
+  }
   const out = new Map<string, { x: number; y: number }>();
   for (const c of order) {
     let { x, y } = c;
