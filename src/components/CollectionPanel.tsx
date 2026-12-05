@@ -195,7 +195,7 @@ export function CollectionPanel() {
       <div className="cv-discover-form">
         <label className="cv-field">
           <span>{t('collect.targets')}</span>
-          <textarea className="cv-input cv-mono" rows={3} value={targets} spellCheck={false} placeholder={'192.0.2.10\n192.0.2.11'} onChange={(e) => setTargets(e.target.value)} />
+          <textarea className="cv-input cv-mono" data-field="collect-targets" rows={3} value={targets} spellCheck={false} placeholder={'192.0.2.10\n192.0.2.11'} onChange={(e) => setTargets(e.target.value)} />
           <span className="cv-field-hint">{t('collect.targetsHint')}</span>
         </label>
         <label className="cv-field cv-field-narrow">
