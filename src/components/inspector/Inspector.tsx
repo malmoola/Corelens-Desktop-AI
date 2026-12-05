@@ -372,9 +372,9 @@ function BulkShapeStyle({ chosen, sel }: { chosen: TopoNode[]; sel: ReturnType<t
           ))}
         </select>
       </div>
-      <p className="cv-field-hint">
+      <p className="cv-field-hint" data-region="bulk-size-hint">
         {tr('bulk.sizeHint')}
-        {sel.lockedCount > 0 ? ` ${tr('bulk.lockedSkipped', { count: sel.lockedCount })}` : ''}
+        {sel.lockedCount > 0 ? ` ${tr('bulk.lockedKept', { count: sel.lockedCount })}` : ''}
       </p>
 
       <h3 className="cv-field-label">{tr('bulk.text')} <span className="cv-field-hint">· {tr('bulk.textHint')}</span></h3>

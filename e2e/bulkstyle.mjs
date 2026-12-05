@@ -73,6 +73,12 @@ await selectAll();
 check("the inspector shows the selection of 24", /24 selected/.test(await insp.locator(".cv-inspector-title").first().innerText()), await insp.locator(".cv-inspector-title").first().innerText());
 const bulk = insp.locator('[data-region="bulk-style"]');
 check("with a Size, Text and Style section", (await bulk.count()) === 1 && /Size[\s\S]*Text[\s\S]*Style/.test(await bulk.innerText()));
+{
+  // Before anything is done, the hint says what a lock will do, not that
+  // something was already left alone, and that text and style still apply.
+  const hint = await bulk.locator('[data-region="bulk-size-hint"]').innerText();
+  check("the size hint says the locked shape keeps its size and place, ahead of any change", /1 locked shape keeps its size and place/.test(hint) && !/was left as it is/.test(hint), hint);
+}
 
 // ------------------------------------------------------------- size
 const width = bulk.getByLabel("Width of every selected shape");

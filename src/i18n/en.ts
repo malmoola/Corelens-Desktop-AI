@@ -3479,6 +3479,10 @@ export const en = {
   'bulk.mixedTyping': 'Mixed — typing sets them all',
   'bulk.mixedChoosing': 'Mixed — choosing one sets them all',
   'bulk.resized': { one: 'Resized {count} shape.', other: 'Resized {count} shapes.' },
+  'bulk.lockedKept': {
+    one: '{count} locked shape keeps its size and place; text and style still change it.',
+    other: '{count} locked shapes keep their size and place; text and style still change them.',
+  },
   'bulk.lockedSkipped': { one: '{count} locked shape was left as it is.', other: '{count} locked shapes were left as they are.' },
   'bulk.nothingResized': 'Nothing changed size.',
   'bulk.text': 'Text',
