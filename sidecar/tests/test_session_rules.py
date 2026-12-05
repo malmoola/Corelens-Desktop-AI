@@ -277,3 +277,13 @@ def test_a_command_an_ftd_refuses_is_refused_not_answered():
     for cmd in ("show conn", "show xlate", "show nat detail"):
         status, _, _ = s.run(cmd, 5000)
         assert status == "unsupported", cmd
+
+
+def test_a_lowercase_more_marker_is_a_pager_and_text_around_it_is_not():
+    # OS10's `--more--`, as the simulator draws it: the same marker as IOS's
+    # in lower case.
+    from corelens_sidecar.session import _MORE
+
+    assert _MORE.search("line 1\nline 2\n--more--")
+    assert _MORE.search("line 1\n --More-- ")
+    assert not _MORE.search("the word more in a line")

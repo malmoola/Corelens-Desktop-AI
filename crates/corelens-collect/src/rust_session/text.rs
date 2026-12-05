@@ -16,9 +16,9 @@ static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))").expect("a fixed pattern"));
 
 /// A pager's marker where a reply stops for a key: IOS's and EOS's
-/// ` --More-- `, `-- More --`, the ASA's `<--- More --->`, Junos's
+/// ` --More-- `, `-- More --`, `--more--` as OS10 is drawn, the ASA's `<--- More --->`, Junos's
 /// `---(more 40%)---`, and less's `lines 1-24` at the start of a line.
-static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
+static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?<?-{2,} ?[Mm]ore ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
 
 /// A terminal code, and one that is not the erase-line code (kept while
 /// a paged reply is read: after a marker it is the marker's wipe).
@@ -278,5 +278,16 @@ mod tests {
         // "lines" inside a line is text, not a marker.
         let mut t = PagedReply::new(&p);
         assert_eq!(t.feed(b"\nall lines 1-2 "), Paged::More);
+    }
+
+    /// OS10's `--more--`: IOS's marker in lower case, wiped with spaces
+    /// between carriage returns.
+    #[test]
+    fn a_lowercase_more_marker_is_answered_and_wiped() {
+        let p = Regex::new(r"(?mi)^OS10-1#$").unwrap();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\none\ntwo\n--more--"), Paged::PressKey);
+        assert_eq!(r.feed(format!("\r{}\rthree\nOS10-1#", " ".repeat(8)).as_bytes()), Paged::Whole);
+        assert_eq!(r.finish(), "one\ntwo\nthree");
     }
 }

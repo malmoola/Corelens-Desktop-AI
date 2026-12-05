@@ -128,11 +128,11 @@ PLATFORMS = {
 }
 
 # A pager's prompt where a reply stops for a key (IOS's and EOS's
-# ` --More-- `, `-- More --`, the ASA's and FTD's `<--- More --->`; Junos's
+# ` --More-- `, `-- More --`, `--more--` as OS10 is drawn, the ASA's and FTD's `<--- More --->`; Junos's
 # `---(more 40%)---`; less's `lines 1-24` at the start of a line, as PAN-OS
 # pages), and terminal colour and cursor codes. The erase-line code is kept
 # while a reply is read: after a pager's marker it is the marker's wipe.
-_MORE = re.compile(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z")
+_MORE = re.compile(r" ?<?-{2,} ?[Mm]ore ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # Where a marker was taken out (its width between NULs) and what erases it
