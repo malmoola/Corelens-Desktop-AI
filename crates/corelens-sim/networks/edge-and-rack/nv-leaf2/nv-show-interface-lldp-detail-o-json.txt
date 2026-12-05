@@ -1,0 +1,24 @@
+{
+  "swp52": {
+    "lldp": {
+      "neighbor": {
+        "sonic-spine1": {
+          "chassis": {
+            "chassis-id": "02:00:5e:65:01:00",
+            "system-name": "sonic-spine1",
+            "management-address-ipv4": "10.255.63.31",
+            "system-description": "SONiC Software Version: SONiC.202311 (simulated)",
+            "capability": {
+              "is-bridge": "off",
+              "is-router": "on"
+            }
+          },
+          "port": {
+            "name": "Ethernet4",
+            "description": "to nv-leaf2"
+          }
+        }
+      }
+    }
+  }
+}

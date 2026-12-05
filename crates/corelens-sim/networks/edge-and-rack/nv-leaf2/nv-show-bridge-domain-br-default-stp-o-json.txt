@@ -1,0 +1,21 @@
+{
+  "mode": "rstp",
+  "priority": 32768,
+  "state": {
+    "up": {}
+  },
+  "vlan": {
+    "1": {
+      "bridge-id": "8.000.02:00:5e:65:0d:00",
+      "designated-root": "8.000.02:00:5e:65:0d:00",
+      "root-port": "-",
+      "port-info": {
+        "bond2": {
+          "role": "designated",
+          "state": "forwarding",
+          "port-path-cost": 2000
+        }
+      }
+    }
+  }
+}

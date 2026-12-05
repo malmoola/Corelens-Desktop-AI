@@ -1,0 +1,9 @@
+{
+  "bond2": {
+    "vlan": {
+      "20": {
+        "tag-state": "untagged"
+      }
+    }
+  }
+}

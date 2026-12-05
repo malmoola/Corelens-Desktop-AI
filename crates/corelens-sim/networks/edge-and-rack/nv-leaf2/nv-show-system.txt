@@ -1,0 +1,6 @@
+          operational                    applied  pending  description
+--------  -----------------------------  -------  -------  ------------------------------
+hostname  nv-leaf2                                         Static hostname for the switch
+build     Cumulus Linux 5.9.1 (simulated)                  system build version
+uptime    3 days, 6:55:01                                  system uptime
+timezone  Etc/UTC                                          system time zone

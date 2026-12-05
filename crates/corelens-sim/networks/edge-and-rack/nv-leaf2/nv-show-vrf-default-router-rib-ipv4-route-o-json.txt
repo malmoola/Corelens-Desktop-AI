@@ -1,0 +1,80 @@
+{
+  "route": {
+    "0.0.0.0/0": {
+      "route-entry": {
+        "1": {
+          "protocol": "bgp",
+          "distance": 20,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "fe80::5eff:fe65:104": {
+              "type": "ip-address",
+              "interface": "swp52"
+            }
+          }
+        }
+      }
+    },
+    "10.65.0.2/31": {
+      "route-entry": {
+        "1": {
+          "protocol": "connected",
+          "distance": 0,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "swp52": {
+              "type": "interface",
+              "interface": "swp52"
+            }
+          }
+        }
+      }
+    },
+    "10.65.20.0/24": {
+      "route-entry": {
+        "1": {
+          "protocol": "connected",
+          "distance": 0,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "vlan20": {
+              "type": "interface",
+              "interface": "vlan20"
+            }
+          }
+        }
+      }
+    },
+    "10.65.255.31/32": {
+      "route-entry": {
+        "1": {
+          "protocol": "bgp",
+          "distance": 20,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "fe80::5eff:fe65:104": {
+              "type": "ip-address",
+              "interface": "swp52"
+            }
+          }
+        }
+      }
+    }
+  }
+}

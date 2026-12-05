@@ -49,6 +49,7 @@ fn catalog_of(platform: Platform) -> &'static str {
         Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
         Platform::Vyos => "vyos",
         Platform::Cumulus => "cumulus",
+        Platform::CumulusNvue => "cumulus_nvue",
     }
 }
 

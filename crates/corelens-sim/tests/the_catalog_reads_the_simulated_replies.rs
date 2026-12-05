@@ -320,6 +320,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         UbiquitiEdgeos => "ubiquiti_edgeos",
         Vyos => "vyos",
         Cumulus => "cumulus",
+        CumulusNvue => "cumulus_nvue",
     }
 }
 

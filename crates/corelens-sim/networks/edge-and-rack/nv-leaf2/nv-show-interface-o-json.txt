@@ -1,0 +1,86 @@
+{
+  "eth0": {
+    "type": "eth",
+    "link": {
+      "admin-status": "up",
+      "oper-status": "up",
+      "speed": "1G",
+      "mtu": 1500,
+      "mac": "02:00:5e:65:0d:01"
+    },
+    "ip": {
+      "address": {
+        "10.255.63.23/24": {}
+      },
+      "vrf": "mgmt"
+    }
+  },
+  "lo": {
+    "type": "loopback",
+    "link": {
+      "admin-status": "up",
+      "oper-status": "unknown",
+      "mtu": 65536
+    },
+    "ip": {
+      "address": {
+        "10.65.255.12/32": {},
+        "127.0.0.1/8": {}
+      }
+    }
+  },
+  "swp1": {
+    "type": "swp",
+    "link": {
+      "admin-status": "up",
+      "oper-status": "up",
+      "speed": "10G",
+      "mtu": 9216,
+      "mac": "02:00:5e:65:0d:11"
+    },
+    "parent": "bond2"
+  },
+  "swp52": {
+    "type": "swp",
+    "link": {
+      "admin-status": "up",
+      "oper-status": "up",
+      "speed": "10G",
+      "mtu": 9216,
+      "mac": "02:00:5e:65:0d:34"
+    },
+    "ip": {
+      "address": {
+        "10.65.0.3/31": {}
+      }
+    }
+  },
+  "bond2": {
+    "type": "bond",
+    "link": {
+      "admin-status": "up",
+      "oper-status": "up",
+      "speed": "10G",
+      "mtu": 9216
+    },
+    "bond": {
+      "member": {
+        "swp1": {}
+      },
+      "mode": "lacp"
+    }
+  },
+  "vlan20": {
+    "type": "svi",
+    "link": {
+      "admin-status": "up",
+      "oper-status": "up",
+      "mtu": 9216
+    },
+    "ip": {
+      "address": {
+        "10.65.20.2/24": {}
+      }
+    }
+  }
+}

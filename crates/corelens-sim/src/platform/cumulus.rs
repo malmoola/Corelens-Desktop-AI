@@ -23,6 +23,7 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Cli {
     Nclu,
+    Nvue,
 }
 
 pub fn prompt(host: &str, user: &str) -> String {
@@ -34,6 +35,7 @@ pub fn unknown(cli: Cli, command: &str) -> String {
     let first = command.split_whitespace().next().unwrap_or_default();
     match (cli, first) {
         (Cli::Nclu, "net") => "ERROR: Command not found.\n".into(),
+        (Cli::Nvue, "nv") => "Error: The requested item does not exist.\n".into(),
         _ => format!("-bash: {first}: command not found\n"),
     }
 }
@@ -43,9 +45,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nclu_refuses_in_its_own_words_and_bash_refuses_a_program_it_lacks() {
+    fn each_cli_refuses_in_its_own_words_and_bash_refuses_the_other_s() {
         assert_eq!(unknown(Cli::Nclu, "net show nosuch"), "ERROR: Command not found.\n");
         assert_eq!(unknown(Cli::Nclu, "nv show system"), "-bash: nv: command not found\n");
-        assert_eq!(unknown(Cli::Nclu, "show version"), "-bash: show: command not found\n");
+        assert_eq!(unknown(Cli::Nvue, "net show system"), "-bash: net: command not found\n");
+        assert_eq!(unknown(Cli::Nvue, "nv show nosuch -o json"), "Error: The requested item does not exist.\n");
+        assert_eq!(unknown(Cli::Nvue, "show version"), "-bash: show: command not found\n");
     }
 }

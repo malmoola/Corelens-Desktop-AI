@@ -1,0 +1,8 @@
+{
+  "default": {
+    "table": 254
+  },
+  "mgmt": {
+    "table": 1001
+  }
+}

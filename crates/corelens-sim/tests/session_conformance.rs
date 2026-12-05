@@ -93,6 +93,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "ubiquiti_edgeos" => Platform::UbiquitiEdgeos,
         "vyos" => Platform::Vyos,
         "cumulus" => Platform::Cumulus,
+        "cumulus_nvue" => Platform::CumulusNvue,
         _ => return None,
     })
 }
@@ -111,6 +112,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
         Platform::Vyos => "vyos",
         Platform::Cumulus => "cumulus",
+        Platform::CumulusNvue => "cumulus_nvue",
     }
 }
 

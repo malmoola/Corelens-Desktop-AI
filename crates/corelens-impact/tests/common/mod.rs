@@ -69,6 +69,7 @@ impl Campus {
             Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
             Platform::Vyos => "vyos",
             Platform::Cumulus => "cumulus",
+            Platform::CumulusNvue => "cumulus_nvue",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

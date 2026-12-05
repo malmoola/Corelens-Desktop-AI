@@ -1,0 +1,23 @@
+{
+  "route": {
+    "fe80::/64": {
+      "route-entry": {
+        "1": {
+          "protocol": "connected",
+          "distance": 0,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "swp52": {
+              "type": "interface",
+              "interface": "swp52"
+            }
+          }
+        }
+      }
+    }
+  }
+}
