@@ -38,7 +38,7 @@ import type { LinkLayout } from '../lib/linkLayout';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
-import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
+import { canvasShapeOf, layoutLinks, newRouteCache, sameButSelection } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
 import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
@@ -303,10 +303,20 @@ export const CanvasFlow = memo(function CanvasFlow({
   // changed re-render.
   const nodeStyle = pg.canvas.nodeStyle ?? 'glyph';
   const routeCache = useRef(newRouteCache());
-  const linkLayout = useMemo(
-    () => layoutLinks(view.nodes, view.edges, { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current }),
-    [view.nodes, view.edges, nodeStyle],
-  );
+  // A selection hands in copies of the objects it selects and nothing else
+  // changed: the layout already worked out is the answer, and is kept rather
+  // than worked out again for every link on the page.
+  const laidOut = useRef<{ nodes: readonly TopoNode[]; edges: readonly TopoEdge[]; nodeStyle: string; layout: Map<string, LinkLayout> } | null>(null);
+  const linkLayout = useMemo(() => {
+    const was = laidOut.current;
+    if (was && was.nodeStyle === nodeStyle && sameButSelection(was.nodes, view.nodes) && sameButSelection(was.edges, view.edges)) {
+      laidOut.current = { ...was, nodes: view.nodes, edges: view.edges };
+      return was.layout;
+    }
+    const layout = layoutLinks(view.nodes, view.edges, { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current });
+    laidOut.current = { nodes: view.nodes, edges: view.edges, nodeStyle, layout };
+    return layout;
+  }, [view.nodes, view.edges, nodeStyle]);
   // Parallel links folded into one line, where the page asks for it: worked
   // out from the page's shape, not from a drag, and drawn along the middle
   // member's own route, so folding and opening move no end.

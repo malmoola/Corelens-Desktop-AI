@@ -677,6 +677,32 @@ class ObstacleGrid {
 const ROUTE_SIDE = { t: 'top', r: 'right', b: 'bottom', l: 'left' } as const;
 
 /**
+ * Whether two lists of the page's objects differ in what is selected and in
+ * nothing else: the same objects in the same order, each either the same
+ * object or a copy with only `selected` changed. Selecting does not move a
+ * link, so the layout of the one list is the layout of the other.
+ */
+export function sameButSelection(a: readonly object[], b: readonly object[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] as Record<string, unknown>;
+    const y = b[i] as Record<string, unknown>;
+    if (x === y) continue;
+    const keys = Object.keys(x);
+    let count = 0;
+    for (const k of keys) {
+      if (k === 'selected') continue;
+      if (!(k in y) || x[k] !== y[k]) return false;
+      count++;
+    }
+    for (const k of Object.keys(y)) if (k !== 'selected') count--;
+    if (count !== 0) return false;
+  }
+  return true;
+}
+
+/**
  * Lays out every link on a page. `nodes` and `edges` are the page as it is
  * being drawn — a device mid-drag where the drag has it.
  */

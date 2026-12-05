@@ -19,6 +19,7 @@ import {
   orthoPoints,
   outlineAnchor,
   projectToOutline,
+  sameButSelection,
   ringSnap,
   sideAt,
   slotPoint,
@@ -597,5 +598,37 @@ describe('drawn shapes are met on the outline that is drawn', () => {
     // not written.
     expect(endAt(ring, { x: 76 + RING_GAP, y: 38 }, 'r').n).toBeUndefined();
     expect(endAt(at('diamond'), projectToOutline(at('diamond'), { x: c.x + 1, y: c.y + 1 }), 'r').n).toBeDefined();
+  });
+});
+
+describe('sameButSelection', () => {
+  const pos = { x: 1, y: 2 };
+  const data = { label: 'a' };
+  const a = [{ id: 'a', position: pos, data }, { id: 'b', position: pos, data, selected: true }];
+
+  it('takes a list whose objects differ only in being selected as the same page', () => {
+    expect(sameButSelection(a, a)).toBe(true);
+    expect(sameButSelection(a, [{ ...a[0]!, selected: true }, { ...a[1]!, selected: false }])).toBe(true);
+    expect(sameButSelection(a, [a[0]!, { id: 'b', position: pos, data }])).toBe(true);
+  });
+
+  it('tells a page that changed in anything else', () => {
+    expect(sameButSelection(a, [a[0]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, position: { x: 1, y: 2 } }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, data: { label: 'a' } }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, width: 80 }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [a[1]!, a[0]!])).toBe(false);
+  });
+
+  it('lays out the same whichever of the two it is given', () => {
+    const nodes = [
+      { id: 'r1', type: 'device', position: { x: 0, y: 0 }, data: { label: 'r1', deviceType: 'router' } },
+      { id: 'r2', type: 'device', position: { x: 300, y: 80 }, data: { label: 'r2', deviceType: 'router' } },
+    ];
+    const edges = [{ id: 'e', source: 'r1', target: 'r2', data: {} }];
+    const opts = () => ({ shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(nodes) });
+    const picked = nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n));
+    expect(sameButSelection(nodes, picked)).toBe(true);
+    expect(layoutLinks(picked as never, edges as never, opts())).toEqual(layoutLinks(nodes as never, edges as never, opts()));
   });
 });

@@ -31,7 +31,7 @@ import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../ty
 import { STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
 import { activePage, allEdges, allNodes } from '../lib/pages';
 import { roleOf } from '../lib/clusters';
-import { buildTree, flattenTree, openForFit, type TreeBranch, type TreeLeafRow } from '../lib/objectTree';
+import { buildTree, flattenTree, LEAF_WINDOW, leafWindow, openForFit, type LeafWindow, type TreeBranch, type TreeLeafRow } from '../lib/objectTree';
 import { dockRowMatches, parseDockQuery } from '../lib/dockQuery';
 import { ComparePanel } from './ComparePanel';
 import { matchesQuery, plainText } from '../lib/queryGrammar';
@@ -161,6 +161,19 @@ function BranchRow({ branch, open, onToggle }: { branch: TreeBranch<Row>; open: 
         <span className="cv-tree-label">{branch.label}</span>{' '}
         <span className="cv-tree-count">{branch.count}</span>{' '}
         {problems.length > 0 && <span className={`cv-status-chip is-${branch.worst}`}><span className="cv-count-dot" aria-hidden="true" />{problems.join(' · ')}</span>}
+      </td>
+    </tr>
+  );
+}
+
+/** The row in place of a branch's rows that are not drawn: how many, and
+ *  a button that draws the next of them. */
+function MoreRow({ count, depth, label, onShow }: { count: number; depth: number; label: string; onShow: () => void }) {
+  return (
+    <tr className={`cv-tree-more is-depth-${depth}`}>
+      <td colSpan={8}>
+        <button type="button" className="cv-link-btn" onClick={onShow}>{label}</button>
+        {' '}<span className="cv-tree-count">{t('dock.notShown', { count })}</span>
       </td>
     </tr>
   );
@@ -478,6 +491,22 @@ export function StatusPanel() {
   }, [tab]);
   const openKeys = useMemo(() => openForFit(tree, fits, selectedId, manualOpen), [tree, fits, selectedId, manualOpen]);
   const drawn = useMemo(() => flattenTree(tree, openKeys), [tree, openKeys]);
+  // An open branch draws a window of its rows, around what is selected, and
+  // a row above and below for the rest: a selection that opens a branch of
+  // five hundred devices lays out a hundred rows, not five hundred.
+  const [chosenWindow, setChosenWindow] = useState<Map<string, LeafWindow>>(() => new Map());
+  const windows = useMemo(() => {
+    const out = new Map<string, { window: LeafWindow; rows: Row[] }>();
+    for (const d of drawn) {
+      if (d.kind !== 'branch' || !d.open || d.branch.leaves.length === 0) continue;
+      const leaves = d.branch.leaves;
+      const selectedIndex = selectedId ? leaves.findIndex((l) => l.id === selectedId) : -1;
+      const w = leafWindow(leaves.length, selectedIndex, chosenWindow.get(d.branch.key));
+      out.set(d.branch.key, { window: w, rows: w.start === 0 && w.end === leaves.length ? leaves : leaves.slice(w.start, w.end) });
+    }
+    return out;
+  }, [drawn, selectedId, chosenWindow]);
+  const showRows = (key: string, w: LeafWindow) => setChosenWindow((was) => new Map(was).set(key, w));
   const toggleBranch = (key: string) => setManualOpen((was) => new Map(was).set(key, !openKeys.has(key)));
   // The table follows the canvas: the selected row is brought into view.
   useEffect(() => {
@@ -775,11 +804,23 @@ export function StatusPanel() {
                 ).map((el, i) => {
                   // Leaves are drawn by branch, so a branch's rows stay one memoised run.
                   const d = drawn[i]!;
-                  if (d.kind !== 'branch' || !d.open || d.branch.leaves.length === 0) return el;
+                  const shown = d.kind === 'branch' && d.open ? windows.get(d.branch.key) : undefined;
+                  if (d.kind !== 'branch' || !shown) return el;
+                  const { window: w, rows: part } = shown;
+                  const total = d.branch.leaves.length;
+                  const depth = d.branch.depth + 1;
                   return (
                     <Fragment key={d.branch.key}>
                       {el}
-                      <ObjectRows rows={d.branch.leaves} select={select} depth={d.branch.depth + 1} selectedId={selectedId} />
+                      {w.start > 0 && (
+                        <MoreRow count={w.start} depth={depth} label={t('dock.showEarlier', { count: Math.min(LEAF_WINDOW, w.start) })}
+                          onShow={() => showRows(d.branch.key, { start: Math.max(0, w.start - LEAF_WINDOW), end: w.end })} />
+                      )}
+                      <ObjectRows rows={part} select={select} depth={depth} selectedId={selectedId} />
+                      {w.end < total && (
+                        <MoreRow count={total - w.end} depth={depth} label={t('dock.showMore', { count: Math.min(LEAF_WINDOW, total - w.end) })}
+                          onShow={() => showRows(d.branch.key, { start: w.start, end: Math.min(total, w.end + LEAF_WINDOW) })} />
+                      )}
                     </Fragment>
                   );
                 })

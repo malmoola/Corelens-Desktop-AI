@@ -1288,6 +1288,9 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 .cv-tree-count { color: var(--text-dim); font-weight: 500; font-variant-numeric: tabular-nums; margin-right: 0.61538462rem; }
 .cv-table tr.is-depth-1 > td:first-child { padding-left: 1.84615385rem; }
 .cv-table tr.is-depth-2 > td:first-child { padding-left: 2.92307692rem; }
+/* Where a long branch's rows are not all drawn: a quiet row with a button. */
+.cv-table tr.cv-tree-more td { color: var(--text-dim); }
+.cv-table tbody tr.cv-tree-more:hover { cursor: default; }
 .cv-table tr.is-selected td { background: var(--hover); }
 .cv-table tr.is-selected td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 .cv-targets .col-status { width: 7.5rem; } .cv-targets .col-kind { width: 3.6rem; } .cv-targets .col-name { width: 16rem; }

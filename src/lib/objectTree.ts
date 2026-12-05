@@ -165,3 +165,38 @@ export function openForFit<R extends TreeLeafRow>(
   // Sites closed too.
   return apply(new Set());
 }
+
+/** How many of an open branch's rows are drawn at once, and how many more
+ *  each "show more" adds. A branch of five hundred devices drawn whole is
+ *  five thousand text nodes laid out in one frame, which is what opening it
+ *  on a selection used to cost. */
+export const LEAF_WINDOW = 100;
+
+/** The part of a branch's rows that is drawn: `start` up to, not including, `end`. */
+export interface LeafWindow {
+  start: number;
+  end: number;
+}
+
+/**
+ * Which of a branch's rows to draw.
+ *
+ * What was chosen with "show more" or "show earlier" is kept while it holds
+ * the selected row (or nothing in the branch is selected). Otherwise the
+ * window is put around the selected row, so what is selected on the canvas
+ * is always drawn in the table; with nothing selected it starts at the top.
+ */
+export function leafWindow(count: number, selectedIndex: number, chosen: LeafWindow | undefined, size = LEAF_WINDOW): LeafWindow {
+  const clamp = (w: LeafWindow): LeafWindow => {
+    const start = Math.max(0, Math.min(w.start, count));
+    return { start, end: Math.max(start, Math.min(w.end, count)) };
+  };
+  if (chosen) {
+    const w = clamp(chosen);
+    if (w.end > w.start && (selectedIndex < 0 || (selectedIndex >= w.start && selectedIndex < w.end))) return w;
+  }
+  if (count <= size) return { start: 0, end: count };
+  if (selectedIndex < 0) return { start: 0, end: size };
+  const start = Math.max(0, Math.min(selectedIndex - Math.floor(size / 2), count - size));
+  return { start, end: start + size };
+}

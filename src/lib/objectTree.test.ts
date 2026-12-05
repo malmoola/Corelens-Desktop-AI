@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { HealthStatus } from '../types/domain';
-import { buildTree, flattenTree, openForFit, pathTo, type TreeLeafRow } from './objectTree';
+import { buildTree, flattenTree, LEAF_WINDOW, leafWindow, openForFit, pathTo, type TreeLeafRow } from './objectTree';
 
 const leaf = (id: string, site: string, role: TreeLeafRow['role'], status: HealthStatus = 'healthy'): TreeLeafRow & { name: string } => ({
   id, kind: role === 'links' ? 'link' : 'node', status, site, role, name: id,
@@ -90,5 +90,33 @@ describe('openForFit', () => {
     expect(open.has(branchKey)).toBe(false);
     const tight = openForFit(t, 5, null, new Map([[hqAccess, true]]));
     expect(tight.has(hqAccess)).toBe(true);
+  });
+});
+
+describe('leafWindow', () => {
+  it('draws a short branch whole', () => {
+    expect(leafWindow(40, -1, undefined)).toEqual({ start: 0, end: 40 });
+    expect(leafWindow(40, 39, undefined)).toEqual({ start: 0, end: 40 });
+  });
+
+  it('draws the first rows of a long branch when nothing in it is selected', () => {
+    expect(leafWindow(500, -1, undefined)).toEqual({ start: 0, end: LEAF_WINDOW });
+  });
+
+  it('puts the window around the selected row, inside the branch', () => {
+    expect(leafWindow(500, 250, undefined)).toEqual({ start: 200, end: 300 });
+    expect(leafWindow(500, 10, undefined)).toEqual({ start: 0, end: 100 });
+    expect(leafWindow(500, 499, undefined)).toEqual({ start: 400, end: 500 });
+  });
+
+  it('keeps what was chosen while it holds the selection, and moves to the selection when it does not', () => {
+    expect(leafWindow(500, -1, { start: 0, end: 300 })).toEqual({ start: 0, end: 300 });
+    expect(leafWindow(500, 120, { start: 0, end: 300 })).toEqual({ start: 0, end: 300 });
+    expect(leafWindow(500, 450, { start: 0, end: 300 })).toEqual({ start: 400, end: 500 });
+  });
+
+  it('clamps a chosen window to rows that are still there', () => {
+    expect(leafWindow(150, -1, { start: 100, end: 300 })).toEqual({ start: 100, end: 150 });
+    expect(leafWindow(50, -1, { start: 100, end: 300 })).toEqual({ start: 0, end: 50 });
   });
 });
