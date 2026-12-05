@@ -1,0 +1,30 @@
+name: office-mixed
+description: A regional office on platforms built from vendor documentation - an AOS-CX 6300M core switch routing the office's VLANs, with its uplink to the SD-WAN edge. Each platform here was written from its vendor's CLI guides, not from a device, and is no evidence about hardware.
+# Written by hand with invented names, serials and addresses (RFC 1918 and
+# documentation ranges), consistent across devices. Not a capture.
+#
+# Plan
+#   VLAN 10 USERS   10.61.100.0/24, gateway CX-CORE-1 vlan10 .1
+#   VLAN 20 VOICE   10.61.120.0/24, gateway CX-CORE-1 vlan20 .1
+#   VLAN 30 WIFI    10.61.130.0/24, gateway CX-CORE-1 vlan30 .1
+#   VLAN 99 MGMT    10.61.0.0/24: CX-CORE-1 .3
+#   CX-CORE-1 1/1/1     10.61.20.2/30 routed to the SD-WAN edge (10.61.20.1); default route through it
+#   CX-CORE-1 1/1/2-4   trunks to the access switches and the wireless controller (native 99)
+#   The neighbours CX-CORE-1 names over LLDP that are not simulated are seen as such.
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - name: CX-CORE-1
+    address: 127.61.1.3
+    mgmt: 10.61.0.3
+    platform: aoscx
+    login_banner: |
+
+       (C) Copyright 2017-2025 Hewlett Packard Enterprise Development LP
+
+                             RESTRICTED RIGHTS LEGEND
+        Confidential computer software. Valid license from Hewlett Packard Enterprise
+        Development LP required for possession, use, or copying.
+    banner: |
+      Last login: 2026-11-30 08:12:40 from 10.61.100.21
+      User "sim" has logged in 3 times in the past 30 days

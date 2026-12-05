@@ -1,0 +1,16 @@
+Hostname           : CX-CORE-1
+System Description : FL.10.13.1040
+System Contact     : netops@example.net
+System Location    : Office, comms room
+
+Vendor             : Aruba
+Product Name       : JL662A 6300M 24SR5 CL6 PoE 4SFP56 Swch
+Chassis Serial Nbr : SG00FAKE01
+Base MAC Address   : 02aa61-000301
+ArubaOS-CX Version : FL.10.13.1040
+
+Time Zone          : UTC
+
+Up Time            : 41 days, 6 hours, 12 minutes
+CPU Util (%)       : 6
+Memory Usage (%)   : 31

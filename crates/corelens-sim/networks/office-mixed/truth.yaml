@@ -1,0 +1,6 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name. Cables to what is not simulated
+# are not listed.
+cables: []

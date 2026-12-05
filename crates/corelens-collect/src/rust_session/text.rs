@@ -17,8 +17,12 @@ static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> =
 
 /// A pager's marker where a reply stops for a key: IOS's and EOS's
 /// ` --More-- `, `-- More --`, the ASA's `<--- More --->`, Junos's
-/// `---(more 40%)---`, and less's `lines 1-24` at the start of a line.
-static MORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z").expect("a fixed pattern"));
+/// `---(more 40%)---`, less's `lines 1-24` at the start of a line, and
+/// AOS-CX's and AOS-S's `-- MORE --` with its line of help (whose end is
+/// what the last forty characters hold).
+static MORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C").expect("a fixed pattern")
+});
 
 /// A terminal code, and one that is not the erase-line code (kept while
 /// a paged reply is read: after a marker it is the marker's wipe).
@@ -278,5 +282,17 @@ mod tests {
         // "lines" inside a line is text, not a marker.
         let mut t = PagedReply::new(&p);
         assert_eq!(t.feed(b"\nall lines 1-2 "), Paged::More);
+    }
+
+    /// AOS-CX's and AOS-S's pager: `-- MORE --` and a line of help, the
+    /// whole line erased once the space is pressed (the erase code already
+    /// gone with the chunk's other terminal codes).
+    #[test]
+    fn aruba_s_more_line_is_answered_and_taken_out_whole() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\none\ntwo\n-- MORE --, next page: Space, next line: Enter, quit: Control-C"), Paged::PressKey);
+        assert_eq!(r.feed(&chunk(b"\r\x1b[Kthree\nCX-1#")), Paged::Whole);
+        assert_eq!(r.finish(), "one\ntwo\nthree");
     }
 }

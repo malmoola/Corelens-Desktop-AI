@@ -89,6 +89,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "panos" => Platform::Panos,
         "arista_eos" => Platform::AristaEos,
         "juniper_junos" => Platform::Junos,
+        "aoscx" => Platform::Aoscx,
         _ => return None,
     })
 }
@@ -103,6 +104,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::Panos => "panos",
         Platform::AristaEos => "arista_eos",
         Platform::Junos => "junos",
+        Platform::Aoscx => "aoscx",
     }
 }
 
@@ -537,16 +539,16 @@ fn same_lines(a: &str, b: &str) -> bool {
 }
 
 /// The AOS-CX login a lab switch printed (its pre-login notice, then the
-/// last-login lines after the password), served by a simulated IOS device
-/// as its SSH banner and its banner after login. The simulator has no
-/// AOS-CX platform: this checks that both engines read past the real
-/// banner text alike, not the AOS-CX session.
+/// last-login lines after the password), served by a simulated AOS-CX
+/// switch as its SSH banner and its banner after login, and the AOS-CX
+/// session opened past it by both engines alike. The switch around the
+/// banner is simulated from documentation; the banner text is captured.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
 async fn the_aoscx_login_banner_is_read_past_alike_by_both_engines() {
     let location = sidecar();
     let catalogs = catalogs();
-    let catalog = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
+    let catalog = catalogs.iter().find(|c| c.os == "aoscx").unwrap();
     let file = repo().join("crates/corelens-discover/fixtures/aoscx/ssh_login.txt");
     let text = read_text(&file);
     // The first five lines are OpenSSH's own, not the switch's.
@@ -554,21 +556,21 @@ async fn the_aoscx_login_banner_is_read_past_alike_by_both_engines() {
     let at = switch.iter().position(|l| l.ends_with("'s password:")).expect("the password prompt");
     let before = switch[..at].join("\n");
     let after = switch[at + 1..].join("\n");
-    let mut spec = device_spec("AOSCX-LOGIN", "127.78.9.1", Platform::CiscoIos, "");
+    let mut spec = device_spec("AOSCX-LOGIN", "127.78.9.1", Platform::Aoscx, "");
     spec.login_banner = Some(before);
     spec.banner = Some(after);
-    let version = std::fs::read_to_string(repo().join("crates/corelens-sim/networks/campus/core-1/show-version.txt")).unwrap();
-    let device = Device { spec: spec.clone(), login: login(), replies: [(slug("show version"), version)].into_iter().collect() };
+    let system = std::fs::read_to_string(repo().join("crates/corelens-sim/networks/office-mixed/cx-core-1/show-system.txt")).unwrap();
+    let device = Device { spec: spec.clone(), login: login(), replies: [(slug("show system"), system)].into_iter().collect() };
     let net = Network { root: PathBuf::new(), spec: NetworkSpec { name: "conformance-aoscx-login".into(), description: String::new(), source: "captured".into(), login: login(), devices: vec![spec] }, devices: vec![device] }.paging_on();
-    let c = catalog.commands.iter().find(|c| c.cmd == "show version").unwrap();
-    let case = ReplyCase { set: "lab captures", file: file.clone(), os: "cisco_ios".into(), step: step_for(c), also: c.also.clone(), raw: String::new() };
+    let c = catalog.commands.iter().find(|c| c.cmd == "show system").unwrap();
+    let case = ReplyCase { set: "lab captures", file: file.clone(), os: "aoscx".into(), step: step_for(c), also: c.also.clone(), raw: String::new() };
     let per_device = vec![vec![case]];
     let by_rust = serve(RustStart::new(templates_dir()).start().await.unwrap(), catalog, &net, &per_device).await;
     let by_sidecar = serve(Sidecar::spawn(&location).await.expect("the sidecar starts"), catalog, &net, &per_device).await;
     assert!(by_rust[0].opened.starts_with("status=ok"), "the Rust engine did not open past the banner: {}", by_rust[0].opened);
     let mut table: BTreeMap<String, Tally> = BTreeMap::new();
     let mut differences = Vec::new();
-    let tally = table.entry("lab captures / aoscx login banner (simulated cisco_ios)".into()).or_default();
+    let tally = table.entry("lab captures / aoscx login banner (simulated aoscx)".into()).or_default();
     tally.fixtures.insert(rel(&file));
     compare_sessions("aoscx login", |_| rel(&file), "AOSCX-LOGIN", &by_rust[0], &by_sidecar[0], &mut differences, tally);
     report(&table, &differences);
@@ -929,7 +931,7 @@ fn inventory(catalogs: &[Catalog]) -> BTreeMap<String, Treated> {
     for (f, why) in not_run {
         out.insert(rel(&f), Treated::NotRun(why));
     }
-    out.insert("crates/corelens-discover/fixtures/aoscx/ssh_login.txt".into(), Treated::Session("lab capture: the AOS-CX login banner on a simulated cisco_ios (no AOS-CX platform)".into()));
+    out.insert("crates/corelens-discover/fixtures/aoscx/ssh_login.txt".into(), Treated::Session("lab capture: the AOS-CX login banner on a simulated aoscx".into()));
     let mut lab = Vec::new();
     files_under(&repo().join("crates/corelens-discover/fixtures"), &mut lab);
     files_under(&repo().join("resources/diagnose/fixtures"), &mut lab);

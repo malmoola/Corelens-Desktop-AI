@@ -38,7 +38,7 @@ devices:
     address: 127.31.1.1    # where it answers: a loopback address, unique
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
-                           # fortios, panos, arista_eos, junos
+                           # fortios, panos, arista_eos, junos, aoscx
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport
@@ -95,6 +95,7 @@ the key is pressed:
 | fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
+| aoscx | `-- MORE --, next page: Space, next line: Enter, quit: Control-C` | an erase-line code | `no page` |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -124,6 +125,21 @@ from its LINA; the ASA catalog recognises it and opens it with its FTD
 session. The EOS switch (`arista_eos`) answers each catalog command's `|
 json` form from its own file (`show-version-json.txt`) and its text form
 where the catalog reads text.
+
+## Platforms built from vendor documentation
+
+`office-mixed` holds the platforms added for the Rust session engine's
+per-OS agreement with the sidecar, one device each, every one written from
+its vendor's CLI guides and nothing else (each platform's module in
+`src/platform/` names its documents):
+
+| Platform | Device | Prompt | Refusal |
+|---|---|---|---|
+| aoscx | CX-CORE-1, an AOS-CX 6300M | `CX-CORE-1#` | `Invalid input: <word>` |
+
+Their agreement says the two engines read the same text the same way; it
+is no evidence about the hardware, and each catalog's session stays
+`session_verified: unverified`.
 
 ## Contexts
 

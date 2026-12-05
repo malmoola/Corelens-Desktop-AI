@@ -316,6 +316,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Panos => "panos",
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
+        Aoscx => "aoscx",
     }
 }
 
@@ -323,14 +324,19 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
 /// an open fault in a template, not in the network. An FTD's `show version`
 /// puts its model header above LINA's own lines, which ntc-templates' ASA
 /// template refuses, and ntc-templates has no FTD template for it.
-const STILL_FAILING: &[(&str, &str, &str)] = &[("FTD-1", "cisco_asa", "show version")];
+const STILL_FAILING: &[(&str, &str, &str)] = &[
+    ("FTD-1", "cisco_asa", "show version"),
+    // The AOS-CX catalog reads `show interface brief` with ntc-templates'
+    // `show interface` template, which refuses the brief table's lines.
+    ("CX-CORE-1", "aoscx", "show interface brief"),
+];
 
 #[test]
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
     let mut read = 0;
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos", "office-mixed"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -616,9 +622,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-quiet", 6, 4, 4, 0, 1, 5),
         ("chain-quiet", 4, 3, 3, 0, 0, 4),
         ("campus-flood", 5, 1, 1, 0, 2, 0),
+        ("office-mixed", 1, 0, 0, 0, 0, 0),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed"] {
         let d = discovered(n);
         report.push(format!(
             "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",

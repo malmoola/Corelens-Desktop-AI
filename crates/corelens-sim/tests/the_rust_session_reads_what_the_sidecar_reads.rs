@@ -2,9 +2,10 @@
 //! default (`Network::paging_on`), collected through the Rust session
 //! engine and through the real Python sidecar: the same recognition, the
 //! same steps in the same contexts, the same outcomes and the same rows.
-//! Between them these networks carry all eight simulated platforms (the
-//! EOS switch and the FTD are in `site-ftd-eos`), their pagers, their
-//! banners and the firewalls' contexts.
+//! Between them these networks carry every simulated platform (the EOS
+//! switch and the FTD are in `site-ftd-eos`; those built from vendor
+//! documentation for the Rust session engine in `office-mixed`), their
+//! pagers, their banners and the firewalls' contexts.
 //!
 //! The Rust half always runs. The comparison needs the development sidecar
 //! (`sidecar/.venv`, or `CORELENS_SIDECAR_PYTHON`); without one it says so
@@ -117,7 +118,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -125,7 +126,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
     assert!(contexts > 0, "no step ran inside a context");
 }
 
-/// One device of each of the eight simulated platforms, each the first
+/// One device of each simulated platform, each the first
 /// of its platform in the networks, in a network of its own.
 fn one_per_platform() -> BTreeMap<String, Network> {
     let mut chosen: BTreeMap<String, Network> = BTreeMap::new();
@@ -159,7 +160,7 @@ async fn recognise<S: CollectorSession>(mut engine: S, net: &Network, probe: &st
     (reply.raw, sim)
 }
 
-/// Each of the eight platforms with its pager on: recognised as its own
+/// Each simulated platform with its pager on: recognised as its own
 /// catalog's OS and collected whole through both engines with the same
 /// outcome, rows and text, and its fingerprint probe read past a pager
 /// that pages every four lines and refuses every paging command, giving
@@ -167,12 +168,12 @@ async fn recognise<S: CollectorSession>(mut engine: S, net: &Network, probe: &st
 /// catalog and opened with its FTD session (its bare `>` prompt); the EOS
 /// switch's commands are sent with `| json` and read as EOS's JSON.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_pager_on() {
+async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager_on() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -187,6 +188,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             "Fortios" => "fortios",
             "Junos" => "juniper_junos",
             "Panos" => "panos",
+            "Aoscx" => "aoscx",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
@@ -223,7 +225,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
         let (plain, _) = recognise(rust.start().await.unwrap(), net, probe).await;
         let mut locked = net.clone();
         locked.devices[0].spec.page_lines = Some(4);
-        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off"].map(String::from));
+        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page"].map(String::from));
         let (paged, sim) = recognise(rust.start().await.unwrap(), &locked, probe).await;
         if plain.lines().count() > 4 {
             assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");

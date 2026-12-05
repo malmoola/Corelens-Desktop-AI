@@ -45,6 +45,7 @@ fn catalog_of(platform: Platform) -> &'static str {
         Platform::Panos => "panos",
         Platform::AristaEos => "arista_eos",
         Platform::Junos => "juniper_junos",
+        Platform::Aoscx => "aoscx",
     }
 }
 
