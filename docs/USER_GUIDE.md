@@ -2441,10 +2441,36 @@ checks its licence on this computer, with no network call.
 
 - **A trial.** Without a licence file it runs as a 14-day trial. The
   top bar says how many days are left.
-- **A licence file.** **Settings** → **Licence** on the start screen
-  shows the standing and has **Load licence…**. A licence file names who it
-  is for, its seats, its expiry and its features. A fortnight before it
-  expires the top bar says so, and loading its renewal replaces it.
+- **One computer per licence.** Each licence is issued for one computer
+  and works only there. A purchase of five seats is five licences, one for
+  each computer. A new or rebuilt computer needs a new licence from your
+  supplier; a licence cannot be moved by copying its file.
+- **Getting a licence.** **Settings** → **Licence** on the start screen
+  shows **This computer’s request code**, six groups of characters with a
+  dash between them.
+  1. Press **Copy** and paste the code into an email to your supplier, or
+     type a label such as *Office laptop* and press **Save request file…**
+     to save a small file with the code, the version of Corelens, the date
+     and the label, and send that file instead.
+  2. Your supplier sends back a licence file (`.lic`) for that computer.
+  3. Press **Load licence…** and choose it. Corelens checks it on this
+     computer, with no network call.
+
+  The last character of the code checks the others, so a code typed wrongly
+  is caught before a licence is made for it. Corelens never sends the code
+  anywhere; you do. If Corelens cannot read the identifier the operating
+  system keeps for this computer, the page says so and shows no code, and no
+  licence can be issued for it until it can.
+- **A licence file.** **Settings** → **Licence** shows the standing. A
+  licence file names who it is for, the computer it is for, its seats, its
+  expiry and its features. A fortnight before it expires the top bar says
+  so, and loading its renewal replaces it.
+- **When a licence is refused.** The page says why: it was issued for
+  another computer, it is of an older kind that is not tied to a computer,
+  its signature does not match (it was changed after it was issued), or it
+  has expired. Corelens checks the licence and the computer again every
+  hour, so a licence file copied from another computer stops working at
+  the next check.
 - **Read-only.** When the trial or the licence ends, Corelens becomes
   read-only, and says so. What keeps working: opening projects, drawing and
   viewing them, exports and reports, saved credentials, settings, and
