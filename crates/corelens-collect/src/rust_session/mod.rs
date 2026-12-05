@@ -520,9 +520,18 @@ impl<L: Link> Live<L> {
         }
     }
 
-    /// One session step, if the vocabulary passes it.
+    /// One session step, if the vocabulary passes it. A step that holds
+    /// its own line ends (VRP's `screen-width 256\ny\n\n`, answered with a
+    /// question by some versions and not by others) is written as it is and
+    /// the prompt found again, as scrapli_community's VRP driver does: no
+    /// echo of it is waited for, and what it printed is not its reply.
     async fn step(&mut self, step: &str, wait: Duration) -> Result<String, Trouble> {
         let s = SessionStep::new(step).map_err(Trouble::Refused)?;
+        if step.trim_end_matches('\n').contains('\n') {
+            self.write(Out::Step(&s)).await?;
+            self.get_prompt().await?;
+            return Ok(String::new());
+        }
         self.send_input(Out::Step(&s), step, wait).await
     }
 

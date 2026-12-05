@@ -485,6 +485,33 @@ async fn an_on_open_step_outside_the_vocabulary_is_refused_and_not_typed() {
     assert_eq!(said(&t), ["enable", SECRET, "terminal length 0"]);
 }
 
+/// A step that holds its own line ends (VRP's `screen-width 256\ny\n\n`,
+/// which some versions answer with a question and some do not) is written
+/// as it is, as scrapli_community's VRP driver writes it, and the session
+/// finds its prompt again before the next command: no echo of the whole
+/// step is waited for, and the next reply is the next command's alone.
+#[tokio::test]
+async fn an_on_open_step_with_its_own_line_ends_is_written_as_it_is() {
+    let spec = json!({
+        "privilege_levels": {"privilege_exec": {"pattern": r"^<[a-z0-9.\-_@()/:]{1,48}>\s*$"}},
+        "default_privilege": "privilege_exec",
+        "on_open": ["screen-length 0 temporary", "screen-width 256\ny\n\n"],
+    });
+    let console = Console::new("<HW-1>")
+        .reply("screen-length 0 temporary", "Info: The configuration takes effect on the current user terminal interface only.")
+        .reply("screen-width 256", "Warning: This operation will change the screen width of the terminal. Continue? [Y/N]:")
+        .reply("display version", "Huawei Versatile Routing Platform Software");
+    let t = console.typed();
+    let raw = console.raw_in();
+    let mut l = live(spec, console);
+    l.prepare().await.unwrap();
+    let whole = b"screen-width 256\ny\n\n";
+    assert!(raw.lock().unwrap().windows(whole.len()).any(|w| w == whole), "written as one");
+    assert_eq!(said(&t), ["screen-length 0 temporary", "screen-width 256", "y"]);
+    let (out, _) = l.send(&allowed("display version"), Duration::from_secs(5), &[]).await.unwrap();
+    assert_eq!(out, "Huawei Versatile Routing Platform Software");
+}
+
 /// The pass that recognises a device types `terminal length 0` first.
 #[tokio::test]
 async fn the_generic_pass_asks_for_no_paging_first() {
