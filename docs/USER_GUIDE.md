@@ -2713,6 +2713,45 @@ the system's keychain.
   declared only when it pins a key it trusts. Note the fingerprint
   somewhere other than this computer.
 
+### Forwarding the ledger to your syslog server
+
+A project's ledger can be copied, as it is written, to one syslog server you
+name, so a copy is kept off this computer. It is off until you turn it on, in
+the project's Settings → Audit under **Forward to your syslog server**, and it
+is set for each project on its own.
+
+- **What is sent.** Every record the project's ledger gains after you turn it
+  on, and nothing from before: the first record sent is the one saying
+  forwarding was turned on. Each goes as an RFC 5424 message holding the
+  record as the ledger keeps it: its number, time, kind, actor, its hash, the
+  hash before it and its content, which had secrets removed before it was
+  written. Nothing else is read or added, and no device is contacted. A
+  record too long for the transport is sent without its content, its hashes
+  kept; an erased content goes as erased. The app's own chain, which names
+  other projects and workspaces, is never sent.
+- **How.** Over TLS (the default), plain TCP or UDP. With TLS the server's
+  certificate and name are always checked, against the system's trusted
+  certificates and a CA certificate you may paste for a private CA; there is
+  no way to turn that check off. Only the certificates in what you paste are
+  kept, and a pasted private key is refused. TCP and UDP cross the network
+  unencrypted.
+- **When the server is away.** The records wait in the ledger and are sent in
+  order when it answers again. Syslog has no acknowledgement, so a record
+  counts as sent once the connection takes it; after a connection resets,
+  what it carried is sent again, so the server may see a record twice and
+  can tell by its number and hash. Over UDP a record sent while nothing
+  listens is lost. Each record carries its number and the hash before it, so
+  the server can see a gap, and an export of the ledger fills it.
+- **Off again.** **Turn off** stops the next record at once; what has not been sent by
+  then is not sent. Turning it on again sends from then on.
+- **Local only keeps the ledger here.** Forwarding cannot be turned on while
+  local only is on for this computer or the project's workspace, and local
+  only coming on (either switch, or the project moved into a local-only
+  workspace) turns it off and says so on the page. Nothing written while
+  local only is on is ever sent.
+- **Read-only.** Forwarding copies records already kept, as an export does,
+  so it carries on while the app is read-only.
+
 ## When something goes wrong
 
 **Corelens's log.** Corelens writes what happened, never what was said: an
