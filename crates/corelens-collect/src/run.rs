@@ -15,7 +15,8 @@ use serde_json::Value;
 use crate::capabilities::{apply_probe, initial_facts};
 use crate::fingerprint::{identify, is_refusal, probes, Identified};
 use crate::scrub::scrub;
-use crate::sidecar::{Auth, Reply, Sidecar, SidecarError};
+use crate::session::{guarded_run, CollectorSession};
+use crate::sidecar::{Auth, Reply, SidecarError};
 
 #[derive(Debug, Clone, Default)]
 pub struct Target {
@@ -104,11 +105,11 @@ fn telnet_port(target: &Target) -> u16 {
 /// it when SSH did not answer; or telnet alone. The reply is the last
 /// attempt's; `run.log` says what was tried.
 #[allow(clippy::too_many_arguments)] // one open, every part of it
-async fn open_by_policy(sidecar: &mut Sidecar, session: &str, target: &Target, os: &str, auth: &Auth, spec: &Value, options: &RunOptions, known: Option<&str>, run: &mut DeviceRun) -> Result<Reply, SidecarError> {
+async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target: &Target, os: &str, auth: &Auth, spec: &Value, options: &RunOptions, known: Option<&str>, run: &mut DeviceRun) -> Result<Reply, SidecarError> {
     if !target.via.is_empty() && target.transport != Transport::Telnet {
         let path = target.via.iter().map(|v| v.host.as_str()).collect::<Vec<_>>().join(" → ");
         run.log.push(format!("reaching {} through {path}", target.host));
-        let through = sidecar.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, "ssh", &target.via).await?;
+        let through = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, "ssh", &target.via).await?;
         if through.status == "ok" {
             return Ok(through);
         }
@@ -116,12 +117,12 @@ async fn open_by_policy(sidecar: &mut Sidecar, session: &str, target: &Target, o
     }
     if target.transport == Transport::Telnet {
         run.log.push(format!("reaching {} over telnet, port {}", target.host, telnet_port(target)));
-        return sidecar.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
+        return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
     }
-    let first = sidecar.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, "ssh", &[]).await?;
+    let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, "ssh", &[]).await?;
     if target.transport == Transport::SshThenTelnet && matches!(first.status.as_str(), "timeout" | "error") {
         run.log.push(format!("SSH did not answer ({}); trying telnet on port {}", first.error.clone().unwrap_or_else(|| first.status.clone()), telnet_port(target)));
-        return sidecar.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
+        return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
     }
     Ok(first)
 }
@@ -453,14 +454,14 @@ pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
-pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, sink: &dyn RunSink) -> DeviceRun {
+pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, sink: &dyn RunSink) -> DeviceRun {
     let mut run = DeviceRun { host: target.host.clone(), ..Default::default() };
     let session = format!("s-{}", target.host);
 
     // 1. Which catalog.
     let identified = match &target.os_hint {
         Some(os) => catalogs.iter().find(|c| &c.os == os).map(|c| Identified { os: c.os.clone(), probe: String::new(), answer: String::new() }),
-        None => match fingerprint(sidecar, catalogs, target, auth, options, &mut run).await {
+        None => match fingerprint(conn, catalogs, target, auth, options, &mut run).await {
             Ok(found) => found,
             Err(failure) => {
                 run.failure = Some(failure);
@@ -483,7 +484,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
     // The key the fingerprint pass learned counts as known for the real session.
     let known = target.known_host_key.clone().or_else(|| run.host_key.clone());
     let spec = session_spec(catalog);
-    let opened = match open_by_policy(sidecar, &session, target, &catalog.os, auth, &spec, options, known.as_deref(), &mut run).await {
+    let opened = match open_by_policy(conn, &session, target, &catalog.os, auth, &spec, options, known.as_deref(), &mut run).await {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());
@@ -510,7 +511,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
-            if let Ok(r) = sidecar.run(&session, &fp.probe, "none", &[], options.probe_ms).await {
+            if let Ok(r) = guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await {
                 if r.status == "ok" {
                     run.version_text = r.raw.clone();
                     let role = crate::capabilities::role_hint(catalog, &run.version_text);
@@ -535,14 +536,14 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
             }
         }
         let parser = probe.parser.clone().unwrap_or_else(|| "none".into());
-        let outcome: CommandOutcome = match sidecar.run(&session, &probe.cmd, &parser, &[], u64::from(probe.timeout) * 1000).await {
+        let outcome: CommandOutcome = match guarded_run(conn, &session, &probe.cmd, &parser, &[], u64::from(probe.timeout) * 1000).await {
             Ok(r) => r.into(),
             Err(e) => {
                 run.failure = Some("sidecar".into());
                 run.log.push(e.to_string());
                 // A sidecar that timed out or closed cannot answer a close.
                 if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
-                    let _ = sidecar.close(&session).await;
+                    let _ = conn.close(&session).await;
                 }
                 return run;
             }
@@ -574,7 +575,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
         if steps.is_empty() {
             break;
         }
-        if let Err(e) = run_steps(sidecar, &session, catalog, &steps, &mut run, &mut ran, sink, options).await {
+        if let Err(e) = run_steps(conn, &session, catalog, &steps, &mut run, &mut ran, sink, options).await {
             // The device's session went, not the sidecar.
             run.failure = Some(if matches!(e, SidecarError::SessionGone) { "timeout" } else { "sidecar" }.into());
             run.log.push(e.to_string());
@@ -582,7 +583,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
             // command, and one that closed is gone; asking either to close
             // the session only waits. The caller replaces it.
             if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
-                let _ = sidecar.close(&session).await;
+                let _ = conn.close(&session).await;
             }
             return run;
         }
@@ -617,7 +618,7 @@ pub async fn collect_device(sidecar: &mut Sidecar, catalogs: &[Catalog], target:
     }
     run.role = facts.role.clone();
     run.caps = facts.caps.iter().cloned().collect();
-    let _ = sidecar.close(&session).await;
+    let _ = conn.close(&session).await;
     run
 }
 
@@ -642,9 +643,9 @@ fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
 
-async fn fingerprint(sidecar: &mut Sidecar, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
+async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
-    let opened = open_by_policy(sidecar, &session, target, "generic", auth, &Value::Object(Default::default()), options, target.known_host_key.as_deref(), run)
+    let opened = open_by_policy(conn, &session, target, "generic", auth, &Value::Object(Default::default()), options, target.known_host_key.as_deref(), run)
         .await
         .map_err(|e| {
             run.log.push(e.to_string());
@@ -658,12 +659,12 @@ async fn fingerprint(sidecar: &mut Sidecar, catalogs: &[Catalog], target: &Targe
     run.prompt = opened.extra.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
     let mut found = None;
     for probe in probes(catalogs) {
-        let reply = match sidecar.run(&session, &probe, "none", &[], options.probe_ms).await {
+        let reply = match guarded_run(conn, &session, &probe, "none", &[], options.probe_ms).await {
             Ok(r) => r,
             Err(e) => {
                 run.log.push(e.to_string());
                 if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
-                    let _ = sidecar.close(&session).await;
+                    let _ = conn.close(&session).await;
                 }
                 return Err("sidecar".into());
             }
@@ -677,12 +678,12 @@ async fn fingerprint(sidecar: &mut Sidecar, catalogs: &[Catalog], target: &Targe
             break;
         }
     }
-    let _ = sidecar.close(&session).await;
+    let _ = conn.close(&session).await;
     Ok(found)
 }
 
 #[allow(clippy::too_many_arguments)] // the run's state, threaded through one loop
-async fn run_steps(sidecar: &mut Sidecar, session: &str, catalog: &Catalog, steps: &[Step], run: &mut DeviceRun, ran: &mut BTreeSet<String>, sink: &dyn RunSink, options: &RunOptions) -> Result<(), SidecarError> {
+async fn run_steps<S: CollectorSession>(conn: &mut S, session: &str, catalog: &Catalog, steps: &[Step], run: &mut DeviceRun, ran: &mut BTreeSet<String>, sink: &dyn RunSink, options: &RunOptions) -> Result<(), SidecarError> {
     let has_contexts = catalog.session.contexts.is_some() && !run.contexts.is_empty();
     let mut current: Option<String> = None; // None = system
     for step in steps {
@@ -695,7 +696,7 @@ async fn run_steps(sidecar: &mut Sidecar, session: &str, catalog: &Catalog, step
         if wanted != current {
             if has_contexts || wanted.is_none() {
                 let kind = run.context_kind.clone().unwrap_or_else(|| "context".into());
-                let r = sidecar.switch(session, &kind, wanted.as_deref()).await?;
+                let r = conn.switch(session, &kind, wanted.as_deref()).await?;
                 if r.status != "ok" {
                     run.log.push(format!("could not enter {}: {}", wanted.clone().unwrap_or_else(|| "system".into()), r.error.unwrap_or_default()));
                     ran.insert(step_key(step));
@@ -718,7 +719,7 @@ async fn run_steps(sidecar: &mut Sidecar, session: &str, catalog: &Catalog, step
         }
         let also: Vec<String> = catalog.commands.iter().find(|c| c.id == step.id).map(|c| c.also.clone()).unwrap_or_default();
         let parser = sidecar_parser(step, catalog, options);
-        let reply = sidecar.run(session, &step.cmd, &parser, &also, u64::from(step.timeout) * 1000).await?;
+        let reply = guarded_run(conn, session, &step.cmd, &parser, &also, u64::from(step.timeout) * 1000).await?;
         // A timed-out command took the SSH session with it; what was
         // collected before it stands, and nothing after it is asked.
         let gone = reply.status == "timeout";
@@ -736,7 +737,7 @@ async fn run_steps(sidecar: &mut Sidecar, session: &str, catalog: &Catalog, step
         // the same parser. The step then names the form that answered.
         let mut step = step.clone();
         if let Some(alt) = fallback_of(catalog, &step).filter(|_| outcome.rows.is_empty()) {
-            let reply = sidecar.run(session, &alt, &parser, &also, u64::from(step.timeout) * 1000).await?;
+            let reply = guarded_run(conn, session, &alt, &parser, &also, u64::from(step.timeout) * 1000).await?;
             let gone = reply.status == "timeout";
             let mut second: CommandOutcome = reply.into();
             let alt_step = Step { cmd: alt.clone(), ..step.clone() };
@@ -769,7 +770,7 @@ async fn run_steps(sidecar: &mut Sidecar, session: &str, catalog: &Catalog, step
     }
     if current.is_some() && has_contexts {
         let kind = run.context_kind.clone().unwrap_or_else(|| "context".into());
-        let _ = sidecar.switch(session, &kind, None).await;
+        let _ = conn.switch(session, &kind, None).await;
     }
     Ok(())
 }

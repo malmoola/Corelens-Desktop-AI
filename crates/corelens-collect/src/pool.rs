@@ -1,5 +1,5 @@
-//! Several devices collected at once. The sidecar answers one session at a
-//! time, so each device in flight has a slot of its own (a sidecar); the
+//! Several devices collected at once. A session engine answers one session
+//! at a time, so each device in flight has a slot of its own (an engine); the
 //! coordinator alone picks the next device and takes in each finished one,
 //! so the frontier, the logins rules are judged on and the hop chains stay
 //! in one place, and a device found by another is never started before the

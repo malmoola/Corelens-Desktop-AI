@@ -4,8 +4,8 @@
 //! routing fib-lookup …` and the rest. The placeholders are filled from the
 //! modeled hop; a command whose placeholders cannot all be filled, or whose
 //! values would not be safe on a command line, is skipped with the reason.
-//! Every command still leaves through `Sidecar::run`, whose read-only guard
-//! is the same as for a collection, and every reply is scrubbed.
+//! Every command still leaves through `session::guarded_run`, whose
+//! read-only guard is the same as for a collection, and every reply is scrubbed.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use crate::run::{settle, sidecar_parser, CommandOutcome, RunOptions, Target};
 use crate::scrub::scrub;
-use crate::sidecar::{Auth, Sidecar};
+use crate::session::{guarded_run, CollectorSession};
+use crate::sidecar::Auth;
 
 /// What the device said to one command, or why it was not asked.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -142,7 +143,7 @@ fn verified_word(c: &Command) -> String {
 /// known from the collection, so there is no fingerprint pass. `context` is
 /// the VDOM, security context or vsys to ask inside, entered the
 /// way the collection enters it, with the catalog's own commands.
-pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth: &Auth, options: &RunOptions, vars: &BTreeMap<String, String>, context: Option<(String, String)>) -> LiveRun {
+pub async fn ask<S: CollectorSession>(conn: &mut S, catalog: &Catalog, target: &Target, auth: &Auth, options: &RunOptions, vars: &BTreeMap<String, String>, context: Option<(String, String)>) -> LiveRun {
     let mut run = LiveRun { host: target.host.clone(), ..Default::default() };
     let mut planned: Vec<(Step, String)> = Vec::new();
     for c in &catalog.live_path {
@@ -156,7 +157,7 @@ pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth
     }
     let session = format!("live-{}", target.host);
     let spec = serde_json::to_value(&catalog.session).unwrap_or(Value::Null);
-    let opened = match sidecar.open(&session, &target.host, target.port, &catalog.os, auth, &spec, options.connect_ms, options.auth_ms, target.known_host_key.as_deref(), "ssh", &[]).await {
+    let opened = match conn.open(&session, &target.host, target.port, &catalog.os, auth, &spec, options.connect_ms, options.auth_ms, target.known_host_key.as_deref(), "ssh", &[]).await {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());
@@ -174,12 +175,12 @@ pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth
         return run;
     }
     if let Some((kind, name)) = &context {
-        match sidecar.switch(&session, kind, Some(name)).await {
+        match conn.switch(&session, kind, Some(name)).await {
             Ok(r) if r.status == "ok" => run.log.push(format!("asked inside {kind} {name}")),
             Ok(r) => {
                 run.failure = Some("context".into());
                 run.log.push(format!("could not enter {kind} {name}: {}", r.error.unwrap_or_default()));
-                let _ = sidecar.close(&session).await;
+                let _ = conn.close(&session).await;
                 return run;
             }
             Err(e) => {
@@ -192,7 +193,7 @@ pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth
     for (step, verified) in planned {
         let also: Vec<String> = catalog.live_path.iter().find(|c| c.id == step.id).map(|c| c.also.clone()).unwrap_or_default();
         let parser = sidecar_parser(&step, catalog, options);
-        let reply = match sidecar.run(&session, &step.cmd, &parser, &also, u64::from(step.timeout) * 1000).await {
+        let reply = match guarded_run(conn, &session, &step.cmd, &parser, &also, u64::from(step.timeout) * 1000).await {
             Ok(r) => r,
             Err(e) => {
                 run.failure = Some("sidecar".into());
@@ -205,9 +206,9 @@ pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth
         run.answers.push(LiveAnswer { id: step.id.clone(), command: step.cmd.clone(), status: outcome.status.clone(), rows: outcome.rows, raw: scrub(&outcome.raw), reason: outcome.error, verified });
     }
     if let Some((kind, _)) = &context {
-        let _ = sidecar.switch(&session, kind, None).await;
+        let _ = conn.switch(&session, kind, None).await;
     }
-    let _ = sidecar.close(&session).await;
+    let _ = conn.close(&session).await;
     run
 }
 
