@@ -1229,6 +1229,50 @@ export function layoutLinksAfterMove(
   return out;
 }
 
+/** One pass of the canvas's link layout, and what the next pass needs of it. */
+export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutEdge = LayoutEdge> {
+  nodes: readonly N[];
+  edges: readonly E[];
+  nodeStyle: string;
+  layout: Map<string, LinkLayout>;
+  /** The last full pass, which a drag's frames are laid out against. */
+  full: { nodes: readonly N[]; layout: Map<string, LinkLayout> };
+  /** Laid out against `full` rather than in full: during a drag, or for its
+   *  drop, which `dropped` says; the pass after a drop is a full one. */
+  frozen: boolean;
+  dropped: boolean;
+}
+
+/**
+ * The canvas's next link layout from its last one.
+ *
+ * - A change of selection alone keeps the layout as it is.
+ * - A frame of a drag lays out only the links with an end on what it moves
+ *   (`layoutLinksAfterMove`), against the last full pass.
+ * - The drop is drawn the same way, so the frame that lets go is not also the
+ *   one that lays out every link; the pass after it, asked for once the drop
+ *   is on screen, is a full one.
+ * - Anything else is a full pass.
+ */
+export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
+  was: LayoutPass<N, E> | null,
+  nodes: readonly N[],
+  edges: readonly E[],
+  nodeStyle: string,
+  dragging: boolean,
+  opts: LayoutOptions,
+): LayoutPass<N, E> {
+  if (was && !(was.frozen && !dragging) && was.nodeStyle === nodeStyle && sameButSelection(was.nodes, nodes) && sameButSelection(was.edges, edges)) {
+    return { ...was, nodes, edges };
+  }
+  const against = was && was.nodeStyle === nodeStyle && was.edges === edges ? was : null;
+  if (against && (dragging || (against.frozen && !against.dropped))) {
+    return { ...against, nodes, layout: layoutLinksAfterMove(against.full, nodes, edges, opts), frozen: true, dropped: !dragging };
+  }
+  const layout = layoutLinks(nodes, edges, opts);
+  return { nodes, edges, nodeStyle, layout, full: { nodes, layout }, frozen: false, dropped: false };
+}
+
 export function canvasShapeOf(nodeStyle: 'glyph' | 'card'): (n: LayoutNode) => Shape {
   return (n) => {
     const type = n.type === 'device' ? (n.data as DeviceNodeData | undefined)?.deviceType : undefined;

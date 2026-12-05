@@ -16,6 +16,7 @@ import {
   laneOffsetSquare,
   layoutLinks,
   layoutLinksAfterMove,
+  nextLayoutPass,
   newRouteCache,
   orthoPoints,
   outlineAnchor,
@@ -699,5 +700,64 @@ describe('layoutLinksAfterMove', () => {
     for (const [id, lay] of base.layout) expect(same.get(id)).toBe(lay);
     const fewer = nodes.slice(1);
     expect(layoutLinksAfterMove(base, fewer, edges, opts())).toEqual(layoutLinks(fewer, edges, opts()));
+  });
+});
+
+describe('nextLayoutPass', () => {
+  const nodes = [
+    { id: 'a', type: 'device', position: { x: 0, y: 0 }, width: 76, height: 76, data: { label: 'a', deviceType: 'router' } },
+    { id: 'b', type: 'device', position: { x: 300, y: 0 }, width: 76, height: 76, data: { label: 'b', deviceType: 'router' } },
+    { id: 'c', type: 'device', position: { x: 0, y: 300 }, width: 76, height: 76, data: { label: 'c', deviceType: 'router' } },
+    { id: 'd', type: 'device', position: { x: 300, y: 300 }, width: 76, height: 76, data: { label: 'd', deviceType: 'router' } },
+  ];
+  const edges = [
+    { id: 'ab', source: 'a', target: 'b', data: { pathType: 'bezier' } },
+    { id: 'ac', source: 'a', target: 'c', data: { pathType: 'bezier' } },
+    { id: 'cd', source: 'c', target: 'd', data: { pathType: 'bezier' } },
+    { id: 'bd', source: 'b', target: 'd', data: { pathType: 'bezier' } },
+  ];
+  const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
+  const movedB = () => nodes.map((n) => (n.id === 'b' ? { ...n, position: { x: 340, y: 120 } } : n));
+
+  it('lays out a drag and its drop against the last full pass, and in full straight after the drop', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    expect(first.frozen).toBe(false);
+    expect(first.layout).toEqual(layoutLinks(nodes, edges, opts()));
+    // A frame of the drag: only the links at b are new.
+    const frame = nextLayoutPass(first, movedB(), edges, 'glyph', true, opts());
+    expect(frame.frozen).toBe(true);
+    expect(frame.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(frame.layout.get('cd')).toBe(first.layout.get('cd'));
+    // The drop, with the document's own copies: drawn as the last frame was.
+    const dropNodes = movedB().map((n) => ({ ...n }));
+    const drop = nextLayoutPass(frame, dropNodes, edges, 'glyph', false, opts());
+    expect(drop.frozen && drop.dropped).toBe(true);
+    expect(drop.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(drop.layout.get('ab')).toEqual(frame.layout.get('ab'));
+    // And then in full.
+    const settled = nextLayoutPass(drop, dropNodes, edges, 'glyph', false, opts());
+    expect(settled.frozen || settled.dropped).toBe(false);
+    expect(settled.layout).toEqual(layoutLinks(dropNodes, edges, opts()));
+  });
+
+  it('keeps the layout for a change of selection, but not a drop held against an earlier pass', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const picked = nextLayoutPass(first, nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n)), edges, 'glyph', false, opts());
+    expect(picked.layout).toBe(first.layout);
+    const frame = nextLayoutPass(first, movedB(), edges, 'glyph', true, opts());
+    // The drop hands in the very objects the drag had: still drawn, then laid out in full.
+    const drop = nextLayoutPass(frame, frame.nodes, edges, 'glyph', false, opts());
+    expect(drop.dropped).toBe(true);
+    const settled = nextLayoutPass(drop, frame.nodes, edges, 'glyph', false, opts());
+    expect(settled.dropped).toBe(false);
+    expect(settled.layout).toEqual(layoutLinks(frame.nodes, edges, opts()));
+  });
+
+  it('lays out in full when the links changed during a drag', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const fewer = edges.slice(1);
+    const frame = nextLayoutPass(first, movedB(), fewer, 'glyph', true, opts());
+    expect(frame.frozen).toBe(false);
+    expect(frame.layout).toEqual(layoutLinks(movedB(), fewer, opts()));
   });
 });
