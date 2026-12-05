@@ -381,6 +381,36 @@ export interface AuditListing {
 }
 
 /** The ledger checked in Settings. */
+/** How a project's ledger records travel to its syslog server. */
+export type ForwardTransport = 'tls' | 'tcp' | 'udp';
+
+/** A project's forwarding of its ledger to the person's syslog server. */
+export interface ForwardStatus {
+  configured: boolean;
+  enabled: boolean;
+  host: string;
+  port: number;
+  transport: ForwardTransport;
+  caPem: string | null;
+  optedInMs: number | null;
+  sentSeq: number;
+  headSeq: number;
+  pending: number;
+  lastSentMs: number | null;
+  lastError: string | null;
+  lastErrorMs: number | null;
+  /** Why it is off when it was not turned off by hand: local only turned it off. */
+  offReason: 'localOnly' | null;
+}
+
+/** Where forwarding is turned on to. */
+export interface ForwardTarget {
+  host: string;
+  port: number | null;
+  transport: ForwardTransport;
+  caPem: string | null;
+}
+
 export interface AuditCheck {
   pinned: string[];
   /** The key checked against is the one this computer signs with now. */
@@ -3211,6 +3241,23 @@ export const ipc = {
   /** Every record at a scope that matches, oldest first, as CSV. */
   auditRecordsCsv(scope: AuditScope, filter: AuditFilter = {}) {
     return invoke<string>('audit_records_csv', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null });
+  },
+  /** A project's forwarding of its ledger to a syslog server; refused
+   * unless the project is the open one. */
+  forwardStatus(projectId: string) {
+    return invoke<ForwardStatus>('forward_status', { projectId });
+  },
+  /** Turns it on to a server, or off; each is a record in the project's
+   * chain. Refused unless the project is the open one. */
+  forwardSet(projectId: string, enabled: boolean, target: ForwardTarget | null = null) {
+    return invoke<ForwardStatus>('forward_set', {
+      projectId,
+      enabled,
+      host: target?.host ?? null,
+      port: target?.port ?? null,
+      transport: target?.transport ?? null,
+      caPem: target?.caPem ?? null,
+    });
   },
   /** One workspace's ledger: its projects' chains and the application's
    * records that name them, other workspaces' names replaced. */

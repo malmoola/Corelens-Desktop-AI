@@ -4,7 +4,7 @@
  * name them), and a project's chain. Its records filtered by kind, device
  * and time; the chains verified against a key; the ledger exported as
  * JSON lines for `--verify-audit`, the records as CSV, and a project's
- * change record. What verifying proves, and what it cannot, is said first.
+ * change record. Inside a project, its ledger forwarded to a syslog server. What verifying proves, and what it cannot, is said first.
  */
 import { useEffect, useMemo, useState } from 'react';
 
@@ -14,6 +14,7 @@ import { saveExport, slug } from '../lib/exports';
 import { UNASSIGNED, workspaceOf } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { AuditVerify } from './AuditVerify';
+import { SyslogForwarding } from './SyslogForwarding';
 import { workspaceLabel } from './Workspaces';
 
 type Kind = AuditScope['kind'];
@@ -224,6 +225,7 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
         </div>
         {kind !== 'project' && <p className="cv-help" data-hint="audit-changes-where">{t('audit.changesWhere')}</p>}
       </div>
+      {where === 'project' && <SyslogForwarding projectId={projectId} />}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
     </section>
   );

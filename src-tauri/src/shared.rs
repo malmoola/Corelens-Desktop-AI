@@ -464,7 +464,7 @@ pub fn adopt_shared_project(app: tauri::AppHandle, state: State<'_, AppState>, f
     let target = crate::workspace_transfer::Target::from_args(workspace_id, new_name)?;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let adopted = adopt_in(&state, &folder, &target)?;
+    let adopted = crate::mcp::forward::saving_local_only(|| adopt_in(&state, &folder, &target))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     Ok(adopted)
@@ -537,7 +537,7 @@ pub struct KeptCopy {
 pub fn read_kept_project(app: tauri::AppHandle, state: State<'_, AppState>, project_id: String) -> Result<KeptCopy, String> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let read = read_kept_in(&state, &project_id);
+    let read = crate::mcp::forward::saving_local_only(|| read_kept_in(&state, &project_id));
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     read

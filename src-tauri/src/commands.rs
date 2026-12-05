@@ -412,7 +412,7 @@ pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) 
 pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let out = crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())?;
+    let out = crate::mcp::forward::saving_local_only(|| crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref()))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     Ok(out)
@@ -424,7 +424,7 @@ pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, 
 pub fn move_project_to_workspace(app: tauri::AppHandle, state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    move_in(&state, &id, workspace_id)?;
+    crate::mcp::forward::saving_local_only(|| move_in(&state, &id, workspace_id))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Moved, &before, &after);
     Ok(())
