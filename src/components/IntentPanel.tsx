@@ -12,7 +12,9 @@
  * new run is brought into focus and checked against the one before it, and
  * what passed there and fails now is said at the top. "What changed since
  * it last worked" compares the run with the newest earlier run marked as
- * working.
+ * working. A change opened from a row of the run timeline brings that run
+ * into focus here, checks it against the run before it, and marks the
+ * assertion whose verdict changed with what it was and what it is.
  *
  * "Write it in English" hands the engineer's words to the chat, which can
  * only offer a draft inside an investigation the engineer approved. A draft
@@ -26,6 +28,7 @@ import { chatReady } from '../lib/aiSettings';
 import {
   KINDS,
   asCite,
+  assertionLabel,
   citesOf,
   draftRequest,
   emptySet,
@@ -47,6 +50,7 @@ import {
 } from '../lib/assertions';
 import { citeLabel, coverageLabel, handleChip, resolvedLabel } from '../lib/cite';
 import { ipc, type CiteResolved, type CollectionRunSummary } from '../lib/ipc';
+import { verdictWord } from '../lib/intentTransitions';
 import { checkableBefore, runForCheck } from '../lib/runChoice';
 import { useStore } from '../state/store';
 import { ChosenRun } from './ChosenRun';
@@ -181,15 +185,20 @@ function Verdict({ e, projectId }: { e: Evaluated; projectId: string }) {
   );
 }
 
+/** A change opened from the run timeline: the run, the assertion, and which press it was. */
+export type IntentFocus = { run: string; assertion: string; seq: number };
+
 export interface IntentPanelProps {
   runs: CollectionRunSummary[];
   /** The run in focus on the run timeline; the newest that can be checked when none. */
   selected: string | null;
   /** Brings a run into focus on the timeline: a run that just finished. */
   onSelect: (runId: string) => void;
+  /** A change opened from the run timeline, checked and shown in focus when its run is the one in focus. */
+  focus?: IntentFocus | null;
 }
 
-export function IntentPanel({ runs, selected, onSelect }: IntentPanelProps) {
+export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPanelProps) {
   const meta = useStore((s) => s.meta);
   const stored = useStore((s) => s.doc.assertions);
   const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
@@ -251,6 +260,21 @@ export function IntentPanel({ runs, selected, onSelect }: IntentPanelProps) {
     };
   }, [projectId, refreshDrafts, check]);
 
+  // A change opened from the timeline: its run checked against the one
+  // before it, as the timeline compared them, once per press.
+  const region = useRef<HTMLElement>(null);
+  const applied = useRef<number | null>(null);
+  const focused = focus && focus.run === chosen ? focus.assertion : null;
+  useEffect(() => {
+    if (!focus || focus.run !== chosen || applied.current === focus.seq) return;
+    applied.current = focus.seq;
+    region.current?.scrollIntoView?.({ block: 'start' });
+    void check(focus.run, checkableBefore(runs, focus.run)?.id ?? null);
+  }, [focus, chosen, runs, check]);
+  useEffect(() => {
+    if (focused && judged) region.current?.querySelector('li[data-focused="yes"]')?.scrollIntoView?.({ block: 'center' });
+  }, [focused, judged]);
+
   // "Write it in English" is offered only where the chat could send it.
   useEffect(() => {
     void ipc
@@ -270,14 +294,11 @@ export function IntentPanel({ runs, selected, onSelect }: IntentPanelProps) {
   const previousOf = (id: string) => checkableBefore(runs, id)?.id ?? null;
   const resultOf = (id: string) => judged?.results.find((r) => r.id === id);
   const failing = newlyFailing(judged?.transitions);
-  const nameOf = (id: string) => {
-    const a = set.assertions.find((x) => x.id === id);
-    return a ? (a.name ?? renderAssertion(a)) : id;
-  };
+  const nameOf = (id: string) => assertionLabel(set, id);
   const isPath = fields.kind === 'reachable' || fields.kind === 'isolated' || fields.kind === 'only_through';
 
   return (
-    <section data-region="intents">
+    <section data-region="intents" ref={region}>
       <h3>{t('intents.heading')}</h3>
       <p className="cv-help">{t('intents.help')}</p>
       {note && <p className="cv-help" data-hint="intents-new-run">{note}</p>}
@@ -294,13 +315,20 @@ export function IntentPanel({ runs, selected, onSelect }: IntentPanelProps) {
         <ul className="cv-intent-list" data-region="intent-list">
           {set.assertions.map((a) => {
             const r = resultOf(a.id);
+            const isFocused = a.id === focused;
+            const change = isFocused && judged?.against ? judged.transitions?.find((tr) => tr.id === a.id) : undefined;
             return (
-              <li key={a.id} data-assertion={a.id}>
+              <li key={a.id} data-assertion={a.id} data-focused={isFocused ? 'yes' : undefined} className={isFocused ? 'is-focused' : undefined}>
                 <div className="cv-intent-row">
                   <span data-field="rendered">{renderAssertion(a)}</span>
                   {a.name && <em className="cv-help"> ({a.name})</em>}
                   <button type="button" className="cv-btn cv-btn-small" data-action="intent-remove" onClick={() => useStore.getState().setAssertions(withoutAssertion(set, a.id))}>{t('intents.remove')}</button>
                 </div>
+                {change && judged?.against && (
+                  <p className="cv-help" data-field="focus-change" data-from={change.from} data-to={change.to}>
+                    {t('intents.focusChange', { before: judged.against, from: t(`timeline.intents.word.${verdictWord(change.from)}`), to: t(`timeline.intents.word.${verdictWord(change.to)}`) })}
+                  </p>
+                )}
                 {r && <Verdict e={r} projectId={projectId} />}
               </li>
             );

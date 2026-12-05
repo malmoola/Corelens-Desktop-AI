@@ -180,6 +180,12 @@ export function citesOf(e: Evaluated): IntentCite[] {
   return [];
 }
 
+/** What an assertion is called where it is listed: its name, or its rendering; its id when the set no longer holds it. */
+export function assertionLabel(set: AssertionSet, id: string): string {
+  const a = set.assertions.find((x) => x.id === id);
+  return a ? (a.name ?? renderAssertion(a)) : id;
+}
+
 /** The assertions that passed in the earlier run and fail now. */
 export function newlyFailing(transitions: Transition[] | undefined): Transition[] {
   return (transitions ?? []).filter((tr) => tr.from === 'pass' && tr.to === 'fail');

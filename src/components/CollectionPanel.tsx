@@ -15,7 +15,7 @@ import { ipc, type CollectionDevice, type CollectionLogEntry, type CollectionRun
 import { useStore } from '../state/store';
 import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
-import { IntentPanel } from './IntentPanel';
+import { IntentPanel, type IntentFocus } from './IntentPanel';
 import { WhatIfPanel } from './WhatIfPanel';
 import { MigrateSection } from './MigrateDialog';
 import { RunTimeline } from './RunTimeline';
@@ -56,6 +56,12 @@ export function CollectionPanel() {
   const [problem, setProblem] = useState<string | null>(null);
   const [runs, setRuns] = useState<CollectionRunSummary[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  // A change opened from the timeline: its run into focus, and the intent checks on it.
+  const [intentFocus, setIntentFocus] = useState<IntentFocus | null>(null);
+  const openIntent = useCallback((run: string, assertion: string) => {
+    setSelected(run);
+    setIntentFocus((f) => ({ run, assertion, seq: (f?.seq ?? 0) + 1 }));
+  }, []);
   const [detail, setDetail] = useState<CollectionRunDetail | null>(null);
   const [device, setDevice] = useState<string | null>(null);
   const [raw, setRaw] = useState<{ cmd: string; text: string } | null>(null);
@@ -272,7 +278,7 @@ export function CollectionPanel() {
           </select>
         )}
       </section>
-      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runs.length} />}
+      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runs.length} onOpenIntent={openIntent} />}
       <section data-region="collect-shadow">
         <h3>{t('collect.shadowReport')}</h3>
         <p className="cv-help">{t('collect.shadowHelp')}</p>
@@ -289,7 +295,7 @@ export function CollectionPanel() {
           </table>
         )}
       </section>
-      <IntentPanel runs={runs} selected={selected} onSelect={setSelected} />
+      <IntentPanel runs={runs} selected={selected} onSelect={setSelected} focus={intentFocus} />
       <WhatIfPanel runs={runs} selected={selected} />
       <MigrateSection runs={runs} />
       {detail && (

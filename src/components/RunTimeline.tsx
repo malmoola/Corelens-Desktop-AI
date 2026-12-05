@@ -18,11 +18,20 @@
  * a comparison is shown and again when it is pressed). It writes the facts
  * as a question in the chat for the person to send, whole, so the chat's
  * redaction reads every word of it on the way out.
+ *
+ * Each row also says which of the project's assertions changed verdict
+ * against the run before it that can be checked, each with a button that
+ * opens the intent checks on that run with the change in focus. Verdicts
+ * are not kept, so they are judged on demand from the runs as kept, through
+ * the intent checks' own read-only call, one run at a time and remembered
+ * for the assertions judged; no device is asked.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { chatReady } from '../lib/aiSettings';
+import { assertionLabel, emptySet, readSet, type AssertionSet } from '../lib/assertions';
+import { comparisonFor, comparisonKey, rowFromJudged, type RowIntents, type VerdictWord } from '../lib/intentTransitions';
 import { ipc, type RunTimeline as Timeline, type SourcedDiff, type TimelineRun } from '../lib/ipc';
 import { whyNotCheckable } from '../lib/runChoice';
 import { askContext, citeLabel, knownGoodBefore, newestComparable } from '../lib/runTimeline';
@@ -36,6 +45,8 @@ export interface RunTimelineProps {
   onSelect: (runId: string) => void;
   /** Change it to reload the timeline, for example after a collection ends. */
   reloadKey?: string | number;
+  /** Opens the intent checks on a run with one assertion's change in focus. */
+  onOpenIntent?: (runId: string, assertionId: string) => void;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -47,7 +58,83 @@ function changeSummary(r: TimelineRun): string {
   return n + facts === 0 ? t('timeline.unchanged') : t('timeline.changes', { changes: n, facts });
 }
 
-export function RunTimeline({ projectId, selected, onSelect, reloadKey }: RunTimelineProps) {
+/** Each row's intent transitions, judged one run at a time and remembered per comparison. */
+function useIntentRows(projectId: string, runs: TimelineRun[], set: AssertionSet): Record<string, RowIntents> {
+  const [rows, setRows] = useState<Record<string, RowIntents>>({});
+  const known = useRef<{ project: string; rows: Map<string, RowIntents> }>({ project: projectId, rows: new Map() });
+  useEffect(() => {
+    if (known.current.project !== projectId) known.current = { project: projectId, rows: new Map() };
+    const remembered = known.current.rows;
+    if (set.assertions.length === 0) {
+      setRows({});
+      return;
+    }
+    let stopped = false;
+    const plan = runs.map((r) => ({ id: r.id, c: comparisonFor(runs, r.id) }));
+    const first: Record<string, RowIntents> = {};
+    for (const { id, c } of plan) {
+      first[id] = c.state === 'compare' ? (remembered.get(comparisonKey(id, c.against, set)) ?? { state: 'checking', against: c.against }) : c;
+    }
+    setRows(first);
+    void (async () => {
+      for (const { id, c } of plan) {
+        if (stopped) return;
+        if (c.state !== 'compare') continue;
+        const key = comparisonKey(id, c.against, set);
+        if (remembered.has(key)) continue;
+        let row: RowIntents;
+        try {
+          row = rowFromJudged(await ipc.intentEvaluate(projectId, id, set, c.against), id, c.against);
+          if (row.state === 'done') remembered.set(key, row);
+        } catch (e) {
+          row = { state: 'failed', against: c.against, problem: message(e) };
+        }
+        if (stopped) return;
+        setRows((p) => ({ ...p, [id]: row }));
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [projectId, runs, set]);
+  return rows;
+}
+
+function IntentChanges({ run, row, set, onOpen }: { run: string; row: RowIntents | undefined; set: AssertionSet; onOpen?: (runId: string, assertionId: string) => void }) {
+  if (!row) return null;
+  const word = (v: VerdictWord) => t(`timeline.intents.word.${v}`);
+  switch (row.state) {
+    case 'notCheckable':
+      return <span className="cv-help" data-field="intent-transitions" data-state="not-checkable">{t('timeline.intents.notCompared', { why: t(`runChoice.why.${row.why}`) })}</span>;
+    case 'noEarlier':
+      return <span className="cv-help" data-field="intent-transitions" data-state="no-earlier">{t('timeline.intents.noEarlier')}</span>;
+    case 'checking':
+      return <span className="cv-help" data-field="intent-transitions" data-state="checking">{t('timeline.intents.checking', { before: row.against })}</span>;
+    case 'failed':
+      return <span className="cv-help is-warning" data-field="intent-transitions" data-state="failed">{t('timeline.intents.failed', { before: row.against, problem: row.problem })}</span>;
+    case 'done':
+      if (row.changes.length === 0) return <span className="cv-help" data-field="intent-transitions" data-state="same" data-against={row.against}>{t('timeline.intents.same', { before: row.against })}</span>;
+      return (
+        <div className="cv-timeline-intents" data-field="intent-transitions" data-state="changed" data-against={row.against} data-count={row.changes.length}>
+          <span className={row.changes.some((c) => c.kind === 'nowFails') ? 'is-warning' : undefined}>{t('timeline.intents.changed', { count: row.changes.length, before: row.against })}</span>
+          <ul>
+            {row.changes.map((c) => (
+              <li key={c.id} data-assertion={c.id} data-kind={c.kind} data-from={c.from} data-to={c.to}>
+                <span>{t('timeline.intents.change', { name: assertionLabel(set, c.id), from: word(c.from), to: word(c.to) })}</span>
+                {onOpen && (
+                  <button type="button" className="cv-btn cv-btn-small" data-action="open-intent" onClick={() => onOpen(run, c.id)}>
+                    {t('timeline.intents.open')}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+  }
+}
+
+export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIntent }: RunTimelineProps) {
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [diff, setDiff] = useState<SourcedDiff | null>(null);
@@ -64,7 +151,10 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey }: RunTim
     void readAi().then(setAiReady);
   }, [projectId, readAi]);
 
-  const runs = timeline?.runs ?? [];
+  const runs = useMemo(() => timeline?.runs ?? [], [timeline]);
+  const stored = useStore((s) => s.doc.assertions);
+  const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
+  const intentRows = useIntentRows(projectId, runs, set);
   const show = (before: string, after: string) => {
     setProblem(null);
     setRefusal(null);
@@ -101,6 +191,7 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey }: RunTim
       <h3>{t('timeline.heading')}</h3>
       <p className="cv-help">{t('timeline.help')}</p>
       {timeline && runs.length === 0 && <p className="cv-help">{t('collect.noRuns')}</p>}
+      {timeline && runs.length > 0 && set.assertions.length > 0 && <p className="cv-help" data-hint="timeline-intents">{t('timeline.intents.help')}</p>}
       {timeline && <p className="cv-help" data-region="run-timeline-pins">{t('timeline.pins', { pinned: timeline.pinned, max: timeline.maxPinned, kept: timeline.keptRuns })}</p>}
       <ul className="cv-timeline-list">
         {runs.map((r) => {
@@ -114,6 +205,7 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey }: RunTim
               </button>
               {why && <span className="cv-help" data-field="not-checkable" data-why={why}>{t('timeline.cannotCheck', { why: t(`runChoice.why.${why}`) })}</span>}
               <span className="cv-help" data-field="changes">{changeSummary(r)}</span>
+              <IntentChanges run={r.id} row={intentRows[r.id]} set={set} onOpen={onOpenIntent} />
               {r.mark?.knownGood && <span className="cv-timeline-tag is-good" data-tag="known-good">{t('timeline.working')}</span>}
               {r.mark?.pinned && <span className="cv-timeline-tag" data-tag="pinned">{t('timeline.kept')}</span>}
               {r.mark?.note && <span className="cv-help">{r.mark.note}</span>}

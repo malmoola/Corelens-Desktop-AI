@@ -7,8 +7,11 @@
 // checked against the one before with what newly fails said first, the
 // engineer's words sent to the chat only where a provider is ready and
 // agreed to, and a draft an assistant offered shown as Corelens renders it,
-// added or discarded by the engineer. Invented names, documentation
-// addresses.
+// added or discarded by the engineer. Each row of the run timeline says
+// which assertions changed verdict against the run before it that can be
+// checked, never showing one that became unknown as a pass, and opens the
+// panel on that run with the change in focus. Invented names,
+// documentation addresses.
 //
 //     npm run dev            # in another terminal
 //     node e2e/intents.mjs
@@ -68,15 +71,15 @@ await page.addInitScript(({ p, runs, aiReady, timeline, whatChanged }) => {
     if (id && callbacks[id]) callbacks[id]({ event, id, payload });
   };
   // A verdict per assertion: the trunk check passes in col-1 and fails in
-  // col-2, citing both ends; a path check is not judged where a table was
-  // not collected; any other kind passes.
+  // col-2, citing both ends; a path check passes in col-1 and is not judged
+  // in col-2, where a table was not collected; any other kind passes.
   const cite = (run, device, name, seq, table, command, h) => ({ run, runSource: "live", device, name, table, command, seq, at: 1756000000000 + seq * 1000, atKind: "reply", handle: `ev:${run}/${device}/${seq}/${table}/${h}` });
   const verdict = (a, run) => {
     const base = { id: a.id, kind: a.kind, run, ...(a.name ? { name: a.name } : {}) };
     if (a.kind === "trunk_ends_agree" && run === "col-2") {
       return { ...base, verdict: "fail", failures: [{ device: "DIST-1", says: "DIST-1 Po13 to ACC-3 Po1: VLAN 30 is allowed on ACC-3's end only", cites: [cite(run, "dev-dist-1", "DIST-1", 12, "trunk", "show interfaces trunk", "aaaaaaaaaaa1"), cite(run, "dev-acc-3", "ACC-3", 9, "trunk", "show interfaces trunk", "aaaaaaaaaaa2")] }] };
     }
-    if (a.kind === "only_through") {
+    if (a.kind === "only_through" && run === "col-2") {
       return { ...base, verdict: "unjudged", reason: "No route table was collected on FW-1.", gaps: [{ device: "dev-fw-1", name: "FW-1", table: "route", coverage: { state: "failed", command: "show route", status: "timeout", error: "no prompt after 30 s" } }] };
     }
     return { ...base, verdict: "pass", says: "Every trunk's ends carry the same VLANs.", evidence: [cite(run, "dev-dist-1", "DIST-1", 12, "trunk", "show interfaces trunk", "aaaaaaaaaaa3")] };
@@ -195,6 +198,32 @@ check("and is brought into focus on the timeline, for both panels", (await row("
 await page.evaluate(() => window.__cvEmit("corelens://intents", { projectId: "another", runId: "col-9", previous: null }));
 await page.waitForTimeout(300);
 check("another project's run is not checked here", (await calls("intent_evaluate")).at(-1).args.runId === "col-2");
+
+// The run timeline: each row says which intents changed against the run
+// before it that can be checked, and opens the panel on that change.
+const [trunkId, pathId] = await panel.locator('[data-region="intent-list"] > li').evaluateAll((ls) => ls.map((l) => l.getAttribute("data-assertion")));
+const changes = row("col-2").locator('[data-field="intent-transitions"]');
+await changes.and(page.locator('[data-state="changed"]')).waitFor({ timeout: 3000 }).catch(() => {});
+check("the newer run's row counts the intents that changed since the run before it", (await changes.getAttribute("data-state")) === "changed" && (await changes.getAttribute("data-against")) === "col-1" && (await changes.getAttribute("data-count")) === "2" && ((await changes.textContent()) ?? "").includes("2 intents changed since col-1"), (await changes.textContent()) ?? "");
+const failed = changes.locator(`li[data-assertion="${trunkId}"]`);
+check("a check that passed and fails now is listed first, as failed", (await changes.locator("li").first().getAttribute("data-assertion")) === trunkId && (await failed.getAttribute("data-kind")) === "nowFails" && ((await failed.textContent()) ?? "").includes("passed → failed"));
+const unknown = changes.locator(`li[data-assertion="${pathId}"]`);
+const unknownText = (await unknown.textContent()) ?? "";
+check("a check that passed and is not judged now reads as unknown, never as a pass", (await unknown.getAttribute("data-kind")) === "unknown" && (await unknown.getAttribute("data-to")) === "unjudged" && unknownText.includes("passed → not judged (unknown, not a pass)") && !unknownText.includes("→ passed"), unknownText);
+check("the first run that can be checked shows no change and says why", (await row("col-1").locator('[data-field="intent-transitions"]').getAttribute("data-state")) === "no-earlier" && ((await row("col-1").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("no earlier run can be checked") && (await row("col-1").locator('[data-field="intent-transitions"] li').count()) === 0);
+check("a run that cannot be checked shows no change and says why", ((await row("col-0").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("only planned its commands") && ((await row("col-3").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("still running") && (await row("col-0").locator('[data-field="intent-transitions"] li').count()) === 0);
+const judgedRuns = (await calls("intent_evaluate")).map((c) => `${c.args.runId}<${c.args.against}`);
+check("the rows are judged through the intent checks' own call, only runs that can be checked, each against the one before", judgedRuns.every((j) => j === "col-2<col-1") && judgedRuns.length > 0, JSON.stringify(judgedRuns));
+await choose("col-1");
+await unknown.locator('[data-action="open-intent"]').click();
+await page.waitForTimeout(400);
+const opened = (await calls("intent_evaluate")).at(-1).args;
+check("opening a change brings its run into focus on the timeline and in the panel", (await row("col-2").locator(".cv-timeline-run").getAttribute("aria-pressed")) === "true" && (await chosenRun().getAttribute("data-run")) === "col-2");
+check("and checks that run against the run before it", opened.runId === "col-2" && opened.against === "col-1", JSON.stringify(opened));
+const inFocus = panel.locator('[data-region="intent-list"] > li[data-focused="yes"]');
+check("with the changed assertion in focus, saying what it was and what it is", (await inFocus.count()) === 1 && (await inFocus.getAttribute("data-assertion")) === pathId && ((await inFocus.locator('[data-field="focus-change"]').textContent()) ?? "").includes("Changed since col-1: passed → not judged") && (await inFocus.locator('[data-verdict="unjudged"]').count()) === 1);
+const others = (await page.evaluate(() => window.__calls.map((c) => c.cmd))).filter((c) => /^start_|^(diagnose_start|ssh_open|ssh_send|ssh_test_credential|run_show)$/.test(c));
+check("no device is asked for any of it", others.length === 0, JSON.stringify(others));
 
 // Write it in English: the words go to the chat, with the instruction.
 const english = panel.locator('[data-region="intent-english"]');
