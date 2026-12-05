@@ -22,12 +22,16 @@ describe('the licence gate', () => {
     ['the EUPL', 'EUPL-1.2'],
     ['a choice between copyleft licences only', 'GPL-2.0 OR GPL-3.0'],
     ['a copyleft licence joined to a permissive one', 'MIT AND GPL-3.0-only'],
+    ['the GPL joined to the EPL', 'EPL-2.0 AND GPL-3.0-or-later'],
     ['CC-BY-NC', 'CC-BY-NC-4.0'],
     ['CC-BY-SA', 'CC-BY-SA-4.0'],
     ['the Business Source License', 'BUSL-1.1'],
     ['the Commons Clause on a permissive licence', 'Apache-2.0 WITH Commons-Clause'],
     ['non-commercial terms in words', 'Free for non-commercial use'],
     ['the Elastic License', 'Elastic-2.0'],
+    ['the GCC exception on a GPL it was not written for', 'GPL-2.0-or-later WITH GCC-exception-3.1'],
+    ['another exception on the GPL', 'GPL-3.0-or-later WITH Classpath-exception-2.0'],
+    ['the GCC exception beside a plain GPL', 'GPL-3.0-or-later WITH GCC-exception-3.1 AND GPL-2.0-only'],
   ])('stops a component under %s', (_, licence) => {
     const v = verdict(licence, [MIT_TEXT]);
     expect(v.ok, licence).toBe(false);
@@ -52,9 +56,18 @@ describe('the licence gate', () => {
     ['MIT/Apache-2.0', undefined],
     ['LGPL-2.1-or-later', undefined],
     ['MPL-2.0', undefined],
+    ['EPL-2.0', undefined],
+    ['the Eclipse Public License 2.0', undefined],
+    // A choice of the EPL or the GPL, as elkjs offers: the EPL is taken.
+    ['EPL-2.0 OR GPL-3.0-or-later', 'EPL-2.0'],
+    ['MIT OR EPL-2.0', 'MIT'],
     ['MIT OR GPL-3.0-only', 'MIT'],
     ['MIT OR Apache-2.0 OR LGPL-2.1-or-later', 'MIT'],
     ['Apache-2.0 OR GPL-2.0-only', 'Apache-2.0'],
+    // GCC's runtime libraries, which every program GCC compiles may ship
+    // under its own terms.
+    ['GPL-3.0-or-later WITH GCC-exception-3.1', undefined],
+    ['GPL-3.0-only WITH GCC-exception-3.1', undefined],
   ])('lets %s through, recording the option taken where there is a choice', (licence, taken) => {
     expect(verdict(licence, [MIT_TEXT])).toEqual(taken ? { ok: true, taken } : { ok: true });
   });
@@ -76,5 +89,21 @@ describe('the licence gate', () => {
     ]);
     expect(failures.map((f) => f.name)).toEqual(['a', 'c']);
     expect(choices).toEqual([{ name: 'b', version: '1', licence: 'MIT OR GPL-3.0-only', taken: 'MIT' }]);
+  });
+});
+
+describe('the Eclipse Public License', () => {
+  // The notices describe what the EPL-2.0 asks; an earlier version asks
+  // other things, so it is not let through as if it were the same licence.
+  it.each([['EPL-1.0'], ['EPL-1.0 OR GPL-2.0'], ['Eclipse Public License 1.0'], ['Eclipse Public License - v 1.0']])('stops %s', (licence) => {
+    expect(verdict(licence, [MIT_TEXT])).toEqual({ ok: false, why: expect.stringMatching(/Eclipse Public License other than 2\.0/) });
+  });
+
+  it.each([['EPL-2.0'], ['Eclipse Public License 2.0'], ['Eclipse Public License - v 2.0'], ['Eclipse Public License v2.0']])('lets %s through', (licence) => {
+    expect(verdict(licence, [MIT_TEXT])).toEqual({ ok: true });
+  });
+
+  it('still takes a permissive licence over it', () => {
+    expect(verdict('MIT OR EPL-1.0', [MIT_TEXT])).toEqual({ ok: true, taken: 'MIT' });
   });
 });

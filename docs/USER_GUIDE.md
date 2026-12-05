@@ -77,6 +77,141 @@ loopback, so one node comes up healthy and the rest go down. That is the
 point: you get both states without touching a live network. With projects of
 your own the samples are a row of names beside the list.
 
+## Workspaces
+
+A workspace holds one customer's projects. Every project is in exactly one
+workspace, and what belongs to that customer stays with its workspace: the
+logins its projects share, its own local-only switch, whether assistants
+connected through the AI bridge may use its projects, and its documents
+folder.
+
+**Unassigned.** Until you put a project somewhere it is in Unassigned, which
+is no customer's. It always exists, cannot be renamed or deleted, and
+cannot keep logins for every project in it. A new project goes there when
+no workspace is chosen, and a project whose workspace has gone lands there.
+
+**Making one.** On the project screen, **New workspace** under
+**Workspaces** asks for a **Workspace name** and offers the tick
+**Local only: the chat in its projects asks only a model on this computer**;
+**Create workspace** makes it. The welcome's last step offers to make the
+first one in the same way. A name is at most 80 characters, and no two
+workspaces may have the same name, ignoring case and the spaces around it.
+A new workspace lets no assistant in until you allow it. When you create a
+project, or start one with **Map a network**, **Workspace** says which one it
+goes in. It starts at Unassigned, or, for a new project, at the workspace
+the list is narrowed to; **New workspace…** makes one there.
+
+**Finding your way.** Once there is more than Unassigned, the list is
+grouped by workspace, and the rail lists **All workspaces** and each
+workspace with how many projects it holds; pick one to narrow the list to
+it.
+
+**Renaming one.** **Rename** beside a workspace's name in the list. The
+same rules for a name apply.
+
+**Moving a project.** **Move to workspace…** on a project's card. Before it
+moves, Corelens says what it leaves behind and what the workspace it joins
+allows: the logins kept for every project of the old workspace can no
+longer be used in it, those of the new one can, and whether the new one is
+local only and lets assistants in. Its diagram, runs and history go with it,
+and so do the logins kept for that project alone. **Keep it where it is**
+leaves it.
+
+**Deleting one.** **Delete workspace** deletes every project in it for good,
+with their diagrams, runs, captures and history on this computer, and the
+workspace's own settings, the logins kept for every project of it, the key
+they were sealed with and the log of where they were used. You type the
+workspace's name to confirm. It is refused while a configuration change in
+one of its projects is waiting for a decision, under way or waiting on a
+device's confirm timer. Each project's records in the ledger stay, numbered
+and hash-chained, with their content erased, and the application's chain
+records each deletion; **Save the workspace’s ledger** in the same dialog
+saves them first, content included. Deleting a workspace does not reach
+copies of its projects in the company's shared folder, the backup and
+export folders its projects wrote to, or vault and ledger exports saved
+earlier.
+
+**Its switches.** A workspace has two switches of its own, which hold for
+every project in it. Open one of its projects and go to **Settings** →
+**AI in this project**, where the part headed with the workspace's name
+shows **Local only for this workspace: questions go only to Ollama on this computer**
+and **Let assistants use Corelens in this workspace**. The same two
+switches for every workspace are listed on the start screen under
+**Settings** → **AI** → **Each workspace**. Each combines with this
+computer's switch so that the stricter holds:
+
+- Local only is on in a workspace where its own switch or this computer's
+  is on. While this computer's is on, it holds in every workspace and the
+  workspaces' switches are held until it is turned off.
+- An assistant can use a project only where its workspace lets assistants
+  in, the AI bridge itself is on, and local only is off for that workspace.
+  Where the workspace keeps assistants out, or no project is open, only
+  the status call is answered; every other call is refused, saying why,
+  and written down. While local only holds, the AI bridge stops
+  listening, and any call that still reaches it, the status call too, is
+  refused and written down; with the bridge off nothing answers at all.
+- The documents folder has no setting for the whole computer: each
+  workspace has its own, chosen under the project's **Settings** →
+  **AI in this project**, and only that workspace's projects search it (see
+  *Your documents and runbooks*).
+
+Workspaces that existed before assistants were asked about per workspace
+kept letting them in, as every project did. A notice on the start screen
+under **Settings** → **AI** names them, with **Keep assistants out** beside
+each, until **Got it** puts it away.
+
+**In an export, a package and the shared folder.** A `.corelens` package,
+a folder export and the shared folder's copy carry the name of the
+project's workspace and two switches: whether local only held there (from
+the workspace's switch or that computer's) and whether assistants could use
+it. Nothing else of the workspace goes with it. A project brought in joins
+a workspace only when you choose one, and joining never makes it less
+private: the stricter of the two wins. *Move a project to another machine*
+and *Share projects through a company folder* say how.
+
+### Logins a whole workspace shares
+
+A login can be kept for one project or for every project of the project's
+workspace. In an open project, under **Settings** → **Saved logins**, a new
+login's **Kept for** is **This project** or *Every project of* the
+workspace's name. Kept for the workspace, every project of it, now and
+later, can use the login and none of another workspace can; it is listed
+inside those projects only, never on the start screen. Unassigned is no
+customer, so a login saved in one of its projects is kept for that project
+alone. Saving a workspace's login
+again for this project alone takes it out of the workspace: the other
+projects lose it.
+
+**A vault per workspace.** There is one vault and one passphrase. Within
+it, each workspace's logins are sealed with a key of the workspace's own,
+made the first time one of its logins is saved and kept sealed by the
+vault's key. Logins a workspace kept before this are sealed again under its
+key at the next unlock. Deleting the workspace deletes its logins and that
+key, and the rows are overwritten in the database rather than only marked
+free. Earlier exports of the whole vault or of a project still hold those
+logins, under the vault's passphrase.
+
+**Moving them as a file.** *Export the logins of* the workspace writes only
+the logins that workspace keeps for all its projects, sealed under a
+passphrase you type for the file, after asking for the vault's passphrase
+again. *Import logins into* a workspace makes each login in such a file one
+of every project of that workspace.
+
+**The workspace's use log.** **Where they were used**, under the saved
+logins, has **Show the log of**: **This project** or the workspace. The
+workspace's log lists every use of a login it shares, from each of its
+projects, and uses made while no project of it was open; a project's own
+logins are not in it. A line says which login (by its name), what it was
+used for, on which device, when it was last used and how many times; uses
+for the same thing on the same device within an hour are one line. It never
+holds a password, community or key. It is kept on this computer, up to
+20,000 lines for each project, plus 20,000 for each workspace of uses made
+while none of its projects was open, so a workspace's log can hold more
+than 20,000 lines in all; **Clear the log**,
+**Export CSV…** and **Export JSON…** apply to the log shown. A project moved
+to another workspace takes its lines with it. Deleting the workspace erases
+every line of its logins' uses, from whichever project they were used in.
+
 ## Draw
 
 Drag anything from the left palette on to the canvas. Drop it, then click it and
@@ -184,9 +319,26 @@ menu releases them. **Lay out radially**, on the Arrange menu, puts the device
 fewest links from everything — usually the core — in the middle with the rest
 in rings. Right-click the canvas for **Lay out as a mesh**, which lets links
 pull and devices push, and **Lay out on a grid**, which puts each device's
-hosts in a block under it, for an MDF or IDF drawing. With two or more devices
-selected, only the selection is laid out. Locked devices stay put, and one undo
-puts everything back.
+hosts in a block under it, for an MDF or IDF drawing. **Layered (ELK)**, on
+the Arrange menu and the canvas's right-click menu, keeps the same tiers but
+lets the Eclipse Layout Kernel order each tier so that fewer links cross: it
+suits a meshed estate, dual-homed access switches and core and distribution
+pairs, better than Arrange by layer's tree. Its result is counted against
+what Arrange by layer would make of the same devices; where ELK's own order
+crosses more links, it is run again keeping Arrange by layer's order in each
+tier, and the status line says so. Drawn sections, and devices that
+name two or more sites, are kept together as boxes. It works in the
+background: the status line says so while it runs, **Stop layout** beside the
+Arrange menu ends it with nothing moved, and it stops by itself after a
+minute. It takes up to 5,000 devices at once; select part of a larger page.
+A locked device, or a locked section with all it holds, stays exactly where
+it is and the rest is placed around it; a section is moved whole and never
+comes to overlap another. With two or more devices selected, only the
+selection is laid out, clear of everything else on the page; a section that
+also holds devices outside the selection keeps its size and place, and if
+the arrangement would take a device out of its section, or into another,
+nothing is moved and the status line says so. One undo puts everything
+back.
 
 **Saved views.** Right-click the canvas and choose **Save this view** to remember
 where you are and how far in, as *View 1*, *View 2* and so on for that page.
@@ -1040,10 +1192,13 @@ projects, so it holds the shape of a scan and never its secrets.
 **A saved secret is never shown again.** A password, community or key can be
 seen while you type it and at no other time: there is no eye beside a saved
 login and no way to read one back. If you are not sure what is saved, replace
-it. **Logins belong to the project** they were typed into. They are listed
-under that project's **Settings**, with the SSH host keys it has remembered,
-and nowhere else — the start screen lists neither, and another project can
-neither see nor use them. Deleting a project deletes its logins.
+it. **Logins belong to the project** they were typed into, or, when you
+choose so, to every project of its workspace (see *Logins a whole workspace
+shares*). They are listed under the **Settings** of the projects that can
+use them, with the SSH host keys each has remembered, and nowhere else —
+the start screen lists neither, and a project of another workspace can
+neither see nor use them. Deleting a project deletes its own logins, and
+deleting a workspace deletes the logins it kept for all its projects.
 
 **Open the vault by itself.** Once it is unlocked, tick **Open by itself on this
 computer** to keep the vault's key in the system keychain (Credential Manager,
@@ -2026,9 +2181,10 @@ Settings are kept in two places, by whose they are.
   motion, high contrast, times), **Terminal**, **Updates**, **Shared
   projects**, **Saved credentials** (the vault's passphrase and lock, and
   whether this computer opens it by itself) and **AI** (the chat on or off,
-  providers and models, the library folder every project shares, letting
-  an AI assistant use Corelens through MCP, how long records are kept, and
-  the log). The providers are shown one at a time: choose one under
+  providers and models, letting an AI assistant use Corelens through MCP,
+  each workspace's local-only and assistant switches, how long records are
+  kept, and the log). A documents folder is chosen inside a project, for
+  that project or its workspace. The providers are shown one at a time: choose one under
   **Provider**, and each name there says whether its key is kept. Under
   **Use with an AI assistant (MCP)**, once the switch is on, choose your
   assistant under **Your assistant** — Claude Code, Claude Desktop, GitHub
@@ -2252,12 +2408,15 @@ held to it.
 - Turning local only off brings the bridge back if its own switch was on,
   and lets you choose another provider again.
 - A workspace has its own pair of switches. Open a project of it and go to
-  its **Settings → AI**: the part headed This workspace has two switches, Local only for this
-  workspace and Let assistants use Corelens in this workspace. Local only is on in a
+  **Settings** → **AI in this project**: the part headed This workspace has two
+  switches, Local only for this workspace and Let assistants use Corelens in
+  this workspace. **Settings** → **AI** → **Each workspace** on the start
+  screen lists the same two for every workspace. Local only is on in a
   workspace where its switch or this computer's is on, and while this
   computer's is on the workspace's controls are held and say so. An
   assistant can use a project only where its workspace lets assistants in
-  (off for a new workspace), the bridge is on, and local only is off.
+  (off for a new workspace), the bridge is on, and local only is off. See
+  *Workspaces*.
 - Each time it is turned on or off is a row in the AI record, listed with
   every project's activity under **What assistants have asked**.
 
@@ -2459,10 +2618,49 @@ checks its licence on this computer, with no network call.
 
 - **A trial.** Without a licence file it runs as a 14-day trial. The
   top bar says how many days are left.
-- **A licence file.** **Settings** → **Licence** on the start screen
-  shows the standing and has **Load licence…**. A licence file names who it
-  is for, its seats, its expiry and its features. A fortnight before it
-  expires the top bar says so, and loading its renewal replaces it.
+- **One computer per licence.** Each licence is issued for one computer
+  and works only there. A purchase of five seats is five licences, one for
+  each computer, and a licence cannot be moved by copying its file. A new
+  computer needs a new licence from your supplier, and so does a Windows or
+  Linux computer whose system is installed again, or a Windows computer
+  whose main board is replaced. A Mac keeps its request code when macOS is
+  reinstalled or the Mac is erased, since the code comes from the Mac's
+  hardware UUID, so its licence keeps working; a Mac given away keeps it
+  too. On Linux the code comes from `/etc/machine-id`, and a computer
+  copied from a disk image or a virtual machine template whose
+  `machine-id` was not reset has the same code as the one it was copied
+  from; reset it (`systemd-machine-id-setup` on a copy whose
+  `/etc/machine-id` is emptied) before asking for its licence.
+- **Getting a licence.** **Settings** → **Licence** on the start screen
+  shows **This computer’s request code**, six groups of characters with a
+  dash between them.
+  1. Press **Copy** and paste the code into an email to your supplier, or
+     type a label such as *Office laptop* and press **Save request file…**
+     to save a small file with the code, the version of Corelens, the date
+     and the label, and send that file instead.
+  2. Your supplier sends back a licence file (`.lic`) for that computer.
+  3. Press **Load licence…** and choose it. Corelens checks it on this
+     computer, with no network call.
+
+  The last character of the code checks the others, so a code typed wrongly
+  is caught before a licence is made for it. Corelens never sends the code
+  anywhere; you do. If Corelens cannot read the identifier this computer is
+  known by, the page says so, shows no code and says what to do: on Linux,
+  `systemd-machine-id-setup` (or `dbus-uuidgen --ensure` without systemd),
+  run as root, makes one, and where `/etc/machine-id` is made afresh at each
+  start because it is not kept on disk, `systemd-machine-id-setup --commit`
+  keeps it. Otherwise ask your supplier. No licence can be issued for the
+  computer until it has one.
+- **A licence file.** **Settings** → **Licence** shows the standing. A
+  licence file names who it is for, the computer it is for, its seats, its
+  expiry and its features. A fortnight before it expires the top bar says
+  so, and loading its renewal replaces it.
+- **When a licence is refused.** The page says why: it was issued for
+  another computer, it is of an older kind that is not tied to a computer,
+  its signature does not match (it was changed after it was issued), or it
+  has expired. Corelens checks the licence and the computer again every
+  hour, so a licence file copied from another computer stops working at
+  the next check.
 - **Read-only.** When the trial or the licence ends, Corelens becomes
   read-only, and says so. What keeps working: opening projects, drawing and
   viewing them, exports and reports, saved credentials, settings, and
@@ -2531,6 +2729,45 @@ the system's keychain.
   record saying which key it replaces, and a checker sees that change as
   declared only when it pins a key it trusts. Note the fingerprint
   somewhere other than this computer.
+
+### Forwarding the ledger to your syslog server
+
+A project's ledger can be copied, as it is written, to one syslog server you
+name, so a copy is kept off this computer. It is off until you turn it on, in
+the project's Settings → Audit under **Forward to your syslog server**, and it
+is set for each project on its own.
+
+- **What is sent.** Every record the project's ledger gains after you turn it
+  on, and nothing from before: the first record sent is the one saying
+  forwarding was turned on. Each goes as an RFC 5424 message holding the
+  record as the ledger keeps it: its number, time, kind, actor, its hash, the
+  hash before it and its content, which had secrets removed before it was
+  written. Nothing else is read or added, and no device is contacted. A
+  record too long for the transport is sent without its content, its hashes
+  kept; an erased content goes as erased. The app's own chain, which names
+  other projects and workspaces, is never sent.
+- **How.** Over TLS (the default), plain TCP or UDP. With TLS the server's
+  certificate and name are always checked, against the system's trusted
+  certificates and a CA certificate you may paste for a private CA; there is
+  no way to turn that check off. Only the certificates in what you paste are
+  kept, and a pasted private key is refused. TCP and UDP cross the network
+  unencrypted.
+- **When the server is away.** The records wait in the ledger and are sent in
+  order when it answers again. Syslog has no acknowledgement, so a record
+  counts as sent once the connection takes it; after a connection resets,
+  what it carried is sent again, so the server may see a record twice and
+  can tell by its number and hash. Over UDP a record sent while nothing
+  listens is lost. Each record carries its number and the hash before it, so
+  the server can see a gap, and an export of the ledger fills it.
+- **Off again.** **Turn off** stops the next record at once; what has not been sent by
+  then is not sent. Turning it on again sends from then on.
+- **Local only keeps the ledger here.** Forwarding cannot be turned on while
+  local only is on for this computer or the project's workspace, and local
+  only coming on (either switch, or the project moved into a local-only
+  workspace) turns it off and says so on the page. Nothing written while
+  local only is on is ever sent.
+- **Read-only.** Forwarding copies records already kept, as an export does,
+  so it carries on while the app is read-only.
 
 ## When something goes wrong
 

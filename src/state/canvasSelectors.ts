@@ -19,6 +19,7 @@
 import { filledShapes, type FilledShape } from '../lib/backdrop';
 import { linkCountsOf, CROWDED_LINKS } from '../lib/linkCounts';
 import { stepAlong } from '../lib/linkStyle';
+import { worstStatus } from '../lib/bundles';
 import { canvasShapeOf } from '../lib/linkLayout';
 import { activePage, pageNodeById } from '../lib/pages';
 import { nameBlockHeight } from '../lib/portLabels';
@@ -96,6 +97,8 @@ export interface LinkAsk {
   portChips: boolean;
   /** It has a label of any kind, which takes its ink from what it lies on. */
   labelled: boolean;
+  /** Parallel links folded into this one line: it takes the worst of them. */
+  members?: readonly string[];
 }
 
 /** What a link draws from one of its devices. `nameBlock` is the height of
@@ -130,7 +133,7 @@ export function linkViewOf(s: State, ask: LinkAsk) {
     targetSelected: to.selected,
     targetNameBlock: to.nameBlock,
     targetBoxBottom: to.boxBottom,
-    status: s.linkStatus(ask.id),
+    status: ask.members ? worstStatus(ask.members.map((m) => s.linkStatus(m))) : s.linkStatus(ask.id),
     along: ask.leader ? 0 : stepAlong(s.canvasPath, ask.source, ask.target),
     sourceCrowded: counts ? (counts.get(ask.source) ?? 0) > CROWDED_LINKS : false,
     targetCrowded: counts ? (counts.get(ask.target) ?? 0) > CROWDED_LINKS : false,
@@ -154,6 +157,10 @@ export function deviceViewOf(s: State, id: string) {
   // The probe whose result the hover card shows: the primary one, or the
   // first that is on.
   const primary = probes.find((p) => p.isPrimary && p.enabled) ?? probes.find((p) => p.enabled);
+  // A diagnosis's rings, badges and path are not printed, so neither is
+  // the fading of what it does not mark: on paper it would only look as if
+  // the drawing were broken.
+  const lit = s.printing && s.highlightOwner === 'diagnosis' ? null : s.canvasHighlight;
   return {
     status: s.nodeStatus(id),
     running: s.session.state === 'running',
@@ -161,8 +168,8 @@ export function deviceViewOf(s: State, id: string) {
     glyphVariant: page.canvas.glyphVariant ?? 'outline',
     ground: s.settings.ground,
     editingNow: s.editingNodeId === id,
-    hit: s.canvasHighlight?.has(id) ?? false,
-    dimmed: s.canvasHighlight ? !s.canvasHighlight.has(id) : false,
+    hit: lit ? lit.has(id) : false,
+    dimmed: lit ? !lit.has(id) : false,
     colourBy: page.canvas.colourBy ?? 'health',
     links: linkCountsOf(page.edges).get(id) ?? 0,
     live: primary ? s.runtime.get(primary.id) : undefined,

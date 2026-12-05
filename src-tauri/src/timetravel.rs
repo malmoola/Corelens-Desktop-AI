@@ -862,7 +862,7 @@ fn path_end(asked: &str, nets: &[&corelens_path::Net], what: &str) -> Result<Str
 fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
-        None => Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).filter(|p| p.exists()),
+        None => crate::collection::repo_root().map(|r| r.join("resources/catalog")).filter(|p| p.exists()),
     };
     dir.and_then(|d| corelens_catalog::load_dir(&d).ok()).unwrap_or_default()
 }
@@ -915,6 +915,31 @@ pub(crate) fn history_tool(state: &AppState, app: Option<&tauri::AppHandle>, pro
         }
         other => Err(format!("history: op is list_runs, diff or what_changed, not \"{other}\".")),
     }
+}
+
+/// What changed in a run of the open project since the newest earlier run
+/// marked working, or since the run named as `since`, for the window. It
+/// is the `history` tool's `what_changed` over every device: the same
+/// baseline, which is never inferred, the same ranking, cites and
+/// redaction. It reads the database only.
+#[tauri::command(async)]
+pub fn what_changed(app: tauri::AppHandle, state: State<'_, AppState>, project_id: String, run_id: String, since: Option<String>) -> Result<HistoryAnswer, String> {
+    crate::commands::not_another_project(&state, &project_id)?;
+    what_changed_in(&state, Some(&app), project_id.trim(), run_id.trim(), since.as_deref())
+}
+
+/// `what_changed` for one run, over every device: the baseline chosen as
+/// the tool chooses it, then the comparison the tool makes.
+pub(crate) fn what_changed_in(state: &AppState, app: Option<&tauri::AppHandle>, project_id: &str, run_id: &str, since: Option<&str>) -> Result<HistoryAnswer, String> {
+    // Read before the database is held: it holds the database itself.
+    let secrets = crate::mcp::vault_secrets(state);
+    let runs = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        cdb::list_runs(&conn, project_id).map_err(|e| e.to_string())?
+    };
+    let since = since.map(str::trim).filter(|s| !s.is_empty());
+    let (before, after) = baseline(state, project_id, &runs, since, Some(run_id), &secrets)?;
+    compared(state, app, "what_changed", before, after, Scope::All, &secrets, ANSWER_BUDGET)
 }
 
 /// Each group's rank, label and devices, most relevant first.
@@ -1955,6 +1980,39 @@ mod history_tests {
         assert!(out.is_error, "{}", out.text);
         let left: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 2);
+    }
+
+    /// The window's what_changed is the tool's: for a run, against the
+    /// newest earlier run marked working, the same answer the tool gives
+    /// for every device; with no mark it refuses as the tool does, and a
+    /// run that only planned its commands or is another project's is
+    /// refused with why.
+    #[test]
+    fn the_windows_what_changed_is_the_tools() {
+        let (state, base, after) = with_runs(true);
+        let window = serde_json::to_value(what_changed_in(&state, None, "p1", &after, None).unwrap()).unwrap();
+        let tool = answer(&call(&state, mcp(), json!({ "op": "what_changed", "at": after })));
+        assert_eq!(window, tool);
+        assert_eq!((window["before"]["run"].as_str(), window["before"]["chosen"].as_str()), (Some(base.as_str()), Some("knownGood")));
+        assert_eq!(window["before"]["note"], "working before the change window");
+        assert_eq!((window["after"]["run"].as_str(), window["scope"].as_str()), (Some(after.as_str()), Some("all")));
+        let named = serde_json::to_value(what_changed_in(&state, None, "p1", &after, Some(&base)).unwrap()).unwrap();
+        assert_eq!(named["before"]["chosen"], "named");
+
+        let err = what_changed_in(&state, None, "p1", &base, None).unwrap_err();
+        assert_eq!(err, NO_BASELINE, "nothing marked before the earliest run");
+        let err = what_changed_in(&state, None, "p2", &after, None).unwrap_err();
+        assert!(err.contains("is not a collection run of the open project"), "{err}");
+        {
+            let conn = state.db.lock().unwrap();
+            cdb::open_run(&conn, "col-plan", "p1", "192.0.2.1", true, None, "live").unwrap();
+            conn.execute("UPDATE collection_runs SET started_ms = ?1, status = 'finished' WHERE id = 'col-plan'", params![(T_AFTER + 60_000) as i64]).unwrap();
+        }
+        let err = what_changed_in(&state, None, "p1", "col-plan", None).unwrap_err();
+        assert!(err.contains("only planned its commands"), "{err}");
+
+        let (state, _, after) = with_runs(false);
+        assert_eq!(what_changed_in(&state, None, "p1", &after, None).unwrap_err(), NO_BASELINE);
     }
 
     /// Past its budget an answer keeps the most relevant and says how to

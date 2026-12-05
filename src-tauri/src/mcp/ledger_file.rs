@@ -10,7 +10,7 @@
 //! and signature. Nothing is added that the database does not hold, and
 //! bodies were through the gate before they were kept.
 //!
-//! **Checking it.** [`verify_text`] puts the file's lines into a database of
+//! **Checking it.** [`verify_loaded`] puts the file's lines into a database of
 //! its own in memory and runs the same checks the application runs on its
 //! own ledger ([`ledger::verify`], [`ledger_sign::verify`]) against the
 //! fingerprints given, and then checks each chain against the signed first
@@ -445,7 +445,14 @@ fn push_line(out: &mut String, value: &Value) {
 /// chain it holds against `pinned`: the chains its header names first, in
 /// that order, then any other a line names. An error names the line that
 /// could not be read.
+#[cfg(test)]
 pub fn verify_text(text: &str, pinned: &[String]) -> Result<AuditCheck, String> {
+    verify_loaded(text, pinned).map(|(check, _)| check)
+}
+
+/// The check, with the database in memory the file was read into, which
+/// the change records given are then looked for in.
+fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connection), String> {
     let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
     ledger::tables(&conn).map_err(|e| e.to_string())?;
     ledger_sign::tables(&conn).map_err(|e| e.to_string())?;
@@ -554,7 +561,97 @@ pub fn verify_text(text: &str, pinned: &[String]) -> Result<AuditCheck, String> 
         projects: header["projects"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().map(str::to_string)).collect(),
         contains_device_output: header["containsDeviceOutput"] == json!(true),
     });
-    Ok(AuditCheck { pinned: pinned.to_vec(), pinned_is_current: false, current_key, chains: checked, workspace })
+    Ok((AuditCheck { pinned: pinned.to_vec(), pinned_is_current: false, current_key, chains: checked, workspace }, conn))
+}
+
+/// The kind of record an export of a change record leaves on its project's
+/// chain, with the SHA-256 and length of the bytes handed over.
+pub const RECORD_EXPORTED: &str = "change.record_exported";
+
+/// A change-record export's record in the ledger whose hash and length are
+/// those of a file's bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRecord {
+    pub chain: String,
+    pub seq: i64,
+    pub at_ms: i64,
+    pub change: String,
+    pub format: String,
+    /// Whether the chain holding the record verifies.
+    pub chain_ok: bool,
+}
+
+/// What the ledger says of one exported change-record file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordFileCheck {
+    pub sha256: String,
+    pub length: usize,
+    /// Every export record with this hash and length, in chain order.
+    pub found: Vec<ExportRecord>,
+}
+
+impl RecordFileCheck {
+    /// The record that vouches for the file: one in a chain that verifies.
+    pub fn vouched(&self) -> Option<&ExportRecord> {
+        self.found.iter().find(|r| r.chain_ok)
+    }
+}
+
+/// Looks for `bytes` among the change-record exports the ledger of `conn`
+/// recorded, each marked with whether its chain holds in `check`. A record
+/// without its body (erased, or another workspace's) cannot be matched.
+fn find_record_export(conn: &Connection, check: &AuditCheck, bytes: &[u8]) -> rusqlite::Result<RecordFileCheck> {
+    let sha256 = ledger::sha256_hex(bytes);
+    let length = bytes.len();
+    let mut q = conn.prepare(
+        "SELECT l.chain, l.seq, l.at_ms, b.body FROM ledger l JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq \
+         WHERE l.kind = ?1 AND b.erased IS NULL ORDER BY l.chain, l.seq",
+    )?;
+    let rows = q.query_map(params![RECORD_EXPORTED], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (chain, seq, at_ms, body) = row?;
+        let Ok(b) = serde_json::from_str::<Value>(&body) else { continue };
+        if b["sha256"].as_str() != Some(sha256.as_str()) || b["length"].as_u64() != Some(length as u64) {
+            continue;
+        }
+        let chain_ok = check.chains.iter().any(|c| c.name == chain && c.ok);
+        let text = |k: &str| b[k].as_str().unwrap_or_default().to_string();
+        found.push(ExportRecord { chain, seq, at_ms, change: text("change"), format: text("format"), chain_ok });
+    }
+    Ok(RecordFileCheck { sha256, length, found })
+}
+
+/// What the ledger says of an exported change-record file, in words.
+pub fn describe_record_file(file: &str, r: &RecordFileCheck) -> String {
+    let when = super::audit_time;
+    if let Some(m) = r.vouched() {
+        return format!(
+            "{file}: matches the export of change {} as {}, record {} of {} at {}; the chain holding it verifies (SHA-256 {}, {} bytes)\n",
+            m.change,
+            m.format,
+            m.seq,
+            m.chain,
+            when(m.at_ms),
+            r.sha256,
+            r.length
+        );
+    }
+    if let Some(m) = r.found.first() {
+        return format!(
+            "{file}: NOT CONFIRMED: its hash is the one record {} of {} gives for the export of change {} at {}, but that chain does not verify, so the record cannot be trusted\n",
+            m.seq,
+            m.chain,
+            m.change,
+            when(m.at_ms)
+        );
+    }
+    format!(
+        "{file}: NOT CONFIRMED: matches no change-record export this ledger recorded (SHA-256 {}, {} bytes); it was not exported from here, or it was changed after it was\n",
+        r.sha256, r.length
+    )
 }
 
 /// The check put in words, a line or more per chain, for the command line.
@@ -682,17 +779,24 @@ fn problem_words(p: &Problem, holds_app_chain: bool) -> String {
     }
 }
 
-/// `--verify-audit <export.jsonl> [--key <fingerprint>]...`: reads the
-/// arguments after the program's name and returns the exit code: 0 when
-/// every chain holds, 1 when one does not or no key was pinned, 2 when the
-/// file or the arguments could not be read.
+/// `--verify-audit <export.jsonl> [--key <fingerprint>]...
+/// [--change-record <file>]...`: reads the arguments after the program's
+/// name and returns the exit code: 0 when every chain holds and every
+/// change-record file given matches an export record in a chain that
+/// verifies, 1 when one does not or no key was pinned, 2 when a file or
+/// the arguments could not be read.
 pub fn run_cli(args: &[String]) -> (i32, String) {
     let mut file = None;
     let mut keys = Vec::new();
+    let mut records = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--verify-audit" => file = it.next().cloned(),
+            "--change-record" => match it.next() {
+                Some(f) => records.push(f.clone()),
+                None => return (2, "--change-record needs the exported change record's file\n".into()),
+            },
             "--key" => match it.next().map(|k| (k, fingerprint_typed(k))) {
                 Some((_, Some(fp))) => keys.push(fp),
                 Some((k, None)) => return (2, format!("--key {k}: a key's fingerprint is 64 hexadecimal digits\n")),
@@ -701,15 +805,35 @@ pub fn run_cli(args: &[String]) -> (i32, String) {
             _ => {}
         }
     }
-    let Some(file) = file else { return (2, "usage: corelens-desktop-ai --verify-audit <export.jsonl> --key <fingerprint>\n".into()) };
+    let Some(file) = file else { return (2, "usage: corelens-desktop-ai --verify-audit <export.jsonl> --key <fingerprint> [--change-record <file>]\n".into()) };
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) => return (2, format!("{file} could not be read: {e}\n")),
     };
-    match verify_text(&text, &keys) {
-        Ok(check) => {
+    // Every file is read before anything is reported, so a path mistyped
+    // is not taken for a file that matches nothing.
+    let mut given = Vec::new();
+    for r in &records {
+        match std::fs::read(r) {
+            Ok(bytes) => given.push((r, bytes)),
+            Err(e) => return (2, format!("{r} could not be read: {e}\n")),
+        }
+    }
+    match verify_loaded(&text, &keys) {
+        Ok((check, conn)) => {
             let holds_app_chain = check.chains.iter().any(|c| c.name == APP_CHAIN);
-            (if check.ok() { 0 } else { 1 }, describe(&check, holds_app_chain))
+            let mut ok = check.ok();
+            let mut out = describe(&check, holds_app_chain);
+            for (name, bytes) in &given {
+                match find_record_export(&conn, &check, bytes) {
+                    Ok(found) => {
+                        ok &= found.vouched().is_some();
+                        out.push_str(&describe_record_file(name, &found));
+                    }
+                    Err(e) => return (2, format!("{file}: {e}\n")),
+                }
+            }
+            (if ok { 0 } else { 1 }, out)
         }
         Err(e) => (2, format!("{file}: {e}\n")),
     }
@@ -1076,6 +1200,30 @@ mod tests {
             assert!(both.ok(), "{both:?}");
         }
         assert!(check(&conn, &chains, Some(&format!("{fp}, abc"))).is_err());
+    }
+
+    #[test]
+    fn a_change_record_file_is_matched_against_the_export_records_and_one_unread_stops_the_check() {
+        let (state, fp) = signed();
+        let bytes = b"change record bytes".to_vec();
+        let body = json!({ "change": "c1", "format": "json", "sha256": ledger::sha256_hex(&bytes), "length": bytes.len() });
+        ledger::note(&state, &super::super::redact::Secrets::default(), Some("p1"), RECORD_EXPORTED, "test", body).unwrap();
+        let text = exported(&state);
+        let file = std::env::temp_dir().join(format!("corelens-record-file-{}", std::process::id()));
+        std::fs::write(&file, &bytes).unwrap();
+        let path = file.display().to_string();
+        let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(&format!("{path}: matches the export of change c1 as json, record 6 of project:p1 at ")), "{out}");
+        std::fs::write(&file, b"change record bytez").unwrap();
+        let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("NOT CONFIRMED: matches no change-record export"), "{out}");
+        let _ = std::fs::remove_file(&file);
+        let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
+        assert_eq!(code, 2, "a file that cannot be read is not reported as matching nothing: {out}");
+        let (code, _) = run_with(&text, &["--key", &fp, "--change-record"]);
+        assert_eq!(code, 2);
     }
 
     fn run_with(text: &str, extra: &[&str]) -> (i32, String) {

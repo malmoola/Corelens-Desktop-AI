@@ -272,6 +272,43 @@ fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
     )
 }
 
+/// The marks text is left with where a secret was taken out: the gate's,
+/// the gate's inside XML (escaped, so the reply is still XML), and the one
+/// a provider's key is shown as.
+const MARKS: [&str; 3] = [MARK, "&lt;removed-by-corelens&gt;", "<redacted>"];
+
+/// `text` cut to its first `max` characters, never inside a mark: a mark
+/// the cut would split is left out whole.
+///
+/// A cut belongs after the redaction, never before it: a secret cut in two
+/// is no longer the value or the shape the redaction knows it by, and its
+/// first part would go out.
+pub fn cut(text: &str, max: usize) -> String {
+    let Some((mut end, _)) = text.char_indices().nth(max) else { return text.to_string() };
+    for mark in MARKS {
+        if let Some((at, _)) = text.match_indices(mark).find(|(at, _)| *at < end && end < at + mark.len()) {
+            end = at;
+        }
+    }
+    text[..end].to_string()
+}
+
+/// `text` cut to its last `max` characters, never inside a mark: a mark
+/// the cut would split is left out whole.
+pub fn cut_tail(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let mut start = text.char_indices().nth(count - max).map_or(text.len(), |(at, _)| at);
+    for mark in MARKS {
+        if let Some((at, _)) = text.match_indices(mark).find(|(at, _)| *at < start && start < at + mark.len()) {
+            start = at + mark.len();
+        }
+    }
+    text[start..].to_string()
+}
+
 /// What the client is told when a result was withheld.
 pub const WITHHELD: &str = "This result was withheld: after removing passwords, keys and community strings it still looked \
 as if it contained one, so it was not sent. The engineer can see it in Corelens. Ask for something narrower \
@@ -280,6 +317,44 @@ as if it contained one, so it was not sent. The engineer can see it in Corelens.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_never_splits_a_mark_at_either_end() {
+        let text = format!("abc{MARK}def<redacted>gh");
+        let len = text.chars().count();
+        for max in 0..=len + 2 {
+            let head = cut(&text, max);
+            let tail = cut_tail(&text, max);
+            assert!(head.chars().count() <= max && tail.chars().count() <= max, "{max}: {head:?} {tail:?}");
+            assert!(text.starts_with(&head) && text.ends_with(&tail));
+            for part in [&head, &tail] {
+                let left = part.replace(MARK, "").replace("<redacted>", "");
+                assert!(!left.contains('<') && !left.contains('>'), "{max}: a part of a mark in {part:?}");
+            }
+        }
+        assert_eq!(cut(&text, 5), "abc");
+        assert_eq!(cut(&text, 3 + MARK.len()), format!("abc{MARK}"));
+        assert_eq!(cut_tail(&text, 4), "gh");
+        assert_eq!(cut(&text, len), text);
+        assert_eq!(cut("é€ü", 2), "é€", "by characters, not bytes");
+    }
+
+    /// The mark as the gate leaves it inside XML, escaped so the reply is
+    /// still XML: a cut never splits it either.
+    #[test]
+    fn a_cut_never_splits_the_mark_written_inside_xml() {
+        let clean = gate("<pre-shared-key>fixture-psk-value-0006</pre-shared-key> after", &Secrets::default()).expect("made safe");
+        let escaped = "&lt;removed-by-corelens&gt;";
+        assert!(clean.contains(escaped), "{clean}");
+        let text = format!("abc{clean}");
+        let at = text.find(escaped).unwrap();
+        for max in at..=at + escaped.len() {
+            for part in [cut(&text, max), cut_tail(&text, text.chars().count() - max)] {
+                let left = part.replace(escaped, "");
+                assert!(!left.contains("&lt;") && !left.contains("&l") && !left.contains("corelens&gt") && !left.contains("rem") && !left.ends_with('&'), "{max}: a part of a mark in {part:?}");
+            }
+        }
+    }
 
     fn secrets() -> Secrets {
         Secrets::new(vec!["fixture-pass-0001".into(), "fixture-enable-0002".into(), "fixture-community-3".into(), "xyz".into()])

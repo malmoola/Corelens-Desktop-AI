@@ -385,6 +385,11 @@ pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usi
         crate::workspaces::delete(&conn, &db::data_dir(), &id)?
     };
     sign_deleted(&state, &projects);
+    if projects.is_empty() {
+        // Bodies on the application's chain naming the workspace may have
+        // been erased even where it held no project.
+        crate::mcp::ledger_sign::checkpoint_logged(&state, crate::mcp::ledger::APP_CHAIN, "workspace deleted");
+    }
     Ok(projects.len())
 }
 
@@ -407,7 +412,7 @@ pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) 
 pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let out = crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())?;
+    let out = crate::mcp::forward::saving_local_only(|| crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref()))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     Ok(out)
@@ -419,7 +424,7 @@ pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, 
 pub fn move_project_to_workspace(app: tauri::AppHandle, state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    move_in(&state, &id, workspace_id)?;
+    crate::mcp::forward::saving_local_only(|| move_in(&state, &id, workspace_id))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Moved, &before, &after);
     Ok(())
@@ -1076,6 +1081,12 @@ mod export_tests {
     }
 
     #[test]
+    fn what_each_imported_icon_stands_for_is_kept_for_the_computer() {
+        assert!(super::SETTABLE.contains(&"iconClasses"));
+        assert!(!crate::db::is_project_key("iconClasses"));
+    }
+
+    #[test]
     fn the_welcome_is_remembered_for_the_computer_not_a_project() {
         assert!(super::SETTABLE.contains(&"welcomeSeen"));
         assert!(!crate::db::is_project_key("welcomeSeen"));
@@ -1225,7 +1236,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 46] = [
+const SETTABLE: [&str; 47] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",
@@ -1237,6 +1248,10 @@ const SETTABLE: [&str; 46] = [
     // which could otherwise have a project's files written anywhere.
     "sharedProjectsFolder",
     "iconLibraryDir",
+    // What each icon in that folder stands for — a device class per icon id,
+    // as one JSON object — chosen in the palette and kept on this computer,
+    // never written into the folder.
+    "iconClasses",
     "addressPreference",
     "scanSeed",
     "scanSubnets",

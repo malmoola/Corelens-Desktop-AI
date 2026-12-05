@@ -30,7 +30,7 @@ const CANVAS = [
   '.cv-resize-handle', '.cv-connector', '.cv-anchor', '.cv-waypoint', '.cv-marker', '.cv-ink',
   '.cv-guide', '.cv-callout', '.cv-minimap', '.cv-welcome', '.cv-comment-pin',
   '.cv-hop', '.cv-packet', '.cv-stack', '.cv-group', '.cv-page-grid', '.cv-dim',
-  '.cv-connection-snap',
+  '.cv-connection-snap', '.cv-diag',
 ];
 
 /** Every rule in the file, as a selector and the body that follows it. */

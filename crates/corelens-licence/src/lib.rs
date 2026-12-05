@@ -14,15 +14,21 @@
 //! re-serialised the same way to check it. The payload carries the format
 //! `version`, the licence `id`, the `customer`, the number of `seats`, the
 //! `issued` and `expiry` dates (`YYYY-MM-DD`, UTC, the licence runs to the end
-//! of its expiry date) and the `features` it grants.
+//! of its expiry date), the `features` it grants, and the `machine`: the
+//! request code of the one computer it was issued for ([`machine`]).
 //!
-//! Checking needs only the publisher's public key ([`publisher_key`]) and the
-//! date: no network, no clock other than the one passed in. Signing lives
+//! Format version 2 is the first with `machine`, and the only one read: a
+//! version 1 licence names no computer and is refused ([`Refusal::Unbound`]).
+//!
+//! Checking needs only the publisher's public key ([`publisher_key`]), this
+//! computer's code and the date: no network, no clock other than the one
+//! passed in. Signing lives
 //! behind the `issue` feature, which only the issuing tool turns on; the
 //! private key is never part of this crate.
 
 mod date;
 mod key;
+pub mod machine;
 
 use std::fmt;
 
@@ -34,12 +40,16 @@ use serde::{Deserialize, Serialize};
 pub use date::Date;
 pub use ed25519_dalek;
 pub use key::{parse_public_key, public_key_text, publisher_key, PUBLISHER_KEY};
+pub use machine::{MachineCode, Request};
 
 /// The `format` every licence file names.
 pub const FORMAT: &str = "corelens-licence";
 /// The payload version this build writes and reads. A licence of a later
-/// version is refused rather than half-read.
-pub const VERSION: u32 = 1;
+/// version is refused rather than half-read, and one of version 1, which is
+/// tied to no computer, is refused as such.
+pub const VERSION: u32 = 2;
+/// The first version, whose licences named no computer.
+pub const UNBOUND_VERSION: u32 = 1;
 
 /// The most seats one licence may grant.
 pub const MAX_SEATS: u32 = 100_000;
@@ -59,6 +69,9 @@ pub struct Licence {
     pub issued: Date,
     pub expiry: Date,
     pub features: Vec<String>,
+    /// The request code of the computer this licence is for, as
+    /// [`MachineCode`] writes it.
+    pub machine: String,
 }
 
 impl Licence {
@@ -72,6 +85,10 @@ impl Licence {
         }
         text_field("customer", &self.customer, MAX_CUSTOMER)?;
         text_field("licence id", &self.id, MAX_ID)?;
+        let code = MachineCode::parse(&self.machine).map_err(|e| format!("its computer's request code cannot be used: {e}"))?;
+        if code.to_string() != self.machine {
+            return Err(format!("its computer's request code is not written as {code}"));
+        }
         if self.seats == 0 {
             return Err("a licence grants at least one seat".into());
         }
@@ -117,6 +134,12 @@ impl Licence {
     pub fn has_feature(&self, name: &str) -> bool {
         self.features.iter().any(|f| f == name)
     }
+
+    /// The computer this licence is for. Its form is held by
+    /// [`Self::check_fields`], so a licence that was read has one.
+    pub fn machine_code(&self) -> Option<MachineCode> {
+        MachineCode::parse(&self.machine).ok()
+    }
 }
 
 fn text_field(what: &str, value: &str, max: usize) -> Result<(), String> {
@@ -151,6 +174,25 @@ pub enum Refusal {
     /// Genuine, and past its expiry date. The licence is kept so its holder
     /// can still be shown what it was.
     Expired { licence: Licence, days_ago: i64 },
+    /// Genuine, and issued for another computer than this one.
+    OtherComputer { licence: Licence },
+    /// Genuine, but of the first format, which ties a licence to no computer.
+    Unbound,
+}
+
+impl Refusal {
+    /// A short name for the reason, which the window says in its own words.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Refusal::Malformed(_) => "malformed",
+            Refusal::BadSignature => "signature",
+            Refusal::NewerFormat { .. } => "newer",
+            Refusal::Invalid(_) => "invalid",
+            Refusal::Expired { .. } => "expired",
+            Refusal::OtherComputer { .. } => "otherComputer",
+            Refusal::Unbound => "unbound",
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -174,6 +216,18 @@ impl fmt::Display for Refusal {
                 licence.expiry,
                 if *days_ago == 1 { "day" } else { "days" }
             ),
+            Refusal::OtherComputer { licence } => write!(
+                f,
+                "This licence ({}) was issued for another computer, whose request code is {}. A licence works \
+                 only on the computer it was issued for: send this computer's request code, shown in \
+                 Settings → Licence, to your supplier for a licence for this computer.",
+                licence.id, licence.machine
+            ),
+            Refusal::Unbound => f.write_str(
+                "This licence is not tied to a computer, and Corelens accepts only a licence issued for one \
+                 computer: send this computer's request code, shown in Settings → Licence, to your supplier \
+                 for a licence for this computer.",
+            ),
         }
     }
 }
@@ -191,12 +245,15 @@ struct Envelope {
 /// Largest licence file read; a real one is well under a kilobyte.
 const MAX_FILE: usize = 64 * 1024;
 
-/// Checks a licence file's text against `key` on `today`, offline.
+/// Checks a licence file's text against `key` for the computer `machine` on
+/// `today`, offline.
 ///
-/// Returns the licence when it is genuine, readable by this build, well formed
-/// and not past its expiry date; otherwise the reason it was refused.
-pub fn verify(file: &str, key: &VerifyingKey, today: Date) -> Result<Licence, Refusal> {
-    let licence = verify_signed(file, key)?;
+/// Returns the licence when it is genuine, readable by this build, well
+/// formed, issued for `machine` and not past its expiry date; otherwise the
+/// reason it was refused. A licence for another computer is refused as that
+/// whatever its date.
+pub fn verify(file: &str, key: &VerifyingKey, machine: &MachineCode, today: Date) -> Result<Licence, Refusal> {
+    let licence = verify_for(file, key, machine)?;
     if licence.is_expired(today) {
         let days_ago = -licence.days_left(today);
         return Err(Refusal::Expired { licence, days_ago });
@@ -205,7 +262,18 @@ pub fn verify(file: &str, key: &VerifyingKey, today: Date) -> Result<Licence, Re
 }
 
 /// Everything [`verify`] checks except the date: whether the file is a
-/// genuine, readable, well-formed licence.
+/// genuine, readable, well-formed licence for the computer `machine`.
+pub fn verify_for(file: &str, key: &VerifyingKey, machine: &MachineCode) -> Result<Licence, Refusal> {
+    let licence = verify_signed(file, key)?;
+    if licence.machine_code().as_ref() != Some(machine) {
+        return Err(Refusal::OtherComputer { licence });
+    }
+    Ok(licence)
+}
+
+/// Whether the file is a genuine, readable, well-formed licence, for
+/// whichever computer it names. The issuing tool reads back what it wrote
+/// with this; the application asks [`verify_for`] or [`verify`].
 pub fn verify_signed(file: &str, key: &VerifyingKey) -> Result<Licence, Refusal> {
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     if file.len() > MAX_FILE {
@@ -235,6 +303,9 @@ pub fn verify_signed(file: &str, key: &VerifyingKey) -> Result<Licence, Refusal>
         .ok_or_else(|| Refusal::Malformed("its payload names no format version".into()))?;
     if version > u64::from(VERSION) {
         return Err(Refusal::NewerFormat { version });
+    }
+    if version == u64::from(UNBOUND_VERSION) {
+        return Err(Refusal::Unbound);
     }
     if version < u64::from(VERSION) {
         return Err(Refusal::Malformed(format!("format version {version} does not exist")));

@@ -228,8 +228,9 @@ commands:
 
     /// An FTD answers the ASA catalog's fingerprint and is opened with the
     /// catalog's FTD session, its bare `>` prompt and no `enable`; an ASA,
-    /// or a run that started from a known OS, with the catalog's own. The
-    /// engines are never given the variants themselves.
+    /// or a run that started from a known OS, with the catalog's own. A
+    /// hint may name the FTD itself. The engines are never given the
+    /// variants themselves.
     #[test]
     fn an_ftd_is_opened_with_the_asa_catalog_s_ftd_session() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
@@ -243,6 +244,9 @@ commands:
         assert_eq!(spec["prompt_pattern"], r"^>\s?$");
         assert!(spec.get("privilege_levels").is_none_or(|l| l.as_object().is_some_and(|o| o.is_empty())) && spec.get("default_privilege").is_none_or(|d| d.is_null()));
         assert_eq!(spec["paging"]["answer_more"], true, "no paging command is sent to an FTD");
+        assert!(spec.get("on_open").is_none_or(|o| o.as_array().is_some_and(|a| a.is_empty())), "nothing is typed on an FTD before its commands");
+        let markers: Vec<&str> = spec["failed_when_contains"].as_array().unwrap().iter().filter_map(|m| m.as_str()).collect();
+        assert!(markers.contains(&"Invalid command:") && markers.contains(&"Syntax error:") && markers.contains(&"% Invalid input detected"), "{markers:?}");
         let (os, spec) = asa.session_spec_for("Cisco Adaptive Security Appliance Software Version 9.16(4)57\nHardware:   ASA5516");
         assert_eq!(os, "cisco_asa");
         assert_eq!(spec["default_privilege"], "privilege_exec");
@@ -252,7 +256,28 @@ commands:
         assert!(asa.answers_to("cisco_ftd") && asa.answers_to("cisco_asa") && !asa.answers_to("fortios"));
         assert_eq!(asa.session_spec_as("cisco_ftd").1["prompt_pattern"], r"^>\s?$");
         assert_eq!(asa.session_spec_as("cisco_asa").1["default_privilege"], "privilege_exec");
+        // A reply read without its session counts every form's refusals.
+        assert!(asa.refusal_markers().any(|m| m == "Invalid command:") && asa.refusal_markers().any(|m| m == "% Invalid input detected"));
         assert!(crate::load::problems(asa, None).is_empty(), "{:?}", crate::load::problems(asa, None));
+    }
+
+    /// A variant must name another OS, compile, and hold no variants itself.
+    #[test]
+    fn a_session_variant_is_checked_like_the_session() {
+        let base = |variant: &str| {
+            format!(
+                "vendor: V\nos: v_os\nname: V\nphase: 1\nsession:\n  prompt_pattern: '^x>$'\n  variants:\n{variant}\ncommands: []\n"
+            )
+        };
+        let ok = load_str(&base("    - {when: 'Other', os: v_other, session: {prompt_pattern: '^>$'}}")).unwrap();
+        assert!(crate::load::problems(&ok, None).is_empty(), "{:?}", crate::load::problems(&ok, None));
+        assert_eq!(ok.session_spec_for("an Other device").0, "v_other");
+        let same = load_str(&base("    - {when: 'Other', os: v_os, session: {}}")).unwrap();
+        assert!(crate::load::problems(&same, None).iter().any(|p| p.contains("names another OS")));
+        let bad = load_str(&base("    - {when: '(', os: v_other, session: {}}")).unwrap();
+        assert!(crate::load::problems(&bad, None).iter().any(|p| p.contains("does not compile")));
+        let nested = load_str(&base("    - {when: 'Other', os: v_other, session: {variants: [{when: 'x', os: v_x, session: {}}]}}")).unwrap();
+        assert!(crate::load::problems(&nested, None).iter().any(|p| p.contains("no variants of its own")));
     }
 
     #[test]

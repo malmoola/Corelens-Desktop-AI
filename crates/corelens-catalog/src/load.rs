@@ -290,8 +290,6 @@ mod tests {
         // fails here, and a closed one must be struck from this list.
         let known: BTreeSet<&str> = [
             "cisco_iosxr: nothing feeds policy_route", // ABF
-            "panos: nothing feeds fw_zone",            //
-            "panos: nothing feeds fw_object",          //
         ]
         .into_iter()
         .collect();

@@ -215,7 +215,7 @@ pub fn place_imported_project(
     };
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let placed = place_for(&state, &target, from.as_ref())?;
+    let placed = crate::mcp::forward::saving_local_only(|| place_for(&state, &target, from.as_ref()))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     Ok(placed)

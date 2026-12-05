@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { nodeForDrop, svgToDataUrl, type DropDeps } from './paletteDrop';
+import { iconArtwork, iconClassOf, nodeForDrop, parseIconClasses, svgToDataUrl, type DropDeps } from './paletteDrop';
+import { TIER_OF_TYPE, tiersFor } from './hierarchyLayout';
 import type { DeviceNodeData, NoteNodeData } from '../types/domain';
 import type { TopoNode } from '../state/store';
 
@@ -149,5 +150,63 @@ describe('svgToDataUrl', () => {
 
   it('does not throw on an icon with accented characters from the library', () => {
     expect(() => svgToDataUrl(LIBRARY[1]!.svg)).not.toThrow();
+  });
+});
+
+describe('a class given to an imported icon', () => {
+  // An invented shape, drawn here: a plain box.
+  const BOX = { id: 'plain-box', name: 'Plain box', category: 'Example', svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' };
+  const classed = { ...BOX, id: 'classed-box', meta: { class: 'router', licence: 'Example licence' } } as unknown as DropDeps['iconLibrary'][number];
+
+  it('drops the icon as that class, the person\'s choice over a manifest\'s', () => {
+    const plain = nodeForDrop('icon:plain-box', 0, 0, deps([BOX]));
+    expect((plain?.data as DeviceNodeData).deviceType).toBe('generic');
+    const chosen = nodeForDrop('icon:plain-box', 0, 0, { ...deps([BOX]), iconClasses: { 'plain-box': 'access-switch' } });
+    expect((chosen?.data as DeviceNodeData).deviceType).toBe('access-switch');
+    expect((chosen?.data as DeviceNodeData).imageDataUrl).toBe(svgToDataUrl(BOX.svg));
+    // A manifest's class stands until the person chooses another.
+    expect(iconClassOf('classed-box', classed, {})).toBe('router');
+    expect(iconClassOf('classed-box', classed, { 'classed-box': 'core-switch' })).toBe('core-switch');
+    // A stored value that is no device class is not a class.
+    expect(iconClassOf('plain-box', undefined, { 'plain-box': 'toaster' })).toBe('generic');
+  });
+
+  it('puts a device drawn with a classed icon in that class\'s tier', () => {
+    const dropped = nodeForDrop('icon:plain-box', 0, 0, { ...deps([BOX]), iconClasses: { 'plain-box': 'core-switch' } })!;
+    const d = dropped.data as DeviceNodeData;
+    // With nothing connected only its class can place it: in the tier of a
+    // built-in core switch, above an access switch.
+    const page = (type: DeviceNodeData['deviceType']) => [
+      { id: 'x', deviceType: type, width: 76, height: 76 },
+      { id: 'core', deviceType: 'core-switch' as const, width: 76, height: 76 },
+      { id: 'access', deviceType: 'access-switch' as const, width: 76, height: 76 },
+    ];
+    const tiers = tiersFor(page(d.deviceType), []);
+    expect(tiers.get('x')).toBe(tiers.get('core'));
+    expect(tiers.get('x')!).toBeLessThan(tiers.get('access')!);
+    // The same icon unclassed is generic, which has no tier of its own and,
+    // linked to nothing, goes below every typed device.
+    expect(TIER_OF_TYPE.generic).toBeUndefined();
+    const generic = tiersFor(page('generic'), []);
+    expect(generic.get('x')!).toBeGreaterThan(generic.get('access')!);
+  });
+
+  it('reads the stored classes, keeping only real device classes', () => {
+    expect(parseIconClasses(undefined)).toEqual({});
+    expect(parseIconClasses('not json')).toEqual({});
+    expect(parseIconClasses('[1,2]')).toEqual({});
+    expect(parseIconClasses(JSON.stringify({ a: 'router', b: 'toaster', c: 7 }))).toEqual({ a: 'router' });
+  });
+
+  it('gives a device everything of the icon\'s and nothing of the one before', () => {
+    expect(iconArtwork(classed)).toEqual({
+      imageDataUrl: svgToDataUrl(BOX.svg),
+      iconRef: 'classed-box',
+      ownArtwork: undefined,
+      stencilLicence: 'Example licence',
+    });
+    const own = iconArtwork({ ...BOX, own: true });
+    expect(own.ownArtwork).toBe(true);
+    expect('stencilLicence' in own && own.stencilLicence === undefined).toBe(true);
   });
 });

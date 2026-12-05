@@ -353,6 +353,19 @@ fn who(source: &Source) -> String {
     }
 }
 
+/// Whether `actor`, as the ledger names whoever proposed a change, is
+/// whoever proposed investigation `i`: the same assistant over the AI
+/// bridge, or the same chat model. The two name their proposer each their
+/// own way ([`who`] and [`Source::describe`]).
+pub fn proposed_by(i: &Investigation, actor: &str) -> bool {
+    let named = match i.source.as_str() {
+        "mcp" => i.proposer.strip_prefix("An assistant over the AI bridge (").and_then(|s| s.strip_suffix(')')).map(|c| if c == "client not named" { "an MCP client".to_string() } else { format!("{c} (MCP)") }),
+        "chat" => i.proposer.strip_prefix("The chat in Corelens (").and_then(|s| s.strip_suffix(')')).map(|pm| format!("Corelens chat ({pm})")),
+        _ => None,
+    };
+    named.as_deref() == Some(actor)
+}
+
 /// Withdraws a proposal whose call went away before a decision (the chat's
 /// Stop, or the chat leaving the project): nobody waits for it any more, it
 /// is recorded as withdrawn, and the window is told, so its dialog goes.
@@ -515,6 +528,10 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
             devices.push(d.label().to_string());
         }
     }
+    // Through the gate whole, then cut: a secret across the cut would
+    // otherwise be cut in two and its first part kept and shown.
+    let symptom = super::redact::gate(symptom, &super::vault_secrets(host.state)).map_err(|_| "propose_investigation: the symptom looked as if it held a password or a key; describe it without one.".to_string())?;
+    let symptom = super::redact::cut(&symptom, 500);
     let minutes = super::changes::timeout_minutes(host.state);
     let now = now_ms();
     Ok(Investigation {
@@ -522,7 +539,7 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
         project_id: project_id.into(),
         proposer: who(&host.source),
         source: host.source.kind().into(),
-        symptom: symptom.chars().take(500).collect(),
+        symptom,
         devices,
         budget,
         used: 0,
@@ -859,6 +876,38 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
 mod tests {
     use super::*;
 
+    /// An investigation and a change proposed by the same assistant are
+    /// known to be its, however each names it; another's are not.
+    #[test]
+    fn a_change_is_known_by_who_proposed_the_investigation() {
+        let sources = [Source::Mcp { client: Some("Example client".into()) }, Source::Mcp { client: None }, Source::Chat { provider: "ollama".into(), model: "m".into() }];
+        for s in &sources {
+            let mut i = inv(State::Approved, 0);
+            i.proposer = who(s);
+            i.source = s.kind().into();
+            for other in &sources {
+                assert_eq!(proposed_by(&i, &other.describe()), std::ptr::eq(s, other), "{} and {}", i.proposer, other.describe());
+            }
+            assert!(!proposed_by(&i, &Source::Operator.describe()) && !proposed_by(&i, &Source::Diagnose { run: "d1".into() }.describe()));
+        }
+    }
+
+    /// A symptom longer than what is kept, with the vault's login across
+    /// the place it is cut: cut first, its first part is no longer what the
+    /// gate knows it by, and it is kept and shown.
+    #[test]
+    fn a_symptom_cut_short_never_keeps_a_part_of_a_secret() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let emit = |_: &super::super::Activity| {};
+        let emit_change = |_: &super::super::changes::Change| {};
+        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Mcp { client: Some("asker".into()) }, app: None };
+        let password = crate::mcp::fake_device::PASSWORD;
+        let symptom = format!("{}{password} is what the login uses", "s".repeat(490));
+        let inv = proposal(&host, "p1", &serde_json::json!({ "symptom": symptom, "devices": ["SW1"], "budget": 3 })).unwrap();
+        assert!(!inv.symptom.contains("correct-ho"), "{}", &inv.symptom[480..]);
+        assert!(inv.symptom.chars().count() <= 500 && !inv.symptom.replace(super::super::redact::MARK, "").contains('<'));
+    }
+
     fn inv(state: State, last_used_ms: i64) -> Investigation {
         Investigation {
             id: "i1".into(),
@@ -895,7 +944,7 @@ mod tests {
     /// ones, each cut before its test module, and this file cut before its
     /// test-only fixture as well.
     fn shipped_sources() -> Vec<(String, String)> {
-        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs"];
+        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs", "phase6_tests.rs"];
         // Every file under these is compiled only into test builds.
         const TEST_DIRS: &[&str] = &["live_tests"];
         let mut out = Vec::new();

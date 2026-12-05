@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.23.1"
+version = "2.24.0"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
@@ -23,12 +23,17 @@ corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
 corelens-intent = { path = "../crates/corelens-intent" }
 corelens-impact = { path = "../crates/corelens-impact" }
+# A firewall's policy translated for another vendor, for review only.
+corelens-policy = { path = "../crates/corelens-policy" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
 corelens-query = { path = "../crates/corelens-query" }
 corelens-macos = { path = "../crates/corelens-macos" }
 # The licence file, checked offline against the publisher's public key.
 corelens-licence = { path = "../crates/corelens-licence" }
+# The operating system's identifier for this installation, which the
+# licence's request code is a hash of.
+corelens-machine = { path = "../crates/corelens-machine" }
 # The trial markers' integrity tags.
 hmac = "0.12"
 # The trial markers' tags, the ledger's hash chain, and evidence handles,
@@ -60,6 +65,9 @@ resvg = { version = "0.45.1", default-features = false, features = ["raster-imag
 # Already resolved through zip; named directly to open a compressed draw.io
 # page.
 flate2 = "1"
+# A metafile drawn by Windows is kept as a PNG (metafile.rs). A version
+# already in the tree.
+png = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 open = "5"
 roxmltree = "0.20"
@@ -81,6 +89,12 @@ regex = "1"
 # feature to turn on: the App Store edition is built without that plugin,
 # and an AI provider behind the Mac's proxy would then not be reached.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
+# Forwarding the ledger to the person's syslog server over TLS: the same
+# rustls and aws-lc-rs the rest of the workspace uses, and the system's
+# trusted certificates through the verifier reqwest already resolves.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+rustls-pki-types = "1"
 # A provider's API key is read from the clipboard here, in Rust, and the
 # clipboard cleared — so the key never passes through the page. Text only.
 arboard = { version = "3", default-features = false }
@@ -97,6 +111,9 @@ libc = "0.2"
 # The message box a crash shows where a release build has no console. The
 # same version and feature the dialog plugin already uses.
 rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
+# Windows' own metafile player (metafile.rs): a Visio master kept as EMF or
+# WMF is drawn by GDI into a picture. A version already in the tree.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange"] }
 
 [features]
 default = ["custom-protocol", "updater"]
@@ -117,13 +134,12 @@ tempfile = "3"
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.
 corelens-sim = { path = "../crates/corelens-sim" }
-# A firewall's policy written for another vendor, held to the gate.
-corelens-policy = { path = "../crates/corelens-policy" }
 # The fake device the AI tools are tested against.
 russh = "0.65"
 rand = "0.10"
-# For the test that the app's TLS stack has exactly one crypto provider.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+# A local syslog server over TLS, with throwaway certificates made at test
+# time, so no private key is ever committed.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Arbitrary input for the IPC contract tests.
 proptest = "1"
 # Already resolved transitively through usvg (pdf.rs); pinned as a direct

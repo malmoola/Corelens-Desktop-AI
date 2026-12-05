@@ -4,8 +4,11 @@
 // read-only are a short notice on the start screen and in the top bar that
 // opens Settings → Licence, which also says what read-only keeps and stops.
 // About says the state as well, for every state; the App Store's copy says
-// once where it came from and is asked for nothing. The state itself is worked out in Rust; the stub
-// stands in for it. Invented customers and licence ids only.
+// once where it came from and is asked for nothing. This computer's request
+// code is shown to copy or save as a request file, and a licence for another
+// computer is refused with that reason. The state itself is worked out in
+// Rust; the stub stands in for it. Invented customers, licence ids and
+// request codes only.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -23,25 +26,32 @@ const project = {
   document: { nodes: [], edges: [], probes: [], canvas: {} },
 };
 
-const blank = { readOnly: false, daysLeft: null, trialEnds: null, customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, clockBack: false, edition: "direct" };
+// An invented request code, written the way the backend writes one.
+const CODE = "0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-23";
+const blank = { readOnly: false, daysLeft: null, trialEnds: null, customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, problemKind: null, problemExpiry: null, requestCode: CODE, machineProblem: null, clockBack: false, edition: "direct" };
+const ELSEWHERE = "This licence (LIC-EXAMPLE-9) was issued for another computer, whose request code is 1ZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZ.";
 const VIEWS = {
   trial: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17" },
   over: { ...blank, state: "trialOver", readOnly: true, trialEnds: "2026-12-17", problem: "This licence's signature does not match: the file was changed after it was issued, or it was not issued for this program." },
   expiring: { ...blank, state: "expiring", daysLeft: 6, customer: "Example Co", licenceId: "LIC-EXAMPLE-1", expiry: "2027-01-10", seats: 3, features: ["ai"] },
   licensed: { ...blank, state: "licensed", daysLeft: 300, customer: "Example Co", licenceId: "LIC-EXAMPLE-2", expiry: "2027-12-31", seats: 5, features: ["ai", "collection"] },
   expired: { ...blank, state: "expired", readOnly: true, daysLeft: 0, customer: "Example Co", licenceId: "LIC-EXAMPLE-3", expiry: "2026-11-30", seats: 2, features: [] },
-  store: { ...blank, state: "notRequired", edition: "store" },
+  store: { ...blank, state: "notRequired", edition: "store", requestCode: null },
+  elsewhere: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", problem: ELSEWHERE, problemKind: "otherComputer" },
+  noMachine: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", requestCode: null, machineProblem: "Corelens could not read this computer's identifier, so it cannot make a request code or check a licence against this computer. /etc/machine-id is empty. Running systemd-machine-id-setup as root, or dbus-uuidgen --ensure where there is no systemd, writes one." },
 };
 
 const browser = await chromium.launch();
 
 /** A fresh page whose backend reports `view`; Load licence… answers with
- *  `loads` (a view, or a string it is refused with). */
+ *  `loads` (a view, or a string or a reason it is refused with). */
 const open = async (view, loads = null, width = 1500) => {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   await page.addInitScript(({ p, view, loads }) => {
     window.__calls = [];
     window.__listeners = {};
+    window.__copied = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (text) => { window.__copied.push(text); return Promise.resolve(); } } });
     let next = 1;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
@@ -56,7 +66,8 @@ const open = async (view, loads = null, width = 1500) => {
         if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
         if (cmd === "app_info") return Promise.resolve({ version: "2.22.16", dataDir: "/nowhere", documentVersion: 1, edition: view.edition });
         if (cmd === "licence_status") return Promise.resolve(view);
-        if (cmd === "licence_load") return typeof loads === "string" ? Promise.reject(loads) : Promise.resolve(loads);
+        if (cmd === "licence_load") return typeof loads === "string" || loads?.kind ? Promise.reject(loads) : Promise.resolve(loads);
+        if (cmd === "licence_save_request") return Promise.resolve("/home/example/corelens-licence-request.json");
         return Promise.resolve([]);
       },
     };
@@ -127,6 +138,78 @@ const openSettings = async (page) => {
   check("a refused licence is said with the reason", (await said.textContent())?.startsWith("That licence was not loaded: This licence's signature does not match"), await said.textContent());
   check("as an alert", (await said.getAttribute("role")) === "alert");
   check("and the state is unchanged", (await page.locator('[data-field="licence-state"]').getAttribute("data-state")) === "trialOver");
+  await page.close();
+}
+
+// ------------------------------------------------------------ this computer's request code
+{
+  const page = await open(VIEWS.trial);
+  await openSettings(page);
+  const code = page.locator('[data-field="licence-request-code"]');
+  check("Settings → Licence shows this computer's request code", (await code.textContent())?.trim() === CODE, await code.textContent());
+  const request = await page.locator('[data-field="licence-request"]').innerText();
+  check("with what to do with it", /This computer’s request code/.test(request) && /Send this code to your supplier to get a licence for this computer/.test(request), request);
+  check("and that it reveals nothing and is never sent by Corelens", /one-way hash/.test(request) && /never sends it anywhere/.test(request), request);
+  await page.locator('[data-action="licence-request-copy"]').click();
+  await page.waitForTimeout(200);
+  check("Copy puts the code on the clipboard", (await page.evaluate(() => window.__copied)).join() === CODE);
+  check("and says so", (await page.locator('[data-field="licence-request-said"]').textContent())?.trim() === "Request code copied.");
+  await page.locator('[data-field="licence-request-label"]').fill("Office laptop");
+  await page.locator('[data-action="licence-request-save"]').click();
+  await page.waitForTimeout(300);
+  const saves = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "licence_save_request").map((c) => c.args));
+  check("Save request file… asks the backend with the label, and nothing else", saves.length === 1 && JSON.stringify(saves[0]) === JSON.stringify({ label: "Office laptop" }), JSON.stringify(saves));
+  check("and says where it was saved", (await page.locator('[data-field="licence-request-said"]').textContent())?.includes("Request file saved to /home/example/corelens-licence-request.json."));
+  await page.close();
+}
+
+// ------------------------------------------------------------ no identifier: no request code
+{
+  const page = await open(VIEWS.noMachine);
+  await openSettings(page);
+  check("without the computer's identifier no request code is shown", await page.locator('[data-field="licence-request-code"]').count() === 0);
+  check("nor anything to copy or save", await page.locator('[data-action="licence-request-copy"], [data-action="licence-request-save"]').count() === 0);
+  const said = await page.locator('[data-field="licence-request-problem"]').textContent();
+  check("and it says why, plainly", /cannot make a request code/.test(said ?? "") && /\/etc\/machine-id is empty/.test(said ?? ""), said);
+  check("once, not twice over", (said ?? "").match(/request code/g)?.length === 1, said);
+  check("and what to do: how the system makes one, or the supplier", /systemd-machine-id-setup/.test(said ?? "") && /contact your supplier/.test(said ?? ""), said);
+  check("while the trial goes on", (await page.locator('[data-field="licence-state"]').getAttribute("data-state")) === "trial");
+  await page.close();
+}
+
+// ------------------------------------------------------------ a licence for another computer
+{
+  const page = await open(VIEWS.trial, { kind: "otherComputer", message: ELSEWHERE, expiry: null });
+  await openSettings(page);
+  await page.locator('[data-action="licence-load"]').click();
+  await page.waitForTimeout(400);
+  const said = page.locator('[data-field="licence-said"]');
+  check("loading a licence for another computer says that is why", /^That licence was not loaded: This licence was issued for another computer\./.test((await said.textContent()) ?? ""), await said.textContent());
+  check("and what to do", (await said.textContent())?.includes("send this computer’s request code to your supplier"));
+  check("as an alert, with the state unchanged", (await said.getAttribute("role")) === "alert" && (await page.locator('[data-field="licence-state"]').getAttribute("data-state")) === "trial");
+  await page.close();
+}
+{
+  const page = await open(VIEWS.elsewhere);
+  await openSettings(page);
+  const problem = page.locator('[data-field="licence-problem"]');
+  check("a kept licence for another computer is said in the page's words", (await problem.textContent())?.startsWith("The licence file in the data folder is not being used: This licence was issued for another computer.") && (await problem.getAttribute("data-kind")) === "otherComputer", await problem.textContent());
+  await page.close();
+}
+{
+  const page = await open(VIEWS.trial, { kind: "unbound", message: "x", expiry: null });
+  await openSettings(page);
+  await page.locator('[data-action="licence-load"]').click();
+  await page.waitForTimeout(400);
+  check("a licence tied to no computer is refused as such", (await page.locator('[data-field="licence-said"]').textContent())?.includes("not tied to a computer"));
+  await page.close();
+}
+{
+  const page = await open(VIEWS.trial, { kind: "expired", message: "x", expiry: "2026-11-30" });
+  await openSettings(page);
+  await page.locator('[data-action="licence-load"]').click();
+  await page.waitForTimeout(400);
+  check("an expired licence is refused with its date", (await page.locator('[data-field="licence-said"]').textContent())?.trim() === "That licence was not loaded: This licence expired on 2026-11-30.");
   await page.close();
 }
 
@@ -254,6 +337,7 @@ for (const [name, [said, state]] of Object.entries(ABOUT)) {
   await openSettings(page);
   check("its Settings says no licence file is needed", (await page.locator('[data-field="licence-state"]').textContent())?.includes("No licence file is needed."));
   check("and offers no Load licence…", await page.locator('[data-action="licence-load"]').count() === 0);
+  check("nor a request code", await page.locator('[data-field="licence-request"]').count() === 0);
   check("nor what read-only means, which it never is", await page.locator('[data-field="licence-read-only-means"]').count() === 0);
   await page.close();
 }

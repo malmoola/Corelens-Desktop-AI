@@ -97,6 +97,7 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-intent/Cargo.toml',
       'crates/corelens-licence/Cargo.toml',
       'crates/corelens-licence-issuer/Cargo.toml',
+      'crates/corelens-machine/Cargo.toml',
     ]) {
       // Where the releases are is an address, not a statement of who made
       // the app: the account in it is left out of the search.
@@ -213,6 +214,27 @@ describe('what Corelens says its own licence is', () => {
     expect(policy).toMatch(/stays in the system's keychain/);
     expect(policy).toMatch(/so that reinstalling does not start a new trial/);
     expect(policy).toMatch(/Keychain Access on a Mac or Credential Manager on Windows/);
+  });
+
+  // What a request code is made from differs by system, and so does what
+  // keeps it or changes it. The policy, the guide and the page say which,
+  // and the limits an offline check has are written down where the check is.
+  it('says what the request code is read from on each system and what moves it', () => {
+    const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
+    // A Mac's value is its hardware UUID, which a reinstall keeps; it is
+    // not an identifier the system keeps for its installation.
+    expect(policy).not.toMatch(/identifier the operating system keeps for its own installation \(`MachineGuid` on Windows, `IOPlatformUUID` on a Mac/);
+    expect(policy).toMatch(/`IOPlatformUUID`, the Mac's hardware UUID, which stays the same when macOS is reinstalled/);
+    expect(policy).toMatch(/system UUID from the computer's firmware/);
+    const guide = read('docs/USER_GUIDE.md').replace(/\s+/g, ' ');
+    expect(guide).not.toMatch(/A new or rebuilt computer needs a new licence/);
+    expect(guide).toMatch(/A Mac keeps its request code when macOS is reinstalled or the Mac is erased/);
+    expect(guide).toMatch(/On Linux the code comes from `\/etc\/machine-id`/);
+    const hint = aboutLines().find((l) => l.includes(`'licence.request.hint'`)) ?? '';
+    expect(hint).not.toMatch(/a new or rebuilt computer needs a new licence/);
+    const gate = read('src-tauri/src/licence/mod.rs').replace(/\/\/!\s*/g, '').replace(/\s+/g, ' ');
+    expect(gate).toMatch(/root can write another computer's `machine-id`/);
+    expect(gate).toMatch(/a Mac sold after it was erased keeps its code/);
   });
 
   it('reserves copying, passing on, selling, modifying and reverse engineering', () => {
@@ -385,10 +407,65 @@ describe('what Corelens is allowed to ship', () => {
       .map((line) => line.split('|')[3]!.trim());
     expect(rows.length).toBeGreaterThan(100);
 
+    // GCC's runtime libraries are the one GPL allowed, and only with the
+    // runtime library exception written into their licence.
+    const gccRuntime = /^GPL-3\.0-or-later WITH GCC-exception-3\.1$/;
     const blocking = rows.filter(
-      (l) => /\b(AGPL|SSPL|OSL|EUPL|CPAL)\b/i.test(l) || (/\bGPL-[23]/i.test(l) && !/ OR /i.test(l)),
+      (l) => /\b(AGPL|SSPL|OSL|EUPL|CPAL)\b/i.test(l) || (/\bGPL-[23]/i.test(l) && !/ OR /i.test(l) && !gccRuntime.test(l)),
     );
     expect(blocking).toEqual([]);
+    expect(notices).toContain('GCC RUNTIME LIBRARY EXCEPTION');
+  });
+
+  it('credits the Visio converter the Windows installer carries, with its source', () => {
+    const packages = JSON.parse(read('scripts/visio/packages.json')) as {
+      packages: { name: string; version: string; licence: string; source: string; take: string[] }[];
+    };
+    expect(packages.packages.length).toBeGreaterThan(5);
+    for (const p of packages.packages) {
+      const row = notices.split('\n').find((l) => l.startsWith(`| ${p.name} (Visio converter) | ${p.version} |`));
+      expect(row, p.name).toBeDefined();
+      expect(row).toContain(p.licence);
+      expect(row).toContain(p.source);
+      for (const t of p.take) expect(row).toContain(t.split('/').pop());
+    }
+    // The MPL's source offer names the exact source of each version.
+    expect(notices).toMatch(/- \*\*libvisio \(Visio converter\) 0\.1\.12-1\*\* — https:\/\/repo\.msys2\.org\/mingw\/sources\/mingw-w64-libvisio-0\.1\.12-1\.src\.tar\.zst/);
+    // And the LGPL library is said to be replaceable where it is installed.
+    expect(notices).toContain('in the `visio` folder of the installation directory on Windows');
+    for (const text of ['Mozilla Public License Version 2.0', 'UNICODE LICENSE V3', 'GNU LESSER GENERAL PUBLIC LICENSE', 'Jean-loup Gailly', 'Daniel Veillard', 'mingw-w64 project']) {
+      expect(notices, text).toContain(text);
+    }
+  });
+
+  it('points the EPL components at their exact Source Code, not at a package of compiled files', () => {
+    const section = notices.split('## Eclipse Public License 2.0 components')[1]?.split('\n## ')[0] ?? '';
+    expect(section).not.toBe('');
+    const elk = (JSON.parse(read('package-lock.json')) as { packages: Record<string, { version: string }> }).packages['node_modules/elkjs']!.version;
+    const entry = section.split('\n').find((l) => l.startsWith(`- **elkjs ${elk}**`));
+    expect(entry).toBeDefined();
+    // The npm package holds only what was compiled from Java; the source is
+    // the elkjs build at its tag and the Eclipse Layout Kernel it compiles.
+    expect(entry).not.toMatch(/npmjs\.com/);
+    expect(entry).toContain(`https://github.com/kieler/elkjs/tree/${elk}`);
+    expect(entry).toMatch(/https:\/\/github\.com\/eclipse-elk\/elk\/tree\/v\d+\.\d+\.\d+/);
+    expect(section).not.toMatch(/https:\/\/github\.com\/kieler\/elkjs(?!\/tree\/)/);
+  });
+
+  it('says how the EPL files reach the application as the build does it', () => {
+    const section = notices.split('## Eclipse Public License 2.0 components')[1]?.split('\n## ')[0] ?? '';
+    // The worker is copied byte for byte; the interface is bundled and
+    // re-minified into a chunk of the application's script.
+    expect(section).toMatch(/`elk-worker\.min\.js`[^.]*unmodified/);
+    expect(section).toMatch(/`elk-api\.js`[^.]*re-minified/);
+    expect(section).not.toMatch(/compiled into the application/);
+    expect(section).not.toMatch(/distributes these files unmodified/);
+  });
+
+  it('says what is taken from a choice of licences without naming one licence for all', () => {
+    const choices = notices.split('## Components offering a choice of licence')[1]?.split('\n## ')[0] ?? '';
+    expect(choices).not.toBe('');
+    expect(choices).not.toMatch(/otherwise\s+the\s+file-level\s+copyleft\s+EPL-2\.0/);
   });
 
   it('names the MPL components and where their source is', () => {

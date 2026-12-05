@@ -125,9 +125,9 @@ impl Platform {
     }
 
     /// The pager's marker after a page, given the lines on screen (`from`
-    /// to `to`, counted from 1) and the reply's whole length. Written from each vendor's documentation
-    /// and the patterns netmiko and scrapli match; not checked against a
-    /// device.
+    /// to `to`, counted from 1) and the reply's whole length. Written from
+    /// each vendor's documentation and the patterns netmiko and scrapli
+    /// match; not checked against a device.
     pub fn more(self, from: usize, to: usize, total: usize) -> String {
         use Platform::*;
         match self {

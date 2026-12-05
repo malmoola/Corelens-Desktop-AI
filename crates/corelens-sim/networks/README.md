@@ -301,7 +301,7 @@ The campus has four:
 ## Serving one by hand
 
 ```
-cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --port 2222 [--scenario <name>]
+cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --port 2222 [--scenario <name>] [--paging]
 cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --list
 
 CORELENS_LAB_SSH_PORT=2222 CORELENS_LAB_PASSWORD=not-a-real-password \

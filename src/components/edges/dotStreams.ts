@@ -55,6 +55,19 @@ export function dotStreams(): ReadonlyMap<string, MeasuredStream> {
   return streams;
 }
 
+/** Links whose own dots are not drawn while something else is drawn on
+ *  them: a diagnosed path carries its own stream along each of its links. */
+let muted: ReadonlySet<string> = new Set();
+
+export function setMutedDots(ids: ReadonlySet<string>): void {
+  muted = ids;
+  for (const l of listeners) l();
+}
+
+export function mutedDots(): ReadonlySet<string> {
+  return muted;
+}
+
 export function subscribeDots(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -88,4 +101,5 @@ export function pointAlong(s: MeasuredStream, fraction: number, out: { x: number
 /** Test seam: the register is module state. */
 export function resetDots(): void {
   streams.clear();
+  muted = new Set();
 }

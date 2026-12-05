@@ -73,6 +73,13 @@ export function changeIdOf(result: string): string | null {
   return m?.[1] ?? null;
 }
 
+/** The run a `run_diagnostic` result is the report of: its header line
+ *  ends `· run d…`. */
+export function diagnosisIdOf(result: string): string | null {
+  const m = /· run (d[0-9a-z]+)\s*$/m.exec(result);
+  return m?.[1] ?? null;
+}
+
 function toolItem(id: string, name: string, args: Record<string, unknown>): ChatItem {
   const { target, command } = describeCall(args);
   return { kind: 'tool', id, name, target, command, result: null, isError: false, table: null, changeId: null };

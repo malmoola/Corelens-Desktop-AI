@@ -34,14 +34,39 @@ pub struct Campus {
     pub net: Network,
     pub catalog: Catalog,
     pub options: RunOptions,
+    /// Every shipped catalog, for a network with more than Cisco IOS in it.
+    pub catalogs: Vec<Catalog>,
 }
 
 impl Campus {
     pub fn new() -> Campus {
         let net = Network::load(repo().join("crates/corelens-sim/networks/campus")).unwrap();
-        let catalog = load_dir(&repo().join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let catalog = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap().clone();
         let options = RunOptions { engine: Some(Arc::new(Engine::new(repo().join("resources/templates/ntc")))), ..RunOptions::default() };
-        Campus { net, catalog, options }
+        Campus { net, catalog, options, catalogs }
+    }
+
+    /// Another of the simulated networks, read the same way.
+    pub fn network(name: &str) -> Campus {
+        let mut c = Campus::new();
+        c.net = Network::load(repo().join("crates/corelens-sim/networks").join(name)).unwrap();
+        c
+    }
+
+    /// The catalog a device of the network is collected with.
+    fn catalog_of(&self, platform: corelens_sim::platform::Platform) -> &Catalog {
+        use corelens_sim::platform::Platform;
+        let os = match platform {
+            Platform::CiscoIos => return &self.catalog,
+            Platform::CiscoNxos => "cisco_nxos",
+            Platform::CiscoAsa | Platform::CiscoFtd => "cisco_asa",
+            Platform::Fortios => "fortios",
+            Platform::Panos => "panos",
+            Platform::AristaEos => "arista_eos",
+            Platform::Junos => "juniper_junos",
+        };
+        self.catalogs.iter().find(|c| c.os == os).unwrap()
     }
 
     /// The network as a collection run reads it: every device's rows, cited
@@ -53,13 +78,14 @@ impl Campus {
 
     /// The run, and the devices as the topology and path builders take them.
     pub fn read(&self, net: &Network) -> (Run, Vec<DeviceIn>) {
-        let feeds: BTreeSet<String> = self.catalog.commands.iter().flat_map(|c| c.feeds.iter().cloned()).collect();
         let mut devices = Vec::new();
         let mut inputs = Vec::new();
         for (i, d) in net.devices.iter().enumerate() {
+            let catalog = self.catalog_of(d.spec.platform);
+            let feeds: BTreeSet<String> = catalog.commands.iter().flat_map(|c| c.feeds.iter().cloned()).collect();
             let at = RAN_AT + i as i64 * 1000;
             let reply = |cmd: &str| d.replies.get(&slug(cmd)).cloned();
-            let run = device_run_from_replies(&self.catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &self.options, at as u64);
+            let run = device_run_from_replies(catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &self.options, at as u64);
             let mut stored = Vec::new();
             for r in run.results.iter().filter(|r| r.outcome.status == "ok") {
                 let cite = Cite { device: d.spec.name.clone(), command: r.step.cmd.clone(), ran_at: r.outcome.finished_ms as i64 };

@@ -84,6 +84,25 @@ describe('the Visio export sends what the screen draws', () => {
     expect(sent.route).toBe('step');
   });
 
+  it('glues a link to the edge of the box Visio draws a drawn shape as', () => {
+    // Visio draws every page shape as its box, a diamond and a circle too, so
+    // a link's ends are on that box, not on the outline the canvas has.
+    const onEdge = (p: [number, number], b: { x: number; y: number; w: number; h: number }) =>
+      p[0] >= b.x - 0.01 && p[0] <= b.x + b.w + 0.01 && p[1] >= b.y - 0.01 && p[1] <= b.y + b.h + 0.01 &&
+      Math.min(Math.abs(p[0] - b.x), Math.abs(p[0] - b.x - b.w), Math.abs(p[1] - b.y), Math.abs(p[1] - b.y - b.h)) <= 0.01;
+    const shape = (id: string, deviceType: string, x: number, y: number) =>
+      ({ ...device(id, x, y, { deviceType }), width: 168, height: 92 }) as TopoNode;
+    const diamond = shape('d', 'diamond', 0, 0);
+    const box = shape('r', 'rectangle', 0, 300);
+    const down = visioExport('Lab', [pageOf([diamond, box], [link('dr', 'd', 'r', { pathType: 'straight' })])]).pages[0]!.links[0]!;
+    expect(onEdge(down.sourcePoint!, { x: 0, y: 0, w: 168, h: 92 })).toBe(true);
+    expect(onEdge(down.targetPoint!, { x: 0, y: 300, w: 168, h: 92 })).toBe(true);
+    const circle = shape('c', 'circle', 0, 0);
+    const far = shape('f', 'rectangle', 400, 400);
+    const slant = visioExport('Lab', [pageOf([circle, far], [link('cf', 'c', 'f', { pathType: 'straight' })])]).pages[0]!.links[0]!;
+    expect(onEdge(slant.sourcePoint!, { x: 0, y: 0, w: 168, h: 92 })).toBe(true);
+  });
+
   it('sends every run along the path the drawing export draws', () => {
     const a = device('a', 0, 0);
     const b = device('b', 500, 320);
@@ -187,7 +206,8 @@ describe('the Visio export sends what the screen draws', () => {
     expect(page.zones).toHaveLength(1);
     expect(page.zones![0]).toMatchObject({ x: -40, y: -40, width: 600, height: 400 });
     expect(page.zones![0]!.name).toContain('Server room');
-    expect(page.notes).toEqual([{ text: 'Change window\nSaturday 02:00', x: 300, y: 300, width: 160, height: 60 }]);
+    // A note's text goes at the size it is written at.
+    expect(page.notes).toEqual([{ text: 'Change window\nSaturday 02:00', x: 300, y: 300, width: 160, height: 60, font: { size: 12 } }]);
     expect(page.shapes.map((s) => s.id)).toEqual(['a']);
   });
 
@@ -247,6 +267,42 @@ describe('the Visio export sends what the screen draws', () => {
     const a = device('a', 0, 0);
     const b = device('b', 400, 300);
     const out = visioExport('Lab', [pageOf([a, b], [link('ab', 'a', 'b')])]);
+    expect(visioDrawing(out)).toEqual(JSON.parse(JSON.stringify(out)));
+  });
+});
+
+describe('a styled name in Visio', () => {
+  it('goes with its face, size, weight, slant and colour, and an unstyled one with none', () => {
+    const styled = device('a', 0, 0, { label: 'CORE-1', labelStyle: { font: 'serif', size: 20, bold: true, italic: true, color: '#112233', background: '#ffffff' } });
+    const plain = device('b', 300, 0, { label: 'CORE-2' });
+    const shapes = visioExport('Lab', [pageOf([styled, plain], [])]).pages[0]!.shapes;
+    expect(shapes.find((x) => x.id === 'a')!.font).toEqual({ face: 'Times New Roman', size: 20, bold: true, italic: true, color: '#112233' });
+    expect(shapes.find((x) => x.id === 'b')!.font).toBeUndefined();
+  });
+
+  it('leaves a note drawn at the size every note is made at to the drawing’s default, as it always was', () => {
+    const memo = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { body: 'Window', variant: 'plain', fontSize: 13, locked: false } } as TopoNode;
+    expect(visioExport('Lab', [pageOf([memo], [])]).pages[0]!.notes![0]!.font).toBeUndefined();
+  });
+
+  it('sends a note in its face', () => {
+    const memo = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { body: 'Window', variant: 'plain', fontSize: 16, font: 'mono', textColor: '#aa0000', locked: false } } as TopoNode;
+    expect(visioExport('Lab', [pageOf([memo], [])]).pages[0]!.notes![0]!.font).toEqual({ face: 'Consolas', size: 16, color: '#aa0000' });
+  });
+});
+
+describe('a styled link label in Visio', () => {
+  it('goes with its face and the rest of its style, the ports in theirs, and an unstyled link with none', () => {
+    const a = device('a', 0, 0);
+    const b = device('b', 400, 300);
+    const styled = link('ab', 'a', 'b', { labelStyle: { font: 'serif', size: 14, color: '#112233' }, portLabelStyle: { font: 'mono', bold: true } });
+    const plain = link('ba', 'b', 'a');
+    const out = visioExport('Lab', [pageOf([a, b], [styled, plain])]);
+    const [s, p] = out.pages[0]!.links;
+    expect(s!.labelFont).toEqual({ face: 'Times New Roman', size: 14, color: '#112233' });
+    expect(s!.portFont).toEqual({ face: 'Consolas', bold: true });
+    expect(p!.labelFont).toBeUndefined();
+    expect(p!.portFont).toBeUndefined();
     expect(visioDrawing(out)).toEqual(JSON.parse(JSON.stringify(out)));
   });
 });

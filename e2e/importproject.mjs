@@ -75,7 +75,8 @@ await page.addInitScript(({ p, file }) => {
       if (cmd === "save_project") return window.__failSave ? Promise.reject("The disk is full.") : Promise.resolve(null);
       if (cmd === "set_open_project") { window.__open = args.projectId ?? null; return Promise.resolve(null); }
       // The open project's workspace allows assistants and is not local only.
-      if (cmd === "get_workspace_settings") return Promise.resolve({ mcpAllowed: "1" });
+      // A test can say the page reads it otherwise (window.__wsSettings).
+      if (cmd === "get_workspace_settings") return Promise.resolve(window.__wsSettings ?? { mcpAllowed: "1" });
       if (cmd === "ai_settings") return Promise.resolve({ localOnlyApp: false });
       if (cmd === "place_imported_project") return Promise.resolve({ workspaceId: args.workspaceId ?? "w-new", made: !args.workspaceId, madeLocalOnly: args.fromLocalOnly === true, keptAssistantsOut: args.fromAssistants === false });
       // As Rust answers: the passphrase is tried before anything else; a
@@ -194,6 +195,23 @@ check("and adding them makes the open project's workspace as strict first",
   tightened.length === 1 && tightened[0].workspaceId === "unassigned" && tightened[0].fromLocalOnly === true && tightened[0].fromAssistants === false && (await doc()).pages.length === 3, JSON.stringify(tightened));
 await st(() => window.__cvStore.getState().undo());
 await page.waitForTimeout(250);
+
+// The page's own view of the open workspace can be stale: the project was
+// moved from another window, or the workspace list failed to load. Read
+// as already strict, the backend is still asked, as only it knows which
+// workspace is open and what it holds.
+await st(() => { window.__wsSettings = { aiLocalOnly: "1" }; });
+await openFromProject();
+check("pages read as changing nothing here say nothing stricter", (await dialog.locator('[data-note="stricter"]').count()) === 0);
+await st(() => { window.__calls = []; });
+await dialog.locator('[data-action="import-as-pages"]').click();
+await page.waitForTimeout(500);
+const asked = await st(() => window.__calls.filter((c) => c.cmd === "place_imported_project").map((c) => c.args));
+check("pages from a stamped file always have the backend make the open workspace as strict, whatever the page read",
+  asked.length === 1 && asked[0].fromLocalOnly === true && asked[0].fromAssistants === false && (await doc()).pages.length === 3, JSON.stringify(asked));
+await st(() => window.__cvStore.getState().undo());
+await page.waitForTimeout(250);
+await st(() => { window.__wsSettings = undefined; });
 await st(() => { const { workspace: _w, ...rest } = window.__file; window.__file = { ...rest, vault: { sealed: "not a real vault" } }; });
 
 // --- As a separate project ------------------------------------------------

@@ -22,6 +22,53 @@ export interface DropDeps {
   makeDeviceNode: (type: DeviceType, x: number, y: number) => TopoNode;
   makeNote: (x: number, y: number, variant?: NoteNodeData['variant']) => TopoNode;
   iconLibrary: IconLibEntry[];
+  /** The device class a person gave each imported icon, by icon id. */
+  iconClasses?: Readonly<Record<string, string>>;
+}
+
+/**
+ * The device class an imported icon stands for: the one the person gave it
+ * in the library, else the one its folder's manifest names, else generic.
+ * A device of a class takes that class's place in a hierarchical layout and
+ * its defaults; a generic one is placed only by what it connects to.
+ */
+export function iconClassOf(
+  id: string,
+  icon: Pick<IconLibEntry, 'meta'> | undefined,
+  classes: Readonly<Record<string, string>> | undefined,
+): DeviceType {
+  const chosen = classes?.[id];
+  if (isStencilClass(chosen)) return chosen;
+  return isStencilClass(icon?.meta?.class) ? icon.meta.class : 'generic';
+}
+
+/** What a device takes from an icon it is drawn with: the artwork inlined,
+ *  so the project renders without the library folder, the icon it came
+ *  from, and whose artwork it is. Keys the icon has no value for are
+ *  cleared, so a device that had another icon keeps nothing of it. */
+export function iconArtwork(icon: IconLibEntry): Pick<DeviceNodeData, 'imageDataUrl' | 'iconRef' | 'ownArtwork' | 'stencilLicence'> {
+  return {
+    imageDataUrl: svgToDataUrl(icon.svg),
+    iconRef: icon.id,
+    ownArtwork: icon.own ? true : undefined,
+    stencilLicence: icon.meta?.licence,
+  };
+}
+
+/** Parses the stored icon classes, keeping only real device classes. */
+export function parseIconClasses(stored: string | undefined): Record<string, DeviceType> {
+  if (!stored) return {};
+  try {
+    const raw: unknown = JSON.parse(stored);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, DeviceType> = {};
+    for (const [id, cls] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof cls === 'string' && isStencilClass(cls)) out[id] = cls;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -62,10 +109,11 @@ export function nodeForDrop(
     const id = raw.slice('icon:'.length);
     if (!id) return null;
     const icon = deps.iconLibrary.find((i) => i.id === id);
-    // A manifest says what the shape is, so the device is that class —
-    // with that class's defaults, then whatever the manifest itself gives.
+    // What the person said the icon is, else what a manifest says the shape
+    // is: the device is that class, with that class's defaults, then
+    // whatever the manifest itself gives.
     const meta = icon?.meta;
-    const node = deps.makeDeviceNode(isStencilClass(meta?.class) ? meta.class : 'generic', x, y);
+    const node = deps.makeDeviceNode(iconClassOf(id, icon, deps.iconClasses), x, y);
     const data = node.data as DeviceNodeData;
     if (meta) {
       if (meta.vendor) data.vendor = meta.vendor;

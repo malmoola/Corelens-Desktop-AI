@@ -1,5 +1,5 @@
 import { followPointer } from '../lib/pointerDrag';
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStableList } from '../lib/useStableList';
 import { useReactFlow } from '@xyflow/react';
 import { findNodes } from '../lib/findNodes';
@@ -31,7 +31,7 @@ import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../ty
 import { STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
 import { activePage, allEdges, allNodes } from '../lib/pages';
 import { roleOf } from '../lib/clusters';
-import { buildTree, flattenTree, openForFit, type TreeBranch, type TreeLeafRow } from '../lib/objectTree';
+import { buildTree, flattenTree, LEAF_WINDOW, leafWindow, openForFit, type LeafWindow, type TreeBranch, type TreeLeafRow } from '../lib/objectTree';
 import { dockRowMatches, parseDockQuery } from '../lib/dockQuery';
 import { ComparePanel } from './ComparePanel';
 import { matchesQuery, plainText } from '../lib/queryGrammar';
@@ -166,6 +166,19 @@ function BranchRow({ branch, open, onToggle }: { branch: TreeBranch<Row>; open: 
   );
 }
 
+/** The row in place of a branch's rows that are not drawn: how many, and
+ *  a button that draws the next of them. */
+function MoreRow({ count, depth, label, onShow }: { count: number; depth: number; label: string; onShow: (focused: boolean) => void }) {
+  return (
+    <tr className={`cv-tree-more is-depth-${depth}`}>
+      <td colSpan={8}>
+        <button type="button" className="cv-link-btn" onClick={(e) => onShow(e.currentTarget.ownerDocument.activeElement === e.currentTarget)}>{label}</button>
+        {' '}<span className="cv-tree-count">{t('dock.notShown', { count })}</span>
+      </td>
+    </tr>
+  );
+}
+
 /** The dock's tabs by what they answer. Every tab is here once. */
 const DOCK_GROUPS: { key: 'monitor' | 'discover' | 'paths' | 'ops'; tabs: DockTab[] }[] = [
   // Comparing two runs is watching what changed, so it is Monitor's.
@@ -178,6 +191,11 @@ const DOCK_GROUPS: { key: 'monitor' | 'discover' | 'paths' | 'ops'; tabs: DockTa
   // from an SSH session, and its controls would crowd the shells.
   { key: 'ops', tabs: ['backup', 'ssh', 'console'] },
 ];
+
+/** No query, nothing lit: one array, so a page that changes under an empty
+ *  filter (every edit, every monitoring result) does not touch the canvas's
+ *  highlight. */
+const NOTHING_LIT: string[] = [];
 
 function missedNote(live: ProbeRuntime | undefined): string | null {
   if (!live || live.consecutiveFailures < 1) return null;
@@ -422,20 +440,29 @@ export function StatusPanel() {
   // device on the page, as they always did; a field or an exclusion
   // (`status:down`, `-tag:lab`) means the devices the table kept.
   const lit = useMemo(() => {
-    if (!query.trim()) return [];
+    if (!query.trim()) return NOTHING_LIT;
     const plain = terms.every((term) => term.field === null && !term.negated);
     if (plain) return findNodes(docNodes, plainText(terms), 200).map((h) => h.id);
     const onPage = new Set(docNodes.map((n) => n.id));
     return filtered.filter((r) => r.kind === 'node' && onPage.has(r.id)).map((r) => r.id);
   }, [query, terms, docNodes, filtered]);
+  // Typing (or choosing which rows) takes the highlight from whatever holds
+  // it. The matches changing under the same words, on a page switch or an
+  // edit, only bring the filter's own up to date: they take nothing, so a
+  // diagnosis or a traced path put on the map since keeps it.
+  const asked = useRef<string | null>(null);
   useEffect(() => {
     if (!query.trim()) {
+      asked.current = null;
       setHighlight(null);
       return;
     }
-    setHighlight(new Set(lit));
+    const now = `${query}\u0000${problems}`;
+    const refresh = asked.current === now;
+    asked.current = now;
+    setHighlight(new Set(lit), 'filter', { refresh });
     return () => setHighlight(null);
-  }, [query, lit, setHighlight]);
+  }, [query, problems, lit, setHighlight]);
 
   // The table as a tree — site › role › device — once there is something
   // to fold. The branches that will not fit the panel fold first; the one
@@ -464,12 +491,64 @@ export function StatusPanel() {
   }, [tab]);
   const openKeys = useMemo(() => openForFit(tree, fits, selectedId, manualOpen), [tree, fits, selectedId, manualOpen]);
   const drawn = useMemo(() => flattenTree(tree, openKeys), [tree, openKeys]);
+  // An open branch draws a window of its rows, around what is selected, and
+  // a row above and below for the rest: a selection that opens a branch of
+  // five hundred devices lays out a hundred rows, not five hundred.
+  // What was chosen with "show more" or "show earlier" belongs to the filter
+  // it was chosen under: a new filter or problems toggle leaves different
+  // rows in the branch, drawn again from its first match.
+  const filterKey = `${problems}\u0000${query}`;
+  const [chosen, setChosen] = useState<{ filter: string; windows: Map<string, LeafWindow> }>(() => ({ filter: filterKey, windows: new Map() }));
+  // Forgotten as the filter changes, so going back to an earlier filter
+  // does not bring back what was chosen under it.
+  if (chosen.filter !== filterKey) setChosen({ filter: filterKey, windows: new Map() });
+  const chosenWindow = useMemo(() => (chosen.filter === filterKey ? chosen.windows : new Map<string, LeafWindow>()), [chosen, filterKey]);
+  const windows = useMemo(() => {
+    const out = new Map<string, { window: LeafWindow; rows: Row[] }>();
+    for (const d of drawn) {
+      if (d.kind !== 'branch' || !d.open || d.branch.leaves.length === 0) continue;
+      const leaves = d.branch.leaves;
+      const selectedIndex = selectedId ? leaves.findIndex((l) => l.id === selectedId) : -1;
+      const w = leafWindow(leaves.length, selectedIndex, chosenWindow.get(d.branch.key));
+      out.set(d.branch.key, { window: w, rows: w.start === 0 && w.end === leaves.length ? leaves : leaves.slice(w.start, w.end) });
+    }
+    return out;
+  }, [drawn, selectedId, chosenWindow]);
+  // A "show" button that draws the last of a branch's rows goes with them;
+  // when it held the focus, the focus moves to the first row it drew, where
+  // the button was, rather than falling out of the dock.
+  const focusAfterShow = useRef<string | null>(null);
+  const showRows = (key: string, w: LeafWindow, focusId?: string) => {
+    focusAfterShow.current = focusId ?? null;
+    setChosen({ filter: filterKey, windows: new Map(chosenWindow).set(key, w) });
+  };
+  useLayoutEffect(() => {
+    const id = focusAfterShow.current;
+    if (!id) return;
+    focusAfterShow.current = null;
+    bodyRef.current?.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(id)}"]`)?.focus();
+  }, [windows]);
   const toggleBranch = (key: string) => setManualOpen((was) => new Map(was).set(key, !openKeys.has(key)));
   // The table follows the canvas: the selected row is brought into view.
+  // Once the frame that selected it is drawn: scrolling asks for the page's
+  // layout there and then, and in the frame that selects a device (a click,
+  // or the start of a drag) that was the whole page laid out twice.
+  // The frame is asked of the window the panel is drawn in: in the dock's
+  // own window, the main one may be minimised and draw no frames at all.
   useEffect(() => {
     if (!selectedId || tab !== 'objects') return;
-    const row = bodyRef.current?.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(selectedId)}"]`);
-    row?.scrollIntoView({ block: 'nearest' });
+    const win = bodyRef.current?.ownerDocument.defaultView ?? window;
+    let timer: number | undefined;
+    const frame = win.requestAnimationFrame(() => {
+      timer = win.setTimeout(() => {
+        const row = bodyRef.current?.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(selectedId)}"]`);
+        row?.scrollIntoView({ block: 'nearest' });
+      });
+    });
+    return () => {
+      win.cancelAnimationFrame(frame);
+      win.clearTimeout(timer);
+    };
   }, [selectedId, tab, drawn]);
 
   // Tick events, then copy or save exactly those. The table
@@ -761,11 +840,29 @@ export function StatusPanel() {
                 ).map((el, i) => {
                   // Leaves are drawn by branch, so a branch's rows stay one memoised run.
                   const d = drawn[i]!;
-                  if (d.kind !== 'branch' || !d.open || d.branch.leaves.length === 0) return el;
+                  const shown = d.kind === 'branch' && d.open ? windows.get(d.branch.key) : undefined;
+                  if (d.kind !== 'branch' || !shown) return el;
+                  const { window: w, rows: part } = shown;
+                  const total = d.branch.leaves.length;
+                  const depth = d.branch.depth + 1;
                   return (
                     <Fragment key={d.branch.key}>
                       {el}
-                      <ObjectRows rows={d.branch.leaves} select={select} depth={d.branch.depth + 1} selectedId={selectedId} />
+                      {w.start > 0 && (
+                        <MoreRow count={w.start} depth={depth} label={t('dock.showEarlier', { count: Math.min(LEAF_WINDOW, w.start) })}
+                          onShow={(focused) => {
+                            const start = Math.max(0, w.start - LEAF_WINDOW);
+                            showRows(d.branch.key, { start, end: w.end }, focused && start === 0 ? d.branch.leaves[0]?.id : undefined);
+                          }} />
+                      )}
+                      <ObjectRows rows={part} select={select} depth={depth} selectedId={selectedId} />
+                      {w.end < total && (
+                        <MoreRow count={total - w.end} depth={depth} label={t('dock.showMore', { count: Math.min(LEAF_WINDOW, total - w.end) })}
+                          onShow={(focused) => {
+                            const end = Math.min(total, w.end + LEAF_WINDOW);
+                            showRows(d.branch.key, { start: w.start, end }, focused && end === total ? d.branch.leaves[w.end]?.id : undefined);
+                          }} />
+                      )}
                     </Fragment>
                   );
                 })

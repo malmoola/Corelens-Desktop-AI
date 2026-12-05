@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use corelens_licence::ed25519_dalek::SigningKey;
-use corelens_licence::{Date, Licence};
+use corelens_licence::{Date, Licence, MachineCode};
 use rusqlite::Connection;
 
 use super::marker::{self, DbPlace, Place, Read};
@@ -31,7 +31,25 @@ fn random_key() -> SigningKey {
     SigningKey::from_bytes(&seed)
 }
 
+/// The identifier of the computer the tests run "on", and of another one.
+/// Made up: neither is any computer's.
+const HERE_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const ELSEWHERE_ID: &str = "00112233445566778899aabbccddeeff";
+
+/// A computer whose identifier the test sets, or makes unreadable.
+struct TestMachine(Mutex<Result<String, String>>);
+
+impl machine::MachineSource for TestMachine {
+    fn os_id(&self) -> Result<String, String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
 fn licence(expiry: &str) -> Licence {
+    licence_for(expiry, HERE_ID)
+}
+
+fn licence_for(expiry: &str, os_id: &str) -> Licence {
     Licence {
         version: corelens_licence::VERSION,
         id: "LIC-TEST-1".into(),
@@ -40,6 +58,7 @@ fn licence(expiry: &str) -> Licence {
         issued: Date::parse("2026-01-01").unwrap(),
         expiry: Date::parse(expiry).unwrap(),
         features: vec!["ai".into(), "collection".into()],
+        machine: MachineCode::from_os_id(os_id).to_string(),
     }
 }
 
@@ -50,6 +69,7 @@ struct Rig {
     clock: Arc<TestClock>,
     key: SigningKey,
     keychain: Option<Arc<keyring::Entry>>,
+    machine: Arc<TestMachine>,
     mono: Instant,
 }
 
@@ -57,7 +77,7 @@ impl Rig {
     fn new() -> Rig {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&conn);
-        Rig { dir: tempfile::tempdir().unwrap(), db: Mutex::new(conn), clock: Arc::new(TestClock(AtomicI64::new(T0))), key: random_key(), keychain: None, mono: Instant::now() }
+        Rig { dir: tempfile::tempdir().unwrap(), db: Mutex::new(conn), clock: Arc::new(TestClock(AtomicI64::new(T0))), key: random_key(), keychain: None, machine: Arc::new(TestMachine(Mutex::new(Ok(HERE_ID.into())))), mono: Instant::now() }
     }
 
     fn with_keychain(mut self) -> Rig {
@@ -69,7 +89,7 @@ impl Rig {
     /// The application as it starts: a fresh `Licensing` over the same
     /// data folder, database and keychain.
     fn start(&self) -> Licensing {
-        let l = Licensing::new(false, self.dir.path().to_path_buf(), self.key.verifying_key(), self.clock.clone(), self.keychain.clone());
+        let l = Licensing::new(false, self.dir.path().to_path_buf(), self.key.verifying_key(), self.clock.clone(), self.machine.clone(), self.keychain.clone());
         l.check_at(&self.db, self.keychain.is_some(), self.mono);
         l
     }
@@ -80,6 +100,16 @@ impl Rig {
 
     fn signed(&self, expiry: &str) -> String {
         corelens_licence::sign(&licence(expiry), &self.key).unwrap()
+    }
+
+    /// A genuine licence issued for another computer.
+    fn signed_elsewhere(&self, expiry: &str) -> String {
+        corelens_licence::sign(&licence_for(expiry, ELSEWHERE_ID), &self.key).unwrap()
+    }
+
+    /// This computer now reads as `id`, or as unreadable.
+    fn set_machine(&self, id: Result<&str, &str>) {
+        *self.machine.0.lock().unwrap() = id.map(str::to_string).map_err(str::to_string);
     }
 
     fn put_licence(&self, text: &str) {
@@ -205,7 +235,7 @@ fn an_expired_licence_after_the_trial_is_read_only_and_names_the_licence() {
 #[test]
 fn the_app_store_edition_has_no_licence_check() {
     let rig = Rig::new();
-    let l = Licensing::new(true, rig.dir.path().to_path_buf(), rig.key.verifying_key(), rig.clock.clone(), None);
+    let l = Licensing::new(true, rig.dir.path().to_path_buf(), rig.key.verifying_key(), rig.clock.clone(), rig.machine.clone(), None);
     l.check_at(&rig.db, true, rig.mono);
     rig.set_now(T0 + 400 * DAY);
     l.check_at(&rig.db, true, rig.mono);
@@ -214,6 +244,8 @@ fn the_app_store_edition_has_no_licence_check() {
     assert!(!rig.marker_file().exists(), "the store's copy writes no marker");
     assert_eq!(DbPlace(&rig.db.lock().unwrap()).read(), Read::Missing);
     assert!(l.install(&rig.db, &rig.signed("2027-12-31")).is_err(), "and takes no licence file");
+    assert_eq!(l.view().request_code, None, "nor shows a request code");
+    assert!(l.request_text("2.24.0", None).is_err(), "nor makes a request");
     // The build itself: with the `store` feature the check is off.
     let built = Licensing::for_this_build(rig.dir.path().to_path_buf());
     assert_eq!(built.view().state == Standing::NotRequired, cfg!(feature = "store"));
@@ -222,7 +254,7 @@ fn the_app_store_edition_has_no_licence_check() {
 #[test]
 fn nothing_is_permitted_before_the_first_check() {
     let rig = Rig::new();
-    let l = Licensing::new(false, rig.dir.path().to_path_buf(), rig.key.verifying_key(), rig.clock.clone(), None);
+    let l = Licensing::new(false, rig.dir.path().to_path_buf(), rig.key.verifying_key(), rig.clock.clone(), rig.machine.clone(), None);
     assert!(l.permit(Action::Collection).is_err());
 }
 
@@ -240,11 +272,13 @@ fn loading_a_licence_ends_read_only_and_a_bad_one_is_refused_with_the_reason() {
     forged.customer = "Someone Else".into();
     let other = corelens_licence::sign(&forged, &random_key()).unwrap();
     let refused = l.install(&rig.db, &other).unwrap_err();
-    assert!(refused.contains("signature does not match"), "{refused}");
+    assert!(refused.message.contains("signature does not match"), "{refused}");
+    assert_eq!(refused.kind, "signature");
     assert!(!rig.dir.path().join(LICENCE_FILE).exists(), "a refused file is not kept");
 
     let old = l.install(&rig.db, &rig.signed("2026-12-20")).unwrap_err();
-    assert!(old.contains("expired on 2026-12-20"), "{old}");
+    assert!(old.message.contains("expired on 2026-12-20"), "{old}");
+    assert_eq!((old.kind, old.expiry.as_deref()), ("expired", Some("2026-12-20")));
 
     let v = l.install(&rig.db, &rig.signed("2027-12-31")).unwrap();
     assert_eq!(v.state, Standing::Licensed);
@@ -624,6 +658,25 @@ fn a_question_to_a_model_outside_the_chat_is_refused_while_read_only() {
     assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
 }
 
+/// A model's summary of an investigation's incident is refused while
+/// read-only before anything is sent; the report itself is still made.
+#[test]
+fn an_incident_summary_is_refused_while_read_only() {
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let incident = {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::investigations::seed_approved(&conn, "p1");
+        let row = crate::mcp::audit::Entry { at_ms: 1_756_000_000_000, project_id: Some("p1".into()), tool: "run_show_command".into(), device: "SW1".into(), command: "show clock".into(), outcome: "ok".into(), result: "09:00:00 UTC".into(), investigation_id: Some(crate::mcp::investigations::TEST_ID.into()), ..Default::default() };
+        crate::mcp::audit::record(&conn, &row).unwrap();
+        crate::incident::build(&conn, "p1", crate::mcp::investigations::TEST_ID, &Default::default(), 1_756_000_100_000).unwrap()
+    };
+    let refused = tauri::async_runtime::block_on(crate::incident::summarise(&state, "p1", &incident)).unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
+    let md = crate::incident::markdown(&incident, crate::incident::Audience::Customer, &Default::default(), None).unwrap();
+    assert!(md.contains("| SW1 | show clock | answered |"), "{md}");
+}
+
 /// A terminal copilot question is refused while read-only, before the
 /// session's lines are read.
 #[test]
@@ -703,6 +756,12 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", include_str!("../mcp/mod.rs")),
         ("mcp/changes/mod.rs", include_str!("../mcp/changes/mod.rs")),
         ("mcp/changes/record.rs", include_str!("../mcp/changes/record.rs")),
+        ("mcp/changes/decide.rs", include_str!("../mcp/changes/decide.rs")),
+        ("mcp/changes/model.rs", include_str!("../mcp/changes/model.rs")),
+        ("mcp/changes/propose.rs", include_str!("../mcp/changes/propose.rs")),
+        ("mcp/changes/run.rs", include_str!("../mcp/changes/run.rs")),
+        ("mcp/changes/save.rs", include_str!("../mcp/changes/save.rs")),
+        ("mcp/changes/rollback.rs", include_str!("../mcp/changes/rollback.rs")),
         ("commands.rs", include_str!("../commands.rs")),
         ("vault_commands.rs", include_str!("../vault_commands.rs")),
         ("shared.rs", include_str!("../shared.rs")),
@@ -715,6 +774,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
         ("workspace_transfer.rs", include_str!("../workspace_transfer.rs")),
+        ("mcp/forward.rs", include_str!("../mcp/forward.rs")),
+        ("incident.rs", include_str!("../incident.rs")),
+        ("migrate.rs", include_str!("../migrate.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -737,6 +799,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/changes/mod.rs", "pub(crate) fn decide_with_request(", "Action::Change"),
         // An assistant's draft is offered for the document.
         ("intent.rs", "fn draft(", "Action::AiTool"),
+        // A model's summary of an investigation, before its record is read.
+        ("incident.rs", "pub async fn incident_summary(", "Action::AiChat"),
     ] {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
@@ -818,6 +882,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("timetravel.rs", "pub fn run_timeline("),
         ("timetravel.rs", "pub fn run_diff("),
         ("timetravel.rs", "pub fn run_mark_set("),
+        ("timetravel.rs", "pub fn what_changed("),
         ("collection.rs", "pub fn collection_path("),
         ("cite.rs", "pub fn cite_resolve("),
         ("cite.rs", "pub fn cite_coverage("),
@@ -831,9 +896,26 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", "pub fn intent_evaluate("),
         ("intent.rs", "pub fn intent_drafts("),
         ("intent.rs", "pub fn intent_draft_discard("),
-        // A failure modelled over a run reads what the run already holds.
+        // A failure, or a proposed change, modelled over a run reads what
+        // the run already holds; the change is applied to the model only.
         ("whatif.rs", "pub fn whatif_failure("),
+        ("whatif.rs", "pub fn whatif_change("),
         ("whatif.rs", "pub(crate) fn what_if_tool("),
+        // Forwarding the ledger to the person's syslog server copies records
+        // already kept, as an export does: no collection, device, AI
+        // provider or change is involved.
+        ("mcp/forward.rs", "pub fn forward_status("),
+        ("mcp/forward.rs", "pub fn forward_set("),
+        ("mcp/forward.rs", "pub fn set("),
+        ("mcp/forward.rs", "pub fn pump("),
+        // An investigation's incident report is written from what is kept.
+        ("incident.rs", "pub fn incident_report("),
+        ("incident.rs", "pub(crate) fn report_tool("),
+        // A translation reads what a run already holds, and writes only
+        // text for the engineer to review: nothing is sent to a device.
+        ("migrate.rs", "pub fn migrate_sources("),
+        ("migrate.rs", "pub fn migrate_translate("),
+        ("migrate.rs", "pub(crate) fn report_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };
@@ -844,6 +926,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     let own = include_str!("mod.rs");
     assert!(!body(own, "pub fn licence_status(").contains("permit("));
     assert!(!body(own, "pub fn licence_load(").contains("permit("));
+    assert!(!body(own, "pub fn licence_save_request(").contains("permit("));
 }
 
 /// A live path check logs into every device on the path: while read-only
@@ -860,4 +943,178 @@ fn a_live_path_check_is_refused_before_any_login_while_read_only() {
         let at = b.find(after).unwrap_or_else(|| panic!("{after} not found in collection_live"));
         assert!(gate < at, "the licence is asked before {after}");
     }
+}
+
+// ---------------------------------------------------------------- one computer
+
+#[test]
+fn a_licence_holds_on_the_computer_it_was_issued_for() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    let l = rig.start();
+    let v = l.view();
+    assert_eq!(v.state, Standing::Licensed);
+    assert_eq!(v.request_code.as_deref(), Some(MachineCode::from_os_id(HERE_ID).to_string().as_str()));
+    assert_eq!((v.problem.as_deref(), v.problem_kind, v.machine_problem.as_deref()), (None, None, None));
+    assert_permits_all(&l);
+}
+
+#[test]
+fn a_licence_for_another_computer_is_refused_and_says_so() {
+    let rig = Rig::new();
+    rig.start();
+    // During the trial: it is not used, the trial goes on, and the reason is shown.
+    rig.put_licence(&rig.signed_elsewhere("2027-12-31"));
+    let v = rig.start().view();
+    assert_eq!(v.state, Standing::Trial, "{v:?}");
+    assert_eq!(v.problem_kind, Some("otherComputer"));
+    assert!(v.problem.as_deref().is_some_and(|p| p.contains("issued for another computer")), "{v:?}");
+    assert!(v.customer.is_none(), "another computer's licence is not shown as this one's");
+    // After the trial: read-only.
+    rig.set_now(T0 + 20 * DAY);
+    let l = rig.start();
+    assert_eq!(l.view().state, Standing::TrialOver);
+    assert_read_only(&l);
+
+    // Loading one is refused with the reason, and the file is not kept.
+    std::fs::remove_file(rig.dir.path().join(LICENCE_FILE)).unwrap();
+    let refused = l.install(&rig.db, &rig.signed_elsewhere("2027-12-31")).unwrap_err();
+    assert_eq!(refused.kind, "otherComputer");
+    assert!(refused.message.contains("Settings → Licence"), "{refused}");
+    assert!(!rig.dir.path().join(LICENCE_FILE).exists());
+    // Another computer is said even of one that has also expired.
+    assert_eq!(l.install(&rig.db, &rig.signed_elsewhere("2026-12-05")).unwrap_err().kind, "otherComputer");
+    assert_read_only(&l);
+}
+
+#[test]
+fn a_licence_of_the_first_format_is_refused_as_tied_to_no_computer() {
+    let rig = Rig::new();
+    let l = rig.start();
+    // As the first format's issuing tool wrote it, signed by the right key.
+    let v1 = serde_json::json!({
+        "version": 1, "id": "LIC-TEST-1", "customer": "Example Co", "seats": 5,
+        "issued": "2026-01-01", "expiry": "2027-12-31", "features": ["ai"],
+    });
+    use base64::Engine as _;
+    use corelens_licence::ed25519_dalek::Signer as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let payload = serde_json::to_vec(&v1).unwrap();
+    let file = serde_json::json!({
+        "format": "corelens-licence", "payload": b64.encode(&payload), "signature": b64.encode(rig.key.sign(&payload).to_bytes()),
+    })
+    .to_string();
+    let refused = l.install(&rig.db, &file).unwrap_err();
+    assert_eq!(refused.kind, "unbound");
+    assert!(refused.message.contains("not tied to a computer"), "{refused}");
+    rig.put_licence(&file);
+    let v = rig.start().view();
+    assert_eq!((v.state, v.problem_kind), (Standing::Trial, Some("unbound")), "{v:?}");
+}
+
+#[test]
+fn without_this_computers_identifier_there_is_no_request_and_no_licence() {
+    let rig = Rig::new();
+    rig.set_machine(Err("/etc/machine-id cannot be read (No such file or directory)"));
+    rig.put_licence(&rig.signed("2027-12-31"));
+    let l = rig.start();
+    let v = l.view();
+    // The trial is unaffected; the licence cannot be checked against this computer.
+    assert_eq!(v.state, Standing::Trial, "{v:?}");
+    assert_eq!(v.request_code, None);
+    let why = v.machine_problem.clone().unwrap();
+    assert!(why.contains("could not read this computer's identifier") && why.contains("/etc/machine-id"), "{why}");
+    // The reason is a sentence of its own, so one that says how to make an
+    // identifier reads as advice and not as an aside.
+    assert!(why.ends_with("against this computer. /etc/machine-id cannot be read (No such file or directory)."), "{why}");
+    assert_eq!(v.problem_kind, Some("noMachine"));
+    // No request can be made, and the reason says why in plain words.
+    let r = l.request_text("2.24.0", Some("Ali's laptop")).unwrap_err();
+    assert!(r.contains("cannot make a request code"), "{r}");
+    // A licence is not loaded either, but a forged one is still called forged.
+    assert_eq!(l.install(&rig.db, &rig.signed("2027-12-31")).unwrap_err().kind, "noMachine");
+    let forged = corelens_licence::sign(&licence("2027-12-31"), &random_key()).unwrap();
+    assert_eq!(l.install(&rig.db, &forged).unwrap_err().kind, "signature");
+    // Readable again: the same licence holds.
+    rig.set_machine(Ok(HERE_ID));
+    assert_eq!(rig.start().view().state, Standing::Licensed);
+}
+
+#[test]
+fn a_request_file_names_this_computers_code_the_version_the_date_and_the_label() {
+    let rig = Rig::new();
+    let l = rig.start();
+    let text = l.request_text("2.24.0", Some(" Ali's laptop ")).unwrap();
+    let r = corelens_licence::Request::parse(&text).unwrap();
+    assert_eq!(r.machine().unwrap(), MachineCode::from_os_id(HERE_ID));
+    assert_eq!(r.code, l.view().request_code.unwrap());
+    assert_eq!(r.version, "2.24.0");
+    assert_eq!(r.date.to_string(), "2026-12-04");
+    assert_eq!(r.label.as_deref(), Some("Ali's laptop"));
+    // The identifier itself is never in it.
+    assert!(!text.to_lowercase().contains(HERE_ID));
+    assert!(l.request_text("2.24.0", Some(&"x".repeat(200))).unwrap_err().contains("longer than"));
+}
+
+/// A licence file swapped while running for one issued to another computer,
+/// or the data folder taken to another computer: refused at the next check.
+#[test]
+fn the_periodic_check_reads_the_licence_and_the_computer_again() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    rig.start();
+    rig.set_now(T0 + 30 * DAY);
+    let l = rig.start();
+    assert_permits_all(&l);
+
+    rig.put_licence(&rig.signed_elsewhere("2027-12-31"));
+    rig.set_now(T0 + 30 * DAY + 60);
+    assert!(!l.due_at(rig.mono + Duration::from_secs(60)));
+    assert_permits_all(&l);
+    let hour = rig.mono + Duration::from_secs(3_600);
+    rig.set_now(T0 + 30 * DAY + 3_600);
+    assert!(l.due_at(hour));
+    l.check_at(&rig.db, false, hour);
+    let v = l.view();
+    assert_eq!((v.state, v.problem_kind), (Standing::TrialOver, Some("otherComputer")), "{v:?}");
+    assert_read_only(&l);
+
+    // The right licence back: licensed at the next check.
+    rig.put_licence(&rig.signed("2027-12-31"));
+    let two = rig.mono + Duration::from_secs(7_200);
+    rig.set_now(T0 + 30 * DAY + 7_200);
+    l.check_at(&rig.db, false, two);
+    assert_permits_all(&l);
+
+    // The same file, but the computer now reads as another one.
+    rig.set_machine(Ok(ELSEWHERE_ID));
+    let three = rig.mono + Duration::from_secs(10_800);
+    rig.set_now(T0 + 30 * DAY + 10_800);
+    l.check_at(&rig.db, false, three);
+    let v = l.view();
+    assert_eq!((v.state, v.problem_kind), (Standing::TrialOver, Some("otherComputer")), "{v:?}");
+    assert_eq!(v.request_code.as_deref(), Some(MachineCode::from_os_id(ELSEWHERE_ID).to_string().as_str()));
+    assert_read_only(&l);
+}
+
+/// Forwarding the ledger to the person's own syslog server is not refused
+/// while read-only: it copies records already kept, as an export does, and
+/// reaches no device, AI provider or change.
+#[test]
+fn forwarding_the_ledger_stays_open_while_read_only() {
+    use std::io::Read;
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let on = crate::mcp::forward::set(&state, "p1", true, Some("127.0.0.1"), Some(port), Some("tcp"), None).unwrap();
+    assert!(on.enabled, "{on:?}");
+    let mut links = crate::mcp::forward::Links::default();
+    assert_eq!(crate::mcp::forward::pump(&state, "p1", &mut links).unwrap(), 1, "the record of turning it on is sent");
+    let (mut got, _) = listener.accept().unwrap();
+    got.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = got.read(&mut buf).unwrap();
+    let text = String::from_utf8_lossy(&buf[..n]);
+    assert!(text.contains(crate::mcp::forward::ON_KIND), "{text}");
 }

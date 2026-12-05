@@ -154,9 +154,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_is_refused_and_a_silent_one_says_so() {
-        // Bound then dropped: nothing listens there now.
+        // Bound then dropped: nothing listens there now. Linux sends at most
+        // about one port-unreachable a second to a host, so when other tests
+        // have just probed closed ports the answer can be held back; the
+        // probe then rightly says nothing answered. It is asked again past
+        // that window, and must be refused in the end.
         let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-        let r = probe_udp("p", "127.0.0.1", u32::from(closed), None, 1_000, 0).await;
+        let mut r = probe_udp("p", "127.0.0.1", u32::from(closed), None, 1_000, 0).await;
+        for _ in 0..3 {
+            if r.outcome != Outcome::NoAnswer {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+            r = probe_udp("p", "127.0.0.1", u32::from(closed), None, 1_000, 0).await;
+        }
         assert_eq!(r.outcome, Outcome::Refused, "{}", r.summary);
 
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();

@@ -1581,6 +1581,12 @@ mod lock_order_tests {
             ("diagnose/mod.rs", include_str!("diagnose/mod.rs")),
             ("mcp/mod.rs", include_str!("mcp/mod.rs")),
             ("mcp/changes/mod.rs", include_str!("mcp/changes/mod.rs")),
+            ("mcp/changes/decide.rs", include_str!("mcp/changes/decide.rs")),
+            ("mcp/changes/model.rs", include_str!("mcp/changes/model.rs")),
+            ("mcp/changes/propose.rs", include_str!("mcp/changes/propose.rs")),
+            ("mcp/changes/run.rs", include_str!("mcp/changes/run.rs")),
+            ("mcp/changes/save.rs", include_str!("mcp/changes/save.rs")),
+            ("mcp/changes/rollback.rs", include_str!("mcp/changes/rollback.rs")),
             ("mcp/ledger_sign.rs", include_str!("mcp/ledger_sign.rs")),
         ];
         let mut wrong = Vec::new();
@@ -2466,6 +2472,87 @@ mod workspace_key_tests {
         assert_eq!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().len(), 2);
         crate::workspaces::delete(&conn, &data, &b).unwrap();
         assert!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().is_empty(), "a deleted workspace's lines go with it");
+    }
+
+    /// A project moved to another workspace takes its log with it: the
+    /// lines of its uses of its old workspace's login are its own history,
+    /// so clearing the old workspace's log from one of its projects leaves
+    /// them, and that log no longer lists them. Deleting the old workspace
+    /// still takes every line of its logins.
+    #[test]
+    fn clearing_a_workspaces_log_leaves_a_project_that_moved_out() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        let pkg: db::ProjectPackage = serde_json::from_value(serde_json::json!({
+            "meta": { "id": "pa2", "name": "pa2", "customer": "", "created_at": 1, "updated_at": 1 },
+            "document_version": 1,
+            "document": {}
+        }))
+        .unwrap();
+        db::save_project_into(&conn, &pkg, None, Some(&a)).unwrap();
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.50");
+        super::note_use(&state, Some("pa2"), "id-a-shared", "Crawl", "192.0.2.51");
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspaces::move_project(&conn, "pa2", &b).unwrap();
+            let listed: Vec<String> = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().into_iter().map(|r| r.target).collect();
+            assert_eq!(listed, ["192.0.2.50"], "A's log no longer lists a project now in B");
+            db::clear_workspace_credential_use(&conn, &a).unwrap();
+            assert!(db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().is_empty());
+            assert!(db::list_credential_use(&conn, "pa", None, 10).unwrap().is_empty(), "A's own project's line is cleared");
+            assert_eq!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().len(), 1, "the moved project's own log keeps its line");
+        }
+        let data = std::env::temp_dir().join(format!("cl-use-log-moved-{}", std::process::id()));
+        let conn = state.db.lock().unwrap();
+        crate::workspaces::delete(&conn, &data, &a).unwrap();
+        let left: i64 = conn.query_row("SELECT count(*) FROM credential_use WHERE workspace_id = ?1", [&a], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "deleting A takes every line of its logins");
+    }
+
+    /// A workspace's login used where none of its projects is open is
+    /// recorded in the application's chain, naming the workspace. Deleting
+    /// the workspace erases those bodies too: the device it was used on and
+    /// the login's label do not outlive the customer's workspace, while the
+    /// chain keeps only numbers, hashes and the reason, and still verifies.
+    #[test]
+    fn deleting_a_workspace_erases_its_logins_uses_from_the_applications_chain() {
+        use crate::mcp::ledger::{self, APP_CHAIN};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, _b) = customers(&conn);
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        super::note_use(&state, None, "id-a-shared", "Crawl", "SW-A-EDGE (192.0.2.40)");
+        // A use from B's own project stays where it is.
+        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        *state.open_project.lock().unwrap() = Some("pa".into());
+        super::note_use(&state, None, "id-b-shared", "Crawl", "SW-B-EDGE (192.0.2.41)");
+        *state.open_project.lock().unwrap() = Some("pb".into());
+        let app_text = |state: &AppState| {
+            let conn = state.db.lock().unwrap();
+            ledger::records(&conn, APP_CHAIN).unwrap().into_iter().map(|r| r.3.to_string()).collect::<Vec<_>>().join("\n")
+        };
+        let before = app_text(&state);
+        assert!(before.contains("SW-A-EDGE") && before.contains(&a), "the use is recorded in the application's chain: {before}");
+        let data = std::env::temp_dir().join(format!("cl-ws-app-chain-{}", std::process::id()));
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspaces::delete(&conn, &data, &a).unwrap();
+        }
+        let conn = state.db.lock().unwrap();
+        let bodies: Vec<String> = {
+            let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
+            let rows: Vec<String> = q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            rows
+        };
+        let all = bodies.join("\n");
+        assert!(!all.contains("SW-A-EDGE") && !all.contains("192.0.2.40") && !all.contains("a-shared"), "a deleted workspace's login use outlived it: {all}");
+        assert!(all.contains("SW-B-EDGE"), "another workspace's use stays: {all}");
+        assert!(ledger::verify(&conn, APP_CHAIN).unwrap().ok(), "the application's chain still verifies");
     }
 
     /// A workspace's login is sealed under a key of the workspace's own,

@@ -34,18 +34,18 @@ import { glyphMarkup } from './glyphSvg';
 import { jumpsFor, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
-import { LABEL_LINE, centreLines, labelSize, settleLabels, spotOf, type LabelSpot } from './linkLabels';
+import { LABEL_LINE, centreLines, labelSize, placeLabels, sceneOf, spotOf, type LabelShift, type LabelSpot } from './linkLabels';
 import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
 import { linkPath } from './linkPath';
-import { type LinkLayout, layoutLinks } from './linkLayout';
-import { alignedX, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
+import { CLOUD_PATH, type LinkLayout, layoutLinks, outlineOf } from './linkLayout';
+import { alignedX, fontStack, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
 import { drawnLegend, lineColourOf } from './drawnLinks';
 import { fitOnSheet } from './paper';
-import { placePortChip } from './portLabels';
+import { nameBlockHeight, placePortChip } from './portLabels';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type {
   DeviceNodeData,
@@ -56,6 +56,10 @@ import type {
 } from '../types/domain';
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
 import { stackLevels } from './drawOrder';
+import { foldsOf, worstStatus } from './bundles';
+import { t } from '../i18n';
+import { foldOpening, overlayColours, overlaySvg } from './diagnosisOverlay';
+import type { DiagnoseReport } from './ipc';
 
 /** Default node box, matching what the palette and samples create. */
 const NODE_W = 176;
@@ -112,6 +116,13 @@ export interface DiagramInput {
   lineJumps?: boolean;
   /** Outline or solid device glyphs, as the page draws them. */
   glyphVariant?: 'outline' | 'solid';
+  /** Parallel links folded into one line labelled with their count, as
+   *  the page draws them. A picture cannot open a fold; a file meant to be
+   *  edited is never given this. */
+  foldParallel?: boolean;
+  /** The folds opened by hand on the canvas, by fold id: drawn link by
+   *  link, as they are on the screen. */
+  openFolds?: ReadonlySet<string>;
   /** Print-friendly: greys on white, whatever the ground. */
   print?: boolean;
   /** Freehand ink to draw over the diagram, when it is shown. */
@@ -121,6 +132,11 @@ export interface DiagramInput {
   /** Wrap each object in `<g data-node="id">`, for a page that lets
    *  them be clicked. Off for files, which have no use for it. */
   tagNodes?: boolean;
+  /** A diagnosis drawn over the page as the map draws it, with the rest
+   *  faded. Only when given: an export draws one only while it is shown on
+   *  the map, or for the map page of a diagnosis's own report. The report
+   *  is read, never written into the drawing's document. */
+  diagnosis?: DiagnoseReport | null;
 }
 
 function esc(s: string): string {
@@ -344,6 +360,8 @@ function nodeMarkup(
       lines[room - 1] = { ...last, text: `${kept.trimEnd()}…` };
     }
     const ink = notePalette(d.variant ?? 'plain', 'light');
+    const family = fontStack(d.font);
+    const face = family ? ` font-family="${family}"` : '';
     const body = lines
       .map(({ text, bold, dx }, i) => {
         // A line that is nearly the note's width is held to the width it
@@ -351,7 +369,7 @@ function nodeMarkup(
         // past the note's edge, and a viewer narrows it to this instead.
         const measured = textWidth(text, fs, bold);
         const held = measured >= (inner - dx) * 0.8 ? ` textLength="${round2(measured)}" lengthAdjust="spacingAndGlyphs"` : '';
-        return `<text x="${round2(x + 11 + dx)}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${bold ? ' font-weight="700"' : ''}${held}>${esc(text)}</text>`;
+        return `<text x="${round2(x + 11 + dx)}" y="${y + 18 + i * fs * 1.5}" fill="${esc(d.textColor ?? ink.text)}" font-size="${fs}"${face}${bold ? ' font-weight="700"' : ''}${held}>${esc(text)}</text>`;
       })
       .join('');
     return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${esc(d.background ?? ink.background)}" stroke="${esc(d.borderColor ?? ink.border)}" stroke-width="1.5"/>${body}</g>`;
@@ -474,7 +492,13 @@ function nodeMarkup(
   if (d.deviceType === 'circle') {
     box = `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1.5"/>`;
   } else if (d.deviceType === 'diamond') {
-    const pts = `${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}`;
+    // The node's box turned a quarter of a right angle about its centre, as
+    // the canvas draws it — and as links meet it.
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const r = Math.SQRT1_2;
+    const turned = (u: number, v: number) => `${round2(cx + (u - v) * r)},${round2(cy + (u + v) * r)}`;
+    const pts = [turned(-w / 2, -h / 2), turned(w / 2, -h / 2), turned(w / 2, h / 2), turned(-w / 2, h / 2)].join(' ');
     box = `<polygon points="${pts}" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1.5"/>`;
   } else if (d.deviceType === 'cloud') {
     // Drawn in a 200x100 box and stretched, exactly as the node does it — a
@@ -483,9 +507,7 @@ function nodeMarkup(
     const sy = h / 100;
     box =
       `<g transform="translate(${x},${y}) scale(${sx},${sy})">` +
-      `<path d="M46,88 C22,88 8,74 10,58 C12,44 26,36 38,39 C43,17 63,6 84,11 ` +
-      `C99,15 109,26 112,39 C126,29 148,32 157,47 C176,46 192,58 189,73 ` +
-      `C187,84 174,88 160,88 Z" fill="${esc(bg)}" stroke="${esc(border)}" ` +
+      `<path d="${CLOUD_PATH}" fill="${esc(bg)}" stroke="${esc(border)}" ` +
       `stroke-width="1.5" vector-effect="non-scaling-stroke"/></g>`;
   } else if (isText) {
     box = '';
@@ -583,10 +605,16 @@ function labelBackground(
 
 /** The page's link layout for an export: one pass per set of nodes, shared
  *  by every link drawn from it. */
-const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; layout: Map<string, LinkLayout> }>();
-export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card'): Map<string, LinkLayout> {
+const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; outlines: ExportOutlines; layout: Map<string, LinkLayout> }>();
+
+/** What a drawn shape's links meet: the outline drawn for it, as on the
+ *  canvas and in a drawing export, or its box, for a format that draws every
+ *  shape as its box (Visio). */
+export type ExportOutlines = 'drawn' | 'box';
+
+export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card', outlines: ExportOutlines = 'drawn'): Map<string, LinkLayout> {
   const hit = exportLayouts.get(nodes);
-  if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle) return hit.layout;
+  if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle && hit.outlines === outlines) return hit.layout;
   const all = [...nodes.values()];
   const layout = layoutLinks(all, edges, {
     // The ring round the icon the export draws (GLYPH_ICON wide,
@@ -594,15 +622,21 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
     shapeOf: (n) => {
       const { w, h } = sizeOf(n as TopoNode);
       const { x, y } = n.position;
-      return drawnRound(n as TopoNode, nodeStyle)
-        ? { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true }
-        : { x, y, w, h, round: false };
+      if (drawnRound(n as TopoNode, nodeStyle)) {
+        return { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true };
+      }
+      // A circle, a diamond, a rounded box or a cloud is met on the outline
+      // drawn for it, as on the canvas.
+      const outline = n.type === 'device' && outlines === 'drawn' ? outlineOf((n.data as DeviceNodeData).deviceType) : 'box';
+      return { x, y, w, h, round: false, ...(outline === 'box' ? {} : { outline }) };
     },
-    // A hand-placed end is saved against the node's own box.
+    // A hand-placed end is saved against the node's own box, and read as a
+    // bearing from its centre: the glyph is drawn smaller than the box and
+    // nearer its top, and the end leaves it at the angle the canvas has.
     anchorBoxOf: (n) => ({ x: n.position.x, y: n.position.y, ...sizeOf(n as TopoNode) }),
     obstacles: () => obstaclesFor(all),
   });
-  exportLayouts.set(nodes, { edges, nodeStyle, layout });
+  exportLayouts.set(nodes, { edges, nodeStyle, outlines, layout });
   return layout;
 }
 
@@ -611,8 +645,8 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
  *  with, so an exported link meets its devices where the canvas shows it.
  *  `corners` is the run through its corners, ends included, before any
  *  corner is rounded; null for a curve, which only its path describes. */
-export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[]) {
-  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle).get(e.id);
+export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[], outlines: ExportOutlines = 'drawn') {
+  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle, outlines).get(e.id);
   if (!lay) return null;
   const data = (e.data ?? {}) as LinkData;
   const drawn = linkPath(data.pathType, lay, data.waypoints ?? [], data.curvature);
@@ -642,8 +676,9 @@ function edgeMarkup(
   siblings?: readonly TopoEdge[],
   /** The filled shape a point lies on, if any: its label is inked for it. */
   fillUnder?: (x: number, y: number) => string | undefined,
-  /** How far down (or up) this link's label is written, to lie on no other. */
-  shift = 0,
+  /** How far this link's label is written from its place, to lie on nothing
+   *  it keeps off. */
+  shift: LabelShift = { dx: 0, dy: 0 },
 ): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
   if (!geometry) return { line: '', labels: '' };
@@ -653,8 +688,8 @@ function edgeMarkup(
   // source's name when it would sit on it, or the place along the link it
   // was dragged to, which used to be exported at the middle all the same.
   const spot = centreSpot(e, nodes, nodeStyle, siblings);
-  const labelX = spot?.x ?? geometry.labelX;
-  const labelY = (spot?.y ?? geometry.labelY) + shift;
+  const labelX = (spot?.x ?? geometry.labelX) + shift.dx;
+  const labelY = (spot?.y ?? geometry.labelY) + shift.dy;
   const drawn = hop ? hop(path) : path;
 
   const color = status === 'unknown' ? canvasPalette(sheet.ground).linkNeutral : statusColors(sheet.ground)[status];
@@ -749,7 +784,7 @@ function edgeMarkup(
     // The port's name is read most and written smallest: full ink, as on
     // the canvas, not the muted tone.
     return `<g>${filled ? `<rect x="${px - w / 2}" y="${py - 8}" width="${w}" height="15" rx="3" fill="${filled}"/>` : ''}` +
-      `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: on.ink, weight: 600 })} font-family="ui-monospace, SFMono-Regular, Menlo, monospace"${filled ? '' : halo(on.halo)}>${esc(text)}</text></g>`;
+      `<text x="${px}" y="${py + 3}" text-anchor="middle"${svgTextAttrs(ps, { size: 10, fill: on.ink, weight: 600 })}${fontStack(ps?.font) ? '' : ' font-family="ui-monospace, SFMono-Regular, Menlo, monospace"'}${filled ? '' : halo(on.halo)}>${esc(text)}</text></g>`;
   };
   const sNode = nodes.get(e.source);
   const tNode = nodes.get(e.target);
@@ -861,10 +896,15 @@ function renderInColour(input: DiagramInput): string {
     let maxX = -Infinity, maxY = -Infinity;
     for (const n of nodes) {
       const { w, h } = sizeOf(n);
-      minX = Math.min(minX, n.position.x);
-      minY = Math.min(minY, n.position.y);
-      maxX = Math.max(maxX, n.position.x + w);
-      maxY = Math.max(maxY, n.position.y + h);
+      // A diamond is its box turned about its centre, and its tips reach
+      // outside the box: half the box's width and height together, over √2.
+      const reach = n.type === 'device' && (n.data as DeviceNodeData).deviceType === 'diamond' ? ((w + h) / 2) * Math.SQRT1_2 : 0;
+      const cx = n.position.x + w / 2;
+      const cy = n.position.y + h / 2;
+      minX = Math.min(minX, n.position.x, cx - reach);
+      minY = Math.min(minY, n.position.y, cy - reach);
+      maxX = Math.max(maxX, n.position.x + w, cx + reach);
+      maxY = Math.max(maxY, n.position.y + h, cy + reach);
     }
     if (!nodes.length) { minX = 0; minY = 0; maxX = 800; maxY = 600; }
     // Wide enough for the title block's legend (520px) and a
@@ -921,7 +961,8 @@ function renderInColour(input: DiagramInput): string {
   const draw = (n: TopoNode) => {
     const fill = fills.get(n.id);
     const on = fill ? labelInkOn(fill) : null;
-    return tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined));
+    const markup = tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined));
+    return drawn && n.type === 'device' && !litNodes.has(n.id) ? faded(markup) : markup;
   };
   const under = nodes
     .map((n, i) => ({ n, i }))
@@ -931,22 +972,91 @@ function renderInColour(input: DiagramInput): string {
   // a box to hide the other in. Each is given a line of space of its own,
   // by the rule the canvas uses; one placed by hand stays where it is.
   const style = input.nodeStyle ?? 'glyph';
-  const shifts = settleLabels(edges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null));
-  const links = edges.map((e) =>
-    edgeMarkup(e, byId, input.linkStatus(e.id), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id) ?? 0),
+  // Folded, each group of parallel links is drawn as its middle link, laid
+  // out among all of them as on the canvas, with their count for a label
+  // and the worst of their colours.
+  // The canvas's own rule: a fold opened by hand, one with a member
+  // selected, and one the diagnosis shown is on are drawn link by link.
+  const folds = input.foldParallel ? foldsOf(edges, byId, input.openFolds, foldOpening({ nodes, edges }, input.diagnosis)) : [];
+  const foldOf = new Map(folds.map((f) => [f.middle, f]));
+  const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
+  const drawnEdges = folds.length === 0 ? edges : edges.filter((e) => !folded.has(e.id)).map((e) => {
+    const f = foldOf.get(e.id);
+    if (!f) return e;
+    return { ...e, data: { ...(e.data ?? {}), label: t('link.fold', { count: f.members.length }), cableType: undefined, sourcePortLabel: '', targetPortLabel: '', waypoints: undefined } } as TopoEdge;
+  });
+  const statusOf = (e: TopoEdge) => {
+    const f = foldOf.get(e.id);
+    return f ? worstStatus(f.members.map((m) => input.linkStatus(m))) : input.linkStatus(e.id);
+  };
+  // Labels keep off the devices, the names under them, each other and the
+  // other links' lines, by the rule the canvas uses.
+  const laid = exportLayout(byId, edges, style);
+  // A fold's count is written where the canvas's count button is, at the
+  // middle of its line, and nothing moves it or keeps off it: it is not one
+  // of the labels placed.
+  const spots = drawnEdges
+    .filter((e) => !foldOf.has(e.id))
+    .map((e) => centreSpot(e, byId, style, edges))
+    .filter((s): s is LabelSpot => s !== null);
+  const shapeOfExport = (n: TopoNode) => {
+    const { w, h } = sizeOf(n);
+    const kind = (n.data as { deviceType?: string }).deviceType;
+    return { x: n.position.x, y: n.position.y, w, h, round: style === 'glyph' && n.type === 'device' && !SHAPE_DEVICE_TYPES.has(kind as never) && kind !== 'text' };
+  };
+  const scene = spots.some((sp) => sp.movable)
+    ? sceneOf(nodes, drawnEdges, laid, shapeOfExport as never, (n) => nameBlockHeight(n.data as DeviceNodeData))
+    : undefined;
+  const shifts = placeLabels(spots, scene);
+  for (const e of drawnEdges) {
+    if (!foldOf.has(e.id)) continue;
+    const g = linkGeometry(e, byId, style, edges);
+    const sp = centreSpot(e, byId, style, edges);
+    if (g && sp) shifts.set(e.id, { dx: g.labelX - sp.x, dy: g.labelY - sp.y });
+  }
+  // A diagnosis over the drawing: its own marks, and what it is about kept
+  // at full strength while every other device and link fades, as on the map.
+  const edgesById = new Map(edges.map((e) => [e.id, e]));
+  const overlay = input.diagnosis
+    ? overlaySvg(
+        input.diagnosis,
+        { nodes, edges },
+        {
+          box: (id) => {
+            const n = byId.get(id);
+            return n ? { x: n.position.x, y: n.position.y, ...sizeOf(n) } : undefined;
+          },
+          link: (id) => {
+            const e = edgesById.get(id);
+            return e ? (linkGeometry(e, byId, style, edges)?.path ?? null) : null;
+          },
+        },
+        overlayColours(sheet.ground),
+      )
+    : null;
+  const drawn = overlay && overlay.svg ? overlay : null;
+  const litNodes = new Set(drawn?.nodeIds ?? []);
+  const litEdges = new Set(drawn?.edgeIds ?? []);
+  const faded = (markup: string) => (markup ? `<g opacity="0.3">${markup}</g>` : markup);
+  // A folded line is lit when any link it stands for is.
+  const isLit = (e: TopoEdge) => (foldOf.get(e.id)?.members ?? [e.id]).some((m) => litEdges.has(m));
+  const links = drawnEdges.map((e) =>
+    edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id)),
   );
   const body =
     under.map(({ n }) => draw(n)).join('') +
-    links.map((l) => l.line).join('') +
+    links.map((l, i) => (drawn && !isLit(drawnEdges[i]!) ? faded(l.line) : l.line)).join('') +
     // What is written on the links: over every line, so that no other
     // link's line runs through a label, and under the devices and notes,
     // which is where the canvas has it (a note lying on a label covers it
     // there too).
-    links.map((l) => l.labels).join('') +
+    links.map((l, i) => (drawn && !isLit(drawnEdges[i]!) ? faded(l.labels) : l.labels)).join('') +
     nodes
       .filter((_, i) => !behind(i))
       .map(draw)
       .join('') +
+    // The diagnosis over the devices, as the map draws it.
+    (drawn?.svg ?? '') +
     // Ink over everything, as on the canvas.
     inkMarkup(input.ink ?? []);
 

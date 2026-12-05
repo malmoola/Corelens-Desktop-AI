@@ -1,4 +1,6 @@
 import { moveSession, nudgeSession } from '../lib/sshOrder';
+import { planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
+import { BASE_MINOR } from '../lib/gridScale';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
 import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
@@ -10,10 +12,11 @@ import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
+import { libraryReport } from '../lib/iconLibraryReport';
 import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
 import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
 import { uid } from '../lib/id';
@@ -38,7 +41,7 @@ import { t } from '../i18n';
 import { readDockPlacements } from '../lib/dockPlacement';
 import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
-import { laidOut, refitZones, standingFree, zoneDeltas } from '../lib/zones';
+import { isZone, laidOut, refitZones, standingFree, zoneDeltas } from '../lib/zones';
 import { isCollapsed } from '../lib/collapse';
 import { alignTo, distribute } from '../lib/alignment';
 import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
@@ -46,12 +49,15 @@ import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayer
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
 import { forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
+import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
+import { ElkStopped, runElk } from '../lib/elkRunner';
 import type { CredentialRule } from '../lib/credentialBindings';
 import { readProfile, withProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import type { IntentRule } from '../lib/intentChecks';
 import type { AssertionSet } from '../lib/assertions';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
+import { pagesFor, reportLegs, type HopAt } from '../lib/diagnosisOverlay';
 import { applyChanges, type Change } from '../lib/reconcile';
 import { probeFromTemplate, targetOf, withTemplate, type ProbeTemplate } from '../lib/probeTemplates';
 import type { Sample } from '../lib/sparkline';
@@ -75,8 +81,10 @@ import {
   linkStatus as computeLinkStatus,
   nodeStatus as computeNodeStatus,
 } from '../health/evaluate';
+import { iconArtwork, parseIconClasses } from '../lib/paletteDrop';
 import type {
   DeviceNodeData,
+  DeviceType,
   EventRow,
   HealthStatus,
   LinkData,
@@ -89,6 +97,17 @@ import type {
 
 export type TopoNode = Node<DeviceNodeData, 'device'> | Node<NoteNodeData, 'note'>;
 export type TopoEdge = Edge<LinkData>;
+
+/** Who lit the canvas's highlight. */
+export type HighlightOwner = 'diagnosis' | 'path' | 'filter';
+
+/** A diagnosis on the map: the report, a counter bumped to ask the canvas
+ *  to fit it, and the hop a pointer is on in the report. */
+export interface DiagnosisShown {
+  report: DiagnoseReport;
+  fit: number;
+  hover: HopAt | null;
+}
 
 /**
  * One independent drawing. Its own devices, links, and everything
@@ -114,6 +133,11 @@ export interface ProjectPage {
     /** Management links are on the page and not drawn: the network
      *  without the ports it is managed through. */
     hideManagement?: boolean;
+    /** Three or more parallel links between two devices drawn as one line
+     *  labelled with how many there are. A view of the page only: the
+     *  links are kept and exported one by one wherever a reader cannot
+     *  open a fold. A page saved without it draws every link. */
+    foldParallel?: boolean;
     /** The sheet the diagram is drawn on. On by default; turning it off gives
      *  back the endless desk for a diagram that is not going on paper. Named
      *  apart from "page" so the print-sheet boundary of one drawing
@@ -520,6 +544,16 @@ interface Store {
   /** Devices the panel filter currently matches, lit up on the canvas so the
    *  table and the drawing answer the same question at the same time. */
   canvasHighlight: Set<string> | null;
+  /** Who lit `canvasHighlight`: a diagnosis on the map, a traced path, or
+   *  a filter. Whichever asked last owns it, and clearing it lets go only
+   *  of one's own. */
+  highlightOwner: HighlightOwner | null;
+  /** A diagnosis drawn on the map. Window state, never the document. */
+  diagnosis: DiagnosisShown | null;
+  /** Exports draw built-in shapes in place of imported stencils. One
+   *  choice for every export of the window, the diagram's and a diagnosis's
+   *  map page alike; window state, never the document. */
+  exportVendorSafe: boolean;
   /** The devices of a traced path in the order a packet meets them, so the
    *  links along it can carry arrows the way it goes. */
   canvasPath: string[] | null;
@@ -543,6 +577,15 @@ interface Store {
   iconLibrary: IconLibEntry[];
   iconLibraryDir: string | null;
   iconLibraryError: string | null;
+  /** What each imported icon stands for, by icon id: a device class the
+   *  person chose in the library. Kept in this computer's settings, never
+   *  written into the icon folder. */
+  iconClasses: Record<string, DeviceType>;
+  /** What the last scan said about the folder, a line each, and the files
+   *  it could not use, each named. */
+  iconLibraryReport: { lines: string[]; problems: string[] } | null;
+  /** A folder is being read. */
+  iconLibraryLoading: boolean;
   /** The shapes that ship inside the installer — always there,
    *  untouched by loading or clearing the user's own folder. */
   bundledIcons: IconLibEntry[];
@@ -606,6 +649,8 @@ interface Store {
   recentSamples: Map<string, Sample[]>;
   events: EventRow[];
   statusMessage: string | null;
+  /** A layered (ELK) layout is running in its worker. */
+  elkBusy: boolean;
 
   // --- history
   past: HistoryEntry[];
@@ -684,6 +729,13 @@ interface Store {
    *  deliberately moves things: it is for a topology that arrived without an
    *  arrangement worth keeping. */
   flowLayout: () => { moved: number; tiers: number; locked: number; pinned: number };
+  /** The layered layout from the Eclipse Layout Kernel, run in a worker: on
+   *  the selection when two or more devices are selected, otherwise the
+   *  page. Applied as one undo step when it finishes, unless the page was
+   *  changed meanwhile. */
+  elkLayout: () => Promise<ElkLayoutOutcome>;
+  /** Stops a running ELK layout; nothing is moved. */
+  stopElkLayout: () => void;
   /** Releases the devices somebody moved by hand after an arrangement, so
    *  the next arrangement moves them again. Returns how many there were. */
   unpinMoved: () => number;
@@ -706,10 +758,40 @@ interface Store {
   pasteInPlace: () => number;
   /** Whether there is anything to paste. */
   canPaste: () => boolean;
+  /** Resizes several shapes at once about their centres, as one undo step.
+   *  Locked shapes are left as they are and counted. */
+  resizeNodes: (ids: string[], op: ResizeOp) => { changed: number; skipped: number };
+  /** One text change — face, size, colour, bold, italic, alignment,
+   *  background — to several shapes, as one undo step; the same field of
+   *  the same shapes changed again without a pause is the same step, so a
+   *  colour dragged across its picker is one. Returns how many changed. */
+  styleNodesText: (ids: string[], patch: TextPatch) => number;
+  /** How a shape looks, taken by Copy style; kept until the next copy and
+   *  never saved. */
+  copiedStyle: StyleSample | null;
+  /** Takes the look of one shape. Returns whether there was one to take. */
+  copyStyle: (id: string) => boolean;
+  /** Puts the copied look on several shapes, its size too when asked, as
+   *  one undo step. Locked shapes keep their size and are counted. */
+  pasteStyle: (ids: string[], withSize: boolean) => { changed: number; skipped: number };
   selectAll: (only?: ReadonlySet<string>) => void;
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
-  setCanvasHighlight: (ids: Set<string> | null) => void;
+  /** Lights `ids` and dims the rest, for `owner` (a filter where none is
+   *  named). Another owner taking it hides a diagnosis on the map, and a
+   *  traced path's arrows go with the path's highlight; null clears it only
+   *  where `owner` holds it. With `refresh`, what `owner` lit is brought up
+   *  to date and nothing is taken: it lights only where `owner` holds the
+   *  highlight or nobody does. */
+  setCanvasHighlight: (ids: Set<string> | null, owner?: HighlightOwner, opts?: { refresh?: boolean }) => void;
+  /** Draws a diagnosis on the map, on the page that holds its break (or
+   *  most of it), and asks the canvas to fit it. */
+  showDiagnosis: (report: DiagnoseReport) => void;
+  /** Takes the diagnosis off the map; with `runId`, only that run. */
+  clearDiagnosis: (runId?: string) => void;
+  setExportVendorSafe: (on: boolean) => void;
+  /** The hop a pointer is on in the report, lit on the map. */
+  setDiagnosisHover: (at: HopAt | null) => void;
   setCanvasPath: (ids: string[] | null) => void;
   requestFit: () => void;
   /** Presentation mode: the chrome hidden, the diagram alone. A way
@@ -1067,6 +1149,10 @@ interface Store {
     ids: string[],
     change: (data: DeviceNodeData & NoteNodeData) => Partial<DeviceNodeData & NoteNodeData>,
     label?: string,
+    /** When given, repeated changes with the same key in quick succession
+     *  are one step, as typing in one field is: a colour dragged across
+     *  its picker sends a change for every colour it passes. */
+    burst?: string,
   ) => void;
   updateEdgeData: (id: string, patch: Partial<LinkData>) => void;
   /** Moves one end of a link to another device, as one undoable step.
@@ -1132,6 +1218,11 @@ interface Store {
   chooseFolder: (which: 'backupFolder' | 'exportFolder') => Promise<string | null>;
   clearFolder: (which: 'backupFolder' | 'exportFolder') => Promise<void>;
   loadIconLibrary: (dir: string) => Promise<void>;
+  /** Says what an imported icon stands for, or forgets it with null. */
+  setIconClass: (iconId: string, cls: DeviceType | null) => void;
+  /** Draws every device of `type` on the page with the icon, as one undo
+   *  step. Returns how many devices changed. */
+  applyIconToType: (iconId: string, type: DeviceType, label: string) => number;
   ensureNodeCheck: (id: string) => void;
   clearIconLibrary: () => Promise<void>;
   /** Permanent — restored only by reinstalling the app. Refreshes
@@ -1329,6 +1420,9 @@ const LEFT_WITH_THE_PROJECT = () => ({
   drawerPinned: false,
   editingNodeId: null,
   canvasHighlight: null,
+  highlightOwner: null,
+  diagnosis: null,
+  exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
@@ -1337,6 +1431,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   pathQuestion: { to: '', app: '', protocol: 'tcp' as const, port: '', vrf: '' },
   whereIsRequest: null,
   statusMessage: null,
+  elkBusy: false,
   panelRequest: null,
   dockFilterRequest: null,
   pendingCrawlResult: null,
@@ -1527,14 +1622,14 @@ function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullabl
  * kept as the project, so the backend first makes it at least as strict
  * as the one the copy was kept from.
  */
-async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null }> {
+async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null; workspaceId: string }> {
   const { text, placed } = await ipc.readKeptProject(id);
   const to = get().workspaceTree.workspaces.find((w) => w.id === placed.workspaceId)?.name ?? placed.workspaceId;
   const said = [placed.madeLocalOnly ? t('shared.copy.madeLocalOnly', { to }) : null, placed.keptAssistantsOut ? t('shared.copy.keptAssistantsOut', { to }) : null].filter(Boolean);
   const stricter = said.length ? said.join(' ') : null;
   const shared = JSON.parse(text) as Partial<ProjectPackage>;
   if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
-  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter };
+  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter, workspaceId: placed.workspaceId };
 }
 
 /** Two notices as one status line. */
@@ -1544,14 +1639,20 @@ const andThen = (first: string | null, then: string | null): string | null => (f
  * Keeps a copy that is not going to be the open one as a project of its
  * own, on this machine only, and gives back the name it was kept under.
  * Whichever of two copies is chosen, the work in the other is still there.
+ *
+ * `workspaceId` is the project's workspace as the backend gave it, where
+ * it did: a shared copy's content goes into the workspace the backend made
+ * at least as strict as the copy, never into one guessed from the page's
+ * cached list, which can be stale or, failed to load, empty (and so
+ * Unassigned).
  */
-async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window'): Promise<string> {
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
   if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
   // Beside the project it is a copy of, in its workspace and its folder.
-  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, get().workspaceTree.placement[pkg.meta.id] ?? null);
+  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, workspaceId ?? get().workspaceTree.placement[pkg.meta.id] ?? null);
   const folder = get().folderTree.placement[pkg.meta.id];
   if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
   return meta.name;
@@ -1681,6 +1782,59 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
   for (const v of Object.values(value)) deepFreeze(v, seen);
 }
 
+
+/** The ELK layout running now, so it can be stopped. */
+let elkStop: AbortController | null = null;
+
+/** How an ELK layout ended, for the status line. */
+export interface ElkLayoutOutcome {
+  outcome: 'done' | 'busy' | 'tooMany' | 'stopped' | 'timeout' | 'changed' | 'failed' | 'noRoom';
+  moved: number;
+  tiers: number;
+  locked: number;
+  pinned: number;
+  scope: 'selection' | 'page';
+  sections?: number;
+  sites?: number;
+  limit?: number;
+  count?: number;
+  seconds?: number;
+  error?: string;
+  /** Links crossing in the result, and in what Arrange by layer would have
+   *  made of the same devices. */
+  crossings?: number;
+  layerCrossings?: number;
+  /** ELK's own order crossed more links than Arrange by layer's, and ELK
+   *  run again in that order did better. */
+  reordered?: boolean;
+}
+
+/** Whether two versions of a page have the same nodes in the same places
+ *  and the same links: selecting something does not count as a change. */
+function samePlaces(a: ProjectPage, b: ProjectPage): boolean {
+  if (a === b) return true;
+  if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length) return false;
+  for (let i = 0; i < a.nodes.length; i += 1) {
+    const x = a.nodes[i]!;
+    const y = b.nodes[i]!;
+    if (x.id !== y.id || x.position.x !== y.position.x || x.position.y !== y.position.y || x.width !== y.width || x.height !== y.height) return false;
+    if (x.data !== y.data && (x.data as DeviceNodeData).locked !== (y.data as DeviceNodeData).locked) return false;
+  }
+  for (let i = 0; i < a.edges.length; i += 1) {
+    const x = a.edges[i]!;
+    const y = b.edges[i]!;
+    if (x.id !== y.id || x.source !== y.source || x.target !== y.target) return false;
+  }
+  return true;
+}
+
+/** Whether something of a size, at a place, has its middle inside a box:
+ *  what makes it stand in a section. */
+function standsIn(at: { x: number; y: number }, size: { width: number; height: number }, box: { x: number; y: number; width: number; height: number }): boolean {
+  const cx = at.x + size.width / 2;
+  const cy = at.y + size.height / 2;
+  return cx >= box.x && cx <= box.x + box.width && cy >= box.y && cy <= box.y + box.height;
+}
 
 /** Hierarchy edges for devices that name the switch they hang off.
  *
@@ -1823,6 +1977,23 @@ function dropPendingSamples(): void {
   sampleTimer = null;
 }
 
+/** Shapes put back on the open page in place of those with their ids, as
+ *  one step to undo. Every other shape keeps the object it was, so the
+ *  canvas draws again only what changed. Nothing changed is no step. With
+ *  `burst`, a change with the same key straight after the last one joins
+ *  its step, as typing in one field does. */
+function replaceNodesAsOneStep(changed: TopoNode[], label: string, burst?: string): void {
+  if (changed.length === 0) return;
+  const st = useStore.getState();
+  if (burst) st.commitEdit(burst);
+  else st.commit(label);
+  const byId = new Map(changed.map((n) => [n.id, n]));
+  useStore.setState((s) => ({
+    doc: withPage(s.doc, { nodes: activePage(s.doc).nodes.map((n) => byId.get(n.id) ?? n) }),
+    dirty: true,
+  }));
+}
+
 export const useStore = create<Store>((set, get) => ({
   projects: [],
   folderTree: EMPTY_TREE,
@@ -1880,6 +2051,9 @@ export const useStore = create<Store>((set, get) => ({
   selectedNodeId: null,
   editingNodeId: null,
   canvasHighlight: null,
+  highlightOwner: null,
+  diagnosis: null,
+  exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
   fitRequest: 0,
@@ -1888,6 +2062,9 @@ export const useStore = create<Store>((set, get) => ({
   iconLibrary: [],
   iconLibraryDir: null,
   iconLibraryError: null,
+  iconClasses: {},
+  iconLibraryReport: null,
+  iconLibraryLoading: false,
   bundledIcons: [],
   stencilPacks: [],
   settings: {
@@ -1970,6 +2147,7 @@ export const useStore = create<Store>((set, get) => ({
   recentSamples: new Map(),
   events: [],
   statusMessage: null,
+  elkBusy: false,
   presenting: false,
   printing: false,
   panelRequest: null,
@@ -2075,9 +2253,11 @@ export const useStore = create<Store>((set, get) => ({
       // What reading the shared copy made stricter here, said whichever
       // copy opens.
       let stricter: string | null = null;
+      // The project's workspace, as the backend gave it with the copy.
+      let sharedWs: string | undefined;
       if (choice.use !== 'local') {
         try {
-          ({ pkg: shared, stricter } = await readSharedCopy(get, id));
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, id));
         } catch (err) {
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
@@ -2102,11 +2282,11 @@ export const useStore = create<Store>((set, get) => ({
         const by = status?.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
         const answer = await askWhichCopy(set, { id, name: local.meta.name, localAt: local.meta.updatedAt, sharedAt: theirsAt ?? shared.meta.updatedAt, by });
         if (answer === 'shared') {
-          const aside = await keepAside(get, local, 'local');
+          const aside = await keepAside(get, local, 'local', sharedWs);
           await takeShared(shared);
           notice = `Opened the shared copy. This computer's copy is now the project “${aside}”.`;
         } else {
-          const aside = await keepAside(get, shared, 'shared');
+          const aside = await keepAside(get, shared, 'shared', sharedWs);
           keptSeenAt = theirsAt;
           writeFolder = true;
           notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
@@ -2228,6 +2408,10 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async closeProject() {
+    // A layout still being worked out was for this project's page: stopped
+    // before anything below waits, so its answer cannot land while the
+    // project is being saved and let go.
+    elkStop?.abort();
     // Closing always stops probing first (test cases 14, 15). Now
     // this cannot throw: a stop that met an error is still a stop.
     if (get().session.state !== 'stopped') await get().stopValidation();
@@ -2428,8 +2612,9 @@ export const useStore = create<Store>((set, get) => ({
       } else {
         let shared: ProjectPackage;
         let stricter: string | null;
+        let sharedWs: string;
         try {
-          ({ pkg: shared, stricter } = await readSharedCopy(get, meta.id));
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, meta.id));
         } catch (err) {
           await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
@@ -2440,7 +2625,7 @@ export const useStore = create<Store>((set, get) => ({
         if (answer === 'shared') {
           // What is open here is kept as a project of its own, and the
           // folder's copy becomes this project.
-          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local');
+          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local', sharedWs);
           await ipc.saveProject(shared);
           await ipc.noteKeptSeen(meta.id, status.updatedAt).catch(() => undefined);
           clearRecovery(meta.id);
@@ -2449,7 +2634,7 @@ export const useStore = create<Store>((set, get) => ({
           set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, stricter) });
           return dir;
         }
-        const aside = await keepAside(get, shared, 'shared');
+        const aside = await keepAside(get, shared, 'shared', sharedWs);
         keptSeenAt = status.updatedAt;
         set({ statusMessage: andThen(`Kept in the shared folder. The copy that was there is now the project “${aside}”.`, stricter) });
       }
@@ -4439,6 +4624,120 @@ export const useStore = create<Store>((set, get) => ({
     return { moved: moved.size, tiers, locked, pinned };
   },
 
+  async elkLayout() {
+    if (get().elkBusy) return { outcome: 'busy', moved: 0, tiers: 0, locked: 0, pinned: 0, scope: 'page' };
+    const doc = get().doc;
+    const page = activePage(doc);
+    // What Arrange by layer places, and on the same rule: the selection when
+    // two or more are selected, otherwise the page.
+    const all = laidOut(page.nodes);
+    const selected = all.filter((n) => n.selected);
+    const scope: 'selection' | 'page' = selected.length >= 2 ? 'selection' : 'page';
+    const devices = scope === 'selection' ? selected : all;
+    const base = { moved: 0, tiers: 0, locked: 0, pinned: 0, scope };
+    if (devices.length === 0) return { ...base, outcome: 'done' };
+    if (devices.length > ELK_LIMIT) return { ...base, outcome: 'tooMany', limit: ELK_LIMIT, count: devices.length };
+    const chosen = new Set(devices.map((n) => n.id));
+    const size = (n: TopoNode) => ({ width: n.width ?? n.measured?.width ?? 76, height: n.height ?? n.measured?.height ?? 76 });
+    const zones = page.nodes.filter((n) => isZone(n)).map((n) => ({
+      id: n.id,
+      locked: Boolean((n.data as DeviceNodeData).locked),
+      rect: { x: n.position.x, y: n.position.y, width: n.width ?? n.measured?.width ?? 320, height: n.height ?? n.measured?.height ?? 220 },
+    }));
+    // A section the selection takes only some of is not the selection's to
+    // move or redraw: the devices of it that are selected are laid out, and
+    // it stays as it is.
+    const partial = new Set(
+      scope === 'selection'
+        ? zones.filter((z) => {
+            const held = all.filter((n) => standsIn(n.position, size(n), z.rect));
+            return held.some((n) => chosen.has(n.id)) && held.some((n) => !chosen.has(n.id));
+          }).map((z) => z.id)
+        : [],
+    );
+    const input: ElkLayoutInput = {
+      devices: devices.map((n) => {
+        const d = n.data as DeviceNodeData;
+        return { id: n.id, deviceType: d.deviceType, ...size(n), x: n.position.x, y: n.position.y, locked: d.locked, pinned: d.placedBy === 'hand', site: d.site };
+      }),
+      links: [
+        ...page.edges
+          // A leader points a note at something; it is not a cable.
+          .filter((e) => chosen.has(e.source) && chosen.has(e.target) && (e.data as LinkData | undefined)?.kind !== 'leader')
+          .map((e) => {
+            const l = e.data as LinkData | undefined;
+            return { id: e.id, source: e.source, target: e.target, sourcePort: l?.sourcePortLabel, targetPort: l?.targetPortLabel, direction: l?.direction };
+          }),
+        // The same evidence Arrange by layer reads: what a MAC table says
+        // hangs off which switch.
+        ...hangsOffLinks(devices).map((l, i) => ({ id: `~hangs:${i}`, ...l })),
+      ],
+      sections: zones.map((z) => ({ ...z.rect, id: z.id, locked: z.locked, partial: partial.has(z.id) })),
+      // What a selection leaves out stays, and nothing is put on it.
+      obstacles: scope === 'selection' ? all.filter((n) => !chosen.has(n.id)).map((n) => ({ x: n.position.x, y: n.position.y, ...size(n) })) : [],
+      origin: scope === 'selection'
+        ? { x: Math.min(...devices.map((n) => n.position.x)), y: Math.min(...devices.map((n) => n.position.y)) }
+        : { x: 80, y: 80 },
+    };
+    const stop = new AbortController();
+    elkStop = stop;
+    set({ elkBusy: true });
+    // One time limit for the whole layout, a second run included.
+    const deadline = Date.now() + ELK_TIMEOUT_MS;
+    let arranged;
+    try {
+      arranged = await elkArrangement(input, (graph) => runElk(graph, { signal: stop.signal, timeoutMs: Math.max(0, deadline - Date.now()) }));
+    } catch (err) {
+      if (err instanceof ElkStopped) return { ...base, outcome: err.reason, seconds: Math.round(ELK_TIMEOUT_MS / 1000) };
+      return { ...base, outcome: 'failed', error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (elkStop === stop) elkStop = null;
+      set({ elkBusy: false });
+    }
+    // The page as it was when the layout began, or nothing is applied: a
+    // device moved, added or deleted meanwhile would be put back by an
+    // answer worked out without it.
+    if (get().doc.activePageId !== doc.activePageId || !samePlaces(activePage(get().doc), page)) return { ...base, outcome: 'changed' };
+    const { plan, placed } = arranged;
+    const moved = new Map([...placed.moved].filter(([id, at]) => {
+      const n = devices.find((d) => d.id === id)!;
+      return n.position.x !== at.x || n.position.y !== at.y;
+    }));
+    const kept = {
+      tiers: placed.tiers, locked: placed.locked, pinned: placed.pinned, scope, sections: plan.sections.length, sites: plan.sites.length,
+      crossings: arranged.crossings, layerCrossings: arranged.layerCrossings, reordered: arranged.reordered,
+    };
+    if (moved.size === 0) return { ...kept, moved: 0, outcome: 'done' };
+    // Every device stands in the sections it stood in before, by where its
+    // middle is, or nothing is applied: one that came to stand in another
+    // section would move with it from then on.
+    const frames = refitZones(page.nodes, moved);
+    for (const id of partial) frames.delete(id);
+    const zoneAt = (z: (typeof zones)[number]) => {
+      const f = frames.get(z.id);
+      return f ? { x: f.x, y: f.y, width: f.width, height: f.height } : z.rect;
+    };
+    const holders = (n: TopoNode, at: { x: number; y: number }, rect: (z: (typeof zones)[number]) => typeof zones[number]['rect']) =>
+      zones.filter((z) => standsIn(at, size(n), rect(z))).map((z) => z.id).join('|');
+    if (all.some((n) => holders(n, n.position, (z) => z.rect) !== holders(n, moved.get(n.id) ?? n.position, zoneAt))) {
+      return { ...kept, moved: 0, outcome: 'noRoom' };
+    }
+    get().commit('Layered layout (ELK)');
+    set((state) => {
+      const nodes = activePage(state.doc).nodes.map((n) => {
+        const at = moved.get(n.id);
+        // Signed by the layout, so a later hand move pins the device.
+        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
+      });
+      return { doc: withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } }), dirty: true };
+    });
+    return { ...kept, moved: moved.size, outcome: 'done' };
+  },
+
+  stopElkLayout() {
+    elkStop?.abort();
+  },
+
   unpinMoved() {
     const pinned = activePage(get().doc).nodes.filter((n) => (n.data as DeviceNodeData).placedBy === 'hand');
     if (pinned.length === 0) return 0;
@@ -4553,6 +4852,49 @@ export const useStore = create<Store>((set, get) => ({
     return clipboard.nodes.length;
   },
 
+  copiedStyle: null,
+
+  resizeNodes(ids, op) {
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const mode = page.canvas.nodeStyle ?? 'glyph';
+    // The grid at 100 %, whose lines every finer grid also draws.
+    const grid = get().doc.gridSnap ? BASE_MINOR : undefined;
+    const { changed, skipped } = planResize(page.nodes.filter((n) => wanted.has(n.id)), op, mode, grid);
+    replaceNodesAsOneStep(changed, 'Resize');
+    return { changed: changed.length, skipped };
+  },
+
+  styleNodesText(ids, patch) {
+    const wanted = new Set(ids);
+    const changed = planText(activePage(get().doc).nodes.filter((n) => wanted.has(n.id)), patch);
+    // Keyed on the shapes and the fields: dragging one colour is one step,
+    // a different field or a different selection is a step of its own.
+    const burst = `text:${[...wanted].sort().join(',')}:${Object.keys(patch).sort().join(',')}`;
+    replaceNodesAsOneStep(changed, 'Text style', burst);
+    return changed.length;
+  },
+
+  copyStyle(id) {
+    const node = activePage(get().doc).nodes.find((n) => n.id === id);
+    const sample = node ? sampleStyle(node) : null;
+    if (!sample) return false;
+    set({ copiedStyle: sample });
+    return true;
+  },
+
+  pasteStyle(ids, withSize) {
+    const sample = get().copiedStyle;
+    if (!sample) return { changed: 0, skipped: 0 };
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const mode = page.canvas.nodeStyle ?? 'glyph';
+    const grid = get().doc.gridSnap ? BASE_MINOR : undefined;
+    const { changed, skipped } = planPasteStyle(page.nodes.filter((n) => wanted.has(n.id)), sample, withSize, mode, grid);
+    replaceNodesAsOneStep(changed, 'Paste style');
+    return { changed: changed.length, skipped };
+  },
+
   canPaste() {
     return Boolean(copiedAt && copiedAt.nodes.length > 0);
   },
@@ -4596,8 +4938,44 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ fitRequest: s.fitRequest + 1 }));
   },
 
-  setCanvasHighlight(ids) {
-    set({ canvasHighlight: ids });
+  setCanvasHighlight(ids, owner = 'filter', opts) {
+    set((s) => {
+      // Clearing what is already clear changes nothing, and tells nobody.
+      if (ids === null) return (s.highlightOwner === null && s.canvasHighlight === null) || (s.highlightOwner !== null && s.highlightOwner !== owner) ? s : { canvasHighlight: null, highlightOwner: null };
+      if (opts?.refresh && s.highlightOwner !== null && s.highlightOwner !== owner) return s;
+      // Another tool lighting the canvas takes it from a diagnosis, which
+      // goes off the map rather than being drawn over what it lit, and from
+      // a traced path, whose arrows go with it.
+      const taken = owner !== 'diagnosis' && s.diagnosis ? { diagnosis: null } : {};
+      const arrows = owner !== 'path' && s.canvasPath ? { canvasPath: null } : {};
+      return { canvasHighlight: ids, highlightOwner: owner, ...taken, ...arrows };
+    });
+  },
+
+  showDiagnosis(report) {
+    const s = get();
+    const { legs, firstBreak } = reportLegs(report);
+    const where = pagesFor(s.doc, legs, firstBreak);
+    if (where.pageId && where.pageId !== s.doc.activePageId) s.setActivePage(where.pageId);
+    // It takes the highlight, and a traced path's arrows go with it.
+    set((st) => ({ diagnosis: { report, fit: (st.diagnosis?.fit ?? 0) + 1, hover: null }, highlightOwner: 'diagnosis', canvasHighlight: st.highlightOwner === 'diagnosis' ? st.canvasHighlight : null, canvasPath: null }));
+  },
+
+  clearDiagnosis(runId) {
+    set((s) => {
+      if (!s.diagnosis || (runId !== undefined && s.diagnosis.report.id !== runId)) return s;
+      const drawer = s.drawer && (s.drawer.kind === 'diagnoseHop' || s.drawer.kind === 'diagnoseFinding') ? { drawer: null, drawerPinned: false } : {};
+      const lit = s.highlightOwner === 'diagnosis' ? { canvasHighlight: null, highlightOwner: null } : {};
+      return { diagnosis: null, ...lit, ...drawer };
+    });
+  },
+
+  setExportVendorSafe(on) {
+    set((s) => (s.exportVendorSafe === on ? s : { exportVendorSafe: on }));
+  },
+
+  setDiagnosisHover(at) {
+    set((s) => (s.diagnosis ? { diagnosis: { ...s.diagnosis, hover: at } } : s));
   },
 
   setCanvasPath(ids) {
@@ -4802,10 +5180,11 @@ export const useStore = create<Store>((set, get) => ({
     }));
   },
 
-  mapManyNodeData(ids, change, label) {
+  mapManyNodeData(ids, change, label, burst) {
     if (ids.length === 0) return;
     const wanted = new Set(ids);
-    get().commit(label ?? 'Edit devices');
+    if (burst) get().commitEdit(`${burst}:${[...wanted].sort().join(',')}`);
+    else get().commit(label ?? 'Edit devices');
     set((s) => ({
       doc: withPage(s.doc, {
         nodes: activePage(s.doc).nodes.map((n) =>
@@ -5410,6 +5789,7 @@ export const useStore = create<Store>((set, get) => ({
         updateCheckOnStart: stored.updateCheckOnStart === '1',
       },
       iconLibraryDir: stored.iconLibraryDir ?? s.iconLibraryDir,
+      iconClasses: parseIconClasses(stored.iconClasses),
     }));
     if (stored.iconLibraryDir) {
       // Re-index the folder rather than trusting a remembered list: the icons
@@ -5510,21 +5890,24 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ settings: { ...s.settings, [which]: null } }));
   },
 
-  /** Index a folder of SVGs and expose them in the palette.
+  /** Index a folder of icons (SVGs, pictures, Visio stencils, zips of them)
+   *  and expose them in the palette.
    *  Desktop only: in browser mode there is no filesystem access. */
   async loadIconLibrary(dir: string) {
     if (!isDesktop) {
       set({ iconLibraryError: 'An icon library needs the desktop app.' });
       return;
     }
+    set({ iconLibraryLoading: true, iconLibraryError: null });
     try {
       const lib = await ipc.listIconLibrary(dir);
+      const report = libraryReport(lib);
       set({
         iconLibrary: lib.icons,
         iconLibraryDir: lib.dir,
-        iconLibraryError: lib.skipped.length
-          ? `${lib.icons.length} loaded, ${lib.skipped.length} skipped: ${lib.skipped.slice(0, 3).join('; ')}`
-          : null,
+        iconLibraryError: null,
+        iconLibraryReport: report.lines.length || report.problems.length ? report : null,
+        iconLibraryLoading: false,
       });
       // Into the database, which is where loadSettings reads it back from on
       // startup. This wrote to localStorage, which nothing has ever read, so
@@ -5536,8 +5919,37 @@ export const useStore = create<Store>((set, get) => ({
         /* the icons still loaded; only remembering the folder failed */
       }
     } catch (e) {
-      set({ iconLibrary: [], iconLibraryError: String(e) });
+      // A stopped scan keeps what the palette had; any other failure is said.
+      set(String(e).includes('was stopped')
+        ? { iconLibraryLoading: false }
+        : { iconLibrary: [], iconLibraryError: String(e), iconLibraryReport: null, iconLibraryLoading: false });
     }
+  },
+
+  setIconClass(iconId, cls) {
+    const next = { ...get().iconClasses };
+    if (cls) next[iconId] = cls;
+    else delete next[iconId];
+    set({ iconClasses: next });
+    void ipc.setSetting('iconClasses', Object.keys(next).length ? JSON.stringify(next) : null).catch(() => {
+      /* chosen for this session even where remembering it failed */
+    });
+  },
+
+  applyIconToType(iconId, type, label) {
+    const s = get();
+    const icon = [...s.iconLibrary, ...s.bundledIcons, ...(s.doc.customShapes ?? [])].find((i) => i.id === iconId);
+    if (!icon) return 0;
+    const art = iconArtwork(icon);
+    const ids = activePage(s.doc)
+      .nodes.filter((n) => {
+        if (n.type !== 'device') return false;
+        const d = n.data as DeviceNodeData;
+        return d.deviceType === type && d.imageDataUrl !== art.imageDataUrl;
+      })
+      .map((n) => n.id);
+    s.updateManyNodeData(ids, art, label);
+    return ids.length;
   },
 
   /** Forget the library folder: empty the palette section and clear the
@@ -5545,7 +5957,7 @@ export const useStore = create<Store>((set, get) => ({
    *  folder input comes back. Nothing on disk is touched — the icons were
    *  never copied in. */
   async clearIconLibrary() {
-    set({ iconLibrary: [], iconLibraryDir: null, iconLibraryError: null });
+    set({ iconLibrary: [], iconLibraryDir: null, iconLibraryError: null, iconLibraryReport: null });
     try {
       await ipc.setSetting('iconLibraryDir', null);
     } catch {

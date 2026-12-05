@@ -265,3 +265,138 @@ async fn a_device_never_read_after_the_change_has_no_after_hash() {
     assert_ne!(d["configAfterSha256"], chain::sha256_hex(b""), "{d}");
     assert!(!record::markdown(&r).contains(&chain::sha256_hex(b"")), "the PDF names no hash of an empty read");
 }
+
+/// The project's and the application's chains exported as Export ledger
+/// saves them, with the fingerprint of the key that signed them.
+fn ledger_export(lab: &Lab) -> (String, String) {
+    let text = crate::mcp::ledger_file::export_signed(&lab.state, &[chain::project_chain("p1"), chain::APP_CHAIN.to_string()], 9_000).unwrap();
+    let fp = crate::mcp::ledger_sign::current_fingerprint(&lab.state.db.lock().unwrap()).unwrap().expect("the chains are signed");
+    (text, fp)
+}
+
+/// Runs `--verify-audit` on `ledger` with `--key` for each of `keys` and a
+/// `--change-record` for each file, written beside each other for the run.
+fn verify_audit(ledger: &str, keys: &[&str], files: &[(&str, &[u8])]) -> (i32, String) {
+    let dir = std::env::temp_dir().join(format!("corelens-record-verify-{}-{}", std::process::id(), chain::sha256_hex(ledger.as_bytes())));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ledger_path = dir.join("ledger.jsonl");
+    std::fs::write(&ledger_path, ledger).unwrap();
+    let mut args = vec!["corelens-desktop-ai".to_string(), "--verify-audit".to_string(), ledger_path.display().to_string()];
+    for k in keys {
+        args.extend(["--key".to_string(), k.to_string()]);
+    }
+    for (name, bytes) in files {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        args.extend(["--change-record".to_string(), p.display().to_string()]);
+    }
+    let out = crate::mcp::ledger_file::run_cli(&args);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// The sequence of the export record the ledger keeps for `bytes`.
+fn export_seq(lab: &Lab, bytes: &[u8]) -> i64 {
+    let sha = chain::sha256_hex(bytes);
+    let recs = chain::records(&lab.state.db.lock().unwrap(), &chain::project_chain("p1")).unwrap();
+    recs.iter().find(|(_, k, _, b)| k == "change.record_exported" && b["sha256"] == sha.as_str()).map(|(s, _, _, _)| *s).expect("the export is recorded")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_audit_confirms_an_exported_record_and_nothing_else() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    let json_bytes = exported(&lab, &c.id, record::Format::Json);
+    let pdf = exported(&lab, &c.id, record::Format::Pdf);
+    let (ledger, fp) = ledger_export(&lab);
+
+    let (code, out) = verify_audit(&ledger, &[&fp], &[("record.json", &json_bytes), ("record.pdf", &pdf)]);
+    assert_eq!(code, 0, "{out}");
+    for (name, format, bytes) in [("record.json", "json", &json_bytes), ("record.pdf", "pdf", &pdf)] {
+        let seq = export_seq(&lab, bytes);
+        let line = out.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{out}"));
+        assert!(line.contains(&format!("matches the export of change {} as {format}, record {seq} of project:p1 at ", c.id)), "{line}");
+        assert!(line.contains(&chain::sha256_hex(bytes)), "{line}");
+    }
+
+    // One byte changed: the file is not the one exported.
+    let mut changed = json_bytes.clone();
+    let mid = changed.len() / 2;
+    changed[mid] ^= 0x01;
+    let (code, out) = verify_audit(&ledger, &[&fp], &[("changed.json", &changed)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("changed.json: NOT CONFIRMED: matches no change-record export"), "{out}");
+    assert!(!out.contains("matches the export of change"), "{out}");
+
+    // A record of the same change made here but never exported.
+    let never = {
+        let conn = lab.state.db.lock().unwrap();
+        serde_json::to_vec_pretty(&record::build(&conn, "p1", &c.id, &crate::mcp::redact::Secrets::default(), 1).unwrap()).unwrap()
+    };
+    assert_ne!(never, json_bytes);
+    let (code, out) = verify_audit(&ledger, &[&fp], &[("never.json", &never)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("never.json: NOT CONFIRMED: matches no change-record export"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_audit_refuses_a_match_in_a_chain_that_does_not_verify() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    let genuine = exported(&lab, &c.id, record::Format::Json);
+    let (ledger, fp) = ledger_export(&lab);
+
+    // Without a pinned key no chain holds, so nothing is confirmed.
+    let (code, out) = verify_audit(&ledger, &[], &[("record.json", &genuine)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("record.json: NOT CONFIRMED: its hash is the one record") && out.contains("that chain does not verify"), "{out}");
+
+    // The export's record rewritten to vouch for another file: that file
+    // matches it, and the chain, broken, refuses it.
+    let forged = b"{\"change\":\"forged\"}".to_vec();
+    let sha = chain::sha256_hex(&genuine);
+    let mut rewritten = 0;
+    let tampered: String = ledger
+        .lines()
+        .map(|l| {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            if v["kind"] == "change.record_exported" && v["body"]["sha256"] == sha.as_str() {
+                v["body"]["sha256"] = json!(chain::sha256_hex(&forged));
+                v["body"]["length"] = json!(forged.len());
+                rewritten += 1;
+            }
+            format!("{v}\n")
+        })
+        .collect();
+    assert_eq!(rewritten, 1);
+    let (code, out) = verify_audit(&tampered, &[&fp], &[("forged.json", &forged), ("record.json", &genuine)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("project:p1: BROKEN at record"), "{out}");
+    assert!(out.contains("forged.json: NOT CONFIRMED: its hash is the one record") && out.contains("that chain does not verify"), "{out}");
+    assert!(out.contains("record.json: NOT CONFIRMED: matches no change-record export"), "{out}");
+    assert!(!out.contains("matches the export of change"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_audit_refuses_an_export_record_added_before_the_chains_start() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    let genuine = exported(&lab, &c.id, record::Format::Json);
+    let (ledger, fp) = ledger_export(&lab);
+
+    // A line numbered 0, which no chain holds, vouching for another file.
+    let forged = b"{\"change\":\"forged\"}".to_vec();
+    let line = json!({
+        "type": "record", "chain": chain::project_chain("p1"), "seq": 0, "atMs": 0, "kind": "change.record_exported",
+        "projectId": "p1", "actor": "app", "bodyHash": "00", "prevHash": "00", "hash": "00",
+        "body": { "change": "c-forged", "format": "pdf", "sha256": chain::sha256_hex(&forged), "length": forged.len() },
+    });
+    let mut lines: Vec<String> = ledger.lines().map(str::to_string).collect();
+    lines.insert(1, line.to_string());
+    let tampered: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let (code, out) = verify_audit(&tampered, &[&fp], &[("forged.pdf", &forged), ("record.json", &genuine)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("project:p1: BROKEN at record 0"), "{out}");
+    assert!(out.contains("forged.pdf: NOT CONFIRMED"), "{out}");
+    assert!(!out.contains("matches the export of change"), "{out}");
+}

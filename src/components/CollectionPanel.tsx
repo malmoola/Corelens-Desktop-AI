@@ -15,7 +15,10 @@ import { ipc, type CollectionDevice, type CollectionLogEntry, type CollectionRun
 import { useStore } from '../state/store';
 import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
-import { IntentPanel } from './IntentPanel';
+import { IntentPanel, type IntentFocus } from './IntentPanel';
+import { WhatIfPanel } from './WhatIfPanel';
+import { MigrateSection } from './MigrateDialog';
+import { RunTimeline } from './RunTimeline';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { SavedCredentialSelect } from './CredentialPicker';
@@ -53,6 +56,12 @@ export function CollectionPanel() {
   const [problem, setProblem] = useState<string | null>(null);
   const [runs, setRuns] = useState<CollectionRunSummary[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  // A change opened from the timeline: its run into focus, and the intent checks on it.
+  const [intentFocus, setIntentFocus] = useState<IntentFocus | null>(null);
+  const openIntent = useCallback((run: string, assertion: string) => {
+    setSelected(run);
+    setIntentFocus((f) => ({ run, assertion, seq: (f?.seq ?? 0) + 1 }));
+  }, []);
   const [detail, setDetail] = useState<CollectionRunDetail | null>(null);
   const [device, setDevice] = useState<string | null>(null);
   const [raw, setRaw] = useState<{ cmd: string; text: string } | null>(null);
@@ -181,6 +190,9 @@ export function CollectionPanel() {
 
   const current: CollectionDevice | undefined = useMemo(() => detail?.devices.find((d) => d.deviceId === device), [detail, device]);
   const log = useMemo(() => (detail?.log ?? []).filter((l) => !device || l.deviceId === device), [detail, device]);
+  // The timeline reloads when a run comes, goes or changes status: a run
+  // listed while running is checkable once it has finished.
+  const runsKey = useMemo(() => runs.map((r) => `${r.id}:${r.status}:${r.finishedMs ?? ''}`).join('|'), [runs]);
   const columns = useMemo(() => {
     const seen = new Set<string>();
     for (const r of rows) for (const k of Object.keys(r)) if (!k.startsWith('_')) seen.add(k);
@@ -193,7 +205,7 @@ export function CollectionPanel() {
       <div className="cv-discover-form">
         <label className="cv-field">
           <span>{t('collect.targets')}</span>
-          <textarea className="cv-input cv-mono" rows={3} value={targets} spellCheck={false} placeholder={'192.0.2.10\n192.0.2.11'} onChange={(e) => setTargets(e.target.value)} />
+          <textarea className="cv-input cv-mono" data-field="collect-targets" rows={3} value={targets} spellCheck={false} placeholder={'192.0.2.10\n192.0.2.11'} onChange={(e) => setTargets(e.target.value)} />
           <span className="cv-field-hint">{t('collect.targetsHint')}</span>
         </label>
         <label className="cv-field cv-field-narrow">
@@ -269,6 +281,7 @@ export function CollectionPanel() {
           </select>
         )}
       </section>
+      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runsKey} onOpenIntent={openIntent} />}
       <section data-region="collect-shadow">
         <h3>{t('collect.shadowReport')}</h3>
         <p className="cv-help">{t('collect.shadowHelp')}</p>
@@ -285,7 +298,9 @@ export function CollectionPanel() {
           </table>
         )}
       </section>
-      <IntentPanel runs={runs} />
+      <IntentPanel runs={runs} selected={selected} onSelect={setSelected} focus={intentFocus} />
+      <WhatIfPanel runs={runs} selected={selected} />
+      <MigrateSection runs={runs} />
       {detail && (
         <>
           <section data-region="collect-devices">

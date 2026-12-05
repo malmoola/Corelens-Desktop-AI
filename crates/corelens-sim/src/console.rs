@@ -972,7 +972,7 @@ mod tests {
     }
 
     /// Each platform stops at its own marker and wipes it its own way
-    /// before the next page.
+    /// before the next page: an FTD as the ASA does.
     #[test]
     fn each_platform_pages_with_its_own_marker_and_wipes_it() {
         let cases: &[(Platform, &str, &str)] = &[
@@ -980,6 +980,7 @@ mod tests {
             (Platform::AristaEos, " --More-- ", "\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08          \x08\x08\x08\x08\x08\x08\x08\x08\x08\x08"),
             (Platform::CiscoNxos, "\x1b[7m--More--\x1b[m", "\r\x1b[K"),
             (Platform::CiscoAsa, "<--- More --->", "\r              \r"),
+            (Platform::CiscoFtd, "<--- More --->", "\r              \r"),
             (Platform::Fortios, "--More-- ", "\r         \r"),
             (Platform::Panos, "lines 1-2 ", "\r\x1b[K"),
             (Platform::Junos, "---(more 40%)---", "\r                \r"),

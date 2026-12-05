@@ -243,8 +243,26 @@ export interface LicenceView {
   seats: number | null;
   features: string[];
   problem: string | null;
+  /** The reason a licence file is not used, as a short name the page words
+   *  itself; null when there is none. Older backends send nothing. */
+  problemKind?: LicenceProblemKind | null;
+  /** The expiry date of a licence refused as expired. */
+  problemExpiry?: string | null;
+  /** This computer's request code, which a licence for it is issued for. */
+  requestCode?: string | null;
+  /** Why this computer has no request code. */
+  machineProblem?: string | null;
   clockBack: boolean;
   edition: 'direct' | 'store';
+}
+/** Why a licence was not used or not loaded. `file` is a file that could not
+ *  be read at all. */
+export type LicenceProblemKind = 'otherComputer' | 'unbound' | 'signature' | 'expired' | 'noMachine' | 'malformed' | 'newer' | 'invalid' | 'file';
+/** What licence_load rejects with. */
+export interface LicenceLoadError {
+  kind: LicenceProblemKind;
+  message: string;
+  expiry: string | null;
 }
 
 /** The AI bridge as Settings shows it. */
@@ -363,6 +381,36 @@ export interface AuditListing {
 }
 
 /** The ledger checked in Settings. */
+/** How a project's ledger records travel to its syslog server. */
+export type ForwardTransport = 'tls' | 'tcp' | 'udp';
+
+/** A project's forwarding of its ledger to the person's syslog server. */
+export interface ForwardStatus {
+  configured: boolean;
+  enabled: boolean;
+  host: string;
+  port: number;
+  transport: ForwardTransport;
+  caPem: string | null;
+  optedInMs: number | null;
+  sentSeq: number;
+  headSeq: number;
+  pending: number;
+  lastSentMs: number | null;
+  lastError: string | null;
+  lastErrorMs: number | null;
+  /** Why it is off when it was not turned off by hand: local only turned it off. */
+  offReason: 'localOnly' | null;
+}
+
+/** Where forwarding is turned on to. */
+export interface ForwardTarget {
+  host: string;
+  port: number | null;
+  transport: ForwardTransport;
+  caPem: string | null;
+}
+
 export interface AuditCheck {
   pinned: string[];
   /** The key checked against is the one this computer signs with now. */
@@ -798,6 +846,9 @@ export interface DiagnoseReport {
     legs?: DiagnosePathLeg[];
   } | null;
   playbooks: string[];
+  /** Per device, per table, the rows the run parsed, values redacted;
+   *  what a hop's checks read. */
+  tables?: Record<string, Record<string, Record<string, string>[]>>;
   /** The symptom playbook the complaint matched, `id@version`. */
   symptomPlaybook?: string | null;
   /** What that playbook considered, and what became of each. */
@@ -1665,7 +1716,8 @@ export type PathRequest = {
 };
 export type PathMatched = { prefix: string; protocol: string; kind: string; distance: number | null; metric: number | null; nextHop: string | null; command: string; table: 'forwarding' | 'routing' | 'policy' };
 export type PathL2Step = { device: string; inPort: string | null; outPort: string | null; vlan: string | null; blocked: boolean };
-export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string };
+/** `commands`: the collection steps the decision rests on (the rule's, then its objects'); absent for a default. */
+export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string; commands?: string[] };
 export type PathRewrite = { rule: string; kind: string; field: 'source' | 'destination'; was: string; now: string };
 export type PathOverlay = { tunnel: string; kind: string | null; local: string | null; remote: string; underlay: string[] };
 export type PathDecision = 'local' | 'connected' | 'lpm' | 'default' | 'pbr';
@@ -1743,8 +1795,33 @@ export type TimelineRun = {
 /** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
 export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
-/** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`). */
-export type WhatIfCite = { device: string; command: string; at: number; when: string };
+/** One side of a "what changed" answer: the run, what its times are, and, for the baseline, how it was chosen. */
+export type HistorySide = { run: string; source: string; started: string; times: string; chosen?: 'named' | 'knownGood'; note?: string };
+/** Where one side of a fact was read: the device, the command and when. */
+export type HistoryCite = { device: string; command: string; at: number | null; when: string | null };
+export type HistoryFact = { device: string; table: string; key: string; change: SourcedFact['change']; columns: { column: string; before: string; after: string }[]; before: HistoryCite[]; after: HistoryCite[] };
+/** Facts and changes of one relevance, labelled. */
+export type HistoryGroup = { rank: string; label: string; devices: string[]; facts: HistoryFact[]; changes: SourcedDiff['changes'] };
+/** What changed in a run since the run it is compared with, which is named in `before` and never guessed. */
+export type WhatChanged = {
+  op: string;
+  before: HistorySide;
+  after: HistorySide;
+  scope: string;
+  citedTo: 'command';
+  counts: SourcedDiff['counts'];
+  groups: HistoryGroup[];
+  notVisited: SourcedDiff['notVisited'];
+  coverage: SourcedDiff['coverage'];
+  withheld: string[];
+  shown: number;
+  total: number;
+  more?: string;
+};
+
+/** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`).
+ *  A row a proposed change adds is `proposed`: its command is the proposed line, with no time. */
+export type WhatIfCite = { device: string; command: string; at: number | null; when: string; proposed?: true };
 /** A prefix a device would hold with no way left once the failure is modelled. */
 export type WhatIfPrefix = {
   device: string; vrf: string; vlan: string | null; prefix: string;
@@ -1752,8 +1829,90 @@ export type WhatIfPrefix = {
 };
 export type WhatIfHop = {
   device: string; inInterface?: string; outInterface?: string; nextHop?: string; nextDevice?: string; route?: string;
-  l2?: { device: string; inPort: string | null; outPort: string | null; vlan: string | null }[]; nat?: PathRewrite[]; cites: WhatIfCite[];
+  l2?: { device: string; inPort: string | null; outPort: string | null; vlan: string | null }[]; nat?: PathRewrite[];
+  /** A firewall's verdict on the flow and the rule that decided it. */
+  firewall?: { verdict: 'allow' | 'deny' | 'undetermined'; policy: string | null; action: string | null; reason: string };
+  cites: WhatIfCite[];
 };
+/** A firewall of a run whose policy can be translated. */
+export interface MigrateSource {
+  device: string;
+  name: string;
+  vendor: string;
+  os: string | null;
+  /** The zones (or interfaces) its rules and NAT name. */
+  zones: string[];
+  rules: number;
+  /** `asa`, `fortios`. */
+  targets: string[];
+}
+/** A row a migration item rests on, by its evidence handle. */
+export interface MigrationCite {
+  handle: string;
+  device: string;
+  table: string;
+  command: string;
+  at: number | null;
+  when: string | null;
+}
+export interface MigrationGap {
+  subject: string;
+  code: string;
+  reason: string;
+  cites: MigrationCite[];
+}
+export interface MigrationFlow {
+  from: string;
+  to: string;
+  src: string;
+  dst: string;
+  protocol: number;
+  port: number | null;
+}
+export interface MigrationDecision {
+  verdict: 'allow' | 'deny' | 'undetermined';
+  rule: string | null;
+  reason: string;
+}
+/** The comparison of a translation with its source, in Corelens's model only. */
+export interface MigrationEquivalence {
+  statement: string;
+  cap: number;
+  compared: number;
+  capped: boolean;
+  notAllCompared: string[];
+  notSampled: string[];
+  equal: number;
+  differences: { flow: MigrationFlow; source: MigrationDecision; target: MigrationDecision; sourceRule: string | null; cites: MigrationCite[] }[];
+  byRule: { rule: string | null; flows: MigrationFlow[]; cites: MigrationCite[] }[];
+  undetermined: number;
+  unjudged: { flow: MigrationFlow; source: MigrationDecision; target: MigrationDecision }[];
+  shadowed: { rule: string; kind: 'shadowed' | 'redundant'; by: string[]; reason: string; cites: MigrationCite[] }[];
+  nat: { subject: string; outcome: 'carried' | 'model_only' | 'not_carried' | 'differs'; detail: string; cites: MigrationCite[] }[];
+  unread: string[];
+  limits: string[];
+}
+/** A firewall's policy translated for another vendor: text for review, never sent anywhere. */
+export interface Migration {
+  run: { id: string; source: string; times: string };
+  device: string;
+  name: string;
+  vendor: string;
+  target: string;
+  targetLabel: string;
+  map: Record<string, string>;
+  /** Untested on a device; said wherever the text is shown. */
+  untested: string;
+  statement: string;
+  /** Empty when withheld. */
+  text: string;
+  notMapped: MigrationGap[];
+  assumptions: { text: string; cites: MigrationCite[] }[];
+  /** `null` when withheld. */
+  equivalence: MigrationEquivalence | null;
+  withheld: string[];
+  markdown: string;
+}
 export type WhatIfResult =
   | { kind: 'no_path_in_collected_routes' | 'rerouted' | 'ecmp_narrowed' | 'verdict_changed' | 'nat_changed' | 'unchanged' }
   | { kind: 'unjudged'; reason: string };
@@ -1763,9 +1922,34 @@ export type WhatIfFlow = {
   before: { hops: WhatIfHop[]; ending: PathEnding }[]; after: { hops: WhatIfHop[]; ending: PathEnding }[];
   narrowed: { device: string; before: number; after: number; cite: WhatIfCite | null }[]; warnings: string[];
 };
-/** A device or link failure modelled over a run; `limits` is always to be shown first. */
+/** One model edit a proposed line makes, or why the line is not modelled. */
+export type WhatIfEdit =
+  | { kind: 'interface_shutdown'; interface: string }
+  | { kind: 'trunk_vlan_add' | 'trunk_vlan_remove'; interface: string; vlan: number }
+  | { kind: 'static_route_add'; vrf: string; prefix: string; nextHop: string | null; interface: string | null; distance: number | null }
+  | { kind: 'static_route_remove'; vrf: string; prefix: string; nextHop: string | null; interface: string | null }
+  | { kind: 'acl_entry_add'; acl: string; at: number | null; entry: string }
+  | { kind: 'acl_entry_remove'; acl: string; entry: string }
+  | { kind: 'acl_remark'; acl: string; at: number | null; removed: boolean }
+  | { kind: 'policy_bind' | 'policy_unbind'; policy: string; interface: string | null; direction: string }
+  | { kind: 'nat_rule_add' | 'nat_rule_remove'; rule: WhatIfNatRule }
+  | { kind: 'unknown'; reason: string };
+/** An ASA NAT rule as typed: `section` 1 manual, 2 object, 3 after-auto; `destination` is [arrives as, leaves as]. */
+export type WhatIfNatRule = {
+  realIf: string; mappedIf: string; kind: string; sourceReal: string; sourceMapped: string;
+  destination: [string, string] | null; service: string | null; section: number; at: number | null;
+};
+/** A flow of interest named on a what-if: `service` as `tcp/443`, `udp/53` or `icmp`, for a firewall's rules. */
+export type WhatIfFlowArg = { from: string; to: string; service?: string };
+/** A proposed change applied to the model: `summary` ("k of n lines modelled") is shown with the limits, first. */
+export type WhatIfChange = {
+  device: string; summary: string; modelled: number; lines: number;
+  edits: { block: string | null; line: string; edits: WhatIfEdit[]; modelled: boolean; note: string | null }[];
+  routes: { vrf: string; prefix: string; change: 'added' | 'removed'; line: string; cites: WhatIfCite[] }[];
+};
+/** A device or link failure, or a proposed change, modelled over a run; `limits` (and a change's summary) are always to be shown first. */
 export type WhatIfAnswer = {
-  op: 'failure'; limits: string[]; run: { id: string; source: string; times: string }; citedTo: 'command';
+  op: 'failure' | 'change'; limits: string[]; change?: WhatIfChange; run: { id: string; source: string; times: string }; citedTo: 'command';
   down: { devices: string[]; links: { device: string; interface: string }[] };
   prefixes: WhatIfPrefix[]; flows: WhatIfFlow[]; withheld: string[];
 };
@@ -1823,6 +2007,25 @@ export type QueryAnswer = {
   total: number;
   more?: string;
 };
+
+/** Who an incident report is written for: the engineer has everything; the customer's has no reply or configuration line, internal id or address. */
+export type IncidentAudience = 'engineer' | 'customer';
+
+/**
+ * A model's summary of an investigation, as `incident_summary` returns it:
+ * only the sentences that cite the investigation's facts (each ending with
+ * the handles it rests on) and name nothing those facts do not hold.
+ */
+export interface IncidentSummary {
+  investigationId: string;
+  /** The provider and model that wrote it. */
+  model: string;
+  sentences: string[];
+  /** Sentences the model wrote that were left out. */
+  dropped: number;
+  /** Facts not sent because they still looked as if they held a secret. */
+  withheldFacts: number;
+}
 
 /** A collection run's as-built, as `asbuilt_data` returns it: every row with the facts it rests on, every empty table with why. */
 export type AsBuiltGroup = 'inventory' | 'addressing' | 'configuration' | 'citations';
@@ -2335,7 +2538,49 @@ export type IconLibEntry = {
    *  never counted as third-party. */
   own?: boolean;
 };
-export type IconLibrary = { dir: string; icons: IconLibEntry[]; skipped: string[] };
+/** What to do about a converter that is not there. */
+export type IconScanAdvice =
+  | 'installLibreofficeDraw'
+  | 'installLibreoffice'
+  | 'installLibvisioTools'
+  | 'brewLibvisio'
+  | 'reinstallCorelens'
+  | 'storeEdition';
+/** What a scan of an icon folder says about the folder as a whole. */
+export type IconScanNote =
+  | { kind: 'visioConverted'; files: number; icons: number }
+  | { kind: 'zipsOpened'; zips: number; files: number }
+  | { kind: 'notShapes'; files: number; extensions: string[] }
+  | { kind: 'lucidStencils'; files: number }
+  | { kind: 'converterMissing'; converter: 'libvisio' | 'libreoffice'; files: number; advice: IconScanAdvice }
+  | { kind: 'metafilePictures'; icons: number; advice: IconScanAdvice }
+  | { kind: 'nestedZips'; zips: number }
+  | { kind: 'limit'; icons: number };
+/** One file that did not become an icon. */
+export type IconScanProblem = {
+  file: string;
+  why:
+    | 'tooLarge'
+    | 'notAnSvg'
+    | 'notAPicture'
+    | 'unreadable'
+    | 'conversionFailed'
+    | 'nothingDrawn'
+    | 'archiveUnreadable'
+    | 'archiveEntriesRefused'
+    | 'archiveTooLarge'
+    | 'archiveTooManyFiles'
+    | 'manifest';
+  detail?: string;
+};
+export type IconLibrary = {
+  dir: string;
+  icons: IconLibEntry[];
+  /** The problems in a line of English each, for a log. */
+  skipped: string[];
+  problems?: IconScanProblem[];
+  notes?: IconScanNote[];
+};
 
 /** Preferences that outlive a restart. Paths only — nothing secret. */
 export type StoredSettings = Partial<{
@@ -2344,6 +2589,9 @@ export type StoredSettings = Partial<{
   backupFolder: string;
   exportFolder: string;
   iconLibraryDir: string;
+  /** What each imported icon stands for: a device class per icon id, as
+   *  one JSON object. */
+  iconClasses: string;
   addressPreference: string;
   // How the last discovery run was set up, so it can be repeated
   // without retyping. None of these is a secret — the passwords behind
@@ -2591,7 +2839,7 @@ export const ipc = {
     return picked;
   },
 
-  /** Index a user-chosen folder of SVGs. Desktop only. */
+  /** Index a user-chosen folder of icons. Desktop only. */
   /** The diagram as a PDF. Vector, at the chosen paper size. */
   async diagramPdf(svg: string): Promise<Uint8Array> {
     if (!isDesktop) throw new BackendUnavailable('Exporting a PDF');
@@ -2940,6 +3188,13 @@ export const ipc = {
     if (!isDesktop) return null;
     return invoke<LicenceView | null>('licence_load');
   },
+  /** Saves a request file for this computer where the person chooses, with
+   *  the system's save dialog; the path, or null when the dialog was closed.
+   *  Nothing is sent: the person sends the file. */
+  async licenceSaveRequest(label: string | null): Promise<string | null> {
+    if (!isDesktop) return null;
+    return invoke<string | null>('licence_save_request', { label });
+  },
   async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -3014,6 +3269,23 @@ export const ipc = {
   /** Every record at a scope that matches, oldest first, as CSV. */
   auditRecordsCsv(scope: AuditScope, filter: AuditFilter = {}) {
     return invoke<string>('audit_records_csv', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null });
+  },
+  /** A project's forwarding of its ledger to a syslog server; refused
+   * unless the project is the open one. */
+  forwardStatus(projectId: string) {
+    return invoke<ForwardStatus>('forward_status', { projectId });
+  },
+  /** Turns it on to a server, or off; each is a record in the project's
+   * chain. Refused unless the project is the open one. */
+  forwardSet(projectId: string, enabled: boolean, target: ForwardTarget | null = null) {
+    return invoke<ForwardStatus>('forward_set', {
+      projectId,
+      enabled,
+      host: target?.host ?? null,
+      port: target?.port ?? null,
+      transport: target?.transport ?? null,
+      caPem: target?.caPem ?? null,
+    });
   },
   /** One workspace's ledger: its projects' chains and the application's
    * records that name them, other workspaces' names replaced. */
@@ -3124,8 +3396,9 @@ export const ipc = {
   diagnoseExportMd(runId: string) {
     return invoke<string>('diagnose_export_md', { runId });
   },
-  async diagnoseExportPdf(runId: string): Promise<Uint8Array> {
-    return new Uint8Array(await invoke<number[]>('diagnose_export_pdf', { runId }));
+  /** The report as a PDF; `mapSvg`, where given, is drawn as its map page. */
+  async diagnoseExportPdf(runId: string, mapSvg: string | null = null): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('diagnose_export_pdf', { runId, mapSvg }));
   },
   diagnosePropose(runId: string, seq: number) {
     return invoke<void>('diagnose_propose', { runId, seq });
@@ -3355,6 +3628,10 @@ export const ipc = {
   runTimeline(projectId: string) {
     return invoke<RunTimeline>('run_timeline', { projectId });
   },
+  /** What changed in a run of the open project since the newest earlier run marked working (or `since`); refused when none is marked. */
+  whatChanged(projectId: string, runId: string, since?: string | null) {
+    return invoke<WhatChanged>('what_changed', { projectId, runId, since: since ?? null });
+  },
   /** The page's assertions judged over a run of the open project; with `against`, what changed since that earlier run. */
   intentEvaluate(projectId: string, runId: string, assertions: AssertionSet, against?: string | null) {
     return invoke<IntentJudged>('intent_evaluate', { projectId, runId, assertions, against: against ?? null });
@@ -3379,9 +3656,21 @@ export const ipc = {
     const { listen } = await import('@tauri-apps/api/event');
     return listen('corelens://intent-drafts', (e) => handler(e.payload as { projectId: string; id: string }));
   },
+  /** The firewalls of a run of the open project (the newest when none is named) whose policy can be translated. */
+  migrateSources(runId?: string | null) {
+    return invoke<MigrateSource[]>('migrate_sources', { projectId: forProject(), runId: runId ?? null });
+  },
+  /** A firewall's policy translated for another vendor under the engineer's map, for review: never sent anywhere. */
+  migrateTranslate(runId: string | null, device: string, target: string, map: Record<string, string>) {
+    return invoke<Migration>('migrate_translate', { projectId: forProject(), runId, device, target, map });
+  },
   /** Devices and links taken down over a run of the open project (the newest when none is named): what loses its way, and the flows of interest re-traced. */
-  whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: { from: string; to: string }[]) {
+  whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: WhatIfFlowArg[]) {
     return invoke<WhatIfAnswer>('whatif_failure', { projectId: forProject(), runId: runId ?? null, downDevices, downLinks, flows: flows ?? null });
+  },
+  /** A proposed change's lines for one device applied to the model of a run of the open project (the newest when none is named); nothing is sent to the device. */
+  whatIfChange(device: string, lines: string[], runId?: string, flows?: WhatIfFlowArg[]) {
+    return invoke<WhatIfAnswer>('whatif_change', { projectId: forProject(), runId: runId ?? null, device, lines, flows: flows ?? null });
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });
@@ -3417,6 +3706,17 @@ export const ipc = {
   /** A model's summary of that as-built, for the engineer to read before it goes into a report. */
   asbuiltSummary(runId: string) {
     return invoke<AsBuiltSummary>('asbuilt_summary', { runId });
+  },
+  /**
+   * One of the open project's investigations as an incident report, Markdown or PDF, for the engineer or the customer.
+   * A model's summary goes in only with `read` true, and only while every sentence still holds to the investigation's facts.
+   */
+  async incidentReport(investigationId: string, audience: IncidentAudience, format: 'md' | 'pdf', summary: IncidentSummary | null = null, read = false): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('incident_report', { investigationId, audience, format, summary, read }));
+  },
+  /** A model's summary of an investigation, for the engineer to read before it goes into a report. */
+  incidentSummary(investigationId: string) {
+    return invoke<IncidentSummary>('incident_summary', { investigationId });
   },
   importCaptures(projectId: string, folder: string) {
     return invoke<string>('import_captures', { projectId, folder });

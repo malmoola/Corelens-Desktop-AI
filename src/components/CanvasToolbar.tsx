@@ -19,6 +19,7 @@ import { CanvasFilterMenu } from './CanvasFilterMenu';
 import { CanvasTypeFilter } from './CanvasTypeFilter';
 import { ChromeIcon, IconButton } from './chromeIcons';
 import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
+import { arrangeWithElk } from './elkArrange';
 import { foldableRoles, holdersBelow, holdersOfRole, ROLE_WORD, siteKeys } from '../lib/clusters';
 
 /** The pen's inks. Chosen to read on both grounds. */
@@ -41,6 +42,7 @@ export function CanvasToolbar() {
   const inkHidden = pg.canvas.inkHidden ?? false;
   const inkCount = (pg.canvas.ink ?? []).length;
   const selected = pg.nodes.filter((n) => n.selected).length;
+  const elkBusy = useStore((s) => s.elkBusy);
   const pinnedCount = pg.nodes.filter((n) => (n.data as { placedBy?: string }).placedBy === 'hand').length;
   const foldFans = useStore((s) => s.settings.foldFans);
   // What there is to fold, read when the menu opens rather than on every
@@ -248,6 +250,10 @@ export function CanvasToolbar() {
           <div className="cv-dropdown-menu" role="menu">
             <button type="button" role="menuitem" title={t('canvasTools.arrangeLayersHint')} onClick={(e) => { closeMenus(e); arrangeByLayer(); }}>{t('canvasTools.arrangeLayers')}</button>
             <button type="button" role="menuitem" title={t('canvasTools.layoutRadialHint')} onClick={(e) => { closeMenus(e); useStore.getState().setStatusMessage(layoutMessage(useStore.getState().autoLayout('radial'))); }}>{t('canvasTools.layoutRadial')}</button>
+            <button type="button" role="menuitem" title={t('canvasTools.layoutElkHint')} data-region="layout-elk" disabled={elkBusy}
+              onClick={(e) => { closeMenus(e); void arrangeWithElk(); }}>
+              {t('canvasTools.layoutElk')}
+            </button>
             <button type="button" role="menuitem" title={t('canvasTools.unpinMovedHint')} disabled={pinnedCount === 0} data-region="unpin-moved"
               onClick={(e) => { closeMenus(e); const n = useStore.getState().unpinMoved(); useStore.getState().setStatusMessage(t('canvasTools.unpinned', { devices: t('plural.device', { count: n }) })); }}>
               {t('canvasTools.unpinMoved')}{pinnedCount ? ` (${pinnedCount})` : ''}
@@ -291,6 +297,12 @@ export function CanvasToolbar() {
             ))}
           </div>
         </details>
+        {/* While ELK works in its worker the window stays usable, and this
+            stops it. */}
+        {elkBusy && (
+          <IconButton icon="stop" label={t('canvasTools.elkStopHint')} word={t('canvasTools.elkStop')} region="elk-stop"
+            onClick={() => useStore.getState().stopElkLayout()} />
+        )}
         <CanvasFilterMenu />
         <IconButton icon="overview" label={t('canvasTools.overview')} pressed={minimap} region="overview-toggle"
           onClick={() => useStore.getState().setSettings({ minimap: !minimap })} />

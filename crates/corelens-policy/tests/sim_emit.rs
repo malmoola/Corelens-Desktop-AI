@@ -57,14 +57,20 @@ fn the_asa_as_fortios() {
     assert!(text.contains("    edit \"ERP-CLIENT\"\n        set tcp-portrange 8443\n    next\n"), "{text}");
     assert!(text.contains("    edit \"ERP-PORTS\"\n        set member \"ERP-WEB\" \"ERP-CLIENT\"\n    next\n"), "{text}");
     // Fourteen of the fifteen lines are policies, in the ASA's order; the
-    // list no access-group binds is listed instead.
-    assert_eq!(text.matches("\n    edit ").count() - text.matches("    edit \"").count(), 14, "{text}");
+    // list no access-group binds is listed instead. Before them, a deny from
+    // each interface to itself, which the ASA denies whatever its lists say.
+    assert_eq!(text.matches("\n    edit ").count() - text.matches("    edit \"").count(), 18, "{text}");
+    for (n, i) in ["port3", "port2", "mgmt", "port1"].iter().enumerate() {
+        let own = policy(text, &format!("same-interface-{i}"));
+        assert!(own.starts_with(&format!("    edit {}\n", n + 1)) && own.contains(&format!("set srcintf \"{i}\"\n        set dstintf \"{i}\"\n        set action deny\n")), "{own}");
+    }
+    assert!(r.assumptions.iter().any(|a| a.text.contains("intra-interface") && !a.cites.is_empty()));
     accounted(&set, &r, 14);
     assert!(r.not_mapped.iter().any(|n| n.subject == "VPN-HQ line 1" && n.code == "not_applied"));
     let erp = policy(text, "inside_access_in-2");
     assert_eq!(
         erp,
-        "    edit 2\n        set name \"inside_access_in-2\"\n        set srcintf \"port2\"\n        set dstintf \"any\"\n        set action accept\n        set srcaddr \"SITE-USERS\"\n        set dstaddr \"HQ-DC\"\n        set schedule \"always\"\n        set service \"ERP-PORTS\"\n        set logtraffic disable\n"
+        "    edit 6\n        set name \"inside_access_in-2\"\n        set srcintf \"port2\"\n        set dstintf \"any\"\n        set action accept\n        set srcaddr \"SITE-USERS\"\n        set dstaddr \"HQ-DC\"\n        set schedule \"always\"\n        set service \"ERP-PORTS\"\n        set logtraffic disable\n"
     );
     let deny = policy(text, "inside_access_in-14");
     assert!(deny.contains("set action deny") && deny.contains("set srcaddr \"all\"") && deny.contains("set service \"ALL\"") && deny.contains("set logtraffic all"), "{deny}");
@@ -120,13 +126,23 @@ fn the_palo_alto_as_either() {
     let set = PolicySet::read(sim::device(&sim::collected("edge-paloalto"), "pa-edge-1"));
     let map = Map::new(&[("trust", "inside"), ("untrust", "outside"), ("dmz", "dmz"), ("vpn", "vpn")]);
     let r = emit(&set, Target::Fortios, &map);
-    accounted(&set, &r, 3);
+    accounted(&set, &r, 4);
     assert_eq!(r.not_mapped.iter().filter(|n| n.code == "app_id").count(), 7);
+    // The rule written by object names keeps them, each defined as the
+    // configuration defines it.
+    let mgmt = policy(&r.text, "it-to-dmz-mgmt");
+    assert!(mgmt.contains("set srcintf \"inside\"\n        set dstintf \"dmz\"") && mgmt.contains("set srcaddr \"IT-NET\"") && mgmt.contains("set dstaddr \"DMZ-SERVERS\"") && mgmt.contains("set service \"SVC-DMZ-MGMT\""), "{mgmt}");
+    assert!(r.text.contains("    edit \"DMZ-SERVERS\"\n        set member \"WEB-SERVER\" \"MAIL-RELAY\"\n    next\n"), "{}", r.text);
+    assert!(r.text.contains("    edit \"SVC-DMZ-MGMT\"\n        set member \"SVC-WEB-ADMIN\" \"SVC-SSH-ALT\"\n    next\n"), "{}", r.text);
+    assert!(r.text.contains("    edit \"SVC-SSH-ALT\"\n        set tcp-portrange 2222\n    next\n"), "{}", r.text);
+    assert!(r.text.contains("    edit \"SVC-WEB-ADMIN\"\n        set tcp-portrange 8443\n    next\n"), "{}", r.text);
     let hq = policy(&r.text, "trust-to-hq");
     assert!(hq.contains("set srcintf \"inside\"\n        set dstintf \"vpn\"") && hq.contains("set srcaddr \"n-10.60.0.0_16\""), "{hq}");
     no_secret_in(&r.text);
     let r = emit(&set, Target::Asa, &map);
     assert!(r.text.contains("access-list inside_access_in extended permit ip 10.60.0.0 255.255.0.0 10.100.0.0 255.255.0.0\n"), "{}", r.text);
+    assert!(r.text.contains("access-list inside_access_in extended permit object-group SVC-DMZ-MGMT object IT-NET object-group DMZ-SERVERS\n"), "{}", r.text);
+    assert!(r.text.contains("object-group service SVC-DMZ-MGMT\n service-object object SVC-WEB-ADMIN\n service-object object SVC-SSH-ALT\n"), "{}", r.text);
     // deny-all is from any zone: in every list, once.
     assert_eq!(r.text.matches("access-list dmz_access_in extended deny ip any any\n").count(), 1, "{}", r.text);
     no_secret_in(&r.text);

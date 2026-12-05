@@ -27,6 +27,10 @@ import { gate } from "./licence-gate.mjs";
 // non-commercial or source-available terms, or no licence found at all.
 /** File-level copyleft: fine to link, but the source must be pointed at. */
 const FILE_COPYLEFT = /\bMPL-2\.0\b/i;
+/** The Eclipse Public License 2.0, the other file-level copyleft licence a
+ *  component is used under (elkjs offers it beside the GPL). The gate lets
+ *  no other version of the EPL through. */
+const ECLIPSE = /\b(?:EPL-2\.0|Eclipse Public Licen[cs]e(?:\s*[-,]?\s*v(?:ersion)?\s*|\s+)2(?:\.0)?)(?![\d.])/i;
 
 const LICENCE_FILE = /^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-.].*)?$/i;
 
@@ -315,6 +319,32 @@ for (const e of sidecar) {
     process.exit(1);
   }
 }
+// libvisio's converter, which the Windows installer carries in its `visio`
+// folder (scripts/windows-libvisio.mjs lays it from the packages pinned in
+// scripts/visio/packages.json). Each package says its licence, where its
+// exact source is, and which licence texts in scripts/visio/licenses/ are
+// its own.
+const visioIndex = JSON.parse(readFileSync("scripts/visio/packages.json", "utf8"));
+const visio = visioIndex.packages.map((p) => ({
+  name: `${p.name} (Visio converter)`,
+  version: p.version,
+  licence: p.licence,
+  url: p.url,
+  source: p.source,
+  files: p.take.map((t) => t.split("/").pop()),
+  texts: p.licenceFiles.map((f) => readFileSync(`scripts/visio/licenses/${f}`, "utf8").trim()),
+}));
+for (const c of visio) {
+  if (!/^https:\/\//.test(c.source ?? "")) {
+    console.error(`scripts/visio/packages.json: ${c.name} does not say where its source is.`);
+    process.exit(1);
+  }
+  if (c.texts.length === 0) {
+    console.error(`scripts/visio/packages.json: ${c.name} names no licence text.`);
+    process.exit(1);
+  }
+}
+
 /** LGPL: a library a proprietary program may use, provided the user can
  *  replace it with a modified version and its source is offered. */
 const LESSER = /\bLGPL/i;
@@ -322,7 +352,7 @@ const lgplOnly = (c) => LESSER.test(c.licence) && !/ OR /i.test(c.licence);
 
 // -------------------------------------------------------------------- checks
 
-const all = [...npm, ...crates, ...vendored, ...sidecar];
+const all = [...npm, ...crates, ...vendored, ...sidecar, ...visio];
 const { failures, choices } = gate(all.map((c) => ({ ...c, licence: c.declared ?? c.licence, texts: [...c.texts, ...(c.extra ?? [])] })));
 if (failures.length) {
   console.error("Components a build sold under Corelens's own licence cannot ship:");
@@ -336,12 +366,40 @@ if (!all.some((c) => c.texts.some((t) => /Apache License\s+Version 2\.0/.test(t)
   process.exit(1);
 }
 const fileCopyleft = all.filter((c) => FILE_COPYLEFT.test(c.licence));
+// Used under the EPL-2.0: offering it, and not used under another licence
+// it offers beside it.
+const eclipse = all.filter((c) => {
+  if (!ECLIPSE.test(c.licence)) return false;
+  const choice = choices.find((x) => x.name === c.name && x.version === c.version);
+  return !choice || ECLIPSE.test(choice.taken);
+});
+/** How each EPL component reaches the application, as the build does it. */
+const ECLIPSE_HOW = {
+  elkjs: "The Eclipse Layout Kernel compiled to JavaScript. The layout worker `elk-worker.min.js` is installed as a file of its own, unmodified, as published. The small interface that starts it (`elk-api.js`) is bundled into a chunk of the application's script, re-minified by the build, which changes its form and not what it does",
+};
+/** The exact Source Code of each EPL component's version: where the files
+ *  were built from, at the tag of that version. A registry's package is
+ *  not it when the package holds only compiled files, as elkjs's does
+ *  (elkjs 0.12.1's release notes give the ELK release it is built on). A
+ *  version not recorded here stops the generator, so an upgrade cannot
+ *  leave the notice pointing at the wrong source. */
+const ECLIPSE_SOURCE = {
+  elkjs: {
+    "0.12.1": "the elkjs build at https://github.com/kieler/elkjs/tree/0.12.1, and the Eclipse Layout Kernel it compiles, release 0.12.1, at https://github.com/eclipse-elk/elk/tree/v0.12.1",
+  },
+};
+const unsourced = eclipse.filter((c) => !ECLIPSE_SOURCE[c.name]?.[c.version]);
+if (unsourced.length) {
+  console.error("Refusing to write THIRD-PARTY-NOTICES.md: the exact Source Code of these EPL-2.0 components is not recorded in ECLIPSE_SOURCE:");
+  for (const c of unsourced) console.error(`  ${c.name} ${c.version}`);
+  process.exit(1);
+}
 /** Where the exact source of an MPL component's version is published: the
  *  registry's page for that version, not the head of its repository. */
 const mplSource = (c) =>
   crates.includes(c) ? `https://crates.io/crates/${c.name}/${c.version}`
     : npm.includes(c) ? `https://www.npmjs.com/package/${c.name}/v/${c.version}`
-    : c.url;
+    : c.source ?? c.url;
 const missing = all.filter((c) => c.texts.length === 0);
 
 /** Who holds the copyright in a crate that ships no licence file: its
@@ -386,6 +444,12 @@ const sidecarTable = (rows) =>
   ["| Component | Version | Licence | Carried by |", "| --- | --- | --- | --- |",
     ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} | ${r.where} |`)].join("\n");
 
+/** The Visio converter's table also says which files each is and where
+ *  its source is. */
+const visioTable = (rows) =>
+  ["| Component | Version | Licence | Files | Source |", "| --- | --- | --- | --- | --- |",
+    ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} | ${r.files.join(", ")} | ${r.source} |`)].join("\n");
+
 const texts = (rows) =>
   grouped(rows)
     .map(({ text, users }) => {
@@ -410,9 +474,15 @@ Run it again whenever dependencies change.
 
 **No component is under a licence that prevents Corelens being distributed as
 proprietary software.** A component that offers the GPL, AGPL or SSPL as one
-choice beside a permissive licence is used under the permissive one, as listed
-below; the generator fails rather than writes this file if a component ever
-offers no permissive choice.
+choice beside a permissive licence is used under the permissive one, and one
+that offers it beside only a weak copyleft licence is used under that one,
+whose obligations are described below; each is listed below. The generator
+fails rather than writes this file if a component ever offers no choice but a
+strong copyleft licence. The one
+exception it allows is written into the licence itself: GCC's runtime
+libraries, which the Visio converter on Windows loads, are under the GPL-3.0
+with the GCC Runtime Library Exception 3.1, which lets them be distributed
+with a program under any terms.
 
 ${fileCopyleft.length ? `## Mozilla Public License 2.0 components
 
@@ -428,10 +498,27 @@ Corelens.
 
 ${fileCopyleft.map((c) => `- **${c.name} ${c.version}** — ${mplSource(c)}`).join("\n")}
 ` : ""}
+${eclipse.length ? `## Eclipse Public License 2.0 components
+
+${eclipse.length} component${eclipse.length === 1 ? " is" : "s are"} used under the Eclipse Public License 2.0, which is
+copyleft for the files of the program it covers and not for a larger work
+that only uses them: Corelens's own code keeps its own licence. Corelens
+distributes these files in object code form, as said for each below. As the
+EPL-2.0 requires, the Source Code is available: the exact Source Code of
+each version is at the addresses below, and is also available on request
+from the publisher of Corelens. Nothing in Corelens's
+licence limits or alters the rights the EPL-2.0 gives recipients in that
+Source Code, and its warranty disclaimer and limitation of liability apply to
+these files as the EPL-2.0 states them.
+
+${eclipse.map((c) => `- **${c.name} ${c.version}** — Source Code: ${ECLIPSE_SOURCE[c.name][c.version]}.${ECLIPSE_HOW[c.name] ? ` ${ECLIPSE_HOW[c.name]}.` : ""}`).join("\n")}
+` : ""}
 ${choices.length ? `## Components offering a choice of licence
 
-These offer a copyleft option beside a permissive one. Corelens uses each
-under the permissive licence named, whose text is reproduced below.
+These offer a copyleft option beside another licence. Corelens uses each
+under the licence named: a permissive one where one is offered, otherwise a
+weak copyleft one, whose obligations are described above. Its text is
+reproduced below.
 
 ${choices.map((c) => `- ${c.name} ${c.version} — ${c.licence}: used under ${c.taken}`).join("\n")}
 
@@ -454,16 +541,18 @@ crate's own licence.
 ` : ""}
 ${all.some(lgplOnly) ? `## LGPL components
 
-${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.url}`).join("\n")}
+${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.source ?? c.url}`).join("\n")}
 
-These are used unmodified, as published, and installed as ordinary files
-in the \`sidecar\` folder of the installation: \`sidecar\\Lib\\site-packages\`
-in the installation directory on Windows, and
-\`Contents/Resources/sidecar/lib/python3.12/site-packages\` inside the
-application bundle on the Mac. There they can be replaced with a modified
-version without touching anything else — which is what the LGPL asks of a program that uses a
-library under it. Their source is at the addresses above, and on request
-from the author of Corelens.
+These are used unmodified, as published, and installed as ordinary files:
+the collector's in the \`sidecar\` folder of the installation
+(\`sidecar\\Lib\\site-packages\` in the installation directory on Windows,
+and \`Contents/Resources/sidecar/lib/python3.12/site-packages\` inside the
+application bundle on the Mac), and the Visio converter's as separate DLLs
+in the \`visio\` folder of the installation directory on Windows. There
+they can be replaced with a modified version without touching anything
+else — which is what the LGPL asks of a program that uses a library under
+it. Their source is at the addresses above, and on request from the author
+of Corelens.
 
 ` : ""}## Collector sidecar — ${sidecar.length} components in the Windows installer and the Mac app
 
@@ -474,6 +563,20 @@ libraries listed with it, and both carry the same pinned packages.
 ${tally(sidecar)}
 
 ${sidecarTable(sidecar)}
+
+## Visio converter — ${visio.length} components in the Windows installer
+
+libvisio's command-line converter, which turns Visio stencils and drawings
+into icons. On Windows it is carried in the \`visio\` folder of the
+installation directory: the packages below, built by the MSYS2 project
+(UCRT64), used unmodified. Each one's exact source, as built, is at the
+address given, and is also available on request from the publisher of
+Corelens. On Linux and the Mac the converter is the system's own and is not
+carried.
+
+${tally(visio)}
+
+${visioTable(visio)}
 
 ## Vendored data — ${vendored.length} sources under resources/
 
@@ -515,6 +618,10 @@ ${texts(vendored)}
 ## Collector sidecar
 
 ${texts(sidecar)}
+
+## Visio converter
+
+${texts(visio)}
 `);
 
 console.log(

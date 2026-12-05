@@ -1,10 +1,11 @@
 //! The licence and the trial, and what the application refuses without
 //! either.
 //!
-//! **Where the state comes from.** Only two things decide it: the licence
+//! **Where the state comes from.** Only three things decide it: the licence
 //! file the person loaded (`licence.json` in the data folder), checked
-//! against the publisher's Ed25519 public key by `corelens-licence`, and the
-//! trial's markers ([`marker`]). The result is held in memory in
+//! against the publisher's Ed25519 public key by `corelens-licence`, this
+//! computer's request code ([`machine`]), which the licence must name, and
+//! the trial's markers ([`marker`]). The result is held in memory in
 //! [`Licensing`] and nowhere else: no setting and no database row says
 //! whether the copy is licensed, so editing the settings or the database
 //! cannot unlock anything. The one database row involved is a trial marker,
@@ -12,8 +13,16 @@
 //!
 //! **When it is checked.** At start, again in the background with the
 //! keychain's marker once the window is up, every hour while running, and
-//! when the computer wakes or its clock jumps ([`Licensing::due_at`]). A
-//! licence file replaced by a changed one is read-only from the next check.
+//! when the computer wakes or its clock jumps ([`Licensing::due_at`]). Each
+//! check reads the licence file and this computer's identifier again, so a
+//! licence file replaced by a changed one, or a data folder copied to
+//! another computer, is read-only from the next check.
+//!
+//! **One computer per licence.** A licence is issued for the request code
+//! of one computer: a one-way hash of the identifier the operating system
+//! keeps for its installation. On any other computer it is refused, with
+//! that reason. Where the identifier cannot be read there is no request code
+//! and no licence can be checked; the trial is not affected.
 //!
 //! **What it refuses.** With the trial over or the licence expired, the
 //! application is read-only: [`Licensing::permit`] refuses, where each
@@ -38,7 +47,20 @@
 //! the application's files is checked either; in particular the Python
 //! sidecar's packages are not covered, so the LGPL component among them
 //! stays replaceable as its licence requires.
+//!
+//! **What ties a licence to a computer, and what it cannot stop.** The
+//! request code hashes what the system calls this computer
+//! (`corelens-machine`). On Windows that is `MachineGuid` with the
+//! firmware's system UUID, so a registry edit or a disk image restored on
+//! other hardware does not carry a licence across. On a Mac it is the
+//! hardware UUID: a reinstall keeps the code, and a Mac sold after it was
+//! erased keeps its code for whoever has the licence file. On Linux it is
+//! `machine-id` alone, since the firmware's UUID is readable only by root:
+//! root can write another computer's `machine-id` into `/etc/machine-id`,
+//! and a disk image or a virtual machine cloned without resetting it keeps
+//! it, and no offline check can tell such a copy from the original.
 
+pub mod machine;
 pub mod marker;
 #[cfg(test)]
 mod tests;
@@ -48,12 +70,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use corelens_licence::ed25519_dalek::VerifyingKey;
-use corelens_licence::{Date, Licence};
+use corelens_licence::{Date, Licence, MachineCode, Refusal};
 use rusqlite::Connection;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::AppState;
+use machine::MachineSource;
 use marker::{DbPlace, FilePlace, KeychainPlace, Place, Read, TrialClock};
 
 type CmdResult<T> = Result<T, String>;
@@ -122,6 +145,16 @@ pub struct View {
     pub features: Vec<String>,
     /// Why a licence file in the data folder is not being used.
     pub problem: Option<String>,
+    /// That reason as a short name the window words for itself:
+    /// `otherComputer`, `unbound`, `signature`, `expired`, `noMachine`,
+    /// `malformed`, `newer` or `invalid`.
+    pub problem_kind: Option<&'static str>,
+    /// The expiry date of a licence refused as expired.
+    pub problem_expiry: Option<String>,
+    /// This computer's request code, which a licence for it is issued for.
+    pub request_code: Option<String>,
+    /// Why this computer has no request code.
+    pub machine_problem: Option<String>,
     /// This computer's clock is more than a day behind a time already seen;
     /// the later time is used.
     pub clock_back: bool,
@@ -141,8 +174,19 @@ impl View {
             seats: None,
             features: Vec::new(),
             problem: None,
+            problem_kind: None,
+            problem_expiry: None,
+            request_code: None,
+            machine_problem: None,
             clock_back: false,
             edition: crate::edition::name(),
+        }
+    }
+
+    fn with_machine(&mut self, machine: &Result<MachineCode, String>) {
+        match machine {
+            Ok(code) => self.request_code = Some(code.to_string()),
+            Err(why) => self.machine_problem = Some(why.clone()),
         }
     }
 
@@ -160,29 +204,73 @@ fn date_of(secs: i64) -> Date {
     Date::from_days_since_epoch(secs.div_euclid(DAY)).unwrap_or_else(|| Date::new(1970, 1, 1).expect("a real day"))
 }
 
-/// The state from a licence file's text (if there is one) and the trial's
-/// clock. Nothing else is consulted.
-pub fn evaluate(store_edition: bool, licence_text: Option<&str>, key: &VerifyingKey, trial: &TrialClock) -> View {
+/// Why a licence was not loaded: a short name for the reason (as
+/// [`View::problem_kind`], or `file` when the file itself could not be
+/// read), the sentence, and the expiry date of one refused as expired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadError {
+    pub kind: &'static str,
+    pub message: String,
+    pub expiry: Option<String>,
+}
+
+impl LoadError {
+    fn of(refusal: &Refusal) -> LoadError {
+        let expiry = match refusal {
+            Refusal::Expired { licence, .. } => Some(licence.expiry.to_string()),
+            _ => None,
+        };
+        LoadError { kind: refusal.kind(), message: refusal.to_string(), expiry }
+    }
+    fn file(message: impl Into<String>) -> LoadError {
+        LoadError { kind: "file", message: message.into(), expiry: None }
+    }
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Checks a licence file's text for this computer: genuine, of the current
+/// format, and issued for `machine`. Where this computer has no request
+/// code, a genuine licence cannot be checked against it.
+fn verify_here(text: &str, key: &VerifyingKey, machine: &Result<MachineCode, String>) -> Result<Licence, LoadError> {
+    match machine {
+        Ok(code) => corelens_licence::verify_for(text, key, code).map_err(|r| LoadError::of(&r)),
+        Err(why) => {
+            corelens_licence::verify_signed(text, key).map_err(|r| LoadError::of(&r))?;
+            Err(LoadError { kind: "noMachine", message: why.clone(), expiry: None })
+        }
+    }
+}
+
+/// The state from a licence file's text (if there is one), this computer's
+/// request code and the trial's clock. Nothing else is consulted.
+pub fn evaluate(store_edition: bool, licence_text: Option<&str>, key: &VerifyingKey, machine: &Result<MachineCode, String>, trial: &TrialClock) -> View {
     if store_edition {
         return View::blank(Standing::NotRequired);
     }
     let today = date_of(trial.now);
-    let mut problem = None;
+    let mut problem: Option<LoadError> = None;
     let mut expired = None;
-    match licence_text.map(|text| corelens_licence::verify_signed(text, key)) {
+    match licence_text.map(|text| verify_here(text, key, machine)) {
         Some(Ok(l)) if !l.is_expired(today) => {
             let left = l.days_left(today);
             let state = if left <= WARN_DAYS { Standing::Expiring } else { Standing::Licensed };
             let mut v = View::blank(state).with_licence(&l);
             v.days_left = Some(left);
             v.clock_back = trial.rolled_back;
+            v.with_machine(machine);
             return v;
         }
         Some(Ok(l)) => {
-            problem = Some(corelens_licence::Refusal::Expired { days_ago: -l.days_left(today), licence: l.clone() }.to_string());
+            problem = Some(LoadError::of(&Refusal::Expired { days_ago: -l.days_left(today), licence: l.clone() }));
             expired = Some(l);
         }
-        Some(Err(refusal)) => problem = Some(refusal.to_string()),
+        Some(Err(refusal)) => problem = Some(refusal),
         None => {}
     }
     let ends = trial.first + TRIAL_SECS;
@@ -198,8 +286,13 @@ pub fn evaluate(store_edition: bool, licence_text: Option<&str>, key: &Verifying
     };
     // The trial's last day is the day before the moment it ends.
     v.trial_ends = Some(date_of(ends - 1).to_string());
-    v.problem = problem;
+    if let Some(p) = problem {
+        v.problem = Some(p.message);
+        v.problem_kind = Some(p.kind);
+        v.problem_expiry = p.expiry;
+    }
     v.clock_back = trial.rolled_back;
+    v.with_machine(machine);
     v
 }
 
@@ -248,6 +341,7 @@ pub struct Licensing {
     dir: PathBuf,
     key: VerifyingKey,
     clock: Arc<dyn Clock>,
+    machine: Arc<dyn MachineSource>,
     keychain: Option<Arc<keyring::Entry>>,
     view: RwLock<View>,
     /// What the last check of this run found.
@@ -289,22 +383,38 @@ impl Place for Deferred {
 impl Licensing {
     /// Read-only until the first check: nothing is permitted on a state
     /// that has not been worked out.
-    pub fn new(store_edition: bool, dir: PathBuf, key: VerifyingKey, clock: Arc<dyn Clock>, keychain: Option<Arc<keyring::Entry>>) -> Licensing {
+    pub fn new(
+        store_edition: bool,
+        dir: PathBuf,
+        key: VerifyingKey,
+        clock: Arc<dyn Clock>,
+        machine: Arc<dyn MachineSource>,
+        keychain: Option<Arc<keyring::Entry>>,
+    ) -> Licensing {
         let first = if store_edition { View::blank(Standing::NotRequired) } else { View::blank(Standing::TrialOver) };
-        Licensing { store_edition, dir, key, clock, keychain, view: RwLock::new(first), last: Mutex::new(None) }
+        Licensing { store_edition, dir, key, clock, machine, keychain, view: RwLock::new(first), last: Mutex::new(None) }
     }
 
     /// This build's licensing, kept in `dir`, on this computer's clock.
     pub fn for_this_build(dir: PathBuf) -> Licensing {
         let keychain = if crate::edition::STORE { None } else { keyring::Entry::new(crate::keychain::SERVICE, marker::KEYCHAIN_ACCOUNT).ok().map(Arc::new) };
-        Licensing::new(crate::edition::STORE, dir, corelens_licence::publisher_key(), Arc::new(SystemClock), keychain)
+        Licensing::new(crate::edition::STORE, dir, corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), keychain)
     }
 
     /// A state that permits everything, for tests of the actions themselves.
     #[cfg(test)]
     pub fn permitting() -> Licensing {
-        let l = Licensing::new(false, std::env::temp_dir(), corelens_licence::publisher_key(), Arc::new(SystemClock), None);
+        let l = Licensing::new(false, std::env::temp_dir(), corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), None);
         *l.view.write().unwrap_or_else(|p| p.into_inner()) = View::blank(Standing::Licensed);
+        l
+    }
+
+    /// A state whose trial has ended: read-only, for tests of what stays
+    /// open and what is refused.
+    #[cfg(test)]
+    pub fn trial_over() -> Licensing {
+        let l = Licensing::new(false, std::env::temp_dir(), corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), None);
+        *l.view.write().unwrap_or_else(|p| p.into_inner()) = View::blank(Standing::TrialOver);
         l
     }
 
@@ -314,6 +424,23 @@ impl Licensing {
 
     fn licence_path(&self) -> PathBuf {
         self.dir.join(LICENCE_FILE)
+    }
+
+    /// This computer's request code, read afresh each time.
+    fn binding(&self) -> Result<MachineCode, String> {
+        machine::binding(self.machine.as_ref())
+    }
+
+    /// The text of a request file for this computer, made on `version` of
+    /// Corelens with the label the person typed, if any.
+    pub fn request_text(&self, version: &str, label: Option<&str>) -> Result<String, String> {
+        if self.store_edition {
+            return Err("The App Store edition needs no licence file: Apple licenses this copy.".into());
+        }
+        let code = self.binding()?;
+        let today = date_of(self.clock.now());
+        let request = corelens_licence::Request::new(code, version, today, label).map_err(|e| format!("The request was not made: {e}."))?;
+        Ok(request.to_text())
     }
 
     fn licence_text(&self) -> Option<String> {
@@ -369,7 +496,8 @@ impl Licensing {
             crate::applog::warn("licence", "a trial marker did not match its integrity tag and was not believed");
         }
         let text = self.licence_text();
-        let view = evaluate(false, text.as_deref(), &self.key, &trial);
+        let machine = self.binding();
+        let view = evaluate(false, text.as_deref(), &self.key, &machine, &trial);
         *self.view.write().unwrap_or_else(|p| p.into_inner()) = view.clone();
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(Last { wall, mono, judged: trial.now, install: found.install, marker: found.kept });
         view
@@ -405,25 +533,25 @@ impl Licensing {
         ))
     }
 
-    /// Loads a licence file's text: it must be genuine and not past its
-    /// expiry. On success it is kept in the data folder, replacing any
-    /// earlier one, and the state is checked again; a file refused leaves
-    /// the one already kept where it is.
-    pub fn install(&self, db: &Mutex<Connection>, text: &str) -> Result<View, String> {
+    /// Loads a licence file's text: it must be genuine, issued for this
+    /// computer and not past its expiry. On success it is kept in the data
+    /// folder, replacing any earlier one, and the state is checked again; a
+    /// file refused leaves the one already kept where it is.
+    pub fn install(&self, db: &Mutex<Connection>, text: &str) -> Result<View, LoadError> {
         if self.store_edition {
-            return Err("The App Store edition needs no licence file: Apple licenses this copy.".into());
+            return Err(LoadError::file("The App Store edition needs no licence file: Apple licenses this copy."));
         }
-        let licence = corelens_licence::verify_signed(text, &self.key).map_err(|r| r.to_string())?;
+        let licence = verify_here(text, &self.key, &self.binding())?;
         let judged = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or(0, |l| l.judged).max(self.clock.now());
         let today = date_of(judged);
         if licence.is_expired(today) {
             let days_ago = -licence.days_left(today);
-            return Err(corelens_licence::Refusal::Expired { licence, days_ago }.to_string());
+            return Err(LoadError::of(&Refusal::Expired { licence, days_ago }));
         }
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("The data folder could not be written: {e}"))?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| LoadError::file(format!("The data folder could not be written: {e}")))?;
         let tmp = self.dir.join(format!("{LICENCE_FILE}.tmp"));
-        std::fs::write(&tmp, text).map_err(|e| format!("The licence could not be kept in the data folder: {e}"))?;
-        std::fs::rename(&tmp, self.licence_path()).map_err(|e| format!("The licence could not be kept in the data folder: {e}"))?;
+        std::fs::write(&tmp, text).map_err(|e| LoadError::file(format!("The licence could not be kept in the data folder: {e}")))?;
+        std::fs::rename(&tmp, self.licence_path()).map_err(|e| LoadError::file(format!("The licence could not be kept in the data folder: {e}")))?;
         crate::applog::info("licence", &format!("licence {} loaded", licence.id));
         Ok(self.check(db, false))
     }
@@ -475,22 +603,48 @@ pub fn licence_status(state: State<'_, AppState>) -> View {
 /// Asks for a licence file with the system's file dialog and loads it.
 /// `None` when the dialog was closed without one.
 #[tauri::command(async)]
-pub fn licence_load(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Option<View>> {
+pub fn licence_load(app: AppHandle, state: State<'_, AppState>) -> Result<Option<View>, LoadError> {
     use tauri_plugin_dialog::DialogExt;
     if crate::edition::STORE {
-        return Err("The App Store edition needs no licence file: Apple licenses this copy.".into());
+        return Err(LoadError::file("The App Store edition needs no licence file: Apple licenses this copy."));
     }
-    let Some(picked) = app.dialog().file().add_filter("Corelens licence", &["json", "lic", "txt"]).blocking_pick_file() else {
+    let Some(picked) = app.dialog().file().add_filter("Corelens licence", &["lic", "json", "txt"]).blocking_pick_file() else {
         return Ok(None);
     };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
-    let meta = std::fs::metadata(&path).map_err(|e| format!("The file could not be read: {e}"))?;
+    let path = picked.into_path().map_err(|e| LoadError::file(e.to_string()))?;
+    let meta = std::fs::metadata(&path).map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
     if meta.len() > 64 * 1024 {
-        return Err("This is not a Corelens licence file: it is far larger than one.".into());
+        return Err(LoadError::file("This is not a Corelens licence file: it is far larger than one."));
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("The file could not be read: {e}"))?;
-    let text = String::from_utf8(bytes).map_err(|_| "This is not a Corelens licence file: it is not text.".to_string())?;
+    let bytes = std::fs::read(&path).map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
+    let text = String::from_utf8(bytes).map_err(|_| LoadError::file("This is not a Corelens licence file: it is not text."))?;
     let view = state.licence.install(&state.db, &text)?;
     let _ = app.emit(EVENT, &view);
     Ok(Some(view))
 }
+
+/// Saves a request file for this computer where the person chooses, with
+/// the system's save dialog: the request code, this version of Corelens,
+/// the date and `label`. Nothing is sent; the person sends the file.
+/// `None` when the dialog was closed without a place.
+#[tauri::command(async)]
+pub fn licence_save_request(app: AppHandle, state: State<'_, AppState>, label: Option<String>) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let text = state.licence.request_text(&app.package_info().version.to_string(), label.as_deref())?;
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .add_filter("Corelens licence request", &["json"])
+        .set_file_name(REQUEST_FILE_NAME)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, &text).map_err(|e| format!("The request file could not be written: {e}"))?;
+    crate::applog::info("licence", "a licence request file was saved");
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// The name the save dialog offers for a request file.
+pub const REQUEST_FILE_NAME: &str = "corelens-licence-request.json";

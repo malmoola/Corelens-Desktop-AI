@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { fit, renderDiagramSvg } from './diagram';
+import { fit, linkGeometry, renderDiagramSvg } from './diagram';
+import { canvasShapeOf, layoutLinks } from './linkLayout';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { SHAPE_DEVICE_TYPES } from '../types/domain';
@@ -711,6 +712,29 @@ describe('styled labels in the export', () => {
     }
   });
 
+  it('writes a chosen face, once, on a name, a port label and a note, and keeps the size a shape was given', () => {
+    const styled = { ...device('n1', 0, 0, { labelStyle: { font: 'serif', size: 20 } }), width: 240, height: 120 } as TopoNode;
+    const plain = device('n2', 400, 0);
+    const edge = { ...link, data: { ...link.data, portLabelStyle: { font: 'sans' } } } as TopoEdge;
+    const memo = { id: 'm', type: 'note', position: { x: 0, y: 300 }, width: 300, height: 120, data: { title: 'Window', body: 'Saturday', variant: 'plain', fontSize: 16, font: 'mono', locked: false } } as TopoNode;
+    for (const style of ['glyph', 'card'] as const) {
+      const svg = render([styled, plain, memo], [edge], 'healthy', style);
+      expect(svg, style).toMatch(/<text[^>]*font-size="20"[^>]*font-family="'Times New Roman', 'Liberation Serif', Times, serif"[^>]*>Device n1<\/text>/);
+      // A port label in a chosen face is not also given the monospace one.
+      const port = svg.match(/<text[^>]*>Gi1\/0\/1<\/text>/)![0];
+      expect(port.match(/font-family=/g), port).toHaveLength(1);
+      expect(port).toContain("font-family=\"Arial, 'Liberation Sans', Helvetica, sans-serif\"");
+      expect(svg, style).toMatch(/<text[^>]*font-size="16" font-family="Consolas, 'Liberation Mono', 'Courier New', monospace"[^>]*>Saturday<\/text>/);
+      expect(svg, style).toContain('<rect x="0" y="300" width="300" height="120"');
+      // The device without a face keeps the drawing's own.
+      const n2 = svg.match(/<text[^>]*>Device n2<\/text>/)![0];
+      expect(n2, style).toContain('font-size="12" font-weight="600"');
+      expect(n2, style).not.toContain('font-family');
+    }
+    const card = render([styled], [], 'healthy', 'card');
+    expect(card).toMatch(/<rect x="0" y="0" width="240" height="120"/);
+  });
+
   it('left-aligns a styled name in the glyph export against the edge of its text box', () => {
     const svg = render([device('n1', 0, 0, { labelStyle: { align: 'left' } })], [], 'healthy', 'glyph');
     expect(svg).toMatch(/<text[^>]*text-anchor="start"[^>]*>Device n1<\/text>/);
@@ -931,5 +955,214 @@ describe('what was put on a link by hand is exported where it was put', () => {
     const svg = render(pair, [{ ...link, data: { ...bare, texts: [{ id: 't1', at: 0.8, text: 'VLAN 30' }, { id: 't2', at: 0.3, text: 'Te1/1/1' }] } } as TopoEdge]);
     expect(xOf(svg, 'VLAN 30')).toBeGreaterThan(xOf(svg, 'Te1/1/1') + 80);
     expect(/<text[^>]*>VLAN 30<\/text>/.exec(svg)![0]).toMatch(/paint-order="stroke"/);
+  });
+});
+
+describe('a hand-placed end in the export', () => {
+  it('leaves a glyph on the bearing the canvas draws it on', () => {
+    // The canvas meets a glyph on the ring round its node's box; the export
+    // draws the glyph 46 wide near the top of the box. A hand-placed end is a
+    // bearing from the centre, so both leave the device at the same angle.
+    for (const anchor of [{ x: 1, y: 0.25 }, { x: 0, y: 0.8 }, { x: 0.3, y: 1 }, { x: 1.08, y: 0.5 }]) {
+      const n1 = device('n1', 0, 0);
+      const n2 = device('n2', 600, 300);
+      const e = { ...link, data: { ...link.data, pathType: 'straight', sourceAnchor: anchor, pinnedSides: true } } as TopoEdge;
+      const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf('glyph') }).get('e1')!.s;
+      const drawn = linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'glyph')!.a;
+      const canvasAngle = Math.atan2(canvas.y - 48, canvas.x - 88);
+      const exportAngle = Math.atan2(drawn.y - 27, drawn.x - 88);
+      expect(Math.abs(exportAngle - canvasAngle) * 180 / Math.PI, JSON.stringify(anchor)).toBeLessThan(0.1);
+      // On the export's ring, 6 outside the 46-wide icon.
+      expect(Math.hypot(drawn.x - 88, drawn.y - 27)).toBeCloseTo(29, 1);
+    }
+  });
+
+  it('is the canvas\'s own point on a card', () => {
+    const n1 = device('n1', 0, 0);
+    const n2 = device('n2', 600, 300);
+    const e = { ...link, data: { ...link.data, pathType: 'straight', sourceAnchor: { x: 1, y: 0.25 }, pinnedSides: true } } as TopoEdge;
+    const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf('card') }).get('e1')!.s;
+    expect(linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'card')!.a).toEqual(canvas);
+  });
+});
+
+describe('drawn shapes in the export', () => {
+  const shape = (id: string, x: number, y: number, deviceType: string) => device(id, x, y, { deviceType });
+
+  it('meets a circle, a diamond, a rounded box and a cloud where the canvas does', () => {
+    for (const deviceType of ['circle', 'diamond', 'rounded', 'cloud']) {
+      const n1 = shape('n1', 0, 0, deviceType);
+      const n2 = device('n2', 500, 400);
+      for (const data of [{ pathType: 'straight' }, { pathType: 'bezier', sourceAnchor: { x: 1, y: 0.1 }, pinnedSides: true }]) {
+        const e = { ...link, data: { ...link.data, ...data } } as TopoEdge;
+        for (const style of ['glyph', 'card'] as const) {
+          const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf(style) }).get('e1')!.s;
+          const drawn = linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), style)!;
+          expect(drawn.a, `${deviceType} ${style} ${data.pathType}`).toEqual(canvas);
+        }
+      }
+    }
+  });
+
+  it('draws a diamond as the canvas does: its box turned a quarter of a right angle', () => {
+    const svg = render([shape('n1', 0, 0, 'diamond')]);
+    // 176 × 96 about (88, 48): the corners of the box, turned clockwise.
+    const r = Math.SQRT1_2;
+    const corner = (u: number, v: number) => `${Math.round((88 + (u - v) * r) * 100) / 100},${Math.round((48 + (u + v) * r) * 100) / 100}`;
+    expect(svg).toContain(`points="${[corner(-88, -48), corner(88, -48), corner(88, 48), corner(-88, 48)].join(' ')}"`);
+  });
+});
+
+describe('a diamond in a drawing export', () => {
+  it('is drawn whole: its tips, which reach outside its box, are inside the picture', () => {
+    for (const [w, h, x, y] of [[200, 130, 0, 0], [600, 400, 0, 0], [240, 160, -300, 900]] as const) {
+      const d = { ...device('d', x, y, { deviceType: 'diamond' }), width: w, height: h } as TopoNode;
+      const other = device('o', x + 1200, y + 700);
+      const svg = render([d, other], [], 'healthy', 'card');
+      const size = /<svg[^>]* width="([\d.]+)" height="([\d.]+)"/.exec(svg)!;
+      const move = /<g[^>]*transform="translate\((-?[\d.]+), (-?[\d.]+)\)">/.exec(svg)!;
+      // The title block across the top: the drawing is below it.
+      const top = Number(/<rect x="0" y="0" width="[\d.]+" height="([\d.]+)"/.exec(svg)![1]);
+      const pts = /<polygon points="([^"]+)"/.exec(svg)![1]!.split(' ').map((p) => p.split(',').map(Number) as [number, number]);
+      for (const [px, py] of pts) {
+        const sx = px + Number(move[1]);
+        const sy = py + Number(move[2]);
+        expect(sx, `${w}x${h} at ${x},${y}`).toBeGreaterThanOrEqual(0);
+        expect(sx).toBeLessThanOrEqual(Number(size[1]));
+        expect(sy).toBeGreaterThanOrEqual(top);
+        expect(sy).toBeLessThanOrEqual(Number(size[2]));
+      }
+    }
+  });
+});
+
+describe('parallel links folded in a picture export', () => {
+  const plain = (id: string): TopoEdge => ({
+    ...link, id, data: { ...link.data!, sourcePortLabel: '', targetPortLabel: '', label: '' },
+  } as TopoEdge);
+  const nodes = [device('n1', 0, 0), device('n2', 400, 0)];
+  const edges = [plain('e1'), plain('e2'), plain('e3')];
+  const draw = (foldParallel: boolean, status: (id: string) => HealthStatus = () => 'healthy') =>
+    renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'healthy', linkStatus: status, includeTitleBlock: false, nodeStyle: 'card', foldParallel, now: new Date(0) });
+  const lines = (svg: string) => (svg.match(/<path[^>]*stroke-width="2"[^>]*fill="none"|<path[^>]*fill="none"[^>]*stroke-width="2"/g) ?? []).length;
+
+  it('draws one line labelled with the count when the page folds them', () => {
+    const svg = draw(true);
+    expect(svg).toContain('3 links');
+    expect(lines(svg)).toBeLessThan(lines(draw(false)));
+  });
+
+  it('draws every link when the page does not', () => {
+    expect(draw(false)).not.toContain('3 links');
+  });
+
+  it('colours the folded line by the worst of its links', () => {
+    const svg = draw(true, (id) => (id === 'e3' ? 'down' : 'healthy'));
+    expect(svg).toContain(STATUS_COLOR_DARK.down);
+  });
+
+  // As the canvas draws them: a fold opened by hand, one with a member
+  // selected, and one a shown diagnosis's path runs over are drawn link by
+  // link, so the picture is what is on the screen.
+  const drawWith = (over: Record<string, unknown>, onPage: TopoEdge[] = edges, on: TopoNode[] = nodes) =>
+    renderDiagramSvg({ meta, nodes: on, edges: onPage, nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: false, nodeStyle: 'card', foldParallel: true, now: new Date(0), ...over });
+
+  it('writes the count where the canvas has it, at the fold\'s own place, not moved off what lies there', () => {
+    const at = (svg: string) => /<text[^>]*x="([\d.-]+)"[^>]*y="([\d.-]+)"[^>]*>3 links</.exec(svg)?.slice(1, 3);
+    const clear = at(drawWith({}));
+    expect(clear).toBeTruthy();
+    // A device lying over the middle of the line: the canvas's count is a
+    // button at the fold's place, which nothing moves.
+    const over = { ...device('x', 284, 44), width: 20, height: 16 } as TopoNode;
+    const moved = at(drawWith({}, edges, [...nodes, over]));
+    expect(moved).toEqual(clear);
+  });
+
+  it('draws a fold opened by hand link by link', () => {
+    expect(drawWith({ openFolds: new Set(['fold:n1|n2']) })).not.toContain('3 links');
+    expect(drawWith({ openFolds: new Set(['fold:x|y']) })).toContain('3 links');
+  });
+
+  it('draws a fold with a member selected link by link', () => {
+    expect(drawWith({}, [plain('e1'), { ...plain('e2'), selected: true }, plain('e3')])).not.toContain('3 links');
+  });
+
+  it('draws a fold a shown diagnosis runs over link by link, the path on the link it takes', () => {
+    const on = [device('n1', 0, 0, { label: 'SW1' }), device('n2', 400, 0, { label: 'SW2' })];
+    const diagnosis = {
+      id: 'd1', findings: [], causes: [], devices: [], notChecked: [], tables: {},
+      path: { src: 'SW1', dst: 'SW2', hops: [{ device: 'SW1', inPort: '', outPort: '', checks: [], faults: [] }, { device: 'SW2', inPort: '', outPort: '', checks: [], faults: [] }], firstBreak: null, probe: [], note: '' },
+    };
+    const svg = drawWith({ diagnosis }, edges, on);
+    expect(svg).toContain('class="cv-diag-step"');
+    expect(svg).not.toContain('3 links');
+  });
+
+  it('draws a fold a shown finding is on link by link, the mark on the link it is about', () => {
+    // Ports named in a way the devices' own naming does not read: the links
+    // fold, and a finding names the port of one of them.
+    const naming = { portCount: 8, portNaming: 'Gi1/0/{n}' };
+    const on = [device('n1', 0, 0, { label: 'SW1', ...naming }), device('n2', 400, 0, { label: 'SW2', ...naming })];
+    const port = (id: string, p: string): TopoEdge => ({ ...plain(id), data: { ...plain(id).data!, sourcePortLabel: p, targetPortLabel: p } } as TopoEdge);
+    const onPage = [port('e1', 'Gi0/1'), port('e2', 'Gi0/2'), port('e3', 'Gi0/3')];
+    expect(drawWith({}, onPage, on)).toContain('3 links');
+    const diagnosis = {
+      id: 'd1', devices: [], notChecked: [], tables: {}, path: null,
+      findings: [{ id: 'port|sw1', check: 'port', title: 'Port', layer: 'l2', severity: 'critical', device: 'SW1', says: 'SW1 Gi0/1 is down', fields: { interface: 'Gi0/1' }, evidence: [] }],
+      causes: [{ id: 'c', title: 'Port', severity: 'critical', confidence: 0.9, why: '', findings: ['port|sw1'], supporting: [], rulingOut: [] }],
+    };
+    const svg = drawWith({ diagnosis }, onPage, on);
+    expect(svg).toMatch(/class="cv-diag-linkmark" data-edge="e1"/);
+    expect(svg).not.toContain('3 links');
+  });
+});
+
+describe('a diagnosis drawn into the export', () => {
+  const n1 = device('n1', 0, 0, { label: 'SW1' });
+  const n2 = device('n2', 400, 0, { label: 'SW2' });
+  const n3 = device('n3', 800, 0, { label: 'SW3' });
+  const other: TopoEdge = { ...link, id: 'e2', source: 'n2', target: 'n3', data: { ...link.data!, sourcePortLabel: 'Gi0/2', targetPortLabel: 'Gi0/3' } } as TopoEdge;
+  const report = {
+    id: 'd1',
+    findings: [{ id: 'trunk|sw2', check: 'trunk', title: 'Trunk', layer: 'l2', severity: 'critical', device: 'SW2', says: 'SW2 Gi0/1 does not carry VLAN 20', fields: { interface: 'Gi0/1' }, evidence: [] }],
+    causes: [{ id: 'c', title: 'Trunk', severity: 'critical', confidence: 0.9, why: '', findings: ['trunk|sw2'], supporting: [], rulingOut: [] }],
+    devices: [],
+    notChecked: [],
+    path: null,
+    tables: {},
+  } as never;
+  const draw = (diagnosis: unknown) =>
+    renderDiagramSvg({
+      meta, nodes: [n1, n2, n3], edges: [link, other],
+      nodeStatus: () => 'healthy', linkStatus: () => 'healthy',
+      includeTitleBlock: true, nodeStyle: 'card', now: new Date(0),
+      diagnosis: diagnosis as never,
+    });
+
+  it('is drawn only when given', () => {
+    expect(draw(undefined)).not.toContain('cv-diag');
+    expect(draw(null)).not.toContain('cv-diag');
+    expect(draw(undefined)).toBe(render([n1, n2, n3], [link, other]));
+    const svg = draw(report);
+    expect(svg).toContain('<g class="cv-diag" data-run="d1" data-kind="findings"');
+    expect(svg).toMatch(/class="cv-diag-linkmark" data-edge="e1"/);
+    // Over the devices, under nothing but the ink.
+    expect(svg.indexOf('class="cv-diag"')).toBeGreaterThan(svg.lastIndexOf('SW3'));
+  });
+
+  it('fades what the diagnosis is not about, as the map does', () => {
+    const svg = draw(report);
+    // SW3 and the link to it fade; SW1, SW2 and the trunk between them do not.
+    const fadedText = [...svg.matchAll(/<g opacity="0.3">([\s\S]*?)<\/g>(?=<g opacity|<g class|<rect|<path|<text|<line|$)/g)].map((m) => m[1]).join('');
+    expect(fadedText).toContain('SW3');
+    expect(svg.match(/<g opacity="0.3">/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(draw(undefined)).not.toContain('<g opacity="0.3">');
+  });
+
+  it('leaves the document it reads as it was', () => {
+    const nodes = [n1, n2, n3];
+    const before = JSON.stringify({ nodes, edges: [link, other] });
+    draw(report);
+    expect(JSON.stringify({ nodes, edges: [link, other] })).toBe(before);
   });
 });

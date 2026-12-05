@@ -252,19 +252,30 @@ const pointOnEdge = async () => {
   // clickable band has already stopped.
   const pairs = [];
   for (let i = 2; i + 1 < nums.length; i += 2) {
-    pairs.push([(nums[i - 2] + nums[i]) / 2, (nums[i - 1] + nums[i + 1]) / 2], [nums[i], nums[i + 1]]);
+    const along = (f) => [nums[i - 2] + (nums[i] - nums[i - 2]) * f, nums[i - 1] + (nums[i + 1] - nums[i - 1]) * f];
+    // A label may sit on the middle, and a ring band on the far end.
+    pairs.push(along(0.5), along(0.3), along(0.7), [nums[i], nums[i + 1]]);
   }
   for (const [px, py] of pairs) {
     const at = {
       x: box.x + px * t.a + t.e,
       y: box.y + py * t.a + t.f,
     };
+    // Pointed at, a device near the point shows its ring band, which is
+    // drawn over the links that end on it: the point has to be the line's
+    // with the pointer there.
+    await page.mouse.move(at.x, at.y);
+    await page.waitForTimeout(60);
     const tag = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.tagName ?? "",
       at,
     );
-    if (tag === "path") return at;
+    if (tag === "path") {
+      await page.mouse.move(5, 5);
+      return at;
+    }
   }
+  await page.mouse.move(5, 5);
   return null;
 };
 
@@ -341,6 +352,67 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     return lit;
   });
   check("the dots are painted on the canvas", painted > 0, `${painted} lit pixels`);
+  // While the view is panned by hand the dots are not drawn again on every
+  // frame: the picture already painted is carried with the drawing, and
+  // the dots move on once the pan ends.
+  {
+    // A point where the pane itself is under the pointer: a middle press on
+    // a device or a panel does not pan.
+    const at = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      for (let y = r.top + 40; y < r.bottom - 40; y += 20) {
+        for (let x = r.left + 40; x < r.right - 120; x += 20) {
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+        }
+      }
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    const carriedBy = () => page.evaluate(() => document.querySelector("canvas.cv-link-dots")?.style.transform ?? "");
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 6; i += 1) {
+      await page.mouse.move(at.x + i * 8, at.y - i * 4);
+      await page.waitForTimeout(40);
+    }
+    await page.waitForTimeout(100);
+    const during = await carriedBy();
+    // What the dots show is not held for the whole gesture: links muted
+    // during it lose their dots then, not once it ends.
+    const streamsThere = await page.evaluate(async () => {
+      const dots = await import("/src/components/edges/dotStreams.ts");
+      window.__cvDots = dots;
+      dots.setMutedDots(new Set(dots.dotStreams().keys()));
+      return dots.dotStreams().size;
+    });
+    await page.mouse.move(at.x + 52, at.y - 26);
+    await page.waitForTimeout(150);
+    const litMuted = await page.evaluate(() => {
+      const c = document.querySelector("canvas.cv-link-dots");
+      const px = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let lit = 0;
+      for (let i = 3; i < px.length; i += 4) if (px[i] > 0) lit++;
+      return lit;
+    });
+    const stillMoving = await page.evaluate(() => document.querySelector(".react-flow")?.hasAttribute("data-moving"));
+    await page.evaluate(() => window.__cvDots.setMutedDots(new Set()));
+    check("links muted during a pan lose their dots during it", streamsThere > 0 && stillMoving && litMuted === 0,
+      `${streamsThere} stream(s), moving: ${stillMoving}, ${litMuted} lit pixels`);
+    check("the dots canvas is a layer of its own while there are dots to draw",
+      (await page.evaluate(() => getComputedStyle(document.querySelector("canvas.cv-link-dots")).willChange)) === "transform");
+    await page.mouse.up({ button: "middle" });
+    await page.waitForTimeout(400);
+    const after = await carriedBy();
+    check("while the view is panned the dots are carried, not redrawn", /translate/.test(during), during || "(no transform)");
+    check("and once the pan ends they are drawn in place again", after === "", after);
+    // And back where it was, for the cases after this one.
+    const back = { x: at.x + 52, y: at.y - 26 };
+    await page.mouse.move(back.x, back.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 6; i += 1) await page.mouse.move(back.x - i * 8, back.y + i * 4);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.up({ button: "middle" });
+    await page.waitForTimeout(300);
+  }
 
   const stroke = await page.evaluate(() => {
     const at = (id) => {
@@ -1084,6 +1156,14 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   }
 }
 
+/** The point of the hovered device's ring band where its right-hand handle
+ *  used to be: the middle of the band's right-hand side. Null when no band
+ *  is drawn. */
+async function bandRight() {
+  const bb = await page.locator(".cv-link-band.is-live").first().boundingBox().catch(() => null);
+  return bb ? { x: bb.x + bb.width - 4, y: bb.y + bb.height / 2 - 0.5, width: 1, height: 1 } : null;
+}
+
 // ---------------------------------------------------------------- drawing
 // Every side of a device became a source so links can face any direction.
 // That changes how connections are made, so drawing one by hand has to be
@@ -1098,23 +1178,23 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const from = await page.locator(dev).first().boundingBox();
   const to = await page.locator(dev).nth(2).boundingBox();
 
-  // Handles are hidden until the node is hovered, so the pointer goes to the
-  // glyph first — which is what a person does too.
+  // The ring band shows on the device under the pointer, so the pointer goes
+  // to the glyph first — which is what a person does too — and then to the
+  // band where the right-hand handle used to be.
   await page.mouse.move(from.x + from.width / 2, from.y + 22);
   await page.waitForTimeout(250);
-  const handle = await page
-    .locator(`${dev} >> nth=0 >> .react-flow__handle-right`)
-    .boundingBox();
-  check("a device offers a handle to drag from", handle !== null);
+  const handle = await bandRight();
+  check("a device offers a ring band to drag from", handle !== null);
 
   if (handle) {
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.waitForTimeout(80);
     await page.mouse.down();
     await page.mouse.move(to.x + to.width / 2, to.y + 22, { steps: 18 });
     await page.mouse.up();
     await page.waitForTimeout(500);
     const after = await page.locator(".react-flow__edge").count();
-    check("dragging from a handle to another device draws a link",
+    check("dragging from the band to another device draws a link",
       after === before + 1, `${before} -> ${after}`);
 
     // A link drawn by hand takes the document's default path, which
@@ -1134,9 +1214,10 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const selfBefore = await page.locator(".react-flow__edge").count();
   await page.mouse.move(from.x + from.width / 2, from.y + 22);
   await page.waitForTimeout(250);
-  const h2 = await page.locator(`${dev} >> nth=0 >> .react-flow__handle-right`).boundingBox();
+  const h2 = await bandRight();
   if (h2) {
     await page.mouse.move(h2.x + h2.width / 2, h2.y + h2.height / 2);
+    await page.waitForTimeout(80);
     await page.mouse.down();
     await page.mouse.move(from.x + 20, from.y + from.height - 10, { steps: 12 });
     await page.mouse.up();
@@ -1236,7 +1317,16 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const item = page.locator(".cv-menu button", { hasText: "Let every link follow its devices" });
   check("the canvas menu offers releasing held links", (await item.count()) === 1);
   if (await item.count()) {
+    // The links drawn from a ring band above leave from where they were
+    // started, so they are held; let go of them first.
     await item.click();
+    await page.waitForTimeout(350);
+    const first = (await page.locator(".cv-panel-message").first().textContent()) ?? "";
+    check("links drawn from a point of the ring are held there, and can be let go",
+      /released/.test(first), first.slice(0, 90));
+    await paneMenu();
+    await page.waitForTimeout(250);
+    await page.locator(".cv-menu button", { hasText: "Let every link follow its devices" }).click();
     await page.waitForTimeout(350);
     const said = (await page.locator(".cv-panel-message").first().textContent()) ?? "";
     check("with none held it says so rather than pretending to work",
@@ -1435,6 +1525,23 @@ await dismissRecovery();
     renders === null
       ? "no React hook to count with"
       : `Canvas ${renders.Canvas}, CanvasFlow ${renders.CanvasFlow} over 20 moves; the canvas with: ${renders.with.Canvas.join(" | ") || "-"}`);
+  // Autosave keeps its own clock and can land in the middle of a drag. The
+  // save gives the project new details (its time), which is nothing the
+  // interface around the flow draws, so neither it nor the canvas renders.
+  const rendersSaving = await countRenders(["App", "Canvas"]);
+  const savedMidDrag = await page.evaluate(async () => {
+    const st = window.__cvStore.getState();
+    const was = st.meta;
+    await st.saveProject({ auto: true });
+    return window.__cvStore.getState().meta !== was;
+  });
+  await page.waitForTimeout(150);
+  const savingRenders = await rendersSaving();
+  check("a save landing during a drag renders neither the window nor the canvas",
+    savedMidDrag && savingRenders !== null && savingRenders.App === 0 && savingRenders.Canvas === 0,
+    savingRenders === null
+      ? "no React hook to count with"
+      : `saved ${savedMidDrag}; App ${savingRenders.App}, Canvas ${savingRenders.Canvas}; with: ${[...savingRenders.with.App, ...savingRenders.with.Canvas].join(" | ") || "-"}`);
   pointer = { x: anchor.x + 3, y: pointer.y };
   for (let i = 0; i < 4; i++) {
     await page.waitForTimeout(120);
@@ -1695,17 +1802,16 @@ await dismissRecovery();
     check("there is a device to point at", target !== null);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.waitForTimeout(250);
-    const wrapper = page.locator(".react-flow__node:has(.cv-node[data-shape='callout'])").first();
-    const handle = await wrapper.locator(".react-flow__handle-right").boundingBox().catch(() => null);
+    const handle = await bandRight();
     // Asserted rather than guarded on: a check that quietly skips itself is
     // not a check.
-    check("the callout offers a handle to draw from", handle !== null);
+    check("the callout offers a ring band to draw from", handle !== null);
     if (handle) {
       await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
       await page.mouse.down();
-      // The left-edge midpoint is the left handle put handles on
-      // the node's real edges; a fixed +22 from the top misses at some zooms.
-      await page.mouse.move(target.x + 3, target.y + target.height / 2, { steps: 18 });
+      // Let go on the device's middle, where the end is left to the layout:
+      // a fixed +22 from the top misses at some zooms.
+      await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 18 });
       // React Flow needs a moment with the pointer over the target before it
       // treats the drop as landing on it.
       await page.waitForTimeout(200);

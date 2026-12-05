@@ -703,6 +703,11 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-licence-details dd { margin: 0; overflow-wrap: anywhere; }
 .cv-licence-means h3 { margin: 0.75rem 0 0.25rem; font-size: var(--text-sm); }
 .cv-licence-means ul { margin: 0; padding-left: 1.25rem; font-size: var(--text-sm); color: var(--text-dim); }
+.cv-licence-request h3 { margin: 0.75rem 0 0.25rem; font-size: var(--text-sm); }
+.cv-licence-request .cv-row { align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.cv-licence-code { padding: 0.25rem 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--code-bg); letter-spacing: 0.04em; user-select: all; overflow-wrap: anywhere; }
+.cv-licence-label { display: inline-flex; align-items: center; gap: 0.5rem; font-size: var(--text-sm); }
+.cv-licence-label input { width: 14rem; max-width: 100%; }
 .cv-update-row { align-items: center; }
 .cv-update-problem { color: var(--down); }
 .cv-update-found { display: flex; flex-direction: column; gap: 0.46153846rem; align-items: flex-start; margin: 0.46153846rem 0 0.76923077rem; }
@@ -862,6 +867,22 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
   color: var(--text-dim); font-size: var(--text-sm); line-height: 1; padding: 1px 0.30769231rem; cursor: pointer;
 }
 .cv-palette-item-remove:hover { color: var(--down); border-color: var(--down); }
+/* An imported icon's setup, beside its tile and in the same corner a
+   captured shape keeps its remove button. */
+.cv-palette-item-set {
+  position: absolute; top: 0.23076923rem; right: 0.23076923rem; z-index: 1;
+  display: inline-flex; align-items: center;
+  background: none; border: 1px solid transparent; border-radius: 3px;
+  color: var(--text-faint); padding: 0.23076923rem; cursor: pointer;
+}
+.cv-palette-item-set:hover, .cv-palette-item-set[aria-expanded="true"] { color: var(--text); border-color: var(--line); background: var(--panel-2); }
+.cv-icon-setup {
+  display: flex; flex-direction: column; gap: 0.46153846rem;
+  margin: 0.23076923rem 0 0.61538462rem; padding: 0.61538462rem;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2);
+}
+.cv-icon-setup-row { display: flex; flex-direction: column; gap: 0.23076923rem; font-size: var(--text-sm); color: var(--text-dim); }
+.cv-icon-setup-hint { font-size: var(--text-xs); margin: 0; }
 
 /* ---------------------------------------------------------------- canvas */
 
@@ -957,7 +978,10 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
   width: 8px; height: 8px; background: var(--panel-2);
   border: 1.5px solid var(--line-strong); border-radius: 50%;
 }
-.cv-handle:hover { background: var(--accent); border-color: var(--accent); }
+/* React Flow measures a device's handles to know where its links attach,
+   so they stay on every device; a new link is drawn from the ring band
+   instead, and nobody sees or presses them. */
+.react-flow__handle.cv-handle { visibility: hidden; pointer-events: none; }
 /* The resizer's line rectangle was the square box drawn round every
    selected shape — a circle glyph wore a box. Each shape draws its own
    highlight (ring, stroked outline, radius-following shadow), so the line
@@ -1264,6 +1288,9 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
 .cv-tree-count { color: var(--text-dim); font-weight: 500; font-variant-numeric: tabular-nums; margin-right: 0.61538462rem; }
 .cv-table tr.is-depth-1 > td:first-child { padding-left: 1.84615385rem; }
 .cv-table tr.is-depth-2 > td:first-child { padding-left: 2.92307692rem; }
+/* Where a long branch's rows are not all drawn: a quiet row with a button. */
+.cv-table tr.cv-tree-more td { color: var(--text-dim); }
+.cv-table tbody tr.cv-tree-more:hover { cursor: default; }
 .cv-table tr.is-selected td { background: var(--hover); }
 .cv-table tr.is-selected td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 .cv-targets .col-status { width: 7.5rem; } .cv-targets .col-kind { width: 3.6rem; } .cv-targets .col-name { width: 16rem; }
@@ -1472,6 +1499,12 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-tool .cv-btn { margin-top: var(--space-1); }
 /* An evidence handle in an answer, as a chip that opens where the fact
    came from; and the marks the check leaves once the turn ends. */
+/* The migration dialog: wider than a question, its text in a scrolling block. */
+.cv-modal.cv-migrate { max-width: 64rem; }
+.cv-migrate-form { display: flex; flex-wrap: wrap; gap: 0.61538462rem; }
+.cv-migrate-text { max-height: 24rem; overflow: auto; padding: 0.61538462rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); white-space: pre; font-size: var(--text-xs); }
+.cv-migrate-untested { color: var(--warning); font-weight: 600; }
+.cv-migrate-withheld { color: var(--text-dim); }
 .cv-cite-chip { display: inline-flex; align-items: center; margin: 0 2px; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text-dim); font: inherit; font-size: var(--text-xs); line-height: 1.6; cursor: pointer; white-space: nowrap; }
 .cv-cite-chip:hover, .cv-cite-chip.is-open { color: var(--text); border-color: var(--accent); }
 .cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
@@ -1708,6 +1741,21 @@ button.cv-start-card:hover { border-color: var(--accent); }
   padding: 0 0.15384615rem 0.46153846rem;
   font-size: var(--text-sm);
   line-height: 1.45;
+}
+
+/* What a scan made of the folder: one thing per line. */
+.cv-palette-report {
+  margin: 0;
+  padding-left: 1rem;
+  display: grid;
+  gap: 0.23076923rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.cv-palette-problems > summary {
+  cursor: pointer;
+  color: var(--text-dim);
 }
 
 .cv-muted {
@@ -2595,7 +2643,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   border-radius: 50%;
   pointer-events: auto;
 }
-.cv-glyph-node .react-flow__handle,
 .cv-glyph-node .react-flow__resize-control { pointer-events: auto; }
 /* The drawing itself: the glyph's svg, or an image somebody chose. It owns
    every pixel of the node and none of the pointer: clicks and drags land on
@@ -2665,10 +2712,11 @@ img.cv-glyph-art { object-fit: contain; }
 /* A device with more links than its port chips can be read round: how many,
    under its name, and the chips wait until the link or the device is
    selected or pointed at. Close up there is room for all of them, and the
-   count goes. */
+   count goes. The chips' half is read off the labels' host, so the zoom
+   crossing that line restyles the chips and not the rest of the drawing. */
 .cv-node-links { font-size: var(--canvas-text-xs); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .cv-canvas.is-close .cv-node-links { display: none; }
-.cv-canvas:not(.is-close) .cv-edge-port.is-crowded { visibility: hidden; }
+.cv-edge-labels:not(.is-close) .cv-edge-port.is-crowded { visibility: hidden; }
 
 /* Typing on the diagram itself. Sized and coloured to match the text it
    replaces, so committing a rename does not make the label jump. */
@@ -2761,18 +2809,6 @@ img.cv-glyph-art { object-fit: contain; }
   pointer-events: none;
   transition: opacity 120ms ease, visibility 120ms;
 }
-.cv-glyph-node .react-flow__handle::after {
-  /* A bigger target than the dot, so grabbing one does not need precision. */
-  content: ''; position: absolute; inset: -7px;
-}
-.cv-glyph-node:hover .react-flow__handle,
-.cv-glyph-node.is-selected .react-flow__handle,
-.react-flow.is-connecting .cv-glyph-node .react-flow__handle {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
 /* On the ring, not the box: the ring is where a link meets a glyph (see
    lib/linkLayout.ts, RING_GAP), so the dots a new link is drawn from sit
    exactly where a link's end sits once it is drawn. */
@@ -3512,6 +3548,47 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
   pointer-events: auto; cursor: grab; z-index: 7; opacity: 0.85;
 }
 .cv-edge-endpoint:hover { opacity: 1; background: var(--page); }
+
+/* --- the ring band: along the outline of the device under the pointer, a
+   new link is drawn from anywhere on it. Above the devices, so a link can be
+   started from a device drawn under another; it stands aside (data-yield)
+   over a selected device's resize corners and a selected link's grips. --- */
+.cv-link-bands { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; z-index: 1000; }
+.cv-link-band {
+  fill: none; stroke: var(--canvas-accent); stroke-opacity: 0.22;
+  stroke-width: 12px; vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.cv-link-band.is-live { pointer-events: stroke; cursor: crosshair; }
+.cv-link-band.is-live:hover { stroke-opacity: 0.34; }
+.cv-link-band.is-selected { stroke-opacity: 0.12; }
+.cv-link-bands[data-yield] .cv-link-band { pointer-events: none; }
+.cv-link-ghost {
+  stroke: var(--canvas-accent); stroke-width: 1.5px; stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke; pointer-events: none;
+}
+.cv-link-snap { z-index: 1001; }
+/* An end of any link at the device under the pointer: taken hold of by a
+   press within a few pixels of it, before the band round it. */
+.cv-link-grip {
+  fill: var(--page); stroke: var(--canvas-accent); stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke; pointer-events: all; cursor: grab;
+}
+.cv-link-grip:hover { fill: var(--canvas-accent); }
+.cv-link-grip:active { cursor: grabbing; }
+.cv-link-bands[data-yield] .cv-link-grip { pointer-events: none; }
+.cv-canvas.is-far .cv-link-bands { display: none; }
+
+/* --- parallel links folded into one line: a single line with a count on
+   it, never the double line a port-channel is. --- */
+.cv-link-fold, .cv-link-unfold {
+  position: absolute; pointer-events: auto; cursor: pointer; z-index: 6;
+  font-family: var(--mono); font-size: var(--canvas-text-xs); font-weight: 600;
+  color: var(--ink); background: var(--label-bg);
+  border: 1px solid var(--canvas-accent); border-radius: 999px; padding: 0 0.4rem;
+  white-space: nowrap;
+}
+.cv-link-unfold { border-style: dashed; color: var(--ink-muted); }
 .cv-edge-endpoint:active { cursor: grabbing; }
 
 /* --- the clickable band along a link.
@@ -4216,13 +4293,130 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 /* --- every live link's travelling dots, drawn on one canvas over the pane.
    It takes no pointer events — it is a picture, and everything under it is
    still there to be clicked. Above the links and devices (the renderer is
-   z-index 4) and under the panels and the minimap (5). --- */
+   z-index 4) and under the panels and the minimap (5). While there are
+   dots to draw (`is-live`) it is a layer of its own, so a frame that
+   redraws them does not have the drawing under them painted and layered
+   again, and a transform carries them during a pan or a zoom (see
+   LinkDots); with none it is not, and costs the compositor nothing. --- */
 .cv-link-dots {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; z-index: 4;
+  transform-origin: 0 0;
 }
+.cv-link-dots.is-live { will-change: transform; }
 @media print { .cv-link-dots { display: none; } }
 
 /* Text read from a device, set apart so it cannot pass for the application's own. */
 .cv-quoted { display: inline-block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); color: var(--text); }
 .cv-blast .is-warn { color: var(--warning); }
+
+/* A diagnosis on the map (DiagnosisOverlay). Drawn in the viewport, in the
+   diagram's coordinates, over the devices; nothing in it is a class the far
+   zoom hides, so its badges stay to be pressed at every zoom. Colours come
+   from the canvas palette as --diag-* on the overlay itself. */
+.cv-diag {
+  position: absolute; left: 0; top: 0; width: 0; height: 0;
+  overflow: visible; pointer-events: none; z-index: 6;
+  --diag-scale: 1;
+}
+.cv-diag-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.cv-diag-link {
+  fill: none; stroke: var(--diag-path); stroke-width: calc(7px * var(--diag-scale));
+  stroke-linecap: round; stroke-linejoin: round; opacity: 0.6;
+}
+.cv-diag-step.is-unreached .cv-diag-link { stroke: var(--diag-unreached); opacity: 0.9; stroke-width: calc(4px * var(--diag-scale)); }
+.cv-diag-arrow { fill: var(--diag-path); stroke: var(--page); stroke-width: 1px; }
+.cv-diag-step.is-unreached .cv-diag-arrow { fill: var(--diag-unreached); }
+.cv-diag-ghost { fill: none; stroke: var(--diag-path); stroke-width: calc(3px * var(--diag-scale)); opacity: 0.85; }
+.cv-diag-ghost-label {
+  fill: var(--diag-path); text-anchor: middle; font-weight: 600;
+  paint-order: stroke; stroke: var(--page); stroke-width: 3px;
+}
+.cv-diag-ring { fill: none; stroke-width: calc(3px * var(--diag-scale)); }
+.cv-diag-ring.is-break { stroke: var(--diag-break); stroke-width: calc(4px * var(--diag-scale)); }
+.cv-diag-ring.is-degraded { stroke: var(--diag-degraded); stroke-dasharray: 8 4; }
+.cv-diag-linkmark { fill: none; stroke-width: calc(9px * var(--diag-scale)); stroke-linecap: round; opacity: 0.55; }
+.cv-diag-linkmark.is-critical { stroke: var(--diag-break); }
+.cv-diag-linkmark.is-warning { stroke: var(--diag-warning); stroke-dasharray: 10 5; }
+.cv-diag-linkmark.is-info { stroke: var(--diag-info); stroke-dasharray: 2 6; }
+.cv-diag-device rect { fill: none; stroke-width: calc(2.5px * var(--diag-scale)); }
+.cv-diag-device.is-critical rect { stroke: var(--diag-break); }
+.cv-diag-device.is-warning rect { stroke: var(--diag-warning); stroke-dasharray: 8 4; }
+.cv-diag-device.is-info rect { stroke: var(--diag-info); stroke-dasharray: 2 4; }
+.cv-diag-unchecked { fill: none; stroke: var(--diag-info); stroke-width: calc(2px * var(--diag-scale)); stroke-dasharray: 1 5; stroke-linecap: round; }
+.cv-diag-badge-at {
+  position: absolute; display: flex; gap: 4px; align-items: center;
+  transform: translate(-50%, -50%) scale(var(--diag-scale)); transform-origin: center;
+}
+.cv-diag-badge-at.is-below { transform: translate(-50%, 4px) scale(var(--diag-scale)); transform-origin: top center; }
+.cv-diag-badge {
+  pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 24px; padding: 0 5px; border-radius: 50%;
+  font-weight: 700; font-size: var(--canvas-text-md); line-height: 1; font-family: inherit;
+  color: #0b0e12; background: var(--diag-path); border: 2px solid var(--page);
+}
+.cv-diag-badge.is-degraded { border-radius: 3px; transform: rotate(45deg); background: var(--diag-degraded); }
+.cv-diag-badge.is-degraded > span { transform: rotate(-45deg); }
+.cv-diag-badge.is-break { border-radius: 2px; background: var(--diag-break); color: #ffffff; outline: 3px solid var(--diag-break); outline-offset: 2px; }
+.cv-diag-badge.is-unreached { background: var(--page); color: var(--ink); border: 2px dashed var(--diag-unreached); }
+.cv-diag-badge.is-hover, .cv-diag-badge:hover { box-shadow: 0 0 0 4px var(--diag-path); }
+.cv-diag-badge:focus-visible { outline: 3px solid var(--canvas-accent); outline-offset: 3px; }
+.cv-diag-finding.is-critical { background: var(--diag-break); color: #ffffff; border-radius: 3px; }
+.cv-diag-finding.is-warning { background: var(--diag-warning); color: #0b0e12; }
+.cv-diag-finding.is-info { background: var(--diag-info); color: #0b0e12; }
+.cv-diag-cause { background: var(--canvas-accent); color: #ffffff; border-radius: 6px; }
+.cv-diag-open-fold {
+  pointer-events: auto; cursor: pointer; font-size: var(--canvas-text-sm); padding: 2px 6px; border-radius: 4px;
+  color: var(--ink); background: var(--page); border: 1px solid var(--diag-path);
+}
+.cv-diag-unchecked-label {
+  font-size: var(--canvas-text-sm); color: var(--ink); background: var(--page); border: 1px dashed var(--diag-info);
+  padding: 1px 5px; border-radius: 4px; white-space: nowrap;
+}
+.is-reduce-motion .cv-diag-badge.is-hover { box-shadow: 0 0 0 4px var(--diag-path); }
+/* High contrast: the strongest of each. */
+.is-contrast .cv-diag {
+  --diag-path: #c8ff3c !important;
+  --diag-degraded: #ff78ff !important;
+  --diag-break: #ff6a5c !important;
+  --diag-warning: #ffc043 !important;
+  --diag-info: #9fb3c8 !important;
+  --diag-unreached: #b9c9d9 !important;
+}
+.is-contrast.is-light .cv-diag {
+  --diag-path: #3a5c00 !important;
+  --diag-degraded: #8a0088 !important;
+  --diag-break: #b00000 !important;
+  --diag-warning: #7a3a00 !important;
+  --diag-info: #1a1a1a !important;
+  --diag-unreached: #333333 !important;
+}
+
+/* The report's map controls and the drawer for a hop. */
+.cv-diagnose-map { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-2) 0; }
+.cv-diagnose-legend ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.cv-diagnose-legend li { color: var(--text-dim); }
+.cv-diagnose-path li.is-hover { outline: 1px solid var(--accent); }
+.cv-diag-verdict { display: inline-block; min-width: 3em; font-weight: 700; }
+.cv-diag-verdict.is-ok { color: var(--healthy); }
+.cv-diag-verdict.is-warn { color: var(--warning); }
+.cv-diag-verdict.is-fail { color: var(--down); }
+.cv-diag-drawer-checks, .cv-diag-drawer-findings { list-style: none; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cv-diag-drawer-table { overflow-x: auto; }
+.cv-diag-drawer-state.is-break { color: var(--down); font-weight: 700; }
+.cv-diag-drawer-state.is-degraded { color: var(--warning); }
+
+/* Run timeline */
+.cv-timeline-list { list-style: none; margin: 0 0 var(--space-2); padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cv-timeline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.cv-timeline-row.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+.cv-timeline-run { display: flex; flex-direction: column; align-items: flex-start; background: none; border: 0; color: var(--text); cursor: pointer; text-align: left; padding: 0; }
+.cv-timeline-when { font-weight: 600; }
+.cv-timeline-tag { font-size: var(--text-xs); border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 8px; color: var(--text-dim); }
+.cv-timeline-tag.is-good { border-color: var(--accent); color: var(--text); }
+.cv-timeline-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cv-timeline-cite { display: inline-block; margin: 2px 4px 0 0; font-size: var(--text-xs); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; color: var(--text-dim); }
+.cv-timeline-intents { flex-basis: 100%; font-size: var(--text-sm); }
+.cv-timeline-intents ul { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cv-timeline-intents li { display: flex; align-items: center; gap: 8px; }
+.cv-intent-list li.is-focused { outline: 1px solid var(--accent); background: var(--accent-soft); border-radius: 4px; }

@@ -82,6 +82,10 @@ pub const DELETED_KIND: &str = "project_deleted";
 /// Why a deleted project's bodies were erased.
 pub const DELETED_REASON: &str = "the project was deleted";
 
+/// Why the bodies of a deleted workspace's records on the application's
+/// chain were erased.
+pub const WORKSPACE_DELETED_REASON: &str = "the workspace was deleted";
+
 /// The chain that holds one project's records.
 pub fn project_chain(project_id: &str) -> String {
     format!("project:{project_id}")
@@ -288,6 +292,7 @@ pub fn note(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str
         append(&conn, &chain, &record).map_err(|e| format!("the ledger could not record {kind}: {e}"))?
     };
     super::ledger_sign::after_append(state, &chain, appended.seq);
+    super::forward::wake();
     Ok(appended)
 }
 
@@ -477,6 +482,48 @@ pub fn forget_project(conn: &Connection, project_id: &str, at_ms: i64) -> rusqli
     })
 }
 
+/// Erases the bodies of the application chain's records that name a
+/// workspace (a workspace's login used where none of its projects was
+/// open), as the workspace is deleted: the device and the login's label do
+/// not outlive the customer's workspace. Their numbers and hashes stay,
+/// with one `erased` record naming them and the reason, so the chain still
+/// verifies. Returns that record, or `None` when no body named it.
+pub fn forget_workspace(conn: &Connection, workspace_id: &str, at_ms: i64) -> rusqlite::Result<Option<Appended>> {
+    in_transaction(conn, || {
+        const ERASABLE: &str = "chain = ?1 AND erased IS NULL
+             AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind IN ('erased', 'pruned'))";
+        let seqs: Vec<i64> = {
+            let mut q = conn.prepare(&format!("SELECT seq, body FROM ledger_body WHERE {ERASABLE} ORDER BY seq"))?;
+            let rows = q.query_map(params![APP_CHAIN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut seqs = Vec::new();
+            for row in rows {
+                let (seq, body) = row?;
+                let named = serde_json::from_str::<Value>(&body).ok().is_some_and(|b| b.get("workspace").and_then(Value::as_str) == Some(workspace_id));
+                if named {
+                    seqs.push(seq);
+                }
+            }
+            seqs
+        };
+        let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) else { return Ok(None) };
+        under_permit(conn, APP_CHAIN, first, last, Permit::Erase, at_ms, || {
+            let mut q = conn.prepare(&format!("UPDATE ledger_body SET body = '', erased = ?3 WHERE {ERASABLE} AND seq = ?2"))?;
+            for seq in &seqs {
+                q.execute(params![APP_CHAIN, seq, WORKSPACE_DELETED_REASON])?;
+            }
+            Ok(())
+        })?;
+        let record = Record {
+            at_ms,
+            kind: ERASED_KIND.to_string(),
+            project_id: None,
+            actor: ENGINEER.to_string(),
+            body: serde_json::json!({ "seqs": seqs, "reason": WORKSPACE_DELETED_REASON }),
+        };
+        append_now(conn, APP_CHAIN, &record).map(Some)
+    })
+}
+
 /// What a permit allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Permit {
@@ -613,9 +660,11 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     let mut q = conn.prepare(
         "SELECT l.chain, l.seq, l.at_ms, l.kind, l.project_id, l.actor, l.body_hash, l.prev_hash, l.hash, b.body, b.erased, b.seq IS NOT NULL
          FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq
-         WHERE l.chain = ?1 AND l.seq >= ?2 ORDER BY l.seq",
+         WHERE l.chain = ?1 ORDER BY l.seq",
     )?;
-    let mut rows = q.query(params![chain, start])?;
+    // Every record of the chain is read, those numbered before its start
+    // too: one there was put back or added, and is reported as altered.
+    let mut rows = q.query(params![chain])?;
     let mut expected = start;
     let mut prev = link;
     // What the anchor says, once its record is read and its body's hash
@@ -1344,6 +1393,39 @@ mod tests {
         c.execute("UPDATE ledger_body SET body = ?1 WHERE chain = 'project:p1' AND seq = 11", params![forged]).unwrap();
         c.execute("DELETE FROM ledger WHERE chain = 'project:p1' AND seq IN (4, 5)", []).unwrap();
         assert_eq!(verify(&c, &p).unwrap().broken, Some(Broken { seq: 11, reason: Break::BodyAltered }));
+    }
+
+    #[test]
+    fn a_record_numbered_before_the_chains_start_breaks_it() {
+        // Numbered 0, before a chain never pruned starts.
+        let c = db();
+        let p = project_chain("p1");
+        fill(&c, &p, 3);
+        drop_triggers(&c);
+        c.execute(
+            "INSERT INTO ledger (chain, seq, at_ms, kind, project_id, actor, body_hash, prev_hash, hash) VALUES (?1, 0, 0, 'x', NULL, 'app', '00', '00', '00')",
+            params![p],
+        )
+        .unwrap();
+        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 0, '{}')", params![p]).unwrap();
+        let v = verify(&c, &p).unwrap();
+        assert_eq!(v.broken, Some(Broken { seq: 0, reason: Break::Altered }), "{v:?}");
+        assert_eq!(v.head, None);
+
+        // Put back into the range a pruning removed.
+        let c = db();
+        fill(&c, &p, 10);
+        prune(&c, &p, 1_006, 5_000, None).unwrap().unwrap();
+        assert!(verify(&c, &p).unwrap().ok());
+        drop_triggers(&c);
+        c.execute(
+            "INSERT INTO ledger (chain, seq, at_ms, kind, project_id, actor, body_hash, prev_hash, hash) VALUES (?1, 3, 0, 'x', NULL, 'app', '00', '00', '00')",
+            params![p],
+        )
+        .unwrap();
+        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 3, '{}')", params![p]).unwrap();
+        let v = verify(&c, &p).unwrap();
+        assert_eq!(v.broken, Some(Broken { seq: 3, reason: Break::Altered }), "{v:?}");
     }
 
     #[test]

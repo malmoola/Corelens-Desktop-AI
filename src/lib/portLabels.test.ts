@@ -93,3 +93,18 @@ describe('pushing chips apart', () => {
     expect([...two.entries()].sort()).toEqual([...one.entries()].sort());
   });
 });
+
+describe('a port chip on a device', () => {
+  it('is slid along its link off the device', () => {
+    const chip = { key: 'e1:s', x: 100, y: 100, w: 40, h: 14, ux: 1, uy: 0 };
+    const device = { x: 100, y: 100, w: 60, h: 60 };
+    const at = pushChips([chip], [device]).get('e1:s')!;
+    expect(Math.abs(at.x - device.x) * 2 >= device.w + chip.w).toBe(true);
+    expect(at.y).toBe(100);
+  });
+
+  it('stays where it is when it is clear of every device', () => {
+    const chip = { key: 'e1:s', x: 300, y: 100, w: 40, h: 14, ux: 1, uy: 0 };
+    expect(pushChips([chip], [{ x: 100, y: 100, w: 60, h: 60 }]).get('e1:s')).toEqual({ x: 300, y: 100 });
+  });
+});

@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-desktop-ai"
-version = "2.23.1"
+version = "2.24.0"
 dependencies = [
  "arboard",
  "backtrace",
@@ -1150,6 +1150,7 @@ dependencies = [
  "corelens-impact",
  "corelens-intent",
  "corelens-licence",
+ "corelens-machine",
  "corelens-macos",
  "corelens-mcp",
  "corelens-meraki",
@@ -1168,8 +1169,10 @@ dependencies = [
  "open",
  "pdf-extract",
  "pdf-writer",
+ "png 0.18.1",
  "proptest",
  "rand 0.10.2",
+ "rcgen",
  "regex",
  "reqwest",
  "resvg",
@@ -1178,6 +1181,8 @@ dependencies = [
  "rusqlite",
  "russh",
  "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1191,6 +1196,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]
@@ -1279,6 +1285,7 @@ dependencies = [
  "getrandom 0.3.4",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1288,6 +1295,16 @@ dependencies = [
  "base64 0.22.1",
  "corelens-licence",
  "getrandom 0.3.4",
+]
+
+[[package]]
+name = "corelens-machine"
+version = "0.1.0"
+dependencies = [
+ "core-foundation-sys",
+ "io-kit-sys",
+ "tempfile",
+ "windows-registry",
 ]
 
 [[package]]
@@ -1333,6 +1350,7 @@ version = "2.5.0"
 dependencies = [
  "corelens-catalog",
  "corelens-collect",
+ "corelens-sim",
  "corelens-topology",
  "serde",
  "serde_json",

@@ -166,3 +166,33 @@ describe('migrateDocument — links whose end is a folded box', () => {
     expect(migrateDocument(clean).changed).toBe(0);
   });
 });
+
+describe('migrateDocument — link ends saved today', () => {
+  it('opens a page of hand-placed, ring, port and pinned ends without rewriting a byte of them', () => {
+    const glyph = (id: string, x: number, y: number) =>
+      node({ id, position: { x, y }, width: 76, height: 76, data: { label: id, deviceType: 'access-switch', portCount: 4, portNaming: 'Gi1/0/{n}', tags: [], addresses: [], locked: false, maintenance: false, showDetails: true } });
+    const edges = [
+      // A ring anchor outside 0..1 on a glyph.
+      { id: 'ring', source: 'a', target: 'b', sourceHandle: 'r', targetHandle: 'l', data: { pathType: 'bezier', sourceAnchor: { x: 1.0789, y: 0.5 }, pinnedSides: true } },
+      // A perimeter anchor on a card, and the centre of a box.
+      { id: 'card', source: 'box', target: 'b', sourceHandle: 'b', targetHandle: 't', data: { sourceAnchor: { x: 1, y: 0.3 }, targetAnchor: { x: 0.5, y: 0.5 }, pinnedSides: true } },
+      // A port end with both a coordinate and a label.
+      { id: 'port', source: 'a', target: 'c', sourceHandle: 'b', targetHandle: 't', data: { sourceAnchor: { x: 0.6125, y: 0.7 }, sourcePortLabel: 'Gi1/0/3', pinnedSides: true } },
+      // pinnedSides with handle ids.
+      { id: 'pinned', source: 'b', target: 'c', sourceHandle: 'l', targetHandle: 'r', data: { pinnedSides: true } },
+      // Two hand ends within a slot of each other.
+      { id: 'h1', source: 'c', target: 'a', sourceHandle: 'r', targetHandle: 'l', data: { sourceAnchor: { x: 1, y: 0.5 }, pinnedSides: true } },
+      { id: 'h2', source: 'c', target: 'b', sourceHandle: 'r', targetHandle: 'l', data: { sourceAnchor: { x: 1, y: 0.55 }, pinnedSides: true } },
+    ];
+    const box = node({ id: 'box', position: { x: 600, y: 0 }, data: { label: 'Box', deviceType: 'rectangle', tags: [], addresses: [], locked: false, maintenance: false, showDetails: true } });
+    const doc = {
+      pages: [{ id: 'p1', name: 'Page 1', nodes: [glyph('a', 0, 0), glyph('b', 300, 0), glyph('c', 0, 300), box], edges, canvas: { nodeStyle: 'glyph' } }],
+      activePageId: 'p1',
+      probes: [],
+    };
+    const before = JSON.stringify(edges);
+    const { doc: out, changed } = migrateDocument(JSON.parse(JSON.stringify(doc)));
+    expect(changed).toBe(0);
+    expect(JSON.stringify(out.pages[0]!.edges)).toBe(before);
+  });
+});

@@ -70,8 +70,6 @@ pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[co
                 continue;
             }
             let c = crate::cite::coverage_of(&run.source, run.started_ms, 0, &log, summary, table, catalogs)?;
-            // The two describe the same five states in the same JSON.
-            let c: corelens_intent::Coverage = serde_json::from_value(serde_json::to_value(c).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             coverage.insert((d.device_id.clone(), (*table).to_string()), c);
         }
     }
@@ -82,7 +80,7 @@ pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[co
 fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
-        None => Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).filter(|p| p.exists()),
+        None => crate::collection::repo_root().map(|r| r.join("resources/catalog")).filter(|p| p.exists()),
     };
     dir.and_then(|d| corelens_catalog::load_dir(&d).ok()).unwrap_or_default()
 }
@@ -366,11 +364,94 @@ pub(crate) fn intents_tool(host: &Host<'_>, project_id: &str, arguments: &Value)
             }
             let run = chosen_run(state, project_id, a.run.as_deref())?;
             let judged = judge(state, host.app.as_ref(), project_id, &run, &chosen, None)?;
-            Ok(json!({ "savedAt": at, "saved": crate::mcp::audit_time(at), "note": UNSAVED, "run": judged.run, "source": judged.source, "times": judged.times, "results": judged.results }).to_string())
+            fitted(json!({ "savedAt": at, "saved": crate::mcp::audit_time(at), "note": UNSAVED, "run": judged.run, "source": judged.source, "times": judged.times, "results": judged.results }), ANSWER_CHARS)
         }
         "draft" => draft(host, project_id, a),
         other => Err(format!("intents: op is list, evaluate or draft, not \"{other}\".")),
     }
+}
+
+/// The most an assistant's answer holds, under the tool result's own cap
+/// so the answer stays whole JSON.
+const ANSWER_CHARS: usize = corelens_mcp::tools::MAX_RESULT_CHARS * 5 / 6;
+
+/// The lists of a verdict that can run to thousands of entries.
+const LONG_LISTS: &[&str] = &["failures", "evidence", "gaps", "notJudged"];
+
+/// `out` as JSON of at most `budget` characters. Every verdict is kept;
+/// where the answer is too long, each long list of a verdict, and each
+/// failure's cites, keep their first entries and give their total beside
+/// them (`failuresTotal`, `citesTotal`...), and `more` says how to see the
+/// rest. Only if the verdicts alone are too long are the last of them left
+/// out, counted and named.
+fn fitted(mut out: Value, budget: usize) -> Result<String, String> {
+    let mut text = out.to_string();
+    if text.len() <= budget {
+        return Ok(text);
+    }
+    let mut cut = false;
+    while text.len() > budget {
+        let share = budget as f64 / text.len() as f64;
+        let mut shrunk = false;
+        if let Some(results) = out.get_mut("results").and_then(Value::as_array_mut) {
+            for r in results.iter_mut() {
+                shrunk |= trim_lists(r, share);
+            }
+        }
+        if let Some(r) = out.get_mut("result") {
+            shrunk |= trim_lists(r, share);
+        }
+        if !shrunk {
+            let Some(results) = out.get_mut("results").and_then(Value::as_array_mut) else { break };
+            if results.len() <= 1 {
+                break;
+            }
+            let left: Vec<String> = results.drain(results.len() / 2..).filter_map(|r| r.get("id").and_then(Value::as_str).map(String::from)).collect();
+            let mut all = out.get("notShown").and_then(Value::as_array).cloned().unwrap_or_default();
+            all.splice(0..0, left.into_iter().map(Value::String));
+            out["notShown"] = Value::Array(all);
+        }
+        cut = true;
+        text = out.to_string();
+    }
+    if cut {
+        out["more"] = json!("This answer was too long to give whole. Where a list has a total beside it (failuresTotal, citesTotal, evidenceTotal, gapsTotal, notJudgedTotal), only its first entries are shown; notShown lists assertions not shown at all. Evaluate fewer at a time with ids, or narrow an assertion to devices, to see the rest.");
+        text = out.to_string();
+    }
+    Ok(text)
+}
+
+/// Shortens `r`'s long lists, and its failures' cites, to `share` of their
+/// length, keeping at least one entry of each; whether any got shorter.
+fn trim_lists(r: &mut Value, share: f64) -> bool {
+    let mut shrunk = false;
+    let Some(o) = r.as_object_mut() else { return false };
+    if let Some(failures) = o.get_mut("failures").and_then(Value::as_array_mut) {
+        for f in failures.iter_mut() {
+            if let Some(fo) = f.as_object_mut() {
+                shrunk |= trim_one(fo, "cites", share);
+            }
+        }
+    }
+    for list in LONG_LISTS {
+        shrunk |= trim_one(o, list, share);
+    }
+    shrunk
+}
+
+fn trim_one(o: &mut serde_json::Map<String, Value>, key: &str, share: f64) -> bool {
+    let Some(list) = o.get_mut(key).and_then(Value::as_array_mut) else { return false };
+    let len = list.len();
+    let keep = (((len as f64) * share * 0.9) as usize).max(1);
+    if keep >= len {
+        return false;
+    }
+    list.truncate(keep);
+    let total = format!("{key}Total");
+    if o.get(&total).is_none() {
+        o.insert(total, json!(len));
+    }
+    true
 }
 
 fn draft(host: &Host<'_>, project_id: &str, a: IntentArgs) -> Result<String, String> {
@@ -429,15 +510,17 @@ fn draft(host: &Host<'_>, project_id: &str, a: IntentArgs) -> Result<String, Str
         use tauri::Emitter;
         let _ = app.emit(DRAFTS_EVENT, json!({ "projectId": project_id, "id": id }));
     }
-    Ok(json!({
-        "draft": id,
-        "says": "Drafted and shown to the engineer in Corelens, who adds it to the project or discards it. It is not in the project's assertions until they add it and save; nothing was written.",
-        "assertion": typed,
-        "run": run.id,
-        "times": times_of(if run.source == corelens_intent::RunSource::Import { "import" } else { "live" }),
-        "result": shown,
-    })
-    .to_string())
+    fitted(
+        json!({
+            "draft": id,
+            "says": "Drafted and shown to the engineer in Corelens, who adds it to the project or discards it. It is not in the project's assertions until they add it and save; nothing was written.",
+            "assertion": typed,
+            "run": run.id,
+            "times": times_of(if run.source == corelens_intent::RunSource::Import { "import" } else { "live" }),
+            "result": shown,
+        }),
+        ANSWER_CHARS,
+    )
 }
 
 #[cfg(test)]

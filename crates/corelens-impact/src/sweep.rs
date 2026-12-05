@@ -161,7 +161,8 @@ struct Marks<'a> {
 impl<'a> Marks<'a> {
     fn of(net: &'a Net, down: &Down) -> Marks<'a> {
         let devices = down.devices.iter().filter_map(|d| net.find_box(d)).collect();
-        let links = down.links.iter().filter_map(|l| net.find_box(&l.device).map(|b| (b, port_key(&l.interface)))).collect();
+        // A port by every name it goes by: an ASA's routes name it by its `nameif`.
+        let links = down.links.iter().filter_map(|l| net.find_box(&l.device).map(|b| net.boxes[b].port_keys(&l.interface).into_iter().map(move |k| (b, k)))).flatten().collect();
         Marks { net, devices, links }
     }
 
@@ -458,7 +459,8 @@ fn denied(e: &Ending) -> bool {
     matches!(e, Ending::Denied { .. })
 }
 
-fn judge(f: &FlowImpact) -> FlowVerdict {
+/// What a flow's two traces say happened to it.
+pub fn judge(f: &FlowImpact) -> FlowVerdict {
     let is = |ps: &[CitedPath], want: fn(&Ending) -> bool| ps.iter().any(|p| want(&p.ending));
     if f.before.is_empty() || f.before.iter().all(|p| matches!(p.ending, Ending::Insufficient { .. })) {
         let why = f.before.iter().find_map(|p| unjudged(&p.ending)).unwrap_or_else(|| "it could not be traced over the run as collected".into());

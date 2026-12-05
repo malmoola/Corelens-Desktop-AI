@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { chatCostText, clock, deviceNames, IDLE_MINUTES, isOpen, LIVE_DEFAULT_MINUTES, LIVE_MAX_MINUTES, LIVE_MIN_MINUTES, liveMinutes, nextWaiting } from '../lib/investigations';
-import { ipc, isDesktop, type Investigation, type InvestigationsView } from '../lib/ipc';
+import { saveExport, slug } from '../lib/exports';
+import { ipc, isDesktop, type IncidentAudience, type IncidentSummary, type Investigation, type InvestigationsView } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
@@ -199,6 +200,7 @@ export function LiveSessionSetup() {
   const [minutes, setMinutes] = useState(String(LIVE_DEFAULT_MINUTES));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [reporting, setReporting] = useState<Investigation | null>(null);
   const live = view.live;
   const now = useNow(!!live);
 
@@ -312,12 +314,143 @@ export function LiveSessionSetup() {
                     </button>
                   </>
                 )}
+                {reportable(i.state) && (
+                  <>
+                    {' '}
+                    <button type="button" className="cv-btn cv-btn-small" data-action="investigation-report" onClick={() => setReporting(i)}>
+                      {t('investigations.report')}
+                    </button>
+                  </>
+                )}
               </li>
             );
           })}
         </ul>
       )}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+      {reporting && <IncidentReportDialog key={reporting.id} inv={reporting} onClose={() => setReporting(null)} />}
+    </div>
+  );
+}
+
+/** An investigation that was approved has something to report. */
+function reportable(state: Investigation['state']): boolean {
+  return state === 'approved' || state === 'closed' || state === 'expired';
+}
+
+/**
+ * The incident report of one investigation, for the engineer or for the
+ * customer, as a PDF or Markdown. A summary written by a model may be
+ * added; the report is saved with it only once the engineer has ticked
+ * that they read that summary.
+ */
+function IncidentReportDialog({ inv, onClose }: { inv: Investigation; onClose: () => void }) {
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
+  const [audience, setAudience] = useState<IncidentAudience>('customer');
+  const [format, setFormat] = useState<'pdf' | 'md'>('pdf');
+  const [summary, setSummary] = useState<IncidentSummary | null>(null);
+  // The summary the engineer ticked as read: one that arrives afterwards
+  // is unread until ticked itself.
+  const [readFor, setReadFor] = useState<IncidentSummary | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const read = !!summary && readFor === summary;
+  const unread = !!summary && !read;
+
+  const ask = async () => {
+    setAsking(true);
+    setAskError(null);
+    try {
+      setSummary(await ipc.incidentSummary(inv.id));
+      setReadFor(null);
+    } catch (e) {
+      setAskError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const save = async () => {
+    setBusy(true);
+    setProblem(null);
+    setSaved(null);
+    try {
+      const bytes = await ipc.incidentReport(inv.id, audience, format, summary, read);
+      const path = await saveExport(`${slug(projectName)}-incident-${audience}.${format}`, bytes, format === 'pdf' ? 'application/pdf' : 'text/markdown');
+      if (path) setSaved(path);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="cv-modal-backdrop" role="presentation">
+      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('incidentReport.title')} data-region="incident-report" data-investigation={inv.id}>
+        <h2>{t('incidentReport.title')}</h2>
+        <p className="cv-help" data-field="incident-symptom">{inv.symptom}</p>
+        <p className="cv-help">{t('incidentReport.intro')}</p>
+        <fieldset className="cv-field" data-field="incident-audience">
+          <legend>{t('incidentReport.audience')}</legend>
+          {(['customer', 'engineer'] as const).map((a) => (
+            <label key={a} className="cv-check">
+              <input type="radio" name="incident-audience" value={a} checked={audience === a} onChange={() => setAudience(a)} />
+              <span>
+                {t(`incidentReport.${a}`)} <span className="cv-field-hint">{t(`incidentReport.${a}Hint`)}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <label className="cv-field">
+          <span>{t('incidentReport.format')}</span>
+          <select className="cv-input" data-field="incident-format" value={format} onChange={(e) => setFormat(e.target.value === 'md' ? 'md' : 'pdf')}>
+            <option value="pdf">{t('incidentReport.pdf')}</option>
+            <option value="md">{t('incidentReport.md')}</option>
+          </select>
+        </label>
+        <section className="cv-report-summary" aria-label={t('modelSummary.offer')} data-region="incident-summary">
+          <div className="cv-report-summary-head">
+            <strong>{t('modelSummary.offer')}</strong>
+            <button type="button" className="cv-btn" data-action="incident-summary-ask" disabled={asking || busy} onClick={() => void ask()}>
+              {asking ? t('modelSummary.asking') : summary ? t('modelSummary.again') : t('modelSummary.ask')}
+            </button>
+            {summary && (
+              <button type="button" className="cv-btn" data-action="incident-summary-remove" disabled={asking || busy} onClick={() => { setSummary(null); setReadFor(null); }}>
+                {t('modelSummary.remove')}
+              </button>
+            )}
+          </div>
+          {!summary && !askError && <p className="cv-field-hint">{t('incidentReport.summaryNote')}</p>}
+          {askError && <p className="cv-field-hint cv-report-summary-error" role="alert" data-hint="incident-summary-error">{askError}</p>}
+          {summary && (
+            <>
+              <p className="cv-report-summary-label" data-hint="incident-summary-label">{t('modelSummary.label', { model: summary.model })}</p>
+              <ul className="cv-report-summary-text" data-field="incident-summary-text">
+                {summary.sentences.map((s, n) => <li key={n}>{s}</li>)}
+              </ul>
+              {summary.dropped > 0 && <p className="cv-field-hint">{t('modelSummary.dropped', { count: summary.dropped })}</p>}
+              {summary.withheldFacts > 0 && <p className="cv-field-hint">{t('modelSummary.withheld', { count: summary.withheldFacts })}</p>}
+              <label className="cv-check cv-check-inline">
+                <input type="checkbox" data-field="incident-summary-read" checked={read} disabled={asking} onChange={(e) => setReadFor(e.target.checked ? summary : null)} />
+                {t('modelSummary.reviewed')}
+              </label>
+              {unread && <p className="cv-field-hint" data-hint="incident-summary-unread">{t('incidentReport.needsTick')}</p>}
+            </>
+          )}
+        </section>
+        {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+        {saved && <p className="cv-help" role="status" data-hint="incident-saved">{t('incidentReport.saved', { path: saved })}</p>}
+        <div className="cv-modal-actions">
+          <button type="button" className="cv-btn" data-action="incident-cancel" onClick={onClose}>{t('incidentReport.cancel')}</button>
+          <button type="button" className="cv-btn cv-btn-primary" data-action="incident-export" disabled={busy || asking || unread} onClick={() => void save()}>
+            {busy ? t('incidentReport.exporting') : t('incidentReport.export')}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

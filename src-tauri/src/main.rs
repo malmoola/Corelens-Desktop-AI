@@ -4,6 +4,7 @@
 mod icons;
 mod stencil_manifest;
 mod pdf;
+mod metafile;
 mod shapeconv;
 mod visio;
 mod spreadsheet;
@@ -23,6 +24,10 @@ mod file_properties;
 mod test_wait;
 #[cfg(test)]
 mod source_scan;
+#[cfg(test)]
+mod sim_tests {
+    mod phase6;
+}
 mod commands;
 mod discovery;
 mod collection;
@@ -31,7 +36,9 @@ mod cite;
 mod timetravel;
 mod intent;
 mod whatif;
+mod migrate;
 mod asbuilt;
+mod incident;
 mod query;
 mod terminal;
 mod vault_commands;
@@ -395,6 +402,9 @@ fn main() {
             fit_to_screen(app);
             mcp::on_startup(app.handle());
             licence::watch(app.handle().clone());
+            // Off for every project until a person turns it on; the worker
+            // only looks.
+            mcp::forward::start(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -467,6 +477,7 @@ fn main() {
             commands::app_info,
             licence::licence_status,
             licence::licence_load,
+            licence::licence_save_request,
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,
@@ -482,6 +493,8 @@ fn main() {
             mcp::audit_export_workspace,
             mcp::audit_records,
             mcp::audit_records_csv,
+            mcp::forward::forward_status,
+            mcp::forward::forward_set,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,
@@ -508,9 +521,9 @@ fn main() {
             diagbundle::text_report_save,
             diagbundle::open_log_folder,
             mcp::changes::change_list,
-            mcp::changes::change_decide,
+            mcp::changes::decide::change_decide,
             mcp::changes::change_plan_rollback,
-            mcp::changes::change_read_back,
+            mcp::changes::decide::change_read_back,
             mcp::changes::change_export,
             mcp::changes::record::change_record_export,
             diagnose::diagnose_start,
@@ -607,12 +620,18 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            timetravel::what_changed,
             whatif::whatif_failure,
+            whatif::whatif_change,
+            migrate::migrate_sources,
+            migrate::migrate_translate,
             asbuilt::asbuilt_data,
             intent::intent_evaluate,
             intent::intent_drafts,
             intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
+            incident::incident_report,
+            incident::incident_summary,
             query::query_run,
             discovery::cancel_crawl,
             discovery::ping_from_device,

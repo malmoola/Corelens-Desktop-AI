@@ -57,7 +57,7 @@ def test_a_refusal_the_catalog_names_is_not_stored_as_answered():
 
 def test_an_ftd_runs_on_the_catalog_s_bare_prompt():
     # The ASA catalog's cisco_ftd variant: the generic driver with its `>`,
-    # not the ASA's `name>`, which an FTD never draws.
+    # not the ASA's `name>`, which an FTD never draws, and its pager answered.
     import pathlib
 
     import yaml

@@ -20,8 +20,9 @@ class Reply:
 class FakeChannel:
     """Scrapli's channel as the paged reader uses it: what is typed is
     recorded, Enter answers from the script, and an answer holding a pager
-    marker (`--More-- `, less's `lines 1-24 `, Junos's `---(more 40%)---`)
-    stops there until a space is typed."""
+    marker (`--More-- `, the ASA's and FTD's `<--- More --->`, less's
+    `lines 1-24 `, Junos's `---(more 40%)---`) stops there until a space is
+    typed."""
 
     def __init__(self, conn):
         self.conn = conn
@@ -220,16 +221,16 @@ def test_the_pass_that_recognises_a_device_reads_past_less_and_junos_pagers():
 
 
 def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
-    # Where `terminal length 0` is not allowed, IOS and EOS stop at
-    # ` --More-- ` and wipe it with backspaces, NX-OS draws its marker in
-    # reverse video and erases the line, the ASA wipes with spaces between
-    # carriage returns: none of it is left in the reply.
+    # IOS and EOS stop at ` --More-- ` and wipe it with backspaces, NX-OS
+    # draws its marker in reverse video and erases the line, the ASA and
+    # the FTD wipe with spaces between carriage returns: none of it is left
+    # in the reply.
     bs = "\x08" * 10 + " " * 10 + "\x08" * 10
     cases = {
         "SW1#": "Cisco IOS Software\nline 2\n --More-- " + bs + "SW1 uptime is 1 week\nline 4\n --More-- " + bs + "last",
         "N9K#": "Cisco Nexus Operating System\nline 2\n\x1b[7m--More--\x1b[m\r\x1b[KN9K uptime is 1 week\nline 4\n\x1b[7m--More--\x1b[m\r\x1b[Klast",
         "ASA#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->\r              \rASA up 1 week\nline 4\n<--- More --->\r              \rlast",
-        # Scrapli's read drops carriage returns: the wipe is the marker's
+        # Where the carriage returns are dropped the wipe is the marker's
         # width in spaces, and an indent after it is the line's own.
         "FW#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->" + " " * 14 + "   FW up 1 week\nline 4\n<--- More --->" + " " * 14 + "last",
     }
@@ -239,3 +240,40 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
         status, raw, _ = s.run("show version", 5000)
         assert status == "ok"
         assert raw.split("\n")[1:] == ["line 2", answered[prompt], "line 4", "last"], (prompt, repr(raw))
+
+
+def _ftd_session():
+    import pathlib
+
+    import yaml
+
+    catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / "resources/catalog/cisco_asa.yaml").read_text())
+    (ftd,) = [v for v in catalog["session"]["variants"] if v["os"] == "cisco_ftd"]
+    conn = FakeConn({
+        "show version": "-------------------[ FTD-1 ]--------------------\nModel : Cisco Firepower 1120 Threat Defense\n<--- More --->\r              \rUUID : 0\n------------------------------------------------\n<--- More --->\r              \rCisco Adaptive Security Appliance Software Version 9.20(2)",
+        "show conn": "Invalid command: show conn",
+        "show xlate": "Syntax error: Illegal parameter",
+        "show nat detail": "                ^\nERROR: % Invalid input detected at '^' marker.",
+    }, prompt="> ")
+    conn.comms_prompt_pattern = ftd["session"]["prompt_pattern"]
+    return session(spec=ftd["session"], os_name="cisco_ftd", conn=conn)
+
+
+def test_an_ftd_reads_past_its_pager_at_its_bare_prompt():
+    # No paging command is sent to an FTD: each `<--- More --->` is
+    # answered and taken out with its wipe, and the reply ends at `> `.
+    s = _ftd_session()
+    s.open()
+    assert s.conn.sent == [], "nothing is typed on an FTD before its commands"
+    status, raw, _ = s.run("show version", 5000)
+    assert status == "ok"
+    assert raw.split("\n")[1:] == ["Model : Cisco Firepower 1120 Threat Defense", "UUID : 0", "------------------------------------------------", "Cisco Adaptive Security Appliance Software Version 9.20(2)"], repr(raw)
+    assert "<" not in raw and "More" not in raw
+
+
+def test_a_command_an_ftd_refuses_is_refused_not_answered():
+    # CLISH's own refusals and the ones its LINA commands give.
+    s = _ftd_session()
+    for cmd in ("show conn", "show xlate", "show nat detail"):
+        status, _, _ = s.run(cmd, 5000)
+        assert status == "unsupported", cmd

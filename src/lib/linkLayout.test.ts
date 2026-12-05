@@ -7,21 +7,31 @@ import {
   type LinkEnd,
   type Pt,
   type Shape,
+  CLOUD_PATH,
+  ROUNDED_RADIUS,
+  anchorOnOutline,
   canvasShapeOf,
+  endAt,
   facingSide,
   laneOffsetSquare,
   layoutLinks,
+  layoutLinksAfterMove,
+  nextLayoutPass,
   newRouteCache,
   orthoPoints,
   outlineAnchor,
   projectToOutline,
+  sameButSelection,
   ringSnap,
   sideAt,
   slotPoint,
   squareWaypoints,
 } from './linkLayout';
 import { linkPath } from './linkPath';
+import { nearestPort, portedOf } from './portPoints';
 import { obstaclesFor } from './avoidRoute';
+import { SCENARIOS } from './linkLayout.golden';
+import GOLDEN from './linkLayout.golden.json';
 
 const glyph = (id: string, x: number, y: number, deviceType = 'access-switch') => ({
   id, type: 'device', position: { x, y }, width: 76, height: 76, data: { label: id, deviceType },
@@ -63,8 +73,15 @@ describe('the outline a link meets', () => {
   it('saves a ring point as an anchor that comes back to the same place', () => {
     const at = ringSnap(ring, { x: 300, y: 200 });
     const a = outlineAnchor(ring, at);
-    expect(a.x * 76).toBeCloseTo(at.x, 6);
-    expect(a.y * 76).toBeCloseTo(at.y, 6);
+    // Saved as the point of the box's edge on that bearing, which every copy
+    // of the app reads…
+    expect(Math.min(a.x, a.y)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(a.x, a.y)).toBeLessThanOrEqual(1);
+    expect([a.x, a.y].some((v) => v === 0 || v === 1)).toBe(true);
+    // …and drawn back on the ring where it was put.
+    const back = anchorOnOutline(ring, ring, a);
+    expect(back.x).toBeCloseTo(at.x, 6);
+    expect(back.y).toBeCloseTo(at.y, 6);
   });
 
   it('eases a dragged end onto the top, the sides and the diagonals, and nowhere else', () => {
@@ -289,13 +306,458 @@ describe('several links between the same two devices', () => {
     expect(apart(out.get('e1')!.t, out.get('e2')!.t)).toBeGreaterThanOrEqual(SLOT_GAP - 2);
   });
 
-  it('a hand-placed end with no twin stays exactly where it was put', () => {
+  it('a hand-placed end with no other end near it stays exactly where it was put', () => {
     const nodes = [glyph('a', 0, 0), glyph('b', 400, 0), glyph('c', 400, 300)];
     const held = { pathType: 'straight', sourceAnchor: { x: 1, y: 0.5 }, targetAnchor: { x: 0, y: 0.5 }, pinnedSides: true };
     const alone = layout(nodes, [link('e1', 'a', 'b', held)]).get('e1')!;
-    // Another link from the same point to a different device moves nothing.
-    const withOther = layout(nodes, [link('e1', 'a', 'b', held), link('e2', 'a', 'c', held)]).get('e1')!;
+    // Another link placed by hand elsewhere on the same device moves nothing.
+    const withOther = layout(nodes, [link('e1', 'a', 'b', held), link('e2', 'a', 'c', { ...held, sourceAnchor: { x: 0.5, y: 1 } })]).get('e1')!;
     expect(withOther.s).toEqual(alone.s);
     expect(withOther.t).toEqual(alone.t);
+  });
+});
+
+describe('a hand-placed end is a bearing from its device\'s centre', () => {
+  const apart = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+  type Golden = Record<string, { s: LinkEnd; t: LinkEnd }>;
+  const golden = GOLDEN as unknown as Golden;
+  /** The ends that move on purpose: an anchor saved round a glyph and read on
+   *  a card (or a port's point, which is inside the box), a port end whose
+   *  coordinate has gone stale, and hand-placed ends on top of each other. */
+  const intended = (style: string, scenario: string, edge: string, end: 's' | 't') =>
+    (style === 'card' && /^(ring anchor|port end)/.test(scenario) && !(scenario.startsWith('port end ') && edge === 'e2' && end === 's')) ||
+    (style === 'glyph' && scenario.startsWith('port end stale') && end === 's') ||
+    scenario.startsWith('hand ends overlapping');
+
+  it('draws every end saved today where it drew, apart from the changes meant', () => {
+    let compared = 0;
+    for (const style of ['glyph', 'card'] as const) {
+      for (const sc of SCENARIOS) {
+        const lay = layoutLinks(sc.nodes, sc.edges, { shapeOf: canvasShapeOf(style) });
+        for (const e of sc.edges) {
+          for (const end of ['s', 't'] as const) {
+            if (intended(style, sc.name, e.id, end)) continue;
+            const was = golden[`${style}|${sc.name}|${e.id}`]![end];
+            const now = lay.get(e.id)![end];
+            const where = `${style} ${sc.name} ${e.id}.${end}`;
+            expect(apart(now, was), where).toBeLessThanOrEqual(0.01);
+            expect(now.side, where).toBe(was.side);
+            compared++;
+          }
+        }
+      }
+    }
+    expect(compared).toBeGreaterThan(200);
+  });
+
+  it('lands a ring anchor on the edge of a box when the page is switched to cards', () => {
+    // Saved round a glyph: 6 px outside the box, on the right-hand side.
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, 200)];
+    const out = layoutLinks(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: { x: (76 + RING_GAP) / 76, y: 0.5 }, pinnedSides: true })], { shapeOf: canvasShapeOf('card') });
+    expect(out.get('e1')!.s).toEqual({ x: 76, y: 38, side: 'r' });
+    // …and back on the ring, on the same bearing, as a glyph.
+    const back = layout(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: { x: 1, y: 0.5 }, pinnedSides: true })]);
+    expect(back.get('e1')!.s).toEqual({ x: 76 + RING_GAP, y: 38, side: 'r' });
+  });
+
+  it('keeps a bearing however far from the edge the anchor was saved', () => {
+    // An anchor inside the box, as a port's point is, on a card.
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, 300)];
+    const out = layoutLinks(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: { x: 0.75, y: 0.75 }, pinnedSides: true })], { shapeOf: canvasShapeOf('card') });
+    expect(out.get('e1')!.s).toMatchObject({ x: 76, y: 76 });
+  });
+
+  it('draws a port end at its port when the saved coordinate has gone stale', () => {
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 0, 300)];
+    const current = { pathType: 'straight', sourceAnchor: { x: 0.6125, y: 0.7 }, sourcePortLabel: 'Gi1/0/3', pinnedSides: true };
+    const stale = { ...current, sourceAnchor: { x: 0.6375, y: 0.85 } };
+    const want = layout(nodes, [link('e1', 'a', 'b', current)]).get('e1')!.s;
+    const got = layout(nodes, [link('e1', 'a', 'b', stale)]).get('e1')!.s;
+    expect(apart(got, want)).toBeLessThanOrEqual(0.01);
+    expect(got.side).toBe('b');
+    // On the ring, on the bearing of port 3 along the bottom of the tile.
+    expect(onRing(nodes[0]!, got)).toBeCloseTo(38 + RING_GAP, 1);
+    // A label that names no port leaves the coordinate in charge.
+    const none = layout(nodes, [link('e1', 'a', 'b', { ...stale, sourcePortLabel: 'Po1' })]).get('e1')!.s;
+    expect(apart(none, got)).toBeGreaterThan(1);
+  });
+
+  it('keeps a port end dragged off its port where it was let go', () => {
+    // Dragged along the ring and let go away from every port: the anchor is
+    // the point of the box's edge on that bearing, and the label stays.
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 300, 0)];
+    const placed = { pathType: 'straight', sourceAnchor: { x: 1, y: 0.1 }, pinnedSides: true };
+    const free = layout(nodes, [link('e1', 'a', 'b', placed)]).get('e1')!.s;
+    const labelled = layout(nodes, [link('e1', 'a', 'b', { ...placed, sourcePortLabel: 'Gi1/0/3' })]).get('e1')!.s;
+    expect(apart(labelled, free)).toBeLessThanOrEqual(0.01);
+    expect(labelled.side).toBe(free.side);
+  });
+
+  it('keeps a port end slid off its port on an imported icon where it was let go', () => {
+    // Slid round the ring of a device drawn with an imported icon and let go
+    // near the top of its right-hand side: what is saved is the point of the
+    // box's edge on that bearing, as on a glyph, and the port label stays.
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 300, 0)];
+    const placed = { pathType: 'straight', sourceAnchor: { x: 1, y: 0.024 }, pinnedSides: true };
+    const free = layout(nodes, [link('e1', 'a', 'b', placed)]).get('e1')!.s;
+    const labelled = layout(nodes, [link('e1', 'a', 'b', { ...placed, sourcePortLabel: 'Gi1/0/3' })]).get('e1')!.s;
+    expect(apart(labelled, free)).toBeLessThanOrEqual(0.01);
+    expect(labelled.side).toBe(free.side);
+  });
+
+  it('lands an end dropped on an imported icon\'s port on that port', () => {
+    // What a drop on port 3 along the bottom of the icon saves.
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 300, 0)];
+    const shape = canvasShapeOf('glyph')(nodes[0] as never);
+    const dropped = nearestPort(shape, portedOf(nodes[0]!.data as never), { x: 76 * (2.5 / 4), y: 79 }, 14)!;
+    expect(dropped.k).toBe(3);
+    const got = layout(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: dropped.anchor, sourcePortLabel: 'Gi1/0/3', pinnedSides: true })]).get('e1')!.s;
+    expect(got.side).toBe('b');
+    expect(Math.atan2(got.y - 38, got.x - 38)).toBeCloseTo(Math.atan2(76 - 38, 47.5 - 38), 3);
+  });
+
+  it('keeps ends wired from the middle of a drawn shape at its middle', () => {
+    const hub = { id: 'h', type: 'device', position: { x: 0, y: 0 }, width: 200, height: 100, data: { label: 'h', deviceType: 'rectangle' } };
+    const nodes = [hub, glyph('b', 400, 0), glyph('c', 400, 300)] as ReturnType<typeof glyph>[];
+    const fromMiddle = { pathType: 'straight', sourceAnchor: { x: 0.5, y: 0.5 }, pinnedSides: true };
+    const one = layout(nodes, [link('e1', 'h', 'b', fromMiddle)]).get('e1')!.s;
+    expect(one).toMatchObject({ x: 100, y: 50 });
+    const two = layout(nodes, [link('e1', 'h', 'b', fromMiddle), link('e2', 'h', 'c', fromMiddle)]);
+    expect(two.get('e1')!.s).toMatchObject({ x: 100, y: 50 });
+    expect(two.get('e2')!.s).toMatchObject({ x: 100, y: 50 });
+  });
+
+  it('lands a port end on an imported icon\'s port, laid along its square', () => {
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 0, 300)];
+    // A link labelled with port 3, its coordinate saved anywhere along the
+    // bottom, a hair inside the square as a drop on a port saves it.
+    const data = { pathType: 'straight', sourceAnchor: { x: 0.5, y: 0.998 }, sourcePortLabel: 'Gi1/0/3', pinnedSides: true };
+    const got = layout(nodes, [link('e1', 'a', 'b', data)]).get('e1')!.s;
+    expect(got.side).toBe('b');
+    // On the ring, on the bearing of port 3 along the bottom of the square:
+    // (47.5, 76) seen from the centre (38, 38).
+    expect(onRing(nodes[0]!, got)).toBeCloseTo(38 + RING_GAP, 1);
+    const bearing = Math.atan2(got.y - 38, got.x - 38);
+    expect(bearing).toBeCloseTo(Math.atan2(76 - 38, 47.5 - 38), 3);
+    // Another port is another place: the label decides, not the coordinate.
+    const port1 = layout(nodes, [link('e1', 'a', 'b', { ...data, sourcePortLabel: 'Gi1/0/1' })]).get('e1')!.s;
+    expect(port1.x).toBeLessThan(38);
+    expect(apart(port1, got)).toBeGreaterThan(20);
+  });
+
+  it('spreads hand-placed ends that sit on top of each other, in bearing order', () => {
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, -100), glyph('c', 300, 200), glyph('d', 300, 50)];
+    const at = (y: number) => ({ pathType: 'straight', sourceAnchor: { x: 1, y }, pinnedSides: true });
+    // Three ends within a slot of one another down a's right-hand side.
+    const out = layout(nodes, [link('e1', 'a', 'b', at(0.48)), link('e2', 'a', 'c', at(0.55)), link('e3', 'a', 'd', at(0.5))]);
+    const [e1, e3, e2] = [out.get('e1')!.s, out.get('e3')!.s, out.get('e2')!.s];
+    expect(apart(e1, e3)).toBeGreaterThanOrEqual(SLOT_GAP - 0.5);
+    expect(apart(e3, e2)).toBeGreaterThanOrEqual(SLOT_GAP - 0.5);
+    // In the order they were placed, top to bottom, and still on the ring.
+    expect(e1.y).toBeLessThan(e3.y);
+    expect(e3.y).toBeLessThan(e2.y);
+    for (const p of [e1, e2, e3]) expect(onRing(nodes[0]!, p)).toBeCloseTo(38 + RING_GAP, 1);
+    for (const p of [e1, e2, e3]) expect(p.side).toBe('r');
+    // About where the three were.
+    expect((e1.y + e2.y + e3.y) / 3).toBeCloseTo(76 * (0.48 + 0.55 + 0.5) / 3, 0);
+  });
+
+  it('spreads hand-placed ends on a box along its edge', () => {
+    const nodes = [glyph('a', 0, 0), glyph('b', 300, 0), glyph('c', 300, 200)];
+    const at = (x: number) => ({ pathType: 'straight', sourceAnchor: { x, y: 1 }, pinnedSides: true });
+    const out = layoutLinks(nodes, [link('e1', 'a', 'b', at(0.5)), link('e2', 'a', 'c', at(0.5))], { shapeOf: canvasShapeOf('card') });
+    expect(out.get('e1')!.s).toEqual({ x: 38 - SLOT_GAP / 2, y: 76, side: 'b' });
+    expect(out.get('e2')!.s).toEqual({ x: 38 + SLOT_GAP / 2, y: 76, side: 'b' });
+  });
+});
+
+describe('drawn shapes are met on the outline that is drawn', () => {
+  const W = 168;
+  const H = 92;
+  const at = (outline: Shape['outline']): Shape => ({ x: 100, y: 50, w: W, h: H, round: false, outline });
+  const c = { x: 100 + W / 2, y: 50 + H / 2 };
+  const bearings = Array.from({ length: 72 }, (_, i) => (i * 5 * Math.PI) / 180 + 0.013);
+  const toward = (a: number) => ({ x: c.x + Math.cos(a) * 500, y: c.y + Math.sin(a) * 500 });
+
+  /** How far a point is from each outline, worked out on its own here. */
+  const off: Record<string, (p: Pt) => number> = {
+    ellipse: (p) => (Math.hypot((p.x - c.x) / (W / 2), (p.y - c.y) / (H / 2)) - 1) * Math.min(W, H) / 2,
+    diamond: (p) => {
+      // The box turned a quarter of a right angle clockwise, back in its own frame.
+      const u = ((p.x - c.x) + (p.y - c.y)) * Math.SQRT1_2;
+      const v = ((p.y - c.y) - (p.x - c.x)) * Math.SQRT1_2;
+      return Math.max(Math.abs(u) - W / 2, Math.abs(v) - H / 2);
+    },
+    rounded: (p) => {
+      const r = ROUNDED_RADIUS;
+      const qx = Math.abs(p.x - c.x) - (W / 2 - r);
+      const qy = Math.abs(p.y - c.y) - (H / 2 - r);
+      return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+    },
+    cloud: (p) => {
+      // The path itself, cut far finer than the layout cuts it.
+      const n = (CLOUD_PATH.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
+      const pts: Pt[] = [{ x: n[0]!, y: n[1]! }];
+      for (let i = 2; i + 5 < n.length; i += 6) {
+        const a = pts[pts.length - 1]!;
+        for (let k = 1; k <= 2000; k++) {
+          const t = k / 2000;
+          const u = 1 - t;
+          pts.push({
+            x: u * u * u * a.x + 3 * u * u * t * n[i]! + 3 * u * t * t * n[i + 2]! + t * t * t * n[i + 4]!,
+            y: u * u * u * a.y + 3 * u * u * t * n[i + 1]! + 3 * u * t * t * n[i + 3]! + t * t * t * n[i + 5]!,
+          });
+        }
+      }
+      let best = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const a = { x: 100 + pts[i]!.x * (W / 200), y: 50 + pts[i]!.y * (H / 100) };
+        const b0 = pts[(i + 1) % pts.length]!;
+        const b = { x: 100 + b0.x * (W / 200), y: 50 + b0.y * (H / 100) };
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const l = ex * ex + ey * ey;
+        const t = l === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ex + (p.y - a.y) * ey) / l));
+        best = Math.min(best, Math.hypot(a.x + ex * t - p.x, a.y + ey * t - p.y));
+      }
+      return best;
+    },
+  };
+
+  for (const outline of ['ellipse', 'diamond', 'rounded', 'cloud'] as const) {
+    it(`puts a ${outline}'s points on its outline, at every bearing`, () => {
+      const s = at(outline);
+      for (const a of bearings) {
+        const p = projectToOutline(s, toward(a));
+        expect(Math.abs(off[outline]!(p)), `${outline} at ${(a * 180 / Math.PI).toFixed(1)}°`).toBeLessThanOrEqual(0.01);
+        // On the bearing it was asked for.
+        expect(Math.abs(Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(Math.sin(a), Math.cos(a))) % (2 * Math.PI)).toBeLessThan(1e-6);
+      }
+    });
+
+    it(`spreads a ${outline}'s slots along its outline, a slot apart, in order`, () => {
+      const s = at(outline);
+      for (const side of ['t', 'r', 'b', 'l'] as const) {
+        const slots = [0, 1, 2, 3].map((i) => slotPoint(s, side, i, 4));
+        for (const p of slots) expect(Math.abs(off[outline]!(p)), `${outline} ${side}`).toBeLessThanOrEqual(0.01);
+        for (let i = 1; i < slots.length; i++) {
+          const d = Math.hypot(slots[i]!.x - slots[i - 1]!.x, slots[i]!.y - slots[i - 1]!.y);
+          expect(d, `${outline} ${side} ${i}`).toBeGreaterThan(SLOT_GAP * 0.85);
+          expect(d, `${outline} ${side} ${i}`).toBeLessThanOrEqual(SLOT_GAP + 0.01);
+          // Along +x on a top or bottom, along +y on a left or right.
+          if (side === 't' || side === 'b') expect(slots[i]!.x).toBeGreaterThan(slots[i - 1]!.x);
+          else expect(slots[i]!.y).toBeGreaterThan(slots[i - 1]!.y);
+        }
+      }
+    });
+
+    it(`lays links out on a drawn ${outline}`, () => {
+      const deviceType = { ellipse: 'circle', diamond: 'diamond', rounded: 'rounded', cloud: 'cloud' }[outline];
+      const shapeNode = { id: 's', type: 'device', position: { x: 100, y: 50 }, width: W, height: H, data: { label: 's', deviceType } };
+      for (const style of ['glyph', 'card'] as const) {
+        expect(canvasShapeOf(style)(shapeNode).outline).toBe(outline);
+        const nodes = [shapeNode, glyph('a', 600, 400), glyph('b', 600, 0), glyph('c', -300, 40)];
+        const out = layoutLinks(nodes, [
+          link('e1', 's', 'a', { pathType: 'straight' }),
+          link('e2', 's', 'b', { pathType: 'bezier', sourceAnchor: { x: 1, y: 0 }, pinnedSides: true }),
+          link('e3', 'c', 's', { pathType: 'smoothstep' }),
+          link('e4', 'c', 's', { pathType: 'smoothstep' }),
+        ], { shapeOf: canvasShapeOf(style) });
+        for (const [id, end] of [['e1', 's'], ['e2', 's'], ['e3', 't'], ['e4', 't']] as const) {
+          expect(Math.abs(off[outline]!(out.get(id)![end])), `${style} ${id}`).toBeLessThanOrEqual(0.01);
+        }
+        // Two links on one side are a slot apart along it.
+        expect(Math.hypot(out.get('e3')!.t.x - out.get('e4')!.t.x, out.get('e3')!.t.y - out.get('e4')!.t.y)).toBeGreaterThan(SLOT_GAP * 0.85);
+      }
+    });
+  }
+
+  it('leaves a rectangle, a card and a note on their boxes, as before', () => {
+    const rect = { id: 's', type: 'device', position: { x: 0, y: 0 }, width: W, height: H, data: { label: 's', deviceType: 'rectangle' } };
+    const note = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: W, height: H, data: {} };
+    expect(canvasShapeOf('glyph')(rect)).toEqual({ x: 0, y: 0, w: W, h: H, round: false });
+    expect(canvasShapeOf('card')(note)).toEqual({ x: 0, y: 0, w: W, h: H, round: false });
+    expect(canvasShapeOf('card')(glyph('g', 0, 0))).toEqual({ x: 0, y: 0, w: 76, h: 76, round: false });
+  });
+
+  it('gives an end the outline\'s normal where it is not square to its side', () => {
+    const ring: Shape = { x: 0, y: 0, w: 76, h: 76, round: true };
+    const diag = projectToOutline(ring, { x: 200, y: 200 });
+    const end = endAt(ring, diag, sideAt(ring, diag));
+    expect(end.n!.x).toBeCloseTo(Math.SQRT1_2, 3);
+    expect(end.n!.y).toBeCloseTo(Math.SQRT1_2, 3);
+    // At the middle of a side the normal is the side's own way out, and is
+    // not written.
+    expect(endAt(ring, { x: 76 + RING_GAP, y: 38 }, 'r').n).toBeUndefined();
+    expect(endAt(at('diamond'), projectToOutline(at('diamond'), { x: c.x + 1, y: c.y + 1 }), 'r').n).toBeDefined();
+  });
+});
+
+describe('sameButSelection', () => {
+  const pos = { x: 1, y: 2 };
+  const data = { label: 'a' };
+  const a = [{ id: 'a', position: pos, data }, { id: 'b', position: pos, data, selected: true }];
+
+  it('takes a list whose objects differ only in being selected as the same page', () => {
+    expect(sameButSelection(a, a)).toBe(true);
+    expect(sameButSelection(a, [{ ...a[0]!, selected: true }, { ...a[1]!, selected: false }])).toBe(true);
+    expect(sameButSelection(a, [a[0]!, { id: 'b', position: pos, data }])).toBe(true);
+  });
+
+  it('tells a page that changed in anything else', () => {
+    expect(sameButSelection(a, [a[0]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, position: { x: 1, y: 2 } }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, data: { label: 'a' } }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, width: 80 }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [a[1]!, a[0]!])).toBe(false);
+  });
+
+  it('lays out the same whichever of the two it is given', () => {
+    const nodes = [
+      { id: 'r1', type: 'device', position: { x: 0, y: 0 }, data: { label: 'r1', deviceType: 'router' } },
+      { id: 'r2', type: 'device', position: { x: 300, y: 80 }, data: { label: 'r2', deviceType: 'router' } },
+    ];
+    const edges = [{ id: 'e', source: 'r1', target: 'r2', data: {} }];
+    const opts = () => ({ shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(nodes) });
+    const picked = nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n));
+    expect(sameButSelection(nodes, picked)).toBe(true);
+    expect(layoutLinks(picked as never, edges as never, opts())).toEqual(layoutLinks(nodes as never, edges as never, opts()));
+  });
+});
+
+describe('layoutLinksAfterMove', () => {
+  // A seeded page: devices on a loose grid, links between near ones, curved,
+  // straight and square, some with an end placed by hand.
+  const page = (seed: number) => {
+    let x = seed;
+    const rnd = () => {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      return x / 2147483648;
+    };
+    const nodes = Array.from({ length: 30 }, (_, i) => ({
+      id: `n${i}`,
+      type: 'device',
+      position: { x: (i % 6) * 220 + Math.round(rnd() * 60), y: Math.floor(i / 6) * 180 + Math.round(rnd() * 60) },
+      width: 76,
+      height: 76,
+      data: { label: `n${i}`, deviceType: rnd() < 0.5 ? 'router' : 'switch' },
+    }));
+    const kinds = ['bezier', 'smoothstep', 'straight', 'step'] as const;
+    const edges: { id: string; source: string; target: string; data: Record<string, unknown> }[] = [];
+    for (let i = 0; i < 70; i++) {
+      const a = Math.floor(rnd() * 30);
+      const b = Math.min(29, Math.max(0, a + [1, 6, 7, 5, -1][Math.floor(rnd() * 5)]!));
+      if (a === b) continue;
+      const data: Record<string, unknown> = { pathType: kinds[Math.floor(rnd() * kinds.length)] };
+      if (rnd() < 0.15) data.sourceAnchor = { x: 0, y: 0.5 };
+      edges.push({ id: `e${i}`, source: `n${a}`, target: `n${b}`, data });
+    }
+    return { nodes, edges, rnd };
+  };
+  const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
+
+  for (const seed of [1, 7, 42, 99, 1234]) {
+    it(`keeps every link without a moved end as it was, and places the moved links' ends as a full pass does (seed ${seed})`, () => {
+      const { nodes, edges, rnd } = page(seed);
+      const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+      const movedIds = new Set([`n${Math.floor(rnd() * 30)}`, `n${Math.floor(rnd() * 30)}`]);
+      // As a drag hands them in: copies of every device, the moved ones elsewhere.
+      const after = nodes.map((n) => (movedIds.has(n.id) ? { ...n, position: { x: n.position.x + 37, y: n.position.y - 91 } } : { ...n, position: { ...n.position } }));
+      const frozen = layoutLinksAfterMove(base, after, edges, opts());
+      const full = layoutLinks(after, edges, opts());
+      expect([...frozen.keys()].sort()).toEqual([...full.keys()].sort());
+      let movedLinks = 0;
+      for (const e of edges) {
+        const mine = movedIds.has(e.source) || movedIds.has(e.target);
+        if (!mine) {
+          expect(frozen.get(e.id)).toBe(base.layout.get(e.id));
+          continue;
+        }
+        movedLinks++;
+        const f = frozen.get(e.id)!;
+        const g = full.get(e.id)!;
+        expect({ s: f.s, t: f.t, sBottom: f.sBottom, tBottom: f.tBottom }).toEqual({ s: g.s, t: g.t, sBottom: g.sBottom, tBottom: g.tBottom });
+        if (e.data.pathType === 'bezier' || e.data.pathType === 'straight') expect(f).toEqual(g);
+      }
+      expect(movedLinks).toBeGreaterThan(0);
+    });
+  }
+
+  it('is the layout it was given when nothing moved, and a full pass when the devices are not the same', () => {
+    const { nodes, edges } = page(5);
+    const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+    const same = layoutLinksAfterMove(base, nodes.map((n) => ({ ...n })), edges, opts());
+    for (const [id, lay] of base.layout) expect(same.get(id)).toBe(lay);
+    const fewer = nodes.slice(1);
+    expect(layoutLinksAfterMove(base, fewer, edges, opts())).toEqual(layoutLinks(fewer, edges, opts()));
+  });
+});
+
+describe('nextLayoutPass', () => {
+  const nodes = [
+    { id: 'a', type: 'device', position: { x: 0, y: 0 }, width: 76, height: 76, data: { label: 'a', deviceType: 'router' } },
+    { id: 'b', type: 'device', position: { x: 300, y: 0 }, width: 76, height: 76, data: { label: 'b', deviceType: 'router' } },
+    { id: 'c', type: 'device', position: { x: 0, y: 300 }, width: 76, height: 76, data: { label: 'c', deviceType: 'router' } },
+    { id: 'd', type: 'device', position: { x: 300, y: 300 }, width: 76, height: 76, data: { label: 'd', deviceType: 'router' } },
+  ];
+  const edges = [
+    { id: 'ab', source: 'a', target: 'b', data: { pathType: 'bezier' } },
+    { id: 'ac', source: 'a', target: 'c', data: { pathType: 'bezier' } },
+    { id: 'cd', source: 'c', target: 'd', data: { pathType: 'bezier' } },
+    { id: 'bd', source: 'b', target: 'd', data: { pathType: 'bezier' } },
+  ];
+  const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
+  const movedB = () => nodes.map((n) => (n.id === 'b' ? { ...n, position: { x: 340, y: 120 } } : n));
+
+  it('lays out a drag and its drop against the last full pass, and in full straight after the drop', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    expect(first.frozen).toBe(false);
+    expect(first.layout).toEqual(layoutLinks(nodes, edges, opts()));
+    // A frame of the drag: only the links at b are new.
+    const frame = nextLayoutPass(first, movedB(), edges, 'glyph', true, opts());
+    expect(frame.frozen).toBe(true);
+    expect(frame.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(frame.layout.get('cd')).toBe(first.layout.get('cd'));
+    // The drop, with the document's own copies: drawn as the last frame was.
+    const dropNodes = movedB().map((n) => ({ ...n }));
+    const drop = nextLayoutPass(frame, dropNodes, edges, 'glyph', false, opts());
+    expect(drop.frozen && drop.dropped).toBe(true);
+    expect(drop.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(drop.layout.get('ab')).toEqual(frame.layout.get('ab'));
+    // And then in full.
+    const settled = nextLayoutPass(drop, dropNodes, edges, 'glyph', false, opts());
+    expect(settled.frozen || settled.dropped).toBe(false);
+    expect(settled.layout).toEqual(layoutLinks(dropNodes, edges, opts()));
+  });
+
+  it('keeps the layout for a change of selection, but not a drop held against an earlier pass', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const picked = nextLayoutPass(first, nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n)), edges, 'glyph', false, opts());
+    expect(picked.layout).toBe(first.layout);
+    const frame = nextLayoutPass(first, movedB(), edges, 'glyph', true, opts());
+    // The drop hands in the very objects the drag had: still drawn, then laid out in full.
+    const drop = nextLayoutPass(frame, frame.nodes, edges, 'glyph', false, opts());
+    expect(drop.dropped).toBe(true);
+    const settled = nextLayoutPass(drop, frame.nodes, edges, 'glyph', false, opts());
+    expect(settled.dropped).toBe(false);
+    expect(settled.layout).toEqual(layoutLinks(frame.nodes, edges, opts()));
+  });
+
+  it('lays out in full when the links changed during a drag', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const fewer = edges.slice(1);
+    const frame = nextLayoutPass(first, movedB(), fewer, 'glyph', true, opts());
+    expect(frame.frozen).toBe(false);
+    expect(frame.layout).toEqual(layoutLinks(movedB(), fewer, opts()));
   });
 });

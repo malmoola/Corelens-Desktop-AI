@@ -24,10 +24,28 @@ export const NON_COMMERCIAL =
 export const NON_COMMERCIAL_TEXT =
   /\b(?:Commons Clause|Business Source License|PolyForm Noncommercial|Attribution-NonCommercial|Elastic License 2\.0)\b/i;
 
-/** Weak copyleft: allowed, with the obligations the notices describe. */
-export const WEAK_COPYLEFT = /\b(?:LGPL[\w.+-]*|GNU (?:Lesser|Library) General Public Licen[cs]e|MPL[\w.-]*|Mozilla Public Licen[cs]e)\b/i;
+/** Weak copyleft: allowed, with the obligations the notices describe. The
+ *  LGPL is copyleft per library; the MPL and the EPL per file, so a program
+ *  may use their files unmodified under its own terms, provided their source
+ *  is made available. */
+export const WEAK_COPYLEFT = /\b(?:LGPL[\w.+-]*|GNU (?:Lesser|Library) General Public Licen[cs]e|MPL[\w.-]*|Mozilla Public Licen[cs]e|EPL[\w.-]*|Eclipse Public Licen[cs]e)\b/i;
 
-const acceptable = (option) => !STRONG_COPYLEFT.test(option) && !NON_COMMERCIAL.test(option);
+/** The GCC Runtime Library Exception: GCC's own runtime libraries
+ *  (libgcc, libstdc++) under the GPL-3.0 with the exception that lets a
+ *  program compiled by GCC be distributed under any terms. Only this one
+ *  exception lifts the GPL here, and only from the GPL-3.0 it is written
+ *  for. */
+const GCC_RUNTIME = /\bGPL-3\.0(?:-or-later|-only|\+)?\s+WITH\s+GCC-exception-3\.1\b/gi;
+
+/** Any version of the Eclipse Public License, and the one version the
+ *  notices describe: the EPL-1.0 asks other things of a distributor (its
+ *  patent and source terms differ), so it is not taken for the 2.0. */
+const ECLIPSE_ANY = /\b(?:EPL\b|Eclipse Public Licen[cs]e)/i;
+const ECLIPSE_2 = /\b(?:EPL-2\.0|Eclipse Public Licen[cs]e(?:\s*[-,]?\s*v(?:ersion)?\s*|\s+)2(?:\.0)?)(?![\d.])/i;
+const otherEclipse = (option) => ECLIPSE_ANY.test(option) && !ECLIPSE_2.test(option);
+
+const acceptable = (option) =>
+  !STRONG_COPYLEFT.test(option.replace(GCC_RUNTIME, "")) && !NON_COMMERCIAL.test(option) && !otherEclipse(option);
 const permissive = (option) => acceptable(option) && !WEAK_COPYLEFT.test(option);
 
 /** The choices a licence string offers: SPDX `OR`, and the older `/`. An
@@ -42,8 +60,10 @@ export function options(licence) {
 /**
  * The verdict on one component: `{ ok: true }`, with `taken` when its
  * licence offers a choice that includes a copyleft (strong or weak) or
- * restricted option beside a permissive one (the permissive option the
- * notices say it is used under, MIT where offered), or `{ ok: false, why }`.
+ * restricted option beside one it may ship under: the permissive option
+ * where there is one (MIT where offered), otherwise the weak copyleft one
+ * (the EPL-2.0 of a component under `EPL-2.0 OR GPL-3.0-or-later`), which
+ * the notices say it is used under; or `{ ok: false, why }`.
  *
  * `licence` is what the component declares (empty when it declares nothing);
  * `texts` are the licence files found with it.
@@ -57,11 +77,16 @@ export function verdict(licence, texts = []) {
   const opts = options(declared);
   const good = opts.filter(acceptable);
   if (good.length === 0) {
-    const what = NON_COMMERCIAL.test(declared) ? "non-commercial or source-available terms" : "strong copyleft with no permissive option";
+    const what = NON_COMMERCIAL.test(declared)
+      ? "non-commercial or source-available terms"
+      : opts.some(otherEclipse)
+        ? "an Eclipse Public License other than 2.0, whose terms the notices do not describe"
+        : "strong copyleft with no permissive option";
     return { ok: false, why: `${what}: ${declared}` };
   }
   const free = opts.filter(permissive);
   if (opts.length > 1 && free.length > 0 && free.length < opts.length) return { ok: true, taken: free.find((o) => /^MIT$/i.test(o)) ?? free[0] };
+  if (opts.length > 1 && free.length === 0 && good.length < opts.length) return { ok: true, taken: good[0] };
   return { ok: true };
 }
 

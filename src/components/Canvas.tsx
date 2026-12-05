@@ -6,15 +6,13 @@ import {
   useReactFlow,
   useStoreApi,
   useStore as useFlowStore,
-  type Connection,
-  type OnConnect,
   getNodesBounds,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 import { EdgeMarkerDefs, nearestFractionOnPath } from './edges/LiveEdge';
 import { allPaths } from './edges/pathRegistry';
-import { STATUS_COLOR_DARK, canvasPalette, statusColors, type Ground } from '../theme';
+import { canvasPalette, statusColors, type Ground } from '../theme';
 import { ContextMenu, submenu, type MenuItem } from './ContextMenu';
 import { FindBox } from './FindBox';
 import { ColourLegend } from './ColourLegend';
@@ -44,6 +42,7 @@ import { isDesktop } from '../lib/ipc';
 import { t } from '../i18n';
 import { diagnoseArgs } from '../lib/diagnose';
 import { arrangeByLayerMessage, layoutMessage } from './arrangeMessages';
+import { arrangeWithElk } from './elkArrange';
 import { uid } from '../lib/id';
 import { DEVICE_LABEL } from './icons';
 import { shapeDefaultFields } from '../lib/shapeCatalog';
@@ -56,9 +55,27 @@ import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { Rulers } from './Rulers';
 import { TraceFade } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
+import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
+import { isFoldId } from '../lib/bundles';
+import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
+
+/** Links caught by a box or a lasso, with a folded line standing for the
+ *  links it holds. */
+function withFoldMembers(ids: ReadonlySet<string>, drawn: readonly { id: string; data?: unknown }[]): Set<string> {
+  const out = new Set<string>();
+  for (const id of ids) {
+    if (!isFoldId(id)) {
+      out.add(id);
+      continue;
+    }
+    const members = (drawn.find((e) => e.id === id)?.data as { fold?: { members: string[] } } | undefined)?.fold?.members ?? [];
+    for (const m of members) out.add(m);
+  }
+  return out;
+}
 
 /** How big a shape arrives. A section is an area, so it arrives as one — a
  *  176x96 section would have to be resized before it could hold anything. */
@@ -74,9 +91,15 @@ function defaultSize(type: DeviceType): { width: number; height: number } {
   return { width: 76, height: 76 };
 }
 
+/** No hop of a diagnosis is drawn on a fold's chip. */
+const NO_CHIPS: ReadonlyMap<string, string> = new Map();
+
 /** Below this zoom the canvas draws devices and links without their detail:
  *  at 0.4 a 12px label is under five pixels tall. */
 export const FAR_ZOOM = 0.4;
+/** How long the view stays still after it was moved by hand before the
+ *  far and close classes follow the zoom. */
+const ZOOM_SETTLE_MS = 150;
 /** The grid a dragged object snaps to: the page's minor grid lines. */
 export const GRID_STEP = 12;
 /** …and only on a page this large — the same line culling was held
@@ -175,6 +198,7 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
  */
 const ZoomBands = memo(function ZoomBands({
   root,
+  labels,
   panning,
   foldFans,
   structure,
@@ -182,6 +206,8 @@ const ZoomBands = memo(function ZoomBands({
   presenting,
 }: {
   root: React.RefObject<HTMLDivElement | null>;
+  /** The host every link's labels are drawn into, once it is there. */
+  labels: HTMLDivElement | null;
   /** The canvas's own class list changes with this, and the bands are
    *  written back after it. */
   panning: boolean;
@@ -208,12 +234,52 @@ const ZoomBands = memo(function ZoomBands({
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
+  // Close up is set on the labels' host as well, which is all it changes
+  // there: the crowded port chips appear. A line crossed in the middle of a
+  // zoom or a pan restyled the whole drawing in that frame, and again at
+  // every crossing back; while the view is being moved by hand (`data-moving`
+  // on the flow, see CanvasFlow) the classes wait, and follow once it stops,
+  // so a gesture that crosses a line pays for it once, at its end. Anything
+  // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
+  const flowStore = useStoreApi();
+  const applied = useRef<{ far: boolean; close: boolean } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    el.classList.toggle('is-far', far);
-    el.classList.toggle('is-close', close);
-  }, [root, far, close, panning]);
+    const write = (v: { far: boolean; close: boolean }) => {
+      el.classList.toggle('is-far', v.far);
+      el.classList.toggle('is-close', v.close);
+      labels?.classList.toggle('is-close', v.close);
+      applied.current = v;
+    };
+    const flow = flowStore.getState().domNode;
+    const moving = () => flow?.hasAttribute('data-moving') === true;
+    const was = applied.current;
+    if (!was || printing || !flow || !moving()) {
+      write({ far, close });
+      return;
+    }
+    write(was);
+    if (was.far === far && was.close === close) return;
+    // A wheel turned slowly, or a frame slow enough to part two of its
+    // steps, ends one gesture and starts the next: the classes wait for the
+    // view to stay still a moment after the end too.
+    let timer: number | undefined;
+    const watch = new MutationObserver(() => {
+      window.clearTimeout(timer);
+      if (moving()) return;
+      timer = window.setTimeout(() => {
+        if (moving()) return;
+        watch.disconnect();
+        write({ far, close });
+      }, ZOOM_SETTLE_MS);
+    });
+    watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
+    return () => {
+      window.clearTimeout(timer);
+      watch.disconnect();
+    };
+  }, [root, labels, far, close, panning, printing, flowStore]);
 
   // The holders of one shape are worked out once, however often the zoom
   // goes in and out over it. Which devices sit higher than which also
@@ -326,7 +392,7 @@ export function Canvas() {
       if (box || !lines) return;
       // Let go: what was marked is selected, beside whatever the box caught
       // by its devices.
-      const ids = caught;
+      const ids = withFoldMembers(caught, s.edges);
       lines = null;
       mark(new Set());
       if (ids.size === 0) return;
@@ -493,70 +559,6 @@ export function Canvas() {
   // The page being drawn — this component renders exactly one.
   const pg = activePage(doc);
 
-  const onConnect: OnConnect = useCallback(
-    (c: Connection) => {
-      if (!c.source || !c.target) return;
-      // Loose connections let any side reach any side, which also means a
-      // node can be dropped on itself. A link from a device to itself is
-      // never what someone meant to draw.
-      if (c.source === c.target) return;
-      // A folded group's box stands for several devices and is none of
-      // them: a link to it has nowhere to be kept. Said, not made.
-      if (isCollapsed(c.source) || isCollapsed(c.target)) {
-        useStore.getState().setStatusMessage(t('canvas.linkToFolded'));
-        return;
-      }
-
-      // A line out of a piece of text is a leader, not a cable. Drawing one
-      // from a note and then having to turn off its health, its arrow and its
-      // packet dots by hand is three steps to say something obvious.
-      const annotation = (id: string) => {
-        const n = activePage(useStore.getState().doc).nodes.find((x) => x.id === id);
-        if (!n) return false;
-        if (n.type === 'note') return true;
-        const kind = (n.data as { deviceType?: string }).deviceType;
-        return kind === 'text' || kind === 'callout';
-      };
-      const leader = annotation(c.source) || annotation(c.target);
-      const edge = {
-        id: uid(),
-        source: c.source,
-        target: c.target,
-        sourceHandle: c.sourceHandle ?? null,
-        targetHandle: c.targetHandle ?? null,
-        type: 'live',
-        data: {
-          ...(leader ? { kind: 'leader' as const } : {}),
-          sourcePortLabel: '',
-          targetPortLabel: '',
-          label: '',
-          // A leader to a note is straight on purpose — a curved pointer at a
-          // label is just harder to follow — and it points at nothing, so it
-          // has no direction. A real link between two devices names neither:
-          // `useStore.getState().addEdge` gives it the document's default style, which is
-          // Bezier unless the operator saved something else.
-          ...(leader
-            ? {
-                pathType: 'straight' as const,
-                direction: 'none' as const,
-                width: 2,
-                // A stored default, not a drawn one: what is saved in the
-                // document must not depend on which ground the person who
-                // drew it was using.
-                color: STATUS_COLOR_DARK.unknown,
-              }
-            : {}),
-          enabled: true,
-          maintenance: false,
-          healthRule: leader ? { type: 'manual' } : { type: 'both-endpoints' },
-        },
-      } as unknown as TopoEdge;
-      useStore.getState().addEdge(edge);
-      useStore.getState().select(null, edge.id);
-    },
-    [],
-  );
-
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
@@ -570,6 +572,8 @@ export function Canvas() {
         // icon; the bundled set backs it, then whatever this
         // project has captured from its own canvas.
         iconLibrary: [...iconLibrary, ...bundledIcons, ...(doc.customShapes ?? [])],
+        // What the person said each imported icon stands for.
+        iconClasses: useStore.getState().iconClasses,
       });
       if (node) useStore.getState().addNode(node);
     },
@@ -717,6 +721,29 @@ export function Canvas() {
           } as TopoNode);
         },
       },
+      // A look taken from this shape, put on the selection — or on this
+      // shape alone when it is not part of one.
+      {
+        label: t('bulk.copyStyle'),
+        onSelect: () => {
+          if (useStore.getState().copyStyle(nodeId)) useStore.getState().setStatusMessage(t('bulk.styleCopied'));
+        },
+      },
+      ...([false, true] as const).map((withSize) => ({
+        label: withSize ? t('bulk.pasteStyleAndSize') : t('bulk.pasteStyle'),
+        disabled: !useStore.getState().copiedStyle,
+        onSelect: () => {
+          const st = useStore.getState();
+          const ids = node?.selected ? activePage(st.doc).nodes.filter((n) => n.selected).map((n) => n.id) : [nodeId];
+          const got = st.pasteStyle(ids, withSize);
+          st.setStatusMessage(
+            [
+              got.changed > 0 ? t('bulk.stylePasted', { count: got.changed }) : t('bulk.styleUnchanged'),
+              got.skipped > 0 ? t('bulk.lockedSkipped', { count: got.skipped }) : '',
+            ].filter(Boolean).join(' '),
+          );
+        },
+      })),
       ...(node?.type === 'device'
         ? [
             {
@@ -1030,6 +1057,10 @@ export function Canvas() {
         label: t('canvasTools.arrangeLayers'),
         onSelect: () => useStore.getState().setStatusMessage(arrangeByLayerMessage(useStore.getState().flowLayout())),
       },
+      {
+        label: t('canvasTools.layoutElk'),
+        onSelect: () => void arrangeWithElk(),
+      },
       ...(['health', 'role', 'subnet', 'tag', 'vlan'] as const)
         .filter((by) => by !== (pg.canvas.colourBy ?? 'health'))
         .map((by) => ({
@@ -1053,6 +1084,11 @@ export function Canvas() {
         label: (pg.canvas.lineJumps ?? true) ? 'Stop hopping crossed links' : 'Hop crossed links',
         onSelect: () =>
           useStore.getState().setCanvas({ lineJumps: !(pg.canvas.lineJumps ?? true) }),
+      },
+      {
+        // Three or more parallel links drawn as one line with a count.
+        label: pg.canvas.foldParallel ? t('canvas.unfoldParallel') : t('canvas.foldParallel'),
+        onSelect: () => useStore.getState().setCanvas({ foldParallel: !pg.canvas.foldParallel }),
       },
       {
         label: 'Let every link follow its devices',
@@ -1170,6 +1206,7 @@ export function Canvas() {
       { id: 'grid', label: 'Toggle snapping to the grid', hint: 'Ctrl+Shift+G', run: () => s().setGridSnap(!s().doc.gridSnap) },
       { id: 'page', label: 'Add a page', run: () => s().addPage('Page') },
       { id: 'arrange', label: t('canvasTools.arrangeLayers'), run: () => s().setStatusMessage(arrangeByLayerMessage(s().flowLayout())) },
+      { id: 'arrange-elk', label: t('canvasTools.layoutElk'), run: () => void arrangeWithElk() },
       { id: 'start', label: 'Start checks', run: () => void s().startValidation() },
       { id: 'stop', label: 'Stop validation', run: () => void s().stopValidation() },
       { id: 'help', label: 'Keyboard shortcuts', hint: '?', run: () => setHelp(true) },
@@ -1765,6 +1802,69 @@ export function Canvas() {
     },
     [fitTo, setBranchFolded, setFolded],
   );
+  // A diagnosis on the map: the zoom's folds over a hop it is about are
+  // opened, as a chip opened by hand would be; a hop behind a fold made by
+  // hand is drawn on that fold's chip, with a button to open it.
+  const diagnosis = useStore((s) => s.diagnosis);
+  const diagnosedIds = useMemo(() => {
+    if (!diagnosis) return null;
+    const r = diagnosis.report;
+    return r.path ? pathOverlay(pg, r).nodeIds : findingMarks(r, pg).nodeIds;
+  }, [diagnosis, pg]);
+  const diagFolds = useMemo(
+    () => (diagnosedIds ? foldsFor(diagnosedIds, pg.nodes, pg.edges, { manual: manualCollapsed, auto: autoCollapsed, folded }) : null),
+    [diagnosedIds, pg.nodes, pg.edges, manualCollapsed, autoCollapsed, folded],
+  );
+  useEffect(() => {
+    if (!diagFolds || diagFolds.open.length === 0) return;
+    const s = useStore.getState();
+    const open = new Set(diagFolds.open);
+    s.setDrill([...s.drill.filter((d) => !open.has(d)), ...diagFolds.open]);
+    s.setAutoCollapsed(s.autoCollapsed.filter((id) => !open.has(id)));
+  }, [diagFolds]);
+  const diagOnChip = diagFolds?.onChip ?? NO_CHIPS;
+  const chipsNow = useRef(chips);
+  chipsNow.current = chips;
+  const openFold = useCallback(
+    (chipId: string) => {
+      const chip = chipsNow.current.find((c) => c.id === chipId);
+      if (chip) openChip(chip);
+    },
+    [openChip],
+  );
+  // Asked to fit: to what the diagnosis is about on this page, once the
+  // page it opened on has been laid out.
+  const diagFit = diagnosis?.fit ?? 0;
+  const diagnosedNow = useRef(diagnosedIds);
+  diagnosedNow.current = diagnosedIds;
+  useEffect(() => {
+    if (diagFit === 0) return;
+    const timer = setTimeout(() => {
+      const ids = diagnosedNow.current;
+      if (!ids || ids.length === 0) return;
+      // Into the part of the canvas the report's panel does not cover, so
+      // the path is not drawn under the panel that asked for it.
+      const want = new Set(ids);
+      const boxes = activePage(useStore.getState().doc).nodes.filter((n) => want.has(n.id));
+      const area = wrapper.current?.getBoundingClientRect();
+      const panel = document.querySelector('.cv-diagnose')?.getBoundingClientRect();
+      if (boxes.length === 0 || !area) return;
+      const x1 = Math.min(...boxes.map((n) => n.position.x));
+      const y1 = Math.min(...boxes.map((n) => n.position.y));
+      const x2 = Math.max(...boxes.map((n) => n.position.x + (n.width ?? n.measured?.width ?? 76)));
+      const y2 = Math.max(...boxes.map((n) => n.position.y + (n.height ?? n.measured?.height ?? 76)));
+      const covered = panel && panel.left <= area.left + 40 && panel.right > area.left ? Math.min(panel.right - area.left + 16, area.width * 0.6) : 0;
+      const free = { w: area.width - covered, h: area.height };
+      const pad = 0.3;
+      const w = Math.max(1, x2 - x1);
+      const h = Math.max(1, y2 - y1);
+      const zoom = Math.min(free.w / (w * (1 + pad)), free.h / (h * (1 + pad)), 2);
+      const x = covered + (free.w - w * zoom) / 2 - x1 * zoom;
+      const y = (free.h - h * zoom) / 2 - y1 * zoom;
+      void rf.setViewport({ x, y, zoom }, { duration: 250 });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [diagFit, rf]);
   // The fans as this render folds them, for the breadcrumb's handler, which
   // is made once.
   const folderNow = useRef(folder);
@@ -1923,6 +2023,7 @@ export function Canvas() {
         <InkStrokes />
         {/* Every live link's travelling dots, on one canvas. */}
         {!printing && <LinkDots />}
+        {!printing && <DiagnosisOverlay onChip={diagOnChip} onOpenFold={openFold} />}
         {chips.length > 0 && <ClusterChips chips={chips} onOpen={openChip} />}
         {!presenting && !printing && (trail.length > 0 || collapsed.length > 0 || folded.size > 0) && (
           <CanvasCrumbs
@@ -1938,7 +2039,7 @@ export function Canvas() {
         <EdgeHitLayer onHost={setHitHost} />
       </>
     ),
-    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground],
+    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold],
   );
 
   return (
@@ -1990,7 +2091,7 @@ export function Canvas() {
                 .map((n) => ({ type: 'select', id: n.id, selected: caught.has(n.id) || (adding && Boolean(n.selected)) })),
             );
             // And the links its outline goes across, the same way.
-            const across = new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow)));
+            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
             useStore.getState().onEdgesChange(
               activePage(useStore.getState().doc).edges
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))
@@ -2009,6 +2110,7 @@ export function Canvas() {
     >
       <ZoomBands
         root={wrapper}
+        labels={hitHost?.labels ?? null}
         panning={panning}
         foldFans={foldFans}
         structure={structure}
@@ -2034,7 +2136,6 @@ export function Canvas() {
         altDown={altDown}
         guidesLive={guidesLive}
         dragHeld={dragHeld}
-        onConnect={onConnect}
         onEdgeDoubleClick={onEdgeDoubleClick}
         onPaneClick={onPaneClick}
         onNodeContextMenu={onNodeContextMenu}

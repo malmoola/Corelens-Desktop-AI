@@ -290,7 +290,12 @@ const SESSION_EXTRA = {
       when: 'Threat Defense',
       os: 'cisco_ftd',
       source: 'scrapli_community cisco_ftd (the exec prompt, failed_when_contains, logout); netmiko cisco_ftd_ssh.py session_preparation (no paging command)',
-      session: { prompt_pattern: '^>\\s?$', failed_when_contains: ['Syntax error:'], on_close: ['logout'], paging: { answer_more: true } },
+      session: {
+        prompt_pattern: '^>\\s?$',
+        failed_when_contains: ['Syntax error:', 'Invalid command:', '% Invalid input detected', '% Ambiguous command', '% Incomplete command'],
+        on_close: ['logout'],
+        paging: { answer_more: true },
+      },
     }],
   },
   cisco_wlc_aireos: {
