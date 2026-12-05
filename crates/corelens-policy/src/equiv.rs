@@ -44,7 +44,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::emit::{Map, Report};
-use crate::model::{Action, Addr, AddrRef, Cite, Concept, NatKind, PolicySet, Rule, Side, Svc, SvcRef};
+use crate::model::{Action, Addr, AddrRef, Cite, Concept, NatKind, PolicySet, Rule, Side, Svc, SvcRef, Vendor};
 use crate::report::{nat_form, NatForm, Target};
 
 /// The most flow classes one comparison asks about.
@@ -372,6 +372,8 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
     // NAT rule sets: name → (kind, from zones, to zones); rules: (set, rule) → settings.
     let mut sets: BTreeMap<String, (String, Vec<String>, Vec<String>)> = BTreeMap::new();
     let mut nat: Vec<SrxNat> = Vec::new();
+    // Deactivated NAT rule sets translate nothing.
+    let mut inactive: BTreeSet<String> = BTreeSet::new();
     let mut default = None;
     for line in text.lines() {
         let t = line.trim();
@@ -438,6 +440,9 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
                 }
             }
             ["set", "security", "policies", "default-policy", d] => default = Some(d.to_string()),
+            ["deactivate", "security", "nat", "static" | "source", "rule-set", rs] => {
+                inactive.insert(rs.to_string());
+            }
             ["set", "security", "nat", kind @ ("static" | "source"), "rule-set", rs, rest @ ..] => {
                 let s = sets.entry(rs.to_string()).or_insert_with(|| (kind.to_string(), Vec::new(), Vec::new()));
                 match rest {
@@ -492,7 +497,7 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
     if let Some(d) = default.filter(|d| d != "deny-all") {
         unread.push(format!("set security policies default-policy {d} (a default other than deny-all is not compared)"));
     }
-    for ((rs, r), m) in nat {
+    for ((rs, r), m) in nat.into_iter().filter(|((rs, _), _)| !inactive.contains(rs)) {
         let (kind, from, to) = sets.get(&rs).cloned().unwrap_or_default();
         let strip = |v: String| v.trim_end_matches("/32").to_string();
         let cols = match kind.as_str() {
@@ -1086,14 +1091,18 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     };
     let src_side = |z: &str| z.to_string();
     let tgt_side = |z: &str| mapped(z);
+    // An ASA's zones are its interfaces, and traffic entering and leaving
+    // by one is denied whatever its lists say, unless `same-security-traffic
+    // permit intra-interface` is set: those classes are compared too.
+    let uturn = set.vendor == Vendor::Asa;
     let mut iters: Vec<(String, Classes)> = Vec::new();
     for r in &src_regions {
-        iters.push((r.label.clone(), Classes::new(r, &zones, false, &atoms, &src_side)));
+        iters.push((r.label.clone(), Classes::new(r, &zones, uturn, &atoms, &src_side)));
     }
     for r in &tgt_regions {
-        iters.push((format!("the text's {}", r.label), Classes::new(r, &zones, false, &atoms, &tgt_side)));
+        iters.push((format!("the text's {}", r.label), Classes::new(r, &zones, uturn, &atoms, &tgt_side)));
     }
-    iters.push((default.label.clone(), Classes::new(&default, &zones, false, &atoms, &src_side)));
+    iters.push((default.label.clone(), Classes::new(&default, &zones, uturn, &atoms, &src_side)));
     let mut seen: HashSet<Raw> = HashSet::new();
     let mut classes: Vec<Raw> = Vec::new();
     'fill: loop {
@@ -1125,8 +1134,16 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     for (a, b, src, dst, svc) in &classes {
         let from: Vec<String> = std::iter::once(a.clone()).chain(set.interfaces_of(a).into_iter().filter(|i| i != a)).collect();
         let to: Vec<String> = std::iter::once(b.clone()).chain(set.interfaces_of(b).into_iter().filter(|i| i != b)).collect();
-        let s = Decision::of(ask(&src_box, set, &from, &to, *src, *dst, svc));
-        let t = Decision::of(ask(&tgt_box, &text_set, &[mapped(a)], &[mapped(b)], *src, *dst, svc));
+        let s = if uturn && same(a, b) {
+            Decision { verdict: Verdict::Deny, rule: Some("same interface".into()), reason: format!("The flow enters and leaves by {a}; an ASA denies that unless `same-security-traffic permit intra-interface` is set, which was not collected and is taken as not set.") }
+        } else {
+            Decision::of(ask(&src_box, set, &from, &to, *src, *dst, svc))
+        };
+        let t = if target == Target::Asa && same(&mapped(a), &mapped(b)) {
+            Decision { verdict: Verdict::Deny, rule: Some("same interface".into()), reason: format!("The flow enters and leaves by {}; an ASA denies that unless `same-security-traffic permit intra-interface` is set, which the text does not set.", mapped(a)) }
+        } else {
+            Decision::of(ask(&tgt_box, &text_set, &[mapped(a)], &[mapped(b)], *src, *dst, svc))
+        };
         let flow = FlowClass { from: a.clone(), to: b.clone(), src: Ipv4Addr::from(*src).to_string(), dst: Ipv4Addr::from(*dst).to_string(), protocol: svc.proto, port: port_of(svc) };
         match (s.verdict, t.verdict) {
             (Verdict::Undetermined, _) | (_, Verdict::Undetermined) => {
@@ -1156,7 +1173,11 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
 
     let mut limits = vec![
         format!("At most {CAP} flow classes are compared; each stands for every flow no rule of either side tells apart from it."),
-        "Traffic from a zone to itself is not compared.".to_string(),
+        if uturn {
+            "Traffic from a zone to itself is compared as the ASA denies it, entering and leaving by one interface, taking `same-security-traffic permit intra-interface` as not set, since it is not collected.".to_string()
+        } else {
+            "Traffic from a zone to itself is not compared.".to_string()
+        },
         "Only IPv4 is compared; rules on IPv6 or on names DNS resolves are listed as not sampled.".to_string(),
         "Applications, users, schedules and security profiles are not compared: a rule that matches on them is listed as not translated.".to_string(),
         "A class comes in by the zone the source's collected routes send its source address out of, and leaves by its destination's; where no route says, it is tried between every two zones of the map.".to_string(),
@@ -1291,12 +1312,24 @@ fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target
     for r in set.rules.iter().filter(|r| r.nat != crate::model::RuleNat::None) {
         let (outcome, detail) = match listed(&r.label()) {
             Some(x) => ("not_carried", x.reason.clone()),
-            None if target == Target::Asa => ("model_only", "Its NAT to the leaving interface's address is written as a manual NAT rule; an ASA's NAT is read from `show nat` on the device, so this is compared in the model only.".to_string()),
+            None if target == Target::Asa => ("model_only", format!("Its NAT to the leaving interface's address is written as a manual NAT rule{}; an ASA's NAT is read from `show nat` on the device, so this is compared in the model only.", if r.enabled { "" } else { ", inactive as its policy is disabled" })),
             None if target == Target::Fortios => ("carried", "The policy's NAT is set on the policy written for it.".to_string()),
             None => {
-                let from: Vec<String> = r.from.zones.iter().filter_map(|z| map.get(z).cloned()).collect();
-                let back = text.nat.iter().any(|n| matches!(&n.kind, NatKind::Other(t) if t == "source-interface") && n.real_if.as_deref().is_some_and(|z| z.split(", ").any(|x| from.iter().any(|f| f == x))));
-                if back {
+                let from_of = |r: &Rule| -> Vec<String> { r.from.zones.iter().filter_map(|z| map.get(z).cloned()).collect() };
+                let from = from_of(r);
+                let active = |zones: &[String]| text.nat.iter().any(|n| matches!(&n.kind, NatKind::Other(t) if t == "source-interface") && n.real_if.as_deref().is_some_and(|z| z.split(", ").any(|x| zones.iter().any(|f| f == x))));
+                let back = active(&from);
+                if !r.enabled {
+                    // A disabled policy's NAT translates nothing: no active
+                    // rule set may translate its zones but another enabled
+                    // policy's.
+                    let others = set.rules.iter().filter(|o| o.enabled && o.nat != crate::model::RuleNat::None && listed(&o.label()).is_none()).any(|o| from_of(o).iter().any(|z| from.contains(z)));
+                    if back && !others {
+                        ("differs", "Its policy is disabled, so its NAT translates nothing on the source, and an active source NAT rule set read back from the text translates its zones' traffic.".to_string())
+                    } else {
+                        ("carried", "Its policy is disabled, so its NAT translates nothing; its source NAT rule set is written deactivated, and none read back from the text translates its zones' traffic for it.".to_string())
+                    }
+                } else if back {
                     ("carried", "Its NAT to the leaving interface's address is a source NAT rule set from its zones, read back from the text.".to_string())
                 } else {
                     ("differs", "Its NAT to the leaving interface's address was written, and no source NAT rule set read back from the text translates its zones.".to_string())

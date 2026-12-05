@@ -16,16 +16,21 @@
 //! NAT is listed as not translated, and each rule is written with the
 //! addresses its source rule names. PAN-OS allows traffic within one zone
 //! that no rule matches; a source of another vendor denies it, so the text
-//! ends in a rule that denies what no earlier rule allows.
+//! ends in a rule that denies what no earlier rule allows. An ASA denies
+//! traffic that enters and leaves by one interface, so for an ASA the text
+//! opens with a rule denying traffic within each zone that stands for one
+//! interface. Two source zones the map puts in one PAN-OS zone are listed
+//! with their rules, which would otherwise match each other's traffic.
 
 use std::collections::BTreeSet;
 
-use super::{gaps, header, map_side, renamed, Assumption, Book, Def, Map, Member, Report};
-use crate::model::{Action, Addr, Concept, PolicySet, Rule, Svc, Vendor};
+use super::{any_is_v4, any_v4_assumption, gaps, header, map_side, renamed, Assumption, Book, Def, Map, Member, Report};
+use crate::model::{Action, Addr, AddrRef, Concept, PolicySet, Rule, Svc, Vendor};
 use crate::report::{not_mapped, Target};
 
-/// What FortiOS's `all` is: every IPv4 address. PAN-OS's `any` matches
-/// IPv6 as well, so it is written as an address of its own.
+/// Every IPv4 address, as FortiOS's `all` and an `any4` or `0.0.0.0/0`
+/// match. PAN-OS's `any` matches IPv6 as well, so it is written as an
+/// address of its own.
 const ANY_V4: &str = "any-ipv4";
 
 pub fn emit(set: &PolicySet, map: &Map) -> Report {
@@ -36,7 +41,6 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     for builtin in ["any", "application-default", ANY_V4] {
         book.taken.insert(builtin.into());
     }
-    let v4_only = set.vendor == Vendor::Fortios;
     let mut any_v4 = Vec::new();
 
     // An ASA global list applies after the interface lists.
@@ -69,10 +73,10 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         if to.is_empty() && !rule.from.any() {
             to_any.push(rule.cite.clone());
         }
-        let mut any = |name: Option<String>| -> String {
+        let mut any = |name: Option<String>, refs: &[AddrRef]| -> String {
             match name {
                 Some(n) => n,
-                None if v4_only => {
+                None if any_is_v4(set, refs) => {
                     any_v4.push(rule.cite.clone());
                     ANY_V4.to_string()
                 }
@@ -80,9 +84,9 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
             }
         };
         let src = book.addresses(set, &rule.src, &format!("{label}-src"));
-        let src = any(src);
+        let src = any(src, &rule.src);
         let dst = book.addresses(set, &rule.dst, &format!("{label}-dst"));
-        let dst = any(dst);
+        let dst = any(dst, &rule.dst);
         let service = book.services(set, &rule.services, &format!("{label}-svc")).unwrap_or_else(|| "any".into());
         let name = unique(&mut names, &mut book, rule.name.clone().unwrap_or_else(|| label.replace(" line ", "-")));
         let action = if rule.action == Action::Allow { "allow" } else { "deny" };
@@ -93,6 +97,28 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         if rule.log.as_deref().is_some_and(|l| l != "none" && l != "disable") {
             logged.push(rule.cite.clone());
         }
+    }
+
+    // An ASA denies traffic that enters and leaves by one interface, whatever
+    // its lists say, unless `same-security-traffic permit intra-interface`
+    // is set; a PAN-OS rule `to any` matches it. Each zone that stands for
+    // one interface gets a deny within itself ahead of every rule.
+    let mut within = Vec::new();
+    if set.vendor == Vendor::Asa {
+        let mut first = Vec::new();
+        for z in &map.targets() {
+            if map.interfaces.values().filter(|v| *v == z).count() != 1 {
+                continue;
+            }
+            let name = unique(&mut names, &mut book, format!("same-interface-{z}"));
+            first.push(format!("set rulebase security rules {name} from {z} to {z} source any destination any application any service any action deny\n"));
+            if !zones.contains(z) {
+                zones.push(z.clone());
+            }
+            within.push(name);
+        }
+        first.append(&mut rules);
+        rules = first;
     }
 
     // Traffic within one zone that no rule matches: PAN-OS allows it, every
@@ -146,11 +172,18 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
             cites,
         });
     }
+    if !within.is_empty() {
+        let cites = set.implicit.iter().flat_map(|i| i.cites.clone()).collect();
+        assumptions.push(Assumption {
+            text: format!("An ASA denies traffic that enters and leaves by one interface unless `same-security-traffic permit intra-interface` is set, which was not collected; the first rules, {}, deny traffic within each zone, which stands for one interface, before a rule `to any` could allow it.", within.join(", ")),
+            cites,
+        });
+    }
     if !to_any.is_empty() {
         assumptions.push(Assumption { text: "The source rule does not say which zone traffic leaves by (an ASA list bound inbound), so its rule has `to any`.".into(), cites: to_any });
     }
     if !any_v4.is_empty() {
-        assumptions.push(Assumption { text: format!("FortiOS's `all` matches every IPv4 address; it is written as the address {ANY_V4} (0.0.0.0/0), since PAN-OS's `any` matches IPv6 as well."), cites: any_v4 });
+        assumptions.push(any_v4_assumption(set, &format!("the address {ANY_V4} (0.0.0.0/0)"), "PAN-OS", any_v4));
     }
     if !logged.is_empty() {
         assumptions.push(Assumption { text: "Logging is left at PAN-OS's default, a log at the end of each session a rule matches; the source's log settings are not carried.".into(), cites: logged });

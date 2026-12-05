@@ -142,6 +142,41 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         policies.push(p);
     }
 
+    // An ASA denies traffic that enters and leaves by one interface, whatever
+    // its lists say, unless `same-security-traffic permit intra-interface`
+    // is set; a policy to `dstintf any` matches it. Each interface that
+    // stands for one of the ASA's gets a deny to itself ahead of every
+    // policy, and the policies are numbered again in order.
+    let mut within = Vec::new();
+    if set.vendor == Vendor::Asa && !policies.is_empty() {
+        let mut first = Vec::new();
+        for i in map.targets() {
+            if map.interfaces.values().filter(|v| **v == i).count() != 1 {
+                continue;
+            }
+            let want = format!("same-interface-{i}");
+            let mut name: String = super::clean(target, &want).chars().take(35).collect();
+            let mut n = 2;
+            while policy_names.contains(&name) {
+                let suffix = format!("-{n}");
+                name = format!("{}{suffix}", super::clean(target, &want).chars().take(35 - suffix.len()).collect::<String>());
+                n += 1;
+            }
+            policy_names.insert(name.clone());
+            first.push(format!("    edit 0\n        set name \"{name}\"\n        set srcintf \"{i}\"\n        set dstintf \"{i}\"\n        set action deny\n        set srcaddr \"all\"\n        set dstaddr \"all\"\n        set schedule \"always\"\n        set service \"ALL\"\n    next\n"));
+            within.push(name);
+        }
+        first.append(&mut policies);
+        policies = first
+            .into_iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let rest = p.split_once('\n').map(|(_, r)| r).unwrap_or_default();
+                format!("    edit {}\n{rest}", n + 1)
+            })
+            .collect();
+    }
+
     // Literal members of groups become addresses and services of their own.
     let order = book.order.clone();
     for name in &order {
@@ -184,6 +219,13 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
 
     if !policies.is_empty() {
         assumptions.push(Assumption { text: "The policies are numbered from 1 in the order the source evaluates its rules; on a FortiGate that already has policies, they are to be renumbered or moved into place.".into(), cites: Vec::new() });
+    }
+    if !within.is_empty() {
+        let cites = set.implicit.iter().flat_map(|i| i.cites.clone()).collect();
+        assumptions.push(Assumption {
+            text: format!("An ASA denies traffic that enters and leaves by one interface unless `same-security-traffic permit intra-interface` is set, which was not collected; the first policies, {}, deny traffic from each interface to itself, before a policy to any interface could allow it.", within.join(", ")),
+            cites,
+        });
     }
     if !any_out.is_empty() {
         assumptions.push(Assumption {

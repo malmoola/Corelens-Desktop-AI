@@ -16,21 +16,23 @@
 //! interface`). The text says so at its top.
 //!
 //! An SRX policy belongs to one pair of zones. A rule from or to any zone
-//! is written once for each pair of the map's zones it covers, the same
-//! zone on both sides included, keeping the source's order within each
-//! pair. An SRX checks its policies after destination and static NAT, as
+//! is written once for each pair of the map's zones it covers, keeping the
+//! source's order within each pair: the same zone on both sides included,
+//! except for an ASA, which denies traffic that enters and leaves by one
+//! interface. An SRX checks its policies after destination and static NAT, as
 //! an ASA checks its lists, so rules name real addresses; an ASA static NAT
 //! that publishes one host becomes an SRX static NAT, two-way as the ASA's
 //! is. Applications (App-ID) and FortiOS virtual IPs are not translated.
 
 use std::collections::BTreeSet;
 
-use super::{gaps, header, map_side, renamed, Assumption, Book, Def, Map, Member, Report};
-use crate::model::{Action, Addr, Concept, PolicySet, Rule, RuleNat, Svc, Vendor};
+use super::{any_is_v4, any_v4_assumption, gaps, header, map_side, renamed, Assumption, Book, Def, Map, Member, Report};
+use crate::model::{Action, Addr, AddrRef, Concept, PolicySet, Rule, RuleNat, Svc, Vendor};
 use crate::report::{nat_form, not_mapped, NatForm, NotMapped, Target};
 
-/// FortiOS's `all` is every IPv4 address; the SRX's `any` matches IPv6
-/// as well, and `any-ipv4` is its predefined IPv4-only address.
+/// FortiOS's `all`, and an `any4` or `0.0.0.0/0`, is every IPv4 address;
+/// the SRX's `any` matches IPv6 as well, and `any-ipv4` is its predefined
+/// IPv4-only address.
 const ANY_V4: &str = "any-ipv4";
 
 /// One static NAT publishing a host.
@@ -49,8 +51,11 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     for builtin in ["any", "any-ipv4", "any-ipv6"] {
         book.taken.insert(builtin.into());
     }
-    let v4_only = set.vendor == Vendor::Fortios;
     let mut any_v4 = Vec::new();
+    // An ASA denies traffic that enters and leaves by one interface unless
+    // `same-security-traffic permit intra-interface` is set.
+    let no_uturn = set.vendor == Vendor::Asa;
+    let mut uturn = Vec::new();
     let every = map.targets();
 
     let mut statics: Vec<Static> = Vec::new();
@@ -105,13 +110,21 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         let to = map_side(&rule.to, map).unwrap_or_default();
         let froms = if from.is_empty() { every.clone() } else { from.clone() };
         let tos = if to.is_empty() { every.clone() } else { to.clone() };
+        let pairs: Vec<(&String, &String)> = froms.iter().flat_map(|f| tos.iter().map(move |t| (f, t))).filter(|(f, t)| !(no_uturn && f == t)).collect();
+        if pairs.is_empty() {
+            not.push(NotMapped::new(rule.label(), "zone", format!("Not translated: under the map it matches only traffic entering and leaving by one interface, which {} denies; no policy is written for it.", set.vendor.label()), vec![rule.cite.clone()]));
+            continue;
+        }
+        if pairs.len() < froms.len() * tos.len() {
+            uturn.push(rule.cite.clone());
+        }
         if from.is_empty() || to.is_empty() {
             spread.push(rule.cite.clone());
         }
-        let mut any = |name: Option<String>| -> String {
+        let mut any = |name: Option<String>, refs: &[AddrRef]| -> String {
             match name {
                 Some(n) => n,
-                None if v4_only => {
+                None if any_is_v4(set, refs) => {
                     any_v4.push(rule.cite.clone());
                     ANY_V4.to_string()
                 }
@@ -119,9 +132,9 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
             }
         };
         let src = book.addresses(set, &rule.src, &format!("{label}-src"));
-        let src = any(src);
+        let src = any(src, &rule.src);
         let dst = book.addresses(set, &rule.dst, &format!("{label}-dst"));
-        let dst = any(dst);
+        let dst = any(dst, &rule.dst);
         let app = book.services(set, &rule.services, &format!("{label}-svc")).unwrap_or_else(|| "any".into());
         let action = if rule.action == Action::Allow { "permit" } else { "deny" };
         let log = match (set.vendor, rule.log.as_deref()) {
@@ -136,25 +149,23 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
             }
         };
         let base = rule.name.clone().unwrap_or_else(|| label.replace(" line ", "-"));
-        for f in &froms {
-            for t in &tos {
-                if !zones.contains(f) {
-                    zones.push(f.clone());
-                }
-                if !zones.contains(t) {
-                    zones.push(t.clone());
-                }
-                let name = unique(&mut names, &mut book, base.clone());
-                let at = format!("security policies from-zone {f} to-zone {t} policy {name}");
-                let mut p = format!("set {at} match source-address {src}\nset {at} match destination-address {dst}\nset {at} match application {app}\nset {at} then {action}\n");
-                if log {
-                    p.push_str(&format!("set {at} then log session-close\n"));
-                }
-                if !rule.enabled {
-                    p.push_str(&format!("deactivate {at}\n"));
-                }
-                policies.push(p);
+        for (f, t) in pairs {
+            if !zones.contains(f) {
+                zones.push(f.clone());
             }
+            if !zones.contains(t) {
+                zones.push(t.clone());
+            }
+            let name = unique(&mut names, &mut book, base.clone());
+            let at = format!("security policies from-zone {f} to-zone {t} policy {name}");
+            let mut p = format!("set {at} match source-address {src}\nset {at} match destination-address {dst}\nset {at} match application {app}\nset {at} then {action}\n");
+            if log {
+                p.push_str(&format!("set {at} then log session-close\n"));
+            }
+            if !rule.enabled {
+                p.push_str(&format!("deactivate {at}\n"));
+            }
+            policies.push(p);
         }
         if rule.nat == RuleNat::Interface {
             let rs = unique(&mut nat_names, &mut book, format!("{base}-nat"));
@@ -171,6 +182,11 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
                 s.push_str(&format!("set {at} rule {rs} match source-address {a}\n"));
             }
             s.push_str(&format!("set {at} rule {rs} match destination-address 0.0.0.0/0\nset {at} rule {rs} then source-nat interface\n"));
+            // A disabled policy's NAT translates nothing: its rule set is
+            // written deactivated, as the policy is.
+            if !rule.enabled {
+                s.push_str(&format!("deactivate {at}\n"));
+            }
             source_nat.push(s);
             nat_cites.push(rule.cite.clone());
         }
@@ -242,12 +258,21 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     });
     if !spread.is_empty() {
         assumptions.push(Assumption {
-            text: "A rule from or to any zone (an ASA list bound inbound does not say where traffic leaves) is written once for each pair of the map's zones it covers, the same zone on both sides included; an SRX policy belongs to one pair of zones.".into(),
+            text: format!(
+                "A rule from or to any zone (an ASA list bound inbound does not say where traffic leaves) is written once for each pair of the map's zones it covers, {}; an SRX policy belongs to one pair of zones.",
+                if no_uturn { "except from a zone to itself" } else { "the same zone on both sides included" }
+            ),
             cites: spread,
         });
     }
+    if !uturn.is_empty() {
+        assumptions.push(Assumption {
+            text: format!("{} denies traffic that enters and leaves by one interface unless `same-security-traffic permit intra-interface` is set, which was not collected; no policy is written from a zone to itself for these rules, so the default policy denies that traffic.", set.vendor.label()),
+            cites: uturn,
+        });
+    }
     if !any_v4.is_empty() {
-        assumptions.push(Assumption { text: format!("FortiOS's `all` matches every IPv4 address; it is written as {ANY_V4}, since the SRX's `any` matches IPv6 as well."), cites: any_v4 });
+        assumptions.push(any_v4_assumption(set, ANY_V4, "the SRX", any_v4));
     }
     if !logs.is_empty() {
         assumptions.push(Assumption { text: "A rule that logs its traffic is written with `then log session-close`; one that does not, with no log. The SRX logs nothing else of a policy's sessions by default.".into(), cites: logs });
@@ -264,7 +289,7 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     }
     if !source_nat.is_empty() {
         assumptions.push(Assumption {
-            text: "A FortiOS policy's NAT becomes an SRX source NAT rule set from its zones to its zones, translating its sources to the leaving interface's address; it applies to that traffic whichever policy allowed it.".into(),
+            text: "A FortiOS policy's NAT becomes an SRX source NAT rule set from its zones to its zones, translating its sources to the leaving interface's address; it applies to that traffic whichever policy allowed it. A disabled policy's rule set is written deactivated.".into(),
             cites: nat_cites,
         });
     }

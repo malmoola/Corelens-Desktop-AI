@@ -101,7 +101,7 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
                 let name = if r.resolved.contains(&Addr::Any) { "any".to_string() } else { book.addresses(set, std::slice::from_ref(r), &format!("{label}-nat")).unwrap_or_else(|| "any".into()) };
                 for s in &on {
                     for d in &to {
-                        nat_lines.push(format!("nat ({s},{d}) after-auto source dynamic {name} interface"));
+                        nat_lines.push(format!("nat ({s},{d}) after-auto source dynamic {name} interface{inactive}"));
                     }
                 }
             }
@@ -176,7 +176,7 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     }
     if !nat_lines.is_empty() {
         assumptions.push(Assumption {
-            text: "A FortiOS policy's NAT becomes a manual NAT rule after the object rules (`after-auto`), translating the policy's sources to the leaving interface's address; it applies to that traffic whichever rule allowed it.".into(),
+            text: "A FortiOS policy's NAT becomes a manual NAT rule after the object rules (`after-auto`), translating the policy's sources to the leaving interface's address; it applies to that traffic whichever rule allowed it. A disabled policy's NAT rule is written `inactive`.".into(),
             cites: set.rules.iter().filter(|r| r.nat == RuleNat::Interface).map(|r| r.cite.clone()).collect(),
         });
     }

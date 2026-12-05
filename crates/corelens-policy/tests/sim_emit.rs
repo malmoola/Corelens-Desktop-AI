@@ -57,14 +57,20 @@ fn the_asa_as_fortios() {
     assert!(text.contains("    edit \"ERP-CLIENT\"\n        set tcp-portrange 8443\n    next\n"), "{text}");
     assert!(text.contains("    edit \"ERP-PORTS\"\n        set member \"ERP-WEB\" \"ERP-CLIENT\"\n    next\n"), "{text}");
     // Fourteen of the fifteen lines are policies, in the ASA's order; the
-    // list no access-group binds is listed instead.
-    assert_eq!(text.matches("\n    edit ").count() - text.matches("    edit \"").count(), 14, "{text}");
+    // list no access-group binds is listed instead. Before them, a deny from
+    // each interface to itself, which the ASA denies whatever its lists say.
+    assert_eq!(text.matches("\n    edit ").count() - text.matches("    edit \"").count(), 18, "{text}");
+    for (n, i) in ["port3", "port2", "mgmt", "port1"].iter().enumerate() {
+        let own = policy(text, &format!("same-interface-{i}"));
+        assert!(own.starts_with(&format!("    edit {}\n", n + 1)) && own.contains(&format!("set srcintf \"{i}\"\n        set dstintf \"{i}\"\n        set action deny\n")), "{own}");
+    }
+    assert!(r.assumptions.iter().any(|a| a.text.contains("intra-interface") && !a.cites.is_empty()));
     accounted(&set, &r, 14);
     assert!(r.not_mapped.iter().any(|n| n.subject == "VPN-HQ line 1" && n.code == "not_applied"));
     let erp = policy(text, "inside_access_in-2");
     assert_eq!(
         erp,
-        "    edit 2\n        set name \"inside_access_in-2\"\n        set srcintf \"port2\"\n        set dstintf \"any\"\n        set action accept\n        set srcaddr \"SITE-USERS\"\n        set dstaddr \"HQ-DC\"\n        set schedule \"always\"\n        set service \"ERP-PORTS\"\n        set logtraffic disable\n"
+        "    edit 6\n        set name \"inside_access_in-2\"\n        set srcintf \"port2\"\n        set dstintf \"any\"\n        set action accept\n        set srcaddr \"SITE-USERS\"\n        set dstaddr \"HQ-DC\"\n        set schedule \"always\"\n        set service \"ERP-PORTS\"\n        set logtraffic disable\n"
     );
     let deny = policy(text, "inside_access_in-14");
     assert!(deny.contains("set action deny") && deny.contains("set srcaddr \"all\"") && deny.contains("set service \"ALL\"") && deny.contains("set logtraffic all"), "{deny}");

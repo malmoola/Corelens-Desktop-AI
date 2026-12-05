@@ -110,10 +110,12 @@ fn the_asa_as_srx() {
     // An inbound list's line is written for each zone traffic could leave by.
     let at = "security policies from-zone trust to-zone dmz policy inside_access_in-2";
     assert!(text.contains(&format!("set {at} match source-address SITE-USERS\nset {at} match destination-address HQ-DC\nset {at} match application ERP-PORTS\nset {at} then permit\n")), "{text}");
-    for to in ["trust", "untrust", "mgmt"] {
+    for to in ["untrust", "mgmt"] {
         assert!(text.contains(&format!("from-zone trust to-zone {to} policy inside_access_in-2-")), "{to}\n{text}");
     }
-    let deny = "security policies from-zone trust to-zone untrust policy inside_access_in-14-4";
+    // Not back out of the interface it came in by, which the ASA denies.
+    assert!(!text.contains("from-zone trust to-zone trust "), "{text}");
+    let deny = "security policies from-zone trust to-zone untrust policy inside_access_in-14-3";
     assert!(text.contains(&format!("set {deny} then deny\nset {deny} then log session-close\n")), "{text}");
     assert!(text.contains("set security policies default-policy deny-all\n"), "{text}");
     // The web server's static NAT, two-way on an SRX as on the ASA.
@@ -275,4 +277,70 @@ fn a_fortigate_s_virtual_ip_nat_and_ping_as_srx() {
     }
     assert!(r.text.ends_with("set rulebase security rules deny-remaining from any to any source any destination any application any service any action deny\n"), "{}", r.text);
     assert!(!body(&r.text).contains("LAN-OUT") && !body(&r.text).contains("PING-GW"), "{}", r.text);
+}
+
+/// An ASA's `any4`, `0.0.0.0/0` or an object holding it matches IPv4 only;
+/// PAN-OS's and the SRX's `any` match IPv6 as well, so it is written as an
+/// IPv4-only address, while a bare `any` stays `any`.
+#[test]
+fn an_ipv4_only_any_stays_ipv4_only() {
+    let mut set = asa();
+    let rule = set.rules.iter_mut().find(|r| r.label() == "outside_access_in line 2").unwrap();
+    assert_eq!(rule.src[0].written, "any");
+    rule.src[0].written = "any4".into();
+    let cite = rule.cite.clone();
+    let r = emit(&set, Target::Panos, &asa_map());
+    assert!(r.text.contains("set address any-ipv4 ip-netmask 0.0.0.0/0\n"), "{}", r.text);
+    assert!(r.text.contains("set rulebase security rules outside_access_in-2 from untrust to any source any-ipv4 destination "), "{}", r.text);
+    assert!(r.text.contains("set rulebase security rules inside_access_in-14 from trust to any source any destination any "), "{}", r.text);
+    assert!(r.assumptions.iter().any(|a| a.text.contains("`any4`") && a.text.contains("any-ipv4") && a.cites == vec![cite.clone()]), "{:#?}", r.assumptions);
+    let r = emit(&set, Target::Srx, &asa_map());
+    let at = "security policies from-zone untrust to-zone dmz policy outside_access_in-2";
+    assert!(r.text.contains(&format!("set {at} match source-address any-ipv4\n")), "{}", r.text);
+    assert!(r.text.contains("policy inside_access_in-14 match source-address any\n"), "{}", r.text);
+    assert!(r.assumptions.iter().any(|a| a.text.contains("any-ipv4") && a.cites.contains(&cite)), "{:#?}", r.assumptions);
+}
+
+/// Two source zones the map puts in one target zone: the rules of both are
+/// listed, since in one zone each would match the other's traffic and one
+/// zone's last deny would come before the other's rules; the rest is
+/// written.
+#[test]
+fn two_zones_in_one_are_listed_with_their_rules() {
+    let set = asa();
+    let map = Map::new(&[("outside", "untrust"), ("inside", "trust"), ("dmz", "trust"), ("management", "mgmt")]);
+    for target in [Target::Panos, Target::Srx] {
+        let r = emit(&set, target, &map);
+        let merged: Vec<&str> = r.not_mapped.iter().filter(|n| n.code == "zone" && n.reason.contains("in one")).map(|n| n.subject.as_str()).collect();
+        for want in ["inside_access_in line 2", "inside_access_in line 14", "dmz_access_in line 4", "dmz_access_in line 6"] {
+            assert!(merged.contains(&want), "{target:?}: {want} in {merged:?}");
+        }
+        assert!(!body(&r.text).contains("inside_access_in") && !body(&r.text).contains("dmz_access_in"), "{target:?}: {}", r.text);
+        assert!(body(&r.text).contains("outside_access_in"), "{target:?}: {}", r.text);
+        accounted(&set, &r, &|n| r.text.contains(&format!(" policy {n} ")) || r.text.contains(&format!("security rules {n} ")));
+    }
+}
+
+/// An ASA denies traffic that enters and leaves by one interface: PAN-OS
+/// opens with a deny within each zone, the SRX writes no policy from a zone
+/// to itself, and each says why.
+#[test]
+fn an_asa_interface_s_own_traffic_stays_denied() {
+    let set = asa();
+    let r = emit(&set, Target::Panos, &asa_map());
+    let body = body(&r.text);
+    let first = body.lines().find(|l| l.starts_with("set rulebase security rules ")).unwrap();
+    assert!(first.starts_with("set rulebase security rules same-interface-"), "{}", r.text);
+    for z in ["untrust", "trust", "dmz", "mgmt"] {
+        let deny = format!("set rulebase security rules same-interface-{z} from {z} to {z} source any destination any application any service any action deny\n");
+        assert!(r.text.contains(&deny) && r.text.find(&deny) < r.text.find("rules inside_access_in-2 "), "{z}\n{}", r.text);
+    }
+    assert!(r.assumptions.iter().any(|a| a.text.contains("intra-interface") && !a.cites.is_empty()), "{:#?}", r.assumptions);
+
+    let r = emit(&set, Target::Srx, &asa_map());
+    for z in ["untrust", "trust", "dmz", "mgmt"] {
+        assert!(!r.text.contains(&format!("from-zone {z} to-zone {z} ")), "{z}\n{}", r.text);
+    }
+    assert!(r.assumptions.iter().any(|a| a.text.contains("intra-interface") && a.cites.len() == 14), "{:#?}", r.assumptions);
+    assert!(r.assumptions.iter().any(|a| a.text.contains("except from a zone to itself")), "{:#?}", r.assumptions);
 }

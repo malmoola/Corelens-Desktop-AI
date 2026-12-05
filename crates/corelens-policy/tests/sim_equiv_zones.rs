@@ -167,3 +167,73 @@ fn an_srx_source_nat_rule_set_is_read_back() {
     let rules: Vec<Option<&str>> = e.by_rule.iter().map(|x| x.rule.as_deref()).collect();
     assert!(rules.iter().all(|x| *x == Some("WEB-IN (1)")), "{rules:?}");
 }
+
+/// Traffic that enters and leaves an ASA by one interface is compared, as
+/// the ASA denies it: both texts decide it so, and a PAN-OS text without its
+/// deny within a zone lets an inside rule allow it, which is listed under
+/// that rule.
+#[test]
+fn an_asa_interface_s_own_traffic_is_compared() {
+    let devices = sim::collected("site-asa");
+    let d = sim::device(&devices, "fw-1");
+    let set = PolicySet::read(d);
+    for target in [Target::Panos, Target::Srx] {
+        let r = emit(&set, target, &asa_map());
+        let e = check(d, &set, &r, target, &asa_map());
+        assert!(e.differences.is_empty(), "{target:?}: {:#?}", e.differences);
+        assert!(e.limits.iter().any(|l| l.contains("from a zone to itself is compared")), "{target:?}: {:?}", e.limits);
+    }
+    let mut r = emit(&set, Target::Panos, &asa_map());
+    let before = r.text.lines().count();
+    r.text = drop_rule(&r.text, "same-interface-trust");
+    assert_eq!(r.text.lines().count() + 1, before, "{}", r.text);
+    let e = check(d, &set, &r, Target::Panos, &asa_map());
+    assert!(!e.differences.is_empty());
+    for x in &e.differences {
+        assert_eq!((x.flow.from.as_str(), x.flow.to.as_str()), ("inside", "inside"), "{x:#?}");
+        assert_eq!((x.source.verdict, x.target.verdict), (Verdict::Deny, Verdict::Allow), "{x:#?}");
+        assert!(x.source_rule.as_deref().is_some_and(|l| l.starts_with("inside_access_in line ")), "{x:#?}");
+    }
+}
+
+/// A disabled FortiOS policy's NAT translates nothing: on an SRX its source
+/// NAT rule set is written deactivated and read back as translating
+/// nothing; written active, it is said to differ. On an ASA its NAT rule is
+/// written `inactive`.
+#[test]
+fn a_disabled_policy_s_nat_is_written_inactive() {
+    use corelens_topology::Row;
+    let row = |command: &str, cols: &[(&str, &str)], extra: serde_json::Value| Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default(), at: Some(1) };
+    let d = DeviceIn {
+        device_id: "fgt".into(),
+        os: Some("fortios".into()),
+        tables: [
+            (
+                "fw_policy".to_string(),
+                vec![
+                    row("show_firewall_policy", &[("seq", "1"), ("name", "LAN-OUT"), ("src_zones", "lan"), ("dst_zones", "wan1"), ("src_addr", "LAN"), ("dst_addr", "all"), ("services", "ALL"), ("action", "accept"), ("enabled", "disable"), ("nat", "enable")], serde_json::json!({"logtraffic": "disable", "schedule": "always"})),
+                    row("show_firewall_policy", &[("seq", "2"), ("name", "LAN-OUT-2"), ("src_zones", "lan"), ("dst_zones", "wan1"), ("src_addr", "LAN"), ("dst_addr", "all"), ("services", "ALL"), ("action", "accept"), ("enabled", "enable"), ("nat", "disable")], serde_json::json!({"logtraffic": "disable", "schedule": "always"})),
+                ],
+            ),
+            ("fw_object".to_string(), vec![row("show_firewall_address", &[("name", "LAN"), ("network", "10.0.0.0 255.255.255.0")], serde_json::Value::Null), row("show_firewall_address", &[("name", "all"), ("network", "0.0.0.0 0.0.0.0")], serde_json::Value::Null)]),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let set = PolicySet::read(&d);
+    let map = Map::new(&[("wan1", "untrust"), ("lan", "trust")]);
+    let mut r = emit(&set, Target::Srx, &map);
+    assert!(r.text.contains("deactivate security nat source rule-set LAN-OUT-nat\n"), "{}", r.text);
+    let e = check(&d, &set, &r, Target::Srx, &map);
+    assert!(e.unread.is_empty(), "{:?}", e.unread);
+    let out = e.nat.iter().find(|n| n.subject == "LAN-OUT (1)").unwrap();
+    assert_eq!(out.outcome, "carried", "{out:#?}");
+    assert!(out.detail.contains("disabled"), "{}", out.detail);
+    r.text = r.text.replace("deactivate security nat source rule-set LAN-OUT-nat\n", "");
+    let e = check(&d, &set, &r, Target::Srx, &map);
+    let out = e.nat.iter().find(|n| n.subject == "LAN-OUT (1)").unwrap();
+    assert_eq!(out.outcome, "differs", "{out:#?}");
+
+    let r = emit(&set, Target::Asa, &Map::new(&[("wan1", "outside"), ("lan", "inside")]));
+    assert!(r.text.contains("nat (inside,outside) after-auto source dynamic LAN interface inactive\n"), "{}", r.text);
+}
