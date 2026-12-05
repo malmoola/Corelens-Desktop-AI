@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2.24.3 — 2026-12-05
+
+The same as 2.24.1 and 2.24.2 for anyone using Corelens: one more release
+check now tests what is promised rather than a timing, so the installers
+could be built. The Windows fix of 2.24.1 is included.
+
 ## 2.24.2 — 2026-12-05
 
 The same as 2.24.1 for anyone using Corelens: two of the release's own
