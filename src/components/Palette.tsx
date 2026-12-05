@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { deviceColor } from '../theme';
 import { useStore } from '../state/store';
-import { isDesktop } from '../lib/ipc';
+import { ipc, isDesktop } from '../lib/ipc';
+import { jobCount } from '../lib/jobs';
 import { DEVICE_LABEL, ICONS, PALETTE_GROUPS } from './icons';
 import { BOUNDARIES, BOUNDARY_KINDS } from '../lib/boundaries';
 import type { DeviceType } from '../types/domain';
@@ -262,11 +263,7 @@ function BundledShapesSection({
                   onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
                   title={`${icon.name} — ${icon.category}`}
                 >
-                  <img
-                    className="cv-palette-icon"
-                    alt=""
-                    src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(icon.svg)))}`}
-                  />
+                  <img className="cv-palette-icon" alt="" loading="lazy" decoding="async" src={iconSrc(icon)} />
                   {icon.name}
                 </button>
               ))}
@@ -356,8 +353,79 @@ function StencilPacksSection() {
   );
 }
 
-/** SVGs indexed from a folder the operator chose; loading it is optional now
- *  that a library ships built-in, and nothing is copied into the app. */
+/** An icon's picture as the `src` of an `<img>`, worked out once per icon:
+ *  a library of thousands re-encoded every one of them on each keystroke in
+ *  the search box. */
+const iconSources = new WeakMap<object, string>();
+function iconSrc(icon: { svg: string }): string {
+  let src = iconSources.get(icon);
+  if (!src) {
+    src = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(icon.svg)))}`;
+    iconSources.set(icon, src);
+  }
+  return src;
+}
+
+/** How many icons one open group draws, and how many a search draws across
+ *  every group: past these the panel says so and the search narrows it. */
+const GROUP_CAP = 400;
+const SEARCH_CAP = 240;
+
+type LibIcon = { id: string; name: string; category: string; svg: string };
+
+/** One family of a library, drawn only while it is open: a closed group
+ *  of a folder of stencils is a count, not a few hundred pictures. */
+function IconGroup({
+  category,
+  items,
+  total,
+  forced,
+  initiallyOpen,
+  onDrag,
+}: {
+  category: string;
+  items: LibIcon[];
+  total: number;
+  forced: boolean;
+  initiallyOpen: boolean;
+  onDrag: (e: React.DragEvent, payload: string) => void;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const shown = open || forced;
+  const drawn = forced ? items : items.slice(0, GROUP_CAP);
+  return (
+    <details open={shown} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cv-palette-sub">
+        {category} <span className="cv-palette-count">{total}</span>
+      </summary>
+      {shown && (
+        <div className="cv-palette-grid">
+          {drawn.map((icon) => (
+            <button
+              key={icon.id}
+              type="button"
+              className="cv-palette-item"
+              draggable
+              onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
+              title={`${icon.name} — ${icon.category}`}
+            >
+              <img className="cv-palette-icon" alt="" loading="lazy" decoding="async" src={iconSrc(icon)} />
+              {icon.name}
+            </button>
+          ))}
+        </div>
+      )}
+      {shown && !forced && items.length > GROUP_CAP && (
+        <p className="cv-muted cv-palette-note">{t('iconLibrary.groupCapped', { count: items.length, shown: GROUP_CAP })}</p>
+      )}
+    </details>
+  );
+}
+
+/** Icons indexed from a folder the operator chose; nothing is copied into
+ *  the app. Reading a folder of stencils takes a while, so the section says
+ *  where it is and offers Stop, and afterwards says what it made of the
+ *  folder, one thing per line. */
 function IconLibrarySection({
   query,
   onDrag,
@@ -368,20 +436,27 @@ function IconLibrarySection({
   const icons = useStore((s) => s.iconLibrary);
   const dir = useStore((s) => s.iconLibraryDir);
   const error = useStore((s) => s.iconLibraryError);
+  const report = useStore((s) => s.iconLibraryReport);
+  const loading = useStore((s) => s.iconLibraryLoading);
+  const job = useStore((s) => s.jobs.find((j) => j.kind === 'icon-scan'));
   const load = useStore((s) => s.loadIconLibrary);
   const clear = useStore((s) => s.clearIconLibrary);
   const [path, setPath] = useState('');
 
-  const shown = icons.filter(
-    (i) =>
-      !query ||
-      i.name.toLowerCase().includes(query) ||
-      i.id.includes(query) ||
-      i.category.toLowerCase().includes(query),
+  const shown = useMemo(
+    () =>
+      icons.filter(
+        (i) =>
+          !query ||
+          i.name.toLowerCase().includes(query) ||
+          i.id.includes(query) ||
+          i.category.toLowerCase().includes(query),
+      ),
+    [icons, query],
   );
 
   const grouped = useMemo(() => {
-    const by = new Map<string, typeof shown>();
+    const by = new Map<string, LibIcon[]>();
     for (const icon of shown) {
       const list = by.get(icon.category);
       if (list) list.push(icon);
@@ -390,10 +465,22 @@ function IconLibrarySection({
     return [...by.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [shown]);
 
+  // A search draws its first matches across the groups, in order, and says
+  // how many more there are.
+  const searchDrawn = useMemo(() => {
+    if (!query) return null;
+    let left = SEARCH_CAP;
+    return grouped.map(([category, items]) => {
+      const take = items.slice(0, Math.max(0, left));
+      left -= take.length;
+      return [category, take, items.length] as const;
+    });
+  }, [grouped, query]);
+
   return (
     <div className="cv-palette-group">
 
-      {!dir && (
+      {!dir && !loading && (
         <div className="cv-palette-note">
           <p className="cv-muted">
             {t('palette.pointCorelensAtA')}
@@ -418,50 +505,75 @@ function IconLibrarySection({
         </div>
       )}
 
-      {dir && (
+      {loading && (
+        <p className="cv-muted cv-palette-note" role="status" data-region="icon-library-progress">
+          {job ? t('iconLibrary.progress', { phase: job.phase, count: jobCount(job) }) : t('iconLibrary.reading')}{' '}
+          {job && (
+            <button type="button" className="cv-link" onClick={() => void ipc.cancelJob(job.id).catch(() => false)}>
+              {t('iconLibrary.stop')}
+            </button>
+          )}
+        </p>
+      )}
+
+      {dir && !loading && (
         <p className="cv-muted cv-palette-note">
-          {icons.length} icons from <span className="cv-mono">{dir}</span>{' '}
+          {t('iconLibrary.loaded', { count: icons.length, n: new Intl.NumberFormat().format(icons.length) })}{' '}
+          <span className="cv-mono">{dir}</span>{' '}
           <button type="button" className="cv-link" onClick={() => load(dir)}>
-            reload
+            {t('iconLibrary.reload')}
           </button>{' '}
           <button type="button" className="cv-link" onClick={() => void clear()}>
-            clear
+            {t('iconLibrary.clear')}
           </button>
         </p>
       )}
 
       {error && <p className="cv-warn cv-palette-note">{error}</p>}
 
+      {report && !loading && (
+        <div className="cv-palette-note" data-region="icon-library-report">
+          {report.lines.length > 0 && (
+            <ul className="cv-palette-report">
+              {report.lines.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          )}
+          {report.problems.length > 0 && (
+            <details className="cv-palette-problems">
+              <summary>{t('iconLibrary.problems', { count: report.problems.length })}</summary>
+              <ul className="cv-palette-report">
+                {report.problems.map((line, i) => <li key={`${i}-${line}`}>{line}</li>)}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+
       {/* Grouped, because a real shape library is hundreds of icons and one
           alphabetical list of them is not something anyone finds anything in.
-          A group is collapsed until it is opened, so the whole set does not
-          have to be scrolled past to reach the built-in shapes. */}
-      {grouped.map(([category, items], index) => (
-        <details key={category} open={grouped.length === 1 || index === 0 || Boolean(query)}>
-          <summary className="cv-palette-sub">
-            {category} <span className="cv-palette-count">{items.length}</span>
-          </summary>
-          <div className="cv-palette-grid">
-            {items.slice(0, 400).map((icon) => (
-              <button
-                key={icon.id}
-                type="button"
-                className="cv-palette-item"
-                draggable
-                onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
-                title={`${icon.name} — ${icon.category}`}
-              >
-                <img
-                  className="cv-palette-icon"
-                  alt=""
-                  src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(icon.svg)))}`}
-                />
-                {icon.name}
-              </button>
-            ))}
-          </div>
-        </details>
-      ))}
+          A group is collapsed until it is opened, and a closed one draws
+          nothing, so a library of thousands costs a list of names. */}
+      {searchDrawn
+        ? searchDrawn
+            .filter(([, items]) => items.length > 0)
+            .map(([category, items, total]) => (
+              <IconGroup key={`q:${category}`} category={category} items={items} total={total} forced initiallyOpen onDrag={onDrag} />
+            ))
+        : grouped.map(([category, items], index) => (
+            <IconGroup
+              key={category}
+              category={category}
+              items={items}
+              total={items.length}
+              forced={false}
+              initiallyOpen={grouped.length === 1 || index === 0}
+              onDrag={onDrag}
+            />
+          ))}
+
+      {query && shown.length > SEARCH_CAP && (
+        <p className="cv-muted cv-palette-note">{t('iconLibrary.searchCapped', { count: shown.length, shown: SEARCH_CAP })}</p>
+      )}
 
       {dir && shown.length === 0 && (
         <p className="cv-muted cv-palette-note">{t('palette.noIconMatchesThat')}</p>

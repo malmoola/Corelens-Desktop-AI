@@ -18,19 +18,19 @@ pub fn name() -> &'static str {
     }
 }
 
-/// What to do about a converter that is not there, after a dash in the
-/// message that skips the files: what this system's copy is told (to
-/// install it, or that it is not offered here), or, in the store's copy,
-/// where installing it would not help, the other ways in.
-pub fn converter_advice(direct: &str) -> String {
+/// What to do about a converter that is not there: what this system's
+/// copy is told (to install it, or to reinstall Corelens where it ships
+/// with it), or, in the store's copy, where installing it would not help,
+/// that the store's copy cannot start one.
+pub fn converter_advice(direct: crate::shapeconv::Advice) -> crate::shapeconv::Advice {
     advice_for(STORE, direct)
 }
 
-fn advice_for(store: bool, direct: &str) -> String {
+fn advice_for(store: bool, direct: crate::shapeconv::Advice) -> crate::shapeconv::Advice {
     if store {
-        "the App Store edition cannot start a converter. Bring the shapes in as SVG".into()
+        crate::shapeconv::Advice::StoreEdition
     } else {
-        direct.to_string()
+        direct
     }
 }
 
@@ -46,13 +46,13 @@ mod tests {
 
     #[test]
     fn a_missing_converter_is_installed_or_explained() {
-        assert_eq!(advice_for(false, "install libreoffice-draw and reload"), "install libreoffice-draw and reload");
-        let store = advice_for(true, "install libreoffice-draw and reload");
-        assert!(store.contains("App Store edition cannot start a converter"), "{store}");
-        assert!(!store.contains("install"), "installing would not help in the sandbox: {store}");
-        // A buyer cannot get the other copy, so is not sent to it.
-        assert!(!store.contains("direct download"), "{store}");
-        // The library reads SVG; a PNG is not a shape it takes.
-        assert!(store.contains("as SVG") && !store.contains("PNG"), "{store}");
+        use crate::shapeconv::Advice;
+        assert_eq!(advice_for(false, Advice::InstallLibreofficeDraw), Advice::InstallLibreofficeDraw);
+        assert_eq!(advice_for(false, Advice::ReinstallCorelens), Advice::ReinstallCorelens);
+        // In the sandbox installing would not help, whatever the system
+        // would have said; the page words this one (iconLibrary.advice.storeEdition).
+        for direct in [Advice::InstallLibreofficeDraw, Advice::InstallLibreoffice, Advice::InstallLibvisioTools, Advice::BrewLibvisio, Advice::ReinstallCorelens] {
+            assert_eq!(advice_for(true, direct), Advice::StoreEdition);
+        }
     }
 }
