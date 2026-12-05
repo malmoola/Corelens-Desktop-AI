@@ -2057,21 +2057,19 @@ mod lock_order_tests {
     /// that does hold statements (an `async` body, a closure of several
     /// lines) is not joined: the statements inside it are read one by one.
     fn statements(source: &str) -> Vec<(usize, String)> {
-        // Written so that no line of this file holds an unmatched brace or
-        // bracket: the reading counts them in this file too.
         let braces = |s: &str| s.matches('{').count() as i32 - s.matches('}').count() as i32;
         let brackets =
             |s: &str| s.matches(['(', '[']).count() as i32 - s.matches([')', ']']).count() as i32;
-        let lines: Vec<&str> = source
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or("").trim())
+        let lines: Vec<String> = code_lines(source)
+            .iter()
+            .map(|l| l.trim().to_string())
             .collect();
         // The line that closes a block opened on line `at`, where no line
         // inside the block ends a statement.
         let expression_block_end = |at: usize| {
             let mut depth = 1;
             for (n, line) in lines.iter().enumerate().skip(at + 1) {
-                depth += braces(line);
+                depth += braces(line.as_str());
                 if depth <= 0 {
                     return Some(n);
                 }
@@ -2083,7 +2081,8 @@ mod lock_order_tests {
         };
         let mut out: Vec<(usize, String)> = Vec::new();
         let mut join_through = None;
-        for (number, &code) in lines.iter().enumerate() {
+        for (number, code) in lines.iter().enumerate() {
+            let code = code.as_str();
             let chained = code.starts_with('.') || code.starts_with('?');
             if let Some((_, last)) = out.last_mut() {
                 let let_else =
@@ -2104,6 +2103,124 @@ mod lock_order_tests {
             if code.ends_with('\x7b') && !join_through.is_some_and(|end| number < end) {
                 join_through = expression_block_end(number);
             }
+        }
+        out
+    }
+
+    /// The source line by line with its comments left out and the inside
+    /// of every string and char literal taken out, so that a `//`, a
+    /// bracket or a brace in a literal (`"http://"`, `split('(')`) is not
+    /// read as code. A string or a block comment may go on over the end of
+    /// a line; a lifetime is code.
+    fn code_lines(source: &str) -> Vec<String> {
+        #[derive(Clone, Copy)]
+        enum In {
+            Code,
+            Str,
+            /// A raw string, closed by a quote and this many `#`.
+            Raw(usize),
+            /// A block comment, nested this deep.
+            Comment(usize),
+        }
+        let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let mut state = In::Code;
+        let mut out = Vec::new();
+        for line in source.lines() {
+            let c: Vec<char> = line.chars().collect();
+            let starts_word = |at: usize| at == 0 || !ident(c[at - 1]);
+            let mut code = String::new();
+            let mut i = 0;
+            while i < c.len() {
+                let next = c.get(i + 1).copied();
+                match state {
+                    In::Str => {
+                        if c[i] == '\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if c[i] == '"' {
+                            code.push('"');
+                            state = In::Code;
+                        }
+                        i += 1;
+                    }
+                    In::Raw(hashes) => {
+                        let closes = c[i] == '"'
+                            && c[i + 1..].iter().take_while(|&&h| h == '#').count() >= hashes;
+                        if closes {
+                            code.push('"');
+                            state = In::Code;
+                            i += 1 + hashes;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    In::Comment(deep) => {
+                        if c[i] == '*' && next == Some('/') {
+                            state = if deep == 1 {
+                                In::Code
+                            } else {
+                                In::Comment(deep - 1)
+                            };
+                            i += 2;
+                        } else if c[i] == '/' && next == Some('*') {
+                            state = In::Comment(deep + 1);
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    In::Code => {
+                        if c[i] == '/' && next == Some('/') {
+                            break;
+                        }
+                        if c[i] == '/' && next == Some('*') {
+                            state = In::Comment(1);
+                            i += 2;
+                            continue;
+                        }
+                        if c[i] == '"' {
+                            code.push('"');
+                            state = In::Str;
+                            i += 1;
+                            continue;
+                        }
+                        let raw_prefix = c[i] == 'r'
+                            && (starts_word(i) || (c[i - 1] == 'b' && starts_word(i - 1)));
+                        if raw_prefix {
+                            let hashes = c[i + 1..].iter().take_while(|&&h| h == '#').count();
+                            if c.get(i + 1 + hashes) == Some(&'"') {
+                                code.push_str("r\"");
+                                state = In::Raw(hashes);
+                                i += 2 + hashes;
+                                continue;
+                            }
+                        }
+                        if c[i] == '\'' {
+                            // A char literal, escaped or not; else a lifetime or a label.
+                            let end = if next == Some('\\') {
+                                c.iter()
+                                    .enumerate()
+                                    .skip(i + 3)
+                                    .find(|(_, &ch)| ch == '\'')
+                                    .map(|(at, _)| at)
+                            } else if c.get(i + 2) == Some(&'\'') {
+                                Some(i + 2)
+                            } else {
+                                None
+                            };
+                            if let Some(end) = end {
+                                code.push_str("'_'");
+                                i = end + 1;
+                                continue;
+                            }
+                        }
+                        code.push(c[i]);
+                        i += 1;
+                    }
+                }
+            }
+            out.push(code);
         }
         out
     }
@@ -2129,6 +2246,12 @@ mod lock_order_tests {
         assert!(held_at("fn f() {\n    tokio::spawn(async move {\n        let conn = state.db.lock().unwrap();\n        let key = state.vault_key.lock().unwrap();\n    });\n}\n"));
         // So is a block opened after an `else`.
         assert!(held_at("fn f() {\n    let known = if again {\n        Default::default()\n    } else {\n        let conn = state.db.lock().unwrap();\n        let key = state.vault_key.lock().unwrap();\n        read(&conn)\n    };\n}\n"));
+        // A string or a char that holds `//` or a bracket hides nothing after it.
+        assert!(held_at("fn f() {\n    if !(url.starts_with(\"http://\") || url.starts_with(\"corelens://\")) {\n        return;\n    }\n    let conn = state.db.lock().unwrap();\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        assert!(held_at("fn f() {\n    let head = format!(\"pub fn {name}(\");\n    let conn = state.db.lock().unwrap();\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        assert!(held_at("fn f() {\n    let name = line.split('(').next();\n    let quote = '\"';\n    let open = r#\"a \"[\" b\"#;\n    let conn = state.db.lock().unwrap();\n    let key = state.vault_key.lock().unwrap();\n}\n"));
+        // A string carried over a line end, and a comment after code.
+        assert!(held_at("fn f<'a>(x: &'a str) {\n    let text = \"one (\\\n        two\";\n    let conn = state.db.lock().unwrap(); // [ not closed\n    let key = state.vault_key.lock().unwrap();\n}\n"));
         // Dropped before the vault is locked, a wrapped guard is no longer held.
         assert!(!held_at("fn f() {\n    let conn = state\n        .db\n        .lock()\n        .unwrap();\n    drop(conn);\n    let key = state.vault_key.lock().unwrap();\n}\n"));
         assert_eq!(
