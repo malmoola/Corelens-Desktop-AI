@@ -13,7 +13,7 @@
  * An overlay that follows a drag (the chips, the alignment guides) reads the
  * drag overlay itself.
  */
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import {
   applyNodeChanges,
   ReactFlow,
@@ -38,7 +38,7 @@ import type { LinkLayout } from '../lib/linkLayout';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
-import { canvasShapeOf, layoutLinks, newRouteCache } from '../lib/linkLayout';
+import { canvasShapeOf, newRouteCache, nextLayoutPass, type LayoutPass } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
 import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
@@ -303,10 +303,25 @@ export const CanvasFlow = memo(function CanvasFlow({
   // changed re-render.
   const nodeStyle = pg.canvas.nodeStyle ?? 'glyph';
   const routeCache = useRef(newRouteCache());
-  const linkLayout = useMemo(
-    () => layoutLinks(view.nodes, view.edges, { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current }),
-    [view.nodes, view.edges, nodeStyle],
-  );
+  // A selection keeps the layout; a frame of a drag, and its drop, lay out
+  // only the links with an end on what it moves; the full pass follows the
+  // drop once it is on screen (`settle`). See `nextLayoutPass`.
+  const laidOut = useRef<LayoutPass<TopoNode, TopoEdge> | null>(null);
+  const dragging = dragShown !== null;
+  const [settle, setSettle] = useState(0);
+  const linkLayout = useMemo(() => {
+    void settle;
+    const opts = { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current };
+    laidOut.current = nextLayoutPass(laidOut.current, view.nodes, view.edges, nodeStyle, dragging, opts);
+    return laidOut.current.layout;
+  }, [view.nodes, view.edges, nodeStyle, dragging, settle]);
+  // A drop drawn against the last full pass is laid out in full once it is
+  // on screen.
+  useEffect(() => {
+    if (!laidOut.current?.dropped) return;
+    const timer = window.setTimeout(() => setSettle((n) => n + 1), 0);
+    return () => window.clearTimeout(timer);
+  }, [linkLayout]);
   // Parallel links folded into one line, where the page asks for it: worked
   // out from the page's shape, not from a drag, and drawn along the middle
   // member's own route, so folding and opening move no end.

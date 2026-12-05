@@ -677,6 +677,32 @@ class ObstacleGrid {
 const ROUTE_SIDE = { t: 'top', r: 'right', b: 'bottom', l: 'left' } as const;
 
 /**
+ * Whether two lists of the page's objects differ in what is selected and in
+ * nothing else: the same objects in the same order, each either the same
+ * object or a copy with only `selected` changed. Selecting does not move a
+ * link, so the layout of the one list is the layout of the other.
+ */
+export function sameButSelection(a: readonly object[], b: readonly object[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] as Record<string, unknown>;
+    const y = b[i] as Record<string, unknown>;
+    if (x === y) continue;
+    const keys = Object.keys(x);
+    let count = 0;
+    for (const k of keys) {
+      if (k === 'selected') continue;
+      if (!(k in y) || x[k] !== y[k]) return false;
+      count++;
+    }
+    for (const k of Object.keys(y)) if (k !== 'selected') count--;
+    if (count !== 0) return false;
+  }
+  return true;
+}
+
+/**
  * Lays out every link on a page. `nodes` and `edges` are the page as it is
  * being drawn — a device mid-drag where the drag has it.
  */
@@ -1147,6 +1173,106 @@ export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined)
  * drawn outline of a circle, a diamond, a rounded box or a cloud; the box for
  * everything else — a card, a note, a section, a rectangle.
  */
+/**
+ * The page laid out again after some of its devices moved, for a frame of a
+ * drag: the links with an end on a moved device are worked out afresh, among
+ * every link at the devices they meet, so each takes its slot at both ends as
+ * a full pass would place it; every other link keeps its entry from `base`,
+ * the same object, with its slot and its channel track as they were. A link's
+ * track in a channel it shares, and a routed link's way round a device that
+ * moved into its path, wait for the full pass on release.
+ *
+ * `base` is a full pass (`layoutLinks`) over the page before the move; the
+ * links are the same. Where the devices are not the same ones, it is a full
+ * pass.
+ */
+export function layoutLinksAfterMove(
+  base: { nodes: readonly LayoutNode[]; layout: ReadonlyMap<string, LinkLayout> },
+  nodes: readonly LayoutNode[],
+  edges: readonly LayoutEdge[],
+  opts: LayoutOptions,
+): Map<string, LinkLayout> {
+  const full = () => layoutLinks(nodes, edges, opts);
+  if (base.nodes.length !== nodes.length) return full();
+  const before = new Map<string, LayoutNode>();
+  for (const n of base.nodes) before.set(n.id, n);
+  const moved = new Set<string>();
+  for (const n of nodes) {
+    const was = before.get(n.id);
+    if (!was) return full();
+    if (was === n) continue;
+    const a = opts.shapeOf(was);
+    const b = opts.shapeOf(n);
+    if (a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h || a.round !== b.round || a.outline !== b.outline) moved.add(n.id);
+  }
+  const out = new Map(base.layout);
+  if (moved.size === 0) return out;
+  // The devices the moved links meet: every link at one of them is laid out
+  // with them, so the slots along each of their sides are the whole side's.
+  const touched = new Set<string>();
+  for (const e of edges) {
+    if (moved.has(e.source) || moved.has(e.target)) {
+      touched.add(e.source);
+      touched.add(e.target);
+    }
+  }
+  const around = edges.filter((e) => touched.has(e.source) || touched.has(e.target));
+  // Without the caller's route cache: it remembers where every device was,
+  // and the full pass on release has to find all that moved since it.
+  const fresh = layoutLinks(nodes, around, { ...opts, routes: undefined });
+  for (const e of around) {
+    if (!moved.has(e.source) && !moved.has(e.target)) continue;
+    const lay = fresh.get(e.id);
+    if (lay) out.set(e.id, lay);
+    else out.delete(e.id);
+  }
+  return out;
+}
+
+/** One pass of the canvas's link layout, and what the next pass needs of it. */
+export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutEdge = LayoutEdge> {
+  nodes: readonly N[];
+  edges: readonly E[];
+  nodeStyle: string;
+  layout: Map<string, LinkLayout>;
+  /** The last full pass, which a drag's frames are laid out against. */
+  full: { nodes: readonly N[]; layout: Map<string, LinkLayout> };
+  /** Laid out against `full` rather than in full: during a drag, or for its
+   *  drop, which `dropped` says; the pass after a drop is a full one. */
+  frozen: boolean;
+  dropped: boolean;
+}
+
+/**
+ * The canvas's next link layout from its last one.
+ *
+ * - A change of selection alone keeps the layout as it is.
+ * - A frame of a drag lays out only the links with an end on what it moves
+ *   (`layoutLinksAfterMove`), against the last full pass.
+ * - The drop is drawn the same way, so the frame that lets go is not also the
+ *   one that lays out every link; the pass after it, asked for once the drop
+ *   is on screen, is a full one.
+ * - Anything else is a full pass.
+ */
+export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
+  was: LayoutPass<N, E> | null,
+  nodes: readonly N[],
+  edges: readonly E[],
+  nodeStyle: string,
+  dragging: boolean,
+  opts: LayoutOptions,
+): LayoutPass<N, E> {
+  if (was && !(was.frozen && !dragging) && was.nodeStyle === nodeStyle && sameButSelection(was.nodes, nodes) && sameButSelection(was.edges, edges)) {
+    return { ...was, nodes, edges };
+  }
+  const against = was && was.nodeStyle === nodeStyle && was.edges === edges ? was : null;
+  if (against && (dragging || (against.frozen && !against.dropped))) {
+    return { ...against, nodes, layout: layoutLinksAfterMove(against.full, nodes, edges, opts), frozen: true, dropped: !dragging };
+  }
+  const layout = layoutLinks(nodes, edges, opts);
+  return { nodes, edges, nodeStyle, layout, full: { nodes, layout }, frozen: false, dropped: false };
+}
+
 export function canvasShapeOf(nodeStyle: 'glyph' | 'card'): (n: LayoutNode) => Shape {
   return (n) => {
     const type = n.type === 'device' ? (n.data as DeviceNodeData | undefined)?.deviceType : undefined;

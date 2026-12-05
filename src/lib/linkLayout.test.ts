@@ -15,10 +15,13 @@ import {
   facingSide,
   laneOffsetSquare,
   layoutLinks,
+  layoutLinksAfterMove,
+  nextLayoutPass,
   newRouteCache,
   orthoPoints,
   outlineAnchor,
   projectToOutline,
+  sameButSelection,
   ringSnap,
   sideAt,
   slotPoint,
@@ -597,5 +600,164 @@ describe('drawn shapes are met on the outline that is drawn', () => {
     // not written.
     expect(endAt(ring, { x: 76 + RING_GAP, y: 38 }, 'r').n).toBeUndefined();
     expect(endAt(at('diamond'), projectToOutline(at('diamond'), { x: c.x + 1, y: c.y + 1 }), 'r').n).toBeDefined();
+  });
+});
+
+describe('sameButSelection', () => {
+  const pos = { x: 1, y: 2 };
+  const data = { label: 'a' };
+  const a = [{ id: 'a', position: pos, data }, { id: 'b', position: pos, data, selected: true }];
+
+  it('takes a list whose objects differ only in being selected as the same page', () => {
+    expect(sameButSelection(a, a)).toBe(true);
+    expect(sameButSelection(a, [{ ...a[0]!, selected: true }, { ...a[1]!, selected: false }])).toBe(true);
+    expect(sameButSelection(a, [a[0]!, { id: 'b', position: pos, data }])).toBe(true);
+  });
+
+  it('tells a page that changed in anything else', () => {
+    expect(sameButSelection(a, [a[0]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, position: { x: 1, y: 2 } }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, data: { label: 'a' } }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [{ ...a[0]!, width: 80 }, a[1]!])).toBe(false);
+    expect(sameButSelection(a, [a[1]!, a[0]!])).toBe(false);
+  });
+
+  it('lays out the same whichever of the two it is given', () => {
+    const nodes = [
+      { id: 'r1', type: 'device', position: { x: 0, y: 0 }, data: { label: 'r1', deviceType: 'router' } },
+      { id: 'r2', type: 'device', position: { x: 300, y: 80 }, data: { label: 'r2', deviceType: 'router' } },
+    ];
+    const edges = [{ id: 'e', source: 'r1', target: 'r2', data: {} }];
+    const opts = () => ({ shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(nodes) });
+    const picked = nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n));
+    expect(sameButSelection(nodes, picked)).toBe(true);
+    expect(layoutLinks(picked as never, edges as never, opts())).toEqual(layoutLinks(nodes as never, edges as never, opts()));
+  });
+});
+
+describe('layoutLinksAfterMove', () => {
+  // A seeded page: devices on a loose grid, links between near ones, curved,
+  // straight and square, some with an end placed by hand.
+  const page = (seed: number) => {
+    let x = seed;
+    const rnd = () => {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      return x / 2147483648;
+    };
+    const nodes = Array.from({ length: 30 }, (_, i) => ({
+      id: `n${i}`,
+      type: 'device',
+      position: { x: (i % 6) * 220 + Math.round(rnd() * 60), y: Math.floor(i / 6) * 180 + Math.round(rnd() * 60) },
+      width: 76,
+      height: 76,
+      data: { label: `n${i}`, deviceType: rnd() < 0.5 ? 'router' : 'switch' },
+    }));
+    const kinds = ['bezier', 'smoothstep', 'straight', 'step'] as const;
+    const edges: { id: string; source: string; target: string; data: Record<string, unknown> }[] = [];
+    for (let i = 0; i < 70; i++) {
+      const a = Math.floor(rnd() * 30);
+      const b = Math.min(29, Math.max(0, a + [1, 6, 7, 5, -1][Math.floor(rnd() * 5)]!));
+      if (a === b) continue;
+      const data: Record<string, unknown> = { pathType: kinds[Math.floor(rnd() * kinds.length)] };
+      if (rnd() < 0.15) data.sourceAnchor = { x: 0, y: 0.5 };
+      edges.push({ id: `e${i}`, source: `n${a}`, target: `n${b}`, data });
+    }
+    return { nodes, edges, rnd };
+  };
+  const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
+
+  for (const seed of [1, 7, 42, 99, 1234]) {
+    it(`keeps every link without a moved end as it was, and places the moved links' ends as a full pass does (seed ${seed})`, () => {
+      const { nodes, edges, rnd } = page(seed);
+      const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+      const movedIds = new Set([`n${Math.floor(rnd() * 30)}`, `n${Math.floor(rnd() * 30)}`]);
+      // As a drag hands them in: copies of every device, the moved ones elsewhere.
+      const after = nodes.map((n) => (movedIds.has(n.id) ? { ...n, position: { x: n.position.x + 37, y: n.position.y - 91 } } : { ...n, position: { ...n.position } }));
+      const frozen = layoutLinksAfterMove(base, after, edges, opts());
+      const full = layoutLinks(after, edges, opts());
+      expect([...frozen.keys()].sort()).toEqual([...full.keys()].sort());
+      let movedLinks = 0;
+      for (const e of edges) {
+        const mine = movedIds.has(e.source) || movedIds.has(e.target);
+        if (!mine) {
+          expect(frozen.get(e.id)).toBe(base.layout.get(e.id));
+          continue;
+        }
+        movedLinks++;
+        const f = frozen.get(e.id)!;
+        const g = full.get(e.id)!;
+        expect({ s: f.s, t: f.t, sBottom: f.sBottom, tBottom: f.tBottom }).toEqual({ s: g.s, t: g.t, sBottom: g.sBottom, tBottom: g.tBottom });
+        if (e.data.pathType === 'bezier' || e.data.pathType === 'straight') expect(f).toEqual(g);
+      }
+      expect(movedLinks).toBeGreaterThan(0);
+    });
+  }
+
+  it('is the layout it was given when nothing moved, and a full pass when the devices are not the same', () => {
+    const { nodes, edges } = page(5);
+    const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+    const same = layoutLinksAfterMove(base, nodes.map((n) => ({ ...n })), edges, opts());
+    for (const [id, lay] of base.layout) expect(same.get(id)).toBe(lay);
+    const fewer = nodes.slice(1);
+    expect(layoutLinksAfterMove(base, fewer, edges, opts())).toEqual(layoutLinks(fewer, edges, opts()));
+  });
+});
+
+describe('nextLayoutPass', () => {
+  const nodes = [
+    { id: 'a', type: 'device', position: { x: 0, y: 0 }, width: 76, height: 76, data: { label: 'a', deviceType: 'router' } },
+    { id: 'b', type: 'device', position: { x: 300, y: 0 }, width: 76, height: 76, data: { label: 'b', deviceType: 'router' } },
+    { id: 'c', type: 'device', position: { x: 0, y: 300 }, width: 76, height: 76, data: { label: 'c', deviceType: 'router' } },
+    { id: 'd', type: 'device', position: { x: 300, y: 300 }, width: 76, height: 76, data: { label: 'd', deviceType: 'router' } },
+  ];
+  const edges = [
+    { id: 'ab', source: 'a', target: 'b', data: { pathType: 'bezier' } },
+    { id: 'ac', source: 'a', target: 'c', data: { pathType: 'bezier' } },
+    { id: 'cd', source: 'c', target: 'd', data: { pathType: 'bezier' } },
+    { id: 'bd', source: 'b', target: 'd', data: { pathType: 'bezier' } },
+  ];
+  const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
+  const movedB = () => nodes.map((n) => (n.id === 'b' ? { ...n, position: { x: 340, y: 120 } } : n));
+
+  it('lays out a drag and its drop against the last full pass, and in full straight after the drop', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    expect(first.frozen).toBe(false);
+    expect(first.layout).toEqual(layoutLinks(nodes, edges, opts()));
+    // A frame of the drag: only the links at b are new.
+    const frame = nextLayoutPass(first, movedB(), edges, 'glyph', true, opts());
+    expect(frame.frozen).toBe(true);
+    expect(frame.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(frame.layout.get('cd')).toBe(first.layout.get('cd'));
+    // The drop, with the document's own copies: drawn as the last frame was.
+    const dropNodes = movedB().map((n) => ({ ...n }));
+    const drop = nextLayoutPass(frame, dropNodes, edges, 'glyph', false, opts());
+    expect(drop.frozen && drop.dropped).toBe(true);
+    expect(drop.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(drop.layout.get('ab')).toEqual(frame.layout.get('ab'));
+    // And then in full.
+    const settled = nextLayoutPass(drop, dropNodes, edges, 'glyph', false, opts());
+    expect(settled.frozen || settled.dropped).toBe(false);
+    expect(settled.layout).toEqual(layoutLinks(dropNodes, edges, opts()));
+  });
+
+  it('keeps the layout for a change of selection, but not a drop held against an earlier pass', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const picked = nextLayoutPass(first, nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n)), edges, 'glyph', false, opts());
+    expect(picked.layout).toBe(first.layout);
+    const frame = nextLayoutPass(first, movedB(), edges, 'glyph', true, opts());
+    // The drop hands in the very objects the drag had: still drawn, then laid out in full.
+    const drop = nextLayoutPass(frame, frame.nodes, edges, 'glyph', false, opts());
+    expect(drop.dropped).toBe(true);
+    const settled = nextLayoutPass(drop, frame.nodes, edges, 'glyph', false, opts());
+    expect(settled.dropped).toBe(false);
+    expect(settled.layout).toEqual(layoutLinks(frame.nodes, edges, opts()));
+  });
+
+  it('lays out in full when the links changed during a drag', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const fewer = edges.slice(1);
+    const frame = nextLayoutPass(first, movedB(), fewer, 'glyph', true, opts());
+    expect(frame.frozen).toBe(false);
+    expect(frame.layout).toEqual(layoutLinks(movedB(), fewer, opts()));
   });
 });

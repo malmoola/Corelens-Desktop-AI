@@ -97,6 +97,9 @@ const NO_CHIPS: ReadonlyMap<string, string> = new Map();
 /** Below this zoom the canvas draws devices and links without their detail:
  *  at 0.4 a 12px label is under five pixels tall. */
 export const FAR_ZOOM = 0.4;
+/** How long the view stays still after it was moved by hand before the
+ *  far and close classes follow the zoom. */
+const ZOOM_SETTLE_MS = 150;
 /** The grid a dragged object snaps to: the page's minor grid lines. */
 export const GRID_STEP = 12;
 /** …and only on a page this large — the same line culling was held
@@ -195,6 +198,7 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
  */
 const ZoomBands = memo(function ZoomBands({
   root,
+  labels,
   panning,
   foldFans,
   structure,
@@ -202,6 +206,8 @@ const ZoomBands = memo(function ZoomBands({
   presenting,
 }: {
   root: React.RefObject<HTMLDivElement | null>;
+  /** The host every link's labels are drawn into, once it is there. */
+  labels: HTMLDivElement | null;
   /** The canvas's own class list changes with this, and the bands are
    *  written back after it. */
   panning: boolean;
@@ -228,12 +234,52 @@ const ZoomBands = memo(function ZoomBands({
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
+  // Close up is set on the labels' host as well, which is all it changes
+  // there: the crowded port chips appear. A line crossed in the middle of a
+  // zoom or a pan restyled the whole drawing in that frame, and again at
+  // every crossing back; while the view is being moved by hand (`data-moving`
+  // on the flow, see CanvasFlow) the classes wait, and follow once it stops,
+  // so a gesture that crosses a line pays for it once, at its end. Anything
+  // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
+  const flowStore = useStoreApi();
+  const applied = useRef<{ far: boolean; close: boolean } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    el.classList.toggle('is-far', far);
-    el.classList.toggle('is-close', close);
-  }, [root, far, close, panning]);
+    const write = (v: { far: boolean; close: boolean }) => {
+      el.classList.toggle('is-far', v.far);
+      el.classList.toggle('is-close', v.close);
+      labels?.classList.toggle('is-close', v.close);
+      applied.current = v;
+    };
+    const flow = flowStore.getState().domNode;
+    const moving = () => flow?.hasAttribute('data-moving') === true;
+    const was = applied.current;
+    if (!was || printing || !flow || !moving()) {
+      write({ far, close });
+      return;
+    }
+    write(was);
+    if (was.far === far && was.close === close) return;
+    // A wheel turned slowly, or a frame slow enough to part two of its
+    // steps, ends one gesture and starts the next: the classes wait for the
+    // view to stay still a moment after the end too.
+    let timer: number | undefined;
+    const watch = new MutationObserver(() => {
+      window.clearTimeout(timer);
+      if (moving()) return;
+      timer = window.setTimeout(() => {
+        if (moving()) return;
+        watch.disconnect();
+        write({ far, close });
+      }, ZOOM_SETTLE_MS);
+    });
+    watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
+    return () => {
+      window.clearTimeout(timer);
+      watch.disconnect();
+    };
+  }, [root, labels, far, close, panning, printing, flowStore]);
 
   // The holders of one shape are worked out once, however often the zoom
   // goes in and out over it. Which devices sit higher than which also
@@ -2064,6 +2110,7 @@ export function Canvas() {
     >
       <ZoomBands
         root={wrapper}
+        labels={hitHost?.labels ?? null}
         panning={panning}
         foldFans={foldFans}
         structure={structure}

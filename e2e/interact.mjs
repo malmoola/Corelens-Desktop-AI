@@ -352,6 +352,67 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     return lit;
   });
   check("the dots are painted on the canvas", painted > 0, `${painted} lit pixels`);
+  // While the view is panned by hand the dots are not drawn again on every
+  // frame: the picture already painted is carried with the drawing, and
+  // the dots move on once the pan ends.
+  {
+    // A point where the pane itself is under the pointer: a middle press on
+    // a device or a panel does not pan.
+    const at = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      for (let y = r.top + 40; y < r.bottom - 40; y += 20) {
+        for (let x = r.left + 40; x < r.right - 120; x += 20) {
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+        }
+      }
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    const carriedBy = () => page.evaluate(() => document.querySelector("canvas.cv-link-dots")?.style.transform ?? "");
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 6; i += 1) {
+      await page.mouse.move(at.x + i * 8, at.y - i * 4);
+      await page.waitForTimeout(40);
+    }
+    await page.waitForTimeout(100);
+    const during = await carriedBy();
+    // What the dots show is not held for the whole gesture: links muted
+    // during it lose their dots then, not once it ends.
+    const streamsThere = await page.evaluate(async () => {
+      const dots = await import("/src/components/edges/dotStreams.ts");
+      window.__cvDots = dots;
+      dots.setMutedDots(new Set(dots.dotStreams().keys()));
+      return dots.dotStreams().size;
+    });
+    await page.mouse.move(at.x + 52, at.y - 26);
+    await page.waitForTimeout(150);
+    const litMuted = await page.evaluate(() => {
+      const c = document.querySelector("canvas.cv-link-dots");
+      const px = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let lit = 0;
+      for (let i = 3; i < px.length; i += 4) if (px[i] > 0) lit++;
+      return lit;
+    });
+    const stillMoving = await page.evaluate(() => document.querySelector(".react-flow")?.hasAttribute("data-moving"));
+    await page.evaluate(() => window.__cvDots.setMutedDots(new Set()));
+    check("links muted during a pan lose their dots during it", streamsThere > 0 && stillMoving && litMuted === 0,
+      `${streamsThere} stream(s), moving: ${stillMoving}, ${litMuted} lit pixels`);
+    check("the dots canvas is a layer of its own while there are dots to draw",
+      (await page.evaluate(() => getComputedStyle(document.querySelector("canvas.cv-link-dots")).willChange)) === "transform");
+    await page.mouse.up({ button: "middle" });
+    await page.waitForTimeout(400);
+    const after = await carriedBy();
+    check("while the view is panned the dots are carried, not redrawn", /translate/.test(during), during || "(no transform)");
+    check("and once the pan ends they are drawn in place again", after === "", after);
+    // And back where it was, for the cases after this one.
+    const back = { x: at.x + 52, y: at.y - 26 };
+    await page.mouse.move(back.x, back.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 6; i += 1) await page.mouse.move(back.x - i * 8, back.y + i * 4);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.up({ button: "middle" });
+    await page.waitForTimeout(300);
+  }
 
   const stroke = await page.evaluate(() => {
     const at = (id) => {
