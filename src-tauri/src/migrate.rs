@@ -217,7 +217,7 @@ fn map_of(asked: &BTreeMap<String, String>, zones: &[String], target: Target) ->
 
 /// The templates a collection reads replies with.
 fn engine(app: Option<&tauri::AppHandle>, templates: Option<&Path>) -> std::sync::Arc<corelens_catalog::textfsm::Engine> {
-    let dir = templates.map(Path::to_path_buf).or_else(|| app.and_then(|a| crate::collection::templates_dir(a).ok())).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc"));
+    let dir = templates.map(Path::to_path_buf).or_else(|| app.and_then(|a| crate::collection::templates_dir(a).ok())).or_else(|| crate::collection::repo_root().map(|r| r.join("resources/templates/ntc"))).unwrap_or_default();
     std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(dir))
 }
 
