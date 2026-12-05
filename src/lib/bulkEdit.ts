@@ -189,7 +189,9 @@ export function resizedAboutCentre(n: TopoNode, want: Size, mode: NodeStyleMode,
   const clamp = (v: number, lo: number) => Math.round(Math.min(MAX_SHAPE_SIZE, Math.max(lo, v)));
   let width = clamp(want.width, min.width);
   let height = clamp(want.height, min.height);
-  if (keepsSquare(n, mode)) height = width = clamp(want.width, min.width);
+  // A symbol takes the square that fits in the size asked for: given a
+  // wide shape's size, one as wide as it would be far taller than it.
+  if (keepsSquare(n, mode)) height = width = clamp(Math.min(want.width, want.height), min.width);
   const was = sizeOfNode(n);
   if (Math.round(was.width) === width && Math.round(was.height) === height) return null;
   const step = grid && Number.isFinite(grid) && grid > 0 ? grid : 0;

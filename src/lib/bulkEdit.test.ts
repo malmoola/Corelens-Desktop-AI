@@ -212,6 +212,15 @@ describe('resizing a selection', () => {
     expect(changed.map((n) => [n.width, n.height])).toEqual([[300, 60], [300, 60], [300, 80]]);
   });
 
+  it('makes a symbol the square that fits in a wider shape’s size, not one as wide as it', () => {
+    const glyph = sized(device('g', { deviceType: 'router' }), 76, 76);
+    const matched = planResize([glyph], { kind: 'match', to: { width: 300, height: 80 } }, 'glyph').changed[0]!;
+    expect([matched.width, matched.height]).toEqual([80, 80]);
+    const fromNote = sampleStyle(sized(note('n'), 300, 80))!;
+    const pasted = planPasteStyle([glyph], fromNote, true, 'glyph').changed[0]!;
+    expect([pasted.width, pasted.height]).toEqual([80, 80]);
+  });
+
   it('leaves a locked shape alone and counts it', () => {
     const { changed, skipped } = planResize([card('a'), card('b', { locked: true })], { kind: 'set', width: 300 }, 'card');
     expect(changed.map((n) => n.id)).toEqual(['a']);
