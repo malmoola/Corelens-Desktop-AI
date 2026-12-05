@@ -2468,6 +2468,44 @@ mod workspace_key_tests {
         assert!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().is_empty(), "a deleted workspace's lines go with it");
     }
 
+    /// A project moved to another workspace takes its log with it: the
+    /// lines of its uses of its old workspace's login are its own history,
+    /// so clearing the old workspace's log from one of its projects leaves
+    /// them, and that log no longer lists them. Deleting the old workspace
+    /// still takes every line of its logins.
+    #[test]
+    fn clearing_a_workspaces_log_leaves_a_project_that_moved_out() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, a, b) = customers(&conn);
+        let pkg: db::ProjectPackage = serde_json::from_value(serde_json::json!({
+            "meta": { "id": "pa2", "name": "pa2", "customer": "", "created_at": 1, "updated_at": 1 },
+            "document_version": 1,
+            "document": {}
+        }))
+        .unwrap();
+        db::save_project_into(&conn, &pkg, None, Some(&a)).unwrap();
+        let state = state_over(conn, Some(key), "pa");
+        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.50");
+        super::note_use(&state, Some("pa2"), "id-a-shared", "Crawl", "192.0.2.51");
+        {
+            let conn = state.db.lock().unwrap();
+            crate::workspaces::move_project(&conn, "pa2", &b).unwrap();
+            let listed: Vec<String> = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().into_iter().map(|r| r.target).collect();
+            assert_eq!(listed, ["192.0.2.50"], "A's log no longer lists a project now in B");
+            db::clear_workspace_credential_use(&conn, &a).unwrap();
+            assert!(db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().is_empty());
+            assert!(db::list_credential_use(&conn, "pa", None, 10).unwrap().is_empty(), "A's own project's line is cleared");
+            assert_eq!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().len(), 1, "the moved project's own log keeps its line");
+        }
+        let data = std::env::temp_dir().join(format!("cl-use-log-moved-{}", std::process::id()));
+        let conn = state.db.lock().unwrap();
+        crate::workspaces::delete(&conn, &data, &a).unwrap();
+        let left: i64 = conn.query_row("SELECT count(*) FROM credential_use WHERE workspace_id = ?1", [&a], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "deleting A takes every line of its logins");
+    }
+
     /// A workspace's login used where none of its projects is open is
     /// recorded in the application's chain, naming the workspace. Deleting
     /// the workspace erases those bodies too: the device it was used on and

@@ -1779,25 +1779,43 @@ pub fn list_credential_use(conn: &Connection, project: &str, credential_id: Opti
     rows.collect()
 }
 
+/// The lines of a workspace's log: uses of its logins, except those of a
+/// project that has since moved to another workspace, which are that
+/// project's own history and go with it. A line of no project, or of a
+/// project no longer stored, stays the workspace's.
+const IN_WORKSPACE_LOG: &str = "workspace_id = ?3 AND (project_id = '' OR project_id NOT IN (SELECT id FROM projects WHERE workspace_id <> ?3))";
+
 /// One workspace's log, newest first: every use of its logins, from any of
-/// its projects or from none. A project's own logins are never in it.
+/// its projects or from none. A project's own logins are never in it, nor
+/// the lines of a project that has moved to another workspace.
 pub fn list_workspace_credential_use(conn: &Connection, workspace: &str, credential_id: Option<&str>, limit: i64) -> rusqlite::Result<Vec<CredentialUseRow>> {
     if workspace.is_empty() {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT credential_id, label, purpose, target, first_ms, last_ms, uses FROM credential_use
-          WHERE workspace_id = ?3 AND (?1 IS NULL OR credential_id = ?1) ORDER BY last_ms DESC LIMIT ?2",
-    )?;
+          WHERE {IN_WORKSPACE_LOG} AND (?1 IS NULL OR credential_id = ?1) ORDER BY last_ms DESC LIMIT ?2"
+    ))?;
     let rows = stmt.query_map(params![credential_id, limit, workspace], |r| {
         Ok(CredentialUseRow { credential_id: r.get(0)?, label: r.get(1)?, purpose: r.get(2)?, target: r.get(3)?, first_ms: r.get(4)?, last_ms: r.get(5)?, uses: r.get(6)? })
     })?;
     rows.collect()
 }
 
-/// Clears one workspace's log: every line of a use of its logins, from
-/// whichever project, so they leave that project's log too.
+/// Clears one workspace's log: every line it lists, from whichever of its
+/// projects, so they leave that project's log too. A project that has
+/// moved to another workspace keeps its lines: clearing is done from a
+/// project of this workspace, never into another customer's.
 pub fn clear_workspace_credential_use(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    if workspace.is_empty() {
+        return Ok(0);
+    }
+    conn.execute(&format!("DELETE FROM credential_use WHERE {}", IN_WORKSPACE_LOG.replace("?3", "?1")), params![workspace])
+}
+
+/// Every line of a use of a workspace's logins, wherever its project is
+/// now, as the workspace is deleted.
+pub fn forget_workspace_credential_use(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
     if workspace.is_empty() {
         return Ok(0);
     }

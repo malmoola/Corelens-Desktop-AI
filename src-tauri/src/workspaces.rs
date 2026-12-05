@@ -234,8 +234,8 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
     crate::folder_access::forget(&tx, id, None).map_err(err)?;
     crate::db::delete_workspace_credentials(&tx, id).map_err(err)?;
     // The use log's lines of its logins, from whichever project they were
-    // used in.
-    crate::db::clear_workspace_credential_use(&tx, id).map_err(err)?;
+    // used in, one since moved to another workspace included.
+    crate::db::forget_workspace_credential_use(&tx, id).map_err(err)?;
     // And the application chain's records of its logins' uses made where
     // none of its projects was open: their bodies erased, the hashes kept.
     crate::mcp::ledger::forget_workspace(&tx, id, crate::db::now_ms()).map_err(err)?;
