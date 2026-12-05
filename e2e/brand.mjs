@@ -13,7 +13,7 @@ page.on("pageerror", (e) => errors.push(e.message));
 await page.addInitScript((p) => {
   localStorage.setItem("livetopo.projects.v1", JSON.stringify({ [p.meta.id]: p }));
 }, pkg);
-await page.goto("http://localhost:5173/", { waitUntil: "networkidle" });
+await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
 await page.waitForTimeout(800);
 if (out) await page.screenshot({ path: `${out}/brand-launcher.png` });
 await page.locator(".cv-project-open").first().click();

@@ -18,7 +18,7 @@ page.on("pageerror", (e) => errors.push(e.message));
 await page.addInitScript((p) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
 }, pkg);
-await page.goto("http://localhost:5173/", { waitUntil: "networkidle" });
+await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
 await page.locator(".cv-project-open").first().click();
 await page.waitForSelector(".react-flow__node", { timeout: 15000 });
 await page.waitForTimeout(1200);
