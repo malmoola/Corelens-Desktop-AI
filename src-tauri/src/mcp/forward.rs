@@ -8,13 +8,22 @@
 //! chain is never forwarded: it names other projects and workspaces, which
 //! are not this server's business.
 //!
-//! **Each record once, with its hash.** A cursor (`sent_seq`, `sent_hash`)
-//! says which record was sent last. Turning forwarding on sets it to the
-//! chain's head, so the server receives every record written after that and
-//! nothing before. The cursor moves only after a record was handed to the
+//! **Each record with its hash.** A cursor (`sent_seq`, `sent_hash`) says
+//! which record was sent last. Turning forwarding on sets it to the chain's
+//! head, so the server receives every record written after that and nothing
+//! before. The cursor moves only after a record was handed to the
 //! connection, and only while the forwarding it was sent under is still the
 //! one that is on: turning it off, or on again, makes a new generation, and
 //! a send that raced with that does not move the new cursor.
+//!
+//! **Turning it off stops the next record.** Just before each record is
+//! written, under a gate that turning off takes too, the row and the record
+//! are read again: if forwarding was turned off or on again meanwhile (say
+//! while a slow connection was being opened), nothing is written and the
+//! connection is dropped, and a body erased meanwhile goes as erased.
+//! Turning off waits only for a message already being written, at most the
+//! write timeout. The connection itself is closed by the worker on its next
+//! pass.
 //!
 //! **The ledger is the queue.** Records are never copied anywhere to wait:
 //! while the server cannot be reached, the cursor stays where it is and the
@@ -31,13 +40,21 @@
 //! longer than the transport's limit is left out, its hashes kept, and an
 //! erased body is sent as erased. The host name field is left empty.
 //!
-//! **What TCP cannot promise.** Before each record the connection is
-//! checked; a server that closed it is noticed and the record waits for a
-//! new connection. A link cut without a word (a cable pulled, a firewall
-//! dropping the session) can lose what was in flight; each message carries
-//! its number and the hash before it, so the server sees the gap, and an
-//! export of the ledger fills it. UDP has no acknowledgement at all: a
-//! record sent while nothing listens is lost, and the setting says so.
+//! **What TCP cannot promise.** Syslog over TCP and TLS has no
+//! acknowledgement: a record counts as sent once the connection took it,
+//! which says nothing of whether the server read it. Before each record,
+//! and on each pass, the connection is checked. A server that closed it
+//! after reading everything (a FIN) is noticed and the next record waits
+//! for a new connection. A server that went away with records unread (an
+//! ordinary restart of a busy collector) resets it, and so does a failed
+//! write: then every record sent over that connection is sent again over
+//! the next one, so the server may receive a record twice and tells by its
+//! number and hash. What stays possible is a record written in the instant
+//! the server closes, or over a link cut without a word (a cable pulled, a
+//! firewall dropping the session): each message carries its number and the
+//! hash before it, so the server sees the gap, and an export of the ledger
+//! fills it. UDP has no acknowledgement at all: a record sent while nothing
+//! listens is lost, and the setting says so.
 //!
 //! **TLS verifies the server.** Its certificate is checked against the
 //! system's trusted certificates, plus the CA certificate the person may
@@ -541,33 +558,42 @@ impl Link {
     }
 
     /// Whether the server still holds the connection: a syslog server
-    /// sends nothing, so a read that would block means it is there, and
-    /// the end of the stream or an error means it is gone.
-    fn alive(&mut self) -> bool {
+    /// sends nothing, so a read that would block means it is there. The end
+    /// of the stream means it closed it after reading what it was sent; a
+    /// reset, or an error, means what it was sent may not have been read.
+    fn health(&mut self) -> Health {
         let mut byte = [0u8; 1];
         let (sock, outcome) = match self {
-            Link::Udp(_) => return true,
+            Link::Udp(_) => return Health::Open,
             Link::Tcp(s) => {
                 if s.set_nonblocking(true).is_err() {
-                    return false;
+                    return Health::Broken;
                 }
                 let r = s.peek(&mut byte);
                 (s as &TcpStream, r)
             }
             Link::Tls(t) => {
                 if t.sock.set_nonblocking(true).is_err() {
-                    return false;
+                    return Health::Broken;
                 }
                 let r = t.read(&mut byte);
                 (&t.sock, r)
             }
         };
-        let alive = match outcome {
-            Ok(0) => false,
-            Ok(_) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+        // A reset that came after the end of the stream is kept as the
+        // socket's error, not returned by the read.
+        let ended = || if matches!(sock.take_error(), Ok(None)) { Health::Closed } else { Health::Broken };
+        let health = match outcome {
+            Ok(0) => ended(),
+            Ok(_) => Health::Open,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Health::Open,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => ended(),
+            Err(_) => Health::Broken,
         };
-        alive && sock.set_nonblocking(false).is_ok()
+        if health == Health::Open && sock.set_nonblocking(false).is_err() {
+            return Health::Broken;
+        }
+        health
     }
 
     fn send(&mut self, message: &[u8]) -> std::io::Result<()> {
@@ -591,15 +617,54 @@ impl Link {
     }
 }
 
-/// The connections the worker holds, one per project, each under the
-/// generation it was opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Health {
+    Open,
+    /// The server closed it after reading what it was sent.
+    Closed,
+    /// Reset, or failed: what was sent over it may not have been read.
+    Broken,
+}
+
+/// A connection, the generation it was opened for, and the cursor before
+/// the first record sent over it: where sending starts again if the
+/// server resets it. None over UDP, which promises nothing.
+struct Open {
+    generation: i64,
+    link: Link,
+    first: Option<(i64, String)>,
+}
+
+/// The connections the worker holds, one per project.
 #[derive(Default)]
-pub struct Links(HashMap<String, (i64, Link)>);
+pub struct Links(HashMap<String, Open>);
 
 impl Links {
     fn drop_all_but(&mut self, keep: &[(String, i64)]) {
-        self.0.retain(|p, (g, _)| keep.iter().any(|(k, kg)| k == p && kg == g));
+        self.0.retain(|p, o| keep.iter().any(|(k, kg)| k == p && *kg == o.generation));
     }
+}
+
+/// Per project: held while a record is checked and written, and while
+/// forwarding is turned off, so that once turning off returns nothing more
+/// is written.
+fn gate(project_id: &str) -> Arc<Mutex<()>> {
+    static GATES: std::sync::OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
+    let mut gates = GATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    gates.entry(project_id.to_string()).or_default().clone()
+}
+
+/// The cursor goes back to before the first record sent over a connection
+/// the server reset, so those records are sent again; only under the same
+/// generation, and never forward.
+fn send_again_from(state: &AppState, project_id: &str, generation: i64, (seq, hash): &(i64, String)) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+    conn.execute(
+        "UPDATE syslog_forward SET sent_seq = ?1, sent_hash = ?2 WHERE project_id = ?3 AND generation = ?4 AND enabled = 1 AND sent_seq > ?1",
+        params![seq, hash, project_id, generation],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 fn failed(state: &AppState, project_id: &str, generation: i64, why: &str) -> String {
@@ -613,36 +678,68 @@ fn failed(state: &AppState, project_id: &str, generation: i64, why: &str) -> Str
 }
 
 /// Sends a project's records from its cursor on, up to a batch, while
-/// forwarding stays on: what is on is read again before each record, so
-/// turning it off stops the next one. Returns how many were sent; an error
-/// says why it stopped, and is kept for the page.
+/// forwarding stays on: what is on, and the record, are read again just
+/// before each record is written, so turning it off stops the next one.
+/// Returns how many were sent; an error says why it stopped, and is kept
+/// for the page.
 pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usize, String> {
     let chain = ledger::project_chain(project_id);
     let mut sent = 0;
     while sent < BATCH {
-        let (c, record) = {
+        let c = {
             let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
-            let Some(c) = config(&conn, project_id).map_err(db_err)?.filter(|c| c.enabled) else {
-                links.0.remove(project_id);
-                return Ok(sent);
-            };
-            let record = next_record(&conn, &chain, c.sent_seq).map_err(db_err)?;
-            (c, record)
+            config(&conn, project_id).map_err(db_err)?.filter(|c| c.enabled)
         };
-        let Some(record) = record else { return Ok(sent) };
-        let reusable = match links.0.get_mut(project_id) {
-            Some((g, link)) => *g == c.generation && link.alive(),
-            None => false,
-        };
-        if !reusable {
+        let Some(c) = c else {
             links.0.remove(project_id);
-            let link = Link::open(&c.destination).map_err(|e| failed(state, project_id, c.generation, &e))?;
-            links.0.insert(project_id.to_string(), (c.generation, link));
+            return Ok(sent);
+        };
+        if let Some(open) = links.0.get_mut(project_id) {
+            let health = if open.generation == c.generation { open.link.health() } else { Health::Closed };
+            if health != Health::Open {
+                let gone = links.0.remove(project_id);
+                if let Some(first) = gone.filter(|o| health == Health::Broken && o.generation == c.generation).and_then(|o| o.first) {
+                    send_again_from(state, project_id, c.generation, &first)?;
+                    continue;
+                }
+            }
         }
-        let Some((_, link)) = links.0.get_mut(project_id) else { return Ok(sent) };
-        if let Err(e) = link.send(&message(&record, c.destination.transport.limit())) {
-            links.0.remove(project_id);
+        let next = {
+            let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+            next_record(&conn, &chain, c.sent_seq).map_err(db_err)?
+        };
+        if next.is_none() {
+            return Ok(sent);
+        }
+        if !links.0.contains_key(project_id) {
+            let link = Link::open(&c.destination).map_err(|e| failed(state, project_id, c.generation, &e))?;
+            links.0.insert(project_id.to_string(), Open { generation: c.generation, link, first: None });
+        }
+        let gate = gate(project_id);
+        let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+        // Opening the connection can take seconds: read the row and the
+        // record again, so a turning off, on again or an erasure meanwhile
+        // is honoured.
+        let record = {
+            let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+            match config(&conn, project_id).map_err(db_err)? {
+                Some(now) if now.enabled && now.generation == c.generation && now.sent_seq == c.sent_seq => next_record(&conn, &chain, c.sent_seq).map_err(db_err)?,
+                _ => None,
+            }
+        };
+        let Some(record) = record else {
+            // Changed meanwhile: the next turn reads what is on now.
+            continue;
+        };
+        let Some(open) = links.0.get_mut(project_id) else { continue };
+        if let Err(e) = open.link.send(&message(&record, c.destination.transport.limit())) {
+            if let Some(first) = links.0.remove(project_id).and_then(|o| o.first) {
+                send_again_from(state, project_id, c.generation, &first)?;
+            }
             return Err(failed(state, project_id, c.generation, &format!("Sending to {}:{} failed: {e}", c.destination.host, c.destination.port)));
+        }
+        if c.destination.transport != Transport::Udp && open.first.is_none() {
+            open.first = Some((record.seq - 1, record.prev_hash.clone()));
         }
         let moved = {
             let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
@@ -654,7 +751,6 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
             .map_err(db_err)?
         };
         if moved == 0 {
-            // Turned off, or on again, while it was being sent.
             links.0.remove(project_id);
             return Ok(sent);
         }
@@ -691,7 +787,8 @@ fn wait() {
 
 /// The worker: sends each project's records while its forwarding is on,
 /// waits longer between attempts while its server cannot be reached, and
-/// closes a connection as soon as its forwarding is turned off.
+/// closes a connection on its first pass after its forwarding is turned
+/// off.
 pub fn start(app: AppHandle) {
     let spawned = std::thread::Builder::new().name("ledger-forward".into()).spawn(move || {
         let mut links = Links::default();
@@ -767,6 +864,8 @@ pub fn set(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>
             ledger::note_logged(state, &none, Some(project_id), ON_KIND, ledger::ENGINEER, body);
         }
     } else {
+        let gate = gate(project_id);
+        let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
         let (was_on, before) = {
             let conn = state.db.lock().map_err(db_err)?;
             let before = status(&conn, project_id).map_err(db_err)?;

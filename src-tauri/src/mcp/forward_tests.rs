@@ -58,6 +58,12 @@ struct Server {
 
 impl Server {
     fn start(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>) -> Server {
+        Server::start_slow(port, tls, got, Duration::ZERO)
+    }
+
+    /// A server that waits `delay` after accepting a connection before it
+    /// answers on it: over TLS, before the handshake.
+    fn start_slow(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>, delay: Duration) -> Server {
         let deadline = Instant::now() + Duration::from_secs(10);
         let listener = loop {
             match TcpListener::bind(("127.0.0.1", port)) {
@@ -76,6 +82,7 @@ impl Server {
                 match listener.accept() {
                     Ok((sock, _)) => {
                         *c.lock().unwrap() += 1;
+                        std::thread::sleep(delay);
                         sock.set_nonblocking(false).unwrap();
                         sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
                         match &t {
@@ -487,4 +494,85 @@ fn nothing_is_dialled_while_it_is_off() {
     assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
     assert!(listener.accept().is_err(), "no connection was made");
     assert!(enabled_projects(&state.db.lock().unwrap()).unwrap().is_empty());
+}
+
+/// Forwarding turned off while the connection is still being opened: once
+/// it is open, nothing is written on it, the record of turning it on
+/// included.
+#[test]
+fn turning_it_off_while_the_connection_opens_sends_nothing() {
+    let state = state();
+    let (ca, tls) = authority("Example syslog CA");
+    let server = Server::start_slow(0, Some(tls), Default::default(), Duration::from_millis(800));
+    turn_on_to(&state, server.port, "tls", Some(&ca));
+    std::thread::scope(|s| {
+        let pumping = s.spawn(|| {
+            let mut links = Links::default();
+            let sent = pump(&state, P, &mut links);
+            (sent, links.0.is_empty())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let off = set(&state, P, false, None, None, None, None).unwrap();
+        assert!(!off.enabled, "{off:?}");
+        let (sent, closed) = pumping.join().unwrap();
+        assert_eq!(sent.unwrap(), 0);
+        assert!(closed, "the connection is closed");
+    });
+    assert!(server.wait_for(1).is_empty(), "nothing reaches the server after turning it off");
+}
+
+/// A body erased while the connection is still being opened goes as
+/// erased: the record is read again just before it is written.
+#[test]
+fn a_body_erased_while_the_connection_opens_goes_as_erased() {
+    let state = state();
+    let (ca, tls) = authority("Example syslog CA");
+    let server = Server::start_slow(0, Some(tls), Default::default(), Duration::from_millis(800));
+    turn_on_to(&state, server.port, "tls", Some(&ca));
+    let first = head_seq(&state);
+    std::thread::scope(|s| {
+        let pumping = s.spawn(|| pump(&state, P, &mut Links::default()));
+        std::thread::sleep(Duration::from_millis(300));
+        {
+            let conn = state.db.lock().unwrap();
+            ledger::erase(&conn, &ledger::project_chain(P), first, first, "held a secret", 5, "test").unwrap();
+        }
+        assert_eq!(pumping.join().unwrap().unwrap(), 2, "the record, and the record of erasing it");
+    });
+    let got = server.wait_for(2);
+    let r = &got.iter().find(|g| g.record["seq"] == first).unwrap().record;
+    assert_eq!(r["erased"], "held a secret", "{r}");
+    assert!(r.get("body").is_none(), "{r}");
+}
+
+/// A server that stops without reading what it was sent resets the
+/// connection; what was sent over it is sent again to the server that
+/// comes back, so nothing is lost. A record may arrive twice, with its
+/// number and hash to tell.
+#[test]
+fn records_a_server_reset_unread_are_sent_again() {
+    let state = state();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let start = head_seq(&state);
+    turn_on_to(&state, port, "tcp", None);
+    for n in 1..=5 {
+        note(&state, n);
+    }
+    let mut links = Links::default();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 6);
+    // Accepted and never read: closing it now resets the connection.
+    let (held, _) = listener.accept().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    drop(held);
+    drop(listener);
+    let server = Server::start(port, None, Default::default());
+    std::thread::sleep(Duration::from_millis(100));
+    pump(&state, P, &mut links).unwrap();
+    let got = server.wait_for(6);
+    let mut arrived = seqs(&got);
+    arrived.dedup();
+    assert_eq!(arrived, (start + 1..=start + 6).collect::<Vec<_>>(), "every record reaches the server that came back");
+    let s = status_of(&state);
+    assert_eq!((s.sent_seq, s.pending), (start + 6, 0), "{s:?}");
 }

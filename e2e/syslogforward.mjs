@@ -111,6 +111,8 @@ await part.locator('[data-field="forward-transport"]').selectOption("tcp");
 await page.waitForTimeout(100);
 check("TCP warns it is unencrypted, without the UDP warning",
   /unencrypted/.test(await part.locator('[data-hint="forward-plain"]').innerText()) && !/is lost/.test(await part.locator('[data-hint="forward-plain"]').innerText()));
+check("over TCP the page says a reset connection is sent again and a record may arrive twice",
+  /sent again/.test(await part.locator('[data-hint="forward-delivery"]').innerText()) && /twice/.test(await part.locator('[data-hint="forward-delivery"]').innerText()));
 await part.locator('[data-field="forward-transport"]').selectOption("tls");
 
 // ------------------------------------------------- turning it on

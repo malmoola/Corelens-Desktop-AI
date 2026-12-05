@@ -113,6 +113,7 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
           {transport === 'udp' && <> {t('forward.udpWarning')}</>}
         </p>
       )}
+      {transport !== 'udp' && <p className="cv-help" data-hint="forward-delivery">{t('forward.streamNote')}</p>}
       <div className="cv-row">
         {on ? (
           <button type="button" className="cv-btn cv-btn-small" data-action="forward-off" disabled={busy} onClick={() => void turn(false)}>{t('forward.turnOff')}</button>
