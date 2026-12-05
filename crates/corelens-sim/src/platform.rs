@@ -12,6 +12,7 @@ use serde::Deserialize;
 mod aoscx;
 pub(crate) mod aoss;
 mod iosxr;
+mod s300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +33,8 @@ pub enum Platform {
     Aoss,
     /// IOS XR, Cisco's service-provider routers (`platform/iosxr.rs`).
     CiscoIosxr,
+    /// The Cisco 300 series managed switches (`platform/s300.rs`).
+    CiscoS300,
 }
 
 /// Where in the CLI a session is.
@@ -60,6 +63,7 @@ impl Platform {
             (Aoscx, mode) => aoscx::prompt(host, mode),
             (Aoss, mode) => aoss::prompt(host, mode),
             (CiscoIosxr, mode) => iosxr::prompt(host, mode),
+            (CiscoS300, mode) => s300::prompt(host, mode),
         }
     }
 
@@ -77,6 +81,7 @@ impl Platform {
             Aoscx => aoscx::unknown(command),
             Aoss => aoss::unknown(command),
             CiscoIosxr => iosxr::unknown(),
+            CiscoS300 => s300::unknown(),
         }
     }
 
@@ -96,12 +101,13 @@ impl Platform {
             Aoscx => aoscx::is_session_command(&c),
             Aoss => aoss::is_session_command(&c),
             CiscoIosxr => iosxr::is_session_command(&c),
+            CiscoS300 => s300::is_session_command(&c),
         }
     }
 
     /// The command that asks to be privileged, where there is one.
     pub fn escalates(self, command: &str) -> bool {
-        if matches!(self, Platform::Aoscx | Platform::Aoss) {
+        if matches!(self, Platform::Aoscx | Platform::Aoss | Platform::CiscoS300) {
             return command.trim() == "enable";
         }
         matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
@@ -120,6 +126,7 @@ impl Platform {
             Platform::Aoscx => aoscx::enters_config(c),
             Platform::Aoss => aoss::enters_config(c),
             Platform::CiscoIosxr => iosxr::enters_config(c),
+            Platform::CiscoS300 => s300::enters_config(c),
         }
     }
 
@@ -150,6 +157,7 @@ impl Platform {
             (Aoscx, words) => aoscx::sets_paging(words, self.page_length()),
             (Aoss, words) => aoss::sets_paging(words, self.page_length()),
             (CiscoIosxr, words) => iosxr::sets_paging(words),
+            (CiscoS300, words) => s300::sets_paging(words, self.page_length()),
             _ => None,
         }
     }
@@ -172,6 +180,7 @@ impl Platform {
             Aoscx => aoscx::MORE.into(),
             Aoss => aoss::MORE.into(),
             CiscoIosxr => iosxr::MORE.into(),
+            CiscoS300 => s300::MORE.into(),
         }
     }
 
@@ -184,7 +193,7 @@ impl Platform {
         match self {
             CiscoIos | AristaEos | CiscoIosxr => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
+            CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 => format!("\r{}\r", " ".repeat(width)),
             Aoscx => aoscx::WIPE.into(),
             Aoss => aoss::WIPE.into(),
         }

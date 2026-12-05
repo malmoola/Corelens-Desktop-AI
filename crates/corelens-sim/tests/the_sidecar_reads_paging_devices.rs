@@ -169,13 +169,15 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             chosen.insert(key, one);
         }
     }
-    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
         let probe = match net.devices[0].spec.platform {
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
             Platform::Aoss => "show system",
+            // Its `show version` is three lines, shorter than a page.
+            Platform::CiscoS300 => "show system",
             _ => "show version",
         };
         let name = net.devices[0].spec.name.clone();
@@ -183,7 +185,7 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
         assert!(plain_sim.paged().is_empty(), "{platform} {name}: paged with no pager set");
         let mut locked = net.clone();
         locked.devices[0].spec.page_lines = Some(4);
-        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page"].map(String::from));
+        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page", "terminal datadump"].map(String::from));
         let (paged, sim) = recognise(&location, &locked, probe).await;
         assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
         assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");

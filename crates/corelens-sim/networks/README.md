@@ -39,7 +39,7 @@ devices:
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
                            # fortios, panos, arista_eos, junos, aoscx,
-                           # aoss, cisco_iosxr
+                           # aoss, cisco_iosxr, cisco_s300
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport
@@ -93,6 +93,7 @@ the key is pressed:
 | cisco_ios, arista_eos, cisco_iosxr | ` --More-- ` | backspaces over it | `terminal length 0` |
 | cisco_nxos | `--More--` in reverse video | an erase-line code | `terminal length 0` |
 | cisco_asa, cisco_ftd | `<--- More --->` | spaces between carriage returns | `terminal pager 0` |
+| cisco_s300 | `More: <space>,  Quit: q or CTRL+Z, One line: <return> ` | spaces between carriage returns | `terminal datadump` |
 | fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
@@ -139,6 +140,7 @@ its vendor's CLI guides and nothing else (each platform's module in
 | aoscx | CX-CORE-1, an AOS-CX 6300M | `CX-CORE-1#` | `Invalid input: <word>` |
 | aoss | SW-ACC-1, an ArubaOS-Switch 2930F | `SW-ACC-1# ` | `Invalid input: <word>` |
 | cisco_iosxr | XR-PE-1, an ASR 9006 | `RP/0/RSP0/CPU0:XR-PE-1#` | `% Invalid input detected at '^' marker.` |
+| cisco_s300 | SG-ACC-2, an SG300-28 | `SG-ACC-2>`, `SG-ACC-2#` after `enable` | `% Unrecognized command` |
 
 Their agreement says the two engines read the same text the same way; it
 is no evidence about the hardware, and each catalog's session stays

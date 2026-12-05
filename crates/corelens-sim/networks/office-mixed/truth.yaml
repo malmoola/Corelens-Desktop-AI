@@ -5,3 +5,4 @@
 # are not listed.
 cables:
   - [CX-CORE-1, 1/1/2, SW-ACC-1, "49"]
+  - [CX-CORE-1, 1/1/3, SG-ACC-2, gi1/1/28]

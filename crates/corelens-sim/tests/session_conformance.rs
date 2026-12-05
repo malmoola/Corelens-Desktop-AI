@@ -92,6 +92,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "aoscx" => Platform::Aoscx,
         "aoss" => Platform::Aoss,
         "cisco_iosxr" => Platform::CiscoIosxr,
+        "cisco_s300" => Platform::CiscoS300,
         _ => return None,
     })
 }
@@ -109,6 +110,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::Aoscx => "aoscx",
         Platform::Aoss => "aoss",
         Platform::CiscoIosxr => "cisco_iosxr",
+        Platform::CiscoS300 => "cisco_s300",
     }
 }
 

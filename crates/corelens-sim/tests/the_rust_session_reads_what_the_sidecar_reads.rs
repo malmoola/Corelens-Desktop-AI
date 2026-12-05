@@ -118,7 +118,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss, Platform::CiscoIosxr];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss, Platform::CiscoIosxr, Platform::CiscoS300];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -173,7 +173,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -191,6 +191,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             "Aoscx" => "aoscx",
             "Aoss" => "aoss",
             "CiscoIosxr" => "cisco_iosxr",
+            "CiscoS300" => "cisco_s300",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
@@ -223,12 +224,14 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
             Platform::Aoss => "show system",
+            // Its `show version` is three lines, shorter than a page.
+            Platform::CiscoS300 => "show system",
             _ => "show version",
         };
         let (plain, _) = recognise(rust.start().await.unwrap(), net, probe).await;
         let mut locked = net.clone();
         locked.devices[0].spec.page_lines = Some(4);
-        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page"].map(String::from));
+        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page", "terminal datadump"].map(String::from));
         let (paged, sim) = recognise(rust.start().await.unwrap(), &locked, probe).await;
         if plain.lines().count() > 4 {
             assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");

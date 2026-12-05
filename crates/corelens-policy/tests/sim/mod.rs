@@ -34,6 +34,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Aoscx => "aoscx",
         Aoss => "aoss",
         CiscoIosxr => "cisco_iosxr",
+        CiscoS300 => "cisco_s300",
     }
 }
 

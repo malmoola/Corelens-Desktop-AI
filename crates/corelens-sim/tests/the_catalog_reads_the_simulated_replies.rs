@@ -319,6 +319,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Aoscx => "aoscx",
         Aoss => "aoss",
         CiscoIosxr => "cisco_iosxr",
+        CiscoS300 => "cisco_s300",
     }
 }
 
@@ -343,6 +344,9 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
     ("XR-PE-1", "cisco_iosxr", "show bgp summary"),
     ("XR-PE-1", "cisco_iosxr", "show bgp vrf all summary"),
     ("XR-PE-1", "cisco_iosxr", "show bgp vpnv4 unicast summary"),
+    // ntc-templates' 300-series switchport template reads one port; the
+    // catalog asks for every port, one block after another.
+    ("SG-ACC-2", "cisco_s300", "show interfaces switchport"),
 ];
 
 #[test]
@@ -639,7 +643,7 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         // XR-PE-1 is named after its inventory's first module: IOS XR's
         // `show version` has no hostname, and the inventory's NAME column
         // is read as one.
-        ("office-mixed", 2, 1, 1, 0, 0, 0),
+        ("office-mixed", 3, 2, 2, 0, 0, 0),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed"] {

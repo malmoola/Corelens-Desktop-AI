@@ -54,3 +54,8 @@ devices:
     mgmt: 10.61.0.1
     platform: cisco_iosxr
     aliases: {"show run": "show running-config"}
+  - name: SG-ACC-2
+    address: 127.61.1.5
+    mgmt: 10.61.0.5
+    platform: cisco_s300
+    privileged: false

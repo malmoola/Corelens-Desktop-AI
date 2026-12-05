@@ -130,3 +130,24 @@ fn iosxr_names_its_route_processor_and_pages_as_ios_does() {
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\nRP/0/RSP0/CPU0:SW-1#"));
     assert!(said(&mut c, "configure\n").ends_with("RP/0/RSP0/CPU0:SW-1(config)#"));
 }
+
+/// The Cisco 300 series: `enable` asks for its password, `terminal length`
+/// is a word it does not know, and `terminal datadump` stops its line of
+/// keys, which spaces between carriage returns take off.
+#[test]
+fn the_300_series_pages_until_datadump_and_knows_no_terminal_length() {
+    let (mut c, _) = console(device("cisco_s300", false, &[]));
+    assert_eq!(c.prompt(), "SW-1>");
+    assert!(said(&mut c, "enable\n").ends_with("Password: "));
+    assert!(said(&mut c, "not-a-real-enable\n").ends_with("SW-1#"));
+
+    let mut c = paging("cisco_s300", 2);
+    assert!(said(&mut c, "terminal length 0\n").contains("% Unrecognized command"));
+    let marker = "More: <space>,  Quit: q or CTRL+Z, One line: <return> ";
+    assert!(said(&mut c, "show long\n").ends_with(&format!("line 2\r\n{marker}")));
+    let next = said(&mut c, " ");
+    assert!(next.starts_with(&format!("\r{}\rline 3", " ".repeat(marker.len()))), "{next:?}");
+    said(&mut c, "q");
+    said(&mut c, "terminal datadump\n");
+    assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1#"));
+}

@@ -68,6 +68,7 @@ impl Campus {
             Platform::Aoscx => "aoscx",
             Platform::Aoss => "aoss",
             Platform::CiscoIosxr => "cisco_iosxr",
+            Platform::CiscoS300 => "cisco_s300",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }
