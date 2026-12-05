@@ -20,6 +20,12 @@ const link = (id: string, source: string, target: string, over: Partial<ElkLink>
 const runInProcess = async (graph: ElkGraphNode) =>
   (await new ELK().layout(JSON.parse(JSON.stringify(graph)) as never)) as unknown as ElkGraphNode;
 
+// ELK is a large compiled library, run here in-process: the first layout in
+// this file loads and compiles it, which took two seconds on a busy machine,
+// and some tests run several layouts. Each test that lays out gets a
+// minute, a guard against a hang only.
+const RUNS_ELK = { timeout: 60_000 };
+
 async function layOut(input: ElkLayoutInput) {
   const { graph } = buildElkGraph(input);
   const { plan, placed, crossings, layerCrossings, reordered } = await elkArrangement(input, runInProcess);
@@ -144,7 +150,7 @@ describe('the graph handed to ELK', () => {
   });
 });
 
-describe('the layout ELK returns', () => {
+describe('the layout ELK returns', RUNS_ELK, () => {
   it('reads top-down by tier, each tier on one line', async () => {
     const { placed } = await layOut(campus());
     const y = (id: string) => placed.moved.get(id)!.y;
@@ -266,7 +272,7 @@ function meshed(distribution: number, access: number, pairs: [number, number][])
 const crossingsAfter = (input: ElkLayoutInput, moved: Map<string, { x: number; y: number }>) =>
   countCrossings(input.devices.map((d) => ({ id: d.id, width: d.width, height: d.height, ...(moved.get(d.id) ?? { x: d.x, y: d.y }) })), input.links);
 
-describe('crossings, against Arrange by layer', () => {
+describe('crossings, against Arrange by layer', RUNS_ELK, () => {
   const byLayer = (input: ElkLayoutInput) => crossingsAfter(input, hierarchicalLayout(input.devices, input.links).moved);
 
   it('crosses no more links than Arrange by layer on meshed campuses where ELK alone crossed more', async () => {

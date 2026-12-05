@@ -64,7 +64,13 @@ function heldEngine() {
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-describe('the layered (ELK) layout', () => {
+// ELK is a large compiled library, run here in-process through the store:
+// the first layout in this file loads and compiles it, which took nearly
+// three seconds on a busy machine. Each test gets a minute, a guard against
+// a hang only.
+const RUNS_ELK = { timeout: 60_000 };
+
+describe('the layered (ELK) layout', RUNS_ELK, () => {
   it('moves the devices top-down by tier as one undo step', async () => {
     scattered();
     const before = where();
@@ -239,7 +245,7 @@ const overlap = (a: { position: { x: number; y: number }; width?: number; height
   a.position.x < b.position.x + (b.width ?? 76) && b.position.x < a.position.x + (a.width ?? 76) &&
   a.position.y < b.position.y + (b.height ?? 76) && b.position.y < a.position.y + (a.height ?? 76);
 
-describe('the layered (ELK) layout and what stays put', () => {
+describe('the layered (ELK) layout and what stays put', RUNS_ELK, () => {
   it('places nothing inside a locked section, so nothing joins it', async () => {
     page(
       [
@@ -307,7 +313,7 @@ const select = (...ids: string[]) =>
     doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: p.nodes.map((x) => ({ ...x, selected: ids.includes(x.id) })) } : p)) },
   }));
 
-describe('the layered (ELK) layout of a selection', () => {
+describe('the layered (ELK) layout of a selection', RUNS_ELK, () => {
   it('puts nothing on a device outside the selection', async () => {
     page(
       [
