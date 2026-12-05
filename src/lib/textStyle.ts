@@ -48,6 +48,11 @@ export function fontStack(font: TextFont | undefined): string | undefined {
   return isTextFont(font) ? FONT_STACK[font] : undefined;
 }
 
+/** The size a note's text is made at. A note always carries a size, so
+ *  an export treats this one as the note's default and leaves the file's
+ *  own default in its place, as it did before a note's text was styled. */
+export const NOTE_DEFAULT_SIZE = 13;
+
 /** The face name a Visio file carries for a chosen face. */
 export function visioFace(font: TextFont | undefined): string | undefined {
   return isTextFont(font) ? VISIO_FACE[font] : undefined;

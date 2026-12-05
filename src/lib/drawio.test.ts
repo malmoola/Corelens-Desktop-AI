@@ -91,3 +91,22 @@ describe('a styled name in draw.io', () => {
     expect(cell.style).toContain('fontSize=20;');
   });
 });
+
+describe('a note in draw.io', () => {
+  const noteOf = (data: Record<string, unknown>) =>
+    ({ id: 'm', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { title: 'Window', body: '', variant: 'plain', fontSize: 13, locked: false, ...data } }) as unknown as TopoNode;
+  const styleOf = (n: TopoNode) => parse(drawioFile([{ name: 'P', nodes: [n], edges: [] }], new Date(0))).all('mxCell').find((c) => c.value === 'Window')!.style!;
+
+  it('carries its face, size and colour, plain or sticky', () => {
+    for (const variant of ['plain', 'sticky']) {
+      const style = styleOf(noteOf({ variant, font: 'serif', fontSize: 20, textColor: '#112233' }));
+      expect(style).toContain('fontFamily=Times New Roman;');
+      expect(style).toContain('fontSize=20;');
+      expect(style).toContain('fontColor=#112233;');
+    }
+  });
+
+  it('leaves a note at the size every note is made at to draw.io’s default', () => {
+    expect(styleOf(noteOf({}))).not.toMatch(/font(Size|Family|Color)=/);
+  });
+});

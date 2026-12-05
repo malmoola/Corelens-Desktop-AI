@@ -9,7 +9,7 @@
  * their bends kept, and ports written the way the draw.io and Visio readers
  * both split them back out: `Gi0/1 <> Gi0/2`.
  */
-import { visioFace } from './textStyle';
+import { NOTE_DEFAULT_SIZE, visioFace, type TextStyle } from './textStyle';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData } from '../types/domain';
 import { noteBlocks, plainLine } from './noteMarkdown';
@@ -70,17 +70,21 @@ const BASIC: Partial<Record<DeviceType, string>> = {
 
 const STENCIL_STYLE = 'verticalLabelPosition=bottom;verticalAlign=top;labelPosition=center;align=center;html=1;outlineConnect=0;fillColor=#CCCCCC;strokeColor=#6881B3;gradientColor=none;strokeWidth=2;aspect=fixed;';
 
-function styleFor(d: DeviceNodeData): string {
-  const basic = BASIC[d.deviceType];
-  if (basic) return basic;
-  const stencil = STENCIL[d.deviceType];
-  const label = d.labelStyle;
-  const font = [
+/** A text style as draw.io's style keys: only what it sets. */
+function fontKeys(label: Pick<TextStyle, 'bold' | 'italic' | 'size' | 'color' | 'font'> | undefined): string {
+  return [
     label?.bold || label?.italic ? `fontStyle=${(label.bold ? 1 : 0) + (label.italic ? 2 : 0)};` : '',
     label?.size ? `fontSize=${Math.round(label.size)};` : '',
     label?.color && /^#[0-9a-f]{3,8}$/i.test(label.color) ? `fontColor=${label.color};` : '',
     visioFace(label?.font) ? `fontFamily=${visioFace(label?.font)};` : '',
   ].join('');
+}
+
+function styleFor(d: DeviceNodeData): string {
+  const basic = BASIC[d.deviceType];
+  if (basic) return basic;
+  const stencil = STENCIL[d.deviceType];
+  const font = fontKeys(d.labelStyle);
   return stencil ? `${STENCIL_STYLE}shape=mxgraph.networks.${stencil};${font}` : `rounded=1;whiteSpace=wrap;html=1;${font}`;
 }
 
@@ -108,7 +112,10 @@ function pageModel(page: DrawioPage, used: Set<string>): string {
     if (n.type === 'note') {
       const d = n.data as NoteNodeData;
       const text = [d.title, ...noteBlocks(d.body ?? '').map((b) => plainLine(b).text)].filter(Boolean).join('\n');
-      const style = d.variant === 'sticky' ? 'shape=note;whiteSpace=wrap;html=0;align=left;verticalAlign=top;spacing=8;fillColor=#fff2cc;strokeColor=#d6b656;' : 'text;html=0;whiteSpace=wrap;align=left;verticalAlign=top;';
+      // Its face, size and colour; the size every note is made at is left
+      // to draw.io's default, as it always was.
+      const font = fontKeys({ font: d.font, size: d.fontSize === NOTE_DEFAULT_SIZE ? undefined : d.fontSize, color: d.textColor });
+      const style = (d.variant === 'sticky' ? 'shape=note;whiteSpace=wrap;html=0;align=left;verticalAlign=top;spacing=8;fillColor=#fff2cc;strokeColor=#d6b656;' : 'text;html=0;whiteSpace=wrap;align=left;verticalAlign=top;') + font;
       cells.push(`<mxCell id="${id(n.id)}" value="${esc(text)}" style="${style}" parent="${layer}" vertex="1">${geometry}</mxCell>`);
       nodes.add(n.id);
       continue;

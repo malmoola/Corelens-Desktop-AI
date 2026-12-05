@@ -261,6 +261,11 @@ describe('a styled name in Visio', () => {
     expect(shapes.find((x) => x.id === 'b')!.font).toBeUndefined();
   });
 
+  it('leaves a note drawn at the size every note is made at to the drawing’s default, as it always was', () => {
+    const memo = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { body: 'Window', variant: 'plain', fontSize: 13, locked: false } } as TopoNode;
+    expect(visioExport('Lab', [pageOf([memo], [])]).pages[0]!.notes![0]!.font).toBeUndefined();
+  });
+
   it('sends a note in its face', () => {
     const memo = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { body: 'Window', variant: 'plain', fontSize: 16, font: 'mono', textColor: '#aa0000', locked: false } } as TopoNode;
     expect(visioExport('Lab', [pageOf([memo], [])]).pages[0]!.notes![0]!.font).toEqual({ face: 'Consolas', size: 16, color: '#aa0000' });

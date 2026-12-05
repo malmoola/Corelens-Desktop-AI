@@ -30,7 +30,7 @@ import { effectivePage } from './pageRect';
 import { printedPage } from './printedPage';
 import { vendorSafeNodes } from './thirdPartyArt';
 import { deviceColor } from '../theme';
-import { safeColour, safeSize, visioFace } from './textStyle';
+import { NOTE_DEFAULT_SIZE, safeColour, safeSize, visioFace } from './textStyle';
 import type { TextFont } from '../types/domain';
 
 /** `VisioDatum` in `src-tauri/src/visio.rs`. */
@@ -302,7 +302,9 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
     if (n.type === 'note') {
       const d = n.data as NoteNodeData;
       const text = [d.title, ...noteBlocks(d.body ?? '').map((b) => plainLine(b).text)].filter(Boolean).join('\n');
-      const font = visioFont({ font: d.font, size: d.fontSize, color: d.textColor });
+      // The size every note is made at is left to the drawing's default,
+      // so a note nobody restyled is written as it always was.
+      const font = visioFont({ font: d.font, size: d.fontSize === NOTE_DEFAULT_SIZE ? undefined : d.fontSize, color: d.textColor });
       notes.push({ text, ...box, ...(font ? { font } : {}) });
       continue;
     }

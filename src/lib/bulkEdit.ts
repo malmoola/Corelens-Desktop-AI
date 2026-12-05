@@ -12,7 +12,7 @@
  */
 import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType, type NoteNodeData, type TextFont } from '../types/domain';
 import type { TopoNode } from '../state/store';
-import { isTextFont, MAX_TEXT_SIZE, MIN_TEXT_SIZE, safeColour, type TextAlign, type TextStyle } from './textStyle';
+import { isTextFont, MAX_TEXT_SIZE, MIN_TEXT_SIZE, NOTE_DEFAULT_SIZE, safeColour, type TextAlign, type TextStyle } from './textStyle';
 
 export type Shared<T> = { kind: 'same'; value: T } | { kind: 'mixed' } | { kind: 'none' };
 
@@ -264,7 +264,6 @@ export interface TextPatch {
 
 const NOTE_MIN_SIZE = 9;
 const NOTE_MAX_SIZE = 40;
-const NOTE_DEFAULT_SIZE = 13;
 
 function clampSize(v: number, lo: number, hi: number): number {
   return Math.round(Math.min(hi, Math.max(lo, v)));
