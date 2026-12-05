@@ -223,7 +223,7 @@ fn issue(flags: &Flags, today: Date) -> Result<String, String> {
         licence.seats,
         licence.issued,
         licence.expiry,
-        if licence.features.is_empty() { "(none)".to_string() } else { licence.features.join(", ") },
+        if licence.features.is_empty() { "none named (the licence covers the whole app)".to_string() } else { licence.features.join(", ") },
         public_key_text(&public),
         if matches {
             ", the key this build of Corelens checks against."
