@@ -704,11 +704,12 @@ fn intent_cited(conn: &Connection, run: &str, e: &corelens_intent::Evaluated, wi
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for c in cites {
         assert_eq!(c.run, run, "{}: {c:?}", e.id);
-        assert!(names.entry(c.name.clone()).or_insert_with(|| ids_of(conn, run, &c.name)).contains(&c.device), "{}: {} is not {}'s id in {run}: {c:?}", e.id, c.device, c.name);
+        let name = c.name.clone().unwrap_or_else(|| panic!("{}: no device name: {c:?}", e.id));
+        assert!(names.entry(name.clone()).or_insert_with(|| ids_of(conn, run, &name)).contains(&c.device), "{}: {} is not {name}'s id in {run}: {c:?}", e.id, c.device);
         let command = c.command.as_deref().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| panic!("{}: no command: {c:?}", e.id));
         let seq = c.seq.unwrap_or_else(|| panic!("{}: no log line: {c:?}", e.id));
         let at = c.at.unwrap_or_else(|| panic!("{}: no time: {c:?}", e.id));
-        let line = logs.entry(c.device.clone()).or_insert_with(|| cdb::list_log(conn, run, Some(&c.device)).unwrap()).iter().find(|l| l.seq == seq).cloned().unwrap_or_else(|| panic!("{}: {} has no log line {seq} in {run}", e.id, c.name));
+        let line = logs.entry(c.device.clone()).or_insert_with(|| cdb::list_log(conn, run, Some(&c.device)).unwrap()).iter().find(|l| l.seq == seq).cloned().unwrap_or_else(|| panic!("{}: {name} has no log line {seq} in {run}", e.id));
         assert_eq!((line.cmd.as_str(), line.status.as_str()), (command, "ok"), "{}: {c:?}", e.id);
         match imported {
             Some(t) => assert_eq!((c.at_kind, at), (corelens_intent::AtKind::Import, t), "{}: {c:?}", e.id),
@@ -717,7 +718,8 @@ fn intent_cited(conn: &Connection, run: &str, e: &corelens_intent::Evaluated, wi
                 assert!(window.contains(&at), "{}: {c:?}", e.id);
             }
         }
-        let handle = c.handle.clone().unwrap_or_else(|| panic!("{}: no handle: {c:?}", e.id));
+        let handle = c.handle.clone();
+        assert!(!handle.is_empty(), "{}: no handle: {c:?}", e.id);
         handles.insert(handle, (c.device.clone(), c.command.clone(), c.seq, c.at));
     }
 }
@@ -1335,7 +1337,7 @@ fn a_panos_rule_naming_objects_is_decided_and_an_unresolved_one_is_undetermined(
     assert!(e.verdict.is_pass(), "{e:#?}");
     let mut handles = BTreeMap::new();
     intent_cited(&conn, &run, &e, T_PA..T_PA + 2_000, None, &mut handles);
-    assert!(e.verdict.cites().iter().any(|c| c.name == "PA-EDGE-1"), "{e:#?}");
+    assert!(e.verdict.cites().iter().any(|c| c.name.as_deref() == Some("PA-EDGE-1")), "{e:#?}");
 
     // The group no longer defined: undecided, and never allowed.
     for (to, port) in [("172.20.60.10", 8443), ("172.20.60.25", 2222), ("172.20.60.50", 8443)] {
