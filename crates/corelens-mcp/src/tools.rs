@@ -693,7 +693,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "write_report",
         title: "Write a report into the project",
-        description: "Writes a Markdown report into the open project's reports folder, under a name Corelens chooses; returns where and a summary. asbuilt: a run's inventory, addresses, routes, VLANs, policies. incident: an investigation's commands, times, cited cause, changes, unknowns. migration: firewall's policy for to under map (zone: interface), what did not map, model differences; untested on a device, never sent to one. Every row cites its evidence handles, an empty table says why, and a section that still looks as if it holds a secret is withheld. Built from kept facts only: no device is asked and no model writes it.",
+        description: "Writes a Markdown report, named by Corelens, into the open project's reports folder; returns where and a summary. asbuilt: a run's inventory, addresses, routes, VLANs, policies. incident: an investigation's commands, times, cited cause, changes, unknowns. migration: firewall's policy for to under map (zone: interface), what did not map, model differences; untested on a device, never sent to one. Every row cites its evidence handles, an empty table says why, and a section that still looks as if it holds a secret is withheld. Built from kept facts only: no device is asked and no model writes it.",
         open_world: false,
         changes: false,
         long_running: false,
