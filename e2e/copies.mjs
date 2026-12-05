@@ -88,7 +88,10 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
         return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, seen_at: seen[args.projectId] ?? null, lock: f.endsWith("core-upgrade") ? lock : null });
       }
       if (cmd === "note_kept_seen") { seen[args.projectId] = args.updatedAt; return Promise.resolve(); }
-      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: "unassigned", made: false, madeLocalOnly: false, keptAssistantsOut: false } }) : Promise.reject("missing"); }
+      // The workspace list is not read here (it answers nothing), as when
+      // it failed to load: the backend's answer says the kept project's
+      // workspace, the one it made at least as strict as the copy.
+      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: `w-of-${args.projectId}`, made: false, madeLocalOnly: false, keptAssistantsOut: false } }) : Promise.reject("missing"); }
       if (cmd === "keep_project") {
         const f = folderOf(args.projectId);
         if (!f) return Promise.reject("This project is not kept in a shared folder.");
@@ -151,6 +154,8 @@ check("the question is gone", (await question.count()) === 0);
   const all = await storedProjects();
   const aside = all.find((p) => p.id !== "p-one" && /^Core upgrade \(this computer's copy, /.test(p.name));
   check("this computer's copy is kept as a project of its own", aside?.label === "DRAWN-HERE-1", JSON.stringify(all));
+  const into = (await calls("save_project")).find((a) => a.package.meta.id === aside?.id)?.workspaceId;
+  check("in the workspace the backend says the project is in, not one guessed from the page's list", into === "w-of-p-one", String(into));
   check("the folder's copy is noted as read", (await calls("note_kept_seen")).some((a) => a.projectId === "p-one" && a.updatedAt === NOW + 5000));
   check("and the folder is not written to", (await calls("keep_project")).length === 0);
   check("the status line says what was done", /Opened the shared copy\. This computer's copy is now the project/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")), await st(() => window.__cvStore.getState().statusMessage ?? ""));
@@ -176,6 +181,8 @@ check("this computer's copy opens", (await openId()) === "p-two" && (await first
   const all = await storedProjects();
   const aside = all.find((p) => p.id !== "p-two" && /^Branch refresh \(shared copy, /.test(p.name));
   check("the folder's copy is kept as a project of its own", aside?.label === "FROM-FOLDER-2", JSON.stringify(all));
+  const into = (await calls("save_project")).find((a) => a.package.meta.id === aside?.id)?.workspaceId;
+  check("a stricter shared copy kept aside lands in the workspace the backend made strict, never in Unassigned", into === "w-of-p-two", String(into));
   const kept = (await calls("keep_project")).filter((a) => a.projectId === "p-two");
   check("and the folder is written with the copy chosen, at once", kept.length === 1 && JSON.parse(kept[0].json).document.pages[0].nodes[0].data.label === "DRAWN-HERE-2", `${kept.length} write(s)`);
   check("knowing which copy it replaced", kept[0]?.knownUpdatedAt === NOW + 5000, String(kept[0]?.knownUpdatedAt));

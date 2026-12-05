@@ -1527,14 +1527,14 @@ function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullabl
  * kept as the project, so the backend first makes it at least as strict
  * as the one the copy was kept from.
  */
-async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null }> {
+async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null; workspaceId: string }> {
   const { text, placed } = await ipc.readKeptProject(id);
   const to = get().workspaceTree.workspaces.find((w) => w.id === placed.workspaceId)?.name ?? placed.workspaceId;
   const said = [placed.madeLocalOnly ? t('shared.copy.madeLocalOnly', { to }) : null, placed.keptAssistantsOut ? t('shared.copy.keptAssistantsOut', { to }) : null].filter(Boolean);
   const stricter = said.length ? said.join(' ') : null;
   const shared = JSON.parse(text) as Partial<ProjectPackage>;
   if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
-  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter };
+  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter, workspaceId: placed.workspaceId };
 }
 
 /** Two notices as one status line. */
@@ -1544,14 +1544,20 @@ const andThen = (first: string | null, then: string | null): string | null => (f
  * Keeps a copy that is not going to be the open one as a project of its
  * own, on this machine only, and gives back the name it was kept under.
  * Whichever of two copies is chosen, the work in the other is still there.
+ *
+ * `workspaceId` is the project's workspace as the backend gave it, where
+ * it did: a shared copy's content goes into the workspace the backend made
+ * at least as strict as the copy, never into one guessed from the page's
+ * cached list, which can be stale or, failed to load, empty (and so
+ * Unassigned).
  */
-async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window'): Promise<string> {
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
   if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
   // Beside the project it is a copy of, in its workspace and its folder.
-  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, get().workspaceTree.placement[pkg.meta.id] ?? null);
+  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, workspaceId ?? get().workspaceTree.placement[pkg.meta.id] ?? null);
   const folder = get().folderTree.placement[pkg.meta.id];
   if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
   return meta.name;
@@ -2075,9 +2081,11 @@ export const useStore = create<Store>((set, get) => ({
       // What reading the shared copy made stricter here, said whichever
       // copy opens.
       let stricter: string | null = null;
+      // The project's workspace, as the backend gave it with the copy.
+      let sharedWs: string | undefined;
       if (choice.use !== 'local') {
         try {
-          ({ pkg: shared, stricter } = await readSharedCopy(get, id));
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, id));
         } catch (err) {
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
@@ -2102,11 +2110,11 @@ export const useStore = create<Store>((set, get) => ({
         const by = status?.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
         const answer = await askWhichCopy(set, { id, name: local.meta.name, localAt: local.meta.updatedAt, sharedAt: theirsAt ?? shared.meta.updatedAt, by });
         if (answer === 'shared') {
-          const aside = await keepAside(get, local, 'local');
+          const aside = await keepAside(get, local, 'local', sharedWs);
           await takeShared(shared);
           notice = `Opened the shared copy. This computer's copy is now the project “${aside}”.`;
         } else {
-          const aside = await keepAside(get, shared, 'shared');
+          const aside = await keepAside(get, shared, 'shared', sharedWs);
           keptSeenAt = theirsAt;
           writeFolder = true;
           notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
@@ -2428,8 +2436,9 @@ export const useStore = create<Store>((set, get) => ({
       } else {
         let shared: ProjectPackage;
         let stricter: string | null;
+        let sharedWs: string;
         try {
-          ({ pkg: shared, stricter } = await readSharedCopy(get, meta.id));
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, meta.id));
         } catch (err) {
           await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
@@ -2440,7 +2449,7 @@ export const useStore = create<Store>((set, get) => ({
         if (answer === 'shared') {
           // What is open here is kept as a project of its own, and the
           // folder's copy becomes this project.
-          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local');
+          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local', sharedWs);
           await ipc.saveProject(shared);
           await ipc.noteKeptSeen(meta.id, status.updatedAt).catch(() => undefined);
           clearRecovery(meta.id);
@@ -2449,7 +2458,7 @@ export const useStore = create<Store>((set, get) => ({
           set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, stricter) });
           return dir;
         }
-        const aside = await keepAside(get, shared, 'shared');
+        const aside = await keepAside(get, shared, 'shared', sharedWs);
         keptSeenAt = status.updatedAt;
         set({ statusMessage: andThen(`Kept in the shared folder. The copy that was there is now the project “${aside}”.`, stricter) });
       }
