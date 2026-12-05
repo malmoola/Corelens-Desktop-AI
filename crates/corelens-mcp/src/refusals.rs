@@ -14,9 +14,11 @@
 //! renames the file, so a writer that opens the name afterwards starts a
 //! new file. On Windows a writer's handle does not share deletion, so the
 //! rename fails while a line is being written and the file is left for
-//! the next time. Elsewhere a writer that opened the file before the
-//! rename finds, once it holds the lock, that the name no longer leads to
-//! the file it opened, and opens the name again.
+//! the next time; a writer that opens the name while the rename holds it
+//! is refused for that moment, waits, and opens it again. Elsewhere a
+//! writer that opened the file before the rename finds, once it holds the
+//! lock, that the name no longer leads to the file it opened, and opens
+//! the name again.
 //!
 //! A line that does not end in a line break (a proxy stopped while it
 //! wrote) or that is not an object is skipped and counted.
@@ -82,9 +84,13 @@ pub fn append(dir: &Path, tool: &str, client: Option<&str>, why: &str) -> std::i
 
 fn append_to(path: &Path, tool: &str, client: Option<&str>, why: &str) -> std::io::Result<bool> {
     let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    // A few tries: each a file taken between the open and the lock.
-    for _ in 0..8 {
-        let Some(mut file) = open_for_append(path)? else { continue };
+    // A few tries: each a file taken between the open and the lock, or,
+    // on Windows, a moment while the app was renaming it.
+    for attempt in 0..8u64 {
+        let Some(mut file) = open_for_append(path)? else {
+            std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+            continue;
+        };
         let before = dropped(path, |n| n);
         let mut line = json!({ "atMs": at_ms, "tool": clean(tool), "client": client.map(clean), "why": clean(why) });
         if before > 0 {
@@ -112,7 +118,9 @@ fn open_for_append(path: &Path) -> std::io::Result<Option<File>> {
         create_private_dir(dir)?;
     }
     let mut options = OpenOptions::new();
-    options.append(true).create(true);
+    // Read as well as append: Windows locks a file only through a handle
+    // that may read or write its data, and refuses one that may only append.
+    options.read(true).append(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -127,7 +135,14 @@ fn open_for_append(path: &Path) -> std::io::Result<Option<File>> {
         const FILE_SHARE_WRITE: u32 = 0x2;
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
-    let file = options.open(path)?;
+    let file = match options.open(path) {
+        Ok(file) => file,
+        // The app's rename holds the name open for deletion, which this
+        // handle does not share; the rename is over in a moment.
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     file.lock()?;
     #[cfg(unix)]
     {
@@ -140,6 +155,9 @@ fn open_for_append(path: &Path) -> std::io::Result<Option<File>> {
     }
     Ok(Some(file))
 }
+
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
 
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -243,7 +261,6 @@ fn read(file: &str, bytes: &[u8]) -> Taken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
 
     fn all(dir: &Path) -> Vec<Taken> {
         let mut out = Vec::new();
@@ -291,6 +308,48 @@ mod tests {
         assert_eq!(tools, ["get_device", "list_devices"]);
     }
 
+    /// Windows locks a byte range only through a handle that may read or
+    /// write the file's data, and refuses one opened only to append: the
+    /// file was then made, empty, and every refusal was lost there. The
+    /// handle a refusal is written through can read the file back.
+    #[test]
+    fn the_handle_a_refusal_is_written_through_can_read_and_lock() {
+        use std::io::{Seek, SeekFrom};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1-1.jsonl");
+        assert!(append_to(&path, "list_devices", None, LOCAL_ONLY).unwrap());
+        let mut file = open_for_append(&path).unwrap().unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert!(text.contains("\"list_devices\""), "{text}");
+        drop(file);
+        assert!(append_to(&path, "get_device", None, LOCAL_ONLY).unwrap());
+        let tools: Vec<String> = all(dir.path())[0].refusals.iter().map(|r| r["tool"].as_str().unwrap().to_string()).collect();
+        assert_eq!(tools, ["list_devices", "get_device"]);
+    }
+
+    /// While the app renames a file it holds the name open for deletion,
+    /// and a writer's open, which does not share deletion, is refused as
+    /// a sharing violation for that moment. The writer waits it out.
+    #[cfg(windows)]
+    #[test]
+    fn a_refusal_written_while_the_file_is_renamed_waits_for_the_rename() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1-1.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let renaming = OpenOptions::new().access_mode(DELETE).share_mode(0x7).open(&path).unwrap();
+        let held = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(renaming);
+        });
+        assert!(append_to(&path, "list_devices", None, LOCAL_ONLY).unwrap());
+        held.join().unwrap();
+        assert_eq!(all(dir.path())[0].refusals.len(), 1);
+    }
+
     #[test]
     fn a_full_file_counts_what_did_not_fit_and_says_so_next() {
         let dir = tempfile::tempdir().unwrap();
@@ -314,23 +373,22 @@ mod tests {
         let root = dir.path().to_path_buf();
         const WRITERS: usize = 4;
         const EACH: usize = 200;
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let writers: Vec<_> = (0..WRITERS)
             .map(|w| {
-                let (root, done) = (root.clone(), done.clone());
+                let root = root.clone();
                 std::thread::spawn(move || {
                     let path = root.join(format!("{w}-1.jsonl"));
                     for i in 0..EACH {
                         assert!(append_to(&path, &format!("t{w}-{i}"), None, LOCAL_ONLY).unwrap());
                     }
-                    done.fetch_add(1, Ordering::SeqCst);
                 })
             })
             .collect();
         let mut seen: Vec<String> = Vec::new();
         let mut skipped = 0;
         loop {
-            let finished = done.load(Ordering::SeqCst) == WRITERS;
+            // A writer that failed has finished too, and its join says why.
+            let finished = writers.iter().all(|w| w.is_finished());
             take(&root, |t| {
                 seen.extend(t.refusals.iter().map(|r| r["tool"].as_str().unwrap().to_string()));
                 skipped += t.skipped;
