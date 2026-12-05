@@ -268,44 +268,34 @@ describe('the layered (ELK) layout and what stays put', RUNS_ELK, () => {
     expect(standing()).toEqual(before);
   });
 
-  // Fifty-five full layouts, one after another through the store: well past
-  // the default time for one test on a busy machine.
-  it('keeps each section whole and apart from the others whatever a kept device is in the way of', async () => {
-    const failures: string[] = [];
-    for (let px = -600; px <= 1400; px += 200) {
-      for (const py of [-200, 0, 150, 300, 450]) {
-        page(
-          [
-            dev('core', 0, 0, 'core-switch', { locked: true }),
-            dev('core2', 200, 0, 'core-switch'),
-            zone('A', 0, 300, 500, 200),
-            dev('a1', 40, 340, 'access-switch'),
-            dev('a2', 180, 340, 'access-switch'),
-            dev('a3', 320, 340, 'access-switch'),
-            zone('B', 600, 300, 400, 200),
-            dev('b1', 640, 340, 'access-switch'),
-            dev('b2', 800, 340, 'access-switch'),
-            dev('p', px, py, 'access-switch', { placedBy: 'hand' }),
-          ],
-          ['a1', 'a2', 'a3', 'b1', 'b2', 'p'].flatMap((d) => [link(`x${d}`, 'core', d), link(`y${d}`, 'core2', d)]),
-        );
-        const before = standing();
-        const r = await useStore.getState().elkLayout();
-        if (r.outcome !== 'done') {
-          failures.push(`p at ${px},${py}: ${r.outcome}`);
-          continue;
-        }
-        const after = standing();
-        for (const id of Object.keys(before)) {
-          if (JSON.stringify(after[id]) !== JSON.stringify(before[id])) failures.push(`p at ${px},${py}: ${id} stood in ${before[id]} and now in ${after[id]}`);
-        }
-        const [a, b] = ['A', 'B'].map((id) => nodes().find((n) => n.id === id)!);
-        if (overlap(a!, b!)) failures.push(`p at ${px},${py}: sections overlap`);
-        expect(where().p).toEqual({ x: px, y: py });
-      }
-    }
-    expect(failures).toEqual([]);
-  }, 30_000);
+  // Fifty-five places for the kept device, each laid out as a test of its
+  // own: one layout each, where one test laying out all of them took up to
+  // three-quarters of its own time limit on a busy machine.
+  const keptAt = Array.from({ length: 11 }, (_, i) => -600 + i * 200).flatMap((px) => [-200, 0, 150, 300, 450].map((py) => [px, py] as const));
+  it.each(keptAt)('keeps each section whole and apart from the others whatever a kept device is in the way of: kept device at %i,%i', async (px, py) => {
+    page(
+      [
+        dev('core', 0, 0, 'core-switch', { locked: true }),
+        dev('core2', 200, 0, 'core-switch'),
+        zone('A', 0, 300, 500, 200),
+        dev('a1', 40, 340, 'access-switch'),
+        dev('a2', 180, 340, 'access-switch'),
+        dev('a3', 320, 340, 'access-switch'),
+        zone('B', 600, 300, 400, 200),
+        dev('b1', 640, 340, 'access-switch'),
+        dev('b2', 800, 340, 'access-switch'),
+        dev('p', px, py, 'access-switch', { placedBy: 'hand' }),
+      ],
+      ['a1', 'a2', 'a3', 'b1', 'b2', 'p'].flatMap((d) => [link(`x${d}`, 'core', d), link(`y${d}`, 'core2', d)]),
+    );
+    const before = standing();
+    const r = await useStore.getState().elkLayout();
+    expect(r.outcome).toBe('done');
+    expect(standing()).toEqual(before);
+    const [a, b] = ['A', 'B'].map((id) => nodes().find((n) => n.id === id)!);
+    expect(overlap(a!, b!), 'sections overlap').toBe(false);
+    expect(where().p).toEqual({ x: px, y: py });
+  });
 });
 
 const select = (...ids: string[]) =>

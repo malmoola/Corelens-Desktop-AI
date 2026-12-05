@@ -323,25 +323,25 @@ describe('crossings, against Arrange by layer', RUNS_ELK, () => {
     expect(graph.layoutOptions!['elk.layered.crossingMinimization.strategy']).toBeUndefined();
   });
 
-  it('crosses no more links than Arrange by layer on any of sixty random meshed campuses', async () => {
-    let seed = 7;
-    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-    const worse: string[] = [];
-    for (let n = 0; n < 60; n += 1) {
-      const distribution = 2 + Math.floor(rnd() * 4);
-      const access = 3 + Math.floor(rnd() * 10);
-      const pairs: [number, number][] = [];
-      for (let a = 0; a < access; a += 1) {
-        const d = Math.floor(rnd() * distribution);
-        pairs.push([d, a]);
-        if (rnd() < 0.5) pairs.push([(d + 1 + Math.floor(rnd() * (distribution - 1))) % distribution, a]);
-      }
-      const input = meshed(distribution, access, pairs);
-      const { placed } = await layOut(input);
-      const elk = crossingsAfter(input, placed.moved);
-      const layer = byLayer(input);
-      if (elk > layer) worse.push(`case ${n}: ELK ${elk}, Arrange by layer ${layer}`);
+  // Sixty random meshed campuses from one seed, the same sixty every run,
+  // each laid out as a test of its own: one test laying out all sixty took
+  // a third of its own time limit on a busy machine.
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const randomCampuses = Array.from({ length: 60 }, (_, n) => {
+    const distribution = 2 + Math.floor(rnd() * 4);
+    const access = 3 + Math.floor(rnd() * 10);
+    const pairs: [number, number][] = [];
+    for (let a = 0; a < access; a += 1) {
+      const d = Math.floor(rnd() * distribution);
+      pairs.push([d, a]);
+      if (rnd() < 0.5) pairs.push([(d + 1 + Math.floor(rnd() * (distribution - 1))) % distribution, a]);
     }
-    expect(worse).toEqual([]);
-  }, 60_000);
+    return { n, distribution, access, pairs };
+  });
+  it.each(randomCampuses)('crosses no more links than Arrange by layer on any of sixty random meshed campuses: case $n', async ({ distribution, access, pairs }) => {
+    const input = meshed(distribution, access, pairs);
+    const { placed } = await layOut(input);
+    expect(crossingsAfter(input, placed.moved)).toBeLessThanOrEqual(byLayer(input));
+  });
 });
