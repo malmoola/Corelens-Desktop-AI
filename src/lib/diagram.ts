@@ -39,7 +39,7 @@ import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
 import { linkPath } from './linkPath';
-import { type LinkLayout, layoutLinks } from './linkLayout';
+import { CLOUD_PATH, type LinkLayout, layoutLinks, outlineOf } from './linkLayout';
 import { alignedX, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
 import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
@@ -474,7 +474,13 @@ function nodeMarkup(
   if (d.deviceType === 'circle') {
     box = `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1.5"/>`;
   } else if (d.deviceType === 'diamond') {
-    const pts = `${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}`;
+    // The node's box turned a quarter of a right angle about its centre, as
+    // the canvas draws it — and as links meet it.
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const r = Math.SQRT1_2;
+    const turned = (u: number, v: number) => `${round2(cx + (u - v) * r)},${round2(cy + (u + v) * r)}`;
+    const pts = [turned(-w / 2, -h / 2), turned(w / 2, -h / 2), turned(w / 2, h / 2), turned(-w / 2, h / 2)].join(' ');
     box = `<polygon points="${pts}" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1.5"/>`;
   } else if (d.deviceType === 'cloud') {
     // Drawn in a 200x100 box and stretched, exactly as the node does it — a
@@ -483,9 +489,7 @@ function nodeMarkup(
     const sy = h / 100;
     box =
       `<g transform="translate(${x},${y}) scale(${sx},${sy})">` +
-      `<path d="M46,88 C22,88 8,74 10,58 C12,44 26,36 38,39 C43,17 63,6 84,11 ` +
-      `C99,15 109,26 112,39 C126,29 148,32 157,47 C176,46 192,58 189,73 ` +
-      `C187,84 174,88 160,88 Z" fill="${esc(bg)}" stroke="${esc(border)}" ` +
+      `<path d="${CLOUD_PATH}" fill="${esc(bg)}" stroke="${esc(border)}" ` +
       `stroke-width="1.5" vector-effect="non-scaling-stroke"/></g>`;
   } else if (isText) {
     box = '';
@@ -583,10 +587,16 @@ function labelBackground(
 
 /** The page's link layout for an export: one pass per set of nodes, shared
  *  by every link drawn from it. */
-const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; layout: Map<string, LinkLayout> }>();
-export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card'): Map<string, LinkLayout> {
+const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; outlines: ExportOutlines; layout: Map<string, LinkLayout> }>();
+
+/** What a drawn shape's links meet: the outline drawn for it, as on the
+ *  canvas and in a drawing export, or its box, for a format that draws every
+ *  shape as its box (Visio). */
+export type ExportOutlines = 'drawn' | 'box';
+
+export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card', outlines: ExportOutlines = 'drawn'): Map<string, LinkLayout> {
   const hit = exportLayouts.get(nodes);
-  if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle) return hit.layout;
+  if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle && hit.outlines === outlines) return hit.layout;
   const all = [...nodes.values()];
   const layout = layoutLinks(all, edges, {
     // The ring round the icon the export draws (GLYPH_ICON wide,
@@ -594,15 +604,21 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
     shapeOf: (n) => {
       const { w, h } = sizeOf(n as TopoNode);
       const { x, y } = n.position;
-      return drawnRound(n as TopoNode, nodeStyle)
-        ? { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true }
-        : { x, y, w, h, round: false };
+      if (drawnRound(n as TopoNode, nodeStyle)) {
+        return { x: x + w / 2 - GLYPH_ICON / 2, y: y + GLYPH_ICON_TOP, w: GLYPH_ICON, h: GLYPH_ICON, round: true };
+      }
+      // A circle, a diamond, a rounded box or a cloud is met on the outline
+      // drawn for it, as on the canvas.
+      const outline = n.type === 'device' && outlines === 'drawn' ? outlineOf((n.data as DeviceNodeData).deviceType) : 'box';
+      return { x, y, w, h, round: false, ...(outline === 'box' ? {} : { outline }) };
     },
-    // A hand-placed end is saved against the node's own box.
+    // A hand-placed end is saved against the node's own box, and read as a
+    // bearing from its centre: the glyph is drawn smaller than the box and
+    // nearer its top, and the end leaves it at the angle the canvas has.
     anchorBoxOf: (n) => ({ x: n.position.x, y: n.position.y, ...sizeOf(n as TopoNode) }),
     obstacles: () => obstaclesFor(all),
   });
-  exportLayouts.set(nodes, { edges, nodeStyle, layout });
+  exportLayouts.set(nodes, { edges, nodeStyle, outlines, layout });
   return layout;
 }
 
@@ -611,8 +627,8 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
  *  with, so an exported link meets its devices where the canvas shows it.
  *  `corners` is the run through its corners, ends included, before any
  *  corner is rounded; null for a curve, which only its path describes. */
-export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[]) {
-  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle).get(e.id);
+export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[], outlines: ExportOutlines = 'drawn') {
+  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle, outlines).get(e.id);
   if (!lay) return null;
   const data = (e.data ?? {}) as LinkData;
   const drawn = linkPath(data.pathType, lay, data.waypoints ?? [], data.curvature);
@@ -861,10 +877,15 @@ function renderInColour(input: DiagramInput): string {
     let maxX = -Infinity, maxY = -Infinity;
     for (const n of nodes) {
       const { w, h } = sizeOf(n);
-      minX = Math.min(minX, n.position.x);
-      minY = Math.min(minY, n.position.y);
-      maxX = Math.max(maxX, n.position.x + w);
-      maxY = Math.max(maxY, n.position.y + h);
+      // A diamond is its box turned about its centre, and its tips reach
+      // outside the box: half the box's width and height together, over √2.
+      const reach = n.type === 'device' && (n.data as DeviceNodeData).deviceType === 'diamond' ? ((w + h) / 2) * Math.SQRT1_2 : 0;
+      const cx = n.position.x + w / 2;
+      const cy = n.position.y + h / 2;
+      minX = Math.min(minX, n.position.x, cx - reach);
+      minY = Math.min(minY, n.position.y, cy - reach);
+      maxX = Math.max(maxX, n.position.x + w, cx + reach);
+      maxY = Math.max(maxY, n.position.y + h, cy + reach);
     }
     if (!nodes.length) { minX = 0; minY = 0; maxX = 800; maxY = 600; }
     // Wide enough for the title block's legend (520px) and a

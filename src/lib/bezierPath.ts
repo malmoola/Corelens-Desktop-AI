@@ -17,6 +17,11 @@ export interface BezierInput {
   targetY: number;
   sourcePosition?: Side;
   targetPosition?: Side;
+  /** The way each end leaves, as a unit vector, where it is not square to
+   *  its side — the outward normal of a ring or a slope. Wins over the
+   *  side's own direction. */
+  sourceDir?: { x: number; y: number };
+  targetDir?: { x: number; y: number };
   curvature?: number;
 }
 
@@ -41,15 +46,16 @@ export function bezierPath(input: BezierInput): [string, number, number] {
   const c = input.curvature ?? 0.5;
   const dx = tx - sx;
   const dy = ty - sy;
-  const s = outward(input.sourcePosition, dx, dy);
-  const t = outward(input.targetPosition, -dx, -dy);
+  const s = input.sourceDir ?? outward(input.sourcePosition, dx, dy);
+  const t = input.targetDir ?? outward(input.targetPosition, -dx, -dy);
   // Each control point reaches along its own end's axis, scaled by the span
   // measured on that axis — not the diagonal. On the diagonal the two reaches
   // overshoot each other and the curve doubles back on itself; on the axis,
   // curvature 0.5 puts both controls on the midline, which is exactly the
   // curve React Flow drew before, so nothing already on a diagram moves.
-  const axis = (v: { x: number; y: number }) =>
-    Math.max(1, Math.abs(v.x) > 0 ? Math.abs(dx) : Math.abs(dy));
+  // An end leaving on a slant reaches by the span measured along its own
+  // direction, which is the same thing for a side.
+  const axis = (v: { x: number; y: number }) => Math.max(1, Math.abs(dx * v.x + dy * v.y));
   const c1 = { x: sx + s.x * axis(s) * c, y: sy + s.y * axis(s) * c };
   const c2 = { x: tx + t.x * axis(t) * c, y: ty + t.y * axis(t) * c };
   const round = (n: number) => Math.round(n * 100) / 100;

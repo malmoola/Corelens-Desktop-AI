@@ -67,6 +67,10 @@ export function linkPath(
     targetY: t.y,
     sourcePosition: BEZIER_SIDE[s.side],
     targetPosition: BEZIER_SIDE[t.side],
+    // Round a ring or on a slope a curve leaves along the outline's normal,
+    // not square to the side the end is counted on.
+    ...(s.n ? { sourceDir: s.n } : {}),
+    ...(t.n ? { targetDir: t.n } : {}),
     curvature,
   });
   return { path, labelX, labelY, corners: null };

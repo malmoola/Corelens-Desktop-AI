@@ -179,6 +179,11 @@ const DOCK_GROUPS: { key: 'monitor' | 'discover' | 'paths' | 'ops'; tabs: DockTa
   { key: 'ops', tabs: ['backup', 'ssh', 'console'] },
 ];
 
+/** No query, nothing lit: one array, so a page that changes under an empty
+ *  filter (every edit, every monitoring result) does not touch the canvas's
+ *  highlight. */
+const NOTHING_LIT: string[] = [];
+
 function missedNote(live: ProbeRuntime | undefined): string | null {
   if (!live || live.consecutiveFailures < 1) return null;
   // Only while the count still means something. Past the threshold the device
@@ -422,20 +427,29 @@ export function StatusPanel() {
   // device on the page, as they always did; a field or an exclusion
   // (`status:down`, `-tag:lab`) means the devices the table kept.
   const lit = useMemo(() => {
-    if (!query.trim()) return [];
+    if (!query.trim()) return NOTHING_LIT;
     const plain = terms.every((term) => term.field === null && !term.negated);
     if (plain) return findNodes(docNodes, plainText(terms), 200).map((h) => h.id);
     const onPage = new Set(docNodes.map((n) => n.id));
     return filtered.filter((r) => r.kind === 'node' && onPage.has(r.id)).map((r) => r.id);
   }, [query, terms, docNodes, filtered]);
+  // Typing (or choosing which rows) takes the highlight from whatever holds
+  // it. The matches changing under the same words, on a page switch or an
+  // edit, only bring the filter's own up to date: they take nothing, so a
+  // diagnosis or a traced path put on the map since keeps it.
+  const asked = useRef<string | null>(null);
   useEffect(() => {
     if (!query.trim()) {
+      asked.current = null;
       setHighlight(null);
       return;
     }
-    setHighlight(new Set(lit));
+    const now = `${query}\u0000${problems}`;
+    const refresh = asked.current === now;
+    asked.current = now;
+    setHighlight(new Set(lit), 'filter', { refresh });
     return () => setHighlight(null);
-  }, [query, lit, setHighlight]);
+  }, [query, problems, lit, setHighlight]);
 
   // The table as a tree — site › role › device — once there is something
   // to fold. The branches that will not fit the panel fold first; the one

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyEvent, changeIdOf, costNote, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
+import { applyEvent, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, type ChatItem } from './aiChat';
 import type { AiChatRow } from './ipc';
 
 const row = (message: AiChatRow['message'], id = 1): AiChatRow => ({ id, atMs: 0, provider: 'anthropic', model: 'claude-opus-5-5', usage: { inputTokens: 0, outputTokens: 0 }, message });
@@ -73,5 +73,12 @@ describe('the chat panel', () => {
     expect(deviceContext({ label: 'SW1', addresses: [{ address: '192.0.2.9' }, { address: '192.0.2.10', isPrimary: true }] })).toBe('device SW1 (192.0.2.10)');
     expect(deviceContext({ hostname: 'rtr1.example.test' })).toBe('device rtr1.example.test');
     expect(linkContext('SW1', 'Gi1/0/1', 'RTR1', '')).toBe('link SW1 Gi1/0/1 to RTR1');
+  });
+});
+
+describe('diagnosisIdOf', () => {
+  it("reads the run from a run_diagnostic result's header, and nothing from other text", () => {
+    expect(diagnosisIdOf('# Diagnosis — Example\n\nthe whole project · 2026-01-01 10:00 · run d1a2b3c4\n\n## Summary')).toBe('d1a2b3c4');
+    expect(diagnosisIdOf('no run here')).toBeNull();
   });
 });
