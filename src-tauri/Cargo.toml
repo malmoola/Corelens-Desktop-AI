@@ -63,6 +63,9 @@ resvg = { version = "0.45.1", default-features = false, features = ["raster-imag
 # Already resolved through zip; named directly to open a compressed draw.io
 # page.
 flate2 = "1"
+# A metafile drawn by Windows is kept as a PNG (metafile.rs). A version
+# already in the tree.
+png = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 open = "5"
 roxmltree = "0.20"
@@ -100,6 +103,9 @@ libc = "0.2"
 # The message box a crash shows where a release build has no console. The
 # same version and feature the dialog plugin already uses.
 rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
+# Windows' own metafile player (metafile.rs): a Visio master kept as EMF or
+# WMF is drawn by GDI into a picture. A version already in the tree.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange"] }
 
 [features]
 default = ["custom-protocol", "updater"]

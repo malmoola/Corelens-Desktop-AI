@@ -625,6 +625,7 @@ pub fn convert_visio(path: &Path) -> Result<Vec<String>, String> {
 struct EmbeddedImage {
     master: usize,
     tag: String,
+    href: String,
     ext: &'static str,
     x: f64,
     y: f64,
@@ -646,7 +647,9 @@ fn svg_open_tag(s: &str) -> &str {
 /// the same conversion already done for a standalone EMF file on
 /// disk — then spliced back in as vector content, scaled onto the image's
 /// original box. A picture soffice cannot draw keeps its `<image>` tag,
-/// which stays a blank tile rather than failing the whole stencil.
+/// which stays a blank tile rather than failing the whole stencil. On
+/// Windows each picture is first drawn by Windows itself into a PNG in the
+/// same box (metafile.rs), and only one it cannot draw goes to soffice.
 fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
     let mut found = Vec::new();
     for (master, svg) in svgs.iter().enumerate() {
@@ -673,9 +676,28 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
             ) else {
                 continue;
             };
-            found.push(EmbeddedImage { master, tag: t.to_string(), ext, x, y, width, height, bytes });
+            found.push(EmbeddedImage { master, tag: t.to_string(), href: href.clone(), ext, x, y, width, height, bytes });
         }
     }
+    // Windows draws a metafile itself: each becomes a PNG in the same box,
+    // which every webview draws, and only what it cannot draw is left for
+    // LibreOffice.
+    let mut svgs = svgs;
+    let found: Vec<EmbeddedImage> = found
+        .into_iter()
+        .filter_map(|item| {
+            let (w, h) = crate::metafile::pixel_size(item.width, item.height);
+            match crate::metafile::render_png(&item.bytes, item.ext, w, h) {
+                Some(png) => {
+                    let picture = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+                    let drawn = item.tag.replacen(&item.href, &picture, 1);
+                    svgs[item.master] = svgs[item.master].replacen(&item.tag, &drawn, 1);
+                    None
+                }
+                None => Some(item),
+            }
+        })
+        .collect();
     if found.is_empty() || !soffice_available() {
         return svgs;
     }

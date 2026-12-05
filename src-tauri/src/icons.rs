@@ -2177,6 +2177,66 @@ mod folder_tests {
         assert!(super::picture_svg(b"<svg/>").is_none());
     }
 
+    /// libvisio's own test drawing saved as a stencil: the same package with
+    /// the stencil's content type. With `emf`, its one master is instead a
+    /// picture kept as that Windows metafile, the way vendors' stencils keep
+    /// their artwork.
+    fn stencil_from_blue_box(emf: Option<&[u8]>) -> Vec<u8> {
+        let drawing = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx")).unwrap();
+        let mut src = zip::ZipArchive::new(std::io::Cursor::new(drawing)).unwrap();
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 0..src.len() {
+            let mut e = src.by_index(i).unwrap();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut e, &mut body).unwrap();
+            let name = e.name().unwrap().into_owned();
+            if name == "[Content_Types].xml" {
+                body = String::from_utf8(body).unwrap().replace("application/vnd.ms-visio.drawing.main+xml", "application/vnd.ms-visio.stencil.main+xml").into_bytes();
+            }
+            if emf.is_some() && name == "visio/masters/master1.xml" {
+                let text = String::from_utf8(body).unwrap();
+                let (start, end) = (text.find("<Shapes>").unwrap(), text.find("</Shapes>").unwrap() + "</Shapes>".len());
+                let picture = "<Shapes><Shape ID='5' Type='Foreign' LineStyle='8' FillStyle='8' TextStyle='8'><Cell N='PinX' V='1'/><Cell N='PinY' V='1'/><Cell N='Width' V='1.2'/><Cell N='Height' V='0.6'/><Cell N='LocPinX' V='0.6'/><Cell N='LocPinY' V='0.3'/><Cell N='ImgOffsetX' V='0'/><Cell N='ImgOffsetY' V='0'/><Cell N='ImgWidth' V='1.2'/><Cell N='ImgHeight' V='0.6'/><ForeignData ForeignType='EnhMetaFile'><Rel r:id='rId1'/></ForeignData></Shape></Shapes>";
+                body = format!("{}{picture}{}", &text[..start], &text[end..]).into_bytes();
+            }
+            entries.push((name, body));
+        }
+        if let Some(emf) = emf {
+            entries.push(("visio/masters/_rels/master1.xml.rels".into(), br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.emf"/></Relationships>"#.to_vec()));
+            entries.push(("visio/media/image1.emf".into(), emf.to_vec()));
+        }
+        let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        zip_of(&refs)
+    }
+
+    /// A master kept as a Windows metafile is drawn, not left blank: on
+    /// Windows by Windows itself, as a PNG; elsewhere by LibreOffice where
+    /// it is installed; and where neither drew it, the scan says how many
+    /// icons are blank and what would draw them. Skips without libvisio.
+    #[test]
+    fn a_master_kept_as_a_metafile_is_drawn() {
+        if !crate::shapeconv::libvisio_available() {
+            eprintln!("skipping: libvisio-tools not installed here");
+            return;
+        }
+        let emf = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf")).unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Router Pack.vssx"), stencil_from_blue_box(Some(&emf))).unwrap();
+        let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
+        assert_eq!(lib.icons.len(), 1, "{:?} {:?}", lib.problems, lib.notes);
+        let svg = &lib.icons[0].svg;
+        let blank = svg.contains("data:image/emf");
+        let note = lib.notes.iter().any(|n| matches!(n, super::ScanNote::MetafilePictures { icons: 1, .. }));
+        if cfg!(windows) {
+            assert!(svg.contains("data:image/png;base64,") && !blank, "Windows draws it: {}", &svg[..svg.len().min(300)]);
+            assert!(!note, "nothing is blank, so nothing is said: {:?}", lib.notes);
+        } else if crate::shapeconv::soffice_available() {
+            assert!(!blank, "LibreOffice draws it");
+        } else {
+            assert!(blank && note, "blank, and said: {:?}", lib.notes);
+        }
+    }
+
     /// A Visio stencil inside a vendor's zip converts as a loose one does,
     /// filed under the zip, and the scan says how many stencils made how
     /// many icons. The stencil is libvisio's own test drawing saved as a
@@ -2188,23 +2248,7 @@ mod folder_tests {
             eprintln!("skipping: libvisio-tools not installed here");
             return;
         }
-        let drawing = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx")).unwrap();
-        let stencil = {
-            let mut src = zip::ZipArchive::new(std::io::Cursor::new(drawing)).unwrap();
-            let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-            for i in 0..src.len() {
-                let mut e = src.by_index(i).unwrap();
-                let mut body = Vec::new();
-                std::io::Read::read_to_end(&mut e, &mut body).unwrap();
-                let name = e.name().unwrap().into_owned();
-                if name == "[Content_Types].xml" {
-                    body = String::from_utf8(body).unwrap().replace("application/vnd.ms-visio.drawing.main+xml", "application/vnd.ms-visio.stencil.main+xml").into_bytes();
-                }
-                entries.push((name, body));
-            }
-            let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
-            zip_of(&refs)
-        };
+        let stencil = stencil_from_blue_box(None);
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("Blue Kit.zip"), zip_of(&[("Stencils/Blue Box.vssx", &stencil), ("Stencils/broken.vss", b"not a stencil")])).unwrap();
         let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
