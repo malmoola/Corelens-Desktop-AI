@@ -140,11 +140,11 @@ fn a_palo_alto_rule_written_by_object_names_resolves_through_its_objects() {
     // The objects: every one from the one configuration reply, its kind from the row.
     use corelens_policy::model::ObjectKind;
     for (name, kind) in [("IT-NET", ObjectKind::Address), ("DMZ-SERVERS", ObjectKind::Address), ("SVC-WEB-ADMIN", ObjectKind::Service), ("SVC-DMZ-MGMT", ObjectKind::Service), ("service-smtp", ObjectKind::Service)] {
-        let o = set.objects.get(name).unwrap_or_else(|| panic!("no {name} in {:?}", set.objects.keys()));
+        let o = set.object(kind, name).unwrap_or_else(|| panic!("no {name} in {:?}", set.objects.keys()));
         assert_eq!(o.kind, kind, "{name}");
         assert!(!o.cites.is_empty() && o.cites.iter().all(|c| c.table == "fw_object" && c.command.as_deref() == Some("show config running")), "{name}: {:?}", o.cites);
     }
-    assert_eq!(set.objects["SVC-DMZ-MGMT"].members, vec!["SVC-WEB-ADMIN".to_string(), "SVC-SSH-ALT".to_string()]);
+    assert_eq!(set.object(ObjectKind::Service, "SVC-DMZ-MGMT").unwrap().members, vec!["SVC-WEB-ADMIN".to_string(), "SVC-SSH-ALT".to_string()]);
     // Its source NAT to the egress interface's address names the interface,
     // which is no address object: not an unresolved name.
     let snat = set.nat.iter().find(|n| n.name.as_deref() == Some("trust-internet-snat")).unwrap();
