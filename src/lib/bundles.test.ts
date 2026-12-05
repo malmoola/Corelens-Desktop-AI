@@ -32,6 +32,16 @@ describe('parallel links folded into one', () => {
     expect(foldsOf(three({ sourcePortLabel: 'uplink' }), nodes)).toHaveLength(1);
   });
 
+  it('never folds crawled links on named ports, though their devices were given no port count', () => {
+    // A crawl names the ports at each end and sets no port count.
+    const crawled = [
+      link('1', 'a', 'b', { sourcePortLabel: 'Gi1/0/1', targetPortLabel: 'Gi1/0/1' }),
+      link('2', 'a', 'b', { sourcePortLabel: 'Gi1/0/2', targetPortLabel: 'Gi1/0/2' }),
+      link('3', 'a', 'b', { sourcePortLabel: 'Gi1/0/3', targetPortLabel: 'Gi1/0/3' }),
+    ];
+    expect(foldsOf(crawled, nodes)).toEqual([]);
+  });
+
   it('does not fold links of different kinds together', () => {
     const mixed = [link('1', 'a', 'b'), link('2', 'a', 'b'), link('3', 'a', 'b', { linkKind: 'tunnel' })];
     expect(foldsOf(mixed, nodes)).toEqual([]);

@@ -11,7 +11,8 @@
  * together.
  */
 import { kindOf } from './linkStyle';
-import { portFromLabel, portedOf } from './portPoints';
+import { portCountOf, portFromLabel, portedOf } from './portPoints';
+import { portNumber } from './rackCables';
 import type { DeviceNodeData, HealthStatus, LinkData } from '../types/domain';
 
 /** The fewest parallel links that are folded. */
@@ -51,11 +52,17 @@ function foldKind(e: FoldLink, nodes: ReadonlyMap<string, FoldNode>): string | n
   if (d.sourceAnchor || d.targetAnchor) return null;
   const kind = kindOf(d);
   if (kind === 'bundle') return null;
+  // On a named port: a port the device has, or, on a device given no port
+  // count (as a crawl leaves it), a label that names a port by its number,
+  // which is how a crawl labels the interfaces it found. A label with no
+  // number in it (`uplink`) is only a label.
   const onPort = (nodeId: string, label: string | undefined) => {
-    if (!label) return false;
+    if (!label?.trim()) return false;
     const n = nodes.get(nodeId);
     if (!n || n.type !== 'device') return false;
-    return portFromLabel(portedOf(n.data as DeviceNodeData), label) !== null;
+    const ported = portedOf(n.data as DeviceNodeData);
+    if (portCountOf(ported) === 0) return portNumber(label) !== null;
+    return portFromLabel(ported, label) !== null;
   };
   if (onPort(e.source, d.sourcePortLabel) || onPort(e.target, d.targetPortLabel)) return null;
   return kind;
