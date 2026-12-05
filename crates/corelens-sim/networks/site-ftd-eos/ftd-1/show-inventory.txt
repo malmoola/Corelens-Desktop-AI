@@ -1,0 +1,5 @@
+Name: "Chassis", DESCR: "Cisco Firepower 1120 Threat Defense, 1RU, 8 x 1GE, 4 x SFP"
+PID: FPR-1120            , VID: V07     , SN: FAKEFPR1120A01
+
+Name: "Storage Device 1", DESCR: "Firepower 1120 SSD"
+PID: FPR-1120-SSD        , VID: N/A     , SN: FAKESSDFPR1120

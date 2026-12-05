@@ -59,11 +59,27 @@ whose only routed interface is its management VLAN (a 9800 switching its
 clients centrally) has no adjacency in the simulator that it would have on
 a real network.
 
-`page_lines: N` on a device makes its console stop every N lines at
-`--More--` and wait for a key (space: a page, Enter: a line, `q`: stop), as
-a FortiGate does with its console output at `more`. On FortiOS,
-`config system console` / `set output standard` turns it off, and is kept
-among the configuration lines a session typed.
+`page_lines: N` on a device makes its console stop every N lines at its
+platform's pager marker and wait for a key (space: a page, Enter: a line,
+`q`: stop). Each platform draws its own marker and wipes it its own way:
+IOS's and EOS's ` --More-- ` wiped with backspaces, NX-OS's in reverse
+video, the ASA's and FTD's `<--- More --->`, FortiOS's `--More--`, PAN-OS's
+less `lines 1-24`, Junos's `---(more 40%)---`. The platform's own session
+command turns paging off or sets its length for that session (`terminal
+length`, `terminal pager`, `set cli screen-length`, `set cli pager`). On
+FortiOS only `config system console` / `set output standard` turns it off,
+and is kept among the configuration lines a session typed; an FTD has no
+command for it. `Network::paging_on` and `corelens-sim --paging` make every
+device but a FortiGate page at 24 lines.
+
+## FTD and EOS
+
+`site-ftd-eos` is the one network with an FTD and an Arista switch. The FTD
+(`cisco_ftd`) greets with a bare `>` and answers the ASA's show commands
+from its LINA; the ASA catalog recognises it and opens it with its FTD
+session. The EOS switch (`arista_eos`) answers each catalog command's `|
+json` form from its own file (`show-version-json.txt`) and its text form
+where the catalog reads text.
 
 ## The answer key
 
@@ -223,7 +239,7 @@ The campus has four:
 ## Serving one by hand
 
 ```
-cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --port 2222 [--scenario <name>]
+cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --port 2222 [--scenario <name>] [--paging]
 cargo run -p corelens-sim -- crates/corelens-sim/networks/campus --list
 
 CORELENS_LAB_SSH_PORT=2222 CORELENS_LAB_PASSWORD=not-a-real-password \

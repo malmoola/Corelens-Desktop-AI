@@ -319,15 +319,18 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
     }
 }
 
-/// Commands whose parser still fails on a simulated reply: each an open
-/// fault in a template, not in the network.
-const STILL_FAILING: &[(&str, &str)] = &[];
+/// Commands whose parser still fails on a simulated reply, by device: each
+/// an open fault in a template, not in the network. An FTD's `show version`
+/// puts its model header above LINA's own lines, which ntc-templates' ASA
+/// template refuses, and ntc-templates has no FTD template for it.
+const STILL_FAILING: &[(&str, &str, &str)] = &[("FTD-1", "cisco_asa", "show version")];
 
 #[test]
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
+    let mut read = 0;
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -336,8 +339,11 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
                 let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
                 let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                if d.spec.platform == corelens_sim::platform::Platform::AristaEos {
+                    read += 1;
+                }
                 if let Err(e) = reader.try_rows(&parser, raw) {
-                    if !STILL_FAILING.contains(&(os, c.cmd.as_str())) {
+                    if !STILL_FAILING.contains(&(d.spec.name.as_str(), os, c.cmd.as_str())) {
                         failed.push(format!("{n} {} `{sent}` ({parser}): {}", d.spec.name, e.lines().next().unwrap_or("")));
                     }
                 }
@@ -345,6 +351,7 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+    assert!(read >= 20, "the EOS switch answered only {read} of its catalog's commands");
 }
 
 /// What the sidecar hands back for a step: a JSON reply as one wrapped

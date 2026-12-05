@@ -1,0 +1,23 @@
+{
+  "portChannels": {
+    "Port-Channel1": {
+      "protocol": "lacp",
+      "flags": "U",
+      "activePorts": {
+        "Ethernet1": {
+          "protocol": "lacp",
+          "lacpMode": "active",
+          "weight": 0
+        },
+        "Ethernet2": {
+          "protocol": "lacp",
+          "lacpMode": "active",
+          "weight": 0
+        }
+      },
+      "inactivePorts": {}
+    }
+  },
+  "numberOfChannelsInUse": 1,
+  "numberOfAggregators": 1
+}

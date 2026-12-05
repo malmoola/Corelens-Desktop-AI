@@ -1,0 +1,50 @@
+{
+  "unicastTable": {
+    "tableEntries": [
+      {
+        "vlanId": 10,
+        "macAddress": "0200.0a00.1021",
+        "entryType": "dynamic",
+        "interface": "Port-Channel1",
+        "moves": 1,
+        "lastMove": 1757324600.0
+      },
+      {
+        "vlanId": 10,
+        "macAddress": "0200.0a00.1030",
+        "entryType": "dynamic",
+        "interface": "Ethernet3",
+        "moves": 1,
+        "lastMove": 1757324600.0
+      },
+      {
+        "vlanId": 20,
+        "macAddress": "0200.0a00.2040",
+        "entryType": "dynamic",
+        "interface": "Ethernet4",
+        "moves": 1,
+        "lastMove": 1757324600.0
+      },
+      {
+        "vlanId": 99,
+        "macAddress": "0200.1120.0109",
+        "entryType": "dynamic",
+        "interface": "Port-Channel1",
+        "moves": 1,
+        "lastMove": 1757324600.0
+      },
+      {
+        "vlanId": 99,
+        "macAddress": "0200.9200.0301",
+        "entryType": "dynamic",
+        "interface": "Port-Channel1",
+        "moves": 1,
+        "lastMove": 1757324600.0
+      }
+    ]
+  },
+  "multicastTable": {
+    "tableEntries": []
+  },
+  "disabledMacLearningVlans": []
+}

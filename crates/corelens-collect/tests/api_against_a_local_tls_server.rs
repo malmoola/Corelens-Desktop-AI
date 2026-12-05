@@ -344,6 +344,29 @@ async fn a_collected_ftd_gets_its_fmc_policy_as_steps_and_its_certificate_rememb
     assert!(ios.results.is_empty());
 }
 
+/// A hardware FTD names itself `Cisco Firepower 1120 Threat Defense`, not
+/// `Firepower Threat Defense`; the SSH side opens it as an FTD, and its FMC is
+/// asked just as a virtual one's is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hardware_ftd_gets_its_fmc_policy_too() {
+    use corelens_collect::api::collect_for;
+    use corelens_collect::run::{DeviceRun, Quiet};
+    let s = start("fmc-hw").await;
+    let fmc = format!("127.0.0.1:{}", s.port);
+    let catalogs = corelens_catalog::load_dir(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog")).unwrap();
+    let version = "-------------------[ FTD-1 ]--------------------\nModel                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)\n";
+    let asa = catalogs.iter().find(|c| c.os == "cisco_asa").unwrap();
+    assert_eq!(asa.session_for(version).0, "cisco_ftd", "the SSH side opens it as an FTD");
+    let mut run = DeviceRun { host: "192.0.2.60".into(), os: Some("cisco_asa".into()), version_text: version.into(), prompt: "FTD1>".into(), ..Default::default() };
+    collect_for(&mut run, &catalogs, &login(), Some(&fmc), |_, _| None, &Quiet).await.expect("a first sight to remember");
+    let steps: Vec<&str> = run.results.iter().map(|r| r.step.id.as_str()).collect();
+    assert_eq!(steps, vec!["fmc_access_rules", "fmc_interfaces", "fmc_objects"], "{:?}", run.log);
+    // With no FMC named, the run says why nothing was read.
+    let mut lone = DeviceRun { host: "192.0.2.60".into(), os: Some("cisco_asa".into()), version_text: version.into(), ..Default::default() };
+    assert_eq!(collect_for(&mut lone, &catalogs, &login(), None, |_, _| None, &Quiet).await, None);
+    assert!(lone.log.iter().any(|l| l.contains("no FMC was named")), "{:?}", lone.log);
+}
+
 /// A FortiGate collected over SSH whose admin HTTPS is not on 443 —
 /// the lab's is on 13443. The saved login names the port, and the REST side
 /// is reached there and pinned against it.

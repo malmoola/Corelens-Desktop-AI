@@ -1,8 +1,10 @@
 // Two collection runs compared, table by table: the facts the backend
 // returns beside the device, link and route changes, grouped by device
 // and then table with each column before and after, and the same facts
-// in the Markdown and CSV exports. Stubbed backend. Invented names and
-// documentation addresses.
+// in the Markdown and CSV exports. The run timeline says, on each run's
+// row, which intents changed verdict against the run before it, and opens
+// the intent checks on that run with the change in focus. Stubbed backend.
+// Invented names and documentation addresses.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -17,7 +19,7 @@ const check = (name, ok, detail = "") => {
 const project = {
   meta: { id: "timetravel", name: "Time travel", customer: "", site: "", ticket: "", engineer: "", description: "", createdAt: NOW, updatedAt: NOW, archived: false },
   documentVersion: 1,
-  document: { nodes: [], edges: [], probes: [], canvas: {} },
+  document: { nodes: [], edges: [], probes: [], canvas: {}, assertions: { version: 1, assertions: [{ id: "a-trunk", kind: "trunk_ends_agree" }, { id: "a-duplex", kind: "no_half_duplex", name: "No half duplex" }] } },
 };
 const runs = [
   { id: "col-1", projectId: "timetravel", seed: "192.0.2.10", startedMs: NOW, finishedMs: NOW + 9000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 2 },
@@ -90,6 +92,16 @@ await page.addInitScript(({ p, r, d, rd, tl, sd, ai }) => {
       if (cmd === "run_diff") return Promise.resolve(sd);
       if (cmd === "run_mark_set") return Promise.resolve(null);
       if (cmd === "ai_settings") return Promise.resolve(window.__ai);
+      // The trunk check passes until col-1, where it fails; the duplex check always passes.
+      if (cmd === "intent_evaluate") {
+        const verdict = (a, run) => (a.kind === "trunk_ends_agree" && run === "col-1"
+          ? { id: a.id, kind: a.kind, run, verdict: "fail", failures: [{ device: "SW-A", says: "SW-A Po13 to SW-B Po13: VLAN 30 is allowed on SW-B's end only", cites: [] }] }
+          : { id: a.id, kind: a.kind, run, verdict: "pass", says: "Holds.", evidence: [] });
+        const results = args.assertions.assertions.map((a) => verdict(a, args.runId));
+        const before = args.against ? args.assertions.assertions.map((a) => verdict(a, args.against)) : [];
+        const transitions = before.length ? results.flatMap((r, i) => (r.verdict !== before[i].verdict ? [{ id: r.id, from: before[i].verdict, to: r.verdict }] : [])) : [];
+        return Promise.resolve({ run: args.runId, source: "live", startedMs: 0, times: "Corelens's clock when the reply arrived", results, ...(args.against ? { against: args.against, transitions } : {}) });
+      }
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t-diff", path: `/tmp/${args.filename}` });
       return Promise.resolve([]);
     },
@@ -151,8 +163,23 @@ await tlr.waitFor();
 check("the timeline lists the runs newest first", (await tlr.locator("li[data-run]").evaluateAll((l) => l.map((e) => e.getAttribute("data-run")))).join() === "col-1,col-0,col-x");
 check("a run marked working shows its mark", (await tlr.locator('li[data-run="col-0"] [data-tag="known-good"]').count()) === 1);
 check("a run's change counts are shown", ((await tlr.locator('li[data-run="col-1"] [data-field="changes"]').textContent()) ?? "").includes("1 changes, 2 table facts"));
+// Intent transitions on the rows: col-1 against col-0, col-0 against col-x.
+const intentsOf = (id) => tlr.locator(`li[data-run="${id}"] [data-field="intent-transitions"]`);
+await intentsOf("col-1").and(page.locator('[data-state="changed"]')).waitFor({ timeout: 3000 }).catch(() => {});
+check("the run where an intent broke shows it on its own row, with the count and the run before", (await intentsOf("col-1").getAttribute("data-state")) === "changed" && (await intentsOf("col-1").getAttribute("data-count")) === "1" && (await intentsOf("col-1").getAttribute("data-against")) === "col-0" && (await intentsOf("col-1").locator('li[data-assertion="a-trunk"][data-kind="nowFails"]').count()) === 1 && ((await intentsOf("col-1").textContent()) ?? "").includes("1 intent changed since col-0"), (await intentsOf("col-1").textContent()) ?? "");
+check("the rows where nothing changed show no transition", (await intentsOf("col-0").getAttribute("data-state")) === "same" && ((await intentsOf("col-0").textContent()) ?? "").includes("No intent changed since col-x") && (await tlr.locator('li[data-run="col-0"] [data-action="open-intent"]').count()) === 0);
+check("the oldest run says it has nothing to compare with", (await intentsOf("col-x").getAttribute("data-state")) === "no-earlier");
+await intentsOf("col-1").locator('li[data-assertion="a-trunk"] [data-action="open-intent"]').click();
+await page.waitForTimeout(300);
+const intentsPanel = region.locator('[data-region="intents"]');
+check("opening it selects that run for the tab and the intent checks", (await region.locator('[data-region="collect-runs"] select').inputValue()) === "col-1" && (await intentsPanel.locator('[data-region="chosen-run"]').getAttribute("data-run")) === "col-1");
+const focusedIntent = intentsPanel.locator('li[data-focused="yes"]');
+await focusedIntent.locator('[data-field="focus-change"]').waitFor({ timeout: 3000 }).catch(() => {});
+check("and the intent checks show it checked against the run before, the change in focus", (await focusedIntent.count()) === 1 && (await focusedIntent.getAttribute("data-assertion")) === "a-trunk" && ((await focusedIntent.locator('[data-field="focus-change"]').textContent()) ?? "").includes("Changed since col-0: passed → failed") && (await focusedIntent.locator('[data-verdict="fail"]').count()) === 1 && (await intentsPanel.locator('[data-region="intent-transitions"]').count()) === 1);
+check("intents are judged only from the kept runs, never by asking a device", await page.evaluate(() => window.__calls.every((c) => !/^start_|^(diagnose_start|ssh_open|ssh_send|ssh_test_credential|run_show)$/.test(c.cmd)) && window.__calls.filter((c) => c.cmd === "intent_evaluate").every((c) => c.args.against)));
 await tlr.locator('li[data-run="col-0"] .cv-timeline-run').click();
 check("choosing a row selects that run for the rest of the tab", (await region.locator('[data-region="collect-runs"] select').inputValue()) === "col-0");
+check("and for the intent checks and the what-if, which keep no picker of their own", (await region.locator('[data-region="intents"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-0" && (await region.locator('[data-region="whatif"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-0" && (await region.locator('[data-region="run-timeline"]').count()) === 1);
 await tlr.locator('li[data-run="col-x"] .cv-timeline-run').click();
 await tlr.locator('li[data-run="col-x"] [data-action="mark-good"]').click();
 await page.waitForTimeout(150);

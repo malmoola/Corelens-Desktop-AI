@@ -1,0 +1,30 @@
+{
+  "systemInformation": {
+    "name": "DCS-7050SX3-48YC8-F",
+    "description": "48x25GbE SFP & 8x100GbE QSFP switch",
+    "hardwareRev": "11.10",
+    "serialNum": "FAKEJPE7050A01",
+    "mfgDate": "2024-03-11"
+  },
+  "powerSupplySlots": {
+    "1": {
+      "name": "PWR-500AC-F",
+      "serialNum": "FAKEPSU0001"
+    },
+    "2": {
+      "name": "PWR-500AC-F",
+      "serialNum": "FAKEPSU0002"
+    }
+  },
+  "fanTraySlots": {
+    "1": {
+      "name": "FAN-7000-F",
+      "serialNum": "N/A",
+      "numFans": 1
+    }
+  },
+  "portCount": 57,
+  "switchedPortCount": 56,
+  "switchedBootstrapPortCount": 1,
+  "managementPortCount": 1
+}
