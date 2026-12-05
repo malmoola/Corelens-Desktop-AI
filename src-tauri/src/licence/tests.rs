@@ -768,6 +768,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
         ("workspace_transfer.rs", include_str!("../workspace_transfer.rs")),
+        ("mcp/forward.rs", include_str!("../mcp/forward.rs")),
         ("incident.rs", include_str!("../incident.rs")),
         ("migrate.rs", include_str!("../migrate.rs")),
     ];
@@ -894,6 +895,13 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("whatif.rs", "pub fn whatif_failure("),
         ("whatif.rs", "pub fn whatif_change("),
         ("whatif.rs", "pub(crate) fn what_if_tool("),
+        // Forwarding the ledger to the person's syslog server copies records
+        // already kept, as an export does: no collection, device, AI
+        // provider or change is involved.
+        ("mcp/forward.rs", "pub fn forward_status("),
+        ("mcp/forward.rs", "pub fn forward_set("),
+        ("mcp/forward.rs", "pub fn set("),
+        ("mcp/forward.rs", "pub fn pump("),
         // An investigation's incident report is written from what is kept.
         ("incident.rs", "pub fn incident_report("),
         ("incident.rs", "pub(crate) fn report_tool("),
@@ -1081,4 +1089,26 @@ fn the_periodic_check_reads_the_licence_and_the_computer_again() {
     assert_eq!((v.state, v.problem_kind), (Standing::TrialOver, Some("otherComputer")), "{v:?}");
     assert_eq!(v.request_code.as_deref(), Some(MachineCode::from_os_id(ELSEWHERE_ID).to_string().as_str()));
     assert_read_only(&l);
+}
+
+/// Forwarding the ledger to the person's own syslog server is not refused
+/// while read-only: it copies records already kept, as an export does, and
+/// reaches no device, AI provider or change.
+#[test]
+fn forwarding_the_ledger_stays_open_while_read_only() {
+    use std::io::Read;
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let on = crate::mcp::forward::set(&state, "p1", true, Some("127.0.0.1"), Some(port), Some("tcp"), None).unwrap();
+    assert!(on.enabled, "{on:?}");
+    let mut links = crate::mcp::forward::Links::default();
+    assert_eq!(crate::mcp::forward::pump(&state, "p1", &mut links).unwrap(), 1, "the record of turning it on is sent");
+    let (mut got, _) = listener.accept().unwrap();
+    got.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = got.read(&mut buf).unwrap();
+    let text = String::from_utf8_lossy(&buf[..n]);
+    assert!(text.contains(crate::mcp::forward::ON_KIND), "{text}");
 }
