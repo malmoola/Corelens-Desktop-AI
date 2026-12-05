@@ -2232,6 +2232,22 @@ fn a_context_is_never_cut_inside_a_mark() {
     }
 }
 
+/// The cut lands inside the mark the gate leaves inside XML, which is
+/// escaped so the reply stays XML: that mark is left out whole as well.
+#[test]
+fn a_context_is_never_cut_inside_a_mark_written_inside_xml() {
+    let escaped = "&lt;removed-by-corelens&gt;";
+    let open = "<pre-shared-key>";
+    for lead in 500 - open.len() - escaped.len()..500 - open.len() {
+        let context = format!("{}{open}fixture-psk-value-0007</pre-shared-key> more", "z".repeat(lead));
+        let message = super::question("q", Some(&context), &redact::Secrets::default());
+        let about = message.strip_prefix("[About: ").and_then(|m| m.strip_suffix("]\nq")).expect("the context in front");
+        let rest = about.trim_start_matches('z').strip_prefix(open).unwrap_or("");
+        assert!(rest.is_empty() || rest.starts_with(escaped), "{lead}: {about:?}");
+        assert!(about.chars().count() <= 500);
+    }
+}
+
 /// A remembered secret across the place a failed turn's error is cut for
 /// the log: cut first, its first part is no longer what the log's scrub
 /// knows it by.

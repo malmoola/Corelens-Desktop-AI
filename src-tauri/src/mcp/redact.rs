@@ -273,8 +273,9 @@ fn keyed<S: AsRef<str>>(lines: &[S]) -> Option<Vec<String>> {
 }
 
 /// The marks text is left with where a secret was taken out: the gate's,
-/// and the one a provider's key is shown as.
-const MARKS: [&str; 2] = [MARK, "<redacted>"];
+/// the gate's inside XML (escaped, so the reply is still XML), and the one
+/// a provider's key is shown as.
+const MARKS: [&str; 3] = [MARK, "&lt;removed-by-corelens&gt;", "<redacted>"];
 
 /// `text` cut to its first `max` characters, never inside a mark: a mark
 /// the cut would split is left out whole.
@@ -336,6 +337,23 @@ mod tests {
         assert_eq!(cut_tail(&text, 4), "gh");
         assert_eq!(cut(&text, len), text);
         assert_eq!(cut("é€ü", 2), "é€", "by characters, not bytes");
+    }
+
+    /// The mark as the gate leaves it inside XML, escaped so the reply is
+    /// still XML: a cut never splits it either.
+    #[test]
+    fn a_cut_never_splits_the_mark_written_inside_xml() {
+        let clean = gate("<pre-shared-key>fixture-psk-value-0006</pre-shared-key> after", &Secrets::default()).expect("made safe");
+        let escaped = "&lt;removed-by-corelens&gt;";
+        assert!(clean.contains(escaped), "{clean}");
+        let text = format!("abc{clean}");
+        let at = text.find(escaped).unwrap();
+        for max in at..=at + escaped.len() {
+            for part in [cut(&text, max), cut_tail(&text, text.chars().count() - max)] {
+                let left = part.replace(escaped, "");
+                assert!(!left.contains("&lt;") && !left.contains("&l") && !left.contains("corelens&gt") && !left.contains("rem") && !left.ends_with('&'), "{max}: a part of a mark in {part:?}");
+            }
+        }
     }
 
     fn secrets() -> Secrets {
