@@ -526,7 +526,9 @@ mod tests {
         let start = std::time::Instant::now();
         let err = run("SW9", "127.0.0.1", port, &logins(), "show ip arp", store(), None).await.unwrap_err();
         assert!(err.contains("refused the connection on port"), "{err}");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        // Said as soon as it is refused: well before the time a connection
+        // is given to answer, which is what a wait for it would take.
+        assert!(start.elapsed() < CONNECT, "{:?}", start.elapsed());
         drop(held);
     }
 
