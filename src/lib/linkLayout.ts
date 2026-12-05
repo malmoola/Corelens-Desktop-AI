@@ -630,6 +630,10 @@ export function newRouteCache(): RouteCache {
  *  reach, and its clearance. */
 const ROUTE_REACH = 420;
 
+/** An anchor strictly inside its box, as a port's own point is, rather
+ *  than on (or, round a ring, just outside) the box's edge, where an end
+ *  let go by hand is saved. */
+const insideBox = (a: Anchor) => a.x > 1e-6 && a.x < 1 - 1e-6 && a.y > 1e-6 && a.y < 1 - 1e-6;
 const isSide = (h: unknown): h is Side => h === 't' || h === 'r' || h === 'b' || h === 'l';
 const ORTHO = new Set(['step', 'smoothstep', 'auto', 'avoid']);
 
@@ -724,12 +728,16 @@ export function layoutLinks(
     // port. Ports are laid along the drawing, which is the shape's own box,
     // and the link leaves by the edge of the drawing that port is on: the last
     // port of a row along the top is round at the ring's shoulder, and still
-    // a port on the top. A coordinate saved beside the label says only which
-    // edge; where the port is comes from the label, so a coordinate gone stale
-    // (the port count changed, the drawing changed) is not followed.
+    // a port on the top. An end dropped on a port saves the port's own point,
+    // which is inside the node's box; that coordinate says only which edge,
+    // and where the port is comes from the label, so one gone stale (the port
+    // count changed, the drawing changed) is not followed. An end let go
+    // anywhere else on the ring saves a point of the box's edge, and stays
+    // where it was put, label or not.
     const d = self.data as DeviceNodeData | undefined;
     const pinnedOnly = p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor;
-    if (shape.round && d && self.type === 'device' && !d.imageDataUrl && (anchor || !pinnedOnly)) {
+    const atPortPoint = anchor ? insideBox(anchor) : !pinnedOnly;
+    if (shape.round && d && self.type === 'device' && !d.imageDataUrl && atPortPoint) {
       const ported = portedOf(d);
       const k = portFromLabel(ported, which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel);
       if (k !== null) {
@@ -739,9 +747,15 @@ export function layoutLinks(
       }
     }
     if (anchor) {
-      if (which === 's') p.sHand = true;
-      else p.tHand = true;
-      return fixed(anchorOnOutline(shape, anchorBox, anchor));
+      const at = anchorOnOutline(shape, anchorBox, anchor);
+      // An end wired from the middle of a shape is meant to share it: it is
+      // not one to spread along the outline.
+      const middle = centre(shape);
+      if (shape.round || at.x !== middle.x || at.y !== middle.y) {
+        if (which === 's') p.sHand = true;
+        else p.tHand = true;
+      }
+      return fixed(at);
     }
 
     let side: Side;

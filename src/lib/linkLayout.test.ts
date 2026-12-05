@@ -380,6 +380,30 @@ describe('a hand-placed end is a bearing from its device\'s centre', () => {
     expect(apart(none, got)).toBeGreaterThan(1);
   });
 
+  it('keeps a port end dragged off its port where it was let go', () => {
+    // Dragged along the ring and let go away from every port: the anchor is
+    // the point of the box's edge on that bearing, and the label stays.
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 300, 0)];
+    const placed = { pathType: 'straight', sourceAnchor: { x: 1, y: 0.1 }, pinnedSides: true };
+    const free = layout(nodes, [link('e1', 'a', 'b', placed)]).get('e1')!.s;
+    const labelled = layout(nodes, [link('e1', 'a', 'b', { ...placed, sourcePortLabel: 'Gi1/0/3' })]).get('e1')!.s;
+    expect(apart(labelled, free)).toBeLessThanOrEqual(0.01);
+    expect(labelled.side).toBe(free.side);
+  });
+
+  it('keeps ends wired from the middle of a drawn shape at its middle', () => {
+    const hub = { id: 'h', type: 'device', position: { x: 0, y: 0 }, width: 200, height: 100, data: { label: 'h', deviceType: 'rectangle' } };
+    const nodes = [hub, glyph('b', 400, 0), glyph('c', 400, 300)] as ReturnType<typeof glyph>[];
+    const fromMiddle = { pathType: 'straight', sourceAnchor: { x: 0.5, y: 0.5 }, pinnedSides: true };
+    const one = layout(nodes, [link('e1', 'h', 'b', fromMiddle)]).get('e1')!.s;
+    expect(one).toMatchObject({ x: 100, y: 50 });
+    const two = layout(nodes, [link('e1', 'h', 'b', fromMiddle), link('e2', 'h', 'c', fromMiddle)]);
+    expect(two.get('e1')!.s).toMatchObject({ x: 100, y: 50 });
+    expect(two.get('e2')!.s).toMatchObject({ x: 100, y: 50 });
+  });
+
   it('spreads hand-placed ends that sit on top of each other, in bearing order', () => {
     const nodes = [glyph('a', 0, 0), glyph('b', 300, -100), glyph('c', 300, 200), glyph('d', 300, 50)];
     const at = (y: number) => ({ pathType: 'straight', sourceAnchor: { x: 1, y }, pinnedSides: true });
