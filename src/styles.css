@@ -4293,10 +4293,14 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 /* --- every live link's travelling dots, drawn on one canvas over the pane.
    It takes no pointer events — it is a picture, and everything under it is
    still there to be clicked. Above the links and devices (the renderer is
-   z-index 4) and under the panels and the minimap (5). --- */
+   z-index 4) and under the panels and the minimap (5). A layer of its own,
+   so a frame that redraws the dots does not have the drawing under them
+   painted and layered again, and a transform carries them during a pan or
+   a zoom (see LinkDots). --- */
 .cv-link-dots {
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; z-index: 4;
+  transform-origin: 0 0; will-change: transform;
 }
 @media print { .cv-link-dots { display: none; } }
 

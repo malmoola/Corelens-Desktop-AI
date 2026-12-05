@@ -352,6 +352,43 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     return lit;
   });
   check("the dots are painted on the canvas", painted > 0, `${painted} lit pixels`);
+  // While the view is panned by hand the dots are not drawn again on every
+  // frame: the picture already painted is carried with the drawing, and
+  // the dots move on once the pan ends.
+  {
+    // A point where the pane itself is under the pointer: a middle press on
+    // a device or a panel does not pan.
+    const at = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      for (let y = r.top + 40; y < r.bottom - 40; y += 20) {
+        for (let x = r.left + 40; x < r.right - 120; x += 20) {
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+        }
+      }
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    const carriedBy = () => page.evaluate(() => document.querySelector("canvas.cv-link-dots")?.style.transform ?? "");
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 6; i += 1) {
+      await page.mouse.move(at.x + i * 8, at.y - i * 4);
+      await page.waitForTimeout(40);
+    }
+    await page.waitForTimeout(100);
+    const during = await carriedBy();
+    await page.mouse.up({ button: "middle" });
+    await page.waitForTimeout(400);
+    const after = await carriedBy();
+    check("while the view is panned the dots are carried, not redrawn", /translate/.test(during), during || "(no transform)");
+    check("and once the pan ends they are drawn in place again", after === "", after);
+    // And back where it was, for the cases after this one.
+    const back = { x: at.x + 48, y: at.y - 24 };
+    await page.mouse.move(back.x, back.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 6; i += 1) await page.mouse.move(back.x - i * 8, back.y + i * 4);
+    await page.mouse.up({ button: "middle" });
+    await page.waitForTimeout(300);
+  }
 
   const stroke = await page.evaluate(() => {
     const at = (id) => {
