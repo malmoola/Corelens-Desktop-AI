@@ -1,0 +1,89 @@
+/**
+ * The local macOS build reproduces the CI macOS bundle job: the same Rust
+ * targets, the same tauri target and configs, the same sidecar layout and
+ * the same release-file renaming. This reads both and fails when one moves
+ * without the other. It also holds the script to what macOS's own bash 3.2
+ * can run and to never printing a key, a password or a token.
+ */
+import { readFileSync } from 'node:fs';
+
+import { describe, expect, it } from 'vitest';
+
+const text = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+
+const script = text('scripts/build-macos-local.sh');
+const workflow = text('.github/workflows/build.yml');
+/** The bundle-macos job, from its key to the next job at the same depth. */
+const job = (() => {
+  const start = workflow.indexOf('\n  bundle-macos:\n');
+  expect(start).toBeGreaterThan(-1);
+  const rest = workflow.slice(start + 1);
+  const next = rest.slice(1).search(/\n {2}[a-z][\w-]*:\n/);
+  return next === -1 ? rest : rest.slice(0, next + 1);
+})();
+
+const configs = (s) => [...new Set(s.match(/src-tauri\/tauri\.[\w.]+\.conf\.json/g) ?? [])].sort();
+/** The script's value for `name="..."` or `name='...'`. */
+const value = (name) => script.match(new RegExp(`^${name}=(["'])(.*)\\1$`, 'm'))?.[2];
+
+describe('scripts/build-macos-local.sh', () => {
+  it('needs the same Rust targets as the CI macOS job', () => {
+    const ci = job.match(/targets:\s*([\w,-]+)/)?.[1].split(',').sort();
+    expect(ci).toEqual(['aarch64-apple-darwin', 'x86_64-apple-darwin']);
+    expect(value('rust_targets')?.split(' ').sort()).toEqual(ci);
+  });
+
+  it('builds the same tauri target as the CI macOS job', () => {
+    const ci = [...job.matchAll(/tauri (?:build|bundle) -- --target ([\w-]+)/g)].map((m) => m[1]);
+    expect(new Set(ci)).toEqual(new Set(['universal-apple-darwin']));
+    expect(value('tauri_target')).toBe('universal-apple-darwin');
+    expect(script).toContain('npm run tauri build -- --target "$tauri_target" "${configs[@]}"');
+  });
+
+  it('merges the same tauri configs as the CI macOS job', () => {
+    expect(configs(job)).toEqual(['src-tauri/tauri.sidecar.conf.json', 'src-tauri/tauri.updater.conf.json']);
+    expect(configs(script)).toEqual(configs(job));
+    // The Mac build carries no Visio converter and no offline WebView2.
+    expect(script).not.toContain('tauri.visio.conf.json');
+    expect(script).not.toContain('tauri.offline.conf.json');
+    expect(script).not.toContain('tauri.store.conf.json');
+  });
+
+  it('signs ad hoc without an identity, with the same config as CI', () => {
+    const adhoc = value('adhoc_config');
+    expect(adhoc).toBe('{"bundle":{"macOS":{"signingIdentity":"-"}}}');
+    expect(job).toContain(`'${adhoc}'`);
+  });
+
+  it('lays the sidecar and renames the release files as CI does', () => {
+    expect(job).toContain('bash sidecar/build/macos.sh python');
+    expect(script).toContain('run bash sidecar/build/macos.sh "$python"');
+    expect(job).toContain('python-version-file: sidecar/.python-version');
+    expect(script).toContain('sidecar/.python-version');
+    const dirs = 'target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos';
+    expect(job).toContain(`node scripts/asset-names.mjs ${dirs}`);
+    expect(value('bundle')).toBe('target/$tauri_target/release/bundle');
+    expect(script).toContain('run node scripts/asset-names.mjs "$bundle/dmg" "$bundle/macos"');
+  });
+
+  it('runs the Mac-only tests the CI job runs', () => {
+    const ci = [...job.matchAll(/run: (cargo test [^\n]+)/g)].map((m) => m[1].trim());
+    expect(ci.length).toBeGreaterThan(0);
+    for (const t of ci) expect(script).toContain(`run ${t}\n`);
+  });
+
+  it('runs on the bash 3.2 macOS ships', () => {
+    expect(script).not.toMatch(/\b(mapfile|readarray|declare -A|local -n)\b/);
+    expect(script).not.toMatch(/\$\{\w+(,,|\^\^)\}/);
+    // An array that may be empty is expanded only through ${a[@]+...}.
+    expect(script).toContain('${ignore[@]+"${ignore[@]}"}');
+  });
+
+  it('never traces or prints a secret', () => {
+    expect(script).not.toMatch(/^\s*set -[a-z]*x/m);
+    const secrets = /\$\{?(TAURI_SIGNING_PRIVATE_KEY|TAURI_SIGNING_PRIVATE_KEY_PASSWORD|APPLE_API_KEY|APPLE_API_ISSUER|CORELENS_UPDATE_TOKEN|APPLE_PASSWORD)\b/;
+    for (const line of script.split('\n')) {
+      if (/^\s*(say|warn|fail|echo|missing)\b/.test(line)) expect(line).not.toMatch(secrets);
+    }
+  });
+});
