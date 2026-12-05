@@ -172,7 +172,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "HpeComware", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -187,6 +187,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             "Fortios" => "fortios",
             "Junos" => "juniper_junos",
             "Panos" => "panos",
+            "HpeComware" => "hpe_comware",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
@@ -218,6 +219,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
         let probe = match net.devices[0].spec.platform {
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
+            Platform::HpeComware => "display version",
             _ => "show version",
         };
         let (plain, _) = recognise(rust.start().await.unwrap(), net, probe).await;

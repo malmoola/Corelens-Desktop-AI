@@ -1,0 +1,77 @@
+//! The platforms the simulator learned after its first eight, each as its
+//! vendor documents its CLI (the documents are named in each platform's
+//! module under `src/platform/`): the prompt in each view, how a session
+//! leaves, the pager's marker and wipe, the session command that turns the
+//! pager off, and the words for a command the device does not have. None of
+//! it is evidence about hardware.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use corelens_sim::network::{Device, DeviceSpec, Login};
+use corelens_sim::{Console, Platform};
+
+fn device(platform: &str, extra: &str, replies: &[(&str, String)]) -> Arc<Device> {
+    let spec: DeviceSpec = serde_yaml_ng::from_str(&format!("{{name: SW-1, address: 127.99.0.1, platform: {platform}{extra}}}")).unwrap();
+    let login = Login { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()) };
+    Arc::new(Device { spec, login, replies: replies.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>() })
+}
+
+fn console(d: Arc<Device>) -> Console {
+    Console::new(d, "sim", Arc::new(Mutex::new(Vec::new())))
+}
+
+/// What the console prints for `line` typed and ended.
+fn typed(c: &mut Console, line: &str) -> String {
+    String::from_utf8_lossy(&c.input(format!("{line}\r").as_bytes())).into_owned()
+}
+
+fn lines(n: usize) -> String {
+    (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")
+}
+
+// ------------------------------------------------------------- Comware
+
+#[test]
+fn comware_shows_user_view_and_system_view_and_quit_leaves_each() {
+    let mut c = console(device("hpe_comware", "", &[]));
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("<SW-1>"));
+    assert!(typed(&mut c, "system-view").ends_with("[SW-1]"));
+    assert!(typed(&mut c, "quit").ends_with("<SW-1>"));
+    assert!(typed(&mut c, "system-view").ends_with("[SW-1]"));
+    assert!(typed(&mut c, "return").ends_with("<SW-1>"));
+    typed(&mut c, "quit");
+    assert!(c.is_closed(), "quit in user view ends the session");
+}
+
+#[test]
+fn comware_refuses_a_command_it_does_not_have_with_its_own_words() {
+    let mut c = console(device("hpe_comware", "", &[]));
+    let out = typed(&mut c, "show version");
+    assert!(out.contains("% Unrecognized command found at '^' position."), "{out:?}");
+    assert!(out.ends_with("<SW-1>"));
+}
+
+#[test]
+fn comware_pages_at_its_marker_wipes_it_with_the_cursor_and_screen_length_disable_stops_it() {
+    let d = device("hpe_comware", ", page_lines: 3", &[("display-version", lines(6))]);
+    let mut c = console(Arc::clone(&d));
+    let out = typed(&mut c, "display version");
+    assert!(out.ends_with("line 3\r\n  ---- More ----"), "{out:?}");
+    let next = String::from_utf8_lossy(&c.input(b" ")).into_owned();
+    assert!(next.starts_with(&format!("\x1b[16D{}\x1b[16Dline 4", " ".repeat(16))), "{next:?}");
+    let mut c = console(d);
+    assert_eq!(typed(&mut c, "screen-length disable"), "screen-length disable\r\n<SW-1>");
+    assert!(typed(&mut c, "display version").ends_with("line 6\r\n<SW-1>"), "no pager once it is disabled");
+}
+
+/// Each added platform by its catalog's name.
+const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware)];
+
+#[test]
+fn the_added_platforms_are_named_as_their_catalogs() {
+    for (name, platform) in ADDED {
+        let d = device(name, "", &[]);
+        assert_eq!(d.spec.platform, *platform);
+    }
+}

@@ -1,0 +1,13 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name. Cables to what is not simulated
+# are not listed.
+cables:
+  - [CW-CORE-1, Ten-GigabitEthernet1/0/1, CW-ACC-1, Ten-GigabitEthernet1/0/49]
+  - [CW-CORE-1, Ten-GigabitEthernet1/0/2, CW-ACC-1, Ten-GigabitEthernet1/0/50]
+# Hosts on access ports, each where its MAC address is: placed by the MAC
+# tables, the uplinks' entries told apart by the neighbours on them.
+endpoints:
+  - [0262.0a00.0021, CW-ACC-1, GigabitEthernet1/0/1]
+  - [0262.1400.0031, CW-ACC-1, GigabitEthernet1/0/25]

@@ -38,7 +38,8 @@ devices:
     address: 127.31.1.1    # where it answers: a loopback address, unique
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
-                           # fortios, panos, arista_eos, junos
+                           # fortios, panos, arista_eos, junos;
+                           # and those in "Platforms added from documentation"
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport
@@ -95,6 +96,7 @@ the key is pressed:
 | fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
+| hpe_comware | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length disable` |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -142,6 +144,18 @@ there is answered as at the top. FortiOS's `global` scope reads
 A name the device does not have is refused, and a device with no contexts
 has no `changeto` or `target-vsys`. A scenario's overrides change the
 replies at the top only. `firewall-contexts` is the network that uses them.
+
+## Platforms added from documentation
+
+Each platform after the first eight is a module of its own under
+`src/platform/`, built from its vendor's public documentation (named in the
+module's doc comment), never from a device: what it shows a session is no
+evidence about hardware, and its catalog's `session_verified` stays
+`unverified`. `multivendor-campus` is the network that carries them.
+
+| Platform | Prompt | Leaves with | Refuses with |
+|---|---|---|---|
+| hpe_comware | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `% Unrecognized command found at '^' position.` |
 
 ## The answer key
 

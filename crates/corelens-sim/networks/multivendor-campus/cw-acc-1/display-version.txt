@@ -1,0 +1,25 @@
+HPE Comware Software, Version 7.1.070, Release 3612
+Copyright (c) 2010-2024 Hewlett Packard Enterprise Development LP
+HPE 5130 48G 4SFP+ EI Switch uptime is 0 weeks, 3 days, 4 hours, 15 minutes
+Last reboot reason : Cold reboot
+
+Boot image: flash:/5130ei-cmw710-boot-r3612.bin
+Boot image version: 7.1.070, Release 3612
+  Compiled Feb 20 2024 09:00:00
+System image: flash:/5130ei-cmw710-system-r3612.bin
+System image version: 7.1.070, Release 3612
+  Compiled Feb 20 2024 09:00:00
+
+Slot 1:
+Uptime is 0 weeks,3 days,4 hours,15 minutes
+5130 48G 4SFP+ EI with 1 Processor
+BOARD TYPE:         5130 48G 4SFP+ EI
+DRAM:               1024M bytes
+FLASH:              512M bytes
+PCB 1 Version:      VER.C
+Bootrom Version:    145
+CPLD 1 Version:     002
+Release Version:    HPE 5130 48G 4SFP+ EI Switch-3612
+Patch Version  :    None
+Reboot Cause  :     ColdReboot
+[SubSlot 0] 48GE+4SFP Plus

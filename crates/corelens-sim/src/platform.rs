@@ -7,6 +7,12 @@
 
 use serde::Deserialize;
 
+pub mod dialect;
+
+mod comware;
+
+use dialect::Dialect;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
@@ -20,6 +26,9 @@ pub enum Platform {
     Panos,
     AristaEos,
     Junos,
+    // Each platform below is a module of its own, built from its vendor's
+    // documentation (see `dialect`).
+    HpeComware,
 }
 
 /// Where in the CLI a session is.
@@ -45,7 +54,31 @@ impl Platform {
             (Fortios, _) => format!("{host} # "),
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
+            (HpeComware, _) => self.added(|d| d.prompt(host, user, mode, 0)),
         }
+    }
+
+    /// The prompt after `count` commands typed in the session: the same as
+    /// [`Platform::prompt`] but where the platform's prompt counts them.
+    pub fn prompt_after(self, host: &str, user: &str, mode: &Mode, count: usize) -> String {
+        match self.dialect() {
+            Some(d) => d.prompt(host, user, mode, count),
+            None => self.prompt(host, user, mode),
+        }
+    }
+
+    /// The module of a platform added after the first eight; `None` for
+    /// those eight, which the matches here answer for.
+    pub fn dialect(self) -> Option<&'static dyn Dialect> {
+        use Platform::*;
+        match self {
+            CiscoIos | CiscoNxos | CiscoAsa | CiscoFtd | Fortios | Panos | AristaEos | Junos => None,
+            HpeComware => Some(&comware::Comware),
+        }
+    }
+
+    fn added<T>(self, f: impl FnOnce(&dyn Dialect) -> T) -> T {
+        f(self.dialect().expect("an added platform has its dialect"))
     }
 
     /// The reply to a command the device does not have.
@@ -59,6 +92,7 @@ impl Platform {
             Fortios => "Unknown action 0\nCommand fail. Return code -1\n".into(),
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
+            HpeComware => self.added(|d| d.unknown(command)),
         }
     }
 
@@ -75,11 +109,16 @@ impl Platform {
             Fortios => starts("set output") || starts("set console"),
             Panos => starts("set cli"),
             Junos => starts("set cli"),
+            // Their session commands are the dialect's `said`.
+            HpeComware => false,
         }
     }
 
     /// The command that asks to be privileged, where there is one.
     pub fn escalates(self, command: &str) -> bool {
+        if let Some(d) = self.dialect() {
+            return d.escalates(command);
+        }
         matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
     }
 
@@ -93,6 +132,8 @@ impl Platform {
             // FortiOS: every `config <path>` nests one deeper.
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
+            // Entered through the dialect's `said`.
+            Platform::HpeComware => false,
         }
     }
 
@@ -103,7 +144,7 @@ impl Platform {
     /// The page length a session starts with when its device pages: a vty's
     /// 24 lines on every platform simulated.
     pub fn page_length(self) -> usize {
-        24
+        self.dialect().map(|d| d.page_length()).unwrap_or(24)
     }
 
     /// What a session command does to paging, where it is one that sets it:
@@ -120,6 +161,7 @@ impl Platform {
             (Junos, ["set", "cli", "screen-length", n]) => lines(n),
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
+            // Set through the dialect's `said`.
             _ => None,
         }
     }
@@ -139,6 +181,7 @@ impl Platform {
             // PAN-OS pages through `less`, which names the lines on screen.
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
+            HpeComware => self.added(|d| d.more(from, to, total)),
         }
     }
 
@@ -152,6 +195,7 @@ impl Platform {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
+            HpeComware => self.added(|d| d.wipe(marker)),
         }
     }
 

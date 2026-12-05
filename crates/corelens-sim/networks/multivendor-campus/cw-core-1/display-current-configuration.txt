@@ -1,0 +1,130 @@
+#
+ version 7.1.070, Release 2612
+#
+ sysname CW-CORE-1
+#
+ clock timezone UTC add 00:00:00
+#
+ospf 1 router-id 10.62.255.1
+ area 0.0.0.0
+  network 10.62.100.0 0.0.0.3
+  network 10.62.10.0 0.0.0.255
+  network 10.62.20.0 0.0.0.255
+  network 10.62.30.0 0.0.0.255
+#
+ lldp global enable
+#
+ system-working-mode standard
+ password-recovery enable
+#
+vlan 1
+#
+vlan 10
+ name STAFF
+#
+vlan 20
+ name VOICE
+#
+vlan 30
+ name WIRELESS
+#
+vlan 99
+ name MGMT
+#
+vlan 100
+ name TO-HW-AGG-1
+#
+ stp instance 0 priority 4096
+ stp global enable
+#
+interface NULL0
+#
+interface Vlan-interface10
+ description STAFF
+ ip address 10.62.10.1 255.255.255.0
+#
+interface Vlan-interface20
+ description VOICE
+ ip address 10.62.20.1 255.255.255.0
+#
+interface Vlan-interface30
+ description WIRELESS
+ ip address 10.62.30.1 255.255.255.0
+#
+interface Vlan-interface99
+ description MGMT
+ ip address 10.255.62.1 255.255.255.0
+#
+interface Vlan-interface100
+ description TO-HW-AGG-1
+ ip address 10.62.100.1 255.255.255.252
+#
+interface Ten-GigabitEthernet1/0/1
+ port link-mode bridge
+ description TO-CW-ACC-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 10 20 99
+#
+interface Ten-GigabitEthernet1/0/2
+ port link-mode bridge
+ description TO-CW-ACC-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 10 20 99
+#
+interface Ten-GigabitEthernet1/0/3
+ port link-mode bridge
+ description TO-HW-AGG-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 99 to 100
+#
+interface Ten-GigabitEthernet1/0/4
+ port link-mode bridge
+ description TO-ICX-ACC-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 10 20 99
+#
+interface Ten-GigabitEthernet1/0/5
+ port link-mode bridge
+ description TO-EXOS-ACC-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 10 20 99
+#
+interface Ten-GigabitEthernet1/0/6
+ port link-mode bridge
+ description TO-MC-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 30 99
+#
+interface Ten-GigabitEthernet1/0/7
+ port link-mode bridge
+ description TO-FSW-1
+ port link-type trunk
+ undo port trunk permit vlan 1
+ port trunk permit vlan 10 20 99
+#
+interface Ten-GigabitEthernet1/0/8
+ port link-mode bridge
+ shutdown
+#
+ ip route-static 0.0.0.0 0 10.62.100.2 preference 200
+#
+ info-center loghost 10.62.200.10
+#
+ ssh server enable
+#
+line vty 0 63
+ authentication-mode scheme
+ user-role network-operator
+#
+local-user sim class manage
+ password hash $h$6$not-a-real-hash$not-a-real-hash
+ service-type ssh
+ authorization-attribute user-role network-admin
+#
+return
