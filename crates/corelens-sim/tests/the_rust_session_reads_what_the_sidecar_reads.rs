@@ -2,8 +2,9 @@
 //! default (`Network::paging_on`), collected through the Rust session
 //! engine and through the real Python sidecar: the same recognition, the
 //! same steps in the same contexts, the same outcomes and the same rows.
-//! Between them these networks carry all eight simulated platforms, their
-//! pagers, their banners and the firewalls' contexts.
+//! Between them these networks carry six of the eight simulated platforms
+//! (no network has an EOS or an FTD device), their pagers, their banners
+//! and the firewalls' contexts; the per-platform test below covers the two.
 //!
 //! The Rust half always runs. The comparison needs the development sidecar
 //! (`sidecar/.venv`, or `CORELENS_SIDECAR_PYTHON`); without one it says so
@@ -126,6 +127,9 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
 /// One device of each of the eight simulated platforms, in a network of
 /// its own. EOS and FTD have no network: an IOS device stands in for EOS
 /// and an ASA for FTD, with that platform's prompt, pager and refusals.
+/// The EOS stand-in answers `show version` as EOS does (ntc-templates'
+/// own sample), so it is recognised as EOS and its session is opened and
+/// run with the EOS catalog rather than the IOS one.
 fn one_per_platform() -> BTreeMap<String, Network> {
     let mut chosen: BTreeMap<String, Network> = BTreeMap::new();
     for path in networks() {
@@ -145,6 +149,10 @@ fn one_per_platform() -> BTreeMap<String, Network> {
                 let mut one = net.clone();
                 one.devices.retain(|x| x.spec.name == d.spec.name);
                 one.devices[0].spec.platform = platform;
+                if platform == Platform::AristaEos {
+                    let eos = repo().join("resources/templates/tests/arista_eos/show_version/arista_eos_show_version.raw");
+                    one.devices[0].replies.insert(corelens_sim::network::slug("show version"), std::fs::read_to_string(eos).unwrap());
+                }
                 chosen.insert(key, one);
             }
         }
@@ -167,10 +175,14 @@ async fn recognise<S: CollectorSession>(mut engine: S, net: &Network, probe: &st
     (reply.raw, sim)
 }
 
-/// Each of the eight platforms with its pager on: collected whole through
-/// both engines with the same rows and the same text, and its fingerprint
-/// probe read past a pager that pages every four lines and refuses every
-/// paging command, giving the text read with no pager at all.
+/// Each of the eight platforms with its pager on: recognised as its own
+/// catalog's OS and collected whole through both engines with the same
+/// outcome, rows and text, and its fingerprint probe read past a pager
+/// that pages every four lines and refuses every paging command, giving
+/// the text read with no pager at all. Six give rows. The EOS stand-in
+/// runs the EOS catalog's steps alike in both engines but has no EOS
+/// replies to give rows from, and FTD, whose prompt no catalog knows yet,
+/// fails to open in both engines alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_pager_on() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
@@ -184,22 +196,38 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
         let paging = net.paging_on();
         let (by_rust, rust_sim) = collect_all(rust.start().await.unwrap(), &catalogs, &paging).await;
         let run = &by_rust[&name];
-        assert!(run.os.is_some(), "{platform} {name}: not recognised through the Rust session: {:?}", run.log);
+        let catalog = match platform.as_str() {
+            "AristaEos" => "arista_eos",
+            "CiscoAsa" | "CiscoFtd" => "cisco_asa",
+            "CiscoIos" => "cisco_ios",
+            "CiscoNxos" => "cisco_nxos",
+            "Fortios" => "fortios",
+            "Junos" => "juniper_junos",
+            "Panos" => "panos",
+            other => panic!("{other}: no catalog named for it"),
+        };
+        assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
+        if platform == "CiscoFtd" {
+            // FTD's own CLI greets with a bare `>`, and the ASA catalog that
+            // recognises an FTD has no privilege level whose prompt is that:
+            // neither engine can open it, and each says the prompt never came.
+            assert_eq!(run.failure.as_deref(), Some("timeout"), "{platform} {name}: {:?}", run.log);
+            assert!(run.results.is_empty(), "{platform} {name}: steps ran on a session that never opened");
+        } else {
+            assert_eq!(run.failure, None, "{platform} {name}: failed through the Rust session: {:?}", run.log);
+            assert!(!run.results.is_empty(), "{platform} {name}: no step ran through the Rust session: {:?}", run.log);
+            // The EOS stand-in has EOS's `show version` and an IOS device's
+            // other replies, none of them EOS's `| json`: its steps are
+            // compared between the engines, but no rows are expected of it.
+            if platform != "AristaEos" {
+                assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{platform} {name}: no rows through the Rust session: {:?}", run.log);
+            }
+        }
         if let Some(location) = &sidecar {
             let (by_sidecar, sidecar_sim) = collect_all(Sidecar::spawn(location).await.expect("the sidecar starts"), &catalogs, &paging).await;
             let other = &by_sidecar[&name];
             let asked = |s: &Simulator| s.asked().into_iter().map(|a| a.command).collect::<Vec<_>>();
-            let (mut got, mut expected) = (shape(run), shape(other));
-            // A device whose prompt the catalog does not know (an FTD's bare
-            // `>`, which the ASA catalog it is recognised by has no pattern
-            // for) fails to open in both. The Rust engine says `timeout`;
-            // scrapli closes its own transport when its wait for the prompt
-            // runs out and reports the end of the connection it closed, so
-            // the sidecar says `error`. The two are taken as one here.
-            let no_prompt = |f: &Option<String>| matches!(f.as_deref(), Some("timeout" | "error"));
-            if no_prompt(&got.0) && no_prompt(&expected.0) && got.3.is_empty() && expected.3.is_empty() {
-                (got.0, expected.0) = (None, None);
-            }
+            let (got, expected) = (shape(run), shape(other));
             assert_eq!(got, expected, "{platform} {name}: the engines differ\nrust: {:?} {:?}\nsidecar: {:?} {:?}", run.log, asked(&rust_sim), other.log, asked(&sidecar_sim));
             for (r, s) in run.results.iter().zip(&other.results) {
                 assert_eq!(r.outcome.raw, s.outcome.raw, "{platform} {name}: `{}`'s text differs between the engines", s.step.cmd);

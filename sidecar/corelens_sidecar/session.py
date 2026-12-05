@@ -154,6 +154,18 @@ from .session_errors import SessionError  # noqa: E402
 from .hop import DESCRIBE as _HOP_DESCRIBE, Hop as _Hop, check_hop_command, readable as _readable  # noqa: E402
 
 
+def _lost_or_late(e: BaseException) -> str:
+    """`timeout` for a read that ran out of time, `error` otherwise.
+    Scrapli's paramiko transport reports a channel read that timed out as
+    the end of the connection, with the timeout as its cause."""
+    cause: Optional[BaseException] = e
+    while cause is not None:
+        if isinstance(cause, TimeoutError):
+            return "timeout"
+        cause = cause.__cause__
+    return "error"
+
+
 def _fill(step: str, name: str, kind: str) -> str:
     return step.replace("{" + kind + "}", name).replace("{vrf}", name).replace("{vdom}", name).replace("{vsys}", name).replace("{ctx}", name).replace("{context}", name)
 
@@ -295,7 +307,7 @@ class Session:
             cause = e.__cause__ or e
             raise SessionError("error", f"the SSH handshake failed: {cause or type(cause).__name__}") from None
         except (ScrapliConnectionError, OSError) as e:
-            raise SessionError("error", str(e)) from None
+            raise SessionError(_lost_or_late(e), str(e)) from None
         except _paramiko_ssh_exception as e:
             # The channel or the shell that never came.
             raise SessionError("timeout" if "did not answer" in str(e) or "imed out" in str(e) else "error", str(e)) from None
@@ -311,7 +323,7 @@ class Session:
             if isinstance(e, ScrapliTimeout):
                 raise SessionError("timeout", str(e)) from None
             if isinstance(e, (ScrapliConnectionError, ScrapliConnectionNotOpened, OSError)):
-                raise SessionError("error", str(e)) from None
+                raise SessionError(_lost_or_late(e), str(e)) from None
             raise
         if self.via:
             # The far device's key was checked by the last jump's own ssh

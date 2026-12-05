@@ -3,7 +3,7 @@
 import re
 
 import pytest
-from scrapli.exceptions import ScrapliTimeout
+from scrapli.exceptions import ScrapliConnectionError, ScrapliTimeout
 
 from corelens_sidecar.session import Session, SessionError
 
@@ -111,6 +111,36 @@ def test_a_timed_out_command_closes_the_session_and_says_so():
     assert e.value.status == "error" and "timed out" in str(e.value)
     with pytest.raises(SessionError):
         s.switch({"name": "x"})
+
+
+class _NoPromptConn(FakeConn):
+    """A device that logs in and then never shows a prompt the catalog
+    knows: scrapli's read runs out of time on the channel and reports it as
+    the end of the connection."""
+
+    def __init__(self, cause):
+        super().__init__()
+        self.cause = cause
+
+    def open(self):
+        try:
+            raise self.cause
+        except Exception as exc:
+            raise ScrapliConnectionError("encountered EOF reading from transport; typically means the device closed the connection") from exc
+
+
+def test_a_prompt_that_never_comes_at_open_is_a_timeout():
+    s = session(os_name="cisco_asa", conn=_NoPromptConn(TimeoutError("timed out")))
+    with pytest.raises(SessionError) as e:
+        s.open()
+    assert e.value.status == "timeout"
+
+
+def test_a_device_that_ends_the_connection_at_open_is_an_error():
+    s = session(os_name="cisco_asa", conn=_NoPromptConn(EOFError()))
+    with pytest.raises(SessionError) as e:
+        s.open()
+    assert e.value.status == "error"
 
 
 def test_an_open_that_fails_after_the_handshake_closes_the_connection():
