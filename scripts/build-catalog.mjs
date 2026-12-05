@@ -163,7 +163,7 @@ const OS = {
   },
   cisco_asa: {
     vendor: 'Cisco', name: 'ASA / FTD', ntc: 'cisco_asa',
-    fingerprint: { probe: 'show version', match: 'Adaptive Security Appliance|Firepower Threat Defense' },
+    fingerprint: { probe: 'show version', match: 'Adaptive Security Appliance|Firepower (\\S+ )?Threat Defense' },
     role_hint: [{ match: 'ASA|FPR|Firepower', role: 'firewall' }],
     caps: {
       'show mode': { multi_context: '^Security context mode: multiple' },
@@ -286,6 +286,17 @@ const SESSION_EXTRA = {
       reprompt: true,
       source: 'netmiko cisco_asa_ssh.py send_command ("multi-context mode … base_prompt needs to be updated" after changeto)',
     },
+    variants: [{
+      when: 'Threat Defense',
+      os: 'cisco_ftd',
+      source: 'scrapli_community cisco_ftd (the exec prompt, failed_when_contains, logout); netmiko cisco_ftd_ssh.py session_preparation (no paging command)',
+      session: {
+        prompt_pattern: '^>\\s?$',
+        failed_when_contains: ['Syntax error:', 'Invalid command:', '% Invalid input detected', '% Ambiguous command', '% Incomplete command'],
+        on_close: ['logout'],
+        paging: { answer_more: true },
+      },
+    }],
   },
   cisco_wlc_aireos: {
     login: { username_prompt: 'User:', password_prompt: 'ssword', source: 'netmiko cisco_wlc_ssh.py special_login_handler; scrapli_community cisco_aireos auth_bypass' },
