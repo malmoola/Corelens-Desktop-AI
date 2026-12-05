@@ -148,9 +148,8 @@ async fn recognise(location: &SidecarLocation, net: &Network, probe: &str) -> (S
 /// their pager. Where it is refused (command authorization) the generic
 /// pass reads past each platform's marker and takes out its wipe: one
 /// device per platform, paging every four lines and refusing every paging
-/// command, gives the same fingerprint text as with no pager at all. EOS
-/// has no simulated network; an IOS device's replies stand in for its
-/// text, with EOS's prompt and pager.
+/// command, gives the same fingerprint text as with no pager at all. Each
+/// platform's device is the first of it in the networks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
     let Some(location) = dev_sidecar() else {
@@ -161,23 +160,16 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
     for path in networks() {
         let net = Network::load(&path).unwrap();
         for d in &net.devices {
-            let mut platforms = vec![d.spec.platform];
-            if d.spec.platform == Platform::CiscoIos {
-                platforms.push(Platform::AristaEos);
+            let key = format!("{:?}", d.spec.platform);
+            if chosen.contains_key(&key) {
+                continue;
             }
-            for platform in platforms {
-                let key = format!("{platform:?}");
-                if chosen.contains_key(&key) {
-                    continue;
-                }
-                let mut one = net.clone();
-                one.devices.retain(|x| x.spec.name == d.spec.name);
-                one.devices[0].spec.platform = platform;
-                chosen.insert(key, one);
-            }
+            let mut one = net.clone();
+            one.devices.retain(|x| x.spec.name == d.spec.name);
+            chosen.insert(key, one);
         }
     }
-    let want = ["AristaEos", "CiscoAsa", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
         let probe = match net.devices[0].spec.platform {

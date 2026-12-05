@@ -1,0 +1,4 @@
+tunnel-group 192.0.2.20 type ipsec-l2l
+tunnel-group 192.0.2.20 ipsec-attributes
+ ikev2 remote-authentication pre-shared-key *****
+ ikev2 local-authentication pre-shared-key *****

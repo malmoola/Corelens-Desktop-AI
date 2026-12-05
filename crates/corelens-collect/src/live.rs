@@ -156,8 +156,9 @@ pub async fn ask<S: CollectorSession>(conn: &mut S, catalog: &Catalog, target: &
         return run;
     }
     let session = format!("live-{}", target.host);
-    let spec = serde_json::to_value(&catalog.session).unwrap_or(Value::Null);
-    let opened = match conn.open(&session, &target.host, target.port, &catalog.os, auth, &spec, options.connect_ms, options.auth_ms, target.known_host_key.as_deref(), "ssh", &[]).await {
+    // No fingerprint answer here: the catalog's own session.
+    let (session_os, spec) = catalog.session_spec_for("");
+    let opened = match conn.open(&session, &target.host, target.port, &session_os, auth, &spec, options.connect_ms, options.auth_ms, target.known_host_key.as_deref(), "ssh", &[]).await {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());

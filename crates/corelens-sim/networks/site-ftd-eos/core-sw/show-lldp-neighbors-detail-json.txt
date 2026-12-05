@@ -1,0 +1,49 @@
+{
+  "lldpNeighbors": {
+    "Ethernet1": {
+      "lldpNeighborInfo": [
+        {
+          "chassisIdType": "macAddress",
+          "chassisId": "0200.9200.0301",
+          "systemName": "ACC-SW",
+          "systemDescription": "Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.5",
+          "neighborInterfaceInfo": {
+            "interfaceIdType": "interfaceName",
+            "interfaceId": "\"Te1/1/1\"",
+            "interfaceDescription": "TO-CORE-SW-Eth1"
+          },
+          "ttl": 120,
+          "lastChangeTime": 1757324500.0,
+          "neighborDiscoveryVersion": "LLDP"
+        }
+      ]
+    },
+    "Ethernet2": {
+      "lldpNeighborInfo": [
+        {
+          "chassisIdType": "macAddress",
+          "chassisId": "0200.9200.0301",
+          "systemName": "ACC-SW",
+          "systemDescription": "Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.5",
+          "neighborInterfaceInfo": {
+            "interfaceIdType": "interfaceName",
+            "interfaceId": "\"Te1/1/2\"",
+            "interfaceDescription": "TO-CORE-SW-Eth2"
+          },
+          "ttl": 120,
+          "lastChangeTime": 1757324500.0,
+          "neighborDiscoveryVersion": "LLDP"
+        }
+      ]
+    },
+    "Ethernet3": {
+      "lldpNeighborInfo": []
+    },
+    "Ethernet4": {
+      "lldpNeighborInfo": []
+    },
+    "Ethernet48": {
+      "lldpNeighborInfo": []
+    }
+  }
+}

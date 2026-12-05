@@ -13,9 +13,22 @@
 //! - **The host key first.** The key the device presents is checked against
 //!   the one remembered before any credential is sent; a different key is
 //!   the status `host_key`, never `error`, and nothing is typed.
+//! - **A login in the shell** (`login`): where the device asks for a user
+//!   name and a password after the SSH login (AireOS), each is typed when
+//!   its question is shown; `login.username_suffix` is added to the SSH
+//!   login's user name (RouterOS's console options).
+//! - **The banner answer** (`banner`): the answer typed only when the
+//!   banner's question is shown (FortiOS's post-login banner), or a line
+//!   end where the catalog gives no answer (ProCurve's "any key").
 //! - **The prompt** is the catalog's `prompt_pattern`, or its privilege
 //!   levels' patterns together, compiled once and kept by the engine
-//!   (`Patterns`) for every session after.
+//!   (`Patterns`) for every session after. Junos's `{master:0}` line above
+//!   the prompt is part of its pattern, and taken out with it
+//!   (`strip_context_lines`). With `prompt_echo_twice` (RouterOS) a reply
+//!   ends at the prompt drawn twice and the second echo of the command is
+//!   taken out of it. `return_char` is the line end the device wants.
+//! - **Terminal codes** are taken out of every chunk read, as scrapli
+//!   takes them out (`ansi`).
 //! - **Privilege**: the level the prompt shows, and `escalate` (with the
 //!   secret when `escalate_auth` and the device asks for it) to reach
 //!   `default_privilege`.
@@ -60,7 +73,7 @@ use crate::run::ViaHop;
 use crate::session::{check, Allowed, CollectorSession, StartSession};
 use crate::sidecar::{Auth, Reply, SidecarError};
 use text::{Paged, PagedReply};
-use wire::{Hidden, Out, SessionStep};
+use wire::{Hidden, LoginName, Out, SessionStep};
 
 /// The prompt for a session whose catalog names none: anything that ends
 /// as a CLI prompt does.
@@ -71,6 +84,9 @@ const STEP_WAIT: Duration = Duration::from_secs(15);
 const PROMPT_WAIT: Duration = Duration::from_secs(30);
 /// How long a closing step waits for the device to ask its question.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
+/// How long the session looks for a banner's question once logged in, as
+/// the sidecar does.
+const BANNER_WAIT: Duration = Duration::from_secs(1);
 /// The most a reply may grow to before it is given up on.
 const MAX_REPLY_BYTES: usize = corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES;
 
@@ -186,6 +202,23 @@ fn prompt_pattern(spec: &Value) -> String {
     levels.iter().map(|l| format!("(?:{})", l.pattern)).collect::<Vec<_>>().join("|")
 }
 
+/// `return_char`: a carriage return and a line feed, or a carriage
+/// return, where the catalog says the device wants one; a line feed
+/// otherwise.
+fn line_end(spec: &Value) -> &'static str {
+    match spec.get("return_char").and_then(Value::as_str) {
+        Some("\r\n") => "\r\n",
+        Some("\r") => "\r",
+        _ => "\n",
+    }
+}
+
+/// A suffix the SSH login's user name may carry: `+` and letters and
+/// digits, as RouterOS's console options are written, and nothing else.
+fn is_login_option(suffix: &str) -> bool {
+    suffix.strip_prefix('+').is_some_and(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// `{vdom}`, `{vsys}`, `{ctx}` and the rest filled with `name`.
 fn fill(step: &str, name: &str, kind: &str) -> String {
     let mut out = step.replace(&format!("{{{kind}}}"), name);
@@ -230,8 +263,18 @@ struct Live<L: Link = Device> {
     spec: Value,
     patterns: Arc<Patterns>,
     prompt: Arc<Regex>,
+    /// The prompt's pattern as the catalog gives it.
+    prompt_text: String,
     answers_more: bool,
+    /// The secret a privilege level asks for.
     secret: Hidden,
+    /// The login, for a device that asks for it again in its shell.
+    user: String,
+    password: Hidden,
+    /// What ends a line: `return_char`, or a line feed.
+    line_end: &'static str,
+    /// RouterOS draws the prompt and the command twice (`prompt_echo_twice`).
+    echo_twice: bool,
     contexts: Vec<String>,
     context_kind: Option<String>,
     has_contexts: bool,
@@ -244,7 +287,11 @@ struct Live<L: Link = Device> {
 
 impl<L: Link> Live<L> {
     async fn write(&mut self, out: Out<'_>) -> Result<(), Trouble> {
-        self.device.send_bytes(&out.bytes()).await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
+        let bytes = match out {
+            Out::Return => self.line_end.as_bytes().to_vec(),
+            other => other.bytes(),
+        };
+        self.device.send_bytes(&bytes).await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
     }
 
     /// The next chunk, as scrapli reads one, before `deadline`.
@@ -287,15 +334,38 @@ impl<L: Link> Live<L> {
     }
 
     /// Write `out`, wait for its echo, end the line and read to the
-    /// prompt: scrapli's `send_input`. The reply, processed.
+    /// prompt: scrapli's `send_input`. The reply, processed. Where the
+    /// device echoes twice (RouterOS), the reply ends at the prompt drawn
+    /// twice, and the second echo is taken off its first line, as
+    /// scrapli_community's RouterOS driver reads one.
     async fn send_input(&mut self, out: Out<'_>, echo: &str, wait: Duration) -> Result<String, Trouble> {
         let deadline = Instant::now() + wait;
         self.write(out).await?;
         self.read_until_input(echo, deadline).await?;
         self.write(Out::Return).await?;
-        let prompt = Arc::clone(&self.prompt);
+        let prompt = if self.echo_twice { self.patterns.get("mi", &format!("{0}.*{0}", self.prompt_text)).map_err(Trouble::Failed)? } else { Arc::clone(&self.prompt) };
         let buf = self.read_until(std::slice::from_ref(&prompt), deadline, &format!("{echo:?}")).await?;
-        Ok(text::processed(&buf, Some(&prompt)))
+        let reply = text::processed(&buf, Some(&prompt));
+        Ok(if self.echo_twice { text::without_second_echo(&reply, echo) } else { reply })
+    }
+
+    /// What arrives until one of `questions` is in it (its index) or the
+    /// prompt is drawn (`None`), before `deadline`.
+    async fn question_or_prompt(&mut self, questions: &[&str], deadline: Instant, what: &str) -> Result<Option<usize>, Trouble> {
+        let mut buf = Vec::new();
+        loop {
+            buf.extend(self.chunk(deadline, what).await?);
+            let seen = String::from_utf8_lossy(&buf);
+            if let Some(i) = questions.iter().position(|q| seen.contains(q)) {
+                return Ok(Some(i));
+            }
+            if text::found(&self.prompt, &text::search_window(&buf)) {
+                return Ok(None);
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return Err(Trouble::Failed(format!("neither a question nor a prompt came during {what}")));
+            }
+        }
     }
 
     /// The prompt the device draws when a line is ended.
@@ -560,10 +630,63 @@ impl<L: Link> Live<L> {
         Ok(Some(name))
     }
 
+    // ---------------------------------------------------------------- login
+
+    /// `login`: a device that asks again for the user name and the
+    /// password once the SSH session is up (AireOS answers any SSH login
+    /// and draws `User:` in its shell). Each is typed only when its
+    /// question is shown; a device that shows its prompt instead asked for
+    /// nothing. A user name asked for again after the password is a refused
+    /// login, and none is tried again.
+    async fn shell_login(&mut self) -> Result<(), Trouble> {
+        let login = self.spec.get("login").cloned().unwrap_or(Value::Null);
+        let (Some(user_q), Some(pass_q)) = (login.get("username_prompt").and_then(text_of), login.get("password_prompt").and_then(text_of)) else { return Ok(()) };
+        let deadline = Instant::now() + PROMPT_WAIT;
+        if self.question_or_prompt(&[&user_q], deadline, "the login").await?.is_none() {
+            return Ok(());
+        }
+        let user = LoginName::new(&self.user).map_err(Trouble::Auth)?;
+        self.write(Out::User(&user)).await?;
+        self.write(Out::Return).await?;
+        if self.question_or_prompt(&[&pass_q], deadline, "the login").await?.is_none() {
+            return Ok(());
+        }
+        let password = self.password.clone();
+        self.write(Out::Secret(&password)).await?;
+        self.write(Out::Return).await?;
+        match self.question_or_prompt(&[&user_q], deadline, "the login").await? {
+            Some(_) => Err(Trouble::Auth(format!("{} did not accept the login", self.host))),
+            None => Ok(()),
+        }
+    }
+
+    /// `banner`: FortiOS's post-login banner waits for its answer before
+    /// the prompt. The answer is typed only when the question is shown
+    /// within a second, or it would be the start of the first command.
+    /// A banner with no answer (ProCurve's "Press any key to continue")
+    /// gets a line end. An answer the session vocabulary does not pass is
+    /// not one typed in the shell (PAN-OS's is given to the SSH login) and
+    /// is never typed here.
+    async fn answer_banner(&mut self) -> Result<(), Trouble> {
+        let Some(banner) = self.spec.get("banner").filter(|b| b.is_object()).cloned() else { return Ok(()) };
+        let (Some(question), Some(answer)) = (banner.get("prompt").and_then(text_of), banner.get("answer").and_then(text_of)) else {
+            return self.write(Out::Return).await;
+        };
+        let Ok(answer) = SessionStep::new(&answer) else { return Ok(()) };
+        match self.question_or_prompt(&[&question], Instant::now() + BANNER_WAIT, "the banner").await {
+            Ok(Some(_)) => self.write(Out::Step(&answer)).await,
+            Ok(None) | Err(Trouble::Timeout(_)) => Ok(()),
+            Err(t) => Err(t),
+        }
+    }
+
     // ------------------------------------------------------------ lifecycle
 
-    /// Everything after the login: privilege, paging, contexts.
+    /// Everything after the SSH login: a login in the shell, the banner,
+    /// privilege, paging, contexts.
     async fn prepare(&mut self) -> Result<(), Trouble> {
+        self.shell_login().await?;
+        self.answer_banner().await?;
         if self.os == "generic" {
             // The pass that recognises a device knows nothing of it yet;
             // most CLIs take this and the rest answer with an error, which
@@ -685,11 +808,17 @@ impl RustSession {
         if auth.private_key.as_deref().is_some_and(|k| !k.is_empty()) {
             return answer("unsupported", "the Rust session engine does not log in with a key yet".into());
         }
-        let prompt = match self.patterns.get("mi", &prompt_pattern(spec)) {
+        let prompt_text = prompt_pattern(spec);
+        let prompt = match self.patterns.get("mi", &prompt_text) {
             Ok(p) => p,
             Err(e) => return answer("error", format!("the catalog's prompt: {e}")),
         };
-        let credentials = Credentials { username: auth.username.clone(), password: Secret::new(auth.password.clone()), enable_password: auth.enable.clone().map(Secret::new) };
+        let username = match spec.pointer("/login/username_suffix").and_then(Value::as_str) {
+            None => auth.username.clone(),
+            Some(suffix) if is_login_option(suffix) => format!("{}{suffix}", auth.username),
+            Some(_) => return answer("error", "the catalog's login.username_suffix is not a login option".into()),
+        };
+        let credentials = Credentials { username, password: Secret::new(auth.password.clone()), enable_password: auth.enable.clone().map(Secret::new) };
         let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(known.map(|k| (host_id(host, port), k.to_string())))));
         let options = SshOptions {
             port,
@@ -714,8 +843,13 @@ impl RustSession {
             spec: spec.clone(),
             patterns: Arc::clone(&self.patterns),
             prompt,
+            prompt_text,
             answers_more,
             secret,
+            user: auth.username.clone(),
+            password: Hidden::new(&auth.password),
+            line_end: line_end(spec),
+            echo_twice: spec.get("prompt_echo_twice").is_some_and(|v| !v.is_null()),
             contexts: Vec::new(),
             context_kind: None,
             has_contexts: false,

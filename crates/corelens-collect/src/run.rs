@@ -376,10 +376,6 @@ impl RunSink for Quiet {
     fn event(&self, _ev: RunEvent<'_>) {}
 }
 
-fn session_spec(catalog: &Catalog) -> Value {
-    serde_json::to_value(&catalog.session).unwrap_or(Value::Null)
-}
-
 /// VRF names a step's rows revealed, from whichever column carries them.
 fn vrf_names(rows: &[Value]) -> Vec<String> {
     let mut out = BTreeSet::new();
@@ -483,8 +479,12 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
     // 2. Open the real session.
     // The key the fingerprint pass learned counts as known for the real session.
     let known = target.known_host_key.clone().or_else(|| run.host_key.clone());
-    let spec = session_spec(catalog);
-    let opened = match open_by_policy(conn, &session, target, &catalog.os, auth, &spec, options, known.as_deref(), &mut run).await {
+    // The session of the form the device answered as (an FTD under the ASA catalog).
+    let (session_os, spec) = catalog.session_spec_for(&run.version_text);
+    if session_os != catalog.os {
+        run.log.push(format!("opened as {session_os}, which the answer to the fingerprint probe names"));
+    }
+    let opened = match open_by_policy(conn, &session, target, &session_os, auth, &spec, options, known.as_deref(), &mut run).await {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());

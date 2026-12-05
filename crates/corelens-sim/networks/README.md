@@ -96,6 +96,15 @@ after the login, before the first prompt. `banner_accept: true` (FortiOS
 only) follows the banner with `(Press 'a' to accept):`: the prompt comes
 once `a` is pressed, and any other key ends the session.
 
+## FTD and EOS
+
+`site-ftd-eos` is the one network with an FTD and an Arista switch. The FTD
+(`cisco_ftd`) greets with a bare `>` and answers the ASA's show commands
+from its LINA; the ASA catalog recognises it and opens it with its FTD
+session. The EOS switch (`arista_eos`) answers each catalog command's `|
+json` form from its own file (`show-version-json.txt`) and its text form
+where the catalog reads text.
+
 ## Contexts
 
 `contexts: [name, ...]` gives an ASA its security contexts, a FortiGate its

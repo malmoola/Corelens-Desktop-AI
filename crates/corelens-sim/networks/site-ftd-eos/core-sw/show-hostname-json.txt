@@ -1,0 +1,4 @@
+{
+  "hostname": "CORE-SW",
+  "fqdn": "CORE-SW.site.example"
+}

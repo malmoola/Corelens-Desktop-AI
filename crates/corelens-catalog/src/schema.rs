@@ -74,8 +74,52 @@ pub struct Session {
     pub on_open: Vec<String>,
     #[serde(default)]
     pub contexts: Option<Contexts>,
+    /// Another form of the OS whose command line differs from this one
+    /// (an FTD under the ASA catalog): its own session, opened when the
+    /// device's answer to the fingerprint probe says it is that form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<SessionVariant>,
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_yaml_ng::Value>,
+}
+
+/// One of a session's [`Session::variants`].
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionVariant {
+    /// A pattern the device's answer to the fingerprint probe matches.
+    pub when: String,
+    /// The OS the session engine is told it is opening.
+    pub os: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub session: Box<Session>,
+}
+
+impl Catalog {
+    /// The OS and the session to open on a device that answered the
+    /// fingerprint probe with `version_text`: the first variant whose
+    /// `when` matches it, otherwise the catalog's own. An empty answer (a
+    /// run that started from a known OS) is the catalog's own.
+    pub fn session_for(&self, version_text: &str) -> (&str, &Session) {
+        for v in &self.session.variants {
+            if regex::Regex::new(&format!("(?m){}", v.when)).is_ok_and(|r| r.is_match(version_text)) {
+                return (v.os.as_str(), &v.session);
+            }
+        }
+        (self.os.as_str(), &self.session)
+    }
+
+    /// [`Catalog::session_for`] as the session engines are given it: the
+    /// OS, and the session block as JSON without its variants.
+    pub fn session_spec_for(&self, version_text: &str) -> (String, serde_json::Value) {
+        let (os, session) = self.session_for(version_text);
+        let mut spec = serde_json::to_value(session).unwrap_or(serde_json::Value::Null);
+        if let Some(o) = spec.as_object_mut() {
+            o.remove("variants");
+        }
+        (os.to_string(), spec)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

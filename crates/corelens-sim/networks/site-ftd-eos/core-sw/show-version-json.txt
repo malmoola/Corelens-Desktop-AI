@@ -1,0 +1,20 @@
+{
+  "mfgName": "Arista",
+  "modelName": "DCS-7050SX3-48YC8-F",
+  "hardwareRevision": "11.10",
+  "serialNumber": "FAKEJPE7050A01",
+  "systemMacAddress": "00:1c:73:00:0a:01",
+  "hwMacAddress": "00:1c:73:00:0a:01",
+  "configMacAddress": "00:00:00:00:00:00",
+  "version": "4.30.4M",
+  "architecture": "x86_64",
+  "internalVersion": "4.30.4M-33963431.4304M",
+  "internalBuildId": "00000000-0000-4000-8000-000000007050",
+  "imageFormatVersion": "3.0",
+  "imageOptimization": "Strata-4GB",
+  "bootupTimestamp": 1757324400.0,
+  "uptime": 7488720.0,
+  "memTotal": 8099732,
+  "memFree": 5893732,
+  "isIntlVersion": false
+}
