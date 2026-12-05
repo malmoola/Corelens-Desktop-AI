@@ -34,6 +34,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         MikrotikRouteros => "mikrotik_routeros",
         UbiquitiEdgeos => "ubiquiti_edgeos",
         Vyos => "vyos",
+        Cumulus => "cumulus",
     }
 }
 

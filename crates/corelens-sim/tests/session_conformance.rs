@@ -92,6 +92,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "mikrotik_routeros" => Platform::MikrotikRouteros,
         "ubiquiti_edgeos" => Platform::UbiquitiEdgeos,
         "vyos" => Platform::Vyos,
+        "cumulus" => Platform::Cumulus,
         _ => return None,
     })
 }
@@ -109,6 +110,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::MikrotikRouteros => "mikrotik_routeros",
         Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
         Platform::Vyos => "vyos",
+        Platform::Cumulus => "cumulus",
     }
 }
 

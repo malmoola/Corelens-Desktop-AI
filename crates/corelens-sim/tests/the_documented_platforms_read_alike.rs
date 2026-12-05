@@ -25,6 +25,7 @@ const DOCUMENTED: &[(Platform, &str, &str)] = &[
     (Platform::MikrotikRouteros, "mikrotik_routeros", "edge-and-rack"),
     (Platform::UbiquitiEdgeos, "ubiquiti_edgeos", "edge-and-rack"),
     (Platform::Vyos, "vyos", "edge-and-rack"),
+    (Platform::Cumulus, "cumulus", "edge-and-rack"),
 ];
 
 fn repo() -> PathBuf {

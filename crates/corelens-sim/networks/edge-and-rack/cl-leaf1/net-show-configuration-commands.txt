@@ -1,0 +1,15 @@
+net add bgp autonomous-system 65111
+net add bgp router-id 10.65.255.11
+net add bgp neighbor swp51 interface remote-as external
+net add bgp ipv4 unicast redistribute connected
+net add bond bond1 bond slaves swp1-2
+net add bond bond1 clag id 1
+net add bond bond1 bridge access 10
+net add clag peer sys-mac 44:38:39:FF:00:65 interface swp49 primary backup-ip 10.255.63.22 vrf mgmt
+net add hostname cl-leaf1
+net add interface eth0 ip address 10.255.63.21/24
+net add interface eth0 vrf mgmt
+net add interface swp51 ip address 10.65.0.1/31
+net add loopback lo ip address 10.65.255.11/32
+net add vlan 10 ip address 10.65.10.2/24
+net add vrf mgmt

@@ -7,6 +7,7 @@
 
 use serde::Deserialize;
 
+mod cumulus;
 mod routeros;
 mod vyatta;
 
@@ -30,6 +31,9 @@ pub enum Platform {
     UbiquitiEdgeos,
     /// VyOS, Vyatta's shell, from its documentation (`platform/vyatta.rs`).
     Vyos,
+    /// NVIDIA Cumulus Linux with NCLU, from its documentation
+    /// (`platform/cumulus.rs`).
+    Cumulus,
 }
 
 /// Where in the CLI a session is.
@@ -57,6 +61,7 @@ impl Platform {
             (Panos | Junos, _) => format!("{user}@{host}> "),
             (MikrotikRouteros, _) => routeros::prompt(host, user),
             (UbiquitiEdgeos | Vyos, mode) => vyatta::prompt(host, user, matches!(mode, Mode::Config(_))),
+            (Cumulus, _) => cumulus::prompt(host, user),
         }
     }
 
@@ -73,6 +78,7 @@ impl Platform {
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
             MikrotikRouteros => routeros::unknown(command),
             UbiquitiEdgeos | Vyos => vyatta::unknown(command),
+            Cumulus => cumulus::unknown(cumulus::Cli::Nclu, command),
         }
     }
 
@@ -92,6 +98,7 @@ impl Platform {
             MikrotikRouteros => false,
             UbiquitiEdgeos => vyatta::is_session_command(vyatta::Shell::Edgeos, command),
             Vyos => vyatta::is_session_command(vyatta::Shell::Vyos, command),
+            Cumulus => false,
         }
     }
 
@@ -112,6 +119,7 @@ impl Platform {
             Platform::CiscoFtd => false,
             Platform::MikrotikRouteros => false,
             Platform::UbiquitiEdgeos | Platform::Vyos => vyatta::enters_config(c),
+            Platform::Cumulus => false,
         }
     }
 
@@ -165,6 +173,8 @@ impl Platform {
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
             MikrotikRouteros => routeros::MORE.into(),
             UbiquitiEdgeos | Vyos => vyatta::MORE.into(),
+            // A Linux shell has no pager (`pages`).
+            Cumulus => String::new(),
         }
     }
 
@@ -180,7 +190,14 @@ impl Platform {
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
             MikrotikRouteros => format!("\r{}\r", " ".repeat(width)),
             UbiquitiEdgeos | Vyos => vyatta::WIPE.into(),
+            Cumulus => String::new(),
         }
+    }
+
+    /// Whether the CLI has a pager at all: a Linux shell (Cumulus) pages
+    /// nothing, whatever a device's `page_lines` says.
+    pub fn pages(self) -> bool {
+        !matches!(self, Platform::Cumulus)
     }
 
     /// The user a login was for and the rows its options set, where the

@@ -1,0 +1,4 @@
+    Name      Speed  MTU   Mode     Summary
+--  --------  -----  ----  -------  ----------------------------------
+UP  bond1     20G    9216  802.3ad  Bond Members: swp1(UP), swp2(UP)
+UP  peerlink  10G    9216  802.3ad  Bond Members: swp49(UP)

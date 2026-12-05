@@ -160,7 +160,7 @@ impl Console {
         // A platform that takes terminal options on the user name
         // (RouterOS) pages at the rows they set.
         let (user, rows) = device.spec.platform.login(user);
-        let page = rows.or(device.spec.page_lines).filter(|n| *n > 0);
+        let page = rows.or(device.spec.page_lines).filter(|n| *n > 0 && device.spec.platform.pages());
         Console {
             device,
             user: user.to_string(),
@@ -1241,5 +1241,22 @@ mod tests {
         said(&mut c, "q");
         said(&mut c, "set terminal length 0\n");
         assert!(said(&mut c, "show configuration commands\n").ends_with("eth29 disable\r\nu@edge-sim:~$ "));
+    }
+
+    // ------------------------------------------- Cumulus Linux (documentation)
+
+    /// Cumulus's bash prompt in the management VRF, no pager whatever the
+    /// device's `page_lines` says, and bash's refusal of a program it lacks.
+    #[test]
+    fn cumulus_answers_from_bash_and_never_pages() {
+        let mut d = (*device(Platform::Cumulus, true)).clone();
+        d.spec.name = "leaf-sim".into();
+        d.spec.page_lines = Some(4);
+        let long: Vec<String> = (0..30).map(|i| format!("net add interface swp{i} link speed 25000")).collect();
+        d.replies.insert("net-show-configuration-commands".into(), long.join("\n"));
+        let mut c = Console::new(Arc::new(d), "u", Arc::new(Mutex::new(Vec::new())));
+        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("u@leaf-sim:mgmt:~$ "));
+        assert!(said(&mut c, "net show configuration commands\n").ends_with("swp29 link speed 25000\r\nu@leaf-sim:mgmt:~$ "));
+        assert!(said(&mut c, "nv show system\n").contains("-bash: nv: command not found"));
     }
 }

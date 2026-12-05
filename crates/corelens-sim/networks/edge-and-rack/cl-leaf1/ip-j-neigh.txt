@@ -1,0 +1,1 @@
+[{"dst":"10.65.0.0","dev":"swp51","lladdr":"02:00:5e:65:01:01","state":["REACHABLE"]},{"dst":"10.65.10.40","dev":"vlan10","lladdr":"02:00:5e:65:0a:28","state":["REACHABLE"]},{"dst":"10.255.63.1","dev":"eth0","lladdr":"02:00:5e:63:01:05","state":["STALE"]}]

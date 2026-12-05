@@ -60,6 +60,7 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         Fortios => "get system status",
         Panos => "show system info",
         MikrotikRouteros => "/system resource print",
+        Cumulus => "net show system",
         _ => "show version",
     }
 }
