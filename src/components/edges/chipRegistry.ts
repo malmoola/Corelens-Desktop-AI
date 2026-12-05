@@ -14,6 +14,26 @@
 import { pushChips, type ChipBox } from '../../lib/portLabels';
 
 const chips = new Map<string, ChipBox>();
+/** The devices on the page, which chips keep off. */
+let obstacles: readonly { x: number; y: number; w: number; h: number }[] = [];
+
+/** The devices chips keep off, by their middle and size; given by the
+ *  canvas when the page's shape changes. The same boxes handed again, as a
+ *  selection hands them, change nothing. Boxes that did change are pushed
+ *  round once the register settles, as a chip that moved is: the frame that
+ *  moved a device does not also work out every chip on the page. */
+export function setChipObstacles(next: readonly { x: number; y: number; w: number; h: number }[]): void {
+  if (next === obstacles) return;
+  const unchanged =
+    next.length === obstacles.length &&
+    next.every((b, i) => {
+      const o = obstacles[i]!;
+      return b.x === o.x && b.y === o.y && b.w === o.w && b.h === o.h;
+    });
+  obstacles = next;
+  if (unchanged) return;
+  scheduleNotify();
+}
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let version = 0;
@@ -63,7 +83,7 @@ export function subscribeChips(listener: () => void): () => void {
 export function chipPush(key: string): { dx: number; dy: number } {
   if (pushedAt !== version) {
     pushed = new Map();
-    for (const [k, at] of pushChips([...chips.values()])) {
+    for (const [k, at] of pushChips([...chips.values()], obstacles)) {
       const c = chips.get(k)!;
       if (at.x !== c.x || at.y !== c.y) pushed.set(k, { dx: at.x - c.x, dy: at.y - c.y });
     }
@@ -86,6 +106,7 @@ export function chipPushKey(edgeId: string): string {
 /** Test seam: the register is module state. */
 export function resetChips(): void {
   chips.clear();
+  obstacles = [];
   pushed = new Map();
   pushedAt = -1;
   if (timer) clearTimeout(timer);

@@ -219,6 +219,18 @@ pub struct Fhrp {
     pub iface: Option<String>,
     pub vip: IpAddr,
     pub state: String,
+    /// The member's priority in the group, when the row gave it.
+    pub prio: Option<u32>,
+    /// Whether the member is configured to preempt, when the row said.
+    pub preempt: Option<bool>,
+    /// GLBP: the group's forwarders as the reader lists them,
+    /// `1 active 0007.b400.0a01 local, 2 listen 0007.b400.0a02 10.10.0.3`.
+    pub forwarders: Option<String>,
+    /// The step the row came from, and the command as sent when known.
+    pub step: String,
+    pub command: String,
+    /// When the reply arrived, in ms since the epoch, where kept.
+    pub at: Option<i64>,
 }
 
 impl Fhrp {
@@ -226,6 +238,13 @@ impl Fhrp {
     pub fn active(&self) -> bool {
         let s = self.state.to_ascii_lowercase();
         s.contains("active") || s.contains("master")
+    }
+
+    /// The run showed the member out of the group: Init (its interface
+    /// down or the group not configured) or disabled.
+    pub fn out_in_run(&self) -> bool {
+        let s = self.state.trim().to_ascii_lowercase();
+        s.starts_with("init") || s.starts_with("disabl") || s == "down"
     }
 }
 
@@ -497,6 +516,21 @@ impl Box_ {
     pub fn blocked(&self, port: &str, vlan: Option<&str>) -> bool {
         let k = key(port);
         self.stp_blocked.iter().any(|(inst, p)| p == &k && (inst.is_none() || vlan.is_none() || inst.as_deref() == vlan))
+    }
+
+    /// Every key one port goes by on this box: its own, and on an ASA both
+    /// the interface and its `nameif`, since the routes and ARP entries
+    /// name the port by its `nameif` and the interface table by its name.
+    pub fn port_keys(&self, port: &str) -> BTreeSet<String> {
+        let k = key(port);
+        let mut out = BTreeSet::from([k.clone()]);
+        for (zone, ports) in self.zones.iter().filter(|(z, _)| self.security.contains_key(*z)) {
+            if key(zone) == k || ports.contains(&k) {
+                out.insert(key(zone));
+                out.extend(ports.iter().cloned());
+            }
+        }
+        out
     }
 
     /// The zones an interface is in, and the interface's own name — FortiOS
@@ -842,7 +876,22 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     }
     for r in d.rows("fhrp") {
         let Some(vip) = r.get("vip").and_then(ip) else { continue };
-        b.fhrp.push(Fhrp { proto: opt(r, "proto").unwrap_or_else(|| "fhrp".into()), group: opt(r, "group"), iface: opt(r, "interface"), vip, state: opt(r, "state").unwrap_or_default() });
+        let extra = |k: &str| r.extra.get(k).and_then(serde_json::Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        // HSRP prints `P`, VRRP `Y` or `N`; a blank column is no preempt.
+        let preempt = extra("preempt").map(|p| matches!(p.to_ascii_lowercase().as_str(), "p" | "y" | "yes" | "true" | "enabled"));
+        b.fhrp.push(Fhrp {
+            proto: opt(r, "proto").unwrap_or_else(|| "fhrp".into()),
+            group: opt(r, "group"),
+            iface: opt(r, "interface"),
+            vip,
+            state: opt(r, "state").unwrap_or_default(),
+            prio: opt(r, "prio").and_then(|p| p.parse().ok()),
+            preempt,
+            forwarders: extra("forwarders"),
+            step: r.command.clone(),
+            command: opt(r, "_cmd").unwrap_or_else(|| r.command.clone()),
+            at: r.at,
+        });
     }
     for r in d.rows("stp") {
         let (Some(port), Some(state)) = (r.get("interface"), r.get("state")) else { continue };
@@ -1216,6 +1265,20 @@ fn expand_policies(b: &mut Box_) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_asa_port_goes_by_its_interface_and_its_nameif() {
+        let mut b = Box_::default();
+        b.zones.insert("dmz".into(), [key("GigabitEthernet1/3"), key("dmz")].into());
+        b.security.insert("dmz".into(), 50);
+        // A FortiOS zone of two ports is no other name of either.
+        b.zones.insert("lan".into(), [key("port2"), key("port3")].into());
+        let dmz: BTreeSet<String> = [key("GigabitEthernet1/3"), key("dmz")].into();
+        assert_eq!(b.port_keys("Gi1/3"), dmz);
+        assert_eq!(b.port_keys("dmz"), dmz);
+        assert_eq!(b.port_keys("port2"), [key("port2")].into());
+        assert_eq!(b.port_keys("lan"), [key("lan")].into());
+    }
 
     #[test]
     fn prefixes_in_every_spelling() {

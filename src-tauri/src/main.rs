@@ -4,6 +4,7 @@
 mod icons;
 mod stencil_manifest;
 mod pdf;
+mod metafile;
 mod shapeconv;
 mod visio;
 mod spreadsheet;

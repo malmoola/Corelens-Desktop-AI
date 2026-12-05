@@ -11,6 +11,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { type LinkLayout, sameLayout } from '../lib/linkLayout';
+import type { LabelShift } from '../lib/linkLabels';
 
 let current = new Map<string, LinkLayout>();
 /** Bumped each time the links are told the layout changed. */
@@ -39,27 +40,26 @@ const subscribe = (listener: () => void) => {
 };
 
 /** How far each link's label is written from where it would have been, so
- *  that it lies on no other link's label. Only the labels that move. */
-let shifts = new Map<string, number>();
+ *  that it lies on nothing it should keep off. Only the labels that move. */
+let shifts = new Map<string, LabelShift>();
+const NO_SHIFT: LabelShift = { dx: 0, dy: 0 };
 
 /** Replaces the labels' shifts; like the layout, safe while rendering. */
-export function setLabelShifts(next: Map<string, number>): void {
+export function setLabelShifts(next: Map<string, LabelShift>): void {
   if (next.size !== shifts.size) changed = true;
-  else {
-    for (const [id, dy] of next) {
-      if (shifts.get(id) !== dy) {
-        changed = true;
-        break;
-      }
-    }
+  for (const [id, d] of next) {
+    const was = shifts.get(id);
+    // An equal shift keeps the object it had, so its link does not draw again.
+    if (was && was.dx === d.dx && was.dy === d.dy) next.set(id, was);
+    else changed = true;
   }
   shifts = next;
 }
 
 /** A link's own shift: it hears of the page's, and draws again only when
  *  its own number changed. */
-export function useLabelShift(id: string): number {
-  return useSyncExternalStore(subscribe, () => shifts.get(id) ?? 0, () => shifts.get(id) ?? 0);
+export function useLabelShift(id: string): LabelShift {
+  return useSyncExternalStore(subscribe, () => shifts.get(id) ?? NO_SHIFT, () => shifts.get(id) ?? NO_SHIFT);
 }
 
 /** Tells the links whose entry changed. Called after the canvas commits. */

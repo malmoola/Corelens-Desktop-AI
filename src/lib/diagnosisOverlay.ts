@@ -19,10 +19,14 @@
  *   the devices either side of it are joined across it.
  *
  * Pure: nothing here reads the store or changes the document.
+ * `overlaySvg` draws a report as static SVG for an exported drawing.
  */
 import { branchFolder } from './collapseBranch';
 import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
 import { identity } from './topology';
+import { flattenPath, pointAtFraction } from './pathMeasure';
+import { t } from '../i18n';
+import { canvasPalette, sheetFor, statusColors, type Ground } from '../theme';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
 import type { DiagnoseFinding, DiagnoseHop, DiagnoseReport, DiagnoseSeverity } from './ipc';
@@ -933,6 +937,25 @@ export interface FindingMarks {
 }
 
 /**
+ * The links a fold of parallel links must not hide: those selected, and
+ * those a shown diagnosis draws on (its path's links, or the links its
+ * findings are about). The canvas and every picture export open the folds
+ * these are in, so both draw the same thing.
+ */
+export function foldOpening(
+  page: Pick<ProjectPage, 'nodes' | 'edges'>,
+  report: Pick<DiagnoseReport, 'path' | 'findings' | 'causes' | 'devices' | 'notChecked'> | null | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  for (const e of page.edges) if (e.selected) out.add(e.id);
+  if (report) {
+    const ids = report.path ? pathOverlay(page, report).edgeIds : findingMarks(report, page).links.map((l) => l.edgeId);
+    for (const id of ids) out.add(id);
+  }
+  return out;
+}
+
+/**
  * A report's findings on a page: each finding about a port on the link
  * drawn there, else on its device, which is ringed for its worst finding;
  * the devices not reached or not checked; and where the top cause is.
@@ -991,4 +1014,227 @@ export function reportLegs(report: Pick<DiagnoseReport, 'path' | 'findings' | 'c
   const first = report.findings.find((f) => f.id === anchor)?.device;
   const names = [...new Set([...(first ? [first] : []), ...report.findings.map((f) => f.device), ...report.devices.map((d) => d.name)])];
   return { legs: [{ hops: names.map((device) => ({ device, inPort: '', outPort: '' })) }], firstBreak: first ? 0 : null };
+}
+
+// ---------------------------------------------------------------------------
+// The overlay in an exported drawing
+
+/** A device's box in the drawing's coordinates. */
+export interface OverlayBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Where the export draws things: each device's box and each link's path,
+ *  from the same layout the drawing's own links are written with. */
+export interface OverlayGeometry {
+  box: (nodeId: string) => OverlayBox | undefined;
+  link: (edgeId: string) => string | null;
+}
+
+/** The colours the overlay is drawn in on one ground. */
+export interface OverlayColours {
+  path: string;
+  degraded: string;
+  break: string;
+  warning: string;
+  info: string;
+  unreached: string;
+  /** The sheet, for the knock-out behind marks and text. */
+  paper: string;
+  ink: string;
+}
+
+/** What an exported overlay is: its markup, and the devices and links it is
+ *  about, which the drawing keeps at full strength while it fades the rest. */
+export interface OverlayMarkup {
+  svg: string;
+  nodeIds: string[];
+  edgeIds: string[];
+}
+
+/** Text from a report as SVG character data: every character that could
+ *  start markup or end an attribute is written as an entity, so a device's
+ *  name is shown as written and never read. */
+function quoted(text: string): string {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+}
+
+const n2 = (n: number) => String(Math.round(n * 100) / 100);
+
+/** A point and direction half-way along a path, as the arrow on the map. */
+function arrowOn(d: string, forward: boolean): string {
+  const pts = flattenPath(d);
+  if (pts.length < 4) return '';
+  const a = pointAtFraction(d, 0.48);
+  const b = pointAtFraction(d, 0.52);
+  if (!a || !b || (a.x === b.x && a.y === b.y)) return '';
+  const deg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI + (forward ? 0 : 180);
+  return `translate(${n2((a.x + b.x) / 2)},${n2((a.y + b.y) / 2)}) rotate(${n2(deg)})`;
+}
+
+const straight = (a: OverlayBox, b: OverlayBox) => `M${n2(a.x + a.w / 2)},${n2(a.y + a.h / 2)}L${n2(b.x + b.w / 2)},${n2(b.y + b.h / 2)}`;
+
+/** A round badge with a short mark in it, centred on (x, y). */
+function badge(x: number, y: number, mark: string, fill: string, text: string, ring: string, shape: 'circle' | 'diamond' | 'square' = 'circle', attrs = ''): string {
+  const body =
+    shape === 'circle'
+      ? `<circle cx="${n2(x)}" cy="${n2(y)}" r="12" fill="${fill}" stroke="${ring}" stroke-width="2"/>`
+      : shape === 'diamond'
+        ? `<rect x="${n2(x - 9)}" y="${n2(y - 9)}" width="18" height="18" rx="2" fill="${fill}" stroke="${ring}" stroke-width="2" transform="rotate(45 ${n2(x)} ${n2(y)})"/>`
+        : `<rect x="${n2(x - 12)}" y="${n2(y - 12)}" width="24" height="24" rx="2" fill="${fill}" stroke="${ring}" stroke-width="2"/>`;
+  return `<g class="cv-diag-badge"${attrs}>${body}<text x="${n2(x)}" y="${n2(y + 4.5)}" text-anchor="middle" font-size="13" font-weight="700" fill="${text}">${quoted(mark)}</text></g>`;
+}
+
+/**
+ * A report drawn on a page as static SVG, for an exported picture or a PDF:
+ * the same marks the map draws, at the drawing's own scale, with nothing to
+ * press and nothing moving. A path report draws each leg over the links it
+ * takes with an arrow the way the packet travels, the links past the break
+ * in the unreached pattern, gaps as labelled ghosts, the break ringed and
+ * badged and degraded hops by their diamond; any other report rings each
+ * device for its worst finding, bands the link a finding is on, circles
+ * what was not checked and badges the top cause. Nothing from the report is
+ * written except as quoted text.
+ */
+export function overlaySvg(
+  report: Pick<DiagnoseReport, 'id' | 'path' | 'findings' | 'causes' | 'devices' | 'notChecked'>,
+  page: Pick<ProjectPage, 'nodes' | 'edges'>,
+  geometry: OverlayGeometry,
+  colours: OverlayColours,
+): OverlayMarkup {
+  const lines: string[] = [];
+  const marks: string[] = [];
+  const pad = 8;
+  const linkOrStraight = (edgeId: string | null, from: string, to: string) => {
+    const d = edgeId ? geometry.link(edgeId) : null;
+    if (d) return d;
+    const a = geometry.box(from);
+    const b = geometry.box(to);
+    return a && b ? straight(a, b) : null;
+  };
+  let nodeIds: string[] = [];
+  let edgeIds: string[] = [];
+  if (report.path) {
+    const drawn = pathOverlay(page, report);
+    nodeIds = drawn.nodeIds;
+    edgeIds = drawn.edgeIds;
+    for (const s of drawn.steps) {
+      const d = linkOrStraight(s.kind === 'link' ? s.edgeId : null, s.from.nodeId, s.to.nodeId);
+      if (!d) continue;
+      if (s.kind === 'link') {
+        const colour = s.reached ? colours.path : colours.unreached;
+        const arrow = arrowOn(d, s.forward);
+        lines.push(
+          `<g class="cv-diag-step" data-edge="${quoted(s.edgeId)}" data-leg="${s.leg}" data-reached="${s.reached}">` +
+            `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${s.reached ? 7 : 4}" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="${s.reached ? 0.6 : 0.9}"${s.reached ? '' : ` stroke-dasharray="3 3 3 9"`}/>` +
+            (arrow ? `<path d="M-7,-6 L7,0 L-7,6 Z" fill="${colour}" stroke="${colours.paper}" stroke-width="1" transform="${arrow}"/>` : '') +
+            `</g>`,
+        );
+      } else {
+        const mid = pointAtFraction(d, 0.5);
+        lines.push(
+          `<g class="cv-diag-gap" data-leg="${s.leg}">` +
+            `<path d="${d}" fill="none" stroke="${colours.path}" stroke-width="3" stroke-opacity="0.85" stroke-dasharray="14 4 2 4 2 4"/>` +
+            (mid
+              ? `<text x="${n2(mid.x)}" y="${n2(mid.y - 8)}" text-anchor="middle" font-size="11" font-weight="600" fill="${colours.path}" stroke="${colours.paper}" stroke-width="3" paint-order="stroke">${quoted(t('diagnose.map.notOnDiagram'))}</text>`
+              : '') +
+            `</g>`,
+        );
+      }
+    }
+    for (const h of drawn.hops) {
+      const b = geometry.box(h.nodeId);
+      if (!b) continue;
+      if (h.state === 'break' || h.state === 'degraded') {
+        const w = b.w + pad * 2;
+        const hgt = b.h + pad * 2;
+        lines.push(
+          h.state === 'break'
+            ? `<rect class="cv-diag-ring" data-node="${quoted(h.nodeId)}" x="${n2(b.x - pad)}" y="${n2(b.y - pad)}" width="${n2(w)}" height="${n2(hgt)}" rx="${n2(Math.min(w, hgt) / 2)}" fill="none" stroke="${colours.break}" stroke-width="4"/>`
+            : `<rect class="cv-diag-ring" data-node="${quoted(h.nodeId)}" x="${n2(b.x - pad)}" y="${n2(b.y - pad)}" width="${n2(w)}" height="${n2(hgt)}" rx="4" fill="none" stroke="${colours.degraded}" stroke-width="3" stroke-dasharray="8 4"/>`,
+        );
+      }
+      const x = b.x + b.w;
+      const y = b.y;
+      const attrs = ` data-node="${quoted(h.nodeId)}" data-state="${h.state}"`;
+      if (h.state === 'break') marks.push(badge(x, y, '!', colours.break, '#ffffff', colours.paper, 'square', attrs));
+      else if (h.state === 'degraded') marks.push(badge(x, y, String(h.hop + 1), colours.degraded, '#0b0e12', colours.paper, 'diamond', attrs));
+      else if (h.state === 'unreached') marks.push(badge(x, y, String(h.hop + 1), colours.paper, colours.ink, colours.unreached, 'circle', attrs));
+      else marks.push(badge(x, y, String(h.hop + 1), colours.path, '#0b0e12', colours.paper, 'circle', attrs));
+    }
+  } else {
+    const fm = findingMarks(report, page);
+    nodeIds = fm.nodeIds;
+    edgeIds = fm.links.map((l) => l.edgeId);
+    const tone = (s: DiagnoseSeverity) => (s === 'critical' ? colours.break : s === 'warning' ? colours.warning : colours.info);
+    const dash = (s: DiagnoseSeverity, warn: string, info: string) => (s === 'critical' ? '' : ` stroke-dasharray="${s === 'warning' ? warn : info}"`);
+    const glyph = (s: DiagnoseSeverity) => (s === 'critical' ? '!!' : s === 'warning' ? '!' : 'i');
+    const edgesById = new Map(page.edges.map((e) => [e.id, e]));
+    const mids = new Map<string, { x: number; y: number }>();
+    for (const m of fm.links) {
+      const e = edgesById.get(m.edgeId);
+      if (!e) continue;
+      const d = linkOrStraight(m.edgeId, e.source, e.target);
+      if (!d) continue;
+      lines.push(`<path class="cv-diag-linkmark" data-edge="${quoted(m.edgeId)}" data-severity="${m.severity}" d="${d}" fill="none" stroke="${tone(m.severity)}" stroke-width="9" stroke-linecap="round" stroke-opacity="0.55"${dash(m.severity, '10 5', '2 6')}/>`);
+      const mid = pointAtFraction(d, 0.5);
+      if (mid) {
+        mids.set(m.edgeId, mid);
+        marks.push(badge(mid.x, mid.y, glyph(m.severity), tone(m.severity), m.severity === 'critical' ? '#ffffff' : '#0b0e12', colours.paper, m.severity === 'critical' ? 'square' : 'circle', ` data-edge="${quoted(m.edgeId)}" data-severity="${m.severity}"`));
+      }
+    }
+    for (const m of fm.devices) {
+      const b = geometry.box(m.nodeId);
+      if (!b) continue;
+      const ring = (p: number, rx: number) => `<rect x="${n2(b.x - p)}" y="${n2(b.y - p)}" width="${n2(b.w + p * 2)}" height="${n2(b.h + p * 2)}" rx="${rx}" fill="none" stroke="${tone(m.severity)}" stroke-width="2.5"${dash(m.severity, '8 4', '2 4')}/>`;
+      lines.push(`<g class="cv-diag-device" data-node="${quoted(m.nodeId)}" data-severity="${m.severity}">${ring(pad, 6)}${m.severity === 'critical' ? ring(pad * 1.6, 8) : ''}</g>`);
+      marks.push(badge(b.x + b.w, b.y, glyph(m.severity), tone(m.severity), m.severity === 'critical' ? '#ffffff' : '#0b0e12', colours.paper, m.severity === 'critical' ? 'square' : 'circle', ` data-node="${quoted(m.nodeId)}" data-severity="${m.severity}"`));
+    }
+    for (const id of fm.notChecked) {
+      const b = geometry.box(id);
+      if (!b) continue;
+      const r = Math.max(b.w, b.h) / 2 + 10;
+      lines.push(`<circle class="cv-diag-unchecked" data-node="${quoted(id)}" cx="${n2(b.x + b.w / 2)}" cy="${n2(b.y + b.h / 2)}" r="${n2(r)}" fill="none" stroke="${colours.info}" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/>`);
+      const label = t('diagnose.map.notChecked');
+      marks.push(`<text class="cv-diag-unchecked-label" data-node="${quoted(id)}" x="${n2(b.x + b.w / 2)}" y="${n2(b.y + b.h + 16)}" text-anchor="middle" font-size="11" fill="${colours.ink}" stroke="${colours.paper}" stroke-width="3" paint-order="stroke">${quoted(label)}</text>`);
+    }
+    if (fm.cause) {
+      const c = fm.cause;
+      let at: { x: number; y: number } | null = null;
+      if (c.nodeId) {
+        const b = geometry.box(c.nodeId);
+        if (b) at = { x: b.x, y: b.y };
+      } else if (c.edgeId) {
+        const m = mids.get(c.edgeId);
+        if (m) at = { x: m.x - 24, y: m.y };
+      }
+      if (at) marks.push(badge(at.x, at.y, '1', colours.ink, colours.paper, colours.paper, 'square', ` data-region="diagnosis-cause"`));
+    }
+  }
+  if (lines.length === 0 && marks.length === 0) return { svg: '', nodeIds, edgeIds };
+  return {
+    svg: `<g class="cv-diag" data-run="${quoted(report.id)}" data-kind="${report.path ? 'path' : 'findings'}" font-family="ui-sans-serif, Segoe UI, sans-serif">${lines.join('')}${marks.join('')}</g>`,
+    nodeIds,
+    edgeIds,
+  };
+}
+
+/** The overlay's colours on a ground: the map's own. */
+export function overlayColours(ground: Ground): OverlayColours {
+  const palette = canvasPalette(ground);
+  const status = statusColors(ground);
+  const sheet = sheetFor(ground);
+  return {
+    path: palette.pathTrace,
+    degraded: palette.pathDegraded,
+    break: status.down,
+    warning: status.warning,
+    info: status.unknown,
+    unreached: palette.linkNeutral,
+    paper: sheet.paper,
+    ink: sheet.ink,
+  };
 }

@@ -2511,7 +2511,49 @@ export type IconLibEntry = {
    *  never counted as third-party. */
   own?: boolean;
 };
-export type IconLibrary = { dir: string; icons: IconLibEntry[]; skipped: string[] };
+/** What to do about a converter that is not there. */
+export type IconScanAdvice =
+  | 'installLibreofficeDraw'
+  | 'installLibreoffice'
+  | 'installLibvisioTools'
+  | 'brewLibvisio'
+  | 'reinstallCorelens'
+  | 'storeEdition';
+/** What a scan of an icon folder says about the folder as a whole. */
+export type IconScanNote =
+  | { kind: 'visioConverted'; files: number; icons: number }
+  | { kind: 'zipsOpened'; zips: number; files: number }
+  | { kind: 'notShapes'; files: number; extensions: string[] }
+  | { kind: 'lucidStencils'; files: number }
+  | { kind: 'converterMissing'; converter: 'libvisio' | 'libreoffice'; files: number; advice: IconScanAdvice }
+  | { kind: 'metafilePictures'; icons: number; advice: IconScanAdvice }
+  | { kind: 'nestedZips'; zips: number }
+  | { kind: 'limit'; icons: number };
+/** One file that did not become an icon. */
+export type IconScanProblem = {
+  file: string;
+  why:
+    | 'tooLarge'
+    | 'notAnSvg'
+    | 'notAPicture'
+    | 'unreadable'
+    | 'conversionFailed'
+    | 'nothingDrawn'
+    | 'archiveUnreadable'
+    | 'archiveEntriesRefused'
+    | 'archiveTooLarge'
+    | 'archiveTooManyFiles'
+    | 'manifest';
+  detail?: string;
+};
+export type IconLibrary = {
+  dir: string;
+  icons: IconLibEntry[];
+  /** The problems in a line of English each, for a log. */
+  skipped: string[];
+  problems?: IconScanProblem[];
+  notes?: IconScanNote[];
+};
 
 /** Preferences that outlive a restart. Paths only — nothing secret. */
 export type StoredSettings = Partial<{
@@ -2520,6 +2562,9 @@ export type StoredSettings = Partial<{
   backupFolder: string;
   exportFolder: string;
   iconLibraryDir: string;
+  /** What each imported icon stands for: a device class per icon id, as
+   *  one JSON object. */
+  iconClasses: string;
   addressPreference: string;
   // How the last discovery run was set up, so it can be repeated
   // without retyping. None of these is a secret — the passwords behind
@@ -2767,7 +2812,7 @@ export const ipc = {
     return picked;
   },
 
-  /** Index a user-chosen folder of SVGs. Desktop only. */
+  /** Index a user-chosen folder of icons. Desktop only. */
   /** The diagram as a PDF. Vector, at the chosen paper size. */
   async diagramPdf(svg: string): Promise<Uint8Array> {
     if (!isDesktop) throw new BackendUnavailable('Exporting a PDF');
@@ -3323,8 +3368,9 @@ export const ipc = {
   diagnoseExportMd(runId: string) {
     return invoke<string>('diagnose_export_md', { runId });
   },
-  async diagnoseExportPdf(runId: string): Promise<Uint8Array> {
-    return new Uint8Array(await invoke<number[]>('diagnose_export_pdf', { runId }));
+  /** The report as a PDF; `mapSvg`, where given, is drawn as its map page. */
+  async diagnoseExportPdf(runId: string, mapSvg: string | null = null): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('diagnose_export_pdf', { runId, mapSvg }));
   },
   diagnosePropose(runId: string, seq: number) {
     return invoke<void>('diagnose_propose', { runId, seq });

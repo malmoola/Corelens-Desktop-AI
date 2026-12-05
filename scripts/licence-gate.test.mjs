@@ -28,6 +28,9 @@ describe('the licence gate', () => {
     ['the Commons Clause on a permissive licence', 'Apache-2.0 WITH Commons-Clause'],
     ['non-commercial terms in words', 'Free for non-commercial use'],
     ['the Elastic License', 'Elastic-2.0'],
+    ['the GCC exception on a GPL it was not written for', 'GPL-2.0-or-later WITH GCC-exception-3.1'],
+    ['another exception on the GPL', 'GPL-3.0-or-later WITH Classpath-exception-2.0'],
+    ['the GCC exception beside a plain GPL', 'GPL-3.0-or-later WITH GCC-exception-3.1 AND GPL-2.0-only'],
   ])('stops a component under %s', (_, licence) => {
     const v = verdict(licence, [MIT_TEXT]);
     expect(v.ok, licence).toBe(false);
@@ -55,6 +58,10 @@ describe('the licence gate', () => {
     ['MIT OR GPL-3.0-only', 'MIT'],
     ['MIT OR Apache-2.0 OR LGPL-2.1-or-later', 'MIT'],
     ['Apache-2.0 OR GPL-2.0-only', 'Apache-2.0'],
+    // GCC's runtime libraries, which every program GCC compiles may ship
+    // under its own terms.
+    ['GPL-3.0-or-later WITH GCC-exception-3.1', undefined],
+    ['GPL-3.0-only WITH GCC-exception-3.1', undefined],
   ])('lets %s through, recording the option taken where there is a choice', (licence, taken) => {
     expect(verdict(licence, [MIT_TEXT])).toEqual(taken ? { ok: true, taken } : { ok: true });
   });
