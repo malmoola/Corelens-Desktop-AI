@@ -65,7 +65,8 @@
 //! the ledger saying it was turned off because of local only. That is done
 //! at once when a switch is turned or a project moved, on every pass of
 //! the worker whether or not anything was written, and just before each
-//! record is written. Nothing written while local only is on waits to be
+//! record is written; and the change is saved only once a record checked
+//! before it is no longer being written, so none leaves after it. Nothing written while local only is on waits to be
 //! sent: turning forwarding on again, once local only is off, starts from
 //! the chain's head as turning it on always does. The reason is kept for
 //! the page.
@@ -461,6 +462,21 @@ pub fn follow_local_only(state: &AppState) -> usize {
         }
     }
     turned
+}
+
+/// Held for reading by the worker from checking local only before a
+/// record to the end of writing it, and for writing while a change that
+/// may turn local only on is saved: no record checked before the change
+/// is written after it.
+static SENDING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Saves a change that may turn local only on for a project (a switch
+/// turned, a project moved or placed), once no record checked before it
+/// is still being written, at most the write timeout. Nothing that
+/// changes forwarding is done inside it.
+pub fn saving_local_only<T>(save: impl FnOnce() -> T) -> T {
+    let _held = SENDING.write().unwrap_or_else(|e| e.into_inner());
+    save()
 }
 
 /// Whether local only holds for a project: this computer's switch or its
@@ -868,6 +884,8 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
         }
         let gate = gate(project_id);
         let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+        // Until the record is written, no change to local only is saved.
+        let _sending = SENDING.read().unwrap_or_else(|e| e.into_inner());
         // Opening the connection can take seconds: read the row and the
         // record again, so a turning off, on again or an erasure meanwhile
         // is honoured.

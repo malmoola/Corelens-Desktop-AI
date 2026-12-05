@@ -500,7 +500,7 @@ pub fn ai_settings(state: State<'_, AppState>) -> CmdResult<AiSettings> {
 pub fn ai_setting_set(app: AppHandle, state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(state.inner());
-    let out = set_setting(state.inner(), key, value)?;
+    let out = crate::mcp::forward::saving_local_only(|| set_setting(state.inner(), key, value))?;
     let after = crate::mcp::Scope::now(state.inner());
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::App, &before, &after);
     Ok(out)

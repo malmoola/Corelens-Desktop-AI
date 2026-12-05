@@ -907,3 +907,65 @@ fn a_message_is_written_within_its_time_or_not_at_all() {
         server.join().unwrap();
     }
 }
+
+/// A server that accepts and reads nothing until told to, then reads every
+/// frame it is sent.
+fn held_server(go: Arc<AtomicBool>, got: Arc<Mutex<Vec<Got>>>, stop: Arc<AtomicBool>) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let thread = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().unwrap();
+        while !go.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        read_frames(sock, &stop, &got);
+    });
+    (port, thread)
+}
+
+/// Local only coming on waits for a record already being written, and
+/// once the change is saved nothing more is written: no record checked
+/// before it leaves after it.
+#[test]
+fn a_record_being_written_is_out_before_local_only_is_saved() {
+    let state = state();
+    let switch = local_only_switch(&state, Strict::Computer);
+    let (go, stop, got) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+    let (port, server) = held_server(go.clone(), got.clone(), stop.clone());
+    turn_on_to(&state, port, "tcp", None);
+    // More than the connection holds while the server reads nothing.
+    let pad = "x".repeat(60_000);
+    for n in 0..120 {
+        ledger::note(&state, &Secrets::default(), Some(P), "note", "test", json!({ "n": n, "pad": pad })).unwrap();
+    }
+    std::thread::scope(|s| {
+        let pumping = s.spawn(|| pump(&state, P, &mut Links::default()));
+        // The pump is now stuck writing a record it checked under local only off.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!pumping.is_finished(), "the connection filled");
+        let saved = Arc::new(AtomicBool::new(false));
+        let saving = {
+            let saved = saved.clone();
+            let (state, switch) = (&state, &switch);
+            s.spawn(move || {
+                saving_local_only(|| switch(state, true));
+                saved.store(true, Ordering::SeqCst);
+                state.db.lock().unwrap().query_row("SELECT sent_seq FROM syslog_forward WHERE project_id = ?1", [P], |r| r.get::<_, i64>(0)).unwrap()
+            })
+        };
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!saved.load(Ordering::SeqCst), "local only is not saved while a record checked before it is still being written");
+        go.store(true, Ordering::SeqCst);
+        let sent_when_saved = saving.join().unwrap();
+        let refused = pumping.join().unwrap().unwrap_err();
+        assert!(refused.contains("Local only"), "{refused}");
+        // Everything that ever leaves was handed over before the save.
+        std::thread::sleep(Duration::from_millis(500));
+        let received = seqs(&got.lock().unwrap());
+        assert!(received.iter().all(|s| *s <= sent_when_saved), "sent after local only was saved: {received:?} beyond {sent_when_saved}");
+        assert!(!status_of(&state).enabled);
+    });
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
