@@ -1083,24 +1083,47 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
 }
 
 /// Object and group definitions, by class (`object_class`) and name.
+///
+/// PAN-OS defines objects in `shared` and in each virtual system, and a
+/// virtual system's object of a name overrides the shared one for that
+/// system's rules alone. The rows say where each object was defined
+/// (`scope`) but not which virtual system a rule is in, so a name defined
+/// differently in two scopes is held with no definition: it stays as
+/// written and decides nothing, never the union of both.
 fn read_objects(d: &DeviceIn, b: &mut Box_) {
+    let mut scoped: BTreeMap<(ObjectClass, String), BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for r in d.rows("fw_object") {
         let Some(name) = opt(r, "name") else { continue };
         let class = object_class(r);
         let key = (class, name);
+        let scope = opt(r, "scope").or_else(|| r.extra.get("scope").and_then(|v| v.as_str()).map(|v| v.trim().to_string())).unwrap_or_default();
         b.object_from.entry(key.clone()).or_insert_with(|| r.command.clone());
+        let items = scoped.entry(key).or_default().entry(scope).or_default();
         // A FortiOS or PAN-OS group lists its members in one row.
-        let members = items(r, "member");
-        if members.len() > 1 {
-            b.objects.entry(key).or_default().extend(members);
-            continue;
-        }
-        if let Some(item) = object_item(r, class == ObjectClass::Service) {
-            b.objects.entry(key).or_default().push(item);
-        } else {
-            b.objects.entry(key).or_default();
+        if let Some(m) = items_of_row(r) {
+            items.extend(m);
         }
     }
+    let set = |v: &Vec<String>| v.iter().cloned().collect::<BTreeSet<String>>();
+    for (key, scopes) in scoped {
+        let mut defs = scopes.into_values();
+        let first = defs.next().unwrap_or_default();
+        let one = defs.all(|d| set(&d) == set(&first));
+        let items = b.objects.entry(key).or_default();
+        if one {
+            items.extend(first);
+        }
+    }
+}
+
+/// What one object row holds: a group's members, or the one address or
+/// service it is; `None` where it holds neither.
+fn items_of_row(r: &Row) -> Option<Vec<String>> {
+    let members = items(r, "member");
+    if members.len() > 1 {
+        return Some(members);
+    }
+    object_item(r, object_class(r) == ObjectClass::Service).map(|i| vec![i])
 }
 
 type Objects = BTreeMap<(ObjectClass, String), Vec<String>>;
@@ -1275,6 +1298,45 @@ mod tests {
         ));
         assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.20".to_string()], vec!["tcp/8443".to_string()]));
         assert_eq!(b.fw[0].object_commands, vec!["show_running_config_object_network".to_string(), "show_running_config_object_service".to_string()]);
+    }
+
+    /// PAN-OS keeps an object of one name in `shared` and in each virtual
+    /// system apart: the virtual system's overrides the shared one for its
+    /// own rules. The rows do not say which virtual system a rule is in,
+    /// so a name defined differently in two places is not resolved to the
+    /// union of both: it is left as written, which decides nothing.
+    #[test]
+    fn a_pan_os_object_of_one_name_in_two_scopes_is_not_merged() {
+        let row = |cols: &[(&str, &str)], scope: &str| Row {
+            command: "show_config_running".into(),
+            columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            extra: [("scope".to_string(), serde_json::Value::String(scope.to_string()))].into_iter().collect(),
+            at: None,
+        };
+        let device = |objects: Vec<Row>| DeviceIn {
+            device_id: "pa".into(),
+            tables: [
+                ("fw_policy".to_string(), vec![Row { command: "policy".into(), columns: [("name", "r1"), ("src_addr", "any"), ("dst_addr", "WEB"), ("services", "tcp/443"), ("action", "allow")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }]),
+                ("fw_object".to_string(), objects),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let shared = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.1.10")], "shared");
+        let vsys1 = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.9.9")], "vsys1");
+        let vsys2 = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.8.8")], "vsys2");
+        for objects in [vec![shared.clone(), vsys1.clone()], vec![vsys1.clone(), vsys2]] {
+            let b = Box_::of_device(&device(objects.clone()));
+            assert!(!b.fw[0].dst_addr.iter().any(|a| a == "10.0.1.10" || a == "10.0.8.8"), "{:?} from {objects:#?}", b.fw[0].dst_addr);
+            assert_eq!(b.fw[0].dst_addr, vec!["WEB".to_string()]);
+        }
+        // Defined once, or the same in every scope: resolved.
+        let b = Box_::of_device(&device(vec![vsys1.clone()]));
+        assert_eq!(b.fw[0].dst_addr, vec!["10.0.9.9".to_string()]);
+        let mut again = vsys1.clone();
+        again.extra.insert("scope".into(), serde_json::Value::String("shared".into()));
+        let b = Box_::of_device(&device(vec![again, vsys1]));
+        assert_eq!(b.fw[0].dst_addr, vec!["10.0.9.9".to_string()]);
     }
 
     /// A service object's source port is part of what it stands for:
