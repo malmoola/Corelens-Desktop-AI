@@ -319,9 +319,20 @@ fn dialect_of(command: &str, user: &str, next: &str) -> Option<HopDialect> {
     [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs].into_iter().find(|d| d.ssh_command(user, next) == command)
 }
 
+/// The line still open at the end of `arrived`, where it ends as a CLI
+/// prompt does and names something. Only that line: a banner's lines
+/// before it end in the same marks (`##########`) and are not the prompt.
+fn open_prompt_line(loose: &Regex, arrived: &[u8]) -> Option<String> {
+    let open = arrived.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+    let line = String::from_utf8_lossy(open);
+    let line = line.trim();
+    let names = line.chars().any(char::is_alphanumeric);
+    (names && text::found(loose, line)).then(|| line.to_string())
+}
+
 /// The prompt line a device draws when a line is ended, before anything
-/// is known of it: any line that ends as a CLI prompt does.
-async fn first_prompt(device: &mut Device, patterns: &Patterns, wait: Duration) -> Result<String, Trouble> {
+/// is known of it: the line it leaves open, ended as a CLI prompt is.
+async fn first_prompt<L: Link>(device: &mut L, patterns: &Patterns, wait: Duration) -> Result<String, Trouble> {
     let loose = patterns.get("mi", LOOSE_PROMPT).map_err(Trouble::Failed)?;
     let deadline = Instant::now() + wait;
     device.send_bytes(b"\n").await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?;
@@ -333,9 +344,8 @@ async fn first_prompt(device: &mut Device, patterns: &Patterns, wait: Duration) 
             Received::Quiet => return Err(Trouble::Timeout("no prompt from the first device to go through".into())),
             Received::Closed => return Err(Trouble::Closed("the first device to go through closed the session".into())),
         }
-        let window = text::search_window(&buf);
-        if text::found(&loose, &window) {
-            return Ok(window.rsplit('\n').map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_string());
+        if let Some(prompt) = open_prompt_line(&loose, &buf) {
+            return Ok(prompt);
         }
         if buf.len() > MAX_REPLY_BYTES {
             return Err(Trouble::Failed("no prompt from the first device to go through".into()));

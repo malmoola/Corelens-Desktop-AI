@@ -988,3 +988,45 @@ fn a_hop_command_is_one_of_the_four_spellings() {
     assert_eq!(dialect_of("ssh -l sim -p 22 127.31.1.2", "sim", "127.31.1.2"), None);
     assert_eq!(dialect_of("ssh -l sim 127.31.1.2;reload", "sim", "127.31.1.2;reload"), None, "an address that is not one is refused");
 }
+
+/// A device that sends what it was given, one chunk at a time, whatever
+/// is typed.
+struct Chunks(VecDeque<Vec<u8>>);
+
+impl Link for Chunks {
+    async fn send_bytes(&mut self, _bytes: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn next_bytes(&mut self, _wait: Duration) -> Received {
+        match self.0.pop_front() {
+            Some(d) => Received::Data(d),
+            None => Received::Quiet,
+        }
+    }
+
+    async fn close(self) {}
+}
+
+/// The first device of a hop that sends its banner in a packet of its
+/// own, a frame of `#` lines among it, before its prompt: the prompt it
+/// is left from is the line it draws last and leaves open, never a line
+/// of the banner, which would not tell its own prompt coming back from
+/// the far device's.
+#[tokio::test]
+async fn the_first_prompt_of_a_hop_is_never_a_banner_line() {
+    let banner = b"\r\n##########\r\n# lab #\r\n##########\r\nAuthorized access only\r\n".to_vec();
+    let mut jump = Chunks(VecDeque::from([banner, b"CORE-1#".to_vec()]));
+    let from = first_prompt(&mut jump, &Patterns::default(), Duration::from_secs(1)).await.unwrap();
+    assert_eq!(from, "CORE-1#");
+
+    // A banner line of marks alone that ends a packet, still open, is not
+    // taken either: a prompt names something.
+    let mut split = Chunks(VecDeque::from([b"\r\nWelcome\r\n##########".to_vec(), b"\r\nCORE-1#".to_vec()]));
+    let from = first_prompt(&mut split, &Patterns::default(), Duration::from_secs(1)).await.unwrap();
+    assert_eq!(from, "CORE-1#");
+
+    // A prompt alone is taken as it is drawn.
+    let mut plain = Chunks(VecDeque::from([b"\r\nCORE-1#".to_vec()]));
+    assert_eq!(first_prompt(&mut plain, &Patterns::default(), Duration::from_secs(1)).await.unwrap(), "CORE-1#");
+}
