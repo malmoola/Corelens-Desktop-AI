@@ -13,6 +13,8 @@ import { useSyncExternalStore } from 'react';
 import { type LinkLayout, sameLayout } from '../lib/linkLayout';
 
 let current = new Map<string, LinkLayout>();
+/** Bumped each time the links are told the layout changed. */
+let version = 0;
 let changed = false;
 const listeners = new Set<() => void>();
 
@@ -64,6 +66,7 @@ export function useLabelShift(id: string): number {
 export function notifyLinkLayout(): void {
   if (!changed) return;
   changed = false;
+  version += 1;
   for (const l of listeners) l();
 }
 
@@ -73,6 +76,12 @@ export function linkLayoutOf(id: string): LinkLayout | undefined {
 
 export function useLinkLayout(id: string): LinkLayout | undefined {
   return useSyncExternalStore(subscribe, () => current.get(id), () => current.get(id));
+}
+
+/** The layout's version, for something that reads several links' entries
+ *  and draws again when any of them changes. */
+export function useLinkLayoutVersion(): number {
+  return useSyncExternalStore(subscribe, () => version, () => version);
 }
 
 /** Test seam: module state would otherwise leak between cases. */

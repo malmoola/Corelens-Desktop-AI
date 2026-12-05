@@ -12,7 +12,7 @@ import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -53,6 +53,7 @@ import type { IntentRule } from '../lib/intentChecks';
 import type { AssertionSet } from '../lib/assertions';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
+import { pagesFor, reportLegs, type HopAt } from '../lib/diagnosisOverlay';
 import { applyChanges, type Change } from '../lib/reconcile';
 import { probeFromTemplate, targetOf, withTemplate, type ProbeTemplate } from '../lib/probeTemplates';
 import type { Sample } from '../lib/sparkline';
@@ -90,6 +91,17 @@ import type {
 
 export type TopoNode = Node<DeviceNodeData, 'device'> | Node<NoteNodeData, 'note'>;
 export type TopoEdge = Edge<LinkData>;
+
+/** Who lit the canvas's highlight. */
+export type HighlightOwner = 'diagnosis' | 'path' | 'filter';
+
+/** A diagnosis on the map: the report, a counter bumped to ask the canvas
+ *  to fit it, and the hop a pointer is on in the report. */
+export interface DiagnosisShown {
+  report: DiagnoseReport;
+  fit: number;
+  hover: HopAt | null;
+}
 
 /**
  * One independent drawing. Its own devices, links, and everything
@@ -514,6 +526,12 @@ interface Store {
   /** Devices the panel filter currently matches, lit up on the canvas so the
    *  table and the drawing answer the same question at the same time. */
   canvasHighlight: Set<string> | null;
+  /** Who lit `canvasHighlight`: a diagnosis on the map, a traced path, or
+   *  a filter. Whichever asked last owns it, and clearing it lets go only
+   *  of one's own. */
+  highlightOwner: HighlightOwner | null;
+  /** A diagnosis drawn on the map. Window state, never the document. */
+  diagnosis: DiagnosisShown | null;
   /** The devices of a traced path in the order a packet meets them, so the
    *  links along it can carry arrows the way it goes. */
   canvasPath: string[] | null;
@@ -717,7 +735,20 @@ interface Store {
   selectAll: (only?: ReadonlySet<string>) => void;
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
-  setCanvasHighlight: (ids: Set<string> | null) => void;
+  /** Lights `ids` and dims the rest, for `owner` (a filter where none is
+   *  named). Another owner taking it hides a diagnosis on the map, and a
+   *  traced path's arrows go with the path's highlight; null clears it only
+   *  where `owner` holds it. With `refresh`, what `owner` lit is brought up
+   *  to date and nothing is taken: it lights only where `owner` holds the
+   *  highlight or nobody does. */
+  setCanvasHighlight: (ids: Set<string> | null, owner?: HighlightOwner, opts?: { refresh?: boolean }) => void;
+  /** Draws a diagnosis on the map, on the page that holds its break (or
+   *  most of it), and asks the canvas to fit it. */
+  showDiagnosis: (report: DiagnoseReport) => void;
+  /** Takes the diagnosis off the map; with `runId`, only that run. */
+  clearDiagnosis: (runId?: string) => void;
+  /** The hop a pointer is on in the report, lit on the map. */
+  setDiagnosisHover: (at: HopAt | null) => void;
   setCanvasPath: (ids: string[] | null) => void;
   requestFit: () => void;
   /** Presentation mode: the chrome hidden, the diagram alone. A way
@@ -1341,6 +1372,8 @@ const LEFT_WITH_THE_PROJECT = () => ({
   drawerPinned: false,
   editingNodeId: null,
   canvasHighlight: null,
+  highlightOwner: null,
+  diagnosis: null,
   canvasPath: null,
   requestedSeed: null,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
@@ -1896,6 +1929,8 @@ export const useStore = create<Store>((set, get) => ({
   selectedNodeId: null,
   editingNodeId: null,
   canvasHighlight: null,
+  highlightOwner: null,
+  diagnosis: null,
   canvasPath: null,
   requestedSeed: null,
   fitRequest: 0,
@@ -4646,8 +4681,40 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ fitRequest: s.fitRequest + 1 }));
   },
 
-  setCanvasHighlight(ids) {
-    set({ canvasHighlight: ids });
+  setCanvasHighlight(ids, owner = 'filter', opts) {
+    set((s) => {
+      // Clearing what is already clear changes nothing, and tells nobody.
+      if (ids === null) return (s.highlightOwner === null && s.canvasHighlight === null) || (s.highlightOwner !== null && s.highlightOwner !== owner) ? s : { canvasHighlight: null, highlightOwner: null };
+      if (opts?.refresh && s.highlightOwner !== null && s.highlightOwner !== owner) return s;
+      // Another tool lighting the canvas takes it from a diagnosis, which
+      // goes off the map rather than being drawn over what it lit, and from
+      // a traced path, whose arrows go with it.
+      const taken = owner !== 'diagnosis' && s.diagnosis ? { diagnosis: null } : {};
+      const arrows = owner !== 'path' && s.canvasPath ? { canvasPath: null } : {};
+      return { canvasHighlight: ids, highlightOwner: owner, ...taken, ...arrows };
+    });
+  },
+
+  showDiagnosis(report) {
+    const s = get();
+    const { legs, firstBreak } = reportLegs(report);
+    const where = pagesFor(s.doc, legs, firstBreak);
+    if (where.pageId && where.pageId !== s.doc.activePageId) s.setActivePage(where.pageId);
+    // It takes the highlight, and a traced path's arrows go with it.
+    set((st) => ({ diagnosis: { report, fit: (st.diagnosis?.fit ?? 0) + 1, hover: null }, highlightOwner: 'diagnosis', canvasHighlight: st.highlightOwner === 'diagnosis' ? st.canvasHighlight : null, canvasPath: null }));
+  },
+
+  clearDiagnosis(runId) {
+    set((s) => {
+      if (!s.diagnosis || (runId !== undefined && s.diagnosis.report.id !== runId)) return s;
+      const drawer = s.drawer && (s.drawer.kind === 'diagnoseHop' || s.drawer.kind === 'diagnoseFinding') ? { drawer: null, drawerPinned: false } : {};
+      const lit = s.highlightOwner === 'diagnosis' ? { canvasHighlight: null, highlightOwner: null } : {};
+      return { diagnosis: null, ...lit, ...drawer };
+    });
+  },
+
+  setDiagnosisHover(at) {
+    set((s) => (s.diagnosis ? { diagnosis: { ...s.diagnosis, hover: at } } : s));
   },
 
   setCanvasPath(ids) {

@@ -509,13 +509,18 @@ export interface LinkData extends Record<string, unknown> {
    *  the bottom of a device after that device has been moved above its
    *  neighbour is drawn wrong, and nobody wants to correct that by hand. */
   pinnedSides?: boolean;
-  /** Where this end leaves its device, as a point on the device's own
-   *  bounding box rather than one of the 4 fixed handles — `x`/`y`
-   *  each 0..1, always with one of them pinned to 0 or 1 so the point sits
-   *  on the perimeter, not inside it. Unset keeps today's 4-side behaviour;
-   *  set by dragging the link's end anywhere around the shape. Surviving a
-   *  resize for free is the whole reason this is normalized rather than a
-   *  fixed pixel offset. */
+  /** Where this end leaves its device, placed by hand: a point normalised
+   *  to the device's own bounding box, read as the bearing from the box's
+   *  centre through it. The end is drawn where that bearing meets the
+   *  outline the device has — its ring as a glyph, its edge as a card or a
+   *  drawn shape — so one anchor means the same place in every view and in
+   *  every export. What is written is the point of the box's edge on the
+   *  bearing (`x`/`y` each 0..1, one of them 0 or 1); anchors saved round a
+   *  ring, a little outside 0..1, are read the same way. (0.5, 0.5) on a box
+   *  is its centre. Next to a port label that names a port the device has,
+   *  the port wins and this says only which side of the drawing it is on.
+   *  Unset, the end is placed automatically. Normalised rather than a pixel
+   *  offset so that it survives a resize. */
   sourceAnchor?: { x: number; y: number };
   targetAnchor?: { x: number; y: number };
 }

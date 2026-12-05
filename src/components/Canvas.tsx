@@ -56,6 +56,8 @@ import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { Rulers } from './Rulers';
 import { TraceFade } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
+import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
+import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
@@ -73,6 +75,9 @@ function defaultSize(type: DeviceType): { width: number; height: number } {
   }
   return { width: 76, height: 76 };
 }
+
+/** No hop of a diagnosis is drawn on a fold's chip. */
+const NO_CHIPS: ReadonlyMap<string, string> = new Map();
 
 /** Below this zoom the canvas draws devices and links without their detail:
  *  at 0.4 a 12px label is under five pixels tall. */
@@ -1788,6 +1793,69 @@ export function Canvas() {
     },
     [fitTo, setBranchFolded, setFolded],
   );
+  // A diagnosis on the map: the zoom's folds over a hop it is about are
+  // opened, as a chip opened by hand would be; a hop behind a fold made by
+  // hand is drawn on that fold's chip, with a button to open it.
+  const diagnosis = useStore((s) => s.diagnosis);
+  const diagnosedIds = useMemo(() => {
+    if (!diagnosis) return null;
+    const r = diagnosis.report;
+    return r.path ? pathOverlay(pg, r).nodeIds : findingMarks(r, pg).nodeIds;
+  }, [diagnosis, pg]);
+  const diagFolds = useMemo(
+    () => (diagnosedIds ? foldsFor(diagnosedIds, pg.nodes, pg.edges, { manual: manualCollapsed, auto: autoCollapsed, folded }) : null),
+    [diagnosedIds, pg.nodes, pg.edges, manualCollapsed, autoCollapsed, folded],
+  );
+  useEffect(() => {
+    if (!diagFolds || diagFolds.open.length === 0) return;
+    const s = useStore.getState();
+    const open = new Set(diagFolds.open);
+    s.setDrill([...s.drill.filter((d) => !open.has(d)), ...diagFolds.open]);
+    s.setAutoCollapsed(s.autoCollapsed.filter((id) => !open.has(id)));
+  }, [diagFolds]);
+  const diagOnChip = diagFolds?.onChip ?? NO_CHIPS;
+  const chipsNow = useRef(chips);
+  chipsNow.current = chips;
+  const openFold = useCallback(
+    (chipId: string) => {
+      const chip = chipsNow.current.find((c) => c.id === chipId);
+      if (chip) openChip(chip);
+    },
+    [openChip],
+  );
+  // Asked to fit: to what the diagnosis is about on this page, once the
+  // page it opened on has been laid out.
+  const diagFit = diagnosis?.fit ?? 0;
+  const diagnosedNow = useRef(diagnosedIds);
+  diagnosedNow.current = diagnosedIds;
+  useEffect(() => {
+    if (diagFit === 0) return;
+    const timer = setTimeout(() => {
+      const ids = diagnosedNow.current;
+      if (!ids || ids.length === 0) return;
+      // Into the part of the canvas the report's panel does not cover, so
+      // the path is not drawn under the panel that asked for it.
+      const want = new Set(ids);
+      const boxes = activePage(useStore.getState().doc).nodes.filter((n) => want.has(n.id));
+      const area = wrapper.current?.getBoundingClientRect();
+      const panel = document.querySelector('.cv-diagnose')?.getBoundingClientRect();
+      if (boxes.length === 0 || !area) return;
+      const x1 = Math.min(...boxes.map((n) => n.position.x));
+      const y1 = Math.min(...boxes.map((n) => n.position.y));
+      const x2 = Math.max(...boxes.map((n) => n.position.x + (n.width ?? n.measured?.width ?? 76)));
+      const y2 = Math.max(...boxes.map((n) => n.position.y + (n.height ?? n.measured?.height ?? 76)));
+      const covered = panel && panel.left <= area.left + 40 && panel.right > area.left ? Math.min(panel.right - area.left + 16, area.width * 0.6) : 0;
+      const free = { w: area.width - covered, h: area.height };
+      const pad = 0.3;
+      const w = Math.max(1, x2 - x1);
+      const h = Math.max(1, y2 - y1);
+      const zoom = Math.min(free.w / (w * (1 + pad)), free.h / (h * (1 + pad)), 2);
+      const x = covered + (free.w - w * zoom) / 2 - x1 * zoom;
+      const y = (free.h - h * zoom) / 2 - y1 * zoom;
+      void rf.setViewport({ x, y, zoom }, { duration: 250 });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [diagFit, rf]);
   // The fans as this render folds them, for the breadcrumb's handler, which
   // is made once.
   const folderNow = useRef(folder);
@@ -1946,6 +2014,7 @@ export function Canvas() {
         <InkStrokes />
         {/* Every live link's travelling dots, on one canvas. */}
         {!printing && <LinkDots />}
+        {!printing && <DiagnosisOverlay onChip={diagOnChip} onOpenFold={openFold} />}
         {chips.length > 0 && <ClusterChips chips={chips} onOpen={openChip} />}
         {!presenting && !printing && (trail.length > 0 || collapsed.length > 0 || folded.size > 0) && (
           <CanvasCrumbs
@@ -1961,7 +2030,7 @@ export function Canvas() {
         <EdgeHitLayer onHost={setHitHost} />
       </>
     ),
-    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground],
+    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold],
   );
 
   return (

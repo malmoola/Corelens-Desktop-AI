@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { fit, renderDiagramSvg } from './diagram';
+import { fit, linkGeometry, renderDiagramSvg } from './diagram';
+import { canvasShapeOf, layoutLinks } from './linkLayout';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { SHAPE_DEVICE_TYPES } from '../types/domain';
@@ -954,5 +955,83 @@ describe('what was put on a link by hand is exported where it was put', () => {
     const svg = render(pair, [{ ...link, data: { ...bare, texts: [{ id: 't1', at: 0.8, text: 'VLAN 30' }, { id: 't2', at: 0.3, text: 'Te1/1/1' }] } } as TopoEdge]);
     expect(xOf(svg, 'VLAN 30')).toBeGreaterThan(xOf(svg, 'Te1/1/1') + 80);
     expect(/<text[^>]*>VLAN 30<\/text>/.exec(svg)![0]).toMatch(/paint-order="stroke"/);
+  });
+});
+
+describe('a hand-placed end in the export', () => {
+  it('leaves a glyph on the bearing the canvas draws it on', () => {
+    // The canvas meets a glyph on the ring round its node's box; the export
+    // draws the glyph 46 wide near the top of the box. A hand-placed end is a
+    // bearing from the centre, so both leave the device at the same angle.
+    for (const anchor of [{ x: 1, y: 0.25 }, { x: 0, y: 0.8 }, { x: 0.3, y: 1 }, { x: 1.08, y: 0.5 }]) {
+      const n1 = device('n1', 0, 0);
+      const n2 = device('n2', 600, 300);
+      const e = { ...link, data: { ...link.data, pathType: 'straight', sourceAnchor: anchor, pinnedSides: true } } as TopoEdge;
+      const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf('glyph') }).get('e1')!.s;
+      const drawn = linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'glyph')!.a;
+      const canvasAngle = Math.atan2(canvas.y - 48, canvas.x - 88);
+      const exportAngle = Math.atan2(drawn.y - 27, drawn.x - 88);
+      expect(Math.abs(exportAngle - canvasAngle) * 180 / Math.PI, JSON.stringify(anchor)).toBeLessThan(0.1);
+      // On the export's ring, 6 outside the 46-wide icon.
+      expect(Math.hypot(drawn.x - 88, drawn.y - 27)).toBeCloseTo(29, 1);
+    }
+  });
+
+  it('is the canvas\'s own point on a card', () => {
+    const n1 = device('n1', 0, 0);
+    const n2 = device('n2', 600, 300);
+    const e = { ...link, data: { ...link.data, pathType: 'straight', sourceAnchor: { x: 1, y: 0.25 }, pinnedSides: true } } as TopoEdge;
+    const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf('card') }).get('e1')!.s;
+    expect(linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), 'card')!.a).toEqual(canvas);
+  });
+});
+
+describe('drawn shapes in the export', () => {
+  const shape = (id: string, x: number, y: number, deviceType: string) => device(id, x, y, { deviceType });
+
+  it('meets a circle, a diamond, a rounded box and a cloud where the canvas does', () => {
+    for (const deviceType of ['circle', 'diamond', 'rounded', 'cloud']) {
+      const n1 = shape('n1', 0, 0, deviceType);
+      const n2 = device('n2', 500, 400);
+      for (const data of [{ pathType: 'straight' }, { pathType: 'bezier', sourceAnchor: { x: 1, y: 0.1 }, pinnedSides: true }]) {
+        const e = { ...link, data: { ...link.data, ...data } } as TopoEdge;
+        for (const style of ['glyph', 'card'] as const) {
+          const canvas = layoutLinks([n1, n2], [e], { shapeOf: canvasShapeOf(style) }).get('e1')!.s;
+          const drawn = linkGeometry(e, new Map([['n1', n1], ['n2', n2]]), style)!;
+          expect(drawn.a, `${deviceType} ${style} ${data.pathType}`).toEqual(canvas);
+        }
+      }
+    }
+  });
+
+  it('draws a diamond as the canvas does: its box turned a quarter of a right angle', () => {
+    const svg = render([shape('n1', 0, 0, 'diamond')]);
+    // 176 × 96 about (88, 48): the corners of the box, turned clockwise.
+    const r = Math.SQRT1_2;
+    const corner = (u: number, v: number) => `${Math.round((88 + (u - v) * r) * 100) / 100},${Math.round((48 + (u + v) * r) * 100) / 100}`;
+    expect(svg).toContain(`points="${[corner(-88, -48), corner(88, -48), corner(88, 48), corner(-88, 48)].join(' ')}"`);
+  });
+});
+
+describe('a diamond in a drawing export', () => {
+  it('is drawn whole: its tips, which reach outside its box, are inside the picture', () => {
+    for (const [w, h, x, y] of [[200, 130, 0, 0], [600, 400, 0, 0], [240, 160, -300, 900]] as const) {
+      const d = { ...device('d', x, y, { deviceType: 'diamond' }), width: w, height: h } as TopoNode;
+      const other = device('o', x + 1200, y + 700);
+      const svg = render([d, other], [], 'healthy', 'card');
+      const size = /<svg[^>]* width="([\d.]+)" height="([\d.]+)"/.exec(svg)!;
+      const move = /<g[^>]*transform="translate\((-?[\d.]+), (-?[\d.]+)\)">/.exec(svg)!;
+      // The title block across the top: the drawing is below it.
+      const top = Number(/<rect x="0" y="0" width="[\d.]+" height="([\d.]+)"/.exec(svg)![1]);
+      const pts = /<polygon points="([^"]+)"/.exec(svg)![1]!.split(' ').map((p) => p.split(',').map(Number) as [number, number]);
+      for (const [px, py] of pts) {
+        const sx = px + Number(move[1]);
+        const sy = py + Number(move[2]);
+        expect(sx, `${w}x${h} at ${x},${y}`).toBeGreaterThanOrEqual(0);
+        expect(sx).toBeLessThanOrEqual(Number(size[1]));
+        expect(sy).toBeGreaterThanOrEqual(top);
+        expect(sy).toBeLessThanOrEqual(Number(size[2]));
+      }
+    }
   });
 });
