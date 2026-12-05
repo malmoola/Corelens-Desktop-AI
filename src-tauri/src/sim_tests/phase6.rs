@@ -1,7 +1,10 @@
-//! Evidence handles, coverage, the sourced run diff and the as-built
-//! read over real simulator runs: the simulated campus and the ASA site,
-//! read from their replies the way a collection reads a device and written
-//! with `write_offline_run`, with no sidecar and no device.
+//! Evidence handles, coverage, the sourced run diff, the as-built, intent
+//! checks, the failure what-if, the policy model and its emitters, the
+//! PAN-OS object reader and the run timeline, read over real simulator
+//! runs: the simulated campus, the ASA site, the Palo Alto edge and the
+//! branch FortiGate, read from their replies the way a collection reads a
+//! device and written with `write_offline_run`, with no sidecar and no
+//! device.
 //!
 //! The beds:
 //! - the campus collected while it worked, and again after VLAN 30 was
@@ -9,7 +12,9 @@
 //!   both as live runs whose facts carry the time each reply arrived;
 //! - the ASA site, as an import, whose facts carry the time the files
 //!   were imported. One of ACC-SW's commands is made to time out, so that
-//!   every coverage state has a real table behind it.
+//!   every coverage state has a real table behind it; and the same site
+//!   after its DMZ port lost link (`interface-down`);
+//! - the Palo Alto edge and the branch FortiGate, as live runs.
 //!
 //! Each bed is built by a function of its own (`campus_pair`,
 //! `site_asa`), so a later check over the same runs, such as intent
@@ -21,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::cite::{self, AtKind, Coverage, Derived, RawReply, Resolved};
 use crate::collection_db as cdb;
@@ -53,6 +58,8 @@ fn os_of(p: Platform) -> &'static str {
     match p {
         Platform::CiscoIos => "cisco_ios",
         Platform::CiscoAsa => "cisco_asa",
+        Platform::Fortios => "fortios",
+        Platform::Panos => "panos",
         other => panic!("no bed here uses {other:?}"),
     }
 }
@@ -541,4 +548,811 @@ fn the_asbuilt_of_each_bed_counts_the_reached_devices_and_every_row_cites() {
             assert!(c.command.is_some() && c.at.is_some(), "{h}");
         }
     }
+}
+
+// ================================================ what waves 9 and 10 added
+//
+// More beds, each a function as the ones above: the Palo Alto edge and the
+// branch FortiGate as live runs, and the ASA site after its DMZ port lost
+// link (`interface-down`). The checks read them as the application does:
+// from the database the run was written to, through the same functions
+// the page's commands and the assistants' tools call.
+
+/// When the Palo Alto edge's first device answered.
+const T_PA: i64 = T_ASA + DAY;
+/// When the branch FortiGate's first device answered.
+const T_FGT: i64 = T_PA + DAY;
+const DAY: i64 = 86_400_000;
+
+/// The Palo Alto edge, live, with its firewall's `show config running`
+/// reply edited first by `edit`.
+fn edge_pa(conn: &Connection, edit: impl Fn(&mut String)) -> String {
+    let mut net = network("edge-paloalto", None);
+    for d in net.devices.iter_mut().filter(|d| d.spec.name == "PA-EDGE-1") {
+        edit(d.replies.get_mut(&slug("show config running")).expect("the firewall's configuration"));
+    }
+    write(conn, &device_runs(&net, T_PA), "live", T_PA)
+}
+
+/// The branch FortiGate site, live.
+fn branch_fgt(conn: &Connection) -> String {
+    write(conn, &device_runs(&network("branch-fortigate", None), T_FGT), "live", T_FGT)
+}
+
+fn summary(conn: &Connection, run: &str) -> cdb::RunSummary {
+    cdb::list_runs(conn, "p1").unwrap().into_iter().find(|r| r.id == run).unwrap()
+}
+
+/// The device of `run` named `name`, as the path builder and the policy
+/// model take it.
+fn device_in(conn: &Connection, run: &str, name: &str) -> corelens_topology::DeviceIn {
+    let id = ids_of(conn, run, name);
+    cdb::query_input(conn, run).unwrap().into_iter().find(|d| id.contains(&d.device_id)).unwrap_or_else(|| panic!("{name} is not in {run}"))
+}
+
+/// The window's state, its project p1 holding what `fill` writes.
+fn state_with<T>(fill: impl FnOnce(&Connection) -> T) -> (crate::commands::AppState, T) {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let out = {
+        let conn = state.db.lock().unwrap();
+        fill(&conn)
+    };
+    (state, out)
+}
+
+/// An assistant's tool called over MCP, a device of the project answering
+/// on `ssh_port`.
+fn tool(state: &crate::commands::AppState, name: &str, args: Value, ssh_port: u16) -> Value {
+    let emit = |_: &crate::mcp::Activity| {};
+    let emit_change = |_: &crate::mcp::changes::Change| {};
+    let host = crate::mcp::Host { state, templates: None, ssh_port, emit: &emit, changes: None, emit_change: &emit_change, source: crate::mcp::Source::Mcp { client: None }, app: None };
+    let out = tauri::async_runtime::block_on(crate::mcp::execute(&host, name, args));
+    assert!(!out.is_error, "{name}: {}", out.text);
+    serde_json::from_str(&out.text).unwrap_or_else(|e| panic!("{name}: {e}: {}", out.text))
+}
+
+/// Everything a run is in the database: the runs, their devices, command
+/// log lines, replies and marks, every typed row, and the project.
+fn snapshot(conn: &Connection) -> BTreeMap<String, Vec<String>> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'd\\_%' ESCAPE '\\' OR name IN ('projects', 'collection_runs', 'collection_devices', 'command_log', 'command_raw', 'run_marks', 'credentials'))")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(tables.len() > 20, "{tables:?}");
+    tables
+        .into_iter()
+        .map(|t| {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+            let n = stmt.column_count();
+            let mut rows: Vec<String> = stmt.query_map([], |r| Ok((0..n).map(|i| format!("{:?}", r.get_ref(i).unwrap())).collect::<Vec<_>>().join("|"))).unwrap().map(Result::unwrap).collect();
+            rows.sort();
+            (t, rows)
+        })
+        .collect()
+}
+
+// ------------------------------------------------------- intent checks
+
+fn intent_run(conn: &Connection, run: &str) -> corelens_intent::Run {
+    crate::intent::run_input(conn, &summary(conn, run), catalogs()).unwrap()
+}
+
+fn assertions(list: Value) -> Vec<corelens_intent::Assertion> {
+    corelens_intent::Document::from_value(&json!({ "version": corelens_intent::VERSION, "assertions": list })).unwrap().assertions
+}
+
+/// What one cite of a verdict says, to set against what its handle
+/// resolves to: device, command, log line and time.
+type Said = (String, Option<String>, Option<i64>, Option<i64>);
+
+/// Every cite of `e` (its verdict's, and the rows its representatives
+/// were read from) names a device of `run` with the command as its log
+/// line has it, that line, and the time: the reply's, inside `window`,
+/// or the import's. Each carries its handle, collected into `handles`.
+/// A pass and a fail rest on cites; an unjudged verdict says why, and
+/// each table it lacks is one that was not collected.
+fn intent_cited(conn: &Connection, run: &str, e: &corelens_intent::Evaluated, window: std::ops::Range<i64>, imported: Option<i64>, handles: &mut BTreeMap<String, Said>) {
+    use corelens_intent::Verdict as V;
+    match &e.verdict {
+        V::Pass { says, evidence } => assert!(!says.is_empty() && !evidence.is_empty(), "{}: a pass rests on what was read: {e:?}", e.id),
+        V::Fail { failures } => {
+            assert!(!failures.is_empty(), "{e:?}");
+            for f in failures {
+                assert!(!f.says.is_empty() && !f.cites.is_empty(), "{}: every failure is cited: {f:?}", e.id);
+            }
+        }
+        V::Unjudged { reason, gaps } => {
+            assert!(!reason.trim().is_empty(), "{e:?}");
+            assert!(gaps.iter().all(|g| !matches!(g.coverage, corelens_intent::Coverage::Collected { .. })), "{e:?}");
+        }
+    }
+    for g in &e.not_judged {
+        assert!(!matches!(g.coverage, corelens_intent::Coverage::Collected { .. }), "{}: {g:?}", e.id);
+    }
+    let mut cites = e.verdict.cites();
+    cites.extend(e.representatives.iter().flat_map(|r| &r.cites));
+    let mut logs: BTreeMap<String, Vec<cdb::LogEntry>> = BTreeMap::new();
+    let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in cites {
+        assert_eq!(c.run, run, "{}: {c:?}", e.id);
+        assert!(names.entry(c.name.clone()).or_insert_with(|| ids_of(conn, run, &c.name)).contains(&c.device), "{}: {} is not {}'s id in {run}: {c:?}", e.id, c.device, c.name);
+        let command = c.command.as_deref().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| panic!("{}: no command: {c:?}", e.id));
+        let seq = c.seq.unwrap_or_else(|| panic!("{}: no log line: {c:?}", e.id));
+        let at = c.at.unwrap_or_else(|| panic!("{}: no time: {c:?}", e.id));
+        let line = logs.entry(c.device.clone()).or_insert_with(|| cdb::list_log(conn, run, Some(&c.device)).unwrap()).iter().find(|l| l.seq == seq).cloned().unwrap_or_else(|| panic!("{}: {} has no log line {seq} in {run}", e.id, c.name));
+        assert_eq!((line.cmd.as_str(), line.status.as_str()), (command, "ok"), "{}: {c:?}", e.id);
+        match imported {
+            Some(t) => assert_eq!((c.at_kind, at), (corelens_intent::AtKind::Import, t), "{}: {c:?}", e.id),
+            None => {
+                assert_eq!((c.at_kind, Some(at)), (corelens_intent::AtKind::Reply, line.ran_at), "{}: {c:?}", e.id);
+                assert!(window.contains(&at), "{}: {c:?}", e.id);
+            }
+        }
+        let handle = c.handle.clone().unwrap_or_else(|| panic!("{}: no handle: {c:?}", e.id));
+        handles.insert(handle, (c.device.clone(), c.command.clone(), c.seq, c.at));
+    }
+}
+
+/// A spread of `handles`, at most `n`, resolved as `get_evidence` resolves
+/// them: each to the device, command, log line and time its cite gave.
+fn resolve_some(conn: &Connection, handles: &BTreeMap<String, Said>, n: usize) {
+    assert!(!handles.is_empty());
+    let step = handles.len().div_ceil(n).max(1);
+    for (h, said) in handles.iter().step_by(step) {
+        let (c, ..) = found(cite::resolve(conn, "p1", h).unwrap());
+        assert_eq!((&c.device, &c.command, c.seq, c.at), (&said.0, &said.1, said.2, said.3), "{h}");
+    }
+}
+
+/// Every assertion kind, every kind of end and both kinds of `via`, judged
+/// over the campus before and after the change and over the ASA site's
+/// import: each verdict cites the device, the command and the time of what
+/// it read, as the run's command log has them, and the handles resolve to
+/// the same. The campus's trunk fault fails `trunk_ends_agree` on DIST-1
+/// and VLAN 30 after the change, and passed before it.
+#[test]
+fn every_intent_kind_cites_device_command_and_time() {
+    let conn = db();
+    let (base, after) = campus_pair(&conn);
+    let (asa, _) = site_asa(&conn);
+    let campus = assertions(json!([
+        { "id": "vlans", "kind": "vlan_defined_where_carried" },
+        { "id": "trunks", "kind": "trunk_ends_agree" },
+        { "id": "native", "kind": "native_vlan_agrees", "devices": ["DIST-1", "ACC-3"] },
+        { "id": "half", "kind": "no_half_duplex" },
+        { "id": "ends", "kind": "link_ends_agree" },
+        { "id": "vlan30", "kind": "fact", "table": "vlan", "devices": ["DIST-1", "ACC-3"], "where": [{ "column": "vlan_id", "op": "eq", "value": "30" }], "count": { "op": "eq", "n": 2 } },
+        { "id": "reach", "kind": "reachable", "from": { "vlan": 30 }, "to": { "address": "10.100.0.20" } },
+        { "id": "apart", "kind": "isolated", "from": { "prefix": "10.10.0.0/24" }, "to": { "device": "CORE-2" } },
+        { "id": "via", "kind": "only_through", "from": { "prefix": "10.30.0.0/24" }, "to": { "address": "10.100.0.20" }, "via": { "device": "DIST-1" } },
+    ]));
+    let site = assertions(json!([
+        { "id": "dmz", "kind": "only_through", "from": { "vlan": 10 }, "to": { "address": "172.20.50.10" }, "protocol": "tcp", "port": 443, "via": { "zone": "dmz" } },
+        { "id": "web", "kind": "reachable", "from": { "device": "CORE-SW" }, "to": { "prefix": "172.20.50.0/24" }, "protocol": "tcp", "port": 443 },
+        { "id": "ssh", "kind": "isolated", "from": { "vlan": 10 }, "to": { "address": "172.20.50.10" }, "protocol": "tcp", "port": 22 },
+        { "id": "acl", "kind": "fact", "table": "fw_policy", "devices": ["FW-1"], "where": [{ "column": "action", "op": "eq", "value": "permit" }], "count": { "op": "ge", "n": 1 } },
+    ]));
+
+    // Every kind is exercised, every kind of end, and both kinds of via.
+    let all: Vec<&corelens_intent::Assertion> = campus.iter().chain(&site).collect();
+    let kinds: BTreeSet<&str> = all.iter().map(|a| a.check.kind()).collect();
+    assert_eq!(kinds, corelens_intent::KINDS.iter().copied().collect::<BTreeSet<_>>());
+    let mut ends = BTreeSet::new();
+    let mut vias = BTreeSet::new();
+    for a in &all {
+        let v = serde_json::to_value(a).unwrap();
+        for side in ["from", "to"] {
+            if let Some(o) = v[side].as_object() {
+                ends.extend(o.keys().cloned());
+            }
+        }
+        if let Some(o) = v["via"].as_object() {
+            vias.extend(o.keys().cloned());
+        }
+    }
+    assert_eq!(ends.iter().map(String::as_str).collect::<Vec<_>>(), ["address", "device", "prefix", "vlan"]);
+    assert_eq!(vias.iter().map(String::as_str).collect::<Vec<_>>(), ["device", "zone"]);
+
+    let mut handles = BTreeMap::new();
+    let mut verdicts: BTreeMap<(String, String), &'static str> = BTreeMap::new();
+    let word = |e: &corelens_intent::Evaluated| if e.verdict.is_pass() { "pass" } else if e.verdict.is_fail() { "fail" } else { "unjudged" };
+    for (run, list, window, imported) in [(&base, &campus, T_BASE..T_BASE + 7_000, None), (&after, &campus, T_AFTER..T_AFTER + 7_000, None), (&asa, &site, T_ASA..T_ASA + 3_000, Some(T_ASA))] {
+        let input = intent_run(&conn, run);
+        for e in corelens_intent::evaluate(&input, list) {
+            intent_cited(&conn, run, &e, window.clone(), imported, &mut handles);
+            verdicts.insert((run.to_string(), e.id.clone()), word(&e));
+        }
+    }
+    resolve_some(&conn, &handles, 8);
+
+    let of = |run: &str| -> BTreeMap<&str, &str> { verdicts.iter().filter(|((r, _), _)| r == run).map(|((_, id), v)| (id.as_str(), *v)).collect() };
+    assert_eq!((of(&base)["trunks"], of(&after)["trunks"]), ("pass", "fail"));
+    assert_eq!((of(&base)["vlans"], of(&after)["vlans"]), ("pass", "pass"), "VLAN 30 is still defined on DIST-1");
+    let after_run = intent_run(&conn, &after);
+    let trunks = corelens_intent::evaluate(&after_run, &campus[1..2]).remove(0);
+    let corelens_intent::Verdict::Fail { failures } = &trunks.verdict else { unreachable!() };
+    assert!(failures.iter().all(|f| f.device == "DIST-1" && f.says.contains("VLAN 30")), "{failures:#?}");
+    assert_eq!(of(&asa)["dmz"], "pass");
+    assert_eq!(of(&asa)["ssh"], "pass", "the inside list lets only HTTPS through to the web server");
+}
+
+/// What a run cannot say is never read as a pass. On the ASA site's
+/// import, where one of ACC-SW's commands timed out: a count of none on
+/// the table it alone fills, an assertion of a kind this build does not
+/// know, a device the run does not hold, a flow the firewall decides on a
+/// port not given, and a flow that leaves the collected network, are each
+/// unjudged with the reason; over every device, ACC-SW is listed as not
+/// judged with the timeout. Where the same table was collected, the same
+/// count fails and passes as the rows say, and the run that lost it is a
+/// transition away from that verdict.
+#[test]
+fn what_a_run_cannot_say_is_never_read_as_a_pass() {
+    let conn = db();
+    let (asa, timed_out) = site_asa(&conn);
+    let whole = write(&conn, &device_runs(&network("site-asa", None), T_ASA + DAY), "import", T_ASA + DAY);
+    let acc = ids_of(&conn, &asa, TIMES_OUT);
+    let line = cdb::list_log(&conn, &asa, Some(&acc[0])).unwrap().into_iter().find(|l| l.cmd == timed_out).unwrap();
+    assert_eq!(line.status, "timeout");
+    let table = line.feeds[0].clone();
+
+    let list = assertions(json!([
+        { "id": "none-here", "kind": "fact", "table": table, "devices": [TIMES_OUT], "count": { "op": "eq", "n": 0 } },
+        { "id": "some-here", "kind": "fact", "table": table, "devices": [TIMES_OUT], "count": { "op": "ge", "n": 1 } },
+        { "id": "none-anywhere", "kind": "fact", "table": table, "count": { "op": "eq", "n": 0 } },
+        { "id": "some-anywhere", "kind": "fact", "table": table, "count": { "op": "ge", "n": 1 } },
+        { "id": "newer", "kind": "vlans_are_purple", "devices": [TIMES_OUT] },
+        { "id": "core-9", "kind": "no_half_duplex", "devices": ["CORE-9"] },
+        { "id": "no-port", "kind": "reachable", "from": { "vlan": 10 }, "to": { "address": "172.20.50.10" } },
+        { "id": "no-port-apart", "kind": "isolated", "from": { "vlan": 10 }, "to": { "address": "172.20.50.10" } },
+        { "id": "outside", "kind": "reachable", "from": { "vlan": 10 }, "to": { "address": "192.0.2.77" }, "protocol": "tcp", "port": 443 },
+        { "id": "outside-apart", "kind": "isolated", "from": { "vlan": 10 }, "to": { "address": "192.0.2.77" }, "protocol": "tcp", "port": 443 },
+    ]));
+    let lost = corelens_intent::evaluate(&intent_run(&conn, &asa), &list);
+    let by = |id: &str| lost.iter().find(|e| e.id == id).unwrap();
+    let mut handles = BTreeMap::new();
+    for e in &lost {
+        intent_cited(&conn, &asa, e, T_ASA..T_ASA + 1, Some(T_ASA), &mut handles);
+    }
+    for id in ["none-here", "some-here", "newer", "core-9", "no-port", "no-port-apart", "outside", "outside-apart"] {
+        let corelens_intent::Verdict::Unjudged { gaps, .. } = &by(id).verdict else { panic!("{id} was judged: {:#?}", by(id)) };
+        if id.ends_with("-here") {
+            let gap = gaps.iter().find(|g| g.name == TIMES_OUT && g.table == table).unwrap_or_else(|| panic!("{id}: {gaps:?}"));
+            assert!(matches!(&gap.coverage, corelens_intent::Coverage::Failed { command, status, .. } if *command == timed_out && status == "timeout"), "{gap:?}");
+        }
+    }
+    assert!(by("newer").verdict.cites().is_empty());
+    // Over every device, a verdict reached over the rest lists ACC-SW as
+    // not judged, with the timeout.
+    for id in ["none-anywhere", "some-anywhere"] {
+        if !by(id).verdict.is_unjudged() {
+            let gap = by(id).not_judged.iter().find(|g| g.name == TIMES_OUT && g.table == table);
+            assert!(gap.is_some_and(|g| matches!(g.coverage, corelens_intent::Coverage::Failed { .. })), "{id}: judged over the rest, ACC-SW is listed as not judged: {:#?}", by(id));
+        }
+    }
+
+    // Collected, the same counts are judged by the rows; losing the table
+    // is a change of verdict, not a pass kept.
+    let held = corelens_intent::evaluate(&intent_run(&conn, &whole), &list);
+    let held_by = |id: &str| held.iter().find(|e| e.id == id).unwrap();
+    assert!(held_by("none-here").verdict.is_fail() && held_by("some-here").verdict.is_pass(), "{:#?}", &held[..2]);
+    let moved = crate::intent::transitions(&held, &lost);
+    for id in ["none-here", "some-here"] {
+        let t = moved.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("{id}: {moved:?}"));
+        assert_eq!(t.to, "unjudged", "{t:?}");
+    }
+}
+
+// ------------------------------------------------- failure sweep, what_if
+
+/// The ASA site's DMZ port marked down over the run taken while it
+/// worked: what_if says FW-1 loses the DMZ subnet and its way to the web
+/// server, each cited by device, command and reply time. The run taken
+/// after the port really lost link shows the same: the subnet gone from
+/// FW-1's routes and no path to the server. The run's rows, its log, its
+/// replies and the project are as they were, and no device was asked
+/// anything.
+#[test]
+fn a_failure_what_if_reports_is_what_the_scenario_shows_and_nothing_changes() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let fake = rt.block_on(crate::mcp::fake_device::FakeDevice::start());
+    let (state, (base, down)) = state_with(|conn| {
+        let base = write(conn, &device_runs(&network("site-asa", None), T_ASA), "live", T_ASA);
+        let down = write(conn, &device_runs(&network("site-asa", Some("interface-down")), T_ASA + DAY), "live", T_ASA + DAY);
+        (base, down)
+    });
+    let before = snapshot(&state.db.lock().unwrap());
+
+    let args = json!({ "op": "failure", "run_id": base, "down_links": [{ "target": "FW-1", "interface": "GigabitEthernet1/3" }], "flows": [{ "from": "FW-1", "to": "172.20.50.10" }] });
+    let a = tool(&state, "what_if", args.clone(), fake.port);
+    assert_eq!(a["limits"], json!(corelens_impact::sweep::LIMITS));
+    assert_eq!((a["run"]["id"].as_str(), a["run"]["source"].as_str()), (Some(base.as_str()), Some("live")));
+    let prefixes = a["prefixes"].as_array().unwrap();
+    let dmz = prefixes.iter().find(|p| p["device"] == "FW-1" && p["prefix"] == "172.20.50.0/24").unwrap_or_else(|| panic!("FW-1 loses the DMZ: {prefixes:#?}"));
+    assert_eq!(dmz["loss"], "connected_down", "{dmz}");
+    for p in prefixes {
+        let cites = p["cites"].as_array().unwrap();
+        assert!(!cites.is_empty(), "{p}");
+        for c in cites {
+            let at = c["at"].as_i64().unwrap();
+            assert!((T_ASA..T_ASA + 3_000).contains(&at), "{p}");
+            let conn = state.db.lock().unwrap();
+            let id = ids_of(&conn, &base, c["device"].as_str().unwrap());
+            assert!(cdb::list_log(&conn, &base, Some(&id[0])).unwrap().iter().any(|l| l.cmd == c["command"].as_str().unwrap() && l.ran_at == Some(at)), "{c}");
+        }
+    }
+    let flows = a["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 1);
+    for f in flows {
+        assert_eq!(f["result"]["kind"], "no_path_in_collected_routes", "{f}");
+        for p in f["before"].as_array().unwrap().iter().chain(f["after"].as_array().unwrap()) {
+            for h in p["hops"].as_array().unwrap() {
+                assert!(!h["cites"].as_array().unwrap().is_empty(), "every hop is cited: {h}");
+            }
+        }
+    }
+
+    // The scenario, collected after the port lost link, shows the same.
+    let conn = state.db.lock().unwrap();
+    let fw = |run: &str| cdb::read_table(&conn, run, "route", Some(&ids_of(&conn, run, "FW-1")[0])).unwrap();
+    let holds = |rows: &[Value], prefix: &str| {
+        let net = prefix.split('/').next().unwrap();
+        rows.iter().any(|r| r["prefix"].as_str().is_some_and(|p| p.split('/').next() == Some(net)))
+    };
+    let (was, now) = (fw(&base), fw(&down));
+    for p in prefixes.iter().filter(|p| p["device"] == "FW-1") {
+        let prefix = p["prefix"].as_str().unwrap();
+        assert!(holds(&was, prefix) && !holds(&now, prefix), "{prefix} is in FW-1's routes while it worked and not after: {p}");
+    }
+    let devices = cdb::query_input(&conn, &down).unwrap();
+    for f in flows {
+        let traced = corelens_path::trace_run(&devices, &corelens_path::Request { from: f["from"].as_str().unwrap().into(), to: "172.20.50.10".into(), ..Default::default() });
+        assert!(!traced.forward.paths.is_empty(), "{f}");
+        assert!(traced.forward.paths.iter().all(|p| !matches!(p.ending, corelens_path::walk::Ending::Delivered { .. })), "{}: the scenario delivers nothing either: {:?}", f["from"], traced.forward.paths.iter().map(|p| &p.ending).collect::<Vec<_>>());
+    }
+    drop(conn);
+
+    // Asked again it says the same; and nothing was changed or asked.
+    assert_eq!(tool(&state, "what_if", args, fake.port), a);
+    assert_eq!(snapshot(&state.db.lock().unwrap()), before);
+    assert!(fake.asked_all().is_empty(), "{:?}", fake.asked_all());
+    let audit: Vec<(String, String)> = state.db.lock().unwrap().prepare("SELECT address, command FROM mcp_audit WHERE tool = 'what_if'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().all(|(a, c)| a.is_empty() && c.is_empty()), "{audit:?}");
+}
+
+// ------------------------------------------- policy model and emitters
+
+use corelens_policy::model::{Action as PolicyAction, Addr, AddrRef, Rule, Svc, SvcRef};
+use corelens_policy::{emit, Map, PolicySet, Target};
+
+/// A prefix as `a.b.c.d/len`, from a prefix, a host, or an address and a
+/// dotted mask.
+fn net_word(s: &str) -> String {
+    let s = s.trim();
+    if let Some((a, m)) = s.split_once(' ') {
+        let m: std::net::Ipv4Addr = m.trim().parse().unwrap_or_else(|_| panic!("{s}"));
+        return format!("{a}/{}", u32::from(m).count_ones());
+    }
+    if s.contains('/') {
+        s.to_string()
+    } else {
+        format!("{s}/32")
+    }
+}
+
+fn addr_word(a: &Addr) -> String {
+    match a {
+        Addr::Any => "any".into(),
+        Addr::Net { net } => net_word(net),
+        Addr::Range { from, to } => format!("{from}-{to}"),
+        Addr::Fqdn { name } => format!("fqdn:{name}"),
+        Addr::Other { item, .. } => format!("other:{item}"),
+    }
+}
+
+fn svc_word(s: &Svc) -> String {
+    match s {
+        Svc::Any | Svc::Proto { proto: 0, .. } => "any".into(),
+        Svc::Proto { proto: p @ (6 | 17), ports } => match ports.unwrap_or((1, 65535)) {
+            (1, 65535) => format!("{p}/any"),
+            (a, z) => format!("{p}/{a}-{z}"),
+        },
+        Svc::Proto { proto, .. } => proto.to_string(),
+        Svc::Other { item, .. } => format!("other:{item}"),
+    }
+}
+
+/// What a rule's addresses stand for, every name resolved; none is any.
+fn addrs(rule: &Rule, refs: &[AddrRef]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for r in refs {
+        assert!(r.unresolved.is_empty(), "{}: {} is not resolved, and the rule was translated", rule.label(), r.written);
+        out.extend(r.resolved.iter().map(addr_word));
+    }
+    if out.is_empty() || out.contains("any") {
+        return ["any".to_string()].into();
+    }
+    out
+}
+
+fn svcs(rule: &Rule, refs: &[SvcRef]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for r in refs {
+        assert!(r.unresolved.is_empty(), "{}: {} is not resolved, and the rule was translated", rule.label(), r.written);
+        out.extend(r.resolved.iter().map(svc_word));
+    }
+    if out.is_empty() || out.contains("any") {
+        return ["any".to_string()].into();
+    }
+    out
+}
+
+/// Each cite resolves, as `get_evidence` resolves a handle, to the row of
+/// the run it names, with the same command, log line and time.
+fn policy_cites_resolve<'c>(conn: &Connection, run: &str, cites: impl Iterator<Item = &'c corelens_policy::Cite>) {
+    let mut seen = BTreeSet::new();
+    for c in cites {
+        let h = c.handle(run);
+        if !seen.insert(h.clone()) {
+            continue;
+        }
+        let (back, ..) = found(cite::resolve(conn, "p1", &h).unwrap_or_else(|e| panic!("{h}: {e}")));
+        assert_eq!((back.command.as_deref(), back.seq, back.at), (c.command.as_deref(), c.seq, c.at), "{h}");
+        assert!(back.command.is_some() && back.at.is_some(), "{h}");
+    }
+    assert!(!seen.is_empty());
+}
+
+/// FortiOS configuration text read back as Corelens reads a FortiGate's
+/// over SSH (`fortios_cli`): each block's entries, by its table.
+struct Fgt(BTreeMap<String, Vec<Value>>);
+
+impl Fgt {
+    fn read(text: &str) -> Fgt {
+        let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for b in corelens_collect::readers::fortios_cli::blocks(text).unwrap() {
+            out.entry(corelens_collect::api::fortios::cmdb_table(&b.path).to_string()).or_default().extend(b.results);
+        }
+        Fgt(out)
+    }
+
+    fn entries(&self, table: &str) -> &[Value] {
+        self.0.get(table).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    fn entry(&self, table: &str, name: &str) -> Option<&Value> {
+        self.entries(table).iter().find(|e| e["name"].as_str() == Some(name))
+    }
+
+    fn names(v: &Value) -> Vec<String> {
+        match v {
+            Value::Array(a) => a.iter().filter_map(|x| x.get("name").and_then(Value::as_str).or(x.as_str())).map(str::to_string).collect(),
+            Value::String(s) => s.split_whitespace().map(|w| w.trim_matches('"').to_string()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn addr(&self, name: &str, out: &mut BTreeSet<String>) {
+        if name == "all" {
+            out.insert("any".into());
+        } else if let Some(e) = self.entry("firewall/address", name) {
+            out.insert(match e["type"].as_str() {
+                Some("iprange") => format!("{}-{}", e["start-ip"].as_str().unwrap(), e["end-ip"].as_str().unwrap()),
+                Some("fqdn") => format!("fqdn:{}", e["fqdn"].as_str().unwrap()),
+                _ => net_word(e["subnet"].as_str().unwrap_or_else(|| panic!("{name}: {e}"))),
+            });
+        } else if let Some(e) = self.entry("firewall/addrgrp", name) {
+            for m in Fgt::names(&e["member"]) {
+                self.addr(&m, out);
+            }
+        } else if let Some(e) = self.entry("firewall/vip", name) {
+            // A virtual IP stands for its server.
+            for m in e["mappedip"].as_array().unwrap() {
+                out.insert(net_word(m["range"].as_str().unwrap()));
+            }
+        } else {
+            panic!("the text names the address {name} and does not define it");
+        }
+    }
+
+    fn svc(&self, name: &str, out: &mut BTreeSet<String>) {
+        if name == "ALL" {
+            out.insert("any".into());
+        } else if let Some(e) = self.entry("firewall.service/custom", name) {
+            for (key, proto) in [("tcp-portrange", 6), ("udp-portrange", 17)] {
+                for r in e[key].as_str().unwrap_or("").split_whitespace() {
+                    let r = r.split(':').next().unwrap();
+                    let (a, z) = r.split_once('-').unwrap_or((r, r));
+                    out.insert(svc_word(&Svc::Proto { proto, ports: Some((a.parse().unwrap(), z.parse().unwrap())) }));
+                }
+            }
+            match e["protocol"].as_str() {
+                Some("ICMP") => {
+                    out.insert("1".into());
+                }
+                Some("IP") => {
+                    out.insert(e["protocol-number"].to_string().trim_matches('"').to_string());
+                }
+                _ => {}
+            }
+        } else if let Some(e) = self.entry("firewall.service/group", name) {
+            for m in Fgt::names(&e["member"]) {
+                self.svc(&m, out);
+            }
+        } else {
+            panic!("the text names the service {name} and does not define it");
+        }
+    }
+
+    fn set(&self, v: &Value, one: impl Fn(&str, &mut BTreeSet<String>)) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for n in Fgt::names(v) {
+            one(&n, &mut out);
+        }
+        if out.contains("any") {
+            return ["any".to_string()].into();
+        }
+        out
+    }
+}
+
+/// ASA configuration text read back as Corelens reads an ASA's: the
+/// access lists, their bindings and the objects, each by the command and
+/// parser its catalog gives them, into a run and from it a policy set.
+fn asa_read_back(text: &str) -> PolicySet {
+    const READ: [&str; 6] = [
+        "show running-config access-list",
+        "show running-config access-group",
+        "show running-config object network",
+        "show running-config object-group network",
+        "show running-config object service",
+        "show running-config object-group service",
+    ];
+    let catalog = catalogs().iter().find(|c| c.os == "cisco_asa").unwrap();
+    let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo().join("resources/templates/ntc")))), ..Default::default() };
+    let run = corelens_collect::reply::device_run_from_replies(catalog, "192.0.2.1", "FW-NEW#", |cmd| READ.contains(&cmd.trim()).then(|| text.to_string()), &options, T_FGT as u64);
+    let conn = db();
+    let id = write(&conn, &[run], "import", T_FGT);
+    PolicySet::read(&cdb::query_input(&conn, &id).unwrap()[0])
+}
+
+/// The simulated ASA's policy as FortiOS: every rule is a policy of the
+/// text or listed, with its rows, as not translated, never both; the
+/// policies keep the ASA's order; and each, read back as Corelens reads a
+/// FortiGate, allows or denies exactly the sources, destinations and
+/// services the ASA line did, entering by the interface its list is bound
+/// on: nothing widened or narrowed. What the text takes as given (where
+/// traffic leaves) is an assumption citing the rule.
+#[test]
+fn the_asa_as_fortios_translates_each_rule_whole_or_lists_it() {
+    let conn = db();
+    let run = write(&conn, &device_runs(&network("site-asa", None), T_ASA), "live", T_ASA);
+    let fw = device_in(&conn, &run, "FW-1");
+    let set = PolicySet::read(&fw);
+    assert_eq!(set.rules.len() + set.skipped.len(), fw.rows("fw_policy").len());
+    let map = Map::new(&[("outside", "port1"), ("inside", "port2"), ("dmz", "port3"), ("management", "mgmt")]);
+    let r = emit(&set, Target::Fortios, &map);
+    assert!(r.not_mapped.iter().all(|n| !n.cites.is_empty()), "{:#?}", r.not_mapped);
+    policy_cites_resolve(&conn, &run, set.rules.iter().map(|x| &x.cite).chain(r.not_mapped.iter().flat_map(|n| &n.cites)));
+    let listed: BTreeSet<&str> = r.not_mapped.iter().map(|n| n.subject.as_str()).collect();
+    let back = Fgt::read(&r.text);
+    let policies = back.entries("firewall/policy");
+    let name_of = |rule: &Rule| rule.name.clone().unwrap_or_else(|| rule.label().replace(" line ", "-"));
+
+    let mut translated = Vec::new();
+    for rule in &set.rules {
+        let written = policies.iter().find(|p| p["name"].as_str() == Some(name_of(rule).as_str()));
+        if listed.contains(rule.label().as_str()) {
+            assert!(written.is_none(), "{} is listed as not translated and is in the text", rule.label());
+            continue;
+        }
+        let p = written.unwrap_or_else(|| panic!("{} is neither in the text nor listed\n{}", rule.label(), r.text));
+        translated.push(name_of(rule));
+        let what = rule.label();
+        let action = match rule.action {
+            PolicyAction::Allow => "accept",
+            PolicyAction::Deny => "deny",
+            PolicyAction::Other(ref w) => panic!("{what}: {w} was translated"),
+        };
+        assert_eq!(p["action"].as_str(), Some(action), "{what}: {p}");
+        assert_eq!(p["status"].as_str() != Some("disable"), rule.enabled, "{what}: {p}");
+        let mapped = |zones: &[String]| -> Vec<String> { if zones.is_empty() { vec!["any".into()] } else { zones.iter().map(|z| map.interfaces[z].clone()).collect() } };
+        assert_eq!(Fgt::names(&p["srcintf"]), mapped(&rule.from.zones), "{what}: {p}");
+        let dst_names = Fgt::names(&p["dstaddr"]);
+        let to_vip = dst_names.iter().all(|n| back.entry("firewall/vip", n).is_some());
+        if !rule.to.zones.is_empty() || !to_vip {
+            assert_eq!(Fgt::names(&p["dstintf"]), mapped(&rule.to.zones), "{what}: {p}");
+        }
+        assert_eq!(back.set(&p["srcaddr"], |n, o| back.addr(n, o)), addrs(rule, &rule.src), "{what}: sources\n{}", r.text);
+        assert_eq!(back.set(&p["dstaddr"], |n, o| back.addr(n, o)), addrs(rule, &rule.dst), "{what}: destinations\n{}", r.text);
+        assert_eq!(back.set(&p["service"], |n, o| back.svc(n, o)), svcs(rule, &rule.services), "{what}: services\n{}", r.text);
+        if rule.to.zones.is_empty() && !to_vip {
+            assert!(r.assumptions.iter().any(|a| a.text.contains("dstintf any") && a.cites.contains(&rule.cite)), "{what}: where it leaves is an assumption");
+        }
+    }
+    let order: Vec<String> = policies.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(order, translated, "the policies keep the ASA's order and are no more than its rules");
+    assert!(translated.len() >= 10, "{translated:?}");
+}
+
+/// The simulated FortiGate's policy as an ASA: every policy is in the text
+/// or listed, never both; read back as Corelens reads an ASA, each list
+/// bound inbound on a mapped interface holds, in the FortiGate's order,
+/// exactly the policies that enter there, each with the same sources,
+/// destinations, services and action, and ends in the deny FortiOS's
+/// policy 0 stood for. Where a policy said where traffic leaves, which an
+/// ASA list cannot, the assumption cites it.
+#[test]
+fn the_fortigate_as_an_asa_translates_each_policy_whole_or_lists_it() {
+    let conn = db();
+    let run = branch_fgt(&conn);
+    let fgt = device_in(&conn, &run, "FGT-1");
+    let set = PolicySet::read(&fgt);
+    assert!(!set.rules.is_empty(), "FGT-1's policy is read from its replies over SSH");
+    assert_eq!(set.rules.len() + set.skipped.len(), fgt.rows("fw_policy").len());
+    let map = Map::new(&[("VL10-USERS", "inside"), ("VL20-VOICE", "voice"), ("VL99-MGMT", "mgmt"), ("virtual-wan-link", "outside"), ("HQ-VPN", "outside")]);
+    let r = emit(&set, Target::Asa, &map);
+    assert!(r.not_mapped.iter().all(|n| !n.cites.is_empty()), "{:#?}", r.not_mapped);
+    policy_cites_resolve(&conn, &run, set.rules.iter().map(|x| &x.cite).chain(r.not_mapped.iter().flat_map(|n| &n.cites)));
+    let listed: BTreeSet<&str> = r.not_mapped.iter().map(|n| n.subject.as_str()).collect();
+    let back = asa_read_back(&r.text);
+    assert!(back.rules.iter().all(|x| x.unresolved().is_empty()), "every name the text uses it defines: {:?}", back.rules.iter().flat_map(|x| x.unresolved()).collect::<Vec<_>>());
+
+    let translated: Vec<&Rule> = set.rules.iter().filter(|x| !listed.contains(x.label().as_str())).collect();
+    let mut lines = 0;
+    for iface in BTreeSet::<&String>::from_iter(map.interfaces.values()) {
+        let list = back.bindings.iter().find(|b| b.interface.as_deref() == Some(iface.as_str()) && b.direction == "in").unwrap_or_else(|| panic!("no list bound in on {iface}\n{}", r.text)).list.clone();
+        let held: Vec<&Rule> = back.rules.iter().filter(|x| x.list.as_deref() == Some(list.as_str())).collect();
+        let (last, held) = held.split_last().unwrap();
+        assert_eq!((&last.action, addrs(last, &last.src), addrs(last, &last.dst), svcs(last, &last.services)), (&PolicyAction::Deny, ["any".to_string()].into(), ["any".to_string()].into(), ["any".to_string()].into()), "{list} ends in a deny");
+        let enters: Vec<&&Rule> = translated.iter().filter(|x| x.from.zones.is_empty() || x.from.zones.iter().any(|z| &map.interfaces[z] == iface)).collect();
+        assert_eq!(held.len(), enters.len(), "{list}\n{}", r.text);
+        for (line, rule) in held.iter().zip(&enters) {
+            let what = format!("{} as {}", rule.label(), line.label());
+            assert_eq!(line.action, rule.action, "{what}");
+            assert_eq!(addrs(line, &line.src), addrs(rule, &rule.src), "{what}: sources\n{}", r.text);
+            assert_eq!(addrs(line, &line.dst), addrs(rule, &rule.dst), "{what}: destinations\n{}", r.text);
+            assert_eq!(svcs(line, &line.services), svcs(rule, &rule.services), "{what}: services\n{}", r.text);
+            assert_eq!(line.enabled, rule.enabled, "{what}");
+        }
+        lines += held.len() + 1;
+    }
+    assert_eq!(back.rules.len(), lines, "nothing else is in the text's lists");
+    for rule in &set.rules {
+        if listed.contains(rule.label().as_str()) {
+            assert!(translated.iter().all(|x| x.label() != rule.label()));
+        } else if !rule.to.zones.is_empty() {
+            assert!(r.assumptions.iter().any(|a| a.text.contains("cannot say that") && a.cites.contains(&rule.cite)), "{}: where it leaves is an assumption", rule.label());
+        }
+    }
+    assert!(!translated.is_empty());
+}
+
+// ------------------------------------------------- PAN-OS object reader
+
+/// The Palo Alto edge's rule that names its objects (`it-to-dmz-mgmt`,
+/// from IT-NET to the group DMZ-SERVERS on the group SVC-DMZ-MGMT) over
+/// the run as the database holds it: decided, Allow for a server's admin
+/// port and the deny-all for an address outside the group, each decision
+/// resting on replies of the run's own log with their time; an intent
+/// over it passes on the same cites. With the group's definition gone
+/// from the configuration the rule cannot be decided: Undetermined, never
+/// Allow, the name listed as not resolved, and the intent unjudged.
+#[test]
+fn a_panos_rule_naming_objects_is_decided_and_an_unresolved_one_is_undetermined() {
+    use corelens_path::firewall::Verdict as Fw;
+    let conn = db();
+    let run = edge_pa(&conn, |_| {});
+    let renamed = edge_pa(&conn, |c| {
+        assert!(c.contains("<entry name=\"DMZ-SERVERS\">"));
+        *c = c.replace("<entry name=\"DMZ-SERVERS\">", "<entry name=\"DMZ-SERVERS-RETIRED\">");
+    });
+    let decide = |run: &str, to: &str, port: u16| {
+        let devices = cdb::query_input(&conn, run).unwrap();
+        let out = corelens_path::trace_run(&devices, &corelens_path::Request { from: "10.60.20.21".into(), to: to.into(), protocol: Some("tcp".into()), port: Some(port), ..Default::default() });
+        let path = out.forward.paths.first().unwrap_or_else(|| panic!("no path to {to}"));
+        let hop = path.hops.iter().find(|h| h.device == "PA-EDGE-1").unwrap_or_else(|| panic!("{to} is not through the firewall: {path:#?}"));
+        hop.firewall.clone().unwrap()
+    };
+    let pa = ids_of(&conn, &run, "PA-EDGE-1");
+    let log = cdb::list_log(&conn, &run, Some(&pa[0])).unwrap();
+    let at = log.iter().find(|l| l.cmd == "show config running").and_then(|l| l.ran_at).unwrap();
+    assert!((T_PA..T_PA + 2_000).contains(&at));
+
+    for (to, port, verdict, policy) in [("172.20.60.10", 8443, Fw::Allow, "it-to-dmz-mgmt (10)"), ("172.20.60.25", 2222, Fw::Allow, "it-to-dmz-mgmt (10)"), ("172.20.60.50", 8443, Fw::Deny, "deny-all (11)")] {
+        let v = decide(&run, to, port);
+        assert_eq!((v.verdict, v.policy.as_deref()), (verdict, Some(policy)), "{to}:{port}: {}", v.reason);
+        assert!(!v.commands.is_empty(), "{to}:{port}");
+        let cited: Vec<(&str, Option<i64>)> = v.commands.iter().map(|step| log.iter().find(|l| &l.step_id == step && l.status == "ok").map(|l| (l.cmd.as_str(), l.ran_at)).unwrap_or_else(|| panic!("{step} is no reply in the run's log"))).collect();
+        assert_eq!(cited[0].0, "show running security-policy", "{cited:?}");
+        if verdict == Fw::Allow {
+            assert_eq!(cited.last().unwrap().0, "show config running", "the objects' reply: {cited:?}");
+        }
+        assert!(cited.iter().all(|(_, t)| *t == Some(at)), "{cited:?}");
+    }
+    let set = PolicySet::read(&device_in(&conn, &run, "PA-EDGE-1"));
+    let rule = set.rules.iter().find(|r| r.name.as_deref() == Some("it-to-dmz-mgmt")).unwrap();
+    assert!(rule.unresolved().is_empty(), "{rule:?}");
+    assert_eq!(addrs(rule, &rule.dst), ["172.20.60.10/32".to_string(), "172.20.60.25/32".to_string()].into());
+    assert_eq!(svcs(rule, &rule.services), ["6/2222-2222".to_string(), "6/8443-8443".to_string()].into());
+
+    let admin = assertions(json!([{ "id": "admin", "kind": "reachable", "from": { "address": "10.60.20.21" }, "to": { "address": "172.20.60.10" }, "protocol": "tcp", "port": 8443 }]));
+    let e = corelens_intent::evaluate(&intent_run(&conn, &run), &admin).remove(0);
+    assert!(e.verdict.is_pass(), "{e:#?}");
+    let mut handles = BTreeMap::new();
+    intent_cited(&conn, &run, &e, T_PA..T_PA + 2_000, None, &mut handles);
+    assert!(e.verdict.cites().iter().any(|c| c.name == "PA-EDGE-1"), "{e:#?}");
+
+    // The group no longer defined: undecided, and never allowed.
+    for (to, port) in [("172.20.60.10", 8443), ("172.20.60.25", 2222), ("172.20.60.50", 8443)] {
+        let v = decide(&renamed, to, port);
+        assert_eq!((v.verdict, v.policy.as_deref()), (Fw::Undetermined, Some("it-to-dmz-mgmt (10)")), "{to}:{port}: {}", v.reason);
+    }
+    let set = PolicySet::read(&device_in(&conn, &renamed, "PA-EDGE-1"));
+    let rule = set.rules.iter().find(|r| r.name.as_deref() == Some("it-to-dmz-mgmt")).unwrap();
+    assert_eq!(rule.unresolved(), vec!["DMZ-SERVERS".to_string()]);
+    assert!(set.unresolved().iter().any(|u| format!("{u:?}").contains("DMZ-SERVERS")), "{:?}", set.unresolved());
+    let e = corelens_intent::evaluate(&intent_run(&conn, &renamed), &admin).remove(0);
+    assert!(e.verdict.is_unjudged(), "{e:#?}");
+}
+
+// ---------------------------------------------------------- run timeline
+
+/// The campus while it worked, marked known-good; after the change; and
+/// a day later, unchanged since. "What changed since it last worked"
+/// compares the newest with the run marked, not with the run before it,
+/// says so, and cites every fact's earlier side to that run's own
+/// replies: device, command and time. The timeline counts each run's
+/// changes against the run before it, and names that run.
+#[test]
+fn what_changed_since_it_last_worked_cites_the_run_it_compares_with() {
+    let (state, (base, middle, newest)) = state_with(|conn| {
+        let base = write(conn, &device_runs(&network("campus", None), T_BASE), "live", T_BASE);
+        let changed = network("campus", Some("vlan-missing-on-trunk"));
+        let middle = write(conn, &device_runs(&changed, T_AFTER), "live", T_AFTER);
+        let newest = write(conn, &device_runs(&changed, T_AFTER + DAY), "live", T_AFTER + DAY);
+        cdb::set_run_mark(conn, &base, true, false, "working before the change window", 1).unwrap();
+        (base, middle, newest)
+    });
+    let a = tool(&state, "history", json!({ "op": "what_changed" }), 22);
+    assert_eq!((a["before"]["run"].as_str(), a["before"]["chosen"].as_str()), (Some(base.as_str()), Some("knownGood")), "{}", a["before"]);
+    assert_eq!(a["after"]["run"], newest);
+    assert_eq!(a["citedTo"], "command");
+    let facts: Vec<&Value> = a["groups"].as_array().unwrap().iter().flat_map(|g| g["facts"].as_array().unwrap()).collect();
+    assert!(facts.iter().any(|f| f["device"] == "DIST-1" && f["table"] == "trunk" && f["key"] == "Po13"), "{facts:?}");
+    let conn = state.db.lock().unwrap();
+    let in_log = |run: &str, c: &Value| {
+        let id = ids_of(&conn, run, c["device"].as_str().unwrap());
+        cdb::list_log(&conn, run, Some(&id[0])).unwrap().iter().any(|l| l.status == "ok" && l.cmd == c["command"].as_str().unwrap() && l.ran_at == c["at"].as_i64())
+    };
+    for f in &facts {
+        let (before, after) = (f["before"].as_array().unwrap(), f["after"].as_array().unwrap());
+        assert!(!before.is_empty() || !after.is_empty(), "{f}");
+        for c in before {
+            assert_eq!(c["device"], f["device"], "{f}");
+            assert!(in_log(&base, c), "the earlier side is the marked run's reply: {c} of {f}");
+            assert!(!in_log(&middle, c), "{c}");
+        }
+        for c in after {
+            assert!(in_log(&newest, c), "the later side is the newest run's reply: {c} of {f}");
+        }
+    }
+    drop(conn);
+
+    // Named, the run before it: nothing changed since, and it says which run.
+    let a = tool(&state, "history", json!({ "op": "what_changed", "since": middle }), 22);
+    assert_eq!((a["before"]["run"].as_str(), a["before"]["chosen"].as_str()), (Some(middle.as_str()), Some("named")));
+    assert_eq!(a["total"], 0, "{a}");
+
+    let t = crate::timetravel::timeline(|| state.db.lock().map_err(|e| e.to_string()), "p1", catalogs(), &crate::timetravel::CountsMemo::default()).unwrap();
+    let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, [newest.as_str(), middle.as_str(), base.as_str()]);
+    let changes: Vec<Option<(&str, usize)>> = t.runs.iter().map(|r| r.changes.as_ref().map(|c| (c.previous.as_str(), c.facts.values().sum()))).collect();
+    assert_eq!(changes[0], Some((middle.as_str(), 0)));
+    assert!(changes[1].is_some_and(|(p, n)| p == base && n > 0), "{changes:?}");
+    assert_eq!(changes[2], None);
+    assert!(t.runs[2].mark.as_ref().is_some_and(|m| m.known_good));
 }
