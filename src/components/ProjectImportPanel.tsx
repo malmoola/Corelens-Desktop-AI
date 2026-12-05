@@ -12,7 +12,7 @@
  * Pages from a file exported where local only held, or where assistants
  * were kept out, do not land in a workspace that is laxer: the panel says
  * what adding them changes for the open project's workspace, and adding
- * them makes that change first.
+ * them has the backend make that change first, whatever the page read.
  */
 import { useEffect, useRef, useState } from 'react';
 
@@ -115,8 +115,13 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
   const addPages = async () => {
     if (!pkg || stricter === null) return;
     setError(null);
-    if (stricter.length > 0) {
-      // The open workspace made as strict as the file's first.
+    if (stamp) {
+      // The open workspace made as strict as the file's first. Asked
+      // whenever the file carries a stamp, not only when the page reads
+      // it as stricter: the page's tree can be stale (the project moved
+      // from another window, the workspace list failed to load), and the
+      // backend compares against what the open workspace holds and
+      // refuses one that is not open, so a stale guess fails closed.
       try {
         setBusy(true);
         await ipc.placeImportedProject({ workspaceId: openWs }, stamp);
