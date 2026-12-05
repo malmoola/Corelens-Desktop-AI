@@ -29,8 +29,9 @@ answers with versions; `open` starts a session (the catalog's `session:`
 block travels as `session_spec`, and the response lists the VDOMs,
 contexts or vsys found); `run` sends one command and answers rows, the
 raw text, a status and a duration; `switch` changes context; `parse`
-reads raw text with no device at all, which is how offline import and
-replay work; `close` and `quit` do what they say.
+reads raw text with no device at all (offline import no longer needs it:
+the collector reads captured replies itself, and its tests compare the two
+readers on every catalog's JSON and XML steps); `close` and `quit` do what they say.
 
 ## Running the tests
 
