@@ -1205,4 +1205,29 @@ mod tests {
         said(&mut c, "q");
         assert!(!said(&mut c, "/ip route print without-paging\r\n").contains("-- [Q quit|D dump|down]"));
     }
+
+    // ------------------------------------------- Vyatta shells (documentation)
+
+    fn vyatta(platform: Platform) -> Console {
+        let mut d = (*device(platform, true)).clone();
+        d.spec.name = "edge-sim".into();
+        d.spec.page_lines = Some(24);
+        let long: Vec<String> = (0..30).map(|i| format!("set interfaces ethernet eth{i} disable")).collect();
+        d.replies.insert("show-configuration-commands".into(), long.join("\n"));
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        Console::new(Arc::new(d), "u", journal)
+    }
+
+    /// EdgeOS's operational prompt, its `less` pager (a bare `:` and an
+    /// erase-line code), `terminal length 0` turning it off, and its refusal.
+    #[test]
+    fn edgeos_pages_through_less_until_terminal_length_0() {
+        let mut c = vyatta(Platform::UbiquitiEdgeos);
+        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("u@edge-sim:~$ "));
+        assert!(said(&mut c, "show configuration commands\n").ends_with("\r\n:"));
+        assert!(said(&mut c, " ").starts_with("\r\x1b[K"));
+        assert!(said(&mut c, "set terminal length 0\n").contains("Invalid command: set [terminal]"));
+        said(&mut c, "terminal length 0\n");
+        assert!(said(&mut c, "show configuration commands\n").ends_with("eth29 disable\r\nu@edge-sim:~$ "));
+    }
 }

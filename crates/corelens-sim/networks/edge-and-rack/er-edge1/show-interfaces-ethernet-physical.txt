@@ -1,0 +1,5 @@
+Settings for eth2:
+   Auto-negotiation: on
+   Speed: 1000Mb/s
+   Duplex: Full
+   Link detected: yes

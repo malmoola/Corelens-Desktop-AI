@@ -90,6 +90,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "arista_eos" => Platform::AristaEos,
         "juniper_junos" => Platform::Junos,
         "mikrotik_routeros" => Platform::MikrotikRouteros,
+        "ubiquiti_edgeos" => Platform::UbiquitiEdgeos,
         _ => return None,
     })
 }
@@ -105,6 +106,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::AristaEos => "arista_eos",
         Platform::Junos => "junos",
         Platform::MikrotikRouteros => "mikrotik_routeros",
+        Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
     }
 }
 

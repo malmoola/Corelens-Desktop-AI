@@ -317,6 +317,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
         MikrotikRouteros => "mikrotik_routeros",
+        UbiquitiEdgeos => "ubiquiti_edgeos",
     }
 }
 

@@ -23,6 +23,7 @@ use serde_json::Value;
 /// with, and the simulated network that carries it.
 const DOCUMENTED: &[(Platform, &str, &str)] = &[
     (Platform::MikrotikRouteros, "mikrotik_routeros", "edge-and-rack"),
+    (Platform::UbiquitiEdgeos, "ubiquiti_edgeos", "edge-and-rack"),
 ];
 
 fn repo() -> PathBuf {
