@@ -7,6 +7,9 @@
 
 use serde::Deserialize;
 
+// Platforms added one operating system at a time, each in a module of its own.
+mod onyx;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
@@ -20,6 +23,10 @@ pub enum Platform {
     Panos,
     AristaEos,
     Junos,
+    // Added one operating system at a time, each from its vendor's
+    // documentation, in a module of its own under `platform/`.
+    /// NVIDIA Onyx (MLNX-OS Ethernet): `platform/onyx.rs`.
+    Onyx,
 }
 
 /// Where in the CLI a session is.
@@ -45,6 +52,7 @@ impl Platform {
             (Fortios, _) => format!("{host} # "),
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
+            (Onyx, m) => onyx::prompt(host, m),
         }
     }
 
@@ -59,6 +67,7 @@ impl Platform {
             Fortios => "Unknown action 0\nCommand fail. Return code -1\n".into(),
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
+            Onyx => onyx::unknown(command),
         }
     }
 
@@ -75,12 +84,25 @@ impl Platform {
             Fortios => starts("set output") || starts("set console"),
             Panos => starts("set cli"),
             Junos => starts("set cli"),
+            Onyx => onyx::is_session_command(&starts),
         }
     }
 
     /// The command that asks to be privileged, where there is one.
     pub fn escalates(self, command: &str) -> bool {
-        matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
+        matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos | Platform::Onyx) && command.trim() == "enable"
+    }
+
+    /// Whether `enable` asks for a password where the login has one. Onyx's
+    /// does not.
+    pub fn enable_asks_password(self) -> bool {
+        !matches!(self, Platform::Onyx)
+    }
+
+    /// Whether the platform has a pager at all. A shell prints a reply
+    /// whole.
+    pub fn has_pager(self) -> bool {
+        true
     }
 
     pub fn enters_config(self, command: &str) -> bool {
@@ -93,6 +115,7 @@ impl Platform {
             // FortiOS: every `config <path>` nests one deeper.
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
+            Platform::Onyx => onyx::enters_config(c),
         }
     }
 
@@ -120,6 +143,7 @@ impl Platform {
             (Junos, ["set", "cli", "screen-length", n]) => lines(n),
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
+            (Onyx, w) => onyx::sets_paging(w),
             _ => None,
         }
     }
@@ -139,6 +163,7 @@ impl Platform {
             // PAN-OS pages through `less`, which names the lines on screen.
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
+            Onyx => onyx::more(from, to),
         }
     }
 
@@ -150,7 +175,7 @@ impl Platform {
         use Platform::*;
         match self {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
-            CiscoNxos | Panos => "\r\x1b[K".into(),
+            CiscoNxos | Panos | Onyx => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
         }
     }

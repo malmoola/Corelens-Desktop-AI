@@ -157,7 +157,8 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
         let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
-        let page = device.spec.page_lines.filter(|n| *n > 0);
+        // A shell has no pager, whatever length the device is given.
+        let page = device.spec.page_lines.filter(|n| *n > 0 && device.spec.platform.has_pager());
         Console {
             device,
             user: user.to_string(),
@@ -492,7 +493,7 @@ impl Console {
         }
         if p.escalates(command) {
             if self.mode == Mode::Exec {
-                if self.device.login.enable.is_some() {
+                if self.device.login.enable.is_some() && p.enable_asks_password() {
                     self.awaiting_enable = true;
                 } else {
                     self.mode = Mode::Privileged;

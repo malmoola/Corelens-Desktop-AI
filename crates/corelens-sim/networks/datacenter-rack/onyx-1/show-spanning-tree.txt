@@ -1,0 +1,21 @@
+Switch                     : ethernet-default
+Spanning tree protocol rst : enabled
+Spanning tree force version: 2
+Root ID:
+  Priority: 4096
+  Address : d8:9e:f3:a8:44:00
+  Hello Time (sec)   : 2
+Bridge ID:
+  Priority           : 32768
+  Address            : 00:02:c9:a8:40:00
+  Hello Time (sec)   : 2
+L: Loop Inconsistent
+R: Root Inconsistent
+G: BPDU Guard Inconsistent
+-----------------------------------------------------------------------
+Interface         Role         Sts              Cost     Prio   Type
+-----------------------------------------------------------------------
+Eth1/1            Designated   Forwarding       200      128    edge
+Eth1/2            Designated   Forwarding       200      128    edge
+Eth1/3            Designated   Forwarding       200      128    edge
+Po1               Root         Forwarding       100      128    normal

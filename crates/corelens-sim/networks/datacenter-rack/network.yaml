@@ -1,0 +1,15 @@
+name: datacenter-rack
+description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with the servers below it. A test bed for the sessions of these operating systems, each simulated from its vendor's public documentation; it has no answer key.
+# Every reply is written from vendor documentation (named in each
+# platform's module under crates/corelens-sim/src/platform/), never taken
+# from a device: invented names, serials and MACs, RFC 1918 and
+# documentation addresses. Not a capture, and not hardware evidence.
+#
+# Plan
+#   ONYX-1   SN2010, Onyx 3.10; Eth1/1-1/4 servers (VLAN 30 SERVERS),
+#            Eth1/21-1/22 Po1 uplink (LACP, trunk 30,99); mgmt0 10.255.84.11/24.
+#            Logs in at Standard mode (`>`), `enable` to `#`.
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: ONYX-1, address: 127.84.1.1, mgmt: 10.255.84.11, platform: onyx, privileged: false}

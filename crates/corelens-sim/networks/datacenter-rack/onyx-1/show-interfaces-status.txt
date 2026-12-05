@@ -1,0 +1,10 @@
+------------------------------------------------------------------------------------------------
+Port             Operational state     Admin              Speed             MTU     Description
+------------------------------------------------------------------------------------------------
+mgmt0            Up                    Enabled            1000Mb/s (auto)   1500      -
+Eth1/1           Up                    Enabled            25G               9216      ESX-01 vmnic0
+Eth1/2           Up                    Enabled            25G               9216      pve-1 eno1
+Eth1/3           Up                    Enabled            25G               9216      WIN-1 Ethernet
+Eth1/4           Down                  Enabled            Unknown           9216      -
+Eth1/21          Up                    Enabled            100G              9216      uplink OS10-1
+Eth1/22          Up                    Enabled            100G              9216      uplink OS10-1

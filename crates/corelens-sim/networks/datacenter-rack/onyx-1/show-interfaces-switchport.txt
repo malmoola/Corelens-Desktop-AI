@@ -1,0 +1,8 @@
+--------------------------------------------------------------------
+Interface         Mode           Access vlan          Allowed vlans
+--------------------------------------------------------------------
+Eth1/1            access         30
+Eth1/2            access         30
+Eth1/3            access         30
+Eth1/4            access         1
+Po1               trunk          N/A                  30, 99

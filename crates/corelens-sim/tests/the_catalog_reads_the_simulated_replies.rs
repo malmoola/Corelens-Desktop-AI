@@ -316,6 +316,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Panos => "panos",
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
+        Onyx => "onyx",
     }
 }
 
@@ -330,7 +331,7 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
     let mut read = 0;
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos", "datacenter-rack"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);

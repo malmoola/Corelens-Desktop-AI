@@ -1,0 +1,5 @@
+VLAN    Name                    Ports
+----    -----------             --------------------------------------
+1       default                 Eth1/4
+30      SERVERS                 Eth1/1, Eth1/2, Eth1/3, Po1
+99      MGMT                    Po1
