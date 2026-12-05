@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 34;
+pub const SCHEMA_VERSION: i64 = 35;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -597,6 +597,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::mcp::changes::record::tables(conn)?;
     credential_use_per_workspace(conn)?;
     crate::mcp::forward::table(conn)?;
+    crate::session_shadow::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -614,7 +615,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables), (33, credential_use_per_workspace), (34, crate::mcp::forward::table)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables), (33, credential_use_per_workspace), (34, crate::mcp::forward::table), (35, crate::session_shadow::tables)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -4313,7 +4314,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 34);
+        assert_eq!(SCHEMA_VERSION, 35);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -4387,23 +4388,49 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM credential_use WHERE workspace_id = 'w1'"), 1, "the use line keeps its workspace");
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 34);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 34 with both 33's and 34's shapes, and
-    /// the migrations are listed in order with 33 before 34.
+    /// A fresh database is made at 35 with 33's, 34's and 35's shapes, and
+    /// the migrations are listed in order, 33, 34, 35.
     #[test]
-    fn a_fresh_database_is_at_34_with_the_use_workspace_and_forwarding() {
+    fn a_fresh_database_is_at_35_with_the_use_workspace_forwarding_and_shadows() {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 34);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 35);
         assert_eq!(n(&c, "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'"), 1);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('session_shadow_devices', 'session_shadow_mismatches')"), 2);
         let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
         assert!(versions.windows(2).all(|w| w[0] < w[1]), "in order: {versions:?}");
-        assert_eq!(&versions[versions.len() - 2..], &[33, 34]);
+        assert_eq!(&versions[versions.len() - 3..], &[33, 34, 35]);
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
+    }
+
+    /// A database at schema 34 gains the session shadow tables, once, and
+    /// deleting a project takes its shadows with its runs.
+    #[test]
+    fn a_schema_34_database_gains_the_session_shadows() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP TABLE session_shadow_devices; DROP TABLE session_shadow_mismatches; UPDATE schema_info SET version = 34;").unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('session_shadow_devices', 'session_shadow_mismatches')";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 2);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 35);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 2, "opened again: nothing changes");
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        c.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P', 0, 0)", []).unwrap();
+        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        let found = corelens_collect::shadow::DeviceShadow { host: "192.0.2.1".into(), os: "cisco_ios".into(), primary: "sidecar".into(), shadow: "rust".into(), compared: 3, mismatches: vec![], failure: None };
+        crate::session_shadow::write(&c, "run-1", "dev-1", &found, "run", 1).unwrap();
+        assert_eq!(n(&c, "SELECT count(*) FROM session_shadow_devices"), 1);
+        delete_project(&c, "p1").unwrap();
+        assert_eq!(n(&c, "SELECT count(*) FROM session_shadow_devices"), 0, "the project's shadows went with it");
     }
 
     /// A database at schema 22 gains the table of signed checkpoints and

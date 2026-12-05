@@ -110,6 +110,12 @@ pub struct CollectionInput {
     /// rule for that device. Only vault ids travel.
     #[serde(default)]
     pub bindings: Vec<crate::discovery::BindingInput>,
+    /// Compare the two session engines on this run: every device collected
+    /// is logged in to a second time, through the engine that did not
+    /// collect it, after its first session has closed, and each reply
+    /// compared. Off unless ticked for the run; never kept.
+    #[serde(default)]
+    pub session_shadow: bool,
 }
 
 /// How far a collection follows neighbours from its seeds.
@@ -285,7 +291,7 @@ fn shadow_on(state: &AppState, project_id: &str) -> bool {
     crate::db::project_settings(&conn, project_id).ok().and_then(|s| s.get("collectorShadow").cloned()).as_deref() == Some("true")
 }
 
-fn load_catalogs(app: &AppHandle) -> CmdResult<Vec<Catalog>> {
+pub(crate) fn load_catalogs(app: &AppHandle) -> CmdResult<Vec<Catalog>> {
     let dir = catalog_dir(app)?;
     let catalogs = corelens_catalog::load_dir(&dir).map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
     let templates = templates_dir(app).ok();
@@ -854,6 +860,11 @@ struct RunPlan {
     catalogs: Vec<Catalog>,
     options: RunOptions,
     location: SidecarLocation,
+    /// Which engine each OS's sessions go through.
+    engines: corelens_collect::engine::Choice,
+    /// With the two engines compared on this run, the key its locators
+    /// are hashed with and what the key was made from.
+    session_shadow: Option<(corelens_collect::shadow::ShadowKey, &'static str)>,
     host_keys: std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
     diagnostic: Option<PathBuf>,
     secrets: Vec<String>,
@@ -888,6 +899,8 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "following": plan.following,
         "scanSubnets": plan.scan_subnets.len(),
         "planOnly": plan.options.plan_only,
+        // Every device logged in to a second time, by the other engine.
+        "sessionShadow": plan.session_shadow.is_some(),
     });
     if let Err(e) = crate::device_ledger::started(state, Some(&project), crate::device_ledger::COLLECTION_STARTED, body, &typed) {
         if let Ok(conn) = state.db.lock() {
@@ -905,10 +918,10 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
 /// devices collected a few at a time, followed, persisted, and the run
 /// finished. Its events go to `send`.
 async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnded {
-    let RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id2, project_id: project_id2, token, progress, login: _ } = plan;
-    // The sidecar, unless CORELENS_SESSION_ENGINE=rust chooses the Rust
-    // session engine (off by default; nothing in the app sets it).
-    let location = corelens_collect::engine::EngineLocation::from_env(location);
+    let RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, engines, session_shadow, host_keys, diagnostic, secrets, run_id: run_id2, project_id: project_id2, token, progress, login: _ } = plan;
+    // Each OS on its engine: the sidecar, unless its catalog, a choice in
+    // Settings or CORELENS_SESSION_ENGINE=rust moved it.
+    let location = corelens_collect::engine::EngineLocation::with_choice(location, engines);
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
     let first = match location.start().await {
@@ -963,7 +976,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // Each login's use is the run's project's, whatever is open by then.
     let project = project_id2.as_str();
     let visit = |job: CollectJob, mut slot: corelens_collect::collector::EngineSlot| {
-        let (catalogs, options, token, run_id2, rules, snmp_auth, api_login, fmc_host, host_keys) = (&catalogs, &options, &token, &run_id2, &rules, &snmp_auth, &api_login, &fmc_host, &host_keys);
+        let (catalogs, options, token, run_id2, rules, snmp_auth, api_login, fmc_host, host_keys, session_shadow) = (&catalogs, &options, &token, &run_id2, &rules, &snmp_auth, &api_login, &fmc_host, &host_keys, &session_shadow);
         async move {
             let host = job.host.clone();
             let host = &host;
@@ -976,6 +989,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             let Some(mut run) = slot.collect(catalogs, &job.target, &first_login.auth, options, &sink, token).await else {
                 return (slot, Collected { job, run: None, lost: false });
             };
+            // The login the device accepted, by its place in the list.
+            let mut used = 0usize;
             // A login the device refused is tried again with
             // the next login — its other rules', the run's, the project's
             // other saved logins, then the typed second — each distinct one
@@ -996,6 +1011,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     again.log.insert(0, format!("the previous login was refused; this is login {}", nth + 2));
                     let accepted = again.failure.as_deref() != Some("auth");
                     run = again;
+                    used = nth + 1;
                     if accepted {
                         break;
                     }
@@ -1003,6 +1019,37 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             }
             if slot.lost() {
                 return (slot, Collected { job, run: Some(run), lost: true });
+            }
+            // The Rust session engine says so in the device's log, and
+            // whether its session for this OS has met a real device.
+            if let Some(os) = run.os.clone() {
+                if slot.engine_for(&os) == corelens_collect::engine::Kind::Rust {
+                    let met = catalogs.iter().find(|c| c.os == os).is_some_and(|c| c.rust_session_met_hardware());
+                    run.log.push(format!("the session went through the Rust session engine{}", if met { "" } else { "; its session for this OS has not met a real device yet" }));
+                }
+            }
+            // The two engines compared: a second session through the other
+            // engine, only now that the first has closed, with the login the
+            // device accepted and no other.
+            if let (Some((key, keyed_by)), None, false) = (session_shadow, run.failure.as_ref(), options.plan_only) {
+                send(CollectionEvent::Device { run_id: run_id2.clone(), device_id: job.device_id.clone(), host: host.clone(), phase: "comparing session engines".into() });
+                let accepted = job.logins[used].auth.clone();
+                let Some(found) = slot.shadow(catalogs, &job.target, &accepted, options, &run, key, token).await else {
+                    return (slot, Collected { job, run: None, lost: false });
+                };
+                run.log.push(format!(
+                    "session engines compared, the {} engine repeating the {}: {} of {} commands differed{}",
+                    found.shadow,
+                    found.primary,
+                    found.mismatches.len(),
+                    found.compared,
+                    found.failure.as_ref().map(|f| format!("; the second session ended early ({f})")).unwrap_or_default()
+                ));
+                if let Ok(conn) = state.db.lock() {
+                    if let Err(e) = crate::session_shadow::write(&conn, run_id2, &job.device_id, &found, keyed_by, crate::db::now_ms()) {
+                        run.log.push(format!("the comparison could not be kept: {e}"));
+                    }
+                }
             }
             // Stop ends the SNMP and REST phases at once as well.
             let stopped = {
@@ -1197,6 +1244,14 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     };
     let catalogs = load_catalogs(&app)?;
     let location = sidecar_location(&app)?;
+    // Each OS's engine: its catalog's, or a choice made in Settings, or
+    // every OS on the Rust engine where the environment says so.
+    let engines = {
+        let conn = state.db.lock().map_err(db_err)?;
+        corelens_collect::engine::Choice::of(&catalogs, &crate::session_shadow::chosen(&conn), corelens_collect::engine::rust_chosen())
+    };
+    // Only for a run that will send commands, and only when ticked.
+    let session_shadow = (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
     let host_keys = crate::discovery::load_host_keys(&state)?;
     let ticket = state.jobs.start(crate::jobs::Kind::Collect)?;
@@ -1257,7 +1312,7 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let role_override = input.role_override.clone().filter(|s| !s.trim().is_empty());
     let app2 = app.clone();
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Started { run_id: run_id.clone(), targets: targets.len() });
-    let plan = RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id.clone(), project_id: project_id.clone(), token, progress, login: crate::device_ledger::login(&state, Some(&project_id), input.credential_id.as_deref()) };
+    let plan = RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, engines, session_shadow, host_keys, diagnostic, secrets, run_id: run_id.clone(), project_id: project_id.clone(), token, progress, login: crate::device_ledger::login(&state, Some(&project_id), input.credential_id.as_deref()) };
     let (finished_project, finished_run) = (project_id.clone(), run_id.clone());
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
@@ -1703,6 +1758,8 @@ mod tests {
             // An interpreter that is not there: reaching it would fail the
             // run with another reason.
             location: SidecarLocation { python: PathBuf::from("/nonexistent/python"), cwd: PathBuf::from("/nonexistent"), templates_dir: PathBuf::from("/nonexistent") },
+            engines: Default::default(),
+            session_shadow: None,
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
             secrets: vec!["not-a-real-password".into()],
@@ -1721,6 +1778,114 @@ mod tests {
         assert!(failed[0].starts_with("Nothing was started"), "{}", failed[0]);
         assert!(events.iter().all(|e| matches!(e, CollectionEvent::Failed { .. })), "nothing else happened");
         assert_eq!(cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap()[0].status, "failed");
+    }
+
+    /// A run with the two session engines compared, as `start_collection`
+    /// runs it, over three switches of the simulated campus: each is
+    /// collected by the sidecar, then logged in to once more and repeated by
+    /// the Rust engine; none differs; and the database, read back, holds a
+    /// line per switch and not one line of any reply a switch gave, nor a
+    /// password. Skipped where the development sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_comparing_the_session_engines_keeps_no_reply_text() {
+        use std::sync::{Arc, Mutex};
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let python = std::env::var("CORELENS_SIDECAR_PYTHON").map(PathBuf::from).unwrap_or_else(|_| repo.join("sidecar/.venv/bin/python"));
+        if !python.exists() {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
+        }
+        let location = SidecarLocation { python, cwd: repo.join("sidecar"), templates_dir: repo.join("resources/templates/ntc") };
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(&state.db.lock().unwrap(), "run-s", "p1", "127.31.1.1", false, None, "live").unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let targets = ["127.31.1.1", "127.31.1.11", "127.31.1.21"];
+        let plan = RunPlan {
+            targets: targets.map(String::from).to_vec(),
+            limits: corelens_collect::follow::Limits { max_hops: 0, max_devices: 3, subnets: Vec::new(), follow_anywhere: false, login_classes: Vec::new() },
+            scan_subnets: Vec::new(),
+            port: sim.port(),
+            os_hint: None,
+            role_override: None,
+            transport: Default::default(),
+            hop_through: false,
+            following: false,
+            rules: Vec::new(),
+            auth: Auth { username: "reader".into(), password: crate::mcp::fake_device::PASSWORD.into(), enable: None, private_key: None },
+            more_logins: Vec::new(),
+            api_login: None,
+            fmc_host: None,
+            snmp_auth: None,
+            catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
+            options: RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() },
+            location,
+            engines: corelens_collect::engine::Choice::sidecar(),
+            session_shadow: Some(crate::session_shadow::run_key(&state)),
+            host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
+            diagnostic: None,
+            secrets: vec![crate::mcp::fake_device::PASSWORD.into()],
+            run_id: "run-s".into(),
+            project_id: "p1".into(),
+            token: ticket.token(),
+            progress: ticket.progress(),
+            login: crate::device_ledger::login(&state, Some("p1"), Some("cred-1")),
+        };
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let events = events.into_inner().unwrap();
+        let finished = events.iter().find_map(|ev| match ev {
+            CollectionEvent::Finished { devices, failed, cancelled, .. } => Some((*devices, *failed, *cancelled)),
+            _ => None,
+        });
+        assert_eq!(finished, Some((3, 0, false)));
+        let compared_phase = events.iter().filter(|ev| matches!(ev, CollectionEvent::Device { phase, .. } if phase == "comparing session engines")).count();
+        assert_eq!(compared_phase, 3, "each switch says when its second session starts");
+        // Each switch: the fingerprint's login, the collection's, and one more
+        // for the comparison.
+        for d in net.devices.iter().filter(|d| targets.contains(&d.spec.address.as_str())) {
+            let logins = sim.ssh_logins().iter().filter(|n| **n == d.spec.name).count();
+            assert_eq!(logins, 3, "{}: {:?}", d.spec.name, sim.ssh_logins());
+        }
+        let conn = state.db.lock().unwrap();
+        type Kept = (String, String, String, i64, i64, Option<String>, String);
+        let lines: Vec<Kept> = conn
+            .prepare("SELECT host, primary_engine, shadow_engine, compared, mismatches, failure, keyed_by FROM session_shadow_devices WHERE run_id = 'run-s' ORDER BY host")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for (host, first, second, compared, mismatches, failure, keyed_by) in &lines {
+            assert_eq!((first.as_str(), second.as_str(), *mismatches, failure.as_deref(), keyed_by.as_str()), ("sidecar", "rust", 0, None, "vault"), "{host}");
+            assert!(*compared > 20, "{host}: {compared} commands compared");
+        }
+        let period = crate::session_shadow::period(&conn, Some("p1")).unwrap();
+        assert_eq!(period.len(), 1);
+        assert_eq!((period[0].os.as_str(), period[0].runs, period[0].clean_runs, period[0].mismatched_runs, period[0].devices), ("cisco_ios", 1, 1, 0, 3));
+        // The ledger says the run asked for the second logins.
+        let records = crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1")).unwrap();
+        let started = &records.iter().find(|r| r.1 == "collection.started").unwrap().3;
+        assert_eq!(started["sessionShadow"], serde_json::json!(true));
+        // Read the store back: nothing any of the three switches answered.
+        let kept = crate::session_shadow::everything_kept(&conn);
+        let mut checked = 0;
+        for d in net.devices.iter().filter(|d| targets.contains(&d.spec.address.as_str())) {
+            let dir = net.root.join(d.spec.dir.clone().unwrap_or_else(|| d.spec.name.to_lowercase()));
+            for f in std::fs::read_dir(&dir).unwrap().flatten() {
+                for line in std::fs::read_to_string(f.path()).unwrap_or_default().lines().map(str::trim).filter(|l| l.len() >= 6 && l.chars().any(|c| !c.is_ascii_hexdigit())) {
+                    checked += 1;
+                    assert!(!kept.contains(line), "{line:?} from {} is in the shadow store", f.path().display());
+                }
+            }
+            assert!(!kept.contains(&d.spec.name), "{} is in the shadow store", d.spec.name);
+        }
+        assert!(checked > 500, "only {checked} reply lines checked");
+        assert!(!kept.contains(crate::mcp::fake_device::PASSWORD));
+        assert_eq!(corelens_collect::scrub::scrub(&kept), kept);
     }
 
     /// A collection run as `start_collection` runs it, against the
@@ -1767,6 +1932,8 @@ mod tests {
             catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
             options: RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() },
             location,
+            engines: Default::default(),
+            session_shadow: None,
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
             secrets: vec!["not-a-real-password".into(), "not-a-real-enable".into()],
@@ -1825,6 +1992,7 @@ mod tests {
             assert_eq!(started["targets"].as_array().map(Vec::len), Some(7));
             assert_eq!(started["login"]["label"], "reader");
             assert_eq!(started["workspace"], json!(crate::workspaces::UNASSIGNED));
+            assert_eq!(started["sessionShadow"], json!(false), "no second login asked for");
             let ended = &records.iter().find(|r| r.1 == "collection.ended").unwrap().3;
             assert_eq!((ended["status"].as_str(), ended["devices"].as_u64(), ended["failed"].as_u64()), (Some("finished"), Some(7), Some(0)));
             let bodies = records.iter().filter(|r| r.1.starts_with("collection.")).map(|r| r.3.to_string()).collect::<Vec<_>>().join("\n");

@@ -32,6 +32,7 @@ mod commands;
 mod discovery;
 mod collection;
 mod collection_db;
+mod session_shadow;
 mod cite;
 mod timetravel;
 mod intent;
@@ -609,6 +610,11 @@ fn main() {
             collection::collection_run,
             collection::collection_table,
             collection::shadow_report,
+            session_shadow::session_engines,
+            session_shadow::session_engine_set,
+            session_shadow::session_shadow_report,
+            session_shadow::session_shadow_export,
+            session_shadow::session_shadow_clear,
             collection::collection_topology,
             collection::collection_path,
             collection::collection_diff,

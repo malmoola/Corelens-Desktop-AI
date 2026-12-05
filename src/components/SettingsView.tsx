@@ -11,6 +11,7 @@ import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { LicenceSettings } from './LicenceSettings';
+import { SessionEngineSettings } from './SessionEngineSettings';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { activePage } from '../lib/pages';
@@ -24,11 +25,11 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, saved logins, host keys and its AI record — are on the
  * rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'support';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'engines' | 'support';
 type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'engines', 'support'];
 /** A project's sections, inside the project. */
 const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
@@ -262,6 +263,9 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <AiSettings scope="app" />
       {/* The ledger: the application's chain, or a workspace's. */}
       <AuditSettings where="app" />
+      {/* Which engine carries each OS's sessions, and the runs that
+          compared the two. */}
+      <SessionEngineSettings />
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}
       <section id="settings-support" data-settings-section="support" className="cv-settings-block" data-region="support">

@@ -296,9 +296,13 @@ check("and the SSH login does not offer an API one", (await region.locator('sele
 await apiSelect.selectOption("cred-api");
 await region.locator(".cv-field", { has: page.locator('span:text-is("FMC for FTDs")') }).locator("input").fill("192.0.2.5");
 await region.locator('select[aria-label="SNMP if SSH fails"]').selectOption("cred-snmp");
+// Comparing the two session engines is off until ticked, and says nothing until then.
+const sessionTick = region.locator('input[data-field="session-shadow"]');
+check("the session-engine comparison starts off, with no note", !(await sessionTick.isChecked()) && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
 await region.getByRole("button", { name: "Preview plan" }).click();
 await page.waitForTimeout(200);
 const started = await page.evaluate(() => window.__calls.find((c) => c.cmd === "start_collection"));
+check("a run not ticked asks for no comparison", !!started && started.args.input.sessionShadow === undefined, JSON.stringify(started?.args.input));
 check("Preview plan sends the input with planOnly and the saved login", !!started && started.args.input.planOnly === true && started.args.input.credentialId === "cred-ssh" && started.args.input.targets.includes("192.0.2.11") && started.args.credentials === undefined);
 check("the SNMP fallback login travels with the input", !!started && started.args.input.snmpCredentialId === "cred-snmp");
 check("the API login and the FMC travel with the input", !!started && started.args.input.apiCredentialId === "cred-api" && started.args.input.fmcHost === "192.0.2.5");
@@ -319,6 +323,21 @@ check("a run keeps going while the tab is away: the step reported meanwhile is i
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-2", devices: 1, failed: 0, cancelled: false }));
 await page.waitForTimeout(400);
 check("and its finish is acted on when the tab is back", (await page.evaluate(() => window.__cvStore.getState().collectionRun.busy)) === false && (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "list_collection_runs").length)) >= 2);
+
+// The two session engines compared on the next run: the note says every
+// device gets two logins, one after the other, and the input asks for it;
+// the tick is not kept anywhere. The tab was shown again, so its form is new.
+await region.locator('textarea[data-field="collect-targets"]').fill("192.0.2.10");
+await region.locator("select", { has: page.locator('option[value="cred-ssh"]') }).first().selectOption("cred-ssh");
+check("a form shown again starts with the comparison off", !(await sessionTick.isChecked()));
+await sessionTick.check();
+const loginsNote = region.locator('[data-hint="session-shadow-logins"]');
+check("ticked, it says every device gets two logins, one after the other", (await loginsNote.count()) === 1 && /Every device gets two logins/.test(await loginsNote.innerText()) && /once that has closed/.test(await loginsNote.innerText()) && /never a reply/.test(await loginsNote.innerText()), await loginsNote.innerText().catch(() => ""));
+await region.getByRole("button", { name: "Start collection" }).click();
+await page.waitForTimeout(200);
+const compared = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop());
+check("the run asks for the comparison", !!compared && compared.args.input.sessionShadow === true && compared.args.input.planOnly === false, JSON.stringify(compared?.args.input));
+check("and the tick is not stored as a setting", !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "set_setting" && /session/i.test(String(c.args.key))))));
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");
