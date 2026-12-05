@@ -28,10 +28,11 @@ fn scenario(name: &str) -> Run {
 fn assert_cited(e: &Evaluated) {
     for c in e.verdict.cites() {
         assert_eq!(c.run, e.run);
-        assert!(!c.device.is_empty() && !c.name.is_empty() && !c.table.is_empty(), "{c:?}");
+        assert!(!c.device.is_empty() && c.name.as_deref().is_some_and(|n| !n.is_empty()) && !c.table.is_empty(), "{c:?}");
         assert!(c.command.as_deref().is_some_and(|x| x.starts_with("show ")), "{c:?}");
         assert!(c.at.is_some_and(|t| t > 0) && c.seq.is_some(), "{c:?}");
-        let h = c.handle.as_deref().unwrap_or_else(|| panic!("no handle: {c:?}"));
+        let h = c.handle.as_str();
+        assert!(!h.is_empty(), "no handle: {c:?}");
         assert!(h.starts_with(&format!("ev:{}/{}/{}/{}/", c.run, c.device, c.seq.unwrap(), c.table)), "{h}");
     }
 }
@@ -44,11 +45,11 @@ fn a_vlan_missing_on_one_end_of_a_trunk_fails_trunk_ends_agree_on_dist_1_po13() 
     let po13 = failures.iter().find(|f| f.device == "DIST-1" && (f.says.contains("Po13") || f.says.contains("Port-channel13"))).unwrap_or_else(|| panic!("{failures:#?}"));
     assert!(po13.says.contains("VLAN 30") && po13.says.contains("ACC-3"), "{}", po13.says);
     // Both ends' switchport rows, and VLAN 30 on both switches.
-    let at = |name: &str, table: &str| po13.cites.iter().filter(|c| c.name == name && c.table == table).count();
+    let at = |name: &str, table: &str| po13.cites.iter().filter(|c| c.name.as_deref() == Some(name) && c.table == table).count();
     assert!(at("DIST-1", "interface") + at("DIST-1", "trunk") > 0, "{:#?}", po13.cites);
     assert!(at("ACC-3", "interface") + at("ACC-3", "trunk") > 0, "{:#?}", po13.cites);
     assert!(at("DIST-1", "vlan") == 1 && at("ACC-3", "vlan") == 1, "{:#?}", po13.cites);
-    assert!(po13.cites.iter().any(|c| c.name == "DIST-1" && c.command.as_deref() == Some("show interfaces switchport")), "{:#?}", po13.cites);
+    assert!(po13.cites.iter().any(|c| c.name.as_deref() == Some("DIST-1") && c.command.as_deref() == Some("show interfaces switchport")), "{:#?}", po13.cites);
     // Every failure is that trunk, VLAN 30, on DIST-1.
     assert!(failures.iter().all(|f| f.device == "DIST-1" && f.says.contains("VLAN 30")), "{failures:#?}");
     assert_cited(&e);
@@ -67,8 +68,8 @@ fn the_same_fault_passes_vlan_defined_where_carried() {
     // It read DIST-1's VLAN table, which still holds VLAN 30.
     let dist1 = run.devices.iter().find(|d| d.device_id == "dev-dist-1").unwrap();
     assert!(dist1.rows("vlan").iter().any(|r| r.get("vlan_id") == Some("30")));
-    assert!(evidence.iter().any(|c| c.name == "DIST-1" && c.table == "vlan"), "{evidence:#?}");
-    assert!(evidence.iter().any(|c| c.name == "DIST-1" && (c.table == "trunk" || c.table == "interface")), "{evidence:#?}");
+    assert!(evidence.iter().any(|c| c.name.as_deref() == Some("DIST-1") && c.table == "vlan"), "{evidence:#?}");
+    assert!(evidence.iter().any(|c| c.name.as_deref() == Some("DIST-1") && (c.table == "trunk" || c.table == "interface")), "{evidence:#?}");
     assert_cited(&e);
 }
 
@@ -99,7 +100,7 @@ fn a_port_forced_to_half_duplex_fails_both_duplex_kinds() {
     let e = one(&run, Check::LinkEndsAgree { devices: all() });
     let Verdict::Fail { failures } = &e.verdict else { panic!("{:?}", e.verdict) };
     let f = &failures[0];
-    assert!(f.cites.iter().any(|c| c.name == "ACC-1") && f.cites.iter().any(|c| c.name == "CORE-2"), "{f:#?}");
+    assert!(f.cites.iter().any(|c| c.name.as_deref() == Some("ACC-1")) && f.cites.iter().any(|c| c.name.as_deref() == Some("CORE-2")), "{f:#?}");
     assert_cited(&e);
     // Narrowed to devices the link does not reach, it passes.
     let e = one(&run, Check::LinkEndsAgree { devices: vec!["DIST-1".into()] });
@@ -201,5 +202,5 @@ fn a_trunk_s_port_names_its_port_channel() {
     let run = scenario("vlan-missing-on-trunk");
     let e = one(&run, Check::TrunkEndsAgree { devices: vec!["DIST-1".into()] });
     let Verdict::Fail { failures } = &e.verdict else { panic!("{:?}", e.verdict) };
-    assert!(failures.iter().any(|f| f.cites.iter().any(|c| c.name == "DIST-1" && run.devices.iter().find(|d| d.device_id == c.device).unwrap().tables.get(&c.table).unwrap().iter().any(|r| r.get("name").or(r.get("interface")).is_some_and(|n| canon_port(n.split('(').next().unwrap()) == canon_port("Po13"))))));
+    assert!(failures.iter().any(|f| f.cites.iter().any(|c| c.name.as_deref() == Some("DIST-1") && run.devices.iter().find(|d| d.device_id == c.device).unwrap().tables.get(&c.table).unwrap().iter().any(|r| r.get("name").or(r.get("interface")).is_some_and(|n| canon_port(n.split('(').next().unwrap()) == canon_port("Po13"))))));
 }
