@@ -353,6 +353,31 @@ fn ssh_failure(e: SshError) -> (&'static str, String) {
     }
 }
 
+/// The setting that allows the older SSH algorithms for a device, as the
+/// discovery form names it.
+pub const OLDER_SSH_SETTING: &str = "Older SSH algorithms for these devices only";
+
+/// The open reply for an SSH session to `host` that could not be opened.
+/// A device that agreed on no algorithm offered is said as that, and
+/// marked `ssh_no_common_algorithm`: an SSH server answered, so it is no
+/// reason to try telnet, and without the older algorithms the reply names
+/// the setting that may reach it.
+fn ssh_refused(session: &str, host: &str, legacy: bool, e: SshError) -> Reply {
+    let mut extra = HashMap::new();
+    let (status, why) = if e.no_common_algorithm() {
+        extra.insert("ssh_no_common_algorithm".into(), json!(true));
+        let why = if legacy {
+            format!("{host} answered SSH but agreed on none of the algorithms offered, those allowed for it included: {e}")
+        } else {
+            format!("{host} answered SSH but agreed on none of the algorithms offered; it may need its address in \"{OLDER_SSH_SETTING}\": {e}")
+        };
+        ("error", why)
+    } else {
+        ssh_failure(e)
+    };
+    Reply { id: Value::Null, status: status.into(), session: Some(session.into()), error: Some(why), extra, ..Default::default() }
+}
+
 /// One open session on one device.
 struct Live<L: Link = Carrier> {
     host: String,
@@ -956,10 +981,7 @@ impl RustSession {
                 let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(known.map(|k| (host_id(host, port), k.to_string())))));
                 let device = match Device::connect_engine(host, &credentials, options(port), Arc::clone(&store), &Handshake { legacy, patience }).await {
                     Ok(d) => d,
-                    Err(e) => {
-                        let (status, why) = ssh_failure(e);
-                        return answer(status, why);
-                    }
+                    Err(e) => return ssh_refused(session, host, legacy, e),
                 };
                 extra.insert("host_key".into(), json!(store.lock().ok().and_then(|s| s.known(host, port))));
                 extra.insert("host_key_first_seen".into(), json!(known.is_none()));
@@ -981,10 +1003,7 @@ impl RustSession {
                 let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(first.known_host_key.as_ref().map(|k| (host_id(&first.host, first.port), k.clone())))));
                 let mut device = match Device::connect_engine(&first.host, &jump_login, options(first.port), Arc::clone(&store), &Handshake { legacy, patience }).await {
                     Ok(d) => d,
-                    Err(e) => {
-                        let (status, why) = ssh_failure(e);
-                        return answer(status, why);
-                    }
+                    Err(e) => return ssh_refused(session, &first.host, legacy, e),
                 };
                 note_algorithms(&mut extra, &device);
                 let jump_key = store.lock().ok().and_then(|s| s.known(&first.host, first.port));

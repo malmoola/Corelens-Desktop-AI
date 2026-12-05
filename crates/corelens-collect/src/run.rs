@@ -122,6 +122,13 @@ async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target
     }
     let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, ssh_word(&target.host, options, run), &[]).await?;
     note_algorithms(&first, &target.host, run);
+    // An SSH server that answered and agreed on no algorithm is not a
+    // device without SSH: the login is not sent over telnet in its place.
+    if target.transport == Transport::SshThenTelnet && first.extra.get("ssh_no_common_algorithm").and_then(Value::as_bool) == Some(true) {
+        let older = if options.legacy_ssh.contains(&target.host) { String::new() } else { format!("; its address in \"{}\" may reach it", crate::rust_session::OLDER_SSH_SETTING) };
+        run.log.push(format!("SSH on {} agreed on no algorithm, so telnet was not tried{older}", target.host));
+        return Ok(first);
+    }
     if target.transport == Transport::SshThenTelnet && matches!(first.status.as_str(), "timeout" | "error") {
         run.log.push(format!("SSH did not answer ({}); trying telnet on port {}", first.error.clone().unwrap_or_else(|| first.status.clone()), telnet_port(target)));
         return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;

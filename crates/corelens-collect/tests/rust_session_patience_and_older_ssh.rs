@@ -210,3 +210,48 @@ async fn the_older_algorithms_are_offered_only_where_allowed() {
     assert!(!run.log.iter().any(|l| l.contains(PASSWORD)));
     rust.quit().await;
 }
+
+/// A hardened switch locked to the NIST ECDH key exchanges is reached
+/// without the older algorithms: those curves are offered to every device,
+/// as the classic crawler and the sidecar offer them, and a session on
+/// them is not called one on older algorithms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_locked_to_nist_ecdh_is_reached_without_the_older_algorithms() {
+    use russh::kex;
+    let nist = russh::Preferred { kex: std::borrow::Cow::Borrowed(&[kex::ECDH_SHA2_NISTP521, kex::ECDH_SHA2_NISTP384]), ..russh::Preferred::DEFAULT };
+    let (port, tap) = fake_switch::start_offering(nist).await;
+    let spec = ios();
+    let mut rust = engine().await;
+    let opened = rust.open("n", "127.0.0.1", port, "cisco_ios", &auth(), &spec, 5000, 5000, None, "ssh", &[]).await.unwrap();
+    assert_eq!(opened.status, "ok", "{:?}", opened.error);
+    let names = opened.extra["ssh_algorithms"].as_str().unwrap_or_default().to_string();
+    assert!(names.contains("ecdh-sha2-nistp521"), "{names}");
+    assert_eq!(opened.extra["ssh_older_algorithms"], false, "{names}");
+    assert!(tap.offered() >= 1);
+    let _ = rust.close("n").await;
+    rust.quit().await;
+}
+
+/// A device that agrees on no algorithm Corelens offers without the
+/// older ones is not tried over telnet when SSH-then-telnet is its
+/// transport: SSH answered, and the credentials are not sent in clear
+/// text for want of the opt-in. The log says what would reach it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_common_algorithm_is_not_a_reason_to_fall_back_to_telnet() {
+    let (old, tap) = start_old().await;
+    let spec = ios();
+    let mut rust = engine().await;
+    let opened = rust.open("m", "127.0.0.1", old, "cisco_ios", &auth(), &spec, 5000, 5000, None, "ssh", &[]).await.unwrap();
+    assert_eq!(opened.status, "error", "{:?}", opened.error);
+    assert_eq!(opened.extra.get("ssh_no_common_algorithm"), Some(&Value::Bool(true)), "{:?}", opened.extra);
+    assert!(opened.error.as_deref().unwrap_or_default().contains("Older SSH algorithms for these devices only"), "{:?}", opened.error);
+
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let target = Target { host: "127.0.0.1".into(), port: old, os_hint: Some("cisco_ios".into()), transport: corelens_collect::run::Transport::SshThenTelnet, ..Default::default() };
+    let run = collect_device(&mut rust, &catalogs, &target, &auth(), &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
+    assert_eq!(run.failure.as_deref(), Some("error"), "{:?}", run.log);
+    assert!(!run.log.iter().any(|l| l.contains("telnet on port")), "telnet was tried: {:?}", run.log);
+    assert!(run.log.iter().any(|l| l.contains("Older SSH algorithms for these devices only") && l.contains("telnet was not tried")), "{:?}", run.log);
+    assert_eq!(tap.offered(), 0, "a password was offered");
+    rust.quit().await;
+}

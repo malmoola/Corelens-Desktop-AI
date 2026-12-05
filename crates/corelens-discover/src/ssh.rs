@@ -267,6 +267,14 @@ pub enum SshError {
     },
 }
 
+impl SshError {
+    /// The key exchange found no algorithm both sides offer: an SSH server
+    /// answered, and the two could not agree on how to talk.
+    pub fn no_common_algorithm(&self) -> bool {
+        matches!(self, SshError::Protocol { source: russh::Error::NoCommonAlgo { .. }, .. })
+    }
+}
+
 /// Decides whether to trust the key a device presented, and records the answer.
 ///
 /// russh calls this during the handshake, before authentication, which is the
@@ -292,14 +300,14 @@ pub struct Negotiated {
     pub cipher: String,
     pub mac: String,
     /// One of them is offered only by [`network_device_algorithms`], not
-    /// among russh's own defaults: the device could not agree on anything
-    /// newer.
+    /// by [`modern_device_algorithms`]: the device could not agree on
+    /// anything newer.
     pub older: bool,
 }
 
 impl Negotiated {
     fn of(names: &russh::Names) -> Negotiated {
-        let modern = Preferred::DEFAULT;
+        let modern = modern_device_algorithms();
         // `none` is the MAC of a cipher that carries its own integrity.
         let modern_mac = |m: &mac::Name| *m == mac::NONE || modern.mac.contains(m);
         let older = !modern.kex.contains(&names.kex) || !modern.cipher.contains(&names.cipher) || !modern_mac(&names.client_mac) || !modern_mac(&names.server_mac);
@@ -369,6 +377,27 @@ impl client::Handler for Verifier {
 }
 
 
+/// What every SSH session offers: russh's defaults and the NIST ECDH key
+/// exchanges after them.
+///
+/// NIST ECDH is not among russh's defaults, but it is not an older
+/// algorithm: a hardened IOS-XE box is often locked to exactly
+/// `ecdh-sha2-nistp521 ecdh-sha2-nistp384` — the lab 9300 refused every
+/// default offer with "No common Kex algorithm". Biggest curve first, all
+/// below the modern curves.
+pub fn modern_device_algorithms() -> Preferred {
+    let mut kex: Vec<kex::Name> = Preferred::DEFAULT.kex.to_vec();
+    kex.extend([
+        kex::ECDH_SHA2_NISTP521,
+        kex::ECDH_SHA2_NISTP384,
+        kex::ECDH_SHA2_NISTP256,
+    ]);
+    Preferred {
+        kex: kex.into(),
+        ..Preferred::DEFAULT
+    }
+}
+
 /// Algorithm preferences that can actually reach network equipment.
 ///
 /// russh's defaults are what a modern SSH client should offer, and a great deal
@@ -388,16 +417,7 @@ impl client::Handler for Verifier {
 /// that only speaks SHA-1 means using SHA-1. The honest options are to support
 /// it or to not manage the device.
 pub fn network_device_algorithms() -> Preferred {
-    let mut kex: Vec<kex::Name> = Preferred::DEFAULT.kex.to_vec();
-    // NIST ECDH: not in russh's defaults, but a hardened IOS-XE box is often
-    // locked to exactly `ecdh-sha2-nistp521 ecdh-sha2-nistp384` — the lab
-    // 9300 refused every default offer with "No common Kex algorithm".
-    // Biggest curve first, all below the modern curves.
-    kex.extend([
-        kex::ECDH_SHA2_NISTP521,
-        kex::ECDH_SHA2_NISTP384,
-        kex::ECDH_SHA2_NISTP256,
-    ]);
+    let mut kex: Vec<kex::Name> = modern_device_algorithms().kex.to_vec();
     kex.extend([kex::DH_G14_SHA1, kex::DH_GEX_SHA1]);
     // An old switch that offers nothing else. A 1024-bit group, so
     // it is the very last resort — anything better that both sides speak wins.
@@ -485,8 +505,8 @@ pub struct Device {
 pub struct Handshake {
     /// Offer the older algorithms [`network_device_algorithms`] adds after
     /// the modern ones. Only for a device a person allowed them for: without
-    /// it only russh's own defaults are offered, and a device that knows
-    /// nothing newer is not reached.
+    /// it only [`modern_device_algorithms`] are offered, and a device that
+    /// knows nothing newer is not reached.
     pub legacy: bool,
     /// How long the device may take, once the TCP connection is up, to
     /// send its SSH banner and finish the key exchange; and, after the
@@ -592,7 +612,7 @@ impl Device {
         // An engine's session offers the older algorithms only where a
         // person allowed them; every other session offers them last.
         let preferred = match handshake {
-            Some(h) if !h.legacy => Preferred::DEFAULT,
+            Some(h) if !h.legacy => modern_device_algorithms(),
             _ => network_device_algorithms(),
         };
         let config = Arc::new(if for_person {
@@ -2131,6 +2151,21 @@ mod tests {
         assert!(!password_first(&ki_only));
         let both = MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..]);
         assert!(password_first(&both));
+    }
+
+    /// NIST ECDH is offered to every device, and nothing SHA-1 or CBC is
+    /// offered without the older algorithms.
+    #[test]
+    fn every_session_offers_nist_ecdh_and_no_sha1() {
+        let p = modern_device_algorithms();
+        let kex: Vec<&str> = p.kex.iter().map(|k| k.as_ref()).collect();
+        for want in ["ecdh-sha2-nistp521", "ecdh-sha2-nistp384", "ecdh-sha2-nistp256"] {
+            assert!(kex.contains(&want), "no {want}: {kex:?}");
+        }
+        assert_eq!(kex.first(), Some(&Preferred::DEFAULT.kex[0].as_ref()), "the first choice is still russh's");
+        assert!(!kex.iter().any(|k| k.contains("sha1")), "{kex:?}");
+        assert_eq!(p.cipher, Preferred::DEFAULT.cipher);
+        assert_eq!(p.mac, Preferred::DEFAULT.mac);
     }
 
     /// The lab 9300 is locked to `ip ssh server algorithm kex
