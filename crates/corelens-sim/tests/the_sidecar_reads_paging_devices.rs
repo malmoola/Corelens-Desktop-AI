@@ -3,7 +3,9 @@
 //! does by default (`Network::paging_on`). The session turns paging off
 //! where the platform lets it and answers the pager where it does not, so
 //! both collections give the same steps, the same outcomes and the same
-//! row counts.
+//! row counts. IOS, NX-OS and EOS take the `terminal length 0` the session
+//! sends before anything else, so these collections never meet their
+//! pager; the second test makes every platform's pager meet the session.
 //!
 //! Needs the development sidecar (`sidecar/.venv`, or
 //! `CORELENS_SIDECAR_PYTHON`); without one it says so and passes.
@@ -14,7 +16,7 @@ use std::path::PathBuf;
 use corelens_catalog::{load_dir, Catalog};
 use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target};
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
-use corelens_sim::{Network, Simulator};
+use corelens_sim::{Network, Platform, Simulator};
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -123,4 +125,76 @@ async fn every_network_collects_the_same_rows_with_paging_on() {
     }
     eprintln!("{}", report.join("\n"));
     assert!(pages > 0, "no reply stopped at a pager: the paging collections paged nothing");
+}
+
+/// What the pass that recognises a device reads from it: the reply to the
+/// platform's fingerprint probe, through the real sidecar's generic session.
+async fn recognise(location: &SidecarLocation, net: &Network, probe: &str) -> (String, Simulator) {
+    let sim = Simulator::start(net, None, 0).await.unwrap();
+    let d = &net.devices[0];
+    let mut sidecar = Sidecar::spawn(location).await.expect("the sidecar starts");
+    let auth = Auth { username: d.login.username.clone(), password: d.login.password.clone(), enable: d.login.enable.clone(), private_key: None };
+    let opened = sidecar.open("fp", &d.spec.address, sim.port(), "generic", &auth, &serde_json::json!({}), 5000, 5000, None, "ssh", &[]).await.unwrap();
+    assert_eq!(opened.status, "ok", "{}: {:?}", d.spec.name, opened.error);
+    let reply = sidecar.run("fp", probe, "none", &[], 15000).await.unwrap();
+    assert_eq!(reply.status, "ok", "{}: {probe}: {:?}", d.spec.name, reply.error);
+    let _ = sidecar.close("fp").await;
+    sidecar.quit().await;
+    (reply.raw, sim)
+}
+
+/// Before the OS is known the sidecar's only paging command is `terminal
+/// length 0`, which IOS, NX-OS and EOS take, so a collection never meets
+/// their pager. Where it is refused (command authorization) the generic
+/// pass reads past each platform's marker and takes out its wipe: one
+/// device per platform, paging every four lines and refusing every paging
+/// command, gives the same fingerprint text as with no pager at all. EOS
+/// has no simulated network; an IOS device's replies stand in for its
+/// text, with EOS's prompt and pager.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
+    let Some(location) = dev_sidecar() else {
+        eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+        return;
+    };
+    let mut chosen: BTreeMap<String, Network> = BTreeMap::new();
+    for path in networks() {
+        let net = Network::load(&path).unwrap();
+        for d in &net.devices {
+            let mut platforms = vec![d.spec.platform];
+            if d.spec.platform == Platform::CiscoIos {
+                platforms.push(Platform::AristaEos);
+            }
+            for platform in platforms {
+                let key = format!("{platform:?}");
+                if chosen.contains_key(&key) {
+                    continue;
+                }
+                let mut one = net.clone();
+                one.devices.retain(|x| x.spec.name == d.spec.name);
+                one.devices[0].spec.platform = platform;
+                chosen.insert(key, one);
+            }
+        }
+    }
+    let want = ["AristaEos", "CiscoAsa", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
+    for (platform, net) in &chosen {
+        let probe = match net.devices[0].spec.platform {
+            Platform::Fortios => "get system status",
+            Platform::Panos => "show system info",
+            _ => "show version",
+        };
+        let name = net.devices[0].spec.name.clone();
+        let (plain, plain_sim) = recognise(&location, net, probe).await;
+        assert!(plain_sim.paged().is_empty(), "{platform} {name}: paged with no pager set");
+        let mut locked = net.clone();
+        locked.devices[0].spec.page_lines = Some(4);
+        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off"].map(String::from));
+        let (paged, sim) = recognise(&location, &locked, probe).await;
+        assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
+        assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");
+        assert_eq!(paged, plain, "{platform} {name}: the pager or its wipe was left in `{probe}`");
+        eprintln!("{platform:10} {name:10} `{probe}` read past its pager");
+    }
 }

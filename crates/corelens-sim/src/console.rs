@@ -414,6 +414,10 @@ impl Console {
             }
             return String::new();
         }
+        if self.device.spec.refuse.iter().any(|r| r.trim() == command.trim()) {
+            self.record(command, false);
+            return p.unknown(command);
+        }
         if let Some(page) = p.sets_paging(command) {
             self.page = page;
             return String::new();
@@ -863,6 +867,21 @@ mod tests {
         d.spec.page_lines = Some(lines);
         d.replies.insert("show-long".into(), (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
         Console::new(Arc::new(d), "u", Arc::new(Mutex::new(Vec::new())))
+    }
+
+    /// A device whose paging command is refused (command authorization
+    /// denying `terminal length`) answers it as unknown and goes on paging.
+    #[test]
+    fn a_refused_paging_command_leaves_the_pager_on() {
+        let mut d = (*device(Platform::CiscoIos, true)).clone();
+        d.spec.page_lines = Some(2);
+        d.spec.refuse = vec!["terminal length 0".into()];
+        d.replies.insert("show-long".into(), "one\ntwo\nthree".into());
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        let mut c = Console::new(Arc::new(d), "u", Arc::clone(&journal));
+        assert!(said(&mut c, "terminal length 0\n").contains("Invalid input"));
+        assert!(said(&mut c, "show long\n").ends_with("two\r\n --More-- "));
+        assert!(!journal.lock().unwrap()[0].answered, "the refusal is recorded as unanswered");
     }
 
     /// Each platform stops at its own marker and wipes it its own way

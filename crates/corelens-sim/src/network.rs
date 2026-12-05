@@ -68,7 +68,9 @@ pub struct DeviceSpec {
     pub aliases: BTreeMap<String, String>,
     /// Commands the device refuses although a reply file shares their file
     /// name: `show mac-address-table` and `show mac address-table` are one
-    /// file name, and a Catalyst 9000 knows only the second.
+    /// file name, and a Catalyst 9000 knows only the second. A session
+    /// command listed here is refused too, as command authorization refuses
+    /// `terminal length 0`, and paging stays as it was.
     #[serde(default)]
     pub refuse: Vec<String>,
     /// The console stops every this many lines at its platform's pager

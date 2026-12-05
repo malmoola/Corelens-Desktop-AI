@@ -49,7 +49,7 @@ class FakeChannel:
         if isinstance(answer, Exception):
             raise answer
         # Split after each pager marker, the marker kept with its page.
-        pieces = re.split(r"(--More-- |lines \d+-\d+ |---\(more \d+%\)---)", answer)
+        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---)", answer)
         whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
@@ -187,3 +187,25 @@ def test_the_pass_that_recognises_a_device_reads_past_less_and_junos_pagers():
     status, raw, _ = s.run("show version", 5000)
     assert status == "ok"
     assert raw.split("\n") == ["Hostname: ex-1", "Model: ex2300-24p", "Junos: 23.4R1"], repr(raw)
+
+
+def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
+    # Where `terminal length 0` is not allowed, IOS and EOS stop at
+    # ` --More-- ` and wipe it with backspaces, NX-OS draws its marker in
+    # reverse video and erases the line, the ASA wipes with spaces between
+    # carriage returns: none of it is left in the reply.
+    bs = "\x08" * 10 + " " * 10 + "\x08" * 10
+    cases = {
+        "SW1#": "Cisco IOS Software\nline 2\n --More-- " + bs + "SW1 uptime is 1 week\nline 4\n --More-- " + bs + "last",
+        "N9K#": "Cisco Nexus Operating System\nline 2\n\x1b[7m--More--\x1b[m\r\x1b[KN9K uptime is 1 week\nline 4\n\x1b[7m--More--\x1b[m\r\x1b[Klast",
+        "ASA#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->\r              \rASA up 1 week\nline 4\n<--- More --->\r              \rlast",
+        # Scrapli's read drops carriage returns: the wipe is the marker's
+        # width in spaces, and an indent after it is the line's own.
+        "FW#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->" + " " * 14 + "   FW up 1 week\nline 4\n<--- More --->" + " " * 14 + "last",
+    }
+    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week"}
+    for prompt, answer in cases.items():
+        s = session(conn=FakeConn({"show version": answer}, prompt=prompt))
+        status, raw, _ = s.run("show version", 5000)
+        assert status == "ok"
+        assert raw.split("\n")[1:] == ["line 2", answered[prompt], "line 4", "last"], (prompt, repr(raw))
