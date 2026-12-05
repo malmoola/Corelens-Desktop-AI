@@ -442,7 +442,10 @@ mod tests {
         replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply to {id}: {replies:?}"))
     }
 
-    #[tokio::test]
+    // The clock is the test's own: the call that waits, the progress beside
+    // it and the two seconds a call is given once the input closes run in
+    // the order of their times, however busy the machine.
+    #[tokio::test(start_paused = true)]
     async fn a_waiting_call_reports_progress_and_the_client_is_named_in_both_eras() {
         let legacy_init = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "claude-ai", "version": "0.1.0" } } }).to_string();
         let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_change_status", "arguments": { "change_id": "c1" }, "_meta": { "progressToken": 7 } } }).to_string();
@@ -544,7 +547,7 @@ mod tests {
         assert_eq!(nulls, [json!(-32700), json!(-32600)]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_call_sends_nothing_and_the_others_still_answer() {
         let (replies, raw) = talk(&[
             modern(1, "tools/call", json!({ "name": "get_findings", "arguments": {} })),
