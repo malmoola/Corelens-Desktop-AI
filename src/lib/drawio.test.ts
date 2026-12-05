@@ -110,3 +110,30 @@ describe('a note in draw.io', () => {
     expect(styleOf(noteOf({}))).not.toMatch(/font(Size|Family|Color)=/);
   });
 });
+
+describe('a styled link label in draw.io', () => {
+  const ends = [device('n1', 0, 'router', 'A'), device('n2', 300, 'router', 'B')];
+  const cells = (e: TopoEdge) => parse(drawioFile([{ name: 'P', nodes: ends, edges: [e] }], new Date(0))).all('mxCell');
+  const styles = { labelStyle: { font: 'serif', size: 14, color: '#112233' }, portLabelStyle: { font: 'mono', bold: true } };
+
+  it('writes the ports in their face and the label beside them in its own', () => {
+    const all = cells(link('e', 'n1', 'n2', { label: 'Trunk', ...styles }));
+    const line = all.find((c) => c.edge === '1')!;
+    expect(line.style).toContain('fontFamily=Consolas;');
+    expect(line.style).toContain('fontStyle=1;');
+    const label = all.find((c) => c.value === 'Trunk')!;
+    expect(label.style).toContain('fontFamily=Times New Roman;');
+    expect(label.style).toContain('fontSize=14;');
+    expect(label.style).toContain('fontColor=#112233;');
+  });
+
+  it('writes a label on the line in its face, and a port standing alone in the ports’ face', () => {
+    const all = cells(link('e', 'n1', 'n2', { label: 'Trunk', targetPortLabel: '', ...styles }));
+    expect(all.find((c) => c.edge === '1')!.style).toContain('fontFamily=Times New Roman;');
+    expect(all.find((c) => c.value === 'Gi0/1')!.style).toContain('fontFamily=Consolas;');
+  });
+
+  it('writes nothing of a style a link does not have', () => {
+    for (const c of cells(link('e', 'n1', 'n2', { label: 'Trunk' }))) expect(c.style ?? '').not.toMatch(/font(Size|Family|Color|Style)=/);
+  });
+});

@@ -139,7 +139,8 @@ export const backupCheck = (c: object) => pickAll(c, ['id', 'name', 'command', '
 const visioData = (o: Obj) => (Array.isArray(o.data) ? { data: (o.data as unknown[]).map((r) => pickAll(r, ['label', 'value'])) } : {});
 
 /** `VisioFont`. Absent stays absent. */
-const visioFontOf = (o: Obj) => (o.font && typeof o.font === 'object' ? { font: pickAll(o.font, ['face', 'size', 'bold', 'italic', 'color']) } : {});
+const visioFontOf = (o: Obj, key: 'font' | 'labelFont' | 'portFont' = 'font') =>
+  o[key] && typeof o[key] === 'object' ? { [key]: pickAll(o[key] as object, ['face', 'size', 'bold', 'italic', 'color']) } : {};
 
 /** `VisioDrawing`, `VisioPage`, `VisioShape`, `VisioLink`, `VisioZone`,
  *  `VisioNote`, `VisioDatum`, `VisioGlyph` and `VisioImage` in
@@ -162,6 +163,8 @@ export const visioDrawing = (d: object) => {
         links: ((page.links as unknown[]) ?? []).map((l) => ({
           ...pickAll(l, ['from', 'to', 'label', 'points', 'sourcePort', 'targetPort', 'sourcePoint', 'targetPoint', 'route', 'color', 'weight', 'pattern', 'arrows', 'double']),
           ...visioData(l as Obj),
+          ...visioFontOf(l as Obj, 'labelFont'),
+          ...visioFontOf(l as Obj, 'portFont'),
         })),
         ...(Array.isArray(page.zones) ? { zones: (page.zones as unknown[]).map((z) => pickAll(z, ['name', 'x', 'y', 'width', 'height', 'fill', 'line'])) } : {}),
         ...(Array.isArray(page.notes) ? { notes: (page.notes as unknown[]).map((n) => ({ ...pickAll(n, ['text', 'x', 'y', 'width', 'height']), ...visioFontOf(n as Obj) })) } : {}),

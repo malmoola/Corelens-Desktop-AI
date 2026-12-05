@@ -101,6 +101,10 @@ export interface VisioLink {
   arrows?: 'forward' | 'reverse' | 'both' | 'none';
   double?: boolean;
   data?: VisioDatum[];
+  /** How the label is written, where it is styled. */
+  labelFont?: VisioFont;
+  /** How the ports are written, where they are styled. */
+  portFont?: VisioFont;
 }
 
 /** `VisioZone`. */
@@ -368,6 +372,8 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
     const geometry = linkGeometry(e, byId, nodeStyle, edges);
     const run = geometry ? (geometry.corners ?? flattenCurve(geometry.path)) : null;
     const stroke = strokeFor(data, 'unknown');
+    const labelFont = visioFont(data.labelStyle);
+    const portFont = visioFont(data.portLabelStyle);
     links.push({
       from: e.source,
       to: e.target,
@@ -385,6 +391,8 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
       arrows: arrowsOf(data),
       double: stroke.double,
       data: linkDatum(data),
+      ...(labelFont ? { labelFont } : {}),
+      ...(portFont ? { portFont } : {}),
     });
   }
 

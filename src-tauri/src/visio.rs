@@ -216,6 +216,12 @@ pub struct VisioLink {
     pub double: bool,
     #[serde(default)]
     pub data: Vec<VisioDatum>,
+    /// How the label is written, where it is styled.
+    #[serde(default)]
+    pub label_font: Option<VisioFont>,
+    /// How the ports are written, where they are styled.
+    #[serde(default)]
+    pub port_font: Option<VisioFont>,
 }
 
 /// A labelled area drawn behind the devices.
@@ -1311,10 +1317,40 @@ fn facing_side(b: &Placed, toward: (f64, f64), avoid: Option<usize>) -> usize {
         .unwrap_or(0)
 }
 
-fn link_text(l: &VisioLink) -> String {
+/// The ports line and the label, each with the font it is written in;
+/// only those with text.
+fn link_runs(l: &VisioLink) -> Vec<(String, Option<&VisioFont>)> {
     let (a, b) = (l.source_port.trim(), l.target_port.trim());
     let ports = if a.is_empty() && b.is_empty() { String::new() } else { format!("{a} <> {b}").trim().to_string() };
-    [ports.as_str(), l.label.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n")
+    [(ports, l.port_font.as_ref()), (l.label.clone(), l.label_font.as_ref())].into_iter().filter(|(t, _)| !t.is_empty()).collect()
+}
+
+fn link_text(l: &VisioLink) -> String {
+    link_runs(l).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n")
+}
+
+/// The Character section and the text for a link: the ports and the label
+/// each in its own style. Without a style that sets anything the text is
+/// written as it always was; with one run it needs no marks in the text.
+fn link_styled_text(l: &VisioLink) -> (String, String) {
+    let runs = link_runs(l);
+    let rows: Vec<String> = runs.iter().enumerate().map(|(ix, (_, f))| f.map(|f| character_row(ix, f)).unwrap_or_default()).collect();
+    let plain = esc(&runs.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("\n"));
+    if rows.iter().all(String::is_empty) {
+        return (String::new(), plain);
+    }
+    // A run that sets nothing still has its row, which is the default.
+    let section: String = rows
+        .iter()
+        .enumerate()
+        .map(|(ix, r)| if r.is_empty() { format!("        <Row IX=\"{ix}\">\n        </Row>\n") } else { r.clone() })
+        .collect();
+    let section = format!("      <Section N=\"Character\">\n{section}      </Section>\n");
+    if runs.len() == 1 {
+        return (section, plain);
+    }
+    let text = runs.iter().enumerate().map(|(ix, (t, _))| format!("<cp IX=\"{ix}\"/>{}", esc(t))).collect::<Vec<_>>().join("\n");
+    (section, text)
 }
 
 /// The line cells a link states: colour, weight, pattern, arrows, double.
@@ -1638,6 +1674,7 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         }
         let _ = writeln!(rows, r#"        <Row T="LineTo" IX="{ix}"><Cell N="X" V="{}"/><Cell N="Y" V="{}"/></Row>"#, num(w), num(h));
         let text = link_text(l);
+        let (link_chars, link_label) = link_styled_text(l);
         let longest = text.lines().map(|t| t.chars().count()).max().unwrap_or(0) as f64;
         let lines = text.lines().count().max(1) as f64;
         // What Visio's text formulas would give for 8 pt text; it works them
@@ -1673,7 +1710,7 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         <Cell N="NoShow" V="0"/>
         <Cell N="NoSnap" V="0"/>
 {rows}      </Section>
-{props}      <Text>{label}</Text>
+{chars}{props}      <Text>{label}</Text>
     </Shape>
 "#,
             cn = CONNECTOR_MASTER,
@@ -1696,7 +1733,8 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
             route = route_cells(l),
             line = line_cells(l),
             props = property_section(&l.data),
-            label = esc(&text),
+            chars = link_chars,
+            label = link_label,
         );
         // Glue: which end of the connector is held by which point. A
         // connection point is part 100 and up, by its row.
@@ -3098,6 +3136,57 @@ mod tests {
         let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
         let fw = read.pages[0].devices.iter().find(|d| d.label == "EDGE-FW1").expect("the firewall, by its name");
         assert_eq!(fw.addresses, vec!["192.0.2.1".to_string()], "the caption still reads as the address");
+    }
+
+    /// A link's ports are written in their style and its label under them
+    /// in its own, each in a run of its own, and the text still reads back
+    /// as the two ports and the label.
+    #[test]
+    fn a_styled_link_label_is_written_in_its_font() {
+        let mut d = full();
+        d.pages[0].links[0].port_font = Some(VisioFont { face: "Consolas".into(), bold: true, ..Default::default() });
+        d.pages[0].links[0].label_font = Some(VisioFont { face: "Times New Roman".into(), size: 16.0, color: "#112233".into(), ..Default::default() });
+        // Only the label styled, on a link with no ports.
+        d.pages[0].links[1].source_port = String::new();
+        d.pages[0].links[1].target_port = String::new();
+        d.pages[0].links[1].label = "Air".into();
+        d.pages[0].links[1].label_font = Some(VisioFont { face: "Arial".into(), ..Default::default() });
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).expect("the page is well-formed XML");
+        let shape_with = |text: &str| {
+            doc.descendants()
+                .find(|n| n.has_tag_name("Shape") && n.children().any(|t| t.has_tag_name("Text") && t.descendants().filter(|x| x.is_text()).any(|x| x.text().is_some_and(|x| x.contains(text)))))
+                .unwrap_or_else(|| panic!("a shape with {text}"))
+        };
+        let row = |shape: roxmltree::Node, ix: &str| -> BTreeMap<String, String> {
+            let section = shape.children().find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character")).expect("a Character section");
+            let row = section.children().find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix)).expect("the row");
+            row.children().filter(|c| c.has_tag_name("Cell")).map(|c| (c.attribute("N").unwrap().to_string(), c.attribute("V").unwrap().to_string())).collect()
+        };
+        let uplink = shape_with("Uplink");
+        let ports = row(uplink, "0");
+        assert_eq!(ports.get("Font").map(String::as_str), Some("Consolas"));
+        assert_eq!(ports.get("Style").map(String::as_str), Some("1"));
+        let label = row(uplink, "1");
+        assert_eq!(label.get("Font").map(String::as_str), Some("Times New Roman"));
+        assert_eq!(label.get("Color").map(String::as_str), Some("#112233"));
+        assert!(page.contains("<cp IX=\"0\"/>Gi0/1 &lt;&gt; Te1/0/1\n<cp IX=\"1\"/>Uplink</Text>"), "{page}");
+        let air = shape_with("Air");
+        assert_eq!(row(air, "0").get("Font").map(String::as_str), Some("Arial"));
+        assert!(page.contains("<Text>Air</Text>"), "{page}");
+
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        let uplink = read.pages[0].links.iter().find(|l| l.source_port == "Gi0/1").expect("the uplink, by its port");
+        assert_eq!(uplink.target_port, "Te1/0/1");
+    }
+
+    /// A link without a style is written as it always was.
+    #[test]
+    fn an_unstyled_link_has_no_character_section() {
+        let page = part(&to_vsdx(&full()).expect("vsdx"), "visio/pages/page1.xml");
+        assert!(page.contains("<Text>Gi0/1 &lt;&gt; Te1/0/1\nUplink</Text>"), "{page}");
     }
 
     /// A face not on the list, a colour that is not one and a size of

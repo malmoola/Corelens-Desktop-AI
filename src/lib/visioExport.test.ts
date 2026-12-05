@@ -271,3 +271,19 @@ describe('a styled name in Visio', () => {
     expect(visioExport('Lab', [pageOf([memo], [])]).pages[0]!.notes![0]!.font).toEqual({ face: 'Consolas', size: 16, color: '#aa0000' });
   });
 });
+
+describe('a styled link label in Visio', () => {
+  it('goes with its face and the rest of its style, the ports in theirs, and an unstyled link with none', () => {
+    const a = device('a', 0, 0);
+    const b = device('b', 400, 300);
+    const styled = link('ab', 'a', 'b', { labelStyle: { font: 'serif', size: 14, color: '#112233' }, portLabelStyle: { font: 'mono', bold: true } });
+    const plain = link('ba', 'b', 'a');
+    const out = visioExport('Lab', [pageOf([a, b], [styled, plain])]);
+    const [s, p] = out.pages[0]!.links;
+    expect(s!.labelFont).toEqual({ face: 'Times New Roman', size: 14, color: '#112233' });
+    expect(s!.portFont).toEqual({ face: 'Consolas', bold: true });
+    expect(p!.labelFont).toBeUndefined();
+    expect(p!.portFont).toBeUndefined();
+    expect(visioDrawing(out)).toEqual(JSON.parse(JSON.stringify(out)));
+  });
+});

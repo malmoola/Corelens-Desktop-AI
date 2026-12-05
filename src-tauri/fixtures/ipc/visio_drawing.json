@@ -102,7 +102,15 @@
               "label": "Kind",
               "value": "cable"
             }
-          ]
+          ],
+          "labelFont": {
+            "face": "Arial",
+            "size": 12
+          },
+          "portFont": {
+            "face": "Consolas",
+            "bold": true
+          }
         }
       ],
       "zones": [
