@@ -2,7 +2,10 @@
 // start screen lists what is there, a project not yet on this machine is
 // brought over under its own id and opened, every save writes the shared
 // copy, a newer shared copy is what opens, a lock held by a colleague is a
-// banner, and the settings rows and the create tick do what they say.
+// banner, and the settings rows and the create tick do what they say. A
+// project brought in joins no workspace until the person has chosen one:
+// the workspace of the name its copy carries is proposed, and what joining
+// changes is said first.
 // Stubbed backend; invented names and paths only.
 //
 //     npm run dev            # in another terminal
@@ -37,7 +40,7 @@ const local = [
 // which a colleague has open.
 const shared = {
   [`${ROOT}/kept-project`]: { meta: meta("p-kept", "Kept project", NOW + 5000), documentVersion: 1, document: doc("FROM-SHARED") },
-  [`${ROOT}/branch-12`]: { meta: meta("p-shared", "Branch 12 refresh", NOW + 1000), documentVersion: 1, document: doc("SHARED-SW") },
+  [`${ROOT}/branch-12`]: { meta: meta("p-shared", "Branch 12 refresh", NOW + 1000), documentVersion: 1, document: doc("SHARED-SW"), workspace: { name: "Example Co", localOnly: true, assistants: false } },
 };
 const lock = { engineer: "alex", machine: "desk-7", since_ms: NOW - 60000, seen_ms: NOW, mine: false, stale: false };
 
@@ -69,10 +72,19 @@ await page.addInitScript(({ local, shared, lock, ROOT }) => {
       }
       if (cmd === "check_folder_writable") return Promise.resolve();
       if (cmd === "plugin:dialog|open") return Promise.resolve(ROOT);
-      if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: lockFor(folder) })));
-      if (cmd === "adopt_shared_project") { const p = shared[args.folder]; if (!p) return Promise.reject(`${args.folder} is not a project folder inside ${ROOT}.`); perProject[p.meta.id] = { projectFolder: args.folder }; return Promise.resolve(JSON.stringify(p)); }
+      if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: lockFor(folder), workspace: p.workspace ?? null })));
+      if (cmd === "adopt_shared_project") {
+        const p = shared[args.folder];
+        if (!p) return Promise.reject(`${args.folder} is not a project folder inside ${ROOT}.`);
+        perProject[p.meta.id] = { projectFolder: args.folder };
+        return Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: args.workspaceId, made: false, madeLocalOnly: true, keptAssistantsOut: false } });
+      }
+      // One workspace of the name the shared copy carries, in another case.
+      if (cmd === "list_workspaces") return Promise.resolve({ workspaces: [{ id: "unassigned", name: "Unassigned", createdMs: 0 }, { id: "w-example", name: "example co", createdMs: 1 }], placement: Object.fromEntries([...saved.keys()].map((id) => [id, "unassigned"])) });
+      if (cmd === "get_workspace_settings") return Promise.resolve({});
+      if (cmd === "ai_settings") return Promise.resolve({ localOnlyApp: false });
       if (cmd === "kept_project_status") { const f = folderOf(args.projectId); if (!f) return Promise.resolve(null); const p = shared[f]; return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, lock: lockFor(f) }); }
-      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve(JSON.stringify(p)) : Promise.reject("missing"); }
+      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: "unassigned", made: false, madeLocalOnly: false, keptAssistantsOut: false } }) : Promise.reject("missing"); }
       if (cmd === "keep_project") { const f = folderOf(args.projectId); if (!f) return Promise.reject("This project is not kept in a shared folder."); shared[f] = JSON.parse(args.json); return Promise.resolve({ folder: f, overwrote: null, lock: { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false } }); }
       if (cmd === "keep_project_lock") { const f = folderOf(args.projectId); return Promise.resolve(f ? (lockFor(f) ?? { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false }) : null); }
       if (cmd === "release_project_lock" || cmd === "unlink_project_folder") { if (cmd === "unlink_project_folder") delete perProject[args.projectId]?.projectFolder; return Promise.resolve(); }
@@ -103,10 +115,23 @@ check("a colleague's lock is named on the row", /alex on desk-7 has this project
 check("the folder itself is this computer's setting, offered on the start screen", (await section.locator("button", { hasText: "Change" }).count()) === 1);
 
 // ------------------------------------------------------------ bringing one over
+const question = page.locator('[data-region="import-workspace"]');
 await away.locator("button").click();
+await page.waitForTimeout(500);
+check("Open from the shared folder asks first which workspace it joins", (await question.count()) === 1 && (await calls("adopt_shared_project")).length === 0);
+check("proposing the workspace of the name its copy carries", (await question.locator('[data-field="import-workspace"]').inputValue()) === "w-example" && (await question.locator('[data-hint="import-proposed"]').count()) === 1);
+check("saying where it comes from and that local only held there", /comes from the workspace Example Co\. There, local only held\./.test(await question.innerText()), await question.innerText());
+check("and that joining makes that workspace local only", (await question.locator('[data-note="madeLocalOnly"]').count()) === 1 && (await question.locator('[data-note="notLocalOnly"]').count()) === 0);
+await question.locator("button", { hasText: "Not now" }).click();
+await page.waitForTimeout(300);
+check("Not now brings nothing in", (await question.count()) === 0 && (await calls("adopt_shared_project")).length === 0 && !(await calls("save_project")).some((a) => a.package.meta.id === "p-shared"));
+await away.locator("button").click();
+await page.waitForTimeout(500);
+await question.locator('[data-action="import-workspace-confirm"]').click();
 await page.waitForTimeout(800);
-check("Open from the shared folder adopts that folder", (await lastCall("adopt_shared_project"))?.folder === `${ROOT}/branch-12`);
-check("saves the project here under its own id", (await calls("save_project")).some((a) => a.package.meta.id === "p-shared" && a.package.meta.name === "Branch 12 refresh"));
+const adopted = await lastCall("adopt_shared_project");
+check("confirmed, it adopts that folder into the workspace chosen", adopted?.folder === `${ROOT}/branch-12` && adopted?.workspaceId === "w-example" && adopted?.newName === null, JSON.stringify(adopted));
+check("saves the project here under its own id, in that workspace", (await calls("save_project")).some((a) => a.package.meta.id === "p-shared" && a.package.meta.name === "Branch 12 refresh" && a.workspaceId === "w-example"));
 check("and opens it", (await st(() => window.__cvStore.getState().meta?.id)) === "p-shared");
 check("with the shared copy's diagram", (await st(() => window.__cvStore.getState().doc.pages?.[0]?.nodes?.[0]?.data?.label ?? window.__cvStore.getState().doc.nodes?.[0]?.data?.label)) === "SHARED-SW");
 check("the project's folder was remembered, so the lock was taken", (await calls("keep_project_lock")).some((a) => a.projectId === "p-shared"));

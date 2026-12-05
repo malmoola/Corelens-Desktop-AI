@@ -6,10 +6,10 @@
 import { useEffect, useState } from 'react';
 
 import { useStore } from '../state/store';
-import { ipc, isDesktop } from '../lib/ipc';
+import { ipc, isDesktop, type ImportTarget } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { moveNotes, type MoveNote } from '../lib/startScreen';
-import { UNASSIGNED, type Workspace, type WorkspaceSettings, type WorkspaceTree } from '../lib/workspaces';
+import { UNASSIGNED, importNotes, sameNamed, type ImportNote, type Workspace, type WorkspaceSettings, type WorkspaceStamp, type WorkspaceTree } from '../lib/workspaces';
 import type { ProjectMeta } from '../types/domain';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { t } from '../i18n';
@@ -299,6 +299,126 @@ export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted 
           <button type="button" className="cv-btn" autoFocus onClick={onClose}>{t('workspaces.keep')}</button>
           <button type="button" className="cv-btn is-danger" data-action="workspace-delete-confirm" disabled={!confirmed || busy} onClick={() => void remove()}>
             {t('workspaces.deleteConfirm')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Where the import question starts: the workspace of the same name, else
+ *  a new one of that name, else Unassigned. */
+export function proposedChoice(tree: WorkspaceTree, stamp: WorkspaceStamp | null): { id: string; newName: string } {
+  const same = sameNamed(tree, stamp?.name ?? null);
+  if (same) return { id: same.id, newName: '' };
+  if (stamp?.name) return { id: NEW_WORKSPACE, newName: stamp.name };
+  return { id: UNASSIGNED, newName: '' };
+}
+
+/**
+ * Asked before a project from a file or from the shared folder joins a
+ * workspace: nothing joins one silently. The workspace of the name the
+ * export carries is proposed; any other, or a new one, can be chosen.
+ * What joining does is said first: a workspace is made local only, or
+ * closed to assistants, where the project came from one that was, and
+ * what the chosen workspace then allows is said as a move says it.
+ */
+export function ImportWorkspaceDialog({ projectName, stamp, onCancel, bring }: {
+  projectName: string;
+  stamp: WorkspaceStamp | null;
+  onCancel: () => void;
+  /** Brings the project in to the workspace chosen; a failure is shown here. */
+  bring: (target: ImportTarget) => Promise<void>;
+}) {
+  const tree = useStore((s) => s.workspaceTree);
+  const [choice, setChoice] = useState(() => proposedChoice(tree, stamp));
+  const [notes, setNotes] = useState<ImportNote[] | null>(null);
+  const [unread, setUnread] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const making = choice.id === NEW_WORKSPACE;
+  const chosen = making ? null : (tree.workspaces.find((w) => w.id === choice.id) ?? null);
+  const to = making ? choice.newName.trim() : chosen ? workspaceLabel(chosen) : '';
+  useEffect(() => {
+    let live = true;
+    setNotes(null);
+    void (async () => {
+      const read: [WorkspaceSettings | null, string] = making
+        ? [{}, '']
+        : await ipc.getWorkspaceSettings(choice.id).then((s): [WorkspaceSettings, string] => [s, ''], (e: unknown): [null, string] => [null, said(e)]);
+      const ai = await ipc.aiSettings().catch(() => null);
+      if (!live) return;
+      setUnread(read[1]);
+      setNotes(importNotes(stamp, read[0], Boolean(ai?.localOnlyApp)));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [choice.id, making, stamp]);
+  const ready = notes !== null && !busy && (!making || choice.newName.trim() !== '') && (making || chosen !== null);
+  const confirm = async () => {
+    if (!ready) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      await bring(making ? { newName: choice.newName.trim() } : { workspaceId: choice.id });
+    } catch (e) {
+      setProblem(said(e));
+      setBusy(false);
+    }
+  };
+  const proposed = sameNamed(tree, stamp?.name ?? null);
+  const warn = (n: ImportNote) => n === 'madeLocalOnly' || n === 'keptAssistantsOut' || n === 'notLocalOnly' || n === 'assistantsIn';
+  return (
+    <div className="cv-modal-backdrop" role="presentation">
+      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-modal="true" aria-label={t('workspaces.import.dialog')} data-region="import-workspace"
+        onKeyDown={(e) => e.key === 'Escape' && !busy && onCancel()}>
+        <h2>{t('workspaces.import.title', { name: projectName })}</h2>
+        {stamp && (
+          <p data-region="import-workspace-from">
+            {stamp.name ? t('workspaces.import.from', { from: stamp.name }) : t('workspaces.import.fromUnassigned')}{' '}
+            {stamp.localOnly
+              ? t('workspaces.import.fromLocalOnly')
+              : stamp.assistants
+                ? t('workspaces.import.fromAssistants')
+                : t('workspaces.import.fromAssistantsOut')}
+          </p>
+        )}
+        {proposed && <p className="cv-help" data-hint="import-proposed">{t('workspaces.import.proposed')}</p>}
+        {!proposed && stamp?.name && <p className="cv-help" data-hint="import-new-proposed">{t('workspaces.import.newProposed')}</p>}
+        <label className="cv-field">
+          <span className="cv-field-label">{t('workspaces.choose')}</span>
+          <select className="cv-input" data-field="import-workspace" value={choice.id} disabled={busy}
+            onChange={(e) => setChoice({ id: e.target.value, newName: e.target.value === NEW_WORKSPACE ? (choice.newName || (proposed ? '' : stamp?.name ?? '')) : '' })}>
+            {tree.workspaces.map((w) => <option key={w.id} value={w.id}>{workspaceLabel(w)}</option>)}
+            <option value={NEW_WORKSPACE}>{t('workspaces.newOption')}</option>
+          </select>
+        </label>
+        {making && (
+          <label className="cv-field">
+            <span className="cv-field-label">{t('workspaces.import.newName')}</span>
+            <input className="cv-input" data-field="import-workspace-name" maxLength={80} value={choice.newName} disabled={busy}
+              onChange={(e) => setChoice({ ...choice, newName: e.target.value })} />
+          </label>
+        )}
+        {notes === null ? (
+          <p className="cv-help" role="status">{t('workspaces.import.reading', { to })}</p>
+        ) : (
+          notes.length > 0 && (
+            <ul className="cv-ws-notes" data-region="import-workspace-notes">
+              {notes.map((n) => (
+                <li key={n} data-note={n} className={warn(n) ? 'is-warn' : undefined}>
+                  {t(`workspaces.import.note.${n}`, { to, problem: unread })}
+                </li>
+              ))}
+            </ul>
+          )
+        )}
+        {problem && <p className="cv-error" role="alert">{problem}</p>}
+        <div className="cv-modal-actions">
+          <button type="button" className="cv-btn" autoFocus disabled={busy} onClick={onCancel}>{t('workspaces.import.cancel')}</button>
+          <button type="button" className="cv-btn cv-btn-start" data-action="import-workspace-confirm" disabled={!ready} onClick={() => void confirm()}>
+            {making ? t('workspaces.import.confirmNew', { to }) : t('workspaces.import.confirm', { to })}
           </button>
         </div>
       </div>

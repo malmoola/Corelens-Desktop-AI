@@ -714,6 +714,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("query.rs", include_str!("../query.rs")),
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
+        ("workspace_transfer.rs", include_str!("../workspace_transfer.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -778,6 +779,12 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),
+        // A project brought in from the shared folder or a file, and the
+        // workspace it names in an export: data already kept, no device.
+        ("shared.rs", "pub fn adopt_shared_project("),
+        ("shared.rs", "pub fn keep_project("),
+        ("workspace_transfer.rs", "pub fn project_workspace_stamp("),
+        ("workspace_transfer.rs", "pub fn place_imported_project("),
         // Workspaces arrange projects; they reach no device.
         ("commands.rs", "pub fn list_workspaces("),
         ("commands.rs", "pub fn create_workspace("),

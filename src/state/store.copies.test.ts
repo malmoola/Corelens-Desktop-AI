@@ -10,7 +10,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { ipc, type KeptStatus, type ProjectPackage } from '../lib/ipc';
+import { ipc, type KeptStatus, type Placed, type ProjectPackage } from '../lib/ipc';
 import { useStore } from './store';
 
 const meta = (updatedAt: number, name = 'Core upgrade') =>
@@ -20,7 +20,7 @@ const pkg = (updatedAt: number, pageName: string): ProjectPackage => ({ meta: me
 const status = (over: Partial<KeptStatus>): KeptStatus => ({ folder: '/shared/core-upgrade', exists: true, updatedAt: 800, seenAt: 500, lock: null, ...over });
 
 /** Everything a project being opened asks of the backend, answered. */
-function backend(opts: { local: ProjectPackage; shared?: ProjectPackage; status?: KeptStatus | null; folder?: string | null }) {
+function backend(opts: { local: ProjectPackage; shared?: ProjectPackage; status?: KeptStatus | null; folder?: string | null; placed?: Partial<Placed> }) {
   const saved: { pkg: ProjectPackage; known: number | null | undefined }[] = [];
   const kept: { json: string; known: number | null }[] = [];
   const seen: number[] = [];
@@ -31,7 +31,10 @@ function backend(opts: { local: ProjectPackage; shared?: ProjectPackage; status?
   });
   vi.spyOn(ipc, 'getSettings').mockResolvedValue((opts.folder === null ? {} : { projectFolder: opts.folder ?? '/shared/core-upgrade', sharedProjectsFolder: '/shared' }) as never);
   vi.spyOn(ipc, 'keptProjectStatus').mockResolvedValue(opts.status === undefined ? status({}) : opts.status);
-  vi.spyOn(ipc, 'readKeptProject').mockResolvedValue(JSON.stringify(opts.shared ?? pkg(800, 'From the folder')));
+  vi.spyOn(ipc, 'readKeptProject').mockResolvedValue({
+    text: JSON.stringify(opts.shared ?? pkg(800, 'From the folder')),
+    placed: { workspaceId: 'ws-example', made: false, madeLocalOnly: false, keptAssistantsOut: false, ...opts.placed },
+  });
   vi.spyOn(ipc, 'keepProject').mockImplementation(async (_id, json, _yaml, known) => {
     kept.push({ json, known });
     return { folder: '/shared/core-upgrade', overwrote: null, lock: null };
@@ -127,6 +130,16 @@ describe('a kept project changed here and in the folder since the two last match
     expect(b.kept.length, 'the folder still holds the other copy').toBe(1);
     expect(b.kept[0]!.known).toBe(800);
     expect(JSON.parse(b.kept[0]!.json).document.pages[0].name).toBe('Drawn here');
+  });
+
+  it('says so when the newer shared copy made the project\'s workspace stricter on the way in', async () => {
+    useStore.setState({ workspaceTree: { workspaces: [{ id: 'ws-example', name: 'Example Customer', unassigned: false, createdMs: 1 }], placement: { 'p-kept': 'ws-example' } } as never });
+    backend({ local: pkg(500, 'As it was'), status: status({ updatedAt: 800, seenAt: 500 }), placed: { madeLocalOnly: true, keptAssistantsOut: true } });
+    await useStore.getState().openProject('p-kept');
+    expect(page()).toBe('From the folder');
+    const said = useStore.getState().statusMessage ?? '';
+    expect(said).toContain('Example Customer is now local only');
+    expect(said).toContain('now kept out of Example Customer');
   });
 
   it('is not asked when only the folder moved on: that copy opens, and is noted as read', async () => {

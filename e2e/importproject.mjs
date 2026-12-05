@@ -74,6 +74,10 @@ await page.addInitScript(({ p, file }) => {
       if (cmd === "read_import") return Promise.resolve(JSON.stringify(window.__file));
       if (cmd === "save_project") return window.__failSave ? Promise.reject("The disk is full.") : Promise.resolve(null);
       if (cmd === "set_open_project") { window.__open = args.projectId ?? null; return Promise.resolve(null); }
+      // The open project's workspace allows assistants and is not local only.
+      if (cmd === "get_workspace_settings") return Promise.resolve({ mcpAllowed: "1" });
+      if (cmd === "ai_settings") return Promise.resolve({ localOnlyApp: false });
+      if (cmd === "place_imported_project") return Promise.resolve({ workspaceId: args.workspaceId ?? "w-new", made: !args.workspaceId, madeLocalOnly: args.fromLocalOnly === true, keptAssistantsOut: args.fromAssistants === false });
       // As Rust answers: the passphrase is tried before anything else; a
       // check writes nothing; a login is written into the open project only.
       if (cmd === "import_vault") {
@@ -105,6 +109,15 @@ const openFromProject = async () => {
   await page.waitForTimeout(200);
   await dialog.locator('[data-action="pick-project"]').click();
   await page.waitForTimeout(300);
+};
+
+// A project brought in as a project of its own is asked which workspace it
+// joins first; a file from before workspaces is offered Unassigned.
+const answerWorkspace = async () => {
+  const q = page.locator('[data-region="import-workspace"]');
+  await q.waitFor({ timeout: 3000 }).catch(() => {});
+  if (await q.count()) await q.locator('[data-action="import-workspace-confirm"]').click();
+  await page.waitForTimeout(600);
 };
 
 // --- As pages -------------------------------------------------------------
@@ -167,11 +180,31 @@ await st(() => window.__cvStore.getState().undo());
 await page.waitForTimeout(250);
 await st(() => { window.__imported = []; });
 
+// --- As pages, from a workspace that kept more to itself ------------------
+await st(() => { window.__file = { ...window.__file, vault: undefined, workspace: { name: "Second", localOnly: true, assistants: false } }; });
+await openFromProject();
+const stricter = dialog.locator('[data-note="stricter"]');
+check("pages from a local-only workspace say what adding them changes here",
+  (await stricter.count()) === 1 && (await stricter.locator('[data-note="madeLocalOnly"]').count()) === 1 && (await stricter.locator('[data-note="keptAssistantsOut"]').count()) === 1, await stricter.innerText().catch(() => "none"));
+await st(() => { window.__calls = []; });
+await dialog.locator('[data-action="import-as-pages"]').click();
+await page.waitForTimeout(500);
+const tightened = await st(() => window.__calls.filter((c) => c.cmd === "place_imported_project").map((c) => c.args));
+check("and adding them makes the open project's workspace as strict first",
+  tightened.length === 1 && tightened[0].workspaceId === "unassigned" && tightened[0].fromLocalOnly === true && tightened[0].fromAssistants === false && (await doc()).pages.length === 3, JSON.stringify(tightened));
+await st(() => window.__cvStore.getState().undo());
+await page.waitForTimeout(250);
+await st(() => { const { workspace: _w, ...rest } = window.__file; window.__file = { ...rest, vault: { sealed: "not a real vault" } }; });
+
 // --- As a separate project ------------------------------------------------
 await openFromProject();
 await st(() => { window.__calls = []; });
 await dialog.locator('[data-action="import-as-project"]').click();
 await page.waitForTimeout(900);
+const askedFirst = await st(() => window.__calls.filter((c) => c.cmd === "save_project" && c.args.package.meta.id !== "here").length);
+check("the start screen asks which workspace it joins before anything is made",
+  (await page.locator('[data-region="import-workspace"]').count()) === 1 && askedFirst === 0 && /exported before workspaces/.test(await page.locator('[data-region="import-workspace"]').innerText()));
+await answerWorkspace();
 check("this project is closed and the start screen asks about the file's credentials",
   (await st(() => window.__cvStore.getState().meta)) === null && (await page.locator(".cv-import-vault").count()) === 1);
 await page.locator(".cv-import-vault button", { hasText: "Skip them" }).click();
@@ -188,6 +221,7 @@ await st(() => { window.__file = { ...window.__file, document: { ...window.__fil
 await openFromProject();
 await dialog.locator('[data-action="import-as-project"]').click();
 await page.waitForTimeout(900);
+await answerWorkspace();
 const box = page.locator(".cv-import-vault");
 await box.locator('input[type="password"]').fill("not-the-right-one");
 await box.locator("button", { hasText: "Import credentials" }).click();
@@ -211,6 +245,7 @@ check("the project's own login and its device's point at the ids they have here,
 await openFromProject();
 await dialog.locator('[data-action="import-as-project"]').click();
 await page.waitForTimeout(900);
+await answerWorkspace();
 await st(() => { window.__failSave = true; });
 await box.locator('input[type="password"]').fill("exporting-vault-passphrase");
 await box.locator("button", { hasText: "Import credentials" }).click();
