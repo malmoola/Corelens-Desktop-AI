@@ -2891,6 +2891,7 @@ export const en = {
   'canvasTools.elkChanged': 'The page changed while the layout was being worked out, so nothing was moved. Try again.',
   'canvasTools.elkFailed': 'The layered layout could not run ({error}). Nothing was moved.',
   'canvasTools.elkBusy': 'A layout is already running.',
+  'canvasTools.elkNoRoom': 'Nothing was moved: the arrangement would have put a device into a section it does not stand in, or out of one it does. Select everything in the section, or make room round it, and try again.',
   'canvasTools.unpinMoved': 'Unpin moved devices',
   'canvasTools.unpinMovedHint': 'Let Arrange by layer move the devices you placed by hand again',
   'canvasTools.unpinned': '{devices} unpinned. Arrange by layer moves them again.',

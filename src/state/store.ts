@@ -1783,18 +1783,12 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
 }
 
 
-/** Hierarchy edges for devices that name the switch they hang off.
- *
- * `switchPort` is written as `LAB-CORE-SW1 Gi1/0/11` by a crawl that read the
- * switch's MAC table, so the switch name is everything before the last space.
- * A name matching nothing on the page yields nothing rather than a guess.
- */
 /** The ELK layout running now, so it can be stopped. */
 let elkStop: AbortController | null = null;
 
 /** How an ELK layout ended, for the status line. */
 export interface ElkLayoutOutcome {
-  outcome: 'done' | 'busy' | 'tooMany' | 'stopped' | 'timeout' | 'changed' | 'failed';
+  outcome: 'done' | 'busy' | 'tooMany' | 'stopped' | 'timeout' | 'changed' | 'failed' | 'noRoom';
   moved: number;
   tiers: number;
   locked: number;
@@ -1827,6 +1821,20 @@ function samePlaces(a: ProjectPage, b: ProjectPage): boolean {
   return true;
 }
 
+/** Whether something of a size, at a place, has its middle inside a box:
+ *  what makes it stand in a section. */
+function standsIn(at: { x: number; y: number }, size: { width: number; height: number }, box: { x: number; y: number; width: number; height: number }): boolean {
+  const cx = at.x + size.width / 2;
+  const cy = at.y + size.height / 2;
+  return cx >= box.x && cx <= box.x + box.width && cy >= box.y && cy <= box.y + box.height;
+}
+
+/** Hierarchy edges for devices that name the switch they hang off.
+ *
+ * `switchPort` is written as `LAB-CORE-SW1 Gi1/0/11` by a crawl that read the
+ * switch's MAC table, so the switch name is everything before the last space.
+ * A name matching nothing on the page yields nothing rather than a guess.
+ */
 function hangsOffLinks(
   devices: TopoNode[],
 ): { source: string; target: string; direction: 'reverse' }[] {
@@ -4622,6 +4630,22 @@ export const useStore = create<Store>((set, get) => ({
     if (devices.length > ELK_LIMIT) return { ...base, outcome: 'tooMany', limit: ELK_LIMIT, count: devices.length };
     const chosen = new Set(devices.map((n) => n.id));
     const size = (n: TopoNode) => ({ width: n.width ?? n.measured?.width ?? 76, height: n.height ?? n.measured?.height ?? 76 });
+    const zones = page.nodes.filter((n) => isZone(n)).map((n) => ({
+      id: n.id,
+      locked: Boolean((n.data as DeviceNodeData).locked),
+      rect: { x: n.position.x, y: n.position.y, width: n.width ?? n.measured?.width ?? 320, height: n.height ?? n.measured?.height ?? 220 },
+    }));
+    // A section the selection takes only some of is not the selection's to
+    // move or redraw: the devices of it that are selected are laid out, and
+    // it stays as it is.
+    const partial = new Set(
+      scope === 'selection'
+        ? zones.filter((z) => {
+            const held = all.filter((n) => standsIn(n.position, size(n), z.rect));
+            return held.some((n) => chosen.has(n.id)) && held.some((n) => !chosen.has(n.id));
+          }).map((z) => z.id)
+        : [],
+    );
     const input: ElkLayoutInput = {
       devices: devices.map((n) => {
         const d = n.data as DeviceNodeData;
@@ -4639,7 +4663,9 @@ export const useStore = create<Store>((set, get) => ({
         // hangs off which switch.
         ...hangsOffLinks(devices).map((l, i) => ({ id: `~hangs:${i}`, ...l })),
       ],
-      sections: page.nodes.filter((n) => isZone(n)).map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, width: n.width ?? n.measured?.width ?? 320, height: n.height ?? n.measured?.height ?? 220, locked: Boolean((n.data as DeviceNodeData).locked) })),
+      sections: zones.map((z) => ({ ...z.rect, id: z.id, locked: z.locked, partial: partial.has(z.id) })),
+      // What a selection leaves out stays, and nothing is put on it.
+      obstacles: scope === 'selection' ? all.filter((n) => !chosen.has(n.id)).map((n) => ({ x: n.position.x, y: n.position.y, ...size(n) })) : [],
       origin: scope === 'selection'
         ? { x: Math.min(...devices.map((n) => n.position.x)), y: Math.min(...devices.map((n) => n.position.y)) }
         : { x: 80, y: 80 },
@@ -4669,9 +4695,22 @@ export const useStore = create<Store>((set, get) => ({
     }));
     const kept = { tiers: placed.tiers, locked: placed.locked, pinned: placed.pinned, scope, sections: plan.sections.length, sites: plan.sites.length };
     if (moved.size === 0) return { ...kept, moved: 0, outcome: 'done' };
+    // Every device stands in the sections it stood in before, by where its
+    // middle is, or nothing is applied: one that came to stand in another
+    // section would move with it from then on.
+    const frames = refitZones(page.nodes, moved);
+    for (const id of partial) frames.delete(id);
+    const zoneAt = (z: (typeof zones)[number]) => {
+      const f = frames.get(z.id);
+      return f ? { x: f.x, y: f.y, width: f.width, height: f.height } : z.rect;
+    };
+    const holders = (n: TopoNode, at: { x: number; y: number }, rect: (z: (typeof zones)[number]) => typeof zones[number]['rect']) =>
+      zones.filter((z) => standsIn(at, size(n), rect(z))).map((z) => z.id).join('|');
+    if (all.some((n) => holders(n, n.position, (z) => z.rect) !== holders(n, moved.get(n.id) ?? n.position, zoneAt))) {
+      return { ...kept, moved: 0, outcome: 'noRoom' };
+    }
     get().commit('Layered layout (ELK)');
     set((state) => {
-      const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
         const at = moved.get(n.id);
         // Signed by the layout, so a later hand move pins the device.

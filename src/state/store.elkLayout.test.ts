@@ -270,3 +270,84 @@ describe('the layered (ELK) layout and what stays put', () => {
     expect(failures).toEqual([]);
   });
 });
+
+const select = (...ids: string[]) =>
+  useStore.setState((st) => ({
+    doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: p.nodes.map((x) => ({ ...x, selected: ids.includes(x.id) })) } : p)) },
+  }));
+
+describe('the layered (ELK) layout of a selection', () => {
+  it('puts nothing on a device outside the selection', async () => {
+    page(
+      [
+        dev('c1', 0, 0, 'core-switch'),
+        ...[0, 120, 240, 360].map((x, i) => dev(`a${i + 1}`, x, 400, 'access-switch')),
+        dev('other', 200, 200, 'server'),
+      ],
+      [1, 2, 3, 4].map((i) => link(`l${i}`, 'c1', `a${i}`)),
+    );
+    select('c1', 'a1', 'a2', 'a3', 'a4');
+    const r = await useStore.getState().elkLayout();
+    expect(r.scope).toBe('selection');
+    expect(r.outcome).toBe('done');
+    expect(r.moved).toBeGreaterThan(0);
+    const other = nodes().find((n) => n.id === 'other')!;
+    expect(other.position).toEqual({ x: 200, y: 200 });
+    for (const n of nodes()) if (n.id !== 'other') expect(overlap(n, other), `${n.id} lands on other`).toBe(false);
+  });
+
+  it('does not stretch a section over other things when the selection takes only some of what stands in it', async () => {
+    page(
+      [
+        zone('S', 0, 300, 700, 300),
+        dev('s1', 40, 340, 'access-switch'),
+        dev('s2', 200, 340, 'access-switch'),
+        dev('u', 560, 480, 'server'),
+        zone('T', -700, 300, 300, 300),
+        dev('t1', -600, 400, 'access-switch'),
+        // The selection begins well to the left of S, past T.
+        dev('c1', -1500, 0, 'core-switch'),
+        dev('c2', -1300, 0, 'core-switch'),
+      ],
+      [link('l1', 'c1', 's1'), link('l2', 'c1', 's2'), link('l3', 'c2', 's1'), link('l4', 'c2', 's2'), link('l5', 'c1', 't1')],
+    );
+    select('c1', 'c2', 's1', 's2');
+    const before = standing();
+    const frames = () => Object.fromEntries(nodes().filter((n) => ['S', 'T'].includes(n.id)).map((n) => [n.id, { ...n.position, w: n.width, h: n.height }]));
+    const framesBefore = frames();
+    const r = await useStore.getState().elkLayout();
+    // Either the selection is arranged and every device stands where it
+    // stood, or nothing moves.
+    if (r.outcome === 'done' && r.moved > 0) {
+      expect(standing()).toEqual(before);
+    } else {
+      expect(frames()).toEqual(framesBefore);
+    }
+    const [s, t] = ['S', 'T'].map((id) => nodes().find((n) => n.id === id)!);
+    expect(overlap(s!, t!)).toBe(false);
+    expect(where().u).toEqual({ x: 560, y: 480 });
+  });
+
+  it('arranges a selection inside a section that has room for it, and leaves the section as it is', async () => {
+    page(
+      [
+        zone('site', 0, 0, 3000, 2000),
+        dev('c1', 900, 100, 'core-switch'),
+        dev('a1', 100, 900, 'access-switch'),
+        dev('a2', 1300, 700, 'access-switch'),
+        dev('a3', 600, 500, 'access-switch'),
+        dev('u', 2600, 1600, 'server'),
+      ],
+      [link('l1', 'c1', 'a1'), link('l2', 'c1', 'a2'), link('l3', 'c1', 'a3')],
+    );
+    select('c1', 'a1', 'a2', 'a3');
+    const before = standing();
+    const site = { ...nodes().find((n) => n.id === 'site')! };
+    const r = await useStore.getState().elkLayout();
+    expect(r.outcome).toBe('done');
+    expect(r.moved).toBe(4);
+    expect(standing()).toEqual(before);
+    const after = nodes().find((n) => n.id === 'site')!;
+    expect([after.position, after.width, after.height]).toEqual([site.position, site.width, site.height]);
+  });
+});

@@ -193,9 +193,14 @@ name two or more sites, are kept together as boxes. It works in the
 background: the status line says so while it runs, **Stop layout** beside the
 Arrange menu ends it with nothing moved, and it stops by itself after a
 minute. It takes up to 5,000 devices at once; select part of a larger page.
-A locked device stays exactly where it is and the rest is placed around it.
-With two or more devices selected, only the selection is laid out. Locked
-devices stay put, and one undo puts everything back.
+A locked device, or a locked section with all it holds, stays exactly where
+it is and the rest is placed around it; a section is moved whole and never
+comes to overlap another. With two or more devices selected, only the
+selection is laid out, clear of everything else on the page; a section that
+also holds devices outside the selection keeps its size and place, and if
+the arrangement would take a device out of its section, or into another,
+nothing is moved and the status line says so. One undo puts everything
+back.
 
 **Saved views.** Right-click the canvas and choose **Save this view** to remember
 where you are and how far in, as *View 1*, *View 2* and so on for that page.

@@ -57,6 +57,8 @@ export function elkLayoutMessage(r: ElkLayoutOutcome): string {
       return t('canvasTools.elkChanged');
     case 'failed':
       return t('canvasTools.elkFailed', { error: r.error ?? '' });
+    case 'noRoom':
+      return t('canvasTools.elkNoRoom');
     case 'done':
       break;
   }
