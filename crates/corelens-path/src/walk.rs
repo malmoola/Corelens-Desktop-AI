@@ -18,7 +18,7 @@ use corelens_topology::ifname::key;
 use serde::{Deserialize, Serialize};
 
 use crate::firewall::{self, FwVerdict, Kind, Rewrite, Verdict};
-use crate::model::{proto_word, Box_, Net, RouteEntry};
+use crate::model::{proto_word, Box_, Fhrp, Net, RouteEntry};
 
 pub const TTL: u8 = 64;
 pub const MAX_PATHS: usize = 64;
@@ -196,6 +196,10 @@ pub struct Source {
     /// what-if to compare; the page reads `endpoint`.
     #[serde(skip)]
     pub leg: Vec<L2Step>,
+    /// The FHRP rows the first device was chosen by, as (device, step),
+    /// for a caller that cites them.
+    #[serde(skip)]
+    pub fhrp_read: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -561,7 +565,12 @@ impl Ctx<'_> {
             choices.retain(|c| {
                 let link_down = c.out_if.as_deref().is_some_and(|i| self.port_down(b_idx, i));
                 let dev_down = match &c.toward {
-                    Toward::NextHop(nh) => self.device_of(b_idx, &c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string()), *nh, c.out_if.as_deref()).map(|t| self.down.contains(&t)).unwrap_or(false),
+                    Toward::NextHop(nh) => {
+                        let nh_vrf = c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string());
+                        // An FHRP address whose group has no member left
+                        // is down though no device of it is.
+                        self.vip_owners(*nh, &nh_vrf).is_some_and(|o| o.none_left) || self.device_of(b_idx, &nh_vrf, *nh, c.out_if.as_deref()).map(|t| self.down.contains(&t)).unwrap_or(false)
+                    }
                     _ => false,
                 };
                 !(link_down || dev_down)
@@ -603,17 +612,16 @@ impl Ctx<'_> {
         }
         if let Some(b) = net.box_at(vrf, nh) {
             // An address that is also an FHRP VIP belongs to whoever is active.
-            let active: Vec<usize> = fhrp_owners(net, nh, true);
-            if !active.is_empty() {
-                return (active, arp_mac, Some("the active FHRP router for that address".into()));
+            if let Some(o) = self.vip_owners(nh, vrf) {
+                return (o.devices, arp_mac, Some(o.how));
             }
             return (vec![b], arp_mac, None);
         }
-        let active = fhrp_owners(net, nh, true);
-        if !active.is_empty() {
-            return (active, arp_mac, Some("the active FHRP router for that address".into()));
+        if let Some(o) = self.vip_owners(nh, vrf) {
+            return (o.devices, arp_mac, Some(o.how));
         }
-        let listed = fhrp_owners(net, nh, false);
+        let mut listed: Vec<usize> = vip_rows(net, nh, vrf).into_iter().map(|(i, _)| i).collect();
+        listed.dedup();
         if !listed.is_empty() {
             return (listed, arp_mac, Some("an FHRP address whose active router the collection did not show".into()));
         }
@@ -1267,8 +1275,283 @@ fn trim_l2(steps: Vec<L2Step>, out_if: Option<&str>) -> Vec<L2Step> {
     steps
 }
 
-fn fhrp_owners(net: &Net, vip: IpAddr, active_only: bool) -> Vec<usize> {
-    net.boxes.iter().enumerate().filter(|(_, b)| b.fhrp.iter().any(|f| f.vip == vip && (!active_only || f.active()))).map(|(i, _)| i).collect()
+// ------------------------------------------------------------ FHRP groups
+
+/// One FHRP group as the collection showed it: each member's row.
+struct Group<'a> {
+    /// Lower case: `hsrp`, `vrrp`, `glbp`, …
+    proto: String,
+    id: Option<&'a str>,
+    vip: IpAddr,
+    members: Vec<(usize, &'a Fhrp)>,
+}
+
+impl Group<'_> {
+    fn label(&self) -> String {
+        let proto = if self.proto == "fhrp" { "FHRP".to_string() } else { self.proto.to_ascii_uppercase() };
+        match self.id {
+            Some(id) => format!("{} ({proto} group {id})", self.vip),
+            None => format!("{} ({proto})", self.vip),
+        }
+    }
+}
+
+/// The groups holding `vip`, from the rows of every device or only the
+/// rows `among` names, each as (device, row index).
+fn groups_of<'a>(net: &'a Net, vip: IpAddr, among: Option<&[(usize, usize)]>) -> Vec<Group<'a>> {
+    let mut out: Vec<Group<'a>> = Vec::new();
+    for (i, b) in net.boxes.iter().enumerate() {
+        for (_, f) in b.fhrp.iter().enumerate().filter(|(n, f)| f.vip == vip && among.is_none_or(|a| a.contains(&(i, *n)))) {
+            let proto = f.proto.to_ascii_lowercase();
+            match out.iter_mut().find(|g| g.proto == proto && g.id == f.group.as_deref()) {
+                Some(g) => {
+                    if !g.members.iter().any(|(j, _)| *j == i) {
+                        g.members.push((i, f));
+                    }
+                }
+                None => out.push(Group { proto, id: f.group.as_deref(), vip, members: vec![(i, f)] }),
+            }
+        }
+    }
+    out
+}
+
+/// GLBP: whether the member forwards for its group — an active forwarder
+/// of its own, or, where the forwarders were not listed, being in the group.
+fn glbp_forwards(f: &Fhrp) -> bool {
+    match &f.forwarders {
+        Some(list) => list.split(',').any(|x| {
+            let w: Vec<&str> = x.split_whitespace().collect();
+            w.get(1).is_some_and(|s| s.eq_ignore_ascii_case("active")) && w.last().is_some_and(|s| s.eq_ignore_ascii_case("local"))
+        }),
+        None => !f.out_in_run() && !f.state.trim().is_empty(),
+    }
+}
+
+/// The member's own address on the group's interface, which HSRP and
+/// VRRP break a tie in priority by.
+fn member_addr(b: &Box_, f: &Fhrp) -> Option<IpAddr> {
+    let fam = |ip: IpAddr| ip.is_ipv6() == f.vip.is_ipv6() && ip != f.vip;
+    f.iface
+        .as_deref()
+        .and_then(|i| b.addrs.iter().find(|a| fam(a.ip) && a.iface.as_deref().is_some_and(|x| key(x) == key(i))))
+        .or_else(|| b.addr_on_subnet(f.vip).filter(|a| fam(a.ip)))
+        .map(|a| a.ip)
+}
+
+/// When a reply came, for a sentence.
+fn when(at: Option<i64>) -> String {
+    let Some(ms) = at.filter(|ms| *ms > 0) else { return "at a time not recorded".into() };
+    let secs = ms / 1000;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil from days (Howard Hinnant's algorithm), UTC.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("at {y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Who forwards for a group, and what that rests on.
+struct Election {
+    forwarders: Vec<usize>,
+    /// The sentence for the source's `how`.
+    how: String,
+    /// What-if: the group moved, or was left with no member.
+    warning: Option<String>,
+    /// What-if: no member of the group is left; `forwarders` are the
+    /// members that were, each marked down.
+    none_left: bool,
+    /// The members whose rows the answer rests on.
+    read: Vec<usize>,
+}
+
+impl Ctx<'_> {
+    /// What-if: the member marked down, or its group's interface.
+    fn member_out(&self, i: usize, f: &Fhrp) -> bool {
+        self.down.contains(&i) || f.iface.as_deref().is_some_and(|p| self.port_down(i, p))
+    }
+
+    fn cites(&self, rows: &[(usize, &Fhrp)]) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for (i, f) in rows {
+            let c = format!("{} `{}` {}", self.name(*i), f.command, when(f.at));
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out.join("; ")
+    }
+
+    /// Who forwards for the group: the active router (all of GLBP's
+    /// forwarders) the run showed; in a what-if, with those marked down,
+    /// whom the protocol would make active next. None when the run showed
+    /// no member forwarding.
+    fn elect(&self, g: &Group) -> Option<Election> {
+        let glbp = g.proto == "glbp";
+        let shown: Vec<(usize, &Fhrp)> = g.members.iter().copied().filter(|(_, f)| if glbp { glbp_forwards(f) } else { f.active() }).collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let up = |(i, f): &(usize, &Fhrp)| !self.member_out(*i, f) && !f.out_in_run();
+        let names = |v: &[usize]| v.iter().map(|i| self.name(*i)).collect::<Vec<_>>().join(" and ");
+        let ids = |v: &[(usize, &Fhrp)]| v.iter().map(|(i, _)| *i).collect::<Vec<usize>>();
+        let label = g.label();
+        let gone: Vec<(usize, &Fhrp)> = shown.iter().copied().filter(|m| !up(m)).collect();
+        let alive: Vec<(usize, &Fhrp)> = shown.iter().copied().filter(up).collect();
+        if gone.is_empty() || (!glbp && !alive.is_empty()) {
+            let how = if glbp { format!("{} each forward for {label}, as GLBP shares the address among its members.", names(&ids(&alive))) } else { format!("{} is the active FHRP router for {label}.", names(&ids(&alive))) };
+            return Some(Election { forwarders: ids(&alive), how, warning: None, none_left: false, read: ids(&alive) });
+        }
+        let has = |v: &[(usize, &Fhrp)], i: usize| v.iter().any(|(j, _)| *j == i);
+        let rest: Vec<(usize, &Fhrp)> = g.members.iter().copied().filter(|m| up(m) && (glbp || !has(&shown, m.0))).collect();
+        let read: Vec<(usize, &Fhrp)> = g.members.iter().copied().filter(|m| has(&gone, m.0) || has(&rest, m.0)).collect();
+        let was = names(&ids(&gone));
+        if rest.is_empty() {
+            let warning = format!("What-if: {was}, forwarding for {label}, is marked down, and no member of the group is left to take over: a host using {} has no gateway. Read from {}.", g.vip, self.cites(&g.members));
+            let how = format!("{was} forwards for {label}; it is marked down and no member of its group is left.");
+            return Some(Election { forwarders: ids(&gone), how, warning: Some(warning), none_left: true, read: ids(&g.members) });
+        }
+        let (winners, why) = if glbp { (ids(&rest), String::from(", as GLBP gives a forwarder that is lost to the members still in the group; each forwards")) } else { self.successor(g, &rest) };
+        let who = names(&winners);
+        let taken = if winners.len() > 1 && !glbp { format!("one of {who} is taken to become active") } else if glbp { format!("{who} is taken to forward") } else { format!("{who} is taken to become active") };
+        let warning = format!("What-if: {was}, forwarding for {label}, is marked down; {taken} in its place{why}. Read from {}.", self.cites(&read));
+        let how = format!("{was} forwards for {label} and is marked down; {taken} in its place.");
+        Some(Election { forwarders: winners, how, warning: Some(warning), none_left: false, read: ids(&read) })
+    }
+
+    /// HSRP and VRRP: which of the members still up becomes active. The
+    /// HSRP standby router takes over, and then a member configured to
+    /// preempt with a higher priority takes the group from it; otherwise
+    /// the highest priority wins, a tie going to the higher address.
+    fn successor(&self, g: &Group, rest: &[(usize, &Fhrp)]) -> (Vec<usize>, String) {
+        let net = self.net;
+        let all = || rest.iter().map(|(i, _)| *i).collect::<Vec<usize>>();
+        let standby = |f: &Fhrp| g.proto == "hsrp" && f.state.trim().eq_ignore_ascii_case("standby");
+        if let [(i, f)] = rest {
+            let why = if standby(f) { ", as the standby router" } else { ", as the only member left" };
+            return (vec![*i], why.into());
+        }
+        if rest.iter().any(|(_, f)| f.prio.is_none()) {
+            return (all(), ", which one is not known, as not every member's priority was collected; each is followed".into());
+        }
+        let prio = |f: &Fhrp| f.prio.unwrap_or(0);
+        let addr = |(i, f): &(usize, &Fhrp)| member_addr(&net.boxes[*i], f);
+        // The highest priority, a tie to the higher address; None when a
+        // tie cannot be broken for want of an address.
+        let best = |c: &[(usize, &Fhrp)]| -> Result<(usize, &'static str), Vec<usize>> {
+            let top = c.iter().map(|(_, f)| prio(f)).max().unwrap_or(0);
+            let tied: Vec<(usize, &Fhrp)> = c.iter().copied().filter(|(_, f)| prio(f) == top).collect();
+            if tied.len() == 1 {
+                return Ok((tied[0].0, "priority"));
+            }
+            if tied.iter().any(|m| addr(m).is_none()) {
+                return Err(tied.iter().map(|(i, _)| *i).collect());
+            }
+            Ok((tied.iter().max_by_key(|m| addr(m)).map(|m| m.0).unwrap_or(tied[0].0), "address"))
+        };
+        let says = |i: usize, by: &str| {
+            let f = rest.iter().find(|(j, _)| *j == i).map(|(_, f)| *f).unwrap_or(rest[0].1);
+            match by {
+                "address" => format!(", with priority {} like another member and the higher address, {}", prio(f), addr(&(i, f)).map(|a| a.to_string()).unwrap_or_default()),
+                _ => format!(", with priority {}, the highest of the members left", prio(f)),
+            }
+        };
+        if g.proto == "hsrp" {
+            if let Some(sb) = rest.iter().find(|(_, f)| standby(f)) {
+                let higher: Vec<(usize, &Fhrp)> = rest.iter().copied().filter(|(_, f)| f.preempt == Some(true) && prio(f) > prio(sb.1)).collect();
+                if higher.is_empty() {
+                    return (vec![sb.0], format!(", as the standby router (priority {})", prio(sb.1)));
+                }
+                return match best(&higher) {
+                    Ok((p, _)) => {
+                        let pf = higher.iter().find(|(j, _)| *j == p).map(|(_, f)| prio(f)).unwrap_or(0);
+                        (vec![p], format!(": the standby router {} takes over, and {} is configured to preempt with priority {pf}, higher than {}, so takes the group from it", self.name(sb.0), self.name(p), prio(sb.1)))
+                    }
+                    Err(tied) => (tied, ", which one is not known: members configured to preempt share the highest priority and not every address was collected; each is followed".into()),
+                };
+            }
+        }
+        match best(rest) {
+            Ok((i, by)) => (vec![i], says(i, by)),
+            Err(tied) => (tied, ", which one is not known: they share the highest priority and not every address was collected; each is followed".into()),
+        }
+    }
+
+    /// The devices forwarding for an FHRP address reached in `vrf`, and how
+    /// to say so: None when the run showed no member of its groups
+    /// forwarding. Only members whose group interface is in that VRF and
+    /// on the address's subnet are read, as the same group number and
+    /// address in another VRF is another group; a member whose interface
+    /// address was not collected is read.
+    fn vip_owners(&self, vip: IpAddr, vrf: &str) -> Option<Owners> {
+        let net = self.net;
+        let rows = vip_rows(net, vip, vrf);
+        let (mut owners, mut moved, mut glbp, mut dead) = (Vec::new(), false, false, false);
+        for g in groups_of(net, vip, Some(&rows)) {
+            let Some(e) = self.elect(&g) else { continue };
+            if let Some(w) = e.warning {
+                self.warn(w);
+                moved = true;
+            }
+            // A group with no member left forwards for no one.
+            if e.none_left {
+                dead = true;
+                continue;
+            }
+            glbp |= g.proto == "glbp";
+            for o in e.forwarders {
+                if !owners.contains(&o) {
+                    owners.push(o);
+                }
+            }
+        }
+        if owners.is_empty() {
+            return dead.then(|| Owners { devices: vec![], how: "an FHRP address whose group has no member left".into(), none_left: true });
+        }
+        let how = if moved {
+            "the FHRP router taken to forward for that address in place of one marked down"
+        } else if glbp {
+            "a GLBP forwarder for that address"
+        } else {
+            "the active FHRP router for that address"
+        };
+        Some(Owners { devices: owners, how: how.into(), none_left: false })
+    }
+}
+
+/// The FHRP rows holding `vip` reached in `vrf`, as (device, row index):
+/// those whose member's group interface is in that VRF and on the
+/// address's subnet, and those whose interface address was not collected.
+fn vip_rows(net: &Net, vip: IpAddr, vrf: &str) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    for (i, b) in net.boxes.iter().enumerate() {
+        for (n, f) in b.fhrp.iter().enumerate().filter(|(_, f)| f.vip == vip) {
+            let on_iface = f.iface.as_deref().and_then(|p| b.addrs.iter().find(|a| a.ip.is_ipv6() == vip.is_ipv6() && a.ip != vip && a.iface.as_deref().is_some_and(|x| key(x) == key(p))));
+            let here = match on_iface.or_else(|| b.addr_on_subnet(vip)) {
+                Some(a) => a.vrf == vrf && a.subnet().is_none_or(|s| s.contains(vip)),
+                None => true,
+            };
+            if here {
+                rows.push((i, n));
+            }
+        }
+    }
+    rows
+}
+
+/// Who forwards for an FHRP address a route names as its next hop.
+struct Owners {
+    devices: Vec<usize>,
+    how: String,
+    /// What-if: every group holding the address was left with no member.
+    none_left: bool,
 }
 
 // ------------------------------------------------------------ the source
@@ -1281,6 +1564,9 @@ struct Start {
     /// What-if: the source's layer-2 path to this device found no way past
     /// what is marked down.
     cut: Option<Cut>,
+    /// What-if: the device forwarded for the source's FHRP group, and no
+    /// member of the group is left.
+    gone: Option<String>,
 }
 
 /// Step 1: where the walk begins, and from what address.
@@ -1292,7 +1578,7 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
         let given: Option<IpAddr> = from.trim().parse().ok();
         let src = given.or_else(|| bx.host.parse().ok()).or_else(|| bx.addrs.first().map(|a| a.ip)).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
         let vrf = want_vrf.clone().or_else(|| given.and_then(|g| bx.addr_of(g)).map(|a| a.vrf.clone())).unwrap_or_else(|| "default".into());
-        return Ok((vec![Start { b, vrf, in_if: None, src, cut: None }], Source { starts: vec![bx.name.clone()], endpoint: None, how: format!("{} is a collected device.", bx.name), leg: Vec::new() }));
+        return Ok((vec![Start { b, vrf, in_if: None, src, cut: None, gone: None }], Source { starts: vec![bx.name.clone()], endpoint: None, how: format!("{} is a collected device.", bx.name), leg: Vec::new(), fhrp_read: Vec::new() }));
     }
     let Ok(src) = from.trim().parse::<IpAddr>() else {
         return Err(format!("\"{}\" is neither a collected device nor an IP address.", from.trim()));
@@ -1332,24 +1618,63 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
     }
     let src_mac = net.boxes.iter().find_map(|b| b.arp_for(src).map(|a| a.mac.clone()));
     let mut how = String::new();
-    // FHRP: the active router for the subnet's virtual address.
-    let subnet_vips: Vec<IpAddr> = gws.iter().flat_map(|(i, _, _)| net.boxes[*i].fhrp.iter().filter(|f| net.boxes[*i].addr_on_subnet(src).and_then(|a| a.subnet()).map(|n| n.contains(f.vip)).unwrap_or(false)).map(|f| f.vip)).collect();
-    if !subnet_vips.is_empty() {
-        let active: Vec<(usize, String, Option<String>)> = gws.iter().filter(|(i, _, _)| net.boxes[*i].fhrp.iter().any(|f| subnet_vips.contains(&f.vip) && f.active())).cloned().collect();
-        // What-if: with every active router marked down, the group's other
-        // members still up are taken to become active, as the protocol would
-        // make one of them; which one is not known, so each is followed.
-        let standby: Vec<(usize, String, Option<String>)> = gws.iter().filter(|(i, _, _)| !ctx.down.contains(i) && net.boxes[*i].fhrp.iter().any(|f| subnet_vips.contains(&f.vip))).cloned().collect();
-        if !active.is_empty() && active.iter().all(|(i, _, _)| ctx.down.contains(i)) && !standby.is_empty() {
-            let names = |g: &[(usize, String, Option<String>)]| g.iter().map(|(i, _, _)| net.boxes[*i].name.clone()).collect::<Vec<_>>().join(" and ");
-            how = format!("{} is the active FHRP router for {} and is marked down; {} of its group is taken to become active.", names(&active), subnet_vips[0], names(&standby));
-            ctx.warn(format!("What-if: {}, the active FHRP router for {}, is marked down; {} is taken to become active in its place.", names(&active), subnet_vips[0], names(&standby)));
-            gws = standby;
-        } else if !active.is_empty() {
-            how = format!("{} is the active FHRP router for {}.", active.iter().map(|(i, _, _)| net.boxes[*i].name.clone()).collect::<Vec<_>>().join(" and "), subnet_vips[0]);
-            gws = active;
+    // FHRP: who forwards for the virtual addresses on the source's subnet,
+    // group by group — an IPv6 group's link-local address by the
+    // interface it is on.
+    let mut fhrp_read: Vec<(String, String)> = Vec::new();
+    let mut gone: Vec<(usize, String)> = Vec::new();
+    let mut vips: Vec<IpAddr> = Vec::new();
+    // The rows those groups are read from, as (device, row index): only
+    // each gateway's own rows for the source's subnet or interface, as one
+    // link-local address can be several groups' on several interfaces.
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    for (i, _, iface) in &gws {
+        let b = &net.boxes[*i];
+        let subnet = b.addr_on_subnet(src).and_then(|a| a.subnet());
+        for (n, f) in b.fhrp.iter().enumerate() {
+            let on_subnet = !crate::model::link_local(f.vip) && subnet.as_ref().is_some_and(|s| s.contains(f.vip));
+            let on_iface = crate::model::link_local(f.vip) && f.vip.is_ipv6() == src.is_ipv6() && f.iface.as_deref().zip(iface.as_deref()).is_some_and(|(a, b)| key(a) == key(b));
+            if on_subnet || on_iface {
+                rows.push((*i, n));
+                if !vips.contains(&f.vip) {
+                    vips.push(f.vip);
+                }
+            }
+        }
+    }
+    if !vips.is_empty() {
+        let (mut chosen, mut live, mut hows): (Vec<usize>, Vec<usize>, Vec<String>) = Default::default();
+        for g in vips.iter().flat_map(|v| groups_of(net, *v, Some(&rows))) {
+            let Some(e) = ctx.elect(&g) else { continue };
+            if let Some(w) = e.warning {
+                ctx.warn(w);
+            }
+            for i in &e.read {
+                let f = g.members.iter().find(|(j, _)| j == i).map(|(_, f)| f.step.clone()).unwrap_or_default();
+                let r = (net.boxes[*i].name.clone(), f);
+                if !fhrp_read.contains(&r) {
+                    fhrp_read.push(r);
+                }
+            }
+            for o in &e.forwarders {
+                if e.none_left {
+                    gone.push((*o, format!("{} is where the path starts, and no member of the group of {} is left to forward for it.", net.boxes[*o].name, g.label())));
+                } else if !live.contains(o) {
+                    live.push(*o);
+                }
+                if !chosen.contains(o) {
+                    chosen.push(*o);
+                }
+            }
+            hows.push(e.how);
+        }
+        // A member still forwarding for another group is no dead end.
+        gone.retain(|(o, _)| !live.contains(o));
+        if chosen.is_empty() {
+            how = format!("The subnet has the FHRP address {}, and no collected device reported itself active for it.", vips[0]);
         } else {
-            how = format!("The subnet has the FHRP address {}, and no collected device reported itself active for it.", subnet_vips[0]);
+            gws.retain(|(i, _, _)| chosen.contains(i));
+            how = hows.join(" ");
         }
     }
     // Anycast, VARP, active-gateway, vPC: prefer where the MAC is learned
@@ -1387,8 +1712,8 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
             }
         }
     }
-    let starts = gws.iter().zip(cuts).map(|((b, vrf, iface), cut)| Start { b: *b, vrf: vrf.clone(), in_if: iface.clone(), src, cut }).collect();
-    Ok((starts, Source { starts: gws.iter().map(|(b, _, _)| net.boxes[*b].name.clone()).collect(), endpoint, how, leg }))
+    let starts = gws.iter().zip(cuts).map(|((b, vrf, iface), cut)| Start { b: *b, vrf: vrf.clone(), in_if: iface.clone(), src, cut, gone: gone.iter().find(|(g, _)| g == b).map(|(_, why)| why.clone()) }).collect();
+    Ok((starts, Source { starts: gws.iter().map(|(b, _, _)| net.boxes[*b].name.clone()).collect(), endpoint, how, leg, fhrp_read }))
 }
 
 /// Trace one direction.
@@ -1439,6 +1764,10 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
         Err(why) => return Trace::refused(req, None, why),
     };
     for s in starts {
+        if let Some(reason) = s.gone {
+            ctx.paths.push(Path { hops: vec![], ending: Ending::Dropped { at: net.boxes[s.b].name.clone(), reason } });
+            continue;
+        }
         if ctx.down.contains(&s.b) {
             ctx.paths.push(Path { hops: vec![], ending: Ending::Dropped { at: net.boxes[s.b].name.clone(), reason: format!("{} is where the path starts, and it is marked down.", net.boxes[s.b].name) } });
             continue;
