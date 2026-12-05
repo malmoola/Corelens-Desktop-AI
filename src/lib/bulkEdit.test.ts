@@ -331,6 +331,16 @@ describe('copy style, paste style', () => {
     expect(toDevice.data).toMatchObject({ style: { background: '#abcdef' }, labelStyle: { font: 'serif', size: 20, color: '#123456' } });
   });
 
+  it('maps the default text size of one kind to the default of the other, both ways', () => {
+    const plainNote = sampleStyle({ ...note('m'), data: { ...note('m').data, fontSize: 13 } } as TopoNode)!;
+    const { changed } = planPasteStyle([card('d')], plainNote, false, 'card');
+    expect(changed, 'a plain note has no text style to give a plain device').toEqual([]);
+    const sizedNote = { ...note('k'), data: { ...note('k').data, fontSize: 20 } } as TopoNode;
+    const plainDevice = sampleStyle(card('p'))!;
+    const back = planPasteStyle([sizedNote], plainDevice, false, 'card').changed[0]!;
+    expect((back.data as { fontSize: number }).fontSize, 'a device with no size gives a note its default').toBe(13);
+  });
+
   it('is a copy: changing what was pasted does not change the source', () => {
     const sample = sampleStyle(source)!;
     const pasted = planPasteStyle([card('b')], sample, false, 'card').changed[0]!;

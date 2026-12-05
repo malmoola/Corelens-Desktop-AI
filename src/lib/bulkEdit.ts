@@ -387,7 +387,10 @@ export function withStyle(n: TopoNode, sample: StyleSample, withSize: boolean, m
     } else if (sample.note) {
       const t: TextStyle = { ...(d.labelStyle ?? {}) };
       t.font = sample.note.font;
-      t.size = sample.note.fontSize ? clampSize(sample.note.fontSize, MIN_TEXT_SIZE, MAX_TEXT_SIZE) : undefined;
+      // A note at the size every note is made at has the default size,
+      // and gives a device's name its own default.
+      const size = sample.note.fontSize;
+      t.size = size && size !== NOTE_DEFAULT_SIZE ? clampSize(size, MIN_TEXT_SIZE, MAX_TEXT_SIZE) : undefined;
       t.color = sample.note.textColor;
       const labelStyle = tidyStyle(t);
       if (labelStyle) data.labelStyle = labelStyle;
@@ -404,7 +407,9 @@ export function withStyle(n: TopoNode, sample: StyleSample, withSize: boolean, m
     } else {
       const ls = sample.labelStyle;
       assign(data, { font: ls?.font, textColor: ls?.color }, ['font', 'textColor']);
-      data.fontSize = ls?.size ? clampSize(ls.size, NOTE_MIN_SIZE, NOTE_MAX_SIZE) : d.fontSize;
+      // A name with no size of its own gives a note the default, as the
+      // default note size gives a name its default.
+      data.fontSize = ls?.size ? clampSize(ls.size, NOTE_MIN_SIZE, NOTE_MAX_SIZE) : NOTE_DEFAULT_SIZE;
     }
     const keys = ['variant', 'fontSize', 'font', 'textColor', 'background', 'borderColor'] as const;
     if (keys.some((k) => data[k] !== d[k])) next = { ...n, data } as TopoNode;
