@@ -71,6 +71,8 @@ pub mod store;
 pub mod verify;
 pub mod wire;
 #[cfg(test)]
+mod live;
+#[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod sim_tests;
