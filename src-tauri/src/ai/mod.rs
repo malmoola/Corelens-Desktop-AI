@@ -62,8 +62,6 @@ const KEYS: &[&str] = &[
     "aiOpenAiBaseUrl",
     "aiOpenAiStyle",
     "aiOllamaBaseUrl",
-    "aiMaxToolCalls",
-    "aiToolOutputChars",
     transcript::RETENTION_SETTING,
     crate::mcp::audit::RETENTION_SETTING,
     crate::mcp::changes::TIMEOUT_SETTING,
@@ -325,7 +323,6 @@ fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool
 /// Ollama whatever provider is chosen; a workspace's switch never writes
 /// that choice, so it is made here, as the settings are read.
 fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool>, local_only: LocalOnly) -> AiSettings {
-    let num = |k: &str, d: usize, lo: usize, hi: usize| s.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).clamp(lo, hi);
     let days = |k: &str, d: i64| s.get(k).and_then(|v| v.parse::<i64>().ok()).filter(|v| [30, 90, 365].contains(v)).unwrap_or(d);
     let mut out = AiSettings {
         chat_enabled: s.get("aiChatEnabled").map(String::as_str) == Some("1"),
@@ -351,8 +348,9 @@ fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool
         snowflake_account: s.get("aiSnowflakeAccount").cloned().unwrap_or_default(),
         anthropic_workspace: s.get("aiAnthropicWorkspace").cloned().unwrap_or_default(),
         snowflake_library: s.get("aiSnowflakeLibrary").cloned().unwrap_or_default(),
-        max_tool_calls: num("aiMaxToolCalls", chat::DEFAULT_MAX_TOOL_CALLS, 1, 50),
-        tool_output_chars: num("aiToolOutputChars", chat::DEFAULT_TOOL_OUTPUT_CHARS, 2_000, 24_000),
+        // Fixed: no setting changes them, and one stored is not read.
+        max_tool_calls: chat::DEFAULT_MAX_TOOL_CALLS,
+        tool_output_chars: chat::DEFAULT_TOOL_OUTPUT_CHARS,
         chat_retention_days: days(transcript::RETENTION_SETTING, transcript::DEFAULT_RETENTION_DAYS),
         audit_retention_days: days(crate::mcp::audit::RETENTION_SETTING, crate::mcp::audit::DEFAULT_RETENTION_DAYS),
         proposal_timeout_minutes: s.get(crate::mcp::changes::TIMEOUT_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(crate::mcp::changes::DEFAULT_TIMEOUT_MIN).clamp(1, crate::mcp::changes::MAX_TIMEOUT_MIN),

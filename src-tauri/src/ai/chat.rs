@@ -5,8 +5,8 @@
 //!
 //! What a tool returns is cut to a length (head and tail kept, the middle
 //! said to be missing) before it is sent, and a turn may call at most so
-//! many tools ([`DEFAULT_MAX_TOOL_CALLS`]; the window offers no setting
-//! for it).
+//! many tools ([`DEFAULT_MAX_TOOL_CALLS`]). Both are fixed: no setting
+//! changes them.
 
 use serde::Serialize;
 use serde_json::{json, Value};
