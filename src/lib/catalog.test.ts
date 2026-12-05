@@ -51,6 +51,10 @@ const catalogs = (): readonly Catalog[] =>
     .sort()
     .map((f) => YAML.parse(readText(join(catalogDir, f))) as Catalog));
 
+// ntc-templates' index, read once for all the tests, which only read it.
+let loadedIndex: ReturnType<typeof loadIndex> | undefined;
+const ntcIndex = () => (loadedIndex ??= loadIndex(ntcDir));
+
 describe('the read-only allowlist (JavaScript side)', () => {
   it('agrees with the shared fixture that Rust and Python also run', () => {
     const cases = JSON.parse(readText(join(catalogDir, 'allowlist-cases.json'))) as { command: string; verdict: string }[];
@@ -69,7 +73,7 @@ describe('ntc-templates index matching, the way clitable does it', () => {
   });
 
   it('matches a platform regex and a command prefix, and stops at a word boundary', () => {
-    const index = loadIndex(ntcDir);
+    const index = ntcIndex();
     expect(matchIndex(index, 'cisco_ios', 'show version')?.template).toBe('cisco_ios_show_version.textfsm');
     expect(matchIndex(index, 'cisco_ios', 'sh ver')?.template).toBe('cisco_ios_show_version.textfsm');
     expect(matchIndex(index, 'hp_procurve', 'show system')?.template).toBe('hp_procurve_show_system.textfsm');
@@ -83,9 +87,12 @@ describe('ntc-templates index matching, the way clitable does it', () => {
 describe('every checked-in catalog', () => {
   const schema = JSON.parse(readText(join(catalogDir, 'schema.json')));
   const validate = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
-  const index = loadIndex(ntcDir);
+  const index = ntcIndex();
   // Read while the tests are collected, as the schema and the index are.
   catalogs();
+  // The platforms ntc-templates has captures for, longest name first, so
+  // that a template's name is matched to the most specific one.
+  const platforms = readdirSync(testsDir).sort((a, b) => b.length - a.length);
 
   it('fits resources/catalog/schema.json', () => {
     for (const c of catalogs()) {
@@ -145,7 +152,7 @@ describe('every checked-in catalog', () => {
         if (fromNtc) {
           const named = [cmd.parser, (cmd as { shadow?: string }).shadow ?? '', ...(cmd.also ?? [])].find((p) => p.startsWith('textfsm:')) ?? '';
           const name = named.slice('textfsm:'.length);
-          const platform = readdirSync(testsDir).sort((a, b) => b.length - a.length).find((p) => name.startsWith(p + '_'));
+          const platform = platforms.find((p) => name.startsWith(p + '_'));
           expect(platform, `${c.os} ${cmd.id}: ${name}`).toBeDefined();
           const dir = join(testsDir, platform!, name.slice(platform!.length + 1));
           const raws = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.raw')) : [];
