@@ -6,6 +6,9 @@ import { saveExport, slug } from '../lib/exports';
 import { ipc, isDesktop, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { legsOf, pagesFor, reportLegs } from '../lib/diagnosisOverlay';
+import { diagnosisMapSvg } from '../lib/diagnosisMap';
+import { allNodes } from '../lib/pages';
+import { artworkSummary } from '../lib/thirdPartyArt';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
 
@@ -179,7 +182,11 @@ export function DiagnosePanel() {
   };
   const exportPdf = async (r: DiagnoseReport) => {
     try {
-      await saveExport(`${slug(projectName)}-diagnosis-${r.id}.pdf`, await ipc.diagnoseExportPdf(r.id), 'application/pdf');
+      // The map page is drawn from the document and the report, whichever
+      // page is on screen and whether or not the report is on the map.
+      const st = useStore.getState();
+      const mapSvg = st.meta ? diagnosisMapSvg(st.doc, st.meta, r, { vendorSafe: st.exportVendorSafe }) : null;
+      await saveExport(`${slug(projectName)}-diagnosis-${r.id}.pdf`, await ipc.diagnoseExportPdf(r.id, mapSvg), 'application/pdf');
     } catch (e) {
       setProblem(String(e));
     }
@@ -426,6 +433,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       <div className="cv-diagnose-actions">
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-export-md" onClick={onExportMd}>{t('diagnose.exportMd')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-export-pdf" onClick={onExportPdf}>{t('diagnose.exportPdf')}</button>
+        <ExportVendorSafe />
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-explain" onClick={() => useStore.getState().askAi(null, explainPrompt(report))}>{t('diagnose.explain')}</button>
       </div>
       <MapControls report={report} />
@@ -604,6 +612,21 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       )}
       <p className="cv-help">{t('diagnose.playbooks', { list: report.playbooks.join(', ') })}</p>
     </div>
+  );
+}
+
+/** Vendor-safe for the PDF's map page, where the project has imported
+ *  stencils to leave out: the same choice as the Export menu's. */
+function ExportVendorSafe() {
+  const on = useStore((s) => s.exportVendorSafe);
+  const doc = useStore((s) => s.doc);
+  const art = useMemo(() => artworkSummary(allNodes(doc)).devices > 0, [doc]);
+  if (!art) return null;
+  return (
+    <label className="cv-check" title={t('diagnose.exportVendorSafeHint')}>
+      <input type="checkbox" data-field="diagnose-export-vendor-safe" checked={on} onChange={(e) => useStore.getState().setExportVendorSafe(e.target.checked)} />
+      {t('diagnose.exportVendorSafe')}
+    </label>
   );
 }
 

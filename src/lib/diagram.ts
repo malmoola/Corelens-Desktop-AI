@@ -58,6 +58,8 @@ import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../types/domain'
 import { stackLevels } from './drawOrder';
 import { foldsOf, worstStatus } from './bundles';
 import { t } from '../i18n';
+import { overlayColours, overlaySvg } from './diagnosisOverlay';
+import type { DiagnoseReport } from './ipc';
 
 /** Default node box, matching what the palette and samples create. */
 const NODE_W = 176;
@@ -127,6 +129,11 @@ export interface DiagramInput {
   /** Wrap each object in `<g data-node="id">`, for a page that lets
    *  them be clicked. Off for files, which have no use for it. */
   tagNodes?: boolean;
+  /** A diagnosis drawn over the page as the map draws it, with the rest
+   *  faded. Only when given: an export draws one only while it is shown on
+   *  the map, or for the map page of a diagnosis's own report. The report
+   *  is read, never written into the drawing's document. */
+  diagnosis?: DiagnoseReport | null;
 }
 
 function esc(s: string): string {
@@ -949,7 +956,8 @@ function renderInColour(input: DiagramInput): string {
   const draw = (n: TopoNode) => {
     const fill = fills.get(n.id);
     const on = fill ? labelInkOn(fill) : null;
-    return tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined));
+    const markup = tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined));
+    return drawn && n.type === 'device' && !litNodes.has(n.id) ? faded(markup) : markup;
   };
   const under = nodes
     .map((n, i) => ({ n, i }))
@@ -987,21 +995,49 @@ function renderInColour(input: DiagramInput): string {
     ? sceneOf(nodes, drawnEdges, laid, shapeOfExport as never, (n) => nameBlockHeight(n.data as DeviceNodeData))
     : undefined;
   const shifts = placeLabels(spots, scene);
+  // A diagnosis over the drawing: its own marks, and what it is about kept
+  // at full strength while every other device and link fades, as on the map.
+  const edgesById = new Map(edges.map((e) => [e.id, e]));
+  const overlay = input.diagnosis
+    ? overlaySvg(
+        input.diagnosis,
+        { nodes, edges },
+        {
+          box: (id) => {
+            const n = byId.get(id);
+            return n ? { x: n.position.x, y: n.position.y, ...sizeOf(n) } : undefined;
+          },
+          link: (id) => {
+            const e = edgesById.get(id);
+            return e ? (linkGeometry(e, byId, style, edges)?.path ?? null) : null;
+          },
+        },
+        overlayColours(sheet.ground),
+      )
+    : null;
+  const drawn = overlay && overlay.svg ? overlay : null;
+  const litNodes = new Set(drawn?.nodeIds ?? []);
+  const litEdges = new Set(drawn?.edgeIds ?? []);
+  const faded = (markup: string) => (markup ? `<g opacity="0.3">${markup}</g>` : markup);
+  // A folded line is lit when any link it stands for is.
+  const isLit = (e: TopoEdge) => (foldOf.get(e.id)?.members ?? [e.id]).some((m) => litEdges.has(m));
   const links = drawnEdges.map((e) =>
     edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id)),
   );
   const body =
     under.map(({ n }) => draw(n)).join('') +
-    links.map((l) => l.line).join('') +
+    links.map((l, i) => (drawn && !isLit(drawnEdges[i]!) ? faded(l.line) : l.line)).join('') +
     // What is written on the links: over every line, so that no other
     // link's line runs through a label, and under the devices and notes,
     // which is where the canvas has it (a note lying on a label covers it
     // there too).
-    links.map((l) => l.labels).join('') +
+    links.map((l, i) => (drawn && !isLit(drawnEdges[i]!) ? faded(l.labels) : l.labels)).join('') +
     nodes
       .filter((_, i) => !behind(i))
       .map(draw)
       .join('') +
+    // The diagnosis over the devices, as the map draws it.
+    (drawn?.svg ?? '') +
     // Ink over everything, as on the canvas.
     inkMarkup(input.ink ?? []);
 

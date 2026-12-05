@@ -1359,11 +1359,13 @@ pub fn diagnose_export_md(state: State<'_, AppState>, run_id: String) -> CmdResu
     Ok(corelens_diagnose::report::markdown(&name, &report))
 }
 
-/// A report as a PDF, for the page to save.
+/// A report as a PDF, for the page to save. `map_svg` is the page's
+/// drawing of the report on the map, built from the document and the
+/// report; where the page sends one it is the PDF's last page.
 #[tauri::command(async)]
-pub fn diagnose_export_pdf(state: State<'_, AppState>, run_id: String) -> CmdResult<Vec<u8>> {
+pub fn diagnose_export_pdf(state: State<'_, AppState>, run_id: String, map_svg: Option<String>) -> CmdResult<Vec<u8>> {
     let md = diagnose_export_md(state, run_id)?;
-    pdf::markdown_pdf(&md)
+    pdf::report_pdf(&md, map_svg.as_deref())
 }
 
 /// Proposes one step again (its proposal was denied or timed out).
