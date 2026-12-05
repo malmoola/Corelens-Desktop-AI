@@ -934,9 +934,11 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
     let (go, stop, got) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
     let (port, server) = held_server(go.clone(), got.clone(), stop.clone());
     turn_on_to(&state, port, "tcp", None);
-    // More than the connection holds while the server reads nothing.
+    // More than the connection holds while the server reads nothing. Windows
+    // buffers several megabytes on a loopback connection, far more than
+    // Linux, so the records add up to well beyond that.
     let pad = "x".repeat(60_000);
-    for n in 0..120 {
+    for n in 0..600 {
         ledger::note(&state, &Secrets::default(), Some(P), "note", "test", json!({ "n": n, "pad": pad })).unwrap();
     }
     std::thread::scope(|s| {

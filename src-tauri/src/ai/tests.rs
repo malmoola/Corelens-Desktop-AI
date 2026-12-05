@@ -1778,8 +1778,9 @@ async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends(
     use crate::mcp::local_only_tests::{open, two_workspaces};
     let t = two_workspaces();
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))]).await;
-    // The fake listens on loopback; 0.0.0.0 reaches it on this machine but
-    // is not an address of this computer as local only reads one.
+    // 0.0.0.0 is not an address of this computer as local only reads one,
+    // and reaches the fake on loopback where the system lets it be dialled
+    // (Windows does not): a call let through by mistake would be seen there.
     let remote = fake.base.replace("127.0.0.1", "0.0.0.0");
     let pairs = [("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", remote.as_str())];
     settle(&t.state, &pairs, true);
@@ -1791,7 +1792,10 @@ async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends(
         assert!(refused.is_err(), "p1's facts with {later:?} open: {refused:?}");
     }
     assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
-    // In B, B's own facts go.
+    // In B, B's own facts go: local only does not hold them back from an
+    // Ollama off this computer, and they reach one, dialled on loopback.
+    assert_eq!(super::not_local(&super::current_for(&t.state, "p2"), "ollama"), None, "B's facts are not held to A's local only");
+    settle(&t.state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
     let got = super::grounded::complete(&t.state, "p2", "report_summary", &two_facts(), "Summarise.", &[]).await;
     assert!(got.is_ok(), "{got:?}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1);
