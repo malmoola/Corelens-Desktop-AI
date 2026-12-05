@@ -1218,12 +1218,14 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let app2 = app.clone();
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Started { run_id: run_id.clone(), targets: targets.len() });
     let plan = RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id.clone(), project_id: project_id.clone(), token, progress, login: crate::device_ledger::login(&state, Some(&project_id), input.credential_id.as_deref()) };
+    let (finished_project, finished_run) = (project_id.clone(), run_id.clone());
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let _ticket = ticket;
         let state = app2.state::<AppState>();
         let send = |ev: CollectionEvent| crate::commands::emit_in(&app2, epoch, "corelens://collection", &ev);
         run_collection(plan, &state, &send).await;
+        crate::intent::run_finished(&app2, &state, epoch, &finished_project, &finished_run);
     });
     Ok(run_id)
 }
@@ -1357,7 +1359,9 @@ pub async fn import_captures(app: AppHandle, state: State<'_, AppState>, project
     let conn = state.db.lock().map_err(db_err)?;
     cdb::finish_run(&conn, &run_id, "finished").map_err(db_err)?;
     cdb::prune_raw(&conn, &project_id, cdb::RAW_KEPT_RUNS).map_err(db_err)?;
+    drop(conn);
     crate::commands::emit_in(&app, epoch, "corelens://collection", &CollectionEvent::Finished { run_id: run_id.clone(), devices: imported, failed: 0, cancelled: false, not_visited: 0, device_limit: None });
+    crate::intent::run_finished(&app, &state, epoch, &project_id, &run_id);
     Ok(run_id)
 }
 
@@ -1758,6 +1762,7 @@ mod tests {
             open_workspace: Mutex::new(None),
             ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
             licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
         };
         let step = corelens_catalog::Step { id: "show_running_config".into(), cmd: "show running-config".into(), gate: "always".into(), because: vec![], parser: "raw".into(), feeds: vec!["raw_config".into()], weight: corelens_catalog::Weight::Heavy, timeout: 60, verified: corelens_catalog::Verified::Docs, context: None, scope: None };
         let raw = "hostname SW1\nusername admin privilege 15 secret 0 not-a-real-password\nsnmp-server community fake-community-string RO\n";
@@ -2168,6 +2173,7 @@ mod tests {
             open_workspace: Mutex::new(None),
             ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
             licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
         }
     }
 
@@ -2368,7 +2374,7 @@ fn down_links(args: &Value) -> CmdResult<Vec<corelens_path::walk::DownLink>> {
 /// Every device and interface a request marks down is one the run holds.
 /// One it does not is refused, naming those it could have meant, so a
 /// misspelt name is never traced as if nothing were down.
-fn known_down(net: &corelens_path::Net, run_id: &str, request: &corelens_path::Request) -> CmdResult<()> {
+pub(crate) fn known_down(net: &corelens_path::Net, run_id: &str, request: &corelens_path::Request) -> CmdResult<()> {
     let device = |asked: &str| -> CmdResult<usize> {
         net.find_box(asked).ok_or_else(|| {
             let names: Vec<String> = net.boxes.iter().map(|b| b.name.clone()).collect();

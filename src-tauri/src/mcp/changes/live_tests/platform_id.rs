@@ -2,7 +2,8 @@
 //! change pipeline has a procedure for. A text that merely holds "cisco"
 //! or "ios" somewhere (IOS XR, a small-business switch, a `BIOS` line)
 //! was taken for IOS, and was sent IOS's copy to flash and `configure
-//! terminal`.
+//! terminal`. IOS XR now has a procedure of its own, and is driven with
+//! that one.
 
 use super::*;
 
@@ -39,10 +40,19 @@ fn assert_refused_untouched(banner: &str, names: &str, p: &Proposed) {
     assert_eq!(&lab.dev.running(), before);
 }
 
+// The IOS fake answering with XR's banner is driven as XR: never with
+// IOS's copy to flash or `configure terminal`. It does not answer XR's
+// reads, so nothing is written to it at all.
 #[tokio::test(flavor = "multi_thread")]
-async fn ios_xr_is_refused_at_proposal_with_its_name_and_nothing_is_read_or_sent() {
+async fn ios_xr_is_driven_with_the_xr_procedure_never_with_ios_s() {
     let banner = "Cisco IOS XR Software, Version 7.5.2\r\nCopyright (c) 2013-2022 by Cisco Systems, Inc.\r\n\r\nBuild Information:\r\n Built By     : fixture\r\n";
-    assert_refused_untouched(banner, "IOS XR", &propose_against(banner).await);
+    let Proposed { outcome, asked, shown, before, lab } = propose_against(banner).await;
+    assert!(shown > 0, "proposed as XR: {}", outcome.text);
+    let c = lab.shown.lock().unwrap()[0].clone();
+    assert_eq!(c.targets[0].platform, Platform::CiscoIosXr);
+    assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("copy ") || a.contains("LAB-PORT")), "{asked:?}");
+    assert!(asked.iter().any(|a| a == "show configuration sessions"), "XR's own read: {asked:?}");
+    assert_eq!(lab.dev.running(), before);
 }
 
 // The small-business banner is reconstructed from Cisco's documentation of

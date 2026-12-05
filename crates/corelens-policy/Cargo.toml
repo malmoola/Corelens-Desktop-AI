@@ -1,0 +1,25 @@
+[package]
+name = "corelens-policy"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "A firewall's policy read into one model whatever the vendor: rules with where each was read from, the objects they name resolved or listed as not resolved, NAT, and the vendor's implicit behaviour as concepts; what of it has no form on another vendor, said rule by rule. Pure: no SQLite, no Tauri, no network, and nothing is sent to a device."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+# Object resolution, per-vendor service names and the box a device's rows make.
+corelens-path = { path = "../corelens-path" }
+corelens-topology = { path = "../corelens-topology" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# A row's hash, the one its evidence handle names it by.
+sha2 = "0.10"
+
+[dev-dependencies]
+# The simulated firewalls read as a collection run reads them.
+corelens-catalog = { path = "../corelens-catalog" }
+corelens-collect = { path = "../corelens-collect" }
+corelens-sim = { path = "../corelens-sim" }

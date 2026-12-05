@@ -1335,7 +1335,16 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
     let subnet_vips: Vec<IpAddr> = gws.iter().flat_map(|(i, _, _)| net.boxes[*i].fhrp.iter().filter(|f| net.boxes[*i].addr_on_subnet(src).and_then(|a| a.subnet()).map(|n| n.contains(f.vip)).unwrap_or(false)).map(|f| f.vip)).collect();
     if !subnet_vips.is_empty() {
         let active: Vec<(usize, String, Option<String>)> = gws.iter().filter(|(i, _, _)| net.boxes[*i].fhrp.iter().any(|f| subnet_vips.contains(&f.vip) && f.active())).cloned().collect();
-        if !active.is_empty() {
+        // What-if: with every active router marked down, the group's other
+        // members still up are taken to become active, as the protocol would
+        // make one of them; which one is not known, so each is followed.
+        let standby: Vec<(usize, String, Option<String>)> = gws.iter().filter(|(i, _, _)| !ctx.down.contains(i) && net.boxes[*i].fhrp.iter().any(|f| subnet_vips.contains(&f.vip))).cloned().collect();
+        if !active.is_empty() && active.iter().all(|(i, _, _)| ctx.down.contains(i)) && !standby.is_empty() {
+            let names = |g: &[(usize, String, Option<String>)]| g.iter().map(|(i, _, _)| net.boxes[*i].name.clone()).collect::<Vec<_>>().join(" and ");
+            how = format!("{} is the active FHRP router for {} and is marked down; {} of its group is taken to become active.", names(&active), subnet_vips[0], names(&standby));
+            ctx.warn(format!("What-if: {}, the active FHRP router for {}, is marked down; {} is taken to become active in its place.", names(&active), subnet_vips[0], names(&standby)));
+            gws = standby;
+        } else if !active.is_empty() {
             how = format!("{} is the active FHRP router for {}.", active.iter().map(|(i, _, _)| net.boxes[*i].name.clone()).collect::<Vec<_>>().join(" and "), subnet_vips[0]);
             gws = active;
         } else {

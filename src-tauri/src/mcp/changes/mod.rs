@@ -58,6 +58,7 @@ pub mod diff;
 pub mod impact_source;
 pub mod objects;
 pub mod platform;
+pub mod record;
 pub mod risk;
 pub mod rollback;
 pub mod safety;
@@ -312,6 +313,10 @@ pub struct Change {
     /// The change and device a rollback or a keep is about.
     #[serde(default)]
     pub parent: Option<rollback::Parent>,
+    /// The ticket, class and window the change board asks for. Never read
+    /// by anything that approves.
+    #[serde(default)]
+    pub request: record::Request,
 }
 
 impl Target {
@@ -375,6 +380,17 @@ fn not_held(state: &AppState, device: &str, address: &str, except: Option<&str>)
 /// configuration the device starts with. Read only; nothing where the
 /// platform has no such read or the answer says neither.
 async fn confirm_waiting(cli: &mut Cli<'_, '_>, platform: Platform) -> Option<String> {
+    // An IOS XR trial commit belongs to the configuration session that made
+    // it, and its commit list does not say one waits: a session open
+    // beside the push, or a list that cannot be read, is taken as one.
+    if platform == Platform::CiscoIosXr {
+        let listed = cli.run(platform::XR_SESSIONS).await.map_err(|e| format!("`{}` could not be read ({e})", platform::XR_SESSIONS)).and_then(|out| platform::xr_sessions(&out));
+        return match listed {
+            Ok(0) => None,
+            Ok(n) => Some(format!("`{}` lists {n} configuration session(s) open on the device, and a trial commit made in one waits until that session confirms it or leaves", platform::XR_SESSIONS)),
+            Err(why) => Some(format!("whether a trial commit waits in another configuration session could not be told: {why}")),
+        };
+    }
     let command = platform.timer_status_command()?;
     let out = cli.run(command).await.ok()?;
     (platform::timer_pending(platform, &out) == Some(true)).then(|| format!("`{command}` shows a change waiting on the device's confirm timer that no change in Corelens's record is waiting on"))
@@ -426,6 +442,10 @@ pub struct ChangeHub {
     /// application closes; without it those questions are answered from the
     /// record, which says when it cannot tell.
     before: Mutex<Vec<((String, u32), String)>>,
+    /// What the engineer set or confirmed in the dialog for the ticket,
+    /// class and window of a change, taken by the proposal when it is
+    /// approved. They are read by nothing that approves.
+    requests: Mutex<HashMap<String, record::Edit>>,
     /// The devices a timer read-back was asked for, by change and `seq`,
     /// newest last: what a test asks of the branches that ask for one.
     #[cfg(test)]
@@ -463,6 +483,16 @@ impl Drop for Pushing<'_> {
 }
 
 impl ChangeHub {
+    fn edit_request(&self, id: &str, edit: record::Edit) {
+        if let Ok(mut r) = self.requests.lock() {
+            r.insert(id.to_string(), edit);
+        }
+    }
+
+    fn take_request(&self, id: &str) -> Option<record::Edit> {
+        self.requests.lock().ok().and_then(|mut r| r.remove(id))
+    }
+
     fn keep_before(&self, id: &str, seq: u32, running: String) {
         if let Ok(mut kept) = self.before.lock() {
             kept.retain(|(k, _)| !(k.0 == id && k.1 == seq));
@@ -626,7 +656,7 @@ fn note_logged(host: &Host<'_>, c: &Change, kind: &str, actor: &str, body: Value
 /// approved with their name typed.
 fn note_decision(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) -> Result<(), String> {
     let denied: Vec<u32> = c.targets.iter().map(|t| t.seq).filter(|s| !approved.contains(s)).collect();
-    let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note });
+    let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note, "request": c.request });
     let actor = if c.decided_by == "operator" {
         body["osAccount"] = json!(ledger::os_account());
         ledger::ENGINEER
@@ -677,10 +707,11 @@ fn shown(c: &Change) -> Value {
                 "mechanism": t.mechanism,
                 "alsoUndoes": diff::render(&t.also_undoes),
                 "blastRadius": t.blast_radius,
+                "configBeforeSha256": record::read_sha256(&t.snapshot),
             })
         })
         .collect();
-    json!({ "kind": c.kind, "parent": c.parent, "reason": c.reason, "deadlineMs": c.deadline_ms, "targets": targets })
+    json!({ "kind": c.kind, "parent": c.parent, "reason": c.reason, "deadlineMs": c.deadline_ms, "request": c.request, "targets": targets })
 }
 
 /// Where one device of a change ended, as the ledger keeps it.
@@ -850,6 +881,12 @@ struct ProposeArgs {
     batch: Option<Vec<BatchItem>>,
     #[serde(default)]
     flows: Vec<FlowArg>,
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    change_type: Option<String>,
+    #[serde(default)]
+    window: Option<String>,
 }
 
 /// A flow of interest the proposal names: from a device or an address to
@@ -908,6 +945,11 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if saves {
                 return Err(format!("`{}` saves the configuration; saving is its own approval: call propose_save_config after the change.", line.trim()));
             }
+            if platform == Platform::AristaEos {
+                if let Some(why) = platform::eos::refused_line(line) {
+                    return Err(why);
+                }
+            }
             // The first word, however it is parted from the next: a tab
             // after it is as good as a space to the device.
             if l.split_whitespace().next() == Some("do") && l.split_whitespace().count() > 1 {
@@ -918,6 +960,20 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             // commands: those are the procedure's own, or none of a change's.
             if platform == Platform::PanOs && matches!(l.split_whitespace().next(), Some("run" | "load" | "revert" | "save" | "request" | "validate")) {
                 return Err(format!("`{}` is not a configuration line: on PAN-OS a change proposes only the lines typed into the candidate (set, delete, and the like); loading, reverting, saving and committing the candidate are Corelens's own procedure, and operational commands are none of a change's.", line.trim()));
+            }
+            if let Some(verb) = exec_verb(platform, &l) {
+                return Err(format!("`{}` is not a configuration line: {verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config).", show::shown(line.trim())));
+            }
+            if platform == Platform::CiscoAsa {
+                if let Some(why) = diff::asa_unmodelled(line) {
+                    return Err(format!("`{}` was refused: {why}.", show::shown(line.trim())));
+                }
+                // The device printed this value only as its mask: typed, the
+                // line would set the secret to the mask itself, while the
+                // dialog shows it redacted and the read afterwards matches it.
+                if diff::masked(line) {
+                    return Err(format!("`{}` was refused: it holds {}, which the ASA prints in place of a secret it keeps; typed, it would set the secret to those asterisks. Give the value itself, or leave the line out.", show::shown(line.trim()), diff::ASA_MASK));
+                }
             }
             out.push(line.to_string());
         }
@@ -934,6 +990,46 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
         return Err(format!("{} lines is more than one proposal takes (200); split it.", out.len()));
     }
     Ok(out)
+}
+
+/// The privileged commands a platform runs as they are from configuration
+/// mode, as the first word of a line (`l`, lower case) may abbreviate them:
+/// copying, saving or loading a configuration, deleting or renaming a file,
+/// reloading, and running commands on another unit. ASA, EOS and NX-OS take
+/// them there without `do`, and AOS-CX takes some. IOS refuses them in
+/// configuration mode, where a proposal of one is held back by its risk
+/// instead. Each needs at least the letters that tell it from the
+/// configuration commands beginning the same way.
+fn exec_verb(platform: Platform, l: &str) -> Option<&'static str> {
+    if !matches!(platform, Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoAsa) {
+        return None;
+    }
+    let mut words = l.split_whitespace();
+    let first = words.next()?;
+    const VERBS: [(&str, usize); 14] = [
+        ("copy", 3),
+        ("write", 2),
+        ("configure", 4),
+        ("delete", 3),
+        ("erase", 3),
+        ("format", 4),
+        ("rename", 3),
+        ("reload", 3),
+        ("more", 3),
+        ("mkdir", 2),
+        ("rmdir", 2),
+        ("fsck", 3),
+        ("cd", 2),
+        ("dir", 3),
+    ];
+    if let Some((verb, _)) = VERBS.iter().find(|(verb, least)| first.len() >= *least && verb.starts_with(first)) {
+        return Some(verb);
+    }
+    // `failover exec` and `cluster exec` run a command on another unit.
+    if matches!(first, "failover" | "cluster") && words.next().is_some_and(|w| w.len() >= 2 && "exec".starts_with(w)) {
+        return Some(if first == "failover" { "failover exec" } else { "cluster exec" });
+    }
+    None
 }
 
 /// A device ready to be worked on: logged in, privileged, identified,
@@ -1029,6 +1125,19 @@ async fn open_session_as<'h>(host: &Host<'h>, project_id: &str, target: &str, pu
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = dev.enable(enable.as_ref()).await;
     }
+    // An ASA is changed only in single-context mode and never as the
+    // standby of a failover pair: both read in every session, before
+    // anything else is sent.
+    if platform == Platform::CiscoAsa {
+        let mut said = Vec::new();
+        for command in platform::asa::STANDING {
+            said.push(dev.run(command).await.unwrap_or_default());
+        }
+        if let Some(why) = platform::asa::refusal(&said[0], &said[1]) {
+            dev.close().await;
+            return Err(format!("{} ({address}) is not changed by Corelens: {why}. Nothing else was sent to it.", device.label()));
+        }
+    }
     // PAN-OS prints its configuration as `set` lines in this session, the
     // form its comparisons and the record read: a setting of the session,
     // not of the device.
@@ -1111,9 +1220,22 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         h.command = shown_line(&commands, &shown_commands, &h.command, secrets);
         h.risk = gate_line(&h.risk, secrets);
     }
+    let mut rollback_note = String::new();
     let (predicted, predicted_is_model) = if s.platform.cisco_like() {
+        let dialect = s.platform.dialect();
         let before = diff::parse(&running);
-        let after = diff::apply(&before, &commands);
+        let after = diff::apply_in(dialect, &before, &commands);
+        // On ASA a change whose reverse could not put an access list back
+        // in its order is not proposed: it could only be rolled back out
+        // of order. A reverse line holding a value the device shows as
+        // `*****` cannot be typed, and the card says so before approval.
+        if dialect == diff::Dialect::Asa {
+            let back = diff::reverse_in(dialect, &before, &after).map_err(|why| format!("The change for {} cannot be proposed: {why}. Propose the entries so that each keeps its place, or change the list by hand.", s.label))?;
+            let by_hand: Vec<String> = back.iter().filter(|l| diff::masked(l)).map(|l| gate_line(l.trim(), secrets)).collect();
+            if !by_hand.is_empty() {
+                rollback_note = format!(" Taking it back would mean typing {}, a value the ASA shows only as *****: that line is never typed, so a rollback of this change by its reverse lines is not offered and the value has to be restored by hand.", by_hand.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", "));
+            }
+        }
         (diff::tree_diff(&before, &after), true)
     } else {
         (commands.iter().map(|c| DiffLine { mark: "+".into(), text: c.clone() }).collect(), false)
@@ -1172,7 +1294,7 @@ async fn plan_target(host: &Host<'_>, project_id: &str, id: &str, seq: u32, item
         assessment,
         predicted,
         predicted_is_model,
-        rollback_plan: safety::sentence_for(s.platform, timer.as_ref(), &running),
+        rollback_plan: format!("{}{rollback_note}", safety::sentence_for(s.platform, timer.as_ref(), &running)),
         status: TargetStatus::Pending,
         message: String::new(),
         checkpoint: None,
@@ -1315,6 +1437,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
     if args.flows.len() > 10 {
         return Err("propose_config_change: name at most 10 flows.".into());
     }
+    let asked = record::Request::as_proposed(args.ticket.as_deref(), args.change_type.as_deref(), args.window.as_deref()).map_err(|e| format!("propose_config_change: {e}"))?;
     if args.flows.iter().any(|f| f.from.trim().is_empty() || f.to.trim().is_empty() || f.from.len() > 255 || f.to.len() > 255) {
         return Err("propose_config_change: each flow needs from and to, a device or an address, each at most 255 characters.".into());
     }
@@ -1352,6 +1475,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
     let mut lines = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let (target, running, typed) = plan_target(host, project_id, &id, i as u32, item, &radius, &secrets).await?;
+        record::keep_fingerprint(host.state, project_id, &id, target.seq, &running);
         hub.keep_before(&id, target.seq, running);
         targets.push(target);
         lines.push(typed);
@@ -1375,6 +1499,7 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
         note: String::new(),
         targets,
         parent: None,
+        request: asked.gated(&secrets),
     };
     crate::applog::info("change", &format!("change {} proposed by {} for {} device(s); waiting for a decision", change.id, change.source, change.targets.len()));
     note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
@@ -1395,6 +1520,9 @@ async fn propose_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw
             return Ok(summary(&change));
         }
         Decision::Approve { seqs, typed } => {
+            if let Some(edit) = hub.take_request(&change.id) {
+                change.request = change.request.edited(&edit, &secrets);
+            }
             // Nothing reaches a device before its decision is recorded.
             if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
                 refuse_unrecorded(host, &mut change, &seqs, &e);
@@ -1454,7 +1582,11 @@ fn refuse_unrecorded(host: &Host<'_>, change: &mut Change, approved: &[u32], why
 
 /// Where a change ended, as the ledger keeps it.
 fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
-    let targets: Vec<Value> = c.targets.iter().map(|t| json!({ "seq": t.seq, "status": t.status })).collect();
+    let targets: Vec<Value> = c
+        .targets
+        .iter()
+        .map(|t| json!({ "seq": t.seq, "device": t.device, "status": t.status, "message": t.message, "actualDiff": diff::render(&t.actual), "configAfterSha256": record::read_sha256(&t.after), "confirmByMs": t.confirm_by_ms }))
+        .collect();
     note_logged(host, c, "change.finished", ledger::CORELENS, json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }), secrets);
     sign_ledger(host, c, "final state");
 }
@@ -1558,7 +1690,11 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     if let Some(said) = waiting {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
-        t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets));
+        t.message = if platform == Platform::CiscoIosXr {
+            format!("Nothing was changed: {}. Only reads were sent; propose it again once no other configuration session is open on the device.", gate(&said, secrets))
+        } else {
+            format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets))
+        };
         return false;
     }
     // The baseline: every planned check, read in this session right before
@@ -1632,7 +1768,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     // line that starts its timer, so never later than the device's own.
     let minutes = change.targets[i].timer.as_ref().map(|t| t.minutes);
     let deadline = minutes.map(|m| now_ms() + deadline_after_ms(host.state, m));
-    let pushed = platform::push(&mut cli, platform, &checkpoint, &change.id, &commands, minutes, &admin).await;
+    let pushed = platform::push(&mut cli, platform, &mut checkpoint, &change.id, &commands, minutes, &admin, &before).await;
     match pushed {
         // A timer someone else started while the checks were read: nothing
         // of this change was typed, and nothing is confirmed, which would
@@ -1653,6 +1789,16 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             t.status = TargetStatus::PushFailed;
             t.message = format!("Nothing was changed: {}.", gate(&failed.why, secrets));
             crate::applog::warn("change", &format!("change {} on device {}: not pushed", change.id, i + 1));
+            return false;
+        }
+        // EOS: another session left open, or the sessions not read; no
+        // session was opened.
+        Err(failed) if failed.why.starts_with(platform::eos::LEFT_OPEN) || failed.why.starts_with(platform::eos::UNREAD) => {
+            let t = &mut change.targets[i];
+            t.push.extend(gate_exchanges(failed.transcript, secrets));
+            t.status = TargetStatus::PushFailed;
+            t.message = format!("Nothing was changed: {}.", gate(&failed.why, secrets));
+            crate::applog::warn("change", &format!("change {} on device {}: no configuration session opened, not pushed", change.id, i + 1));
             return false;
         }
         // The commit got no answer: it may still be running on the device
@@ -1676,6 +1822,8 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
         }
         Ok(ex) => {
             change.targets[i].push.extend(gate_exchanges(ex, secrets));
+            // What the push learnt of its own commit, on IOS XR.
+            change.targets[i].checkpoint = Some(checkpoint.clone());
         }
     }
     // When the device says the revert timer this push started was started:
@@ -1688,7 +1836,7 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
-    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
+    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } | Checkpoint::EosSession { .. } | Checkpoint::XrCommit { .. } = checkpoint {
         change.targets[i].confirm_by_ms = deadline;
     }
     change.targets[i].message = "Verifying…".into();
@@ -1713,8 +1861,14 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
     let mut took = None;
     if platform.cisco_like() {
         let ran = now_ms();
-        took = Some(match diff::took_effect(&diff::parse(&after_raw), &commands) {
-            Ok(()) => (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.", commands.len()) }, ran),
+        took = Some(match diff::took_effect_in(platform.dialect(), &diff::parse(&before), &diff::parse(&after_raw), &commands) {
+            Ok(()) => {
+                // A value the ASA prints as `*****` is there, but what it
+                // was set to cannot be read back: said, not claimed.
+                let masked = if platform == Platform::CiscoAsa { commands.iter().filter(|l| sets_masked(&before, l)).count() } else { 0 };
+                let unread = if masked > 0 { format!(" {masked} of them set a value the ASA shows only as *****: the setting is there, but its value cannot be read back.") } else { String::new() };
+                (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.{unread}", commands.len()) }, ran)
+            }
             Err(missing) => {
                 let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
                 (Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }, ran)
@@ -1821,7 +1975,13 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
             None => None,
         };
         change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
-        let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+        // IOS XR's trial waits in this very session, which has not left
+        // configuration mode: it waits as long as its commit is still the
+        // newest, which is all the list can say.
+        let pending = match platform {
+            Platform::CiscoIosXr => status.as_deref().and_then(|o| platform::xr_trial_newest(&checkpoint, o)),
+            _ => status.as_deref().and_then(|o| platform::timer_pending(platform, o)),
+        };
         let ours = status.as_deref().filter(|_| pending == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &change.id));
         let in_time = change.targets[i].confirm_by_ms.is_some_and(|by| now_ms() < by - safety::MARGIN_MS);
         if !(pending == Some(true) && ours == Some(true) && in_time) {
@@ -1876,6 +2036,12 @@ async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: 
 /// it: the frozen deadline by Corelens's clock.
 fn timer_runs(t: &Target, at: i64) -> String {
     let minutes = t.timer.as_ref().map(|x| format!("{}-minute ", x.minutes)).unwrap_or_default();
+    if t.platform == Platform::CiscoIosXr {
+        return format!(
+            "Corelens leaves the session that made the commit without confirming it, and the device puts the configuration from before the commit back by itself when that session ends, or at the latest when its {minutes}timer runs out, due at {} by Corelens's clock; Corelens reads it back then. On IOS XR a commit waiting to be confirmed belongs to the session that made it, so the change cannot be kept from another.",
+            when(at)
+        );
+    }
     format!(
         "Unless the change is kept first, the device puts the configuration from before the push back by itself when its {minutes}timer runs out, due at {} by Corelens's clock, and Corelens reads it back then. Rolling back now and keeping the change are each proposed for your approval.",
         when(at)
@@ -1975,6 +2141,7 @@ fn confirmed_by(platform: Platform, status: Option<&str>, secrets: &redact::Secr
 /// A line the device refused during a push. What this session typed
 /// before it comes out again, and nothing else: Junos and FortiOS have
 /// already discarded this session's candidate or transaction in the push,
+/// and EOS has aborted its configuration session,
 /// and on the Cisco-style platforms the lines typed before the refusal are
 /// taken out by their reverse, worked out from those lines alone. The copy
 /// kept before the push is never restored for this, since restoring it
@@ -2001,6 +2168,10 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     } else {
         None
     };
+    // A value ASA prints as `*****` reads the same whatever it was set to:
+    // a line typed before the refusal that set one may have changed it, and
+    // the configuration read cannot say whether it did.
+    let hidden: Vec<&String> = if platform == Platform::CiscoAsa { entered.iter().filter(|l| sets_masked(before, l)).collect() } else { Vec::new() };
     let t = &mut change.targets[i];
     if let Some(left) = left.filter(|l| !matches!(l, Ok(false))) {
         t.status = TargetStatus::RollbackFailed;
@@ -2008,6 +2179,13 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
             Ok(_) => format!("A line was refused ({why}) and nothing was committed, but `{}` still lists {} with pending changes after `{}`: lines this session typed may still be in the candidate configuration, where the next commit on the device would commit them. Check the candidate on the device.", platform::PANOS_PENDING, admin.name, admin.revert()),
             Err(e) => format!("A line was refused ({why}) and nothing was committed, but whether the lines this session typed were reverted from the candidate configuration could not be read ({}). Check the candidate on the device.", gate(&e, secrets)),
         };
+    } else if !hidden.is_empty() && now.is_ok() {
+        back = false;
+        t.status = TargetStatus::RollbackFailed;
+        t.message = format!(
+            "A line was refused ({why}). Before it, {} set a value the ASA shows only as *****, so whether it is still changed cannot be read, and its reverse would type the mask itself. Nothing was taken out; restore that value by hand.",
+            hidden.iter().map(|l| format!("`{}`", gate_line(l.trim(), secrets))).collect::<Vec<_>>().join(", ")
+        );
     } else if let Err(e) = &now {
         t.status = TargetStatus::RollbackFailed;
         t.message = format!(
@@ -2020,13 +2198,22 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
     } else if back {
         t.status = TargetStatus::PushFailed;
         t.message = format!("A line was refused and nothing was left changed: {why}");
-    } else if platform.cisco_like() {
+    } else if platform.reverses_lines() {
         let parsed = diff::parse(before);
-        let reverse = diff::reverse(&parsed, &diff::apply(&parsed, &entered));
-        if reverse.is_empty() {
+        let dialect = platform.dialect();
+        let reverse = diff::reverse_in(dialect, &parsed, &diff::apply_in(dialect, &parsed, &entered));
+        let reverse = match reverse {
+            Ok(r) if r.iter().any(|l| diff::masked(l)) => Err("its reverse holds a value the device shows only as *****, which is never typed".to_string()),
+            r => r,
+        };
+        if let Err(not) = &reverse {
+            t.status = TargetStatus::RollbackFailed;
+            t.message = format!("A line was refused ({why}), and the lines typed before it cannot be taken out line by line: {not}. Nothing was taken out; check the device by hand.");
+        } else if reverse.as_ref().is_ok_and(Vec::is_empty) {
             t.status = TargetStatus::RollbackFailed;
             t.message = format!("A line was refused ({why}), and the running configuration differs from before the push in a way the lines typed before it do not account for. Nothing was taken out; check the device by hand.");
         } else {
+            let reverse = reverse.unwrap_or_default();
             match platform::type_lines(cli, &reverse).await {
                 Ok(ex) => {
                     t.rollback.extend(gate_exchanges(ex, secrets));
@@ -2072,6 +2259,21 @@ async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Chang
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
+}
+
+/// Whether `line`, typed on an ASA whose configuration was `before`, sets
+/// a value the device prints as `*****`: the setting it changes is shown
+/// masked, before or after.
+pub(super) fn sets_masked(before: &str, line: &str) -> bool {
+    let typed = line.trim().strip_prefix("no ").unwrap_or(line.trim());
+    let words: Vec<&str> = typed.split_whitespace().collect();
+    let secret = |w: &str| ["pre-shared-key", "key", "password", "ldap-login-password", "secret"].contains(&w.to_ascii_lowercase().as_str());
+    diff::masked(typed)
+        || words.iter().any(|w| secret(w))
+        || before.lines().any(|l| {
+            let held: Vec<&str> = l.split_whitespace().collect();
+            held.iter().position(|w| w.contains(diff::ASA_MASK)).is_some_and(|at| at > 0 && words.len() >= at && words[..at].iter().zip(&held[..at]).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        })
 }
 
 /// An allowance of the timer's, as a time limit.
@@ -2207,6 +2409,7 @@ pub(crate) enum Reading {
 fn rollback_hint(platform: Platform) -> &'static str {
     match platform {
         Platform::Junos => "Nothing is rolled back unless you approve a rollback, which loads the configuration from before the commit Corelens made, found by its comment in the commit log, only where no other commit came after it, and shows what committing it would change first.",
+        Platform::CiscoIosXr => "Nothing is rolled back unless you approve a rollback, which goes back to before the commit the change made by loading its rollback changes under configure exclusive and committing them, only where no other commit came after it, and reads the device's preview of it first.",
         _ => "Nothing is rolled back unless you approve a rollback, which names the one way it is done; where the device would restore its copy whole, its preview is read first and nothing is restored if it would undo anything else.",
     }
 }
@@ -2348,7 +2551,7 @@ async fn read_back_logged(host: &Host<'_>, id: &str, seq: u32, when: When) -> Cm
     match reading {
         Reading::StillPending => {
             let read_at = now_ms();
-            let (deadline, latest) = still_pending_deadline(t.confirm_by_ms, status.as_deref().and_then(platform::timer_minutes_left), t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES), read_at);
+            let (deadline, latest) = still_pending_deadline(t.confirm_by_ms, status.as_deref().and_then(|o| platform::timer_minutes_left(platform, o)), t.timer.as_ref().map(|x| x.minutes).unwrap_or(safety::LEGACY_MINUTES), read_at);
             t.confirm_by_ms = deadline;
             // The schedule reads once more after a due read finds the timer
             // waiting, and not after that; a read asked for leaves the
@@ -2667,6 +2870,7 @@ async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value
             blast_radius: None,
         }],
         parent: None,
+        request: record::Request::default(),
     };
     note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
     let Some(decision) = await_decision(host, hub, &mut change).await else {
@@ -2827,14 +3031,26 @@ pub fn change_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<
 /// `seq`), and for each high-risk one, its name typed again in
 /// `typed`, in the same order as `approve`. Nothing approved is a denial.
 #[tauri::command(async)]
-pub fn change_decide(state: State<'_, AppState>, hub: State<'_, ChangeHub>, id: String, approve: Vec<u32>, typed: Vec<String>, note: Option<String>) -> CmdResult<()> {
-    decide_as_operator(state.inner(), hub.inner(), &id, approve, &typed, note)
+pub fn change_decide(state: State<'_, AppState>, hub: State<'_, ChangeHub>, id: String, approve: Vec<u32>, typed: Vec<String>, note: Option<String>, request: Option<record::Edit>) -> CmdResult<()> {
+    decide_with_request(state.inner(), hub.inner(), &id, approve, &typed, note, request)
 }
 
 /// The engineer's decision, checked: a high-risk device, and one with a
 /// hard block, is approved only with its name typed (in `typed`, in the
 /// order of `approve`).
+#[cfg(test)]
 pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, approve: Vec<u32>, typed: &[String], note: Option<String>) -> CmdResult<()> {
+    decide_with_request(state, hub, id, approve, typed, note, None)
+}
+
+/// [`decide_as_operator`] with the ticket, class and window the engineer
+/// set or confirmed. They are checked for their form and kept with the
+/// decision; nothing about the approval, the names typed or the devices
+/// depends on them.
+pub(crate) fn decide_with_request(state: &AppState, hub: &ChangeHub, id: &str, approve: Vec<u32>, typed: &[String], note: Option<String>, request: Option<record::Edit>) -> CmdResult<()> {
+    if let Some(r) = &request {
+        r.check()?;
+    }
     if approve.is_empty() {
         return hub.decide(id, Decision::Deny(note.unwrap_or_default()));
     }
@@ -2862,7 +3078,14 @@ pub(crate) fn decide_as_operator(state: &AppState, hub: &ChangeHub, id: &str, ap
         .filter(|(n, seq)| change.targets.iter().find(|t| t.seq == **seq).is_some_and(|t| typed.get(*n).map(|s| s.trim()) == Some(t.device.as_str())))
         .map(|(_, seq)| *seq)
         .collect();
-    hub.decide(id, Decision::Approve { seqs: approve, typed: named })
+    if let Some(r) = request {
+        hub.edit_request(id, r);
+    }
+    let decided = hub.decide(id, Decision::Approve { seqs: approve, typed: named });
+    if decided.is_err() {
+        hub.take_request(id);
+    }
+    decided
 }
 
 /// Whether approving this device needs its name typed: any high-risk
@@ -3118,6 +3341,56 @@ mod tests {
         let out = normalise(Platform::CiscoIos, &["configure terminal".into(), "interface Gi1/0/24\n description X".into(), "end".into()]).unwrap();
         assert_eq!(out, ["interface Gi1/0/24", " description X"]);
         assert!(normalise(Platform::CiscoIos, &["conf t".into(), "end".into()]).is_err());
+    }
+
+    // ASA prints a key it keeps as `*****`. A line copied from its
+    // running configuration would set the key to those five asterisks, the
+    // dialog shows the value redacted, and the read afterwards matches the
+    // mask, so the line has to be refused before it is proposed.
+    #[test]
+    fn an_asa_line_holding_the_mask_is_refused() {
+        for line in [" ikev1 pre-shared-key *****", "aaa-server LAB (inside) host 192.0.2.5\n key *****", "no snmp-server host inside 192.0.2.9 community *****"] {
+            let e = normalise(Platform::CiscoAsa, &["tunnel-group 198.51.100.7 ipsec-attributes".into(), line.into()]).expect_err(line);
+            assert!(e.contains("*****") && e.contains("was refused"), "{line}: {e}");
+        }
+        assert!(normalise(Platform::CiscoAsa, &["tunnel-group 198.51.100.7 ipsec-attributes".into(), " ikev1 pre-shared-key fixture-not-a-key".into()]).is_ok());
+    }
+
+    // ASA, EOS and NX-OS run privileged commands from configuration mode
+    // as they are: a save, a merge of another configuration, a copy over
+    // a file or a reload typed as a configuration line would get past the
+    // separate approval a save needs and every check of what a change
+    // writes.
+    #[test]
+    fn an_exec_command_typed_in_configuration_mode_is_refused() {
+        let exec = [
+            "copy /noconfirm running-config startup-config",
+            "copy running-config disk0:/x.cfg",
+            "cop run start",
+            "wr memory",
+            "wri mem",
+            "write net",
+            "configure memory",
+            "configure net tftp://192.0.2.9/x.cfg",
+            "conf replace flash:x",
+            "delete /noconfirm disk0:/corelens-x.cfg",
+            "erase flash:",
+            "format disk0:",
+            "rename disk0:/a disk0:/b",
+            "reload in 5",
+            "more system:running-config",
+            "failover exec mate write memory",
+            "cluster exec copy run start",
+        ];
+        for p in [Platform::CiscoAsa, Platform::AristaEos, Platform::CiscoNxOs] {
+            for line in exec {
+                let e = normalise(p, &[line.to_string()]).expect_err(&format!("{p:?} {line}"));
+                assert!(e.contains("is not a configuration line") || e.contains("propose_save_config") || e.contains("not proposed on Arista EOS"), "{p:?} {line}: {e}");
+            }
+            for line in ["interface Ethernet5", " description copy of the uplink", " delay 10", "failover lan unit primary", "snmp-server location write-protected room"] {
+                assert!(normalise(p, &[line.to_string()]).is_ok(), "{p:?} {line}");
+            }
+        }
     }
 
     #[test]

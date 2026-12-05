@@ -10,6 +10,9 @@
 //! | Junos | — | `configure exclusive`, the lines, `show \| compare`, `commit check`, `commit confirmed <minutes> comment "corelens <id>"` | `rollback 0` (this session's candidate) | `commit comment "corelens <id> confirm"` (confirms) | `rollback <n>`, the entry before the change's own commit in `show system commit`, only where no other commit came after it; its preview `show \| compare rollback <n>`, `commit`; unconfirmed, the device rolls back by itself when its timer runs out | already persistent |
 //! | FortiOS | — (a unit that saves only by hand, `cfg-save manual`, is told so; one in `cfg-save revert` is refused) | `execute config-transaction start`, the lines, `execute config-transaction commit` | `execute config-transaction abort` | — | none once committed: a revision restore reboots the unit and is never offered | `execute cfg save` under `cfg-save manual`, otherwise already persistent |
 //! | PAN-OS | `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own | a lock (`request commit-lock add`, or `request config-lock add` before 10.0, whose CLI has no revert limited to one administrator), `configure`, the lines, `commit partial admin <login>` (`commit` before 10.0, nobody else having pending changes) | `revert config partial admin <login>`: this login's candidate changes only (`revert config` before 10.0) | — | under the configuration lock as well as the commit lock, the saved file loaded (`load config from …`), previewed with `show config diff`, committed for this login only, and only while no administrator has pending changes; where the load cannot be reverted, both locks are kept so that nobody commits it | already persistent |
+//! | Arista EOS | `copy running-config flash:corelens-<id>.cfg`; `show configuration sessions` read, and nothing opened beside a session left open or waiting on its timer | `configure session corelens-<id>`, the lines, `show session-config diffs` (aborted where it shows more than the lines), `commit timer hh:mm:ss` | `abort` (this session) | `configure session corelens-<id> commit` (confirms) | `configure session corelens-<id> abort` while the timer runs; `configure replace flash:…` once it is settled, after the preview `diff running-config flash:…` | `write memory` |
+//! | IOS XR | the newest commit recorded (`show configuration commit list 1`); refused while a configuration inconsistency alarm is raised (`show configuration history alarm`) and while another configuration session is open (`show configuration sessions`) | `configure exclusive`, the newest commit read again, the lines, `show commit changes diff`, `commit confirmed <seconds>`; the session stays in configuration mode, its reads sent with `do` | `abort` (this session's target configuration; nothing was committed) | `commit`, in the same session, then `end` | `configure exclusive`, the commit list read again, `load rollback changes to <id>`, `show commit changes diff`, `commit`, `<id>` the change's own commit, the oldest after the one recorded, only where no other commit came after it; its preview `show configuration rollback changes to <id>`; unconfirmed, the device reverts by itself when its timer runs out or the session that committed it ends | already persistent |
+//! | Cisco ASA | `copy running-config disk0:/corelens-<id>.cfg` | `configure terminal` … `end` | the reverse of the lines typed, never one holding `*****` | — | the reverse lines, an access list's entries put back at their `line N`; a line ASA shows as `*****` is restored by hand | `write memory` |
 //!
 //! **Built from vendor documentation**, as the dialect readers were: every
 //! procedure has been run against the fake devices of
@@ -39,7 +42,11 @@
 //! the least sure of these.
 
 use corelens_discover::dialect::Family;
+use super::diff::{self, Dialect};
 use super::wire::Wire;
+
+pub mod asa;
+pub mod eos;
 
 /// What the comment on the Junos commit a change makes begins with.
 pub const COMMIT_COMMENT: &str = "corelens";
@@ -68,11 +75,17 @@ pub enum Platform {
     Junos,
     FortiOs,
     PanOs,
+    AristaEos,
+    /// IOS XR: read by discovery as IOS (its family is `CiscoIos`), and
+    /// driven with a procedure of its own only where its version text
+    /// names it ([`identify`]).
+    CiscoIosXr,
+    CiscoAsa,
 }
 
 impl Platform {
     /// Every platform with a change procedure, in the order they are named.
-    pub const ALL: [Platform; 6] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs];
+    pub const ALL: [Platform; 9] = [Platform::CiscoIos, Platform::CiscoNxOs, Platform::ArubaOsCx, Platform::Junos, Platform::FortiOs, Platform::PanOs, Platform::AristaEos, Platform::CiscoIosXr, Platform::CiscoAsa];
 
     /// The platforms a change can be made on, as a sentence lists them.
     pub fn supported() -> String {
@@ -90,6 +103,8 @@ impl Platform {
             Family::Junos => Platform::Junos,
             Family::FortiOs => Platform::FortiOs,
             Family::PanOs => Platform::PanOs,
+            Family::AristaEos => Platform::AristaEos,
+            Family::CiscoAsa => Platform::CiscoAsa,
             _ => return None,
         })
     }
@@ -103,6 +118,11 @@ impl Platform {
             Platform::Junos => Family::Junos,
             Platform::FortiOs => Family::FortiOs,
             Platform::PanOs => Family::PanOs,
+            Platform::AristaEos => Family::AristaEos,
+            // Discovery reads XR as IOS, and so does the read list a verify
+            // command is held to: `show …` alone.
+            Platform::CiscoIosXr => Family::CiscoIos,
+            Platform::CiscoAsa => Family::CiscoAsa,
         }
     }
 
@@ -114,18 +134,40 @@ impl Platform {
             Platform::Junos => "Junos",
             Platform::FortiOs => "FortiOS",
             Platform::PanOs => "PAN-OS",
+            Platform::AristaEos => "Arista EOS",
+            Platform::CiscoIosXr => "Cisco IOS XR",
+            Platform::CiscoAsa => "Cisco ASA",
         }
     }
 
     /// An indented, `no`-negated configuration, which [`super::diff`] reads.
     pub fn cisco_like(self) -> bool {
-        matches!(self, Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx)
+        matches!(self, Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoAsa)
+    }
+
+    /// Whether lines typed straight into the running configuration are
+    /// taken out by their reverse: on EOS a change is typed into a session
+    /// of its own, which is aborted rather than reversed, and it is rolled
+    /// back by the device's own copy alone.
+    pub fn reverses_lines(self) -> bool {
+        self.cisco_like() && self != Platform::AristaEos
+    }
+
+    /// The rules [`super::diff`] reads this platform's configuration by.
+    pub fn dialect(self) -> Dialect {
+        if self == Platform::CiscoAsa {
+            Dialect::Asa
+        } else {
+            Dialect::Cisco
+        }
     }
 
     /// The command that prints the running configuration as text.
     pub fn running_command(self) -> &'static str {
         match self {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => "show running-config",
+            // On ASA this prints every key and password as `*****`;
+            // `more system:running-config`, which prints them, is refused.
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoIosXr | Platform::CiscoAsa => "show running-config",
             Platform::Junos => "show configuration | display set",
             Platform::FortiOs => "show",
             Platform::PanOs => "show config running",
@@ -136,19 +178,47 @@ impl Platform {
     /// change is already persistent (a commit).
     pub fn save_command(self) -> Option<&'static str> {
         match self {
-            Platform::CiscoIos | Platform::ArubaOsCx => Some("write memory"),
+            Platform::CiscoIos | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoAsa => Some("write memory"),
             Platform::CiscoNxOs => Some("copy running-config startup-config"),
-            Platform::Junos | Platform::FortiOs | Platform::PanOs => None,
+            Platform::Junos | Platform::FortiOs | Platform::PanOs | Platform::CiscoIosXr => None,
         }
     }
 
     /// What reads whether a confirm timer is still waiting, on the
-    /// platforms that run one. Read only.
+    /// platforms that run one. Read only. IOS XR's commit list says which
+    /// commit is the newest, which is all that tells a trial commit's from
+    /// another: the reference documents no read of a trial's own state.
     pub fn timer_status_command(self) -> Option<&'static str> {
         match self {
             Platform::Junos => Some("show system commit"),
             Platform::CiscoIos => Some("show archive config rollback timer"),
+            Platform::AristaEos => Some(eos::SESSIONS),
+            Platform::CiscoIosXr => Some(XR_NEWEST),
             _ => None,
+        }
+    }
+
+    /// Whether this platform's procedure has met a device of its kind:
+    /// `false` for every one. Each was built from vendor documentation and
+    /// run only against the fakes of [`crate::mcp::fake_device`], whose
+    /// replies are reconstructed, not captured. What earns `true`: a change,
+    /// its confirm where there is one, and its rollback run end to end on a
+    /// lab device of the kind, with the replies the procedure reads captured
+    /// and put in its fake's place; flip one only then, and say which device
+    /// in the commit.
+    pub fn verified_against_hardware(self) -> bool {
+        match self {
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::Junos | Platform::FortiOs | Platform::PanOs => false,
+            Platform::AristaEos => eos::verified_against_hardware(),
+            Platform::CiscoAsa => asa::verified_against_hardware(),
+            // IOS XR's commands are its command reference's, but how a
+            // session answers them is not: its prompts (the route processor
+            // in front of the hostname, a trial commit reverting as the
+            // session that made it ends) and the layouts of the commit list,
+            // the alarm history and the session list are from posted
+            // sessions and the reference's examples. Earned as above, with
+            // those captured from a lab router.
+            Platform::CiscoIosXr => false,
         }
     }
 
@@ -156,13 +226,27 @@ impl Platform {
     pub fn framing(self, line: &str) -> bool {
         let l = line.trim().to_ascii_lowercase();
         match self {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => ["configure terminal", "conf t", "config t", "configure"].contains(&l.as_str()) || l == "end",
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoAsa => ["configure terminal", "conf t", "config t", "configure"].contains(&l.as_str()) || l == "end",
             Platform::Junos => l.starts_with("configure") || l.starts_with("commit") || l == "exit" || l == "quit",
             Platform::FortiOs => l.starts_with("execute config-transaction"),
             Platform::PanOs => l == "configure" || l.starts_with("commit") || l == "exit",
+            Platform::CiscoIosXr => l.starts_with("configure") || ["conf t", "config t", "end", "exit", "abort", "root"].contains(&l.as_str()) || l.starts_with("commit") || l.starts_with("do "),
         }
     }
 }
+
+/// What reads IOS XR's commit list, newest first.
+pub const XR_LIST: &str = "show configuration commit list";
+/// What reads IOS XR's newest commit.
+pub const XR_NEWEST: &str = "show configuration commit list 1";
+/// What reads IOS XR's configuration inconsistency alarms, raised and
+/// cleared.
+pub const XR_ALARMS: &str = "show configuration history alarm";
+/// What lists IOS XR's open configuration sessions.
+pub const XR_SESSIONS: &str = "show configuration sessions";
+/// The shortest and longest `commit confirmed` IOS XR takes, in seconds,
+/// as its command reference gives them.
+pub const XR_CONFIRM_SECONDS: (u32, u32) = (30, 300);
 
 /// The platform whose procedure drives a device, from the family its
 /// version text was read as and that text itself, or what was seen
@@ -179,10 +263,13 @@ pub fn identify(family: Family, version: &str) -> Result<Platform, String> {
     let unnamed = |what: &str| format!("its version text looks like {what} without naming it, and a change is made only on a platform the version names");
     match family {
         Family::CiscoIos if corelens_discover::dialect::names_ios(version) => Ok(Platform::CiscoIos),
-        Family::CiscoIos if v.contains("ios xr") || v.contains("ios-xr") || v.contains("iosxr") => Err(no_procedure("Cisco IOS XR")),
+        // `show version` on IOS XR begins `Cisco IOS XR Software, Version …`.
+        Family::CiscoIos if v.contains("cisco ios xr software") => Ok(Platform::CiscoIosXr),
+        Family::CiscoIos if v.contains("ios xr") || v.contains("ios-xr") || v.contains("iosxr") => Err(unnamed("Cisco IOS XR")),
         Family::CiscoIos if small_business(&v) => Err(no_procedure("a Cisco small-business switch")),
         Family::CiscoIos | Family::Generic => Err("it was not recognised from its version text, and a change is made only on a platform the version names".into()),
         Family::CiscoAsa if v.contains("threat defense") => Err("its version text names Cisco Secure Firewall Threat Defense, which is changed from its management center, not from its command line".into()),
+        Family::CiscoAsa if !v.contains("adaptive security appliance") => Err(unnamed("Cisco ASA")),
         Family::CiscoNxOs if !(v.contains("nx-os") || v.contains("nexus operating system")) => Err(unnamed("Cisco NX-OS")),
         Family::Junos if !v.contains("junos") => Err(unnamed("Junos")),
         // FortiOS answers `show version` with a refusal, which is all the
@@ -190,6 +277,7 @@ pub fn identify(family: Family, version: &str) -> Result<Platform, String> {
         Family::FortiOs if !names_fortigate(&v) && v.contains("fortiswitch") => Err(no_procedure("a FortiSwitch")),
         Family::FortiOs if !names_fortigate(&v) => Err(unnamed("FortiOS")),
         Family::PanOs if !names_pan_os(&v) => Err(unnamed("PAN-OS")),
+        Family::AristaEos if !eos::names_eos(&v) => Err(unnamed("Arista EOS")),
         f => Platform::from_family(f).ok_or_else(|| {
             let name = corelens_discover::dialect::all().find(|d| d.family() == f).map(|d| d.name()).unwrap_or("another platform");
             no_procedure(name)
@@ -529,6 +617,7 @@ pub fn timer_pending(platform: Platform, output: &str) -> Option<bool> {
                 None
             }
         }
+        Platform::AristaEos => eos::pending(output),
         _ => None,
     }
 }
@@ -550,13 +639,22 @@ pub fn timer_is_ours(platform: Platform, checkpoint: &Checkpoint, output: &str, 
     match (platform, checkpoint) {
         (Platform::Junos, Checkpoint::JunosConfirm { .. }) => junos_newest_is_ours(output, id),
         (Platform::CiscoIos, Checkpoint::Flash { armed: Some(at), .. }) => timer_armed(output).map(|now| &now == at),
+        (Platform::AristaEos, Checkpoint::EosSession { session, .. }) => eos::ours(output, session),
+        (Platform::CiscoIosXr, cp @ Checkpoint::XrCommit { .. }) => xr_trial_newest(cp, output),
         _ => None,
     }
 }
 
-/// The minutes a pending Junos `commit confirmed` has left, where the
-/// newest entry of its commit log says.
-pub fn timer_minutes_left(output: &str) -> Option<u32> {
+/// The minutes a confirm timer waiting has left, rounded up, where the
+/// platform's status read says: the newest entry of Junos's commit log,
+/// EOS's time left until the commit timer expires.
+pub fn timer_minutes_left(platform: Platform, output: &str) -> Option<u32> {
+    if platform == Platform::AristaEos {
+        return eos::minutes_left(output);
+    }
+    if platform != Platform::Junos {
+        return None;
+    }
     let lower = output.to_ascii_lowercase();
     let (entry, _) = junos_newest_commit(&lower)?;
     let after = entry.split("rollback in").nth(1)?;
@@ -724,6 +822,24 @@ pub enum Checkpoint {
     JunosConfirm { confirmed: bool },
     FortiTransaction,
     PanOsFile(String),
+    /// EOS: a copy of the running configuration on flash (`file`), and the
+    /// configuration session the change was typed into and committed under
+    /// its commit timer; `confirmed` once Corelens has committed it a
+    /// second time.
+    EosSession { file: String, session: String, confirmed: bool },
+    /// IOS XR: `before` is the newest commit listed before the push, none
+    /// where the list held none; `ours` the commits the push's session made
+    /// after it, oldest first: its trial commit, and its confirm where the
+    /// device lists that as a commit of its own; `confirmed` once Corelens
+    /// confirmed the trial.
+    XrCommit {
+        before: Option<String>,
+        ours: Vec<String>,
+        confirmed: bool,
+    },
+    /// ASA: a copy of the running configuration on disk0. Not restored by
+    /// Corelens: a rollback is the reverse lines.
+    AsaDisk(String),
 }
 
 /// A command and what it printed, as the record keeps it.
@@ -746,30 +862,57 @@ pub struct Failed {
 pub struct Cli<'a, 's> {
     wire: &'a mut Wire<'s>,
     pub transcript: Vec<Exchange>,
+    /// The session is in IOS XR's configuration mode, which it may not
+    /// leave while its trial commit waits: every read is sent as `do`
+    /// and the command, which XR runs as it would outside. Only the
+    /// procedure's own lines are typed bare ([`Cli::must_typed`]). Each
+    /// command is held to its checks before this is put in front of it.
+    pub(crate) config_reads: bool,
 }
 
 impl<'a, 's> Cli<'a, 's> {
     pub fn new(wire: &'a mut Wire<'s>) -> Cli<'a, 's> {
-        Cli { wire, transcript: Vec::new() }
+        Cli { wire, transcript: Vec::new(), config_reads: false }
+    }
+
+    /// The command as it is sent.
+    fn sent(&self, command: &str) -> String {
+        if self.config_reads {
+            format!("do {command}")
+        } else {
+            command.to_string()
+        }
     }
 
     pub async fn run(&mut self, command: &str) -> Result<String, String> {
-        let out = self.wire.run(command).await.map_err(|e| e.to_string())?;
-        self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
+        let command = self.sent(command);
+        let out = self.wire.run(&command).await.map_err(|e| e.to_string())?;
+        self.transcript.push(Exchange { command, output: out.clone() });
         Ok(out)
     }
 
     /// [`Cli::run`] with a time limit of its own in place of the session's.
     pub async fn run_within(&mut self, command: &str, limit: std::time::Duration) -> Result<String, String> {
-        let out = self.wire.run_within(command, limit).await.map_err(|e| e.to_string())?;
-        self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
+        let command = self.sent(command);
+        let out = self.wire.run_within(&command, limit).await.map_err(|e| e.to_string())?;
+        self.transcript.push(Exchange { command, output: out.clone() });
         Ok(out)
     }
 
     pub(crate) async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, String> {
-        let out = self.wire.run_answering(command, answers).await.map_err(|e| e.to_string())?;
-        self.transcript.push(Exchange { command: command.to_string(), output: out.clone() });
+        let command = self.sent(command);
+        let out = self.wire.run_answering(&command, answers).await.map_err(|e| e.to_string())?;
+        self.transcript.push(Exchange { command, output: out.clone() });
         Ok(out)
+    }
+
+    /// [`Cli::must`] typed as it is, never as a read: a line of the
+    /// procedure's own in IOS XR's configuration mode.
+    pub(crate) async fn must_typed(&mut self, command: &str) -> Result<String, String> {
+        let was = std::mem::replace(&mut self.config_reads, false);
+        let out = self.must(command).await;
+        self.config_reads = was;
+        out
     }
 
     /// Runs `command`, failing when the device refuses it.
@@ -822,6 +965,14 @@ pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, runnin
             let command = format!("copy running-config checkpoint {name}");
             cli.run(&command).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::AosCx(name))
         }
+        Platform::CiscoAsa => {
+            let file = format!("disk0:/{name}.cfg");
+            let command = format!("copy running-config {file}");
+            // ASA asks for the source and the destination, each offered as
+            // typed; a file already there is overwritten only on a
+            // `[confirm]`, which is answered no.
+            cli.run_answering(&command, &[("source filename", b"\n"), ("destination filename", b"\n"), ("[confirm]", b"n")]).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::AsaDisk(file))
+        }
         Platform::Junos => Ok(Checkpoint::JunosConfirm { confirmed: false }),
         Platform::FortiOs => Ok(Checkpoint::FortiTransaction),
         Platform::PanOs => {
@@ -840,6 +991,12 @@ pub async fn prepare(cli: &mut Cli<'_, '_>, platform: Platform, id: &str, runnin
             let _ = cli.run("exit").await;
             saved.map(|_| Checkpoint::PanOsFile(file))
         }
+        Platform::AristaEos => {
+            let file = format!("flash:{name}.cfg");
+            let command = format!("copy running-config {file}");
+            cli.run(&command).await.and_then(|out| copy_made(platform, &command, &out)).map(|_| Checkpoint::EosSession { file, session: eos::session(id), confirmed: false })
+        }
+        Platform::CiscoIosXr => xr_prepare(cli).await,
     };
     let transcript = cli.take();
     match made {
@@ -869,11 +1026,12 @@ pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), 
         return Err(format!("`{command}` asked \"{asked}\", which Corelens answered no to, as it answers every question but the file name"));
     }
     let says = match platform {
-        Platform::CiscoIos => "bytes copied",
+        Platform::CiscoIos | Platform::CiscoAsa => "bytes copied",
         Platform::CiscoNxOs => "done",
         Platform::ArubaOsCx => "success",
         Platform::PanOs => "config saved to",
-        Platform::Junos | Platform::FortiOs => return Ok(()),
+        Platform::AristaEos => "copy completed successfully",
+        Platform::Junos | Platform::FortiOs | Platform::CiscoIosXr => return Ok(()),
     };
     if output.to_ascii_lowercase().contains(says) {
         return Ok(());
@@ -885,8 +1043,15 @@ pub fn copy_made(platform: Platform, command: &str, output: &str) -> Result<(), 
 /// Why a change was not pushed when its platform's copy could not be made,
 /// in words, with what the device said.
 pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
+    // XR keeps no copy: what it reads before a push is the commit to go
+    // back to and whether it can take a commit at all, and `why` says
+    // which could not be told.
+    if platform == Platform::CiscoIosXr {
+        return format!("{why}, so nothing was pushed.");
+    }
     let what = match platform {
-        Platform::CiscoIos => "the copy of the running configuration on flash",
+        Platform::CiscoIos | Platform::AristaEos => "the copy of the running configuration on flash",
+        Platform::CiscoAsa => "the copy of the running configuration on disk0",
         Platform::PanOs => "the saved copy of the configuration",
         _ => "the checkpoint",
     };
@@ -907,7 +1072,8 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 /// The lines, in the platform's framing. A refused line stops the push
 /// there, and whatever was half-entered is discarded where the platform
 /// can. `minutes` is the device timer frozen at proposal: a push that would
-/// start a timer and was given none sends nothing.
+/// start a timer and was given none sends nothing. `running` is the
+/// configuration read right before it, which EOS's session diff is held to.
 ///
 /// On PAN-OS the lines go into the candidate configuration, which every
 /// administrator shares. A lock is taken first ([`Admin::lock`]), whose
@@ -917,12 +1083,13 @@ pub fn checkpoint_failed(platform: Platform, why: &str) -> String {
 /// changes are committed, and a refused line reverts only this login's:
 /// another administrator's pending changes are neither committed nor
 /// discarded.
-pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkpoint, id: &str, commands: &[String], minutes: Option<u32>, admin: &Admin) -> Result<Vec<Exchange>, Failed> {
+#[allow(clippy::too_many_arguments)]
+pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut Checkpoint, id: &str, commands: &[String], minutes: Option<u32>, admin: &Admin, running: &str) -> Result<Vec<Exchange>, Failed> {
     let no_timer = || "no device timer was set for this push before approval, so nothing was sent".to_string();
     let result: Result<(), String> = async {
         match platform {
-            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => {
-                let enter = match checkpoint {
+            Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::CiscoAsa => {
+                let enter = match &*checkpoint {
                     Checkpoint::Flash { revert_timer: true, .. } => {
                         let minutes = minutes.ok_or_else(no_timer)?;
                         waiting_now(cli, platform).await?;
@@ -1042,6 +1209,17 @@ pub async fn push(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &Checkp
                 }
                 Ok(())
             }
+            Platform::AristaEos => {
+                let minutes = minutes.ok_or_else(no_timer)?;
+                if !matches!(checkpoint, Checkpoint::EosSession { .. }) {
+                    return Err("no copy of the running configuration was kept on flash for this push, so nothing was sent".into());
+                }
+                eos::push(cli, id, commands, minutes, running).await
+            }
+            Platform::CiscoIosXr => {
+                let minutes = minutes.ok_or_else(no_timer)?;
+                xr_push(cli, checkpoint, commands, minutes).await
+            }
         }
     }
     .await;
@@ -1103,6 +1281,171 @@ pub(crate) async fn panos_commit(cli: &mut Cli<'_, '_>, admin: &Admin) -> Result
 /// How a PAN-OS push whose lock could not be taken begins its reason.
 pub const LOCK_NOT_TAKEN: &str = "the lock that keeps other administrators from committing while the lines are typed could not be taken";
 
+/// What IOS XR reads before a push: no configuration inconsistency alarm
+/// may be raised, since every commit fails while one is and the device's
+/// configuration is not what it shows; and the newest commit, which the
+/// change's own comes after. Read only.
+async fn xr_prepare(cli: &mut Cli<'_, '_>) -> Result<Checkpoint, String> {
+    let alarms = cli.run(XR_ALARMS).await?;
+    match xr_alarm_raised(&alarms) {
+        Ok(false) => {}
+        Ok(true) => return Err(format!("`{XR_ALARMS}` shows a configuration inconsistency alarm raised and not cleared since; while it is, the device's configuration is not the one it shows and commits fail, and it is cleared on the device with `clear configuration inconsistency`")),
+        Err(why) => return Err(format!("whether a configuration inconsistency alarm is raised could not be told: {why}")),
+    }
+    let out = cli.run(XR_NEWEST).await?;
+    let ids = xr_commits(&out).ok_or_else(|| format!("`{XR_NEWEST}` did not list the commits as the device's reference prints them, so the commit this change would go back to could not be recorded"))?;
+    Ok(Checkpoint::XrCommit { before: ids.first().cloned(), ours: Vec::new(), confirmed: false })
+}
+
+/// IOS XR's push: under `configure exclusive`, the newest commit read
+/// again (none may have come in since it was recorded), the lines, the
+/// target configuration's diff, and `commit confirmed` with the seconds
+/// frozen at proposal. The session stays in configuration mode, its reads
+/// sent with `do`: the trial commit belongs to it, and the device reverts
+/// it once the session leaves. A refused line, or anything that could not
+/// be read, discards the target configuration with `abort` before
+/// anything is committed.
+async fn xr_push(cli: &mut Cli<'_, '_>, checkpoint: &mut Checkpoint, commands: &[String], minutes: u32) -> Result<(), String> {
+    let Checkpoint::XrCommit { before, ours, .. } = checkpoint else {
+        return Err("no commit was recorded before the push, so nothing was sent".into());
+    };
+    let seconds = minutes.saturating_mul(60);
+    let (least, most) = XR_CONFIRM_SECONDS;
+    if !(least..=most).contains(&seconds) {
+        return Err(format!("the device timer of {seconds} seconds is not within the {least} to {most} seconds IOS XR takes, so nothing was sent"));
+    }
+    cli.must("configure exclusive").await?;
+    let result: Result<(), String> = async {
+        let again = cli.run(&format!("do {XR_NEWEST}")).await?;
+        match xr_commits(&again) {
+            Some(ids) if ids.first() == before.as_ref() => {}
+            Some(ids) => return Err(format!("`{XR_NEWEST}` lists commit {} as the newest now, not the one recorded before the push, so another commit came in meanwhile", ids.first().map(String::as_str).unwrap_or("none"))),
+            None => return Err(format!("`{XR_NEWEST}` could not be read again under `configure exclusive`")),
+        }
+        for line in commands {
+            cli.must(line.trim_end()).await?;
+        }
+        cli.must("show commit changes diff").await?;
+        cli.must(&format!("commit confirmed {seconds}")).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = cli.run("abort").await;
+        return Err(e);
+    }
+    // The trial commit's id, where the list shows one newer than the one
+    // recorded: what a rollback goes back from once it is confirmed.
+    cli.config_reads = true;
+    if let Some(id) = cli.run(XR_NEWEST).await.ok().as_deref().and_then(xr_commits).and_then(|ids| ids.first().cloned()).filter(|id| Some(id) != before.as_ref()) {
+        ours.push(id);
+    }
+    Ok(())
+}
+
+/// The commit ids an IOS XR `show configuration commit list` prints, newest
+/// first (its `SNo.` 1 is the newest), or `None` where the answer is a
+/// refusal or not the list: a header with no rows is a list with none.
+pub fn xr_commits(output: &str) -> Option<Vec<String>> {
+    if refused(output).is_some() {
+        return None;
+    }
+    let mut header = false;
+    let mut rows: Vec<(u32, String)> = Vec::new();
+    for l in output.lines() {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        if words.first().is_some_and(|w| w.eq_ignore_ascii_case("sno.")) && l.to_ascii_lowercase().contains("label/id") {
+            header = true;
+            continue;
+        }
+        if let (true, [sno, id, ..]) = (header, words.as_slice()) {
+            if let Ok(n) = sno.parse::<u32>() {
+                rows.push((n, id.to_string()));
+            }
+        }
+    }
+    rows.sort_by_key(|(n, _)| *n);
+    header.then(|| rows.into_iter().map(|(_, id)| id).collect())
+}
+
+/// Whether the trial commit an IOS XR push made is still the newest
+/// commit, as `show configuration commit list 1` read in its own session
+/// says: `None` where the answer cannot be read, or the push saw no
+/// commit id of its own.
+pub fn xr_trial_newest(checkpoint: &Checkpoint, output: &str) -> Option<bool> {
+    let Checkpoint::XrCommit { ours, .. } = checkpoint else { return None };
+    let trial = ours.first()?;
+    let ids = xr_commits(output)?;
+    Some(ids.first() == Some(trial))
+}
+
+/// Whether IOS XR's `show configuration history alarm` shows a
+/// configuration inconsistency alarm raised now: the latest inconsistency
+/// event, by the time each prints, is a raise. An error where the answer
+/// is a refusal, is not the history, or holds an event whose time cannot
+/// be read, since then which came last cannot be told.
+pub fn xr_alarm_raised(output: &str) -> Result<bool, String> {
+    if let Some(why) = refused(output) {
+        return Err(format!("`{XR_ALARMS}` was refused: {why}"));
+    }
+    if !output.lines().any(|l| l.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("sno."))) {
+        return Err(format!("`{XR_ALARMS}` did not print the history as the device's reference shows it"));
+    }
+    let mut latest: Option<(EventTime, bool)> = None;
+    for l in output.lines() {
+        let lower = l.to_ascii_lowercase();
+        if !lower.contains("inconsistency") {
+            continue;
+        }
+        let raised = if lower.contains("raised") {
+            true
+        } else if lower.contains("cleared") {
+            false
+        } else {
+            return Err(format!("`{XR_ALARMS}` lists an inconsistency event that is neither raised nor cleared: {}", l.trim()));
+        };
+        let at = event_time(l).ok_or_else(|| format!("`{XR_ALARMS}` lists an inconsistency event whose time cannot be read: {}", l.trim()))?;
+        if latest.is_none_or(|(t, _)| at >= t) {
+            latest = Some((at, raised));
+        }
+    }
+    Ok(latest.is_some_and(|(_, raised)| raised))
+}
+
+/// A time as (year, month, day, hour, minute, second), which orders as
+/// times do.
+type EventTime = (u32, u32, u32, u32, u32, u32);
+
+/// The time an IOS XR history line prints, as (year, month, day, hour,
+/// minute, second): a month's name, the day after it, a `hh:mm:ss` and a
+/// four-digit year anywhere on the line.
+fn event_time(line: &str) -> Option<EventTime> {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let words: Vec<String> = line.split_whitespace().map(str::to_ascii_lowercase).collect();
+    let at = words.iter().position(|w| MONTHS.contains(&w.as_str()))?;
+    let month = MONTHS.iter().position(|m| *m == words[at])? as u32 + 1;
+    let day: u32 = words.get(at + 1)?.parse().ok()?;
+    let year: u32 = words.iter().find(|w| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
+    let clock: Vec<u32> = words.iter().find(|w| w.matches(':').count() == 2)?.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    match clock.as_slice() {
+        [h, m, s] => Some((year, month, day, *h, *m, *s)),
+        _ => None,
+    }
+}
+
+/// How many configuration sessions IOS XR's `show configuration sessions`
+/// lists, or why that cannot be told.
+pub fn xr_sessions(output: &str) -> Result<usize, String> {
+    if let Some(why) = refused(output) {
+        return Err(format!("`{XR_SESSIONS}` was refused: {why}"));
+    }
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    if !lines.by_ref().any(|l| l.to_ascii_lowercase().starts_with("current configuration session")) {
+        return Err(format!("`{XR_SESSIONS}` did not print the list as the device's reference shows it"));
+    }
+    Ok(lines.filter(|l| !l.starts_with('~')).count())
+}
+
 /// Makes a verified change stick where the platform waits to be told.
 /// On Junos the confirming commit carries [`confirm_comment`] for change
 /// `id`, so that where the device logs it, it is told from another
@@ -1121,6 +1464,28 @@ pub async fn confirm(cli: &mut Cli<'_, '_>, platform: Platform, checkpoint: &mut
                 let _ = cli.run("exit").await;
                 done?;
                 *confirmed = true;
+                Ok(())
+            }
+            (Platform::AristaEos, Checkpoint::EosSession { session, confirmed, .. }) if !*confirmed => {
+                eos::confirm(cli, session).await?;
+                *confirmed = true;
+                Ok(())
+            }
+            // In the session that made the trial commit, which is still in
+            // configuration mode: `commit` confirms it. Where it fails the
+            // session stays where it is, and what the device holds is read
+            // from there.
+            (Platform::CiscoIosXr, Checkpoint::XrCommit { before, ours, confirmed }) if !*confirmed => {
+                cli.must_typed("commit").await?;
+                *confirmed = true;
+                if let Some(id) = cli.run(XR_NEWEST).await.ok().as_deref().and_then(xr_commits).and_then(|ids| ids.first().cloned()) {
+                    if Some(&id) != before.as_ref() && !ours.contains(&id) {
+                        ours.push(id);
+                    }
+                }
+                // Nothing waits any more: leaving reverts nothing.
+                let _ = cli.must_typed("end").await;
+                cli.config_reads = false;
                 Ok(())
             }
             _ => Ok(()),
@@ -1181,9 +1546,14 @@ pub fn preview_command(platform: Platform, checkpoint: &Checkpoint) -> Option<St
     match (platform, checkpoint) {
         (Platform::CiscoIos, Checkpoint::Flash { file, .. }) => Some(format!("show archive config differences {file} system:running-config")),
         (Platform::PanOs, Checkpoint::PanOsFile(_)) => Some(PANOS_DIFF.into()),
+        (Platform::AristaEos, Checkpoint::EosSession { file, .. }) => Some(eos::preview_command(file)),
         _ => None,
     }
 }
+
+/// What a preview line's path starts with where the line is set in under a
+/// block the preview does not show.
+pub const UNSEEN_BLOCK: &str = "(a block the device's diff does not show)";
 
 /// The marked lines of a preview, each as `(mark, path)`: the line itself
 /// last, trimmed, and before it the lines of the blocks it is in, since
@@ -1234,12 +1604,27 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
         }
         return out;
     }
+    // EOS's `diff` is unified: each mark in the first column, before the
+    // line's own indent. Set after the indent, it reads as IOS's does.
+    let unified;
+    let output = if platform == Platform::AristaEos {
+        unified = eos::as_marked_after_indent(output);
+        unified.as_str()
+    } else {
+        output
+    };
     // (indent, line) of the blocks open above the line being read.
     let mut open: Vec<(usize, String)> = Vec::new();
     for raw in output.lines() {
         let raw = raw.trim_end_matches('\r');
         let body = raw.trim_start();
         if body.is_empty() || body == "!" {
+            continue;
+        }
+        // A new hunk of a unified diff: the blocks the last one showed are
+        // not this one's.
+        if platform == Platform::AristaEos && raw.starts_with("@@") {
+            open.clear();
             continue;
         }
         let depth = raw.len() - body.len();
@@ -1252,6 +1637,12 @@ pub fn preview_lines(platform: Platform, output: &str) -> Vec<(char, Vec<String>
         }
         if let Some(m) = mark {
             let mut path: Vec<String> = open.iter().map(|(_, t)| t.clone()).collect();
+            // A line of EOS's diff set in under a block whose own line the
+            // hunk's context does not show: which block it is in cannot be
+            // told, so it is never taken for a line of the change's.
+            if platform == Platform::AristaEos && depth > 0 && open.first().is_none_or(|(d, _)| *d != 0) {
+                path.insert(0, UNSEEN_BLOCK.to_string());
+            }
             path.push(text.clone());
             out.push((m, path));
         }
@@ -1277,8 +1668,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_procedure_claims_hardware_it_has_not_met() {
+        for p in Platform::ALL {
+            assert!(!p.verified_against_hardware(), "{p:?} claims hardware it has not met");
+        }
+    }
+
+    #[test]
     fn every_platform_the_live_reads_speak_but_one_takes_changes() {
-        for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::ArubaOsSwitch, None)] {
+        for (f, p) in [(Family::CiscoIos, Some(Platform::CiscoIos)), (Family::CiscoNxOs, Some(Platform::CiscoNxOs)), (Family::ArubaOsCx, Some(Platform::ArubaOsCx)), (Family::Junos, Some(Platform::Junos)), (Family::FortiOs, Some(Platform::FortiOs)), (Family::PanOs, Some(Platform::PanOs)), (Family::AristaEos, Some(Platform::AristaEos)), (Family::CiscoAsa, Some(Platform::CiscoAsa)), (Family::ArubaOsSwitch, None)] {
             assert_eq!(Platform::from_family(f), p, "{f:?}");
         }
     }
@@ -1291,16 +1689,21 @@ mod tests {
             assert_eq!(identify(corelens_discover::dialect::family_of(v), v), Ok(Platform::CiscoIos), "{v}");
         }
         let refused = |v: &str| identify(corelens_discover::dialect::family_of(v), v).unwrap_err();
-        assert!(refused("Cisco IOS XR Software, Version 7.5.2").contains("IOS XR"));
+        // XR is read as IOS by discovery, and driven with its own procedure.
+        let xr = "Cisco IOS XR Software, Version 7.5.2";
+        assert_eq!(identify(corelens_discover::dialect::family_of(xr), xr), Ok(Platform::CiscoIosXr));
+        assert!(refused("IOS XR fixture appliance").contains("IOS XR"), "a text that only resembles XR");
         assert!(refused("Active-image: flash://system/images/image_cbs_ros_3.1.1.7_release_cisco_signed.bin").contains("small-business"));
         assert!(refused("SG350-28 28-Port Gigabit Managed Switch, cisco").contains("small-business"));
         assert!(refused("Fixture Appliance OS 2.4\nBIOS version 1.0.7").contains("not recognised"));
         assert!(refused("Something nobody has met").contains("not recognised"));
         assert!(refused("Model                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)").contains("management center"));
-        assert!(refused("Cisco Adaptive Security Appliance Software Version 9.18(3)").contains("Cisco ASA"));
-        assert!(refused("Arista vEOS").contains("Arista EOS"));
+        // An ASA is driven only where its text names the ASA software.
+        assert!(identify(Family::CiscoAsa, "Firewall appliance, version 9").unwrap_err().contains("Cisco ASA"));
+        assert!(refused("Arista CloudVision Portal").contains("Arista EOS"), "Arista named without EOS");
+        assert!(refused("vEOS-lab, no vendor named").contains("Arista EOS"));
         assert_eq!(identify(Family::Junos, "JUNOS 22.4R1.10"), Ok(Platform::Junos));
-        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS");
+        assert_eq!(Platform::supported(), "Cisco IOS / IOS-XE, Cisco NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS, Arista EOS, Cisco IOS XR, Cisco ASA");
     }
 
     /// Every platform is identified from a text that names it, not from a
@@ -1314,6 +1717,10 @@ mod tests {
             ("Hostname: SW1\nModel: ex2300-24t\nJunos: 22.4R1.10", Platform::Junos),
             ("Command parse error before 'version'\nVersion: FortiGate-60F v7.2.5,build1517,230606 (GA.F)\nHostname: FGT-FIXTURE", Platform::FortiOs),
             ("hostname: PA-FIXTURE\nmodel: PA-220\nserial: 000000000000\nsw-version: 10.2.4", Platform::PanOs),
+            ("Arista DCS-7050SX3-48YC8\nHardware version: 11.00\nSoftware image version: 4.28.0F\nArchitecture: x86_64", Platform::AristaEos),
+            ("Arista vEOS-lab\nSoftware image version: 4.28.0F", Platform::AristaEos),
+            ("Arista vEOS", Platform::AristaEos),
+            ("Cisco Adaptive Security Appliance Software Version 9.16(4)57\nDevice Manager Version 7.18(1)152", Platform::CiscoAsa),
         ] {
             assert_eq!(id(v), Ok(p), "{v}");
         }
@@ -1342,7 +1749,7 @@ mod tests {
     fn a_timer_status_says_whether_a_confirm_is_still_waiting() {
         let pending = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, pending), Some(true));
-        assert_eq!(timer_minutes_left(pending), Some(5));
+        assert_eq!(timer_minutes_left(Platform::Junos, pending), Some(5));
         let confirmed = "0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n1   2026-12-03 14:30:00 UTC by reader via cli\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, confirmed), Some(false));
         assert_eq!(timer_pending(Platform::Junos, "error: unknown command\n"), None);
@@ -1350,6 +1757,14 @@ mod tests {
         assert_eq!(timer_pending(Platform::CiscoIos, "Time configured(or reset) : 14:30:00 UTC Thu Dec 3 2026\nTimer type: rollback timer\nTimer value: 5 min\n"), Some(true));
         assert_eq!(timer_pending(Platform::CiscoIos, "% Invalid input detected at '^' marker.\n"), None);
         assert_eq!(Platform::CiscoNxOs.timer_status_command(), None);
+        let eos = "Maximum number of completed sessions: 1\nMaximum number of pending sessions: 5\n  Name              State                    User    Terminal\n  -------------- ------------------------ ---------- --------\n  corelens-c1       pendingCommitTimer\n";
+        assert_eq!(timer_pending(Platform::AristaEos, eos), Some(true));
+        assert_eq!(timer_pending(Platform::AristaEos, "% Invalid input\n"), None);
+        let ours = Checkpoint::EosSession { file: "flash:corelens-c1.cfg".into(), session: "corelens-c1".into(), confirmed: false };
+        assert_eq!(timer_is_ours(Platform::AristaEos, &ours, eos, "c1"), Some(true));
+        let theirs = Checkpoint::EosSession { file: "flash:corelens-c2.cfg".into(), session: "corelens-c2".into(), confirmed: false };
+        assert_eq!(timer_is_ours(Platform::AristaEos, &theirs, eos, "c2"), Some(false));
+        assert_eq!(timer_minutes_left(Platform::CiscoIos, eos), None);
     }
 
     // The note a `commit confirmed` leaves stays on its entry once it has
@@ -1359,12 +1774,12 @@ mod tests {
     fn only_the_newest_commit_says_whether_a_timer_is_waiting() {
         let confirmed_since = "0   2026-12-03 14:31:00 UTC by admin via cli\n    maintenance\n1   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, confirmed_since), Some(false));
-        assert_eq!(timer_minutes_left(confirmed_since), None);
+        assert_eq!(timer_minutes_left(Platform::Junos, confirmed_since), None);
         let rolled_back = "0   2026-12-03 14:35:00 UTC by root via other\n1   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 5mins\n    corelens\n";
         assert_eq!(timer_pending(Platform::Junos, rolled_back), Some(false));
         let waiting = "0   2026-12-03 14:30:00 UTC by reader via cli commit confirmed, rollback in 3mins\n    corelens\n1   2026-12-03 14:20:00 UTC by admin via cli commit confirmed, rollback in 10mins\n";
         assert_eq!(timer_pending(Platform::Junos, waiting), Some(true));
-        assert_eq!(timer_minutes_left(waiting), Some(3));
+        assert_eq!(timer_minutes_left(Platform::Junos, waiting), Some(3));
         assert_eq!(junos_newest_is_ours(waiting, "c1"), Some(false), "the bare comment names no change");
         let mine = waiting.replace("    corelens\n1", "    corelens c1\n1");
         assert_eq!(junos_newest_is_ours(&mine, "c1"), Some(true));
@@ -1407,6 +1822,39 @@ mod tests {
         // A commit without `commit confirmed` is not the change's own.
         let plain = ours.replace(" commit confirmed, rollback in 5mins", "");
         assert!(matches!(junos_before_own_commit(&plain, "c1", true), JunosBefore::Unknown(_)));
+    }
+
+    // The layouts are those of the IOS XR command reference's examples.
+    #[test]
+    fn ios_xr_s_commit_list_alarms_and_sessions_are_read_or_not_told() {
+        let list = "SNo. Label/ID    User      Line        Client      Time Stamp\n~~~~ ~~~~~~~~    ~~~~      ~~~~        ~~~~~~      ~~~~~~~~~~\n2    1000000009  lab       con0_RP0_C  CLI         02:40:08 UTC Sun Sep 26 2004\n1    1000000010  UNKNOWN   con0_RP1_C  Rollback    02:41:08 UTC Sun Sep 26 2004\n";
+        assert_eq!(xr_commits(list), Some(vec!["1000000010".to_string(), "1000000009".to_string()]), "SNo. 1 is the newest");
+        assert_eq!(xr_commits("SNo. Label/ID    User      Line        Client      Time Stamp\n"), Some(Vec::new()));
+        assert_eq!(xr_commits("% Invalid input detected at '^' marker.\n"), None);
+        assert_eq!(xr_commits("something else\n"), None);
+        let cp = Checkpoint::XrCommit { before: Some("1000000009".into()), ours: vec!["1000000010".into()], confirmed: false };
+        assert_eq!(xr_trial_newest(&cp, list), Some(true));
+        assert_eq!(xr_trial_newest(&Checkpoint::XrCommit { before: None, ours: Vec::new(), confirmed: false }, list), None, "no trial id seen");
+
+        let head = "Sno.  Event      Info                           Time Stamp\n~~~~  ~~~~~      ~~~~                           ~~~~~~~~~~\n";
+        assert_eq!(xr_alarm_raised(head), Ok(false));
+        let raised = format!("{head}1     alarm      inconsistency alarm raised     Thu Jun 22 15:23:15 2006\n");
+        assert_eq!(xr_alarm_raised(&raised), Ok(true));
+        let cleared = format!("{raised}2     alarm      inconsistency alarm cleared    Thu Jun 22 15:30:00 2006\n");
+        assert_eq!(xr_alarm_raised(&cleared), Ok(false));
+        // Listed newest first, the order of the lines says nothing: the
+        // times do.
+        let again = format!("{head}1     alarm      inconsistency alarm raised     Fri Jun 23 09:00:00 2006\n2     alarm      inconsistency alarm cleared    Thu Jun 22 15:30:00 2006\n");
+        assert_eq!(xr_alarm_raised(&again), Ok(true));
+        assert!(xr_alarm_raised(&format!("{head}1     alarm      inconsistency alarm raised     sometime\n")).is_err(), "a time that cannot be read");
+        assert!(xr_alarm_raised("% Invalid input detected at '^' marker.\n").is_err());
+        assert!(xr_alarm_raised("").is_err(), "an empty answer is not an empty history");
+
+        let sessions = "Current Configuration Session  Line       User     Date                     Lock\n";
+        assert_eq!(xr_sessions(sessions), Ok(0));
+        assert_eq!(xr_sessions(&format!("{sessions}00000050-001200bb-00000000     con0_5_CPU cisco    Fri Feb 16 17:23:47 2007\n")), Ok(1));
+        assert!(xr_sessions("% Invalid input detected at '^' marker.\n").is_err());
+        assert!(xr_sessions("").is_err());
     }
 
     #[test]

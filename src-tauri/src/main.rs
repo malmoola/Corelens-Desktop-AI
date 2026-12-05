@@ -27,6 +27,8 @@ mod collection;
 mod collection_db;
 mod cite;
 mod timetravel;
+mod intent;
+mod whatif;
 mod asbuilt;
 mod query;
 mod terminal;
@@ -354,6 +356,7 @@ fn main() {
             open_workspace: Mutex::new(None),
             ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
             licence: licensing,
+            drafts: Default::default(),
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
@@ -506,6 +509,7 @@ fn main() {
             mcp::changes::change_plan_rollback,
             mcp::changes::change_read_back,
             mcp::changes::change_export,
+            mcp::changes::record::change_record_export,
             diagnose::diagnose_start,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,
@@ -598,7 +602,11 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            whatif::whatif_failure,
             asbuilt::asbuilt_data,
+            intent::intent_evaluate,
+            intent::intent_drafts,
+            intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
             query::query_run,
             discovery::cancel_crawl,

@@ -1,0 +1,28 @@
+[package]
+name = "corelens-intent"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "Intent checks over a collection run: assertions kept as versioned JSON, each judged from the run's rows to pass, fail or be left unjudged with the reason, every verdict citing the device, command and time of the rows it rests on. No Tauri, no SQLite, no network."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+# The comparisons across devices (VLAN lists, native VLANs, speed and duplex
+# at both ends of a link) are Diagnose's, over the run as corelens-query
+# adapts it.
+corelens-diagnose = { path = "../corelens-diagnose" }
+# The path kinds trace each representative flow over the run.
+corelens-path = { path = "../corelens-path" }
+corelens-query = { path = "../corelens-query" }
+corelens-topology = { path = "../corelens-topology" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# The simulated networks read as collection runs, from their replies.
+corelens-catalog = { path = "../corelens-catalog" }
+corelens-collect = { path = "../corelens-collect" }
+corelens-sim = { path = "../corelens-sim" }

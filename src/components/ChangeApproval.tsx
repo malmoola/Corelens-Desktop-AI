@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { approvable, canPlanRollback, canReadBack, decision, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor, tone, typedReason } from '../lib/changes';
 import { ipc, type Change, type ChangeRollbackMechanism, type ChangeTarget } from '../lib/ipc';
+import { saveExport, slug } from '../lib/exports';
+import { ChangeRequestFields, ChangeRequestShown, requestTouched, startingRequest } from './ChangeRequest';
 import { useStore } from '../state/store';
 import { BlastRadius } from './BlastRadius';
 import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
@@ -116,6 +118,8 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [edit, setEdit] = useState(() => startingRequest(change));
+  const projectName = useStore((s) => s.meta?.name ?? 'project');
   const pending = change.status === 'pending';
   const ok = useMemo(() => approvable(change, ticked, typed), [change, ticked, typed]);
   const stillToType = missing(change, ticked, typed);
@@ -129,7 +133,8 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
     setProblem(null);
     try {
       const d = decision(approve, typed);
-      await ipc.changeDecide(change.id, d.approve, d.typed, approve.length === 0 ? t('changes.deniedNote') : null);
+      const asked = approve.length > 0 && change.kind === 'change' && (requestTouched(change, edit) || change.request?.ticket || change.request?.changeType || change.request?.window) ? edit : null;
+      await ipc.changeDecide(change.id, d.approve, d.typed, approve.length === 0 ? t('changes.deniedNote') : null, asked);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -151,6 +156,20 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
       setBusy(false);
     }
   };
+
+  const exportRecord = async (format: 'json' | 'pdf') => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const bytes = await ipc.changeRecordExport(change.id, format);
+      await saveExport(`${slug(projectName)}-change-record-${change.id}.${format}`, bytes, format === 'json' ? 'application/json' : 'application/pdf');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const recordable = change.kind === 'change' && !['pending', 'timedOut', 'withdrawn'].includes(change.status);
 
   const toggle = (seq: number, on: boolean) => {
     const next = new Set(ticked);
@@ -180,7 +199,8 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
           </p>
         )}
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="change-status">{t(`changes.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
-        <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>
+        {change.targets.some((tg) => tg.safetyNet?.verifiedAgainstHardware !== true) && <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>}
+        {pending && change.kind === 'change' ? <ChangeRequestFields change={change} edit={edit} onEdit={setEdit} /> : <ChangeRequestShown change={change} />}
         <div className="cv-change-targets">
           {change.targets.map((target, i) => (
             <TargetCard
@@ -218,9 +238,21 @@ function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: C
               </button>
             </>
           ) : (
-            <button type="button" className="cv-btn" data-action="change-close" ref={focusWithoutScrolling} onClick={onClose}>
-              {stillHeld ? t('changes.held.decideLater') : t('changes.close')}
-            </button>
+            <>
+              {recordable && (
+                <>
+                  <button type="button" className="cv-btn" data-action="change-record-json" disabled={busy} title={t('changes.record.hint')} onClick={() => void exportRecord('json')}>
+                    {t('changes.record.json')}
+                  </button>
+                  <button type="button" className="cv-btn" data-action="change-record-pdf" disabled={busy} title={t('changes.record.hint')} onClick={() => void exportRecord('pdf')}>
+                    {t('changes.record.pdf')}
+                  </button>
+                </>
+              )}
+              <button type="button" className="cv-btn" data-action="change-close" ref={focusWithoutScrolling} onClick={onClose}>
+                {stillHeld ? t('changes.held.decideLater') : t('changes.close')}
+              </button>
+            </>
           )}
         </div>
       </div>

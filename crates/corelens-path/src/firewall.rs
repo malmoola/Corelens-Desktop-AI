@@ -57,7 +57,8 @@ impl Tri {
     }
 }
 
-fn is_any(s: &str) -> bool {
+/// A word every vendor uses for every address or every service.
+pub fn is_any(s: &str) -> bool {
     matches!(s.trim().to_ascii_lowercase().as_str(), "any" | "all" | "any4" | "0.0.0.0/0" | "0.0.0.0 0.0.0.0" | "*" | "any-ipv4")
 }
 
@@ -162,7 +163,7 @@ pub fn addr_match(list: &[String], ip: IpAddr, names: &[String]) -> Tri {
 /// PAN-OS's `service-http`, its `SMB` is 445 and `SAMBA` 139, its `SNMP`
 /// is TCP as well as UDP. One table for all said a FortiGate's policy on
 /// HTTP allowed 8080.
-fn predefined(kind: Kind, name: &str) -> Option<&'static [(u8, u16, u16)]> {
+pub fn predefined(kind: Kind, name: &str) -> Option<&'static [(u8, u16, u16)]> {
     const TCP: u8 = 6;
     const UDP: u8 = 17;
     const ICMP: u8 = 1;
@@ -220,7 +221,7 @@ pub fn proto_number(p: &str) -> Option<u8> {
 }
 
 /// `tcp/443`, `tcp_443`, `TCP-443`, `udp:53`, `tcp/1000-2000`, `443`.
-fn port_form(s: &str) -> Option<(Option<u8>, u16, u16)> {
+pub fn port_form(s: &str) -> Option<(Option<u8>, u16, u16)> {
     let t = s.trim().to_ascii_lowercase();
     let (proto, rest) = match t.find(['/', '_', ':', '-']) {
         Some(i) if t[..i].chars().all(|c| c.is_ascii_alphabetic()) && !t[..i].is_empty() && proto_number(&t[..i]).is_some() => (proto_number(&t[..i]), &t[i + 1..]),

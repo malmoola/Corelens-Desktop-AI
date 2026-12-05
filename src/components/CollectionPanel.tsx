@@ -15,6 +15,7 @@ import { ipc, type CollectionDevice, type CollectionLogEntry, type CollectionRun
 import { useStore } from '../state/store';
 import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
+import { IntentPanel } from './IntentPanel';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { SavedCredentialSelect } from './CredentialPicker';
@@ -284,6 +285,7 @@ export function CollectionPanel() {
           </table>
         )}
       </section>
+      <IntentPanel runs={runs} />
       {detail && (
         <>
           <section data-region="collect-devices">

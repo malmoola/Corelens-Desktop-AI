@@ -896,13 +896,17 @@ mod tests {
     /// test-only fixture as well.
     fn shipped_sources() -> Vec<(String, String)> {
         const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs"];
+        // Every file under these is compiled only into test builds.
+        const TEST_DIRS: &[&str] = &["live_tests"];
         let mut out = Vec::new();
         let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
         while let Some(dir) = dirs.pop() {
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
-                    dirs.push(p);
+                    if !TEST_DIRS.contains(&p.file_name().unwrap_or_default().to_string_lossy().as_ref()) {
+                        dirs.push(p);
+                    }
                     continue;
                 }
                 let name = p.file_name().unwrap().to_string_lossy().to_string();

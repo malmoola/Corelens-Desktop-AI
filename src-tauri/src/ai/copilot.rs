@@ -576,8 +576,10 @@ mod tests {
         assert_eq!(family_of_platform("Cisco · ASR9K · IOS XR"), None);
         assert_eq!(family_of_platform(""), None);
         assert_eq!(family_of_platform("Acme · Box"), None);
-        // An ASA's reads are not ones the copilot can vouch for.
-        assert_eq!(class("show route", Some(Family::CiscoAsa)), Class::Unknown);
+        // An ASA's reads are vouched for by the list run_show_command
+        // holds it to, now that it has one.
+        assert_eq!(class("show route", Some(Family::CiscoAsa)), Class::ReadOnly);
+        assert_eq!(class("write memory", Some(Family::CiscoAsa)), Class::Configuration);
     }
 
     #[test]

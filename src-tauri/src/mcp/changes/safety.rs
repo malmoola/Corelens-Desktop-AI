@@ -21,7 +21,20 @@
 //! [`super::platform`] are: IOS's `configure terminal revert timer` is
 //! given in minutes, 1 to 120, and runs only where `archive` has a `path`;
 //! Junos's `commit confirmed` in minutes, 1 to 65,535, and any commit
-//! confirms it, another administrator's too. Neither has met hardware.
+//! confirms it, another administrator's too; EOS's `commit timer` as
+//! hours, minutes and seconds, given whole minutes here, 1 to 120, a bound
+//! of Corelens's own, since the manual gives the form and not a range, and
+//! the session's second commit confirms it, whoever sends it; IOS XR's
+//! `commit confirmed` in seconds, 30 to 300, confirmed by `commit` in the
+//! session that made it. None has met hardware.
+//! ASA has no confirm timer that reverts a change (`reload in` restarts
+//! the unit, and is never used).
+//!
+//! **IOS XR's timer is short.** Five minutes at most does not hold the
+//! work, the decision allowance and the margin together, so there the
+//! allowance is what is left once the work and the margin are in, and the
+//! timer is given in whole minutes, typed as seconds. A change held there
+//! cannot be kept anyway: its commit belongs to the session that made it.
 
 use serde::{Deserialize, Serialize};
 
@@ -71,13 +84,18 @@ pub const LEGACY_MINUTES: u32 = 5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimerRange {
-    /// How it is typed, `<minutes>` standing for the number.
+    /// How it is typed, `<minutes>` standing for the number, or
+    /// `<hh:mm:ss>` for it as hours, minutes and seconds.
     pub command: String,
     pub unit: String,
     pub min: u32,
     pub max: u32,
     /// What the device needs configured for it, where it needs anything.
     pub needs: Option<String>,
+    /// The longest timer is too short for the full decision allowance: the
+    /// time to decide is what the work and the margin leave of it.
+    #[serde(default)]
+    pub decision_within: bool,
 }
 
 /// One platform's safety net.
@@ -105,6 +123,11 @@ pub struct SafetyNet {
     /// none where the platform has no timer.
     #[serde(default)]
     pub at_expiry: Option<String>,
+    /// Whether this platform's procedure has met a device of its kind
+    /// ([`Platform::verified_against_hardware`]); the approval dialog says
+    /// it was built from documentation while any device's has not.
+    #[serde(default)]
+    pub verified_against_hardware: bool,
 }
 
 /// The row of `platform`.
@@ -113,7 +136,7 @@ pub fn net(platform: Platform) -> SafetyNet {
     let (mechanism, timer, confirm, rollback, persistence, refused_line) = match platform {
         Platform::CiscoIos => (
             s("a copy of the running configuration on flash, `copy running-config flash:corelens-<id>.cfg`"),
-            Some(TimerRange { command: s("configure terminal revert timer <minutes>"), unit: s("minutes"), min: 1, max: 120, needs: Some(s("`archive` with a `path`")) }),
+            Some(TimerRange { command: s("configure terminal revert timer <minutes>"), unit: s("minutes"), min: 1, max: 120, needs: Some(s("`archive` with a `path`")), decision_within: false }),
             Some(s("configure confirm")),
             s("one of: `configure revert now` while the timer runs; `configure replace` from the copy on flash, after the preview `show archive config differences`; the reverse of the change's lines"),
             s("running only: lost at a restart unless saved"),
@@ -137,7 +160,7 @@ pub fn net(platform: Platform) -> SafetyNet {
         ),
         Platform::Junos => (
             s("the device's commit history; the candidate is compared (`show | compare`) and checked (`commit check`) before it is committed"),
-            Some(TimerRange { command: format!("commit confirmed <minutes> comment \"{}\"", platform::commit_comment(CHANGE_ID)), unit: s("minutes"), min: 1, max: 65_535, needs: None }),
+            Some(TimerRange { command: format!("commit confirmed <minutes> comment \"{}\"", platform::commit_comment(CHANGE_ID)), unit: s("minutes"), min: 1, max: 65_535, needs: None, decision_within: false }),
             Some(platform::confirm_command(CHANGE_ID)),
             s("the configuration before the commit Corelens made, found by its comment in `show system commit` (`rollback <n>`, previewed with `show | compare rollback <n>`, then `commit`), only where no other commit came after it"),
             s("persistent: a commit"),
@@ -151,6 +174,14 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("persistent: saved as it is committed (`cfg-save automatic`)"),
             s("the transaction is aborted (`execute config-transaction abort`) and nothing is committed"),
         ),
+        Platform::CiscoAsa => (
+            s("a copy of the running configuration on disk0, `copy running-config disk0:/corelens-<id>.cfg`; the unit is changed only in single-context mode and never as a failover standby"),
+            None,
+            None,
+            s("the reverse of the change's lines, an access list's entries put back at their place with `access-list … line N`; a line the ASA shows only as `*****` (a pre-shared key, an AAA key, an LDAP password) is never typed and is restored by hand"),
+            s("running only: lost at a restart unless saved"),
+            s("the lines typed before it are taken out by their reverse, unless one set a value the ASA shows only as `*****`, which is left to be restored by hand"),
+        ),
         Platform::PanOs => (
             s("the configuration saved to a named file, `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own; a commit lock (a configuration lock before PAN-OS 10.0) held while the lines are typed"),
             None,
@@ -158,6 +189,24 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("under the commit and configuration locks, the saved file loaded (`load config from corelens-<id>.xml`), previewed with `show config diff`, and committed for this login only (`commit partial admin <login>`), only while no administrator has pending changes, since loading replaces the whole candidate"),
             s("persistent: a commit of this login's changes only (`commit partial admin <login>`); other administrators' pending changes are not committed"),
             s("only this login's candidate changes are reverted (`revert config partial admin <login>`); other administrators' pending changes stay as they were"),
+        ),
+        Platform::AristaEos => (
+            s("a copy of the running configuration on flash, `copy running-config flash:corelens-<id>.cfg`; the lines are typed into a configuration session of their own, `configure session corelens-<id>`, and its `show session-config diffs` is read before it is committed"),
+            Some(TimerRange { command: s("commit timer <hh:mm:ss>"), unit: s("minutes"), min: 1, max: 120, needs: None, decision_within: false }),
+            Some(platform::eos::confirm_command(&platform::eos::session(CHANGE_ID))),
+            s("one of: `configure session corelens-<id> abort` while the commit timer runs; `configure replace` from the copy on flash once it is settled; each after the preview `diff running-config flash:corelens-<id>.cfg`"),
+            s("running only: lost at a restart unless saved"),
+            s("the session is aborted (`abort`) and nothing reaches the running configuration"),
+        ),
+        Platform::CiscoIosXr => (
+            s("the newest commit, recorded (`show configuration commit list 1`); nothing is pushed while a configuration inconsistency alarm is raised or another configuration session is open"),
+            // XR takes 30 to 300 seconds; whole minutes are given, typed as
+            // seconds, so 1 to 5.
+            Some(TimerRange { command: s("commit confirmed <seconds>"), unit: s("minutes"), min: platform::XR_CONFIRM_SECONDS.0.div_ceil(60), max: platform::XR_CONFIRM_SECONDS.1 / 60, needs: None, decision_within: true }),
+            Some(s("commit")),
+            s("`load rollback changes to <id>` and `commit` under `configure exclusive`, `<id>` the change's own commit, previewed with `show configuration rollback changes to <id>`, only where no other commit came after it and only once the change was confirmed"),
+            s("persistent: a commit"),
+            s("this session's target configuration is discarded (`abort`) and nothing is committed"),
         ),
     };
     SafetyNet {
@@ -171,6 +220,7 @@ pub fn net(platform: Platform) -> SafetyNet {
         save: platform.save_command().map(str::to_string),
         refused_line,
         at_expiry: at_expiry(platform),
+        verified_against_hardware: platform.verified_against_hardware(),
     }
 }
 
@@ -203,6 +253,8 @@ fn at_expiry(platform: Platform) -> Option<String> {
     match platform {
         Platform::CiscoIos => Some("the device puts back by itself the configuration it archived when the timer started: the change is undone, and so is anything else changed on it since".into()),
         Platform::Junos => Some("the device rolls back by itself to the configuration before the unconfirmed commit and commits that".into()),
+        Platform::AristaEos => Some("the device puts back by itself the configuration from before the session's commit: the change is undone, and so is anything else changed on it since".into()),
+        Platform::CiscoIosXr => Some("the device puts back by itself the configuration from before the unconfirmed commit; it does so as soon as the session that made the commit ends, which may be before the timer runs out".into()),
         _ => None,
     }
 }
@@ -211,7 +263,7 @@ fn at_expiry(platform: Platform) -> Option<String> {
 /// runs a confirm timer under a push: IOS only with `archive` and a `path`.
 pub fn has_timer(platform: Platform, running: &str) -> bool {
     match platform {
-        Platform::Junos => true,
+        Platform::Junos | Platform::AristaEos | Platform::CiscoIosXr => true,
         Platform::CiscoIos => platform::has_archive(running),
         _ => false,
     }
@@ -248,6 +300,8 @@ pub struct Timer {
 pub struct Sized {
     pub minutes: u32,
     pub estimate_ms: i64,
+    /// The time left to decide on a held change.
+    pub decision_ms: i64,
     /// The indices of the checks left out, highest first.
     pub dropped: Vec<usize>,
 }
@@ -272,7 +326,10 @@ pub fn size(range: &TimerRange, lines: usize, checks: &[i64], reached_ms: i64) -
     let max_ms = i64::from(range.max) * 60_000;
     let mut kept: Vec<usize> = (0..checks.len()).collect();
     let mut dropped = Vec::new();
-    let total = |kept: &[usize]| fixed + kept.iter().map(|&i| checks[i].max(0)).sum::<i64>() + DECISION_ALLOWANCE_MS + MARGIN_MS;
+    // Where the allowance is what is left, only the work and the margin
+    // have to fit.
+    let allowance = if range.decision_within { 0 } else { DECISION_ALLOWANCE_MS };
+    let total = |kept: &[usize]| fixed + kept.iter().map(|&i| checks[i].max(0)).sum::<i64>() + allowance + MARGIN_MS;
     while total(&kept) > max_ms {
         let Some(at) = kept.iter().enumerate().max_by_key(|(_, &i)| (checks[i], i)).map(|(at, _)| at) else {
             return Err(format!(
@@ -284,9 +341,11 @@ pub fn size(range: &TimerRange, lines: usize, checks: &[i64], reached_ms: i64) -
         dropped.push(kept.remove(at));
     }
     dropped.sort_unstable_by(|a, b| b.cmp(a));
-    let need = total(&kept);
+    let work = total(&kept) - allowance - MARGIN_MS;
+    let decision_ms = if range.decision_within { DECISION_ALLOWANCE_MS.min(max_ms - work - MARGIN_MS).max(0) } else { DECISION_ALLOWANCE_MS };
+    let need = work + decision_ms + MARGIN_MS;
     let minutes = u32::try_from((need + 59_999) / 60_000).unwrap_or(range.max).clamp(range.min, range.max);
-    Ok(Sized { minutes, estimate_ms: need - DECISION_ALLOWANCE_MS - MARGIN_MS, dropped })
+    Ok(Sized { minutes, estimate_ms: work, decision_ms, dropped })
 }
 
 /// A timer for `range`, from what [`size`] found and the checks it left
@@ -295,9 +354,9 @@ pub fn timer(range: &TimerRange, sized: &Sized, dropped: Vec<String>) -> Timer {
     Timer {
         minutes: sized.minutes,
         unit: range.unit.clone(),
-        command: range.command.replace("<minutes>", &sized.minutes.to_string()),
+        command: range.command.replace("<minutes>", &sized.minutes.to_string()).replace("<hh:mm:ss>", &format!("{:02}:{:02}:00", sized.minutes / 60, sized.minutes % 60)).replace("<seconds>", &(sized.minutes * 60).to_string()),
         estimate_ms: sized.estimate_ms,
-        decision_ms: DECISION_ALLOWANCE_MS,
+        decision_ms: sized.decision_ms,
         margin_ms: MARGIN_MS,
         min: range.min,
         max: range.max,
@@ -323,6 +382,19 @@ pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
         ),
         (Platform::FortiOs, _) => "A configuration transaction: the lines are typed into a workspace of this session's own and reach the running configuration only when the transaction is committed. If the device refuses a line, or the commit, the transaction is aborted and nothing is committed. Once committed there is no rollback Corelens offers: FortiOS's revision restore reboots the unit to a whole saved configuration, an outage, so it is never proposed; the change is taken out by hand or by a change of its own.".into(),
         (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be, or if this login already has pending changes of its own. A commit lock (a configuration lock before PAN-OS 10.0) keeps other administrators from committing while the lines are typed, and only this login's changes are committed: other administrators' pending changes are neither committed nor discarded. If the device refuses a line, only this login's candidate changes are reverted. After the push nothing is rolled back unless you approve a rollback, which loads the saved file, reads the device's own comparison, and commits it for this login only if that shows nothing beyond this change; it is not done while any administrator has pending changes, since loading replaces the whole candidate.".into(),
+        (Platform::AristaEos, t) => format!(
+            "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. The lines are typed into a configuration session of the change's own, opened only while no other session is left open or waits on its timer; the device's diff of the session is read, and the session is aborted with nothing committed if it shows more than the lines. It is committed under the device's commit timer of {} minute(s): unless Corelens commits the session a second time once its checks pass, the device puts the configuration from before the commit back by itself when the timer runs out, and Corelens reads it back then. A second commit of the session by anyone confirms it. Before confirming, Corelens reads the sessions, and it confirms nothing in the last {margin} seconds before the device's deadline. If the device refuses a line, the session is aborted and nothing reaches the running configuration. After the push nothing is rolled back unless you approve a rollback, which names one way: the abort of the change's session while the timer runs, or configure replace from the copy once it is settled, each only once the device's diff shows it undoes nothing else.",
+            t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES)
+        ),
+        (Platform::CiscoIosXr, t) => {
+            let minutes = t.map(|t| t.minutes).unwrap_or(1);
+            let decide = t.map(|t| t.decision_ms / 1000).unwrap_or(0);
+            format!(
+                "The newest commit is recorded first, and nothing is pushed while a configuration inconsistency alarm is raised or another configuration session is open. The lines are typed under configure exclusive and committed with commit confirmed {} ({minutes} minute(s); IOS XR takes 30 to 300 seconds). Corelens stays in that session while it reads its checks and confirms with commit there once they pass, never in the last {margin} seconds before the device's deadline; this leaves {decide} seconds of the timer beyond the work. Unconfirmed, the device puts back the configuration from before the commit by itself when that session ends or, at the latest, when the timer runs out, and Corelens reads it back then; a change its checks hold cannot be kept, since its commit belongs to that session. If a line is refused, the session's target configuration is discarded (abort) and nothing is committed. Once confirmed, nothing is rolled back unless you approve a rollback, which loads the rollback changes to the change's own commit under configure exclusive and commits them, after the device's preview of it, and only where no other commit came after it. A commit persists: there is no save.",
+                minutes * 60
+            )
+        }
+        (Platform::CiscoAsa, _) => "A copy of the running configuration on disk0 first, and nothing is pushed if it cannot be made. The ASA has no confirm timer: a change its checks hold stays on it until you approve a rollback, and Corelens never uses reload in as one. If the device refuses a line, only the lines typed before it are taken out again, by their reverse. After the push nothing is rolled back unless you approve a rollback by the reverse lines, which put an access list's entries back in their order; a key or password the ASA shows only as ***** is never typed back, so a change to one is restored by hand.".into(),
     }
 }
 
@@ -335,12 +407,12 @@ mod tests {
     }
 
     #[test]
-    fn every_platform_has_a_row_and_only_ios_and_junos_a_timer() {
+    fn every_platform_has_a_row_and_only_ios_junos_and_ios_xr_a_timer() {
         for p in Platform::ALL {
             let row = net(p);
             assert_eq!(row.platform, p);
             assert!(!row.mechanism.is_empty() && !row.rollback.is_empty() && !row.refused_line.is_empty() && !row.persistence.is_empty(), "{p:?}");
-            assert_eq!(row.timer.is_some(), matches!(p, Platform::CiscoIos | Platform::Junos), "{p:?}");
+            assert_eq!(row.timer.is_some(), matches!(p, Platform::CiscoIos | Platform::Junos | Platform::AristaEos | Platform::CiscoIosXr), "{p:?}");
             // A timer has a confirm and a read of its status.
             assert_eq!(row.timer.is_some(), row.confirm.is_some() && row.status_read.is_some(), "{p:?}");
             assert_eq!(row.save.as_deref(), p.save_command(), "{p:?}");
@@ -352,6 +424,31 @@ mod tests {
         assert_eq!((ios().min, ios().max, ios().unit.as_str()), (1, 120, "minutes"));
         let junos = net(Platform::Junos).timer.unwrap();
         assert_eq!((junos.min, junos.max), (1, 65_535));
+    }
+
+    // IOS XR takes 30 to 300 seconds: the work and the margin come first,
+    // the time to decide is what they leave, and the minutes are typed as
+    // seconds.
+    #[test]
+    fn ios_xr_s_short_timer_holds_the_work_and_gives_what_is_left_to_decide() {
+        let range = net(Platform::CiscoIosXr).timer.unwrap();
+        assert_eq!((range.min, range.max, range.decision_within), (1, 5, true));
+        let sized = size(&range, 2, &[LIGHT_MS, LIGHT_MS], 0).unwrap();
+        assert_eq!(sized.minutes, 5);
+        assert!(sized.decision_ms > 0 && sized.decision_ms < DECISION_ALLOWANCE_MS, "{sized:?}");
+        assert!(sized.estimate_ms + sized.decision_ms + MARGIN_MS <= 5 * 60_000, "{sized:?}");
+        let t = timer(&range, &sized, Vec::new());
+        assert_eq!(t.command, "commit confirmed 300");
+        assert_eq!(t.decision_ms, sized.decision_ms);
+        // Checks that do not fit are left out before approval, the
+        // costliest first, and the decision allowance never makes room.
+        let crowded = size(&range, 1, &[LIGHT_MS, PROBE_MS * 3, HEAVY_MS], 0).unwrap();
+        assert_eq!(crowded.dropped, [1], "{crowded:?}");
+        assert!(crowded.minutes <= 5);
+        // The other platforms keep the whole allowance.
+        assert_eq!(size(&ios(), 1, &[], 0).unwrap().decision_ms, DECISION_ALLOWANCE_MS);
+        let said = sentence(Platform::CiscoIosXr, Some(&t));
+        assert!(said.contains("commit confirmed 300") && said.contains("cannot be kept") && said.contains("inconsistency alarm"), "{said}");
     }
 
     #[test]
@@ -377,6 +474,19 @@ mod tests {
         assert!(said.contains(&format!("{} minute(s)", t.minutes)), "{said}");
         assert_eq!(t.command, format!("commit confirmed {} comment \"corelens <change>\"", t.minutes));
         assert_eq!(t.read_back_grace_ms, READ_BACK_GRACE_MS);
+    }
+
+    #[test]
+    fn the_eos_timer_is_typed_as_hours_minutes_and_seconds_and_its_sentence_says_how_it_ends() {
+        let range = net(Platform::AristaEos).timer.unwrap();
+        let sized = size(&range, 1, &[LIGHT_MS], 0).unwrap();
+        let t = timer(&range, &sized, Vec::new());
+        assert_eq!(t.command, platform::eos::commit_timer(t.minutes));
+        let long = timer(&range, &Sized { minutes: 75, estimate_ms: 0, decision_ms: 0, dropped: Vec::new() }, Vec::new());
+        assert_eq!(long.command, "commit timer 01:15:00");
+        let said = sentence(Platform::AristaEos, Some(&t));
+        assert!(said.contains(&format!("{} minute(s)", t.minutes)) && said.contains("aborted"), "{said}");
+        assert_eq!(net(Platform::AristaEos).confirm.as_deref(), Some("configure session corelens-<change> commit"));
     }
 
     #[test]

@@ -688,6 +688,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", include_str!("../diagnose/mod.rs")),
         ("mcp/mod.rs", include_str!("../mcp/mod.rs")),
         ("mcp/changes/mod.rs", include_str!("../mcp/changes/mod.rs")),
+        ("mcp/changes/record.rs", include_str!("../mcp/changes/record.rs")),
         ("commands.rs", include_str!("../commands.rs")),
         ("vault_commands.rs", include_str!("../vault_commands.rs")),
         ("shared.rs", include_str!("../shared.rs")),
@@ -697,6 +698,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/grounded.rs", include_str!("../ai/grounded.rs")),
         ("asbuilt.rs", include_str!("../asbuilt.rs")),
         ("query.rs", include_str!("../query.rs")),
+        ("intent.rs", include_str!("../intent.rs")),
+        ("whatif.rs", include_str!("../whatif.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -716,7 +719,9 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/mod.rs", "pub fn investigation_decide(", "Action::Investigation"),
         ("mcp/mod.rs", "pub fn live_session_start(", "Action::LiveSession"),
         ("mcp/mod.rs", "pub(crate) async fn execute_in(", "Action::AiTool"),
-        ("mcp/changes/mod.rs", "pub(crate) fn decide_as_operator(", "Action::Change"),
+        ("mcp/changes/mod.rs", "pub(crate) fn decide_with_request(", "Action::Change"),
+        // An assistant's draft is offered for the document.
+        ("intent.rs", "fn draft(", "Action::AiTool"),
     ] {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
@@ -749,6 +754,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagnose/mod.rs", "pub fn diagnose_get("),
         ("diagnose/mod.rs", "pub fn diagnose_export_md("),
         ("mcp/changes/mod.rs", "pub fn change_export("),
+        // The record a change board is given is made from what the ledger holds.
+        ("mcp/changes/record.rs", "pub fn change_record_export("),
         ("mcp/changes/mod.rs", "pub fn change_list("),
         // Planning the undoing of a change already on a device puts it
         // back; it is never refused, nor is the check it goes through.
@@ -798,6 +805,14 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         // A question asked of a run reads what the run already holds.
         ("query.rs", "pub fn query_run("),
         ("query.rs", "pub(crate) fn ask_tool("),
+        // Intent checks judge what a run already holds; a draft is only
+        // dropped here, never written.
+        ("intent.rs", "pub fn intent_evaluate("),
+        ("intent.rs", "pub fn intent_drafts("),
+        ("intent.rs", "pub fn intent_draft_discard("),
+        // A failure modelled over a run reads what the run already holds.
+        ("whatif.rs", "pub fn whatif_failure("),
+        ("whatif.rs", "pub(crate) fn what_if_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };
