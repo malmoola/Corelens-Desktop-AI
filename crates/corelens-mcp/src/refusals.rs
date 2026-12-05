@@ -88,6 +88,8 @@ fn append_to(path: &Path, tool: &str, client: Option<&str>, why: &str) -> std::i
     // on Windows, a moment while the app was renaming it.
     for attempt in 0..8u64 {
         let Some(mut file) = open_for_append(path)? else {
+            #[cfg(all(test, windows))]
+            turned_away::at(path);
             std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
             continue;
         };
@@ -109,6 +111,59 @@ fn append_to(path: &Path, tool: &str, client: Option<&str>, why: &str) -> std::i
         return Ok(true);
     }
     Err(std::io::Error::other("the refusal file kept being taken"))
+}
+
+/// Writers turned away while a file was being renamed, by file, and the
+/// files a test keeps them waiting at: the test ends its rename once a
+/// writer has been turned away, rather than guessing when that is.
+#[cfg(all(test, windows))]
+mod turned_away {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    struct Seen {
+        count: BTreeMap<PathBuf, u64>,
+        held: BTreeSet<PathBuf>,
+    }
+
+    static SEEN: Mutex<Seen> = Mutex::new(Seen { count: BTreeMap::new(), held: BTreeSet::new() });
+    static CHANGED: Condvar = Condvar::new();
+    const HANG: Duration = Duration::from_secs(120);
+
+    fn wait_while(what: &str, mut busy: impl FnMut(&Seen) -> bool) {
+        let seen = SEEN.lock().unwrap();
+        let (_seen, timeout) = CHANGED.wait_timeout_while(seen, HANG, |s| busy(s)).unwrap();
+        assert!(!timeout.timed_out(), "waited {HANG:?} for {what}");
+    }
+
+    /// A writer was turned away from `path`: counted, and kept here while
+    /// a test holds the file.
+    pub(super) fn at(path: &Path) {
+        *SEEN.lock().unwrap().count.entry(path.to_path_buf()).or_default() += 1;
+        CHANGED.notify_all();
+        wait_while("the test to let the writer go", |s| s.held.contains(path));
+    }
+
+    /// Writers turned away from `path` wait until [`let_go`].
+    pub(super) fn hold(path: &Path) {
+        SEEN.lock().unwrap().held.insert(path.to_path_buf());
+    }
+
+    pub(super) fn let_go(path: &Path) {
+        SEEN.lock().unwrap().held.remove(path);
+        CHANGED.notify_all();
+    }
+
+    /// Waits until a writer has been turned away from `path`.
+    pub(super) fn wait_for_one(path: &Path) {
+        wait_while("a writer to be turned away", |s| s.count.get(path).copied().unwrap_or(0) == 0);
+    }
+
+    pub(super) fn count(path: &Path) -> u64 {
+        SEEN.lock().unwrap().count.get(path).copied().unwrap_or(0)
+    }
 }
 
 /// The file at `path`, opened to append and locked; `None` when the app
@@ -341,12 +396,19 @@ mod tests {
         let path = dir.path().join("1-1.jsonl");
         std::fs::write(&path, b"").unwrap();
         let renaming = OpenOptions::new().access_mode(DELETE).share_mode(0x7).open(&path).unwrap();
-        let held = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(40));
-            drop(renaming);
-        });
+        turned_away::hold(&path);
+        let held = {
+            let path = path.clone();
+            // The rename ends once the writer has been turned away by it.
+            std::thread::spawn(move || {
+                turned_away::wait_for_one(&path);
+                drop(renaming);
+                turned_away::let_go(&path);
+            })
+        };
         assert!(append_to(&path, "list_devices", None, LOCAL_ONLY).unwrap());
         held.join().unwrap();
+        assert!(turned_away::count(&path) > 0, "the writer met the rename");
         assert_eq!(all(dir.path())[0].refusals.len(), 1);
     }
 
