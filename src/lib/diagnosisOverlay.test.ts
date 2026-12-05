@@ -4,7 +4,7 @@ import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType } from '../types/domain';
 import { holdersBelow, lowestHolders } from './clusters';
 import { hiddenByAll } from './collapseBranch';
-import { badgeHops, findingMarks, foldsFor, hopEvidence, hopNodeOnPage, hopState, legsOf, nodeIdsByName, pagesFor, pathOnPage, pathOverlay, reportLegs, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
+import { badgeHops, findingMarks, foldsFor, hopEvidence, hopNodeOnPage, hopState, legsOf, nodeIdsByName, overlayColours, overlaySvg, pagesFor, pathOnPage, pathOverlay, reportLegs, type DiagnosisLeg, type PathStep } from './diagnosisOverlay';
 
 const device = (id: string, over: Record<string, unknown> = {}, deviceType: DeviceType = 'router'): TopoNode =>
   ({
@@ -617,5 +617,98 @@ describe('findingMarks', () => {
     const { legs, firstBreak } = reportLegs(report as never);
     expect(legs[0]!.hops[0]!.device).toBe('SW2');
     expect(firstBreak).toBe(0);
+  });
+});
+
+describe('overlaySvg', () => {
+  const p = page(
+    'p',
+    [device('a', { label: 'R1' }), device('b', { label: 'SW1 <img src=x onerror=alert(1)>' }), device('c', { label: 'SW2' }), device('d', { label: 'SRV' })],
+    [
+      link('ab', 'a', 'b', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' }),
+      link('bc', 'b', 'c', { sourcePortLabel: 'Gi1/0/2', targetPortLabel: 'Gi1/0/2' }),
+    ],
+  );
+  const at: Record<string, { x: number; y: number; w: number; h: number }> = {
+    a: { x: 0, y: 0, w: 100, h: 60 },
+    b: { x: 300, y: 0, w: 100, h: 60 },
+    c: { x: 600, y: 0, w: 100, h: 60 },
+    d: { x: 900, y: 0, w: 100, h: 60 },
+  };
+  const geometry = {
+    box: (id: string) => at[id],
+    link: (id: string) => (id === 'ab' ? 'M100,30L300,30' : id === 'bc' ? 'M400,30L600,30' : null),
+  };
+  const colours = overlayColours('light');
+  const pathReport = {
+    ...base,
+    id: 'd1',
+    path: {
+      src: 'R1',
+      dst: 'SRV',
+      hops: [
+        rhop('R1', '', 'Gi0/1', [check('up', true)]),
+        rhop('SW1 <img src=x onerror=alert(1)>', 'Gi1/0/1', 'Gi1/0/2', [check('Gi1/0/2 errors', true, { warn: true })]),
+        rhop('SW2', 'Gi1/0/2', 'Gi0/9', [check('route', false)]),
+        rhop('SRV', 'eth0', ''),
+      ],
+      firstBreak: 2,
+      probe: [],
+      note: '',
+    },
+  };
+
+  it('draws a path: the legs it takes with arrows, the break ringed and badged, the degraded diamond, a gap and the unreached step', () => {
+    const o = overlaySvg(pathReport as never, p, geometry, colours);
+    expect(o.svg).toMatch(/^<g class="cv-diag" data-run="d1" data-kind="path"/);
+    expect(o.svg).toContain(`data-edge="ab" data-leg="0" data-reached="true"`);
+    expect(o.svg).toContain(`data-edge="bc" data-leg="0" data-reached="true"`);
+    expect(o.svg).toContain(`stroke="${colours.path}"`);
+    // One arrow per link, pointing along it.
+    expect(o.svg.match(/M-7,-6 L7,0 L-7,6 Z/g)).toHaveLength(2);
+    expect(o.svg).toContain('rotate(0)');
+    // SW2 to SRV has no link on the page: a ghost, past the break.
+    expect(o.svg).toContain('class="cv-diag-gap"');
+    expect(o.svg).toContain('not on the diagram');
+    expect(o.svg).toMatch(/data-node="c" data-state="break"/);
+    expect(o.svg).toContain(`stroke="${colours.break}" stroke-width="4"`);
+    expect(o.svg).toMatch(/data-node="b" data-state="degraded"/);
+    expect(o.svg).toContain('rotate(45 400 0)');
+    expect(o.svg).toMatch(/data-node="d" data-state="unreached"/);
+    expect(new Set(o.edgeIds)).toEqual(new Set(['ab', 'bc']));
+    expect(new Set(o.nodeIds)).toEqual(new Set(['a', 'b', 'c', 'd']));
+  });
+
+  it('writes nothing a device said as markup', () => {
+    const o = overlaySvg({ ...pathReport, id: 'd"><script>x</script>' } as never, p, geometry, colours);
+    expect(o.svg).not.toContain('<script>');
+    expect(o.svg).not.toContain('<img');
+    expect(o.svg).toContain('data-run="d&quot;&gt;&lt;script&gt;x&lt;/script&gt;"');
+  });
+
+  it('draws any other report: rings by severity, the link a finding is on, what was not checked, and the top cause', () => {
+    const q = page('q', [device('n1', { label: 'SW1' }), device('n2', { label: 'SW2' })], [link('e1', 'n1', 'n2', { sourcePortLabel: 'Gi0/1', targetPortLabel: 'Gi1/0/1' })]);
+    const report = {
+      ...base,
+      id: 'd2',
+      path: null,
+      findings: [finding('trunk|sw2', 'SW2', { fields: { interface: 'Gi1/0/1' } }), finding('fhrp|sw1', 'SW1'), finding('adv|sw1', 'SW1', { severity: 'warning' })],
+      causes: [{ id: 'c', title: 'Trunk', severity: 'critical', confidence: 0.9, why: '', findings: ['trunk|sw2'], supporting: [], rulingOut: [] }],
+      devices: [{ name: 'SW2', address: '', platform: '', reached: false, error: 'no route', commandsRun: 0, commandsFailed: 0 }],
+    };
+    const o = overlaySvg(report as never, q, { box: (id) => ({ n1: at.a, n2: at.b })[id], link: () => 'M100,30L300,30' }, colours);
+    expect(o.svg).toContain('data-kind="findings"');
+    expect(o.svg).toMatch(/class="cv-diag-linkmark" data-edge="e1" data-severity="critical"/);
+    // Critical: two rings.
+    expect(o.svg.match(/<g class="cv-diag-device" data-node="n1" data-severity="critical">(<rect[^>]*>){2}<\/g>/)).not.toBeNull();
+    expect(o.svg).toMatch(/class="cv-diag-unchecked" data-node="n2"/);
+    expect(o.svg).toContain('not checked');
+    expect(o.svg).toContain('data-region="diagnosis-cause"');
+    expect(o.edgeIds).toEqual(['e1']);
+  });
+
+  it('draws nothing for a report about devices this page does not have', () => {
+    const empty = page('e', [device('z', { label: 'ELSEWHERE' })]);
+    expect(overlaySvg(pathReport as never, empty, geometry, colours).svg).toBe('');
   });
 });

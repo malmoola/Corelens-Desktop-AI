@@ -26,7 +26,7 @@ import { withJumps } from '../../lib/lineJumps';
 import { cableTag, centreLabel } from '../../lib/cables';
 import { cssOf } from '../../lib/textStyle';
 import { CORNER_RADIUS } from '../../lib/avoidRoute';
-import { type LinkLayout, RING_GAP, anchorOnOutline, canvasShapeOf, endAt, orthoPoints, outlineAnchor, projectToOutline, ringSnap, sideAt } from '../../lib/linkLayout';
+import { type LinkLayout, canvasShapeOf, orthoPoints } from '../../lib/linkLayout';
 import { linkPath } from '../../lib/linkPath';
 import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction, pointAtLength } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
@@ -34,16 +34,12 @@ import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
-import { isZone } from '../../lib/zones';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
-import {
-  SIDE_TO_POSITION,
-  snapToConnection,
-} from '../../lib/floatingAnchor';
+import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
 import { centreLabelFraction, chipWidthOf, placePortChip } from '../../lib/portLabels';
 import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from './chipRegistry';
-import { nearestPort, portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
+import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
 import {
   forgetPath,
@@ -56,6 +52,8 @@ import { setTraced, tracedEdge } from './traced';
 import { setDots } from './dotStreams';
 import { t } from '../../i18n';
 import { useEdgeHitHost, type EdgeLayerHosts } from './edgeHitLayer';
+import { useFoldView } from '../../state/foldView';
+import { dropEnd, endDragAt, registerEndDrag, useLinkGesture, type PressLike } from './endDrag';
 
 /** Kept as a named export because the diagram exporter and several panels
  *  import it. The canvas uses the ground-aware set instead. */
@@ -322,6 +320,10 @@ function LiveEdgeInner(props: EdgeProps) {
   // does not re-render. It reads its two devices, never the whole document,
   // so a device dragged anywhere else leaves it alone.
   const isLeader = data.kind === 'leader';
+  // Parallel links folded into this one line, or, on the middle link of a
+  // group opened by hand, the fold it can go back into.
+  const fold = (props.data as { fold?: { count: number; members: string[] } } | undefined)?.fold;
+  const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
   const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
   const {
     reduceMotion, ground, nodeStyle, jumpsEnabled, status, along,
@@ -329,6 +331,7 @@ function LiveEdgeInner(props: EdgeProps) {
     sourceCrowded, targetCrowded, picked, fills, live,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
+    ...(fold ? { members: fold.members } : {}),
   })));
 
   // Where each end meets its device is the page's decision, not this link's:
@@ -617,61 +620,11 @@ function LiveEdgeInner(props: EdgeProps) {
   // stale on — `up` runs long after the render that created it.
   const anchorDragRef = useRef(anchorDrag);
   anchorDragRef.current = anchorDrag;
-  const dragAnchorEnd = (which: 'source' | 'target') => (e: React.PointerEvent) => {
+  const dragAnchorEnd = (which: 'source' | 'target') => (e: PressLike) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    // Near a connection point of the device under the pointer — or,
-    // off every device, of the end's own device — the end snaps to it and a
-    // ring shows where it will land.
-    const connectionUnder = (f: { x: number; y: number }) => {
-      const nodes = activePage(useStore.getState().doc).nodes;
-      const ownId = which === 'source' ? source : target;
-      const tolerance = 10 / Math.max(0.1, rf.getZoom());
-      // A ring is drawn outside its device's box, so the reach is the box's
-      // plus the ring's.
-      const reach = tolerance + RING_GAP;
-      const inside = (b: { x: number; y: number; w: number; h: number }) =>
-        f.x >= b.x - reach && f.x <= b.x + b.w + reach && f.y >= b.y - reach && f.y <= b.y + b.h + reach;
-      const candidates = nodes.filter((n) => n.id !== ownId && inside(boxOf(n)));
-      const own = nodes.find((n) => n.id === ownId);
-      const ordered = own ? [...candidates, own] : candidates;
-      // A port first — a device with ports offers them along the
-      // side facing the pointer, and they are the points that mean something.
-      for (const n of ordered) {
-        if (!isRound(n)) continue;
-        const box = boxOf(n);
-        const p = nearestPort(box, portedOf(n.data as DeviceNodeData), f, tolerance * 1.4);
-        if (p) {
-          const shape = shapeOf(n);
-          const at = projectToOutline(shape, p.at);
-          return { nodeId: n.id, anchor: p.anchor, at, end: endAt(shape, at, sideAt(shape, at)), port: { k: p.k, name: p.name } };
-        }
-      }
-      for (const n of ordered) {
-        const shape = shapeOf(n);
-        if (shape.round) {
-          // On a glyph the whole ring is the connection point: the end slides
-          // round it under the pointer. The end's own device answers from a
-          // little further off, so it can be slid without staying exactly on
-          // the line; another device only once the pointer is over it.
-          const c = { x: shape.x + shape.w / 2, y: shape.y + shape.h / 2 };
-          const r = Math.max(shape.w, shape.h) / 2 + RING_GAP;
-          const far = n.id === ownId ? r + 60 / Math.max(0.1, rf.getZoom()) : r + tolerance;
-          if (Math.hypot(f.x - c.x, f.y - c.y) > far) continue;
-          const at = ringSnap(shape, f);
-          return { nodeId: n.id, anchor: outlineAnchor(shape, at), at, end: endAt(shape, at, sideAt(shape, at)) };
-        }
-        // A drawn shape's connection points sit on its outline.
-        const placeOf = (a: { x: number; y: number }) => anchorOnOutline(shape, shape, a);
-        const a = snapToConnection(shape, f, tolerance, placeOf);
-        if (a) {
-          const at = placeOf(a);
-          return { nodeId: n.id, anchor: a, at, end: endAt(shape, at, sideAt(shape, at)) };
-        }
-      }
-      return null;
-    };
+    const ownId = which === 'source' ? source : target;
     // The ported device under the pointer, whose ports are drawn.
     const portedUnder = (f: { x: number; y: number }) => {
       const nodes = activePage(useStore.getState().doc).nodes;
@@ -682,80 +635,33 @@ function LiveEdgeInner(props: EdgeProps) {
         return f.x >= b.x - tolerance && f.x <= b.x + b.w + tolerance && f.y >= b.y - tolerance && f.y <= b.y + b.h + tolerance;
       })?.id;
     };
+    // Near a connection point of the device under the pointer — or, off
+    // every device, of the end's own device — the end snaps to it and a ring
+    // shows where it will land.
     const move = (ev: PointerEvent) => {
       const f = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
-      const snap = connectionUnder(f);
-      const near = portedUnder(f);
-      setAnchorDrag(
-        snap ? { which, x: snap.at.x, y: snap.at.y, side: snap.end.side, n: snap.end.n, snapTo: snap.nodeId, anchor: snap.anchor, port: snap.port, near } : { which, x: f.x, y: f.y, near },
-      );
+      setAnchorDrag({ ...endDragAt(which, ownId, f, rf.getZoom(), shapeOf), near: portedUnder(f) });
+    };
+    const finish = () => {
+      setAnchorDrag(null);
+      useLinkGesture.getState().set(false);
     };
     const up = () => {
       const final = anchorDragRef.current;
-      setAnchorDrag(null);
+      finish();
       if (!final) return;
-      const nodeId = which === 'source' ? source : target;
-      const otherId = which === 'source' ? target : source;
-      // Released over a different device, that end moves there. Over
-      // the link's own other end it stays put rather than looping back.
-      // Anywhere else it slides round its own device, always did.
-      // Read at release, not subscribed to: only this moment needs the page.
-      const pageNodes = activePage(useStore.getState().doc).nodes;
-      // The device the end snapped to is the one it was let go on, whatever
-      // else lies under the pointer; snapped to its own device, it stays
-      // and slides round it. The first thing on the page whose box held
-      // the pointer used to be taken, and a section comes before the
-      // devices standing in it: an end dropped on one of them, ring and
-      // all, went to the section, and so did one slid round its own device.
-      let over: TopoNode | undefined;
-      if (final.snapTo) {
-        over = final.snapTo === nodeId ? undefined : pageNodes.find((node) => node.id === final.snapTo);
-      } else {
-        // Not snapped to anything: the topmost thing drawn under the
-        // pointer. Never a section, which is joined at its edge, where an
-        // end snaps to it; and never something not on show, which still
-        // has a place on the page.
-        const drawn = new Set(rf.getNodes().map((node) => node.id));
-        over = [...pageNodes].reverse().find((node) => {
-          if (node.id === nodeId || !drawn.has(node.id) || isZone(node)) return false;
-          const b = boxOf(node);
-          return final.x >= b.x && final.x <= b.x + b.w && final.y >= b.y && final.y <= b.y + b.h;
-        });
-      }
-      if (over) {
-        if (over.id !== otherId) {
-          const store = useStore.getState();
-          store.reconnectEdge(id, which, over.id, final.snapTo === over.id ? final.anchor : undefined);
-          // Dropped on a port, the end takes the port's name.
-          if (final.snapTo === over.id && final.port) {
-            store.updateEdgeData(id, which === 'source' ? { sourcePortLabel: final.port.name } : { targetPortLabel: final.port.name });
-          }
-        }
-        return;
-      }
-      const n = pageNodes.find((node) => node.id === nodeId);
-      if (!n) return;
-      const shape = shapeOf(n);
-      // Released away from the device, the end goes to the point of its ring
-      // on the bearing it was let go at (or its box's edge nearest there),
-      // saved as the point of the box's edge on that bearing.
-      const a =
-        final.snapTo === nodeId && final.anchor
-          ? final.anchor
-          : outlineAnchor(shape, { x: final.x, y: final.y });
-      const store = useStore.getState();
-      store.commit();
-      // Slid onto one of its own ports, the end takes that name too.
-      const named = final.snapTo === nodeId && final.port ? final.port.name : undefined;
-      store.updateEdgeData(
-        id,
-        which === 'source'
-          ? { sourceAnchor: a, pinnedSides: true, ...(named ? { sourcePortLabel: named } : {}) }
-          : { targetAnchor: a, pinnedSides: true, ...(named ? { targetPortLabel: named } : {}) },
-      );
+      dropEnd({ edgeId: id, which, source, target, final, drawn: new Set(rf.getNodes().map((node) => node.id)), shapeOf });
     };
-    followPointer(window, move, up, () => setAnchorDrag(null));
+    useLinkGesture.getState().set(true);
+    followPointer(window, move, up, finish);
   };
+  // The ring band of a device takes hold of this link's ends through here.
+  const startEndRef = useRef(dragAnchorEnd);
+  startEndRef.current = dragAnchorEnd;
+  // A fold of parallel links stands for several links and has no ends of
+  // its own to move.
+  const isFold = fold !== undefined;
+  useEffect(() => (isFold ? undefined : registerEndDrag(id, (which, e) => startEndRef.current(which)(e))), [id, isFold]);
 
   // A step link's segment grip. Dragging slides the run orthogonally
   // (dragSegment keeps every corner at 90°); a press-and-hold that never moves
@@ -860,7 +766,9 @@ function LiveEdgeInner(props: EdgeProps) {
   // How far this label is written from its place so as to lie on no other
   // link's label. One placed by hand, or being dragged, is where it is put.
   const pageShift = useLabelShift(id);
-  const labelShift = data.labelAt === undefined && dragAt?.key !== 'label' ? pageShift : 0;
+  const shifted = data.labelAt === undefined && dragAt?.key !== 'label';
+  const labelShift = shifted ? pageShift.dy : 0;
+  const labelShiftX = shifted ? pageShift.dx : 0;
   const labelPoint =
     labelFraction === 0.5 && dragAt?.key !== 'label'
       ? null // untouched links keep React Flow's own midpoint
@@ -882,7 +790,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const sourceInkY = sourcePortPoint ? sourcePortPoint.y : sourcePortAnchorY;
   const targetInkX = targetPortPoint ? targetPortPoint.x : targetPortAnchorX;
   const targetInkY = targetPortPoint ? targetPortPoint.y : targetPortAnchorY;
-  const centreInkX = labelPoint ? labelPoint.x : labelX;
+  const centreInkX = (labelPoint ? labelPoint.x : labelX) + labelShiftX;
   const centreInkY = (labelPoint ? labelPoint.y : labelY) + labelShift;
   const sourceInk = useMemo(() => (data.sourcePortLabel ? fillAmong(fills, sourceInkX, sourceInkY) : undefined), [data.sourcePortLabel, fills, sourceInkX, sourceInkY]);
   const targetInk = useMemo(() => (data.targetPortLabel ? fillAmong(fills, targetInkX, targetInkY) : undefined), [data.targetPortLabel, fills, targetInkX, targetInkY]);
@@ -1091,6 +999,37 @@ function LiveEdgeInner(props: EdgeProps) {
           visible line without taking the device underneath it away from the
           pointer. */}
       <InLabelLayer hosts={hitHost} band={band}>
+        {fold && (
+          <button
+            type="button"
+            className="cv-link-fold nodrag nopan"
+            data-edge={id}
+            data-status={status}
+            title={t('link.fold.hint')}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+            onClick={(e) => {
+              e.stopPropagation();
+              useFoldView.getState().openFold(id);
+            }}
+          >
+            {t('link.fold', { count: fold.count })}
+          </button>
+        )}
+        {foldOpen && (
+          <button
+            type="button"
+            className="cv-link-unfold nodrag nopan"
+            data-fold={foldOpen}
+            title={t('link.foldBack.hint')}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY + 16}px)` }}
+            onClick={(e) => {
+              e.stopPropagation();
+              useFoldView.getState().closeFold(foldOpen);
+            }}
+          >
+            {t('link.foldBack')}
+          </button>
+        )}
         {data.sourcePortLabel ? (
           <div
             className={chipClass(sourceCrowded, 'source', sourceSelected)}
@@ -1114,9 +1053,10 @@ function LiveEdgeInner(props: EdgeProps) {
         {data.label || cableTag(data) ? (
           <div
             className={`cv-edge-label cv-edge-center${ownLines.length > 1 ? ' is-lines' : ''}`}
-            data-shift={labelShift || undefined}
+            data-edge={id}
+            data-shift={labelShift || labelShiftX ? `${labelShiftX},${labelShift}` : undefined}
             style={{
-              transform: `translate(-50%, -50%) translate(${labelPoint ? labelPoint.x : labelX}px, ${
+              transform: `translate(-50%, -50%) translate(${(labelPoint ? labelPoint.x : labelX) + labelShiftX}px, ${
                 (labelPoint ? labelPoint.y : labelY) + labelShift
               }px)`,
               borderColor: color,

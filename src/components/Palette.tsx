@@ -5,7 +5,10 @@ import { ipc, isDesktop } from '../lib/ipc';
 import { jobCount } from '../lib/jobs';
 import { DEVICE_LABEL, ICONS, PALETTE_GROUPS } from './icons';
 import { BOUNDARIES, BOUNDARY_KINDS } from '../lib/boundaries';
-import type { DeviceType } from '../types/domain';
+import { STENCIL_CLASSES } from '../lib/shapeCatalog';
+import { activePage } from '../lib/pages';
+import type { DeviceNodeData, DeviceType } from '../types/domain';
+import type { IconLibEntry } from '../lib/ipc';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
 import { Layers } from './Layers';
@@ -371,7 +374,7 @@ function iconSrc(icon: { svg: string }): string {
 const GROUP_CAP = 400;
 const SEARCH_CAP = 240;
 
-type LibIcon = { id: string; name: string; category: string; svg: string };
+type LibIcon = IconLibEntry;
 
 /** One family of a library, drawn only while it is open: a closed group
  *  of a folder of stencils is a count, not a few hundred pictures. */
@@ -382,6 +385,8 @@ function IconGroup({
   forced,
   initiallyOpen,
   onDrag,
+  setup,
+  onSetup,
 }: {
   category: string;
   items: LibIcon[];
@@ -389,6 +394,9 @@ function IconGroup({
   forced: boolean;
   initiallyOpen: boolean;
   onDrag: (e: React.DragEvent, payload: string) => void;
+  /** The icon whose setup is open, if any. */
+  setup: string | null;
+  onSetup: (id: string | null) => void;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   const shown = open || forced;
@@ -401,17 +409,29 @@ function IconGroup({
       {shown && (
         <div className="cv-palette-grid">
           {drawn.map((icon) => (
-            <button
-              key={icon.id}
-              type="button"
-              className="cv-palette-item"
-              draggable
-              onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
-              title={`${icon.name} — ${icon.category}`}
-            >
-              <img className="cv-palette-icon" alt="" loading="lazy" decoding="async" src={iconSrc(icon)} />
-              {icon.name}
-            </button>
+            <div key={icon.id} className="cv-palette-item-wrap">
+              <button
+                type="button"
+                className="cv-palette-item"
+                draggable
+                onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
+                title={`${icon.name} — ${icon.category}`}
+              >
+                <img className="cv-palette-icon" alt="" loading="lazy" decoding="async" src={iconSrc(icon)} />
+                {icon.name}
+              </button>
+              <button
+                type="button"
+                className="cv-palette-item-set"
+                title={t('palette.iconSetup', { name: icon.name })}
+                aria-label={t('palette.iconSetup', { name: icon.name })}
+                aria-expanded={setup === icon.id}
+                onClick={() => onSetup(setup === icon.id ? null : icon.id)}
+              >
+                <ChromeIcon name="settings" size={12} />
+              </button>
+              {setup === icon.id && <IconSetup icon={icon} />}
+            </div>
           ))}
         </div>
       )}
@@ -442,6 +462,7 @@ function IconLibrarySection({
   const load = useStore((s) => s.loadIconLibrary);
   const clear = useStore((s) => s.clearIconLibrary);
   const [path, setPath] = useState('');
+  const [setup, setSetup] = useState<string | null>(null);
 
   const shown = useMemo(
     () =>
@@ -484,6 +505,9 @@ function IconLibrarySection({
         <div className="cv-palette-note">
           <p className="cv-muted">
             {t('palette.pointCorelensAtA')}
+          </p>
+          <p className="cv-muted" data-region="vendor-icon-sets">
+            {t('palette.vendorIconSets')}
           </p>
           <input
             className="cv-input"
@@ -557,7 +581,17 @@ function IconLibrarySection({
         ? searchDrawn
             .filter(([, items]) => items.length > 0)
             .map(([category, items, total]) => (
-              <IconGroup key={`q:${category}`} category={category} items={items} total={total} forced initiallyOpen onDrag={onDrag} />
+              <IconGroup
+                key={`q:${category}`}
+                category={category}
+                items={items}
+                total={total}
+                forced
+                initiallyOpen
+                onDrag={onDrag}
+                setup={setup}
+                onSetup={setSetup}
+              />
             ))
         : grouped.map(([category, items], index) => (
             <IconGroup
@@ -568,6 +602,8 @@ function IconLibrarySection({
               forced={false}
               initiallyOpen={grouped.length === 1 || index === 0}
               onDrag={onDrag}
+              setup={setup}
+              onSetup={setSetup}
             />
           ))}
 
@@ -578,6 +614,59 @@ function IconLibrarySection({
       {dir && shown.length === 0 && (
         <p className="cv-muted cv-palette-note">{t('palette.noIconMatchesThat')}</p>
       )}
+    </div>
+  );
+}
+
+/** What an imported icon stands for, and drawing every device of that
+ *  kind on the page with it. The class is this computer's, kept in its
+ *  settings; the person's folder is never written to. */
+function IconSetup({ icon }: { icon: IconLibEntry }) {
+  const chosen = useStore((s) => s.iconClasses[icon.id]);
+  const setIconClass = useStore((s) => s.setIconClass);
+  const applyIconToType = useStore((s) => s.applyIconToType);
+  const setStatusMessage = useStore((s) => s.setStatusMessage);
+  // A manifest's class stands until the person chooses another.
+  const manifest = STENCIL_CLASSES.includes(icon.meta?.class as DeviceType) ? (icon.meta?.class as DeviceType) : undefined;
+  const cls = chosen ?? manifest;
+  const count = useStore((s) =>
+    cls ? activePage(s.doc).nodes.filter((n) => n.type === 'device' && (n.data as DeviceNodeData).deviceType === cls).length : 0,
+  );
+  const type = cls ? DEVICE_LABEL[cls] : '';
+  return (
+    <div className="cv-icon-setup" role="group" aria-label={t('palette.iconSetup', { name: icon.name })}>
+      <label className="cv-icon-setup-row">
+        <span>{t('palette.iconClass')}</span>
+        <select
+          className="cv-input"
+          value={cls ?? ''}
+          onChange={(e) => setIconClass(icon.id, (e.target.value || null) as DeviceType | null)}
+        >
+          <option value="">{t('palette.iconClassNone')}</option>
+          {STENCIL_CLASSES.filter((c) => c !== 'generic').map((c) => (
+            <option key={c} value={c}>
+              {DEVICE_LABEL[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="cv-muted cv-icon-setup-hint">{t('palette.iconClassHint')}</p>
+      <button
+        type="button"
+        className="cv-btn"
+        disabled={!cls || count === 0}
+        onClick={() => {
+          if (!cls) return;
+          const changed = applyIconToType(icon.id, cls, t('palette.useIconUndo', { type }));
+          setStatusMessage(
+            changed > 0
+              ? t('palette.usedIcon', { count: changed, name: icon.name })
+              : t('palette.usedIconAlready', { name: icon.name, type }),
+          );
+        }}
+      >
+        {cls ? t('palette.useIconForEvery', { count, type }) : t('palette.useIconNoClass')}
+      </button>
     </div>
   );
 }

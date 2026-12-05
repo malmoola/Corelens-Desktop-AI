@@ -337,10 +337,10 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
           lineClassName="cv-resize-line"
           handleClassName="cv-resize-handle"
         />
-        <Handle type="source" position={Position.Top} id="t" className="cv-handle" />
-        <Handle type="source" position={Position.Right} id="r" className="cv-handle" />
-        <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" />
-        <Handle type="source" position={Position.Left} id="l" className="cv-handle" />
+        <Handle type="source" position={Position.Top} id="t" className="cv-handle" isConnectable={false} />
+        <Handle type="source" position={Position.Right} id="r" className="cv-handle" isConnectable={false} />
+        <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" isConnectable={false} />
+        <Handle type="source" position={Position.Left} id="l" className="cv-handle" isConnectable={false} />
 
         {/* The drawing, the marks on it and the lines of text under it are
             all this element's own children: a wrapper round the drawing and
@@ -506,10 +506,10 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
       {/* A label is not something a cable plugs into. */}
       {!isText && (
         <>
-          <Handle type="source" position={Position.Top} id="t" className="cv-handle" />
-          <Handle type="source" position={Position.Right} id="r" className="cv-handle" />
-          <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" />
-          <Handle type="source" position={Position.Left} id="l" className="cv-handle" />
+          <Handle type="source" position={Position.Top} id="t" className="cv-handle" isConnectable={false} />
+          <Handle type="source" position={Position.Right} id="r" className="cv-handle" isConnectable={false} />
+          <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" isConnectable={false} />
+          <Handle type="source" position={Position.Left} id="l" className="cv-handle" isConnectable={false} />
         </>
       )}
 

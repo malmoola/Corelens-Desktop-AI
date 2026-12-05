@@ -83,7 +83,7 @@
     diagnose_list: ["limit"],
     diagnose_get: ["runId"],
     diagnose_export_md: ["runId"],
-    diagnose_export_pdf: ["runId"],
+    diagnose_export_pdf: ["runId", "mapSvg"],
     diagnose_propose: ["runId", "seq"],
     diagnose_clear: [],
     cancel_backup: [],

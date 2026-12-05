@@ -32,6 +32,12 @@ const MAX_ICONS: usize = 12_000;
 /// The most artwork the palette is handed at once. Stencils whose masters
 /// carry pictures reach this before they reach the count.
 const MAX_LIBRARY_BYTES: usize = 384 * 1024 * 1024;
+/// The widest or tallest a PNG, JPEG or GIF icon may say it is. Every
+/// place that draws the icon (the palette, each device, the PDF) decodes it
+/// to its full size in pixels, and a file of a few hundred kilobytes can declare
+/// a picture that decodes to gigabytes: the size it declares is checked,
+/// not only its bytes.
+const MAX_RASTER_SIDE: u32 = 4096;
 
 /// Gives every shape an id no other shape has.
 ///
@@ -567,53 +573,102 @@ fn read_zip<R: std::io::Read + std::io::Seek>(ctx: &mut Unzip<'_>, reader: R, la
 }
 
 /// A picture as an icon: the picture itself, inside an SVG the size of it,
-/// so it is drawn, exported and printed the way any other icon is. `None`
-/// when the bytes are not a PNG, JPEG or GIF.
+/// so it is drawn, exported and printed the way any other icon is.
+#[cfg(test)]
 fn picture_svg(bytes: &[u8]) -> Option<String> {
-    use base64::Engine as _;
-    let (mime, size) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
-        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-        ("image/png", Some((w, h)))
+    picture_svg_checked(bytes).ok()
+}
+
+/// Why a file was not made into a picture icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PictureRefusal {
+    /// Not a PNG, JPEG or GIF, or one whose header gives no size.
+    NotAPicture,
+    /// A picture whose header declares more pixels on a side than
+    /// `MAX_RASTER_SIDE`, with the size it declares.
+    TooManyPixels(u32, u32),
+}
+
+/// What kind of picture the bytes hold, read from its first bytes rather
+/// than trusted from its name, and the size its header declares.
+fn picture_kind(bytes: &[u8]) -> Option<(&'static str, (u32, u32))> {
+    if let Some(size) = png_size(bytes) {
+        Some(("image/png", size))
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         let w = u16::from_le_bytes(bytes.get(6..8)?.try_into().ok()?) as u32;
         let h = u16::from_le_bytes(bytes.get(8..10)?.try_into().ok()?) as u32;
-        ("image/gif", Some((w, h)))
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        ("image/jpeg", jpeg_size(bytes))
+        (w > 0 && h > 0).then_some(("image/gif", (w, h)))
     } else {
-        return None;
-    };
-    let (w, h) = size.filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((100, 100));
+        jpeg_size(bytes).map(|size| ("image/jpeg", size))
+    }
+}
+
+/// The picture wrapped as an SVG at its own size, or why not. Every place
+/// that draws an icon decodes its picture whole, so the size the header
+/// declares is held to `MAX_RASTER_SIDE` before anything else is done.
+/// The picture travels inside as a data URI, which an image cannot use to
+/// reach anything.
+fn picture_svg_checked(bytes: &[u8]) -> Result<String, PictureRefusal> {
+    use base64::Engine as _;
+    let (mime, (w, h)) = picture_kind(bytes).ok_or(PictureRefusal::NotAPicture)?;
+    if w > MAX_RASTER_SIDE || h > MAX_RASTER_SIDE {
+        return Err(PictureRefusal::TooManyPixels(w, h));
+    }
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!(
+    Ok(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 {w} {h}\"><image width=\"{w}\" height=\"{h}\" xlink:href=\"data:{mime};base64,{data}\"/></svg>"
     ))
 }
 
-/// A JPEG's size, from its first start-of-frame segment.
+/// A PNG's width and height, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// A JPEG's width and height, from its first start-of-frame segment.
 fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let mut i = 2usize;
-    while i + 4 <= bytes.len() {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 3 < bytes.len() {
         if bytes[i] != 0xFF {
-            i += 1;
-            continue;
+            return None;
         }
         let marker = bytes[i + 1];
+        // Fill bytes before a marker.
         if marker == 0xFF {
             i += 1;
             continue;
         }
-        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+        // Markers that stand alone, with no length after them.
+        if (0xD0..=0xD9).contains(&marker) || marker == 0x01 {
             i += 2;
             continue;
         }
         let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
-        let frame = (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-        if frame && i + 9 <= bytes.len() {
+        if len < 2 {
+            return None;
+        }
+        // Every start of frame except the three markers in its range that
+        // are something else (DHT, JPG, DAC).
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            if i + 9 > bytes.len() {
+                return None;
+            }
             let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
             let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
-            return Some((w, h));
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        // The image data begins: no frame was declared before it.
+        if marker == 0xDA {
+            return None;
         }
         i += 2 + len;
     }
@@ -972,9 +1027,17 @@ pub fn scan_watched(
                 }
             },
         };
-        let Some(svg) = picture_svg(&bytes) else {
-            problems.push(Problem::new(item.label, Why::NotAPicture, None));
-            continue;
+        let svg = match picture_svg_checked(&bytes) {
+            Ok(svg) => svg,
+            Err(PictureRefusal::NotAPicture) => {
+                problems.push(Problem::new(item.label, Why::NotAPicture, None));
+                continue;
+            }
+            Err(PictureRefusal::TooManyPixels(w, h)) => {
+                let detail = format!("{MAX_RASTER_SIDE} × {MAX_RASTER_SIDE} pixels (it says it is {w} × {h})");
+                problems.push(Problem::new(item.label, Why::TooLarge, Some(detail)));
+                continue;
+            }
         };
         let id = item.stem();
         let (name, category, meta) = describe(&item, String::new());
@@ -1623,6 +1686,107 @@ mod folder_tests {
         write(&root.join("Deck.pptx"), "PK\u{3}\u{4}not-really-a-pptx");
         write(&root.join("Affinity-Native.lcsl"), "{}");
         dir
+    }
+
+    /// A PNG whose header says it is `w` by `h`: an invented picture, made
+    /// here, carrying nothing but the header and an end marker.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(b"IEND");
+        b
+    }
+
+    /// A JPEG whose frame says it is `w` by `h`, after an APP0 segment.
+    fn jpeg(w: u16, h: u16) -> Vec<u8> {
+        let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
+        b.extend_from_slice(b"JFIF\0");
+        b.extend_from_slice(&[1, 1, 0, 0, 1, 0, 1, 0, 0]);
+        b.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8]);
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&[1, 1, 0x11, 0]);
+        b.extend_from_slice(&[0xFF, 0xD9]);
+        b
+    }
+
+    #[test]
+    fn a_png_or_jpg_in_the_folder_is_an_icon() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("Example Set")).unwrap();
+        fs::write(root.join("Example Set/box-switch.png"), png(64, 48)).unwrap();
+        fs::write(root.join("Example Set/round-router.JPG"), jpeg(40, 40)).unwrap();
+        fs::write(root.join("not-a-picture.png"), "hello").unwrap();
+        let lib = super::scan(root.to_str().expect("path")).expect("scan");
+        let ids: Vec<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(lib.icons.len(), 2, "{ids:?} skipped {:?}", lib.skipped);
+
+        let sw = lib.icons.iter().find(|i| i.id == "box-switch").expect("the PNG is an icon");
+        assert_eq!(sw.category, "Example Set");
+        assert_eq!(sw.name, "Box Switch");
+        assert!(sw.svg.starts_with("<svg") && sw.svg.contains(r#"viewBox="0 0 64 48""#), "{}", sw.svg);
+        assert!(sw.svg.contains("href=\"data:image/png;base64,iVBORw0KGgo"), "{}", sw.svg);
+        let rt = lib.icons.iter().find(|i| i.id == "round-router").expect("the JPG is an icon");
+        assert!(rt.svg.contains(r#"viewBox="0 0 40 40""#) && rt.svg.contains("data:image/jpeg;base64,/9j/"), "{}", rt.svg);
+
+        // A file named .png that holds no picture is reported by name, and
+        // none of the pictures is counted among the formats it cannot read.
+        assert!(lib.skipped.iter().any(|s| s.contains("not-a-picture.png")), "{:?}", lib.skipped);
+        assert!(!lib.skipped.iter().any(|s| s.contains("cannot read directly")), "{:?}", lib.skipped);
+    }
+
+    #[test]
+    fn a_picture_too_large_for_an_icon_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A picture is held to the same byte limit as a drawing.
+        let mut big = png(4000, 3000);
+        big.resize(super::MAX_SVG_BYTES as usize + 1, 0);
+        fs::write(dir.path().join("photo.png"), big).unwrap();
+        let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
+        assert!(lib.icons.is_empty());
+        assert!(lib.skipped.iter().any(|s| s.contains("photo.png") && s.contains("larger than")), "{:?}", lib.skipped);
+    }
+
+    /// A small file whose header declares a huge picture would be decoded
+    /// to gigabytes of pixels by every place that draws the icon: refused by
+    /// the size it declares, not only by its bytes.
+    #[test]
+    fn a_picture_whose_header_declares_a_huge_size_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("huge.png"), png(40000, 40000)).unwrap();
+        fs::write(dir.path().join("wide.jpg"), jpeg(65535, 16)).unwrap();
+        fs::write(dir.path().join("fine.png"), png(512, 512)).unwrap();
+        let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
+        let ids: Vec<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["fine"], "skipped {:?}", lib.skipped);
+        for name in ["huge.png", "wide.jpg"] {
+            assert!(lib.skipped.iter().any(|s| s.contains(name) && s.contains("pixels")), "{name}: {:?}", lib.skipped);
+        }
+    }
+
+    /// A GIF's declared size is held to the same bound as a PNG's or a
+    /// JPEG's.
+    #[test]
+    fn a_gif_whose_header_declares_a_huge_size_is_refused() {
+        assert_eq!(
+            super::picture_svg_checked(b"GIF89a\xff\xff\x10\x00rest"),
+            Err(super::PictureRefusal::TooManyPixels(65535, 16))
+        );
+        assert!(super::picture_svg_checked(b"GIF89a\x00\x10\x00\x10rest").is_ok());
+    }
+
+    #[test]
+    fn a_pictures_size_is_read_from_its_header() {
+        assert_eq!(super::png_size(&png(17, 9)), Some((17, 9)));
+        assert_eq!(super::jpeg_size(&jpeg(320, 200)), Some((320, 200)));
+        assert_eq!(super::png_size(b"not a png at all, not at all"), None);
+        assert_eq!(super::jpeg_size(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2]), None);
+        assert_eq!(super::png_size(&png(0, 9)), None);
     }
 
     #[test]

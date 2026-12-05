@@ -43,3 +43,17 @@ describe('a link drawn to a folded group\'s box', () => {
     expect(useStore.getState().past.length).toBe(1);
   });
 });
+
+describe('a link drawn with both ends placed', () => {
+  it('keeps both anchors, and is one step to undo', () => {
+    page([dev('a'), dev('b')]);
+    const placed = { id: 'e2', source: 'a', target: 'b', type: 'live', data: { sourceAnchor: { x: 1, y: 0.25 }, targetAnchor: { x: 0, y: 0.75 }, pinnedSides: true } } as never;
+    useStore.getState().addEdge(placed);
+    const e = useStore.getState().doc.pages[0]!.edges[0]!;
+    expect(e.data?.sourceAnchor).toEqual({ x: 1, y: 0.25 });
+    expect(e.data?.targetAnchor).toEqual({ x: 0, y: 0.75 });
+    expect(useStore.getState().past.length).toBe(1);
+    useStore.getState().undo();
+    expect(links()).toBe('');
+  });
+});
