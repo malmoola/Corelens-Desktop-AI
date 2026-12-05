@@ -1,0 +1,48 @@
+{
+  "vrfs": {
+    "default": {
+      "dynamicEntries": 6,
+      "ipV4Neighbors": [
+        {
+          "hwAddress": "0200.1120.0102",
+          "address": "10.50.0.1",
+          "interface": "Ethernet48",
+          "age": 0
+        },
+        {
+          "hwAddress": "0200.0a00.1021",
+          "address": "10.50.10.21",
+          "interface": "Vlan10, Port-Channel1",
+          "age": 0
+        },
+        {
+          "hwAddress": "0200.0a00.1030",
+          "address": "10.50.10.30",
+          "interface": "Vlan10, Ethernet3",
+          "age": 0
+        },
+        {
+          "hwAddress": "0200.0a00.2040",
+          "address": "10.50.20.40",
+          "interface": "Vlan20, Ethernet4",
+          "age": 0
+        },
+        {
+          "hwAddress": "0200.1120.0109",
+          "address": "10.255.50.1",
+          "interface": "Vlan99, Port-Channel1",
+          "age": 0
+        },
+        {
+          "hwAddress": "0200.9200.0301",
+          "address": "10.255.50.3",
+          "interface": "Vlan99, Port-Channel1",
+          "age": 0
+        }
+      ],
+      "notLearnedEntries": 0,
+      "totalEntries": 6,
+      "staticEntries": 0
+    }
+  }
+}

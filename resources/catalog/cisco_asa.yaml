@@ -19,7 +19,9 @@ phase: 1
 parser_engine: rust
 fingerprint:
   probe: show version
-  match_regex: Adaptive Security Appliance|Firepower Threat Defense
+  # An FTD names itself `Cisco Firepower Threat Defense for VMware` or, on
+  # Firepower hardware, `Cisco Firepower 1120 Threat Defense`.
+  match_regex: Adaptive Security Appliance|Firepower (\S+ )?Threat Defense
 session:
   source: scrapli_community generic 'network' driver
   privilege_levels:
@@ -61,6 +63,29 @@ session:
       - changeto system
     reprompt: true
     source: netmiko cisco_asa_ssh.py send_command ("multi-context mode … base_prompt needs to be updated" after changeto)
+  # An FTD answers this catalog's fingerprint and runs its commands, but
+  # its own command line (CLISH) greets with a bare `>`, has no `enable`
+  # and no contexts, and is opened as its own OS. Its pager is answered
+  # rather than turned off: no command for that is documented for it.
+  variants:
+    - when: Threat Defense
+      os: cisco_ftd
+      source: scrapli_community cisco_ftd (the exec prompt, failed_when_contains, logout); netmiko cisco_ftd_ssh.py session_preparation (no paging command)
+      session:
+        prompt_pattern: ^>\s?$
+        # CLISH refuses a command it does not have with `Invalid command:`
+        # or `Syntax error:`; a LINA command it passes on refuses as the
+        # ASA's does.
+        failed_when_contains:
+          - "Syntax error:"
+          - "Invalid command:"
+          - "% Invalid input detected"
+          - "% Ambiguous command"
+          - "% Incomplete command"
+        on_close:
+          - logout
+        paging:
+          answer_more: true
 role_hint:
   - match: ASA|FPR|Firepower
     role: firewall

@@ -1,0 +1,6 @@
+object service ERP-WEB
+ service tcp destination eq https 
+ description ERP web front end
+object service ERP-CLIENT
+ service tcp destination eq 8443 
+ description ERP client

@@ -1,0 +1,13 @@
+7 in use, 812 most used
+Flags: D - DNS, e - extended, I - identity, i - dynamic, r - portmap,
+       s - static, T - twice, N - net-to-net
+NAT from inside:10.50.0.0/16, 10.255.50.0/24 to outside:10.50.0.0/16, 10.255.50.0/24
+    flags sIT idle 0:00:00 timeout 0:00:00
+NAT from outside:10.100.0.0/16 to inside:10.100.0.0/16
+    flags sIT idle 0:00:00 timeout 0:00:00
+NAT from dmz:172.20.50.10 to outside:198.51.100.12
+    flags s idle 0:00:01 timeout 0:00:00
+TCP PAT from inside:10.50.10.23/53112 to outside:198.51.100.10/53112 flags ri idle 0:00:01 timeout 0:00:30
+TCP PAT from inside:10.50.10.27/60231 to outside:198.51.100.10/60231 flags ri idle 0:00:04 timeout 0:00:30
+TCP PAT from inside:10.50.20.22/49901 to outside:198.51.100.10/49901 flags ri idle 0:00:09 timeout 0:00:30
+TCP PAT from inside:10.50.10.24/55410 to outside:198.51.100.10/55410 flags ri idle 0:00:22 timeout 0:00:30

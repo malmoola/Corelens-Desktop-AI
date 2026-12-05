@@ -1,0 +1,67 @@
+-------------------[ FTD-1 ]--------------------
+Model                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)
+UUID                      : 00000000-0000-4000-8000-000000001120
+LSP version               : lsp-rel-20240916-1510
+VDB version               : 393
+----------------------------------------------------
+
+Cisco Adaptive Security Appliance Software Version 9.20(2)2
+SSP Operating System Version 2.14(1.131)
+
+Compiled on Mon 09-Sep-24 17:05 GMT by builders
+System image file is "disk0:/installables/switch/fxos-k8-fp1k-lfbff.2.14.1.131.SPA"
+Config file at boot was "startup-config"
+
+FTD-1 up 87 days 4 hours
+
+Hardware:   FPR-1120, 7934 MB RAM, CPU Atom C3000 series 2200 MHz, 1 CPU (8 cores)
+Internal ATA Compact Flash, 8000MB
+BIOS Flash M25P64 @ 0xfed01000, 16384KB
+
+Encryption hardware device : Cisco ASA Crypto on-board accelerator (revision 0x1)
+                             Number of accelerators: 1
+
+ 1: Ext: Ethernet1/1  : address is 0200.1120.0101, irq 255
+ 2: Ext: Ethernet1/2  : address is 0200.1120.0102, irq 255
+ 3: Ext: Ethernet1/3  : address is 0200.1120.0103, irq 255
+ 4: Ext: Ethernet1/4  : address is 0200.1120.0104, irq 255
+ 5: Ext: Ethernet1/5  : address is 0200.1120.0105, irq 255
+ 6: Ext: Ethernet1/6  : address is 0200.1120.0106, irq 255
+ 7: Ext: Ethernet1/7  : address is 0200.1120.0107, irq 255
+ 8: Ext: Ethernet1/8  : address is 0200.1120.0108, irq 255
+ 9: Int: Internal-Data1/1    : address is 0200.1120.0209, irq 255
+10: Int: Internal-Data1/2    : address is 0200.1120.020a, irq 0
+11: Int: Internal-Control1/1 : address is 0200.1120.020b, irq 0
+12: Ext: Management1/1       : address is 0200.1120.0109, irq 0
+13: Int: Internal-Data1/3    : address is 0200.1120.020d, irq 0
+14: Int: Internal-Data1/4    : address is 0200.1120.020e, irq 0
+
+Licensed features for this platform:
+Maximum Physical Interfaces       : Unlimited      perpetual
+Maximum VLANs                     : 150            perpetual
+Inside Hosts                      : Unlimited      perpetual
+Failover                          : Active/Active  perpetual
+Encryption-DES                    : Enabled        perpetual
+Encryption-3DES-AES               : Enabled        perpetual
+Security Contexts                 : 2              perpetual
+Carrier                           : Disabled       perpetual
+AnyConnect Premium Peers          : 4              perpetual
+AnyConnect Essentials             : Disabled       perpetual
+Other VPN Peers                   : 300            perpetual
+Total VPN Peers                   : 300            perpetual
+AnyConnect for Mobile             : Disabled       perpetual
+AnyConnect for Cisco VPN Phone    : Disabled       perpetual
+Advanced Endpoint Assessment      : Disabled       perpetual
+Shared License                    : Disabled       perpetual
+Total TLS Proxy Sessions          : 320            perpetual
+Botnet Traffic Filter             : Disabled       perpetual
+Cluster                           : Disabled       perpetual
+
+This platform has an FPR-1120 Threat Defense license.
+
+Serial Number: FAKEFPR1120A01
+Running Permanent Activation Key: 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 
+Configuration register is 0x1
+Image type                : Release
+Key Version               : A
+Configuration last modified by netadmin at 14:02:11.407 UTC Mon Nov 9 2026

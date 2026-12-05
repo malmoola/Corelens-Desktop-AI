@@ -37,11 +37,21 @@ pub struct Console {
     pub configured: Vec<String>,
     journal: Journal,
     closed: bool,
-    /// What is left of a paged reply, its prompt last, while `--More--` waits.
+    /// What is left of a paged reply, its prompt last, while the pager waits.
     pending: Vec<String>,
-    /// FortiOS `config system console` / `set output standard` was typed:
-    /// a configuration change that stops the paging.
-    paging_off: bool,
+    /// Lines of the paged reply shown so far, and its whole length without
+    /// the prompt: what PAN-OS's and Junos's markers say.
+    shown: usize,
+    total: usize,
+    /// The first line of the page on screen, counted from 1.
+    screen_from: usize,
+    /// The lines a page holds, or `None` when the session does not page:
+    /// the device's `page_lines` until the session sets its own (FortiOS's
+    /// `config system console` / `set output standard`, a configuration
+    /// change, or the platform's own session command).
+    page: Option<usize>,
+    /// Where each command whose reply stopped at the pager is written.
+    paged: Option<Journal>,
     /// What configuration lines do to the network, shared by every session.
     effects: Arc<Effects>,
     /// The configuration lines typed, normalised, with an empty line each
@@ -61,8 +71,6 @@ enum Awaiting {
 
 /// What IOS asks before `configure replace` without `force`.
 const REPLACE_QUESTION: &str = "This will apply all necessary additions and deletions\nto replace the current running configuration with the\ncontents of the specified configuration file, which is\nassumed to be a complete configuration, not a partial\nconfiguration. Enter Y if you are sure you want to proceed. ? [no]: ";
-
-const MORE: &str = "--More-- ";
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -118,6 +126,7 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
         let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
+        let page = device.spec.page_lines.filter(|n| *n > 0);
         Console {
             device,
             user: user.to_string(),
@@ -129,7 +138,11 @@ impl Console {
             journal,
             closed: false,
             pending: Vec::new(),
-            paging_off: false,
+            shown: 0,
+            total: 0,
+            screen_from: 1,
+            page,
+            paged: None,
             effects: Arc::new(Effects::none()),
             typed: Vec::new(),
             awaiting: None,
@@ -140,6 +153,12 @@ impl Console {
     /// and the configuration lines it types set them off and take them back.
     pub fn with_effects(mut self, effects: Arc<Effects>) -> Console {
         self.effects = effects;
+        self
+    }
+
+    /// Every command whose reply stops at the pager is written to `paged`.
+    pub fn with_paged(mut self, paged: Journal) -> Console {
+        self.paged = Some(paged);
         self
     }
 
@@ -169,7 +188,7 @@ impl Console {
             if self.closed {
                 break;
             }
-            // At `--More--` a key is not typed into a line: it pages.
+            // At the pager's marker a key is not typed into a line: it pages.
             if !self.pending.is_empty() {
                 out.extend(self.page_key(b));
                 continue;
@@ -237,23 +256,34 @@ impl Console {
             return format!("{echo}{}", body.replace('\n', "\r\n")).into_bytes();
         }
         let whole = format!("{}{}", crlf(&body), self.prompt());
-        match self.device.spec.page_lines.filter(|_| !self.paging_off) {
-            Some(n) if n > 0 && whole.split("\r\n").count() > n + 1 => {
+        match self.page {
+            Some(n) if whole.split("\r\n").count() > n + 1 => {
                 let mut lines: Vec<String> = whole.split("\r\n").map(str::to_string).collect();
+                self.total = lines.len() - 1;
                 let rest = lines.split_off(n);
                 self.pending = rest;
-                format!("{echo}{}\r\n{MORE}", lines.join("\r\n")).into_bytes()
+                self.shown = n;
+                self.screen_from = 1;
+                if let Some(Ok(mut p)) = self.paged.as_ref().map(|p| p.lock()) {
+                    p.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered: true });
+                }
+                format!("{echo}{}\r\n{}", lines.join("\r\n"), self.marker()).into_bytes()
             }
             _ => format!("{echo}{whole}").into_bytes(),
         }
     }
 
-    /// A key pressed at `--More--`: the marker is wiped, then the next page
-    /// (space), one line (Enter) or nothing more (`q`, as FortiOS stops).
+    /// The pager's marker for the page on screen.
+    fn marker(&self) -> String {
+        self.platform().more(self.screen_from, self.shown, self.total)
+    }
+
+    /// A key pressed at the pager's marker: the marker is wiped, then the
+    /// next page (space), one line (Enter) or nothing more (`q`).
     fn page_key(&mut self, b: u8) -> Vec<u8> {
-        let wipe = format!("\r{}\r", " ".repeat(MORE.len()));
+        let wipe = self.platform().wipe(&self.marker());
         let take = match b {
-            b' ' => self.device.spec.page_lines.unwrap_or(1).max(1),
+            b' ' => self.page.unwrap_or(1).max(1),
             b'\r' | b'\n' => 1,
             b'q' | b'Q' => {
                 self.pending.clear();
@@ -264,6 +294,8 @@ impl Console {
         // The prompt is the last pending piece and needs no line of its own.
         let lines = take.min(self.pending.len());
         let shown: Vec<String> = self.pending.drain(..lines).collect();
+        self.screen_from = self.shown + 1;
+        self.shown += lines;
         if self.pending.is_empty() {
             return format!("{wipe}{}", shown.join("\r\n")).into_bytes();
         }
@@ -271,7 +303,7 @@ impl Console {
             let prompt = self.pending.remove(0);
             return format!("{wipe}{}\r\n{prompt}", shown.join("\r\n")).into_bytes();
         }
-        format!("{wipe}{}\r\n{MORE}", shown.join("\r\n")).into_bytes()
+        format!("{wipe}{}\r\n{}", shown.join("\r\n"), self.marker()).into_bytes()
     }
 
     fn record(&self, command: &str, answered: bool) {
@@ -297,6 +329,10 @@ impl Console {
             }
             return String::new();
         }
+        if let Some(page) = p.sets_paging(command) {
+            self.page = page;
+            return String::new();
+        }
         if p.is_session_command(command) {
             return String::new();
         }
@@ -314,7 +350,7 @@ impl Console {
                         path.push(c.split_whitespace().nth(1).unwrap_or_default().to_string());
                     }
                     _ if path.last().map(String::as_str) == Some("console") && c.starts_with("set output ") => {
-                        self.paging_off = c.ends_with("standard");
+                        self.page = if c.ends_with("standard") { None } else { self.device.spec.page_lines.or(Some(p.page_length())) };
                     }
                     _ if !c.starts_with("set ") && !c.starts_with("unset ") && !c.starts_with("append ") => {
                         // Inside a VDOM or `config global`, reads are
@@ -712,6 +748,86 @@ mod tests {
         assert_eq!(d, "Contextual Config Diffs:\ninterface Gi1/0/1\n +shutdown\n+ip route 0.0.0.0 0.0.0.0 192.0.2.1\n", "{d}");
         assert_eq!(contextual_diff(second, first), "Contextual Config Diffs:\ninterface Gi1/0/1\n -shutdown\n-ip route 0.0.0.0 0.0.0.0 192.0.2.1\n");
         assert_eq!(contextual_diff(first, first), "Contextual Config Diffs:\n", "the same configuration shows nothing");
+    }
+
+    fn paging(platform: Platform, lines: usize) -> Console {
+        let mut d = (*device(platform, true)).clone();
+        d.spec.page_lines = Some(lines);
+        d.replies.insert("show-long".into(), (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
+        Console::new(Arc::new(d), "u", Arc::new(Mutex::new(Vec::new())))
+    }
+
+    /// Each platform stops at its own marker and wipes it its own way
+    /// before the next page: an FTD as the ASA does.
+    #[test]
+    fn each_platform_pages_with_its_own_marker_and_wipes_it() {
+        let cases: &[(Platform, &str, &str)] = &[
+            (Platform::CiscoIos, " --More-- ", "\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08          \x08\x08\x08\x08\x08\x08\x08\x08\x08\x08"),
+            (Platform::AristaEos, " --More-- ", "\x08\x08\x08\x08\x08\x08\x08\x08\x08\x08          \x08\x08\x08\x08\x08\x08\x08\x08\x08\x08"),
+            (Platform::CiscoNxos, "\x1b[7m--More--\x1b[m", "\r\x1b[K"),
+            (Platform::CiscoAsa, "<--- More --->", "\r              \r"),
+            (Platform::CiscoFtd, "<--- More --->", "\r              \r"),
+            (Platform::Fortios, "--More-- ", "\r         \r"),
+            (Platform::Panos, "lines 1-2 ", "\r\x1b[K"),
+            (Platform::Junos, "---(more 40%)---", "\r                \r"),
+        ];
+        for (platform, marker, wipe) in cases {
+            let mut c = paging(*platform, 2);
+            let first = said(&mut c, "show long\n");
+            assert!(first.ends_with(&format!("line 1\r\nline 2\r\n{marker}")), "{platform:?}: {first:?}");
+            let second = said(&mut c, " ");
+            assert!(second.starts_with(wipe), "{platform:?}: {second:?}");
+            assert!(second.contains("line 3\r\nline 4\r\n"), "{platform:?}: {second:?}");
+            let last = said(&mut c, " ");
+            assert!(last.ends_with(&format!("line 5\r\n{}", c.prompt())), "{platform:?}: {last:?}");
+        }
+        // Less names the lines on screen; Junos says how far through it is.
+        let mut pa = paging(Platform::Panos, 2);
+        said(&mut pa, "show long\n");
+        assert!(said(&mut pa, " ").ends_with("lines 3-4 "));
+        let mut j = paging(Platform::Junos, 2);
+        said(&mut j, "show long\n");
+        assert!(said(&mut j, " ").ends_with("---(more 80%)---"));
+    }
+
+    /// The command each platform's session sends to stop paging stops it,
+    /// for that session only; a length other than 0 pages at that length.
+    #[test]
+    fn each_platform_s_own_command_turns_paging_off() {
+        let cases: &[(Platform, &str)] = &[
+            (Platform::CiscoIos, "terminal length 0"),
+            (Platform::CiscoNxos, "terminal length 0"),
+            (Platform::AristaEos, "terminal length 0"),
+            (Platform::CiscoAsa, "terminal pager 0"),
+            (Platform::Junos, "set cli screen-length 0"),
+            (Platform::Panos, "set cli pager off"),
+        ];
+        for (platform, off) in cases {
+            let mut c = paging(*platform, 2);
+            let out = said(&mut c, &format!("{off}\n"));
+            assert!(out.ends_with(&c.prompt()), "{platform:?}: {out:?}");
+            let whole = said(&mut c, "show long\n");
+            assert!(whole.contains("line 5") && whole.ends_with(&c.prompt()), "{platform:?}: {whole:?}");
+        }
+        let mut c = paging(Platform::CiscoIos, 2);
+        said(&mut c, "terminal length 4\n");
+        assert!(said(&mut c, "show long\n").ends_with("line 4\r\n --More-- "));
+        // The other platform's command is not this one's.
+        let mut c = paging(Platform::CiscoAsa, 2);
+        assert!(said(&mut c, "terminal length 0\n").contains("ERROR: % Invalid input"));
+        assert!(said(&mut c, "show long\n").ends_with("<--- More --->"));
+        // A FortiGate pages until its console's configuration says otherwise.
+        let mut f = paging(Platform::Fortios, 2);
+        assert!(said(&mut f, "set cli pager off\n").contains("Command fail"));
+        assert!(said(&mut f, "show long\n").ends_with("--More-- "));
+    }
+
+    #[test]
+    fn q_at_the_marker_ends_the_reply_at_the_prompt() {
+        let mut c = paging(Platform::Junos, 2);
+        said(&mut c, "show long\n");
+        let out = said(&mut c, "q");
+        assert!(out.ends_with(&format!("\r\n{}", c.prompt())) && !out.contains("line 3"), "{out:?}");
     }
 
     #[test]

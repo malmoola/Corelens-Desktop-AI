@@ -1,5 +1,7 @@
 // What-if over collection runs, driven through the real app with the Tauri
-// bridge stubbed: a device or link failure and a proposed change modelled
+// bridge stubbed: the run chosen on the Collect tab's run timeline, a run
+// there that holds nothing to model named with why and not modelled, what
+// changed since the run marked as working, a device or link failure and a proposed change modelled
 // over a run, the limits and "k of n lines modelled" shown before any
 // result, a change never worded as "nothing breaks" while a line is not
 // modelled, every prefix and flow cited, a Markdown export, and the chat
@@ -25,11 +27,22 @@ const project = {
 };
 const run = (id, startedMs, extra = {}) => ({ id, projectId: "whatif", seed: "192.0.2.10", startedMs, finishedMs: startedMs + 60000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 3, ...extra });
 const runs = [run("col-2", NOW + 86400000), run("col-1", NOW), run("col-0", NOW - 3600000, { planOnly: true, devices: 0 }), run("col-3", NOW + 90000000, { status: "running", finishedMs: null })];
+const timeline = {
+  runs: [...runs].sort((a, b) => b.startedMs - a.startedMs).map((r) => ({ id: r.id, startedMs: r.startedMs, finishedMs: r.finishedMs, status: r.status, source: r.source, planOnly: r.planOnly, devices: r.devices, mark: r.id === "col-1" ? { knownGood: true, pinned: false, note: "", markedAt: NOW } : null, changes: null })),
+  pinned: 0, maxPinned: 20, keptRuns: 10,
+};
+const whatChanged = {
+  op: "what_changed",
+  before: { run: "col-1", source: "live", started: "2025-08-24 01:46:40 UTC", times: "Corelens's clock when each reply arrived", chosen: "knownGood" },
+  after: { run: "col-2", source: "live", started: "2025-08-25 01:46:40 UTC", times: "Corelens's clock when each reply arrived" },
+  scope: "all", citedTo: "command", counts: [], notVisited: [{ device: "ACC-9", run: "col-2", side: "after", address: "192.0.2.19", reason: "not reached" }], coverage: [], withheld: [], shown: 1, total: 1,
+  groups: [{ rank: "all", label: "Every device either run collected", devices: [], facts: [], changes: [{ kind: "link", change: "lost", subject: "DIST-1 Po13 — ACC-3 Po1", before: "cdp", after: "" }] }],
+};
 const aiReady = { chatEnabled: true, provider: "ollama", models: { anthropic: "", openai: "", ollama: "qwen3", snowflake: "" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 10, toolOutputChars: 8000, chatRetentionDays: 30, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: {}, agreed: true };
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1100 },  });
-await page.addInitScript(({ p, runs, aiReady }) => {
+await page.addInitScript(({ p, runs, aiReady, timeline, whatChanged }) => {
   const callbacks = {}, listeners = {};
   let next = 1;
   window.__calls = [];
@@ -50,6 +63,12 @@ await page.addInitScript(({ p, runs, aiReady }) => {
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_collection_runs") return Promise.resolve(runs);
+      if (cmd === "collection_run") return Promise.resolve({ run: runs.find((r) => r.id === args.id), devices: [], log: [], tables: [] });
+      if (cmd === "run_timeline") return Promise.resolve(timeline);
+      if (cmd === "what_changed") {
+        if (args.runId !== "col-2") return Promise.reject("No run is marked as working; mark one or name it.");
+        return Promise.resolve(whatChanged);
+      }
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
       if (cmd === "save_export") return Promise.resolve();
       if (cmd === "ai_settings") return Promise.resolve(window.__ai);
@@ -77,7 +96,7 @@ await page.addInitScript(({ p, runs, aiReady }) => {
       return Promise.resolve([]);
     },
   };
-}, { p: project, runs, aiReady });
+}, { p: project, runs, aiReady, timeline, whatChanged });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 
@@ -92,9 +111,24 @@ const open = async () => {
 };
 await open();
 const panel = page.locator('[data-region="whatif"]');
+const timelineRegion = page.locator('[data-region="run-timeline"]');
+const row = (id) => timelineRegion.locator(`li[data-run="${id}"]`);
+const choose = async (id) => { await row(id).locator(".cv-timeline-run").click(); await page.waitForTimeout(150); };
+const chosenRun = () => panel.locator('[data-region="chosen-run"]');
 
-const offered = await panel.locator('[data-field="whatif-run"] option').evaluateAll((os) => os.map((o) => o.value));
-check("only runs that collected are offered, newest first", JSON.stringify(offered) === '["col-2","col-1"]', JSON.stringify(offered));
+await timelineRegion.locator("li[data-run]").first().waitFor();
+const checkable = await timelineRegion.locator("li[data-run]").evaluateAll((ls) => ls.map((l) => `${l.getAttribute("data-run")}:${l.getAttribute("data-checkable")}`));
+check("only runs that collected are offered, newest first", JSON.stringify(checkable) === '["col-3:no","col-2:yes","col-1:yes","col-0:no"]' && (await chosenRun().getAttribute("data-run")) === "col-2", JSON.stringify(checkable));
+check("the panel keeps no run picker of its own", (await panel.locator('[data-field="whatif-run"]').count()) === 0 && (await page.locator('[data-region="run-timeline"]').count()) === 1);
+await choose("col-3");
+check("a run still going, chosen on the timeline, is not modelled, and the panel says why", (await chosenRun().getAttribute("data-refused")) === "col-3" && ((await chosenRun().textContent()) ?? "").includes("still running") && (await panel.locator('[data-action="whatif-go"]').isDisabled()));
+await choose("col-2");
+
+// What changed since it last worked, for the run in focus.
+const wc = panel.locator('[data-region="what-changed"]');
+await wc.locator('[data-action="what-changed"]').click();
+await wc.locator('[data-region="what-changed-answer"]').waitFor();
+check("what changed names the run it compares with, the one marked as working", (await calls("what_changed")).at(-1).args.runId === "col-2" && ((await wc.locator('[data-hint="what-changed-against"]').textContent()) ?? "").includes("compared with run col-1") && ((await wc.locator('[data-hint="what-changed-notvisited"]').textContent()) ?? "").includes("ACC-9") && (await wc.locator('li[data-kind="link"]').count()) === 1);
 check("Model it needs something to take down first", (await panel.locator('[data-action="whatif-go"]').isEnabled()) && (await (async () => { await panel.locator('[data-action="whatif-go"]').click(); return (await panel.locator('[data-hint="whatif-problem"]').count()) === 1; })()));
 check("and nothing was asked of the backend", (await calls("whatif_failure")).length === 0);
 
@@ -161,8 +195,15 @@ await panel.locator('[data-action="whatif-go"]').click();
 await page.waitForSelector('[data-region="whatif-flows"]');
 check("a modelled shutdown shows its flow with no path and no partial warning", (await panel.locator('[data-field="whatif-summary"]').innerText()) === "1 of 2 lines modelled; the rest not shown" && (await panel.locator('[data-region="whatif-flows"] [data-result="no_path_in_collected_routes"]').count()) === 1);
 
+// A run in focus that cannot be modelled is not handed to the chat either,
+// and the newest is not put in its place.
+for (const id of ["col-0", "col-3"]) {
+  await choose(id);
+  check(`with ${id} in focus, which cannot be modelled, the chat is not offered the what-if`, (await chosenRun().getAttribute("data-refused")) === id && (await panel.locator('[data-action="whatif-ask"]').isDisabled()));
+}
+
 // The chat, over the older run the engineer picks: the request names that run and the flows, not the newest.
-await panel.locator('[data-field="whatif-run"]').selectOption("col-1");
+await choose("col-1");
 await panel.locator('[data-field="whatif-flows"]').fill("10.30.0.5 203.0.113.10");
 await panel.locator('[data-action="whatif-ask"]').click();
 await page.waitForTimeout(500);

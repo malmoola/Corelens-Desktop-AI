@@ -139,7 +139,9 @@ fn verified_word(c: &Command) -> String {
 }
 
 /// Ask one device. One login, as for a collection (never cycled); the OS is
-/// known from the collection, so there is no fingerprint pass. `context` is
+/// known from the collection, so there is no fingerprint pass, except the
+/// catalog's probe alone where the OS comes in forms with sessions of their
+/// own (an FTD under the ASA catalog), to learn which. `context` is
 /// the VDOM, security context or vsys to ask inside, entered the
 /// way the collection enters it, with the catalog's own commands.
 pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth: &Auth, options: &RunOptions, vars: &BTreeMap<String, String>, context: Option<(String, String)>) -> LiveRun {
@@ -155,8 +157,32 @@ pub async fn ask(sidecar: &mut Sidecar, catalog: &Catalog, target: &Target, auth
         return run;
     }
     let session = format!("live-{}", target.host);
-    let spec = serde_json::to_value(&catalog.session).unwrap_or(Value::Null);
-    let opened = match sidecar.open(&session, &target.host, target.port, &catalog.os, auth, &spec, options.connect_ms, options.auth_ms, target.known_host_key.as_deref(), "ssh", &[]).await {
+    // A catalog whose OS comes in forms with sessions of their own (an FTD
+    // under the ASA catalog) opens the one the device's answer to its
+    // fingerprint probe names, read first on a session of its own; any
+    // other opens its own.
+    let mut known = target.known_host_key.clone();
+    let (session_os, spec) = if catalog.session.variants.is_empty() {
+        catalog.session_spec_as(target.os_hint.as_deref().unwrap_or(&catalog.os))
+    } else {
+        let mut form = crate::run::DeviceRun { host: target.host.clone(), ..Default::default() };
+        let found = crate::run::fingerprint(sidecar, std::slice::from_ref(catalog), target, auth, options, &mut form).await;
+        run.log.append(&mut form.log);
+        if let Some(k) = form.host_key {
+            run.host_key = Some(k.clone());
+            run.host_key_first_seen = form.host_key_first_seen;
+            known = known.or(Some(k));
+        }
+        match found {
+            Ok(Some(id)) => catalog.session_spec_for(&id.answer),
+            Ok(None) => catalog.session_spec_as(target.os_hint.as_deref().unwrap_or(&catalog.os)),
+            Err(failure) => {
+                run.failure = Some(failure);
+                return run;
+            }
+        }
+    };
+    let opened = match sidecar.open(&session, &target.host, target.port, &session_os, auth, &spec, options.connect_ms, options.auth_ms, known.as_deref(), "ssh", &[]).await {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());
