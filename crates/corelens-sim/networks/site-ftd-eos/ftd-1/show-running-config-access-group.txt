@@ -1,0 +1,3 @@
+access-group outside_access_in in interface outside
+access-group inside_access_in in interface inside
+access-group dmz_access_in in interface dmz

@@ -1,0 +1,25 @@
+object network SITE-NET
+ subnet 10.50.0.0 255.255.0.0
+ description Everything routed behind CORE-SW
+object network SITE-MGMT
+ subnet 10.255.50.0 255.255.255.0
+ description Switch and firewall management
+object network SITE-USERS-10
+ subnet 10.50.10.0 255.255.255.0
+ description Staff VLAN 10
+object network SITE-USERS-20
+ subnet 10.50.20.0 255.255.255.0
+ description Finance VLAN 20
+object network HQ-DC
+ subnet 10.100.0.0 255.255.0.0
+ description Data centre at HQ, over the site-to-site VPN
+object network HQ-INFRA
+ host 10.100.0.10
+ description DHCP, DNS and NTP at the data centre
+object network HQ-RADIUS-1
+ host 10.100.0.11
+object network HQ-RADIUS-2
+ host 10.100.0.12
+object network DMZ-WEB
+ host 172.20.50.10
+ description Public web server, published as 198.51.100.12

@@ -1,0 +1,10 @@
+Interface                  IP-Address      OK? Method Status                Protocol
+Ethernet1/1         198.51.100.10   YES CONFIG up                    up
+Ethernet1/2         10.50.0.1       YES CONFIG up                    up
+Ethernet1/3         172.20.50.1     YES CONFIG up                    up
+Ethernet1/4         unassigned      YES unset  administratively down down
+Ethernet1/5         unassigned      YES unset  administratively down down
+Ethernet1/6         unassigned      YES unset  administratively down down
+Ethernet1/7         unassigned      YES unset  administratively down down
+Ethernet1/8         unassigned      YES unset  administratively down down
+Management1/1              10.255.50.1     YES CONFIG up                    up

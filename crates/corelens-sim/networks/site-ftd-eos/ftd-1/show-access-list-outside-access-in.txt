@@ -1,0 +1,5 @@
+access-list cached ACL log flows: total 0, denied 0 (deny-flow-max 4096)
+            alert-interval 300
+access-list outside_access_in; 1 elements; name hash: 0x6b6fcc57
+access-list outside_access_in line 1 remark the public web server
+access-list outside_access_in line 2 extended permit tcp any host 172.20.50.10 eq https (hitcnt=48213) 0x2149cc68

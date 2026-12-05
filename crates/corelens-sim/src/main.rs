@@ -1,17 +1,19 @@
 //! Serves a simulated network until Ctrl+C.
 //!
 //! ```text
-//! corelens-sim <network folder> [--scenario <name>] [--port <port>]
+//! corelens-sim <network folder> [--scenario <name>] [--port <port>] [--paging]
 //! corelens-sim <network folder> --list
 //! ```
 //!
 //! Point the app's crawl, collection, Diagnose or terminal at the addresses
-//! it prints, on the port it prints, with the login it prints.
+//! it prints, on the port it prints, with the login it prints. `--paging`
+//! makes every device page as its platform does by default until a session
+//! turns it off.
 
 use corelens_sim::{Network, Simulator};
 
 fn usage() -> ! {
-    eprintln!("usage: corelens-sim <network folder> [--scenario <name>] [--port <port>] | --list");
+    eprintln!("usage: corelens-sim <network folder> [--scenario <name>] [--port <port>] [--paging] | --list");
     std::process::exit(2)
 }
 
@@ -22,6 +24,7 @@ async fn main() {
     let mut scenario = None;
     let mut port = 2222u16;
     let mut list = false;
+    let mut paging = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -29,6 +32,11 @@ async fn main() {
             "--port" => port = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
             "--list" => {
                 list = true;
+                i += 1;
+                continue;
+            }
+            "--paging" => {
+                paging = true;
                 i += 1;
                 continue;
             }
@@ -40,6 +48,7 @@ async fn main() {
         eprintln!("{e}");
         std::process::exit(1)
     });
+    let net = if paging { net.paging_on() } else { net };
     if list {
         println!("{} — {}", net.spec.name, net.spec.description);
         for s in net.scenarios().unwrap_or_else(|e| {

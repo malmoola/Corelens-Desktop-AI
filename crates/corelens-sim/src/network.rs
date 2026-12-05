@@ -71,9 +71,14 @@ pub struct DeviceSpec {
     /// file name, and a Catalyst 9000 knows only the second.
     #[serde(default)]
     pub refuse: Vec<String>,
-    /// The console stops every this many lines at `--More--` and waits for a
-    /// key, as a FortiGate does while its console output is `more` (its
-    /// default): space for the next page, Enter for one line, `q` to stop.
+    /// The console stops every this many lines at its platform's pager
+    /// marker (`--More--`, `<--- More --->`, `---(more 40%)---`, `lines
+    /// 1-24`) and waits for a key: space for the next page, Enter for one
+    /// line, `q` to stop. A session turns it off with its platform's own
+    /// command (`terminal length 0`, `terminal pager 0`, `set cli
+    /// screen-length 0`, `set cli pager off`); a FortiGate only with
+    /// `config system console` / `set output standard`, a configuration
+    /// change; an FTD not at all.
     #[serde(default)]
     pub page_lines: Option<usize>,
 }
@@ -312,6 +317,20 @@ impl Network {
     /// one: the rewrite every reply goes through.
     pub fn management_pairs(&self) -> Vec<(String, String)> {
         self.devices.iter().filter_map(|d| d.spec.mgmt.clone().map(|m| (m, d.spec.address.clone()))).collect()
+    }
+
+    /// The network with every device paging as its platform does by
+    /// default, where the network does not set a length itself. A FortiGate
+    /// is left as its network has it: whether it pages is its console's
+    /// configuration, which its own replies state.
+    pub fn paging_on(&self) -> Network {
+        let mut net = self.clone();
+        for d in &mut net.devices {
+            if d.spec.page_lines.is_none() && d.spec.platform != Platform::Fortios {
+                d.spec.page_lines = Some(d.spec.platform.page_length());
+            }
+        }
+        net
     }
 
     pub fn device(&self, name: &str) -> Option<&Device> {
