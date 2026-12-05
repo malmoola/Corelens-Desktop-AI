@@ -634,7 +634,7 @@ function MultiInspector({ ids }: { ids: string[] }) {
   const bulkColorValue = (field: Shared<string | undefined>) =>
     field.kind === 'same' && field.value ? field.value : NEUTRAL_SWATCH;
   const setBulkColor = (key: 'iconColor' | 'background' | 'border', value: string) =>
-    mapMany(deviceIds, (d) => ({ style: { ...(d as DeviceNodeData).style, [key]: value } }), `Set ${key}`);
+    mapMany(deviceIds, (d) => ({ style: { ...(d as DeviceNodeData).style, [key]: value } }), `Set ${key}`, `bulk-colour:${key}`);
   const resetBulkColor = (key: 'iconColor' | 'background' | 'border') =>
     mapMany(
       deviceIds,

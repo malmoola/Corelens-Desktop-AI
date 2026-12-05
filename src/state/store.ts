@@ -701,8 +701,9 @@ interface Store {
    *  Locked shapes are left as they are and counted. */
   resizeNodes: (ids: string[], op: ResizeOp) => { changed: number; skipped: number };
   /** One text change — face, size, colour, bold, italic, alignment,
-   *  background — to several shapes, as one undo step. Returns how many
-   *  changed. */
+   *  background — to several shapes, as one undo step; the same field of
+   *  the same shapes changed again without a pause is the same step, so a
+   *  colour dragged across its picker is one. Returns how many changed. */
   styleNodesText: (ids: string[], patch: TextPatch) => number;
   /** How a shape looks, taken by Copy style; kept until the next copy and
    *  never saved. */
@@ -1073,6 +1074,10 @@ interface Store {
     ids: string[],
     change: (data: DeviceNodeData & NoteNodeData) => Partial<DeviceNodeData & NoteNodeData>,
     label?: string,
+    /** When given, repeated changes with the same key in quick succession
+     *  are one step, as typing in one field is: a colour dragged across
+     *  its picker sends a change for every colour it passes. */
+    burst?: string,
   ) => void;
   updateEdgeData: (id: string, patch: Partial<LinkData>) => void;
   /** Moves one end of a link to another device, as one undoable step.
@@ -1818,11 +1823,14 @@ function dropPendingSamples(): void {
 
 /** Shapes put back on the open page in place of those with their ids, as
  *  one step to undo. Every other shape keeps the object it was, so the
- *  canvas draws again only what changed. Nothing changed is no step. */
-function replaceNodesAsOneStep(changed: TopoNode[], label: string): void {
+ *  canvas draws again only what changed. Nothing changed is no step. With
+ *  `burst`, a change with the same key straight after the last one joins
+ *  its step, as typing in one field does. */
+function replaceNodesAsOneStep(changed: TopoNode[], label: string, burst?: string): void {
   if (changed.length === 0) return;
   const st = useStore.getState();
-  st.commit(label);
+  if (burst) st.commitEdit(burst);
+  else st.commit(label);
   const byId = new Map(changed.map((n) => [n.id, n]));
   useStore.setState((s) => ({
     doc: withPage(s.doc, { nodes: activePage(s.doc).nodes.map((n) => byId.get(n.id) ?? n) }),
@@ -4565,7 +4573,10 @@ export const useStore = create<Store>((set, get) => ({
   styleNodesText(ids, patch) {
     const wanted = new Set(ids);
     const changed = planText(activePage(get().doc).nodes.filter((n) => wanted.has(n.id)), patch);
-    replaceNodesAsOneStep(changed, 'Text style');
+    // Keyed on the shapes and the fields: dragging one colour is one step,
+    // a different field or a different selection is a step of its own.
+    const burst = `text:${[...wanted].sort().join(',')}:${Object.keys(patch).sort().join(',')}`;
+    replaceNodesAsOneStep(changed, 'Text style', burst);
     return changed.length;
   },
 
@@ -4837,10 +4848,11 @@ export const useStore = create<Store>((set, get) => ({
     }));
   },
 
-  mapManyNodeData(ids, change, label) {
+  mapManyNodeData(ids, change, label, burst) {
     if (ids.length === 0) return;
     const wanted = new Set(ids);
-    get().commit(label ?? 'Edit devices');
+    if (burst) get().commitEdit(`${burst}:${[...wanted].sort().join(',')}`);
+    else get().commit(label ?? 'Edit devices');
     set((s) => ({
       doc: withPage(s.doc, {
         nodes: activePage(s.doc).nodes.map((n) =>

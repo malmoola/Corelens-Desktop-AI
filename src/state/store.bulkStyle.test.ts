@@ -81,6 +81,31 @@ describe('a bulk change', () => {
     expect((byId('n').data as { font?: string }).font).toBeUndefined();
   });
 
+  it('takes a colour dragged across the picker as one step, as the single inspector does', () => {
+    page([dev('a'), dev('b'), note('n')]);
+    const ids = ['a', 'b', 'n'];
+    for (const c of ['#110000', '#220000', '#330000', '#440000']) useStore.getState().styleNodesText(ids, { color: c });
+    expect(steps(), 'one drag of the colour is one step').toBe(1);
+    expect(byId('a').data).toMatchObject({ labelStyle: { color: '#440000' } });
+    for (const c of ['#001100', '#002200']) useStore.getState().styleNodesText(['a', 'b'], { background: c });
+    expect(steps(), 'another field is another step').toBe(2);
+    useStore.getState().undo();
+    expect(byId('a').data).toMatchObject({ labelStyle: { color: '#440000' } });
+    useStore.getState().undo();
+    expect('labelStyle' in byId('a').data).toBe(false);
+    expect((byId('n').data as { textColor?: string }).textColor).toBeUndefined();
+  });
+
+  it('takes a bulk icon colour dragged across the picker as one step', () => {
+    page([dev('a'), dev('b')]);
+    for (const c of ['#110000', '#220000', '#330000']) {
+      useStore.getState().mapManyNodeData(['a', 'b'], (d) => ({ style: { ...d.style, iconColor: c } }), 'Set iconColor', 'bulk-colour:iconColor');
+    }
+    expect(steps()).toBe(1);
+    useStore.getState().undo();
+    expect('style' in byId('a').data).toBe(false);
+  });
+
   it('copies one shape’s style and pastes it on the rest, size too, as one step', () => {
     page([dev('src', { style: { background: '#000000' }, labelStyle: { bold: true, font: 'mono' } }), dev('a'), dev('b')]);
     useStore.setState((s) => ({ doc: { ...s.doc, pages: s.doc.pages.map((p, i) => (i === 0 ? { ...p, nodes: p.nodes.map((n) => (n.id === 'src' ? ({ ...n, width: 300, height: 150 } as TopoNode) : n)) } : p)) } }));
