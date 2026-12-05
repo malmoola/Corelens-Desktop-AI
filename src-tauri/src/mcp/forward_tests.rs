@@ -576,3 +576,75 @@ fn records_a_server_reset_unread_are_sent_again() {
     let s = status_of(&state);
     assert_eq!((s.sent_seq, s.pending), (start + 6, 0), "{s:?}");
 }
+
+/// Local only keeps the ledger on this computer: forwarding cannot be
+/// turned on for a project of a local-only workspace, nor while this
+/// computer's switch is on, and nothing is dialled.
+#[test]
+fn local_only_refuses_turning_forwarding_on() {
+    use crate::workspace_settings::LOCAL_ONLY;
+    for app_wide in [false, true] {
+        let state = state();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        {
+            let conn = state.db.lock().unwrap();
+            if app_wide {
+                crate::db::set_setting(&conn, LOCAL_ONLY, Some("1")).unwrap();
+            } else {
+                let ws = crate::workspaces::create(&conn, "Example Customer").unwrap();
+                crate::workspaces::move_project(&conn, P, &ws.id).unwrap();
+                crate::workspace_settings::set(&conn, &ws.id, LOCAL_ONLY, Some("1")).unwrap();
+            }
+        }
+        let refused = set(&state, P, true, Some("127.0.0.1"), Some(port), Some("tcp"), None).unwrap_err();
+        assert!(refused.contains("Local only"), "app-wide {app_wide}: {refused}");
+        assert!(!status_of(&state).enabled, "app-wide {app_wide}: still off");
+        note(&state, 1);
+        let mut links = Links::default();
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
+        assert!(listener.accept().is_err(), "app-wide {app_wide}: no connection was made");
+    }
+}
+
+/// Forwarding already on stops sending once the project's workspace is
+/// made local only, or the project is moved into one: nothing more leaves
+/// this computer, the reason is kept for the page, and the records wait in
+/// the ledger until local only is turned off again.
+#[test]
+fn local_only_turned_on_later_stops_sending() {
+    use crate::workspace_settings::LOCAL_ONLY;
+    for moved in [false, true] {
+        let state = state();
+        let server = Server::start(0, None, Default::default());
+        let (here, strict) = {
+            let conn = state.db.lock().unwrap();
+            let here = crate::workspaces::create(&conn, "Example Customer").unwrap();
+            crate::workspaces::move_project(&conn, P, &here.id).unwrap();
+            let strict = crate::workspaces::create(&conn, "Other Customer").unwrap();
+            crate::workspace_settings::set(&conn, &strict.id, LOCAL_ONLY, Some("1")).unwrap();
+            (here.id, strict.id)
+        };
+        turn_on_to(&state, server.port, "tcp", None);
+        let mut links = Links::default();
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 1);
+        server.wait_for(1);
+        {
+            let conn = state.db.lock().unwrap();
+            if moved {
+                crate::workspaces::move_project(&conn, P, &strict).unwrap();
+            } else {
+                crate::workspace_settings::set(&conn, &here, LOCAL_ONLY, Some("1")).unwrap();
+            }
+        }
+        note(&state, 1);
+        note(&state, 2);
+        let refused = pump(&state, P, &mut links).unwrap_err();
+        assert!(refused.contains("Local only"), "moved {moved}: {refused}");
+        assert_eq!(server.settle().len(), 1, "moved {moved}: nothing more was sent");
+        let s = status_of(&state);
+        assert_eq!(s.pending, 2, "moved {moved}: {s:?}");
+        assert!(s.last_error.as_deref().is_some_and(|e| e.contains("Local only")), "moved {moved}: {s:?}");
+    }
+}
