@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -595,6 +595,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     workspace_keys_table(conn)?;
     crate::ai::transcript::grounding_column(conn)?;
     crate::mcp::changes::record::tables(conn)?;
+    credential_use_per_workspace(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -612,7 +613,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables), (33, credential_use_per_workspace)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -665,6 +666,33 @@ fn logins_of_a_workspace(conn: &Connection) -> rusqlite::Result<()> {
          DROP TABLE credentials;
          ALTER TABLE credentials_with_owners RENAME TO credentials;",
     )
+}
+
+/// Schema 33: each line of the credential use log says which workspace's
+/// login was used, when it was a workspace's, so the workspace's own view
+/// can list every use of its logins, from whichever project.
+///
+/// A line already kept is given the workspace when its login is a
+/// workspace's and no other workspace has a login of that id, and the
+/// line's project has no login of its own by that id. Runs once: a table
+/// that already has the column is left alone.
+fn credential_use_per_workspace(conn: &Connection) -> rusqlite::Result<()> {
+    if !columns_of(conn, "credential_use")?.iter().any(|(name, _)| name == "workspace_id") {
+        conn.execute("ALTER TABLE credential_use ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''", [])?;
+        // Before schema 26 no login was a workspace's, so there is nothing
+        // to give a workspace to.
+        let workspace_logins = columns_of(conn, "credentials")?.iter().any(|(name, _)| name == "workspace_id");
+        if workspace_logins {
+            conn.execute(
+                "UPDATE credential_use SET workspace_id = (SELECT c.workspace_id FROM credentials c WHERE c.id = credential_use.credential_id AND c.workspace_id <> '')
+                  WHERE (SELECT count(*) FROM credentials c WHERE c.id = credential_use.credential_id AND c.workspace_id <> '') = 1
+                    AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.id = credential_use.credential_id AND c.workspace_id = '' AND c.project_id = credential_use.project_id)",
+                [],
+            )?;
+        }
+    }
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_credential_use_workspace ON credential_use(workspace_id, last_ms DESC)", [])?;
+    Ok(())
 }
 
 /// The keys each workspace's logins are sealed under, each wrapped by the
@@ -1626,8 +1654,8 @@ pub const CREDENTIAL_USE_KEPT: i64 = 20_000;
 /// not: another customer's device, with no label.
 ///
 /// A workspace's login is used in the open project when that project is in
-/// the workspace now; otherwise no one project can be told, and it is
-/// logged nowhere.
+/// the workspace now; otherwise no one project can be told, and
+/// [`credential_use_place`] logs the use with its workspace alone.
 pub fn credential_owner(conn: &Connection, open: Option<&str>, credential_id: &str) -> rusqlite::Result<Option<String>> {
     if let Some(open) = open.filter(|o| !o.is_empty()) {
         if reachable(conn, open, credential_id)?.is_some() {
@@ -1639,14 +1667,72 @@ pub fn credential_owner(conn: &Connection, open: Option<&str>, credential_id: &s
     Ok(if holders.len() == 1 { holders.into_iter().next() } else { None })
 }
 
-/// Notes one use of a login in the project's log, rolled up by the hour.
-/// True when the use opened a new roll-up row.
+/// Where one use of a saved login is logged: the project it was used in,
+/// empty when no project can be told, and the workspace whose login it is,
+/// empty for a project's own login. A workspace's login is always logged
+/// with its workspace, so the workspace's view lists every use of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsePlace {
+    pub project: String,
+    pub workspace: String,
+}
+
+/// Where a use of `credential_id` is logged, `open` being the project the
+/// job that used it belongs to, or the one open now.
+///
+/// The project when it reaches the login; else the one project that holds
+/// it as its own; else, for a workspace's login used where no project of
+/// that workspace is open, the workspace alone. Never a project that does
+/// not reach the login: that would put one customer's device in another's
+/// list. None when no one holds the login.
+pub fn credential_use_place(conn: &Connection, open: Option<&str>, credential_id: &str) -> rusqlite::Result<Option<UsePlace>> {
+    if let Some(open) = open.filter(|o| !o.is_empty()) {
+        match reachable(conn, open, credential_id)? {
+            Some(LoginOwner::Project(project)) => return Ok(Some(UsePlace { project, workspace: String::new() })),
+            Some(LoginOwner::Workspace(workspace)) => return Ok(Some(UsePlace { project: open.to_string(), workspace })),
+            None => {}
+        }
+    }
+    if let Some(project) = credential_owner(conn, None, credential_id)? {
+        return Ok(Some(UsePlace { project, workspace: String::new() }));
+    }
+    let mut stmt = conn.prepare("SELECT workspace_id FROM credentials WHERE id = ?1 AND project_id = '' AND workspace_id <> ''")?;
+    let holders: Vec<String> = stmt.query_map(params![credential_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(if holders.len() == 1 { holders.into_iter().next().map(|workspace| UsePlace { project: String::new(), workspace }) } else { None })
+}
+
+/// The label of the login a use names, as its owner keeps it now; empty
+/// when it is gone.
+pub fn credential_use_label(conn: &Connection, place: &UsePlace, credential_id: &str) -> rusqlite::Result<String> {
+    let login = if place.workspace.is_empty() {
+        credential(conn, &place.project, credential_id)?
+    } else {
+        credential_of(conn, &LoginOwner::Workspace(place.workspace.clone()), credential_id)?
+    };
+    Ok(login.map(|c| c.label).unwrap_or_default())
+}
+
+/// Notes one use of a login in the project's log, rolled up by the hour,
+/// with the workspace whose login it is when it is a workspace's.
+/// True when the use opened a new roll-up row. The application notes uses
+/// through [`credential_use_place`] and [`record_credential_use_at`].
+#[cfg(test)]
 pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<bool> {
-    let label: String = credential(conn, project, credential_id)?.map(|c| c.label).unwrap_or_default();
+    let workspace = match reachable(conn, project, credential_id)? {
+        Some(LoginOwner::Workspace(w)) => w,
+        _ => String::new(),
+    };
+    record_credential_use_at(conn, &UsePlace { project: project.to_string(), workspace }, credential_id, purpose, target, now)
+}
+
+/// Notes one use of a login where `place` says, rolled up by the hour.
+/// True when the use opened a new roll-up row.
+pub fn record_credential_use_at(conn: &Connection, place: &UsePlace, credential_id: &str, purpose: &str, target: &str, now: i64) -> rusqlite::Result<bool> {
+    let label = credential_use_label(conn, place, credential_id)?;
     let recent: Option<i64> = conn
         .query_row(
-            "SELECT id FROM credential_use WHERE project_id = ?5 AND credential_id = ?1 AND purpose = ?2 AND target = ?3 AND last_ms > ?4 ORDER BY last_ms DESC LIMIT 1",
-            params![credential_id, purpose, target, now - CREDENTIAL_USE_ROLLUP_MS, project],
+            "SELECT id FROM credential_use WHERE project_id = ?5 AND workspace_id = ?6 AND credential_id = ?1 AND purpose = ?2 AND target = ?3 AND last_ms > ?4 ORDER BY last_ms DESC LIMIT 1",
+            params![credential_id, purpose, target, now - CREDENTIAL_USE_ROLLUP_MS, place.project, place.workspace],
             |r| r.get(0),
         )
         .optional()?;
@@ -1657,15 +1743,25 @@ pub fn record_credential_use(conn: &Connection, project: &str, credential_id: &s
         }
         None => {
             conn.execute(
-                "INSERT INTO credential_use (credential_id, label, purpose, target, first_ms, last_ms, project_id) VALUES (?1,?2,?3,?4,?5,?5,?6)",
-                params![credential_id, label, purpose, target, now, project],
+                "INSERT INTO credential_use (credential_id, label, purpose, target, first_ms, last_ms, project_id, workspace_id) VALUES (?1,?2,?3,?4,?5,?5,?6,?7)",
+                params![credential_id, label, purpose, target, now, place.project, place.workspace],
             )?;
             // Each project keeps its own most recent lines, so a busy
-            // project cannot push a quiet one's history out.
-            conn.execute(
-                "DELETE FROM credential_use WHERE project_id = ?2 AND id NOT IN (SELECT id FROM credential_use WHERE project_id = ?2 ORDER BY last_ms DESC LIMIT ?1)",
-                params![CREDENTIAL_USE_KEPT, project],
-            )?;
+            // project cannot push a quiet one's history out; the lines of
+            // a workspace's logins used in no project are kept the same
+            // way, per workspace.
+            if place.project.is_empty() {
+                conn.execute(
+                    "DELETE FROM credential_use WHERE project_id = '' AND workspace_id = ?2
+                       AND id NOT IN (SELECT id FROM credential_use WHERE project_id = '' AND workspace_id = ?2 ORDER BY last_ms DESC LIMIT ?1)",
+                    params![CREDENTIAL_USE_KEPT, place.workspace],
+                )?;
+            } else {
+                conn.execute(
+                    "DELETE FROM credential_use WHERE project_id = ?2 AND id NOT IN (SELECT id FROM credential_use WHERE project_id = ?2 ORDER BY last_ms DESC LIMIT ?1)",
+                    params![CREDENTIAL_USE_KEPT, place.project],
+                )?;
+            }
             Ok(true)
         }
     }
@@ -1681,6 +1777,31 @@ pub fn list_credential_use(conn: &Connection, project: &str, credential_id: Opti
         Ok(CredentialUseRow { credential_id: r.get(0)?, label: r.get(1)?, purpose: r.get(2)?, target: r.get(3)?, first_ms: r.get(4)?, last_ms: r.get(5)?, uses: r.get(6)? })
     })?;
     rows.collect()
+}
+
+/// One workspace's log, newest first: every use of its logins, from any of
+/// its projects or from none. A project's own logins are never in it.
+pub fn list_workspace_credential_use(conn: &Connection, workspace: &str, credential_id: Option<&str>, limit: i64) -> rusqlite::Result<Vec<CredentialUseRow>> {
+    if workspace.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT credential_id, label, purpose, target, first_ms, last_ms, uses FROM credential_use
+          WHERE workspace_id = ?3 AND (?1 IS NULL OR credential_id = ?1) ORDER BY last_ms DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![credential_id, limit, workspace], |r| {
+        Ok(CredentialUseRow { credential_id: r.get(0)?, label: r.get(1)?, purpose: r.get(2)?, target: r.get(3)?, first_ms: r.get(4)?, last_ms: r.get(5)?, uses: r.get(6)? })
+    })?;
+    rows.collect()
+}
+
+/// Clears one workspace's log: every line of a use of its logins, from
+/// whichever project, so they leave that project's log too.
+pub fn clear_workspace_credential_use(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
+    if workspace.is_empty() {
+        return Ok(0);
+    }
+    conn.execute("DELETE FROM credential_use WHERE workspace_id = ?1", params![workspace])
 }
 
 pub fn clear_credential_use(conn: &Connection, project: &str) -> rusqlite::Result<usize> {
@@ -4171,9 +4292,36 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 32);
+        assert_eq!(SCHEMA_VERSION, 33);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+    }
+
+    /// A database at schema 32 gains the workspace of each use log line: a
+    /// line of a workspace's login is given its workspace, a project's own
+    /// login's line none, once, with every line kept.
+    #[test]
+    fn a_schema_32_database_gains_the_workspace_of_each_use() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let w = crate::workspaces::create(&c, "Customer A").unwrap().id;
+        let login = |id: &str| StoredCredential { id: id.into(), label: id.into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None };
+        save_credential_of(&c, &LoginOwner::Workspace(w.clone()), &login("shared"), 1).unwrap();
+        save_credential_of(&c, &LoginOwner::Project("p1".into()), &login("own"), 1).unwrap();
+        c.execute_batch(
+            "DROP INDEX idx_credential_use_workspace; ALTER TABLE credential_use DROP COLUMN workspace_id; UPDATE schema_info SET version = 32;
+             INSERT INTO credential_use (credential_id, purpose, target, first_ms, last_ms, project_id) VALUES ('shared', 'Crawl', '192.0.2.1', 1, 1, 'p1');
+             INSERT INTO credential_use (credential_id, purpose, target, first_ms, last_ms, project_id) VALUES ('own', 'Crawl', '192.0.2.2', 1, 1, 'p1');",
+        )
+        .unwrap();
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        assert_eq!(n(&c, "SELECT count(*) FROM credential_use"), 2);
+        assert_eq!(list_workspace_credential_use(&c, &w, None, 10).unwrap().iter().map(|r| r.target.as_str()).collect::<Vec<_>>(), ["192.0.2.1"]);
+        assert_eq!(list_credential_use(&c, "p1", None, 10).unwrap().len(), 2, "both stay in the project's log");
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, "SELECT count(*) FROM credential_use WHERE workspace_id <> ''"), 1, "opened again: nothing changes");
     }
 
     /// A database at schema 22 gains the table of signed checkpoints and

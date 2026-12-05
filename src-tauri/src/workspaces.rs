@@ -233,6 +233,9 @@ pub fn delete(conn: &Connection, data: &Path, id: &str) -> Result<Vec<String>, S
     crate::workspace_settings::forget(&tx, id).map_err(err)?;
     crate::folder_access::forget(&tx, id, None).map_err(err)?;
     crate::db::delete_workspace_credentials(&tx, id).map_err(err)?;
+    // The use log's lines of its logins, from whichever project they were
+    // used in.
+    crate::db::clear_workspace_credential_use(&tx, id).map_err(err)?;
     // Its key, which leaves its logins' ciphertext, wherever a copy of it
     // went, with nothing that opens it: crypto-erase. One passphrase opens
     // every workspace while the vault is open; this is what a workspace's

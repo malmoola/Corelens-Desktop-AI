@@ -3681,17 +3681,20 @@ export const ipc = {
   deleteCredential(id: string) {
     return invoke<void>('delete_credential', { id });
   },
-  /** Where saved credentials were offered, newest first. Local only. */
-  listCredentialUse(credentialId?: string, limit = 500) {
+  /** Where saved credentials were offered, newest first. Local only.
+   *  With `workspace`, the open project's workspace's log: every use of
+   *  its logins, from any of its projects or from none. */
+  listCredentialUse(credentialId?: string, limit = 500, workspace = false) {
     if (!isDesktop) return Promise.resolve([] as CredentialUse[]);
-    return invoke<CredentialUse[]>('list_credential_use', { credentialId: credentialId ?? null, limit });
+    return invoke<CredentialUse[]>('list_credential_use', { credentialId: credentialId ?? null, limit, workspace });
   },
-  clearCredentialUse() {
-    return invoke<number>('clear_credential_use');
+  clearCredentialUse(workspace = false) {
+    return invoke<number>('clear_credential_use', { workspace });
   },
-  /** The open project's use log as CSV or JSON. It holds no secret. */
-  exportCredentialUse(format: 'csv' | 'json') {
-    return invoke<string>('export_credential_use', { format });
+  /** The open project's use log, or its workspace's, as CSV or JSON. It
+   *  holds no secret. */
+  exportCredentialUse(format: 'csv' | 'json', workspace = false) {
+    return invoke<string>('export_credential_use', { format, workspace });
   },
 
   /** Native open dialog for a project package. Returns null if cancelled. */

@@ -90,10 +90,17 @@ await page.addInitScript(({ p }) => {
       if (cmd === "save_credential") return Promise.resolve("cred-new");
       if (cmd === "remember_vault_key") { window.__kept = true; return Promise.resolve(null); }
       if (cmd === "forget_vault_key") { window.__kept = false; return Promise.resolve(null); }
+      // The workspace's log: its logins' uses, from any of its projects.
+      if (cmd === "list_credential_use" && args.workspace) return Promise.resolve(window.__wsLogCleared ? [] : [
+        { credentialId: "cred-shared", label: "Shared SNMP", purpose: "Crawl", target: "EDGE-FW1 (192.0.2.40)", firstMs: 1756100000000, lastMs: 1756100000000, uses: 1 },
+        { credentialId: "cred-shared", label: "Shared SNMP", purpose: "Credential test", target: "192.0.2.41", firstMs: 1756200000000, lastMs: 1756200000000, uses: 2 },
+      ]);
+      if (cmd === "clear_credential_use" && args.workspace) { window.__wsLogCleared = true; return Promise.resolve(2); }
       if (cmd === "list_credential_use") return Promise.resolve([
         { credentialId: "cred-ssh", label: "Read-only SSH", purpose: "Crawl", target: "CORE-SW1 (192.0.2.10)", firstMs: 1756000000000, lastMs: 1756000600000, uses: 3 },
         { credentialId: "cred-old", label: "Retired SNMP", purpose: "SNMP uptime check", target: "192.0.2.20", firstMs: 1755000000000, lastMs: 1755000000000, uses: 1 },
       ]);
+      if (cmd === "export_credential_use" && args.workspace) return Promise.resolve(args.format === "csv" ? "credential_id,label,purpose,target\r\ncred-shared,Shared SNMP,Crawl,EDGE-FW1 (192.0.2.40)\r\n" : '[{"credentialId":"cred-shared"}]');
       if (cmd === "export_credential_use") return Promise.resolve(args.format === "csv" ? "credential_id,label,purpose,target\r\ncred-ssh,Read-only SSH,Crawl,CORE-SW1 (192.0.2.10)\r\n" : '[{"credentialId":"cred-ssh"}]');
       if (cmd === "pick_export_target") return Promise.resolve(window.__cancelSave ? null : { token: "t1", path: `/nowhere/${args.filename}` });
       if (cmd === "save_export") return Promise.resolve(null);
@@ -304,13 +311,19 @@ check("and its host keys have a section of their own", (await page.locator('[dat
   await page.waitForTimeout(300);
   check("a row that was not removed is not said to be forgotten", !/Forgot 192\.0\.2\.10:22/.test(await keys.innerText()) && /Nothing was removed/.test(await keys.innerText()), (await keys.innerText()).slice(-160));
 }
+// Settings read again with the project back in its workspace.
+await page.locator(".cv-nav-item").first().click();
+await page.waitForTimeout(300);
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await page.waitForTimeout(500);
 await page.getByText("Where they were used").click();
 await page.waitForTimeout(400);
 const log = page.locator(".cv-credential-use");
 check("the use log lists where each credential went", (await log.locator("tr", { hasText: "CORE-SW1 (192.0.2.10)" }).count()) === 1 && /Crawl/.test(await log.textContent()));
 check("a deleted credential is still named in the log", (await log.locator("td", { hasText: "Retired SNMP (deleted)" }).count()) === 1);
 check("and it says the log stays on this machine", /never sent anywhere/.test(await log.textContent()));
-await log.locator("select").selectOption("cred-ssh");
+check("the log opens on the project's own lines", (await calls("list_credential_use")).at(-1)?.args.workspace === false && (await log.locator('[data-region="use-log-scope"]').getAttribute("data-of")) === "project");
+await log.locator('[data-field="use-log-credential"]').selectOption("cred-ssh");
 await page.waitForTimeout(300);
 check("one credential's use can be picked out", (await calls("list_credential_use")).at(-1)?.args.credentialId === "cred-ssh");
 const savesBefore = (await calls("save_export")).length;
@@ -322,6 +335,33 @@ check("the use log is exported as CSV and as JSON", JSON.stringify((await calls(
 const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename).slice(-2);
 check("each under the project's name, with its own extension", /-credential-use\.csv$/.test(useFiles[0] ?? "") && /-credential-use\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
 check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export")).at(-2)?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
+check("the project's export is the project's log", (await calls("export_credential_use")).every((c) => c.args.workspace === false));
+// The workspace's log: every use of a login the workspace shares.
+check("the log can be shown for the workspace, by name", (await log.locator('[data-field="use-log-of"] option', { hasText: "Workspace Example Lab" }).count()) === 1);
+await log.locator('[data-field="use-log-of"]').selectOption("workspace");
+await page.waitForTimeout(400);
+const wsAsk = (await calls("list_credential_use")).at(-1)?.args;
+check("choosing it asks for the workspace's log, every login", wsAsk?.workspace === true && wsAsk?.credentialId === null, JSON.stringify(wsAsk));
+check("which lists the workspace login's uses from elsewhere, and says whose log it is",
+  (await log.locator("tr", { hasText: "EDGE-FW1 (192.0.2.40)" }).count()) === 1 && (await log.locator("tr", { hasText: "192.0.2.41" }).count()) === 1
+  && (await log.locator("tr", { hasText: "CORE-SW1" }).count()) === 0 && /Example Lab's/.test(await log.locator('[data-region="use-log-scope"]').innerText()));
+check("its credential list offers only the workspace's logins",
+  JSON.stringify(await log.locator('[data-field="use-log-credential"] option').allInnerTexts()) === '["All","Shared SNMP"]', JSON.stringify(await log.locator('[data-field="use-log-credential"] option').allInnerTexts()));
+await log.locator('[data-field="use-log-credential"]').selectOption("cred-shared");
+await page.waitForTimeout(300);
+check("and one of them can be picked out, still in the workspace's log", (await calls("list_credential_use")).at(-1)?.args.workspace === true && (await calls("list_credential_use")).at(-1)?.args.credentialId === "cred-shared");
+await log.locator('[data-action="credential-use-export-csv"]').click();
+await page.waitForTimeout(300);
+check("the workspace's log is exported as the workspace's, under its name",
+  (await calls("export_credential_use")).at(-1)?.args.workspace === true && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-workspace-credential-use.csv",
+  JSON.stringify((await calls("pick_export_target")).at(-1)?.args));
+check("what is saved is the workspace's lines, and no secret", /EDGE-FW1/.test(Buffer.from(String((await calls("save_export")).at(-1)?.args.contentsB64 ?? ""), "base64").toString("utf8")));
+await log.locator('[data-action="credential-use-clear"]').click();
+await page.waitForTimeout(300);
+check("Clear in the workspace's view clears the workspace's log", (await calls("clear_credential_use")).at(-1)?.args.workspace === true);
+await log.locator('[data-field="use-log-of"]').selectOption("project");
+await page.waitForTimeout(300);
+check("back to the project, the project's log is asked for again", (await calls("list_credential_use")).at(-1)?.args.workspace === false && (await log.locator("tr", { hasText: "CORE-SW1 (192.0.2.10)" }).count()) === 1);
 
 // ------------------------------------------- errors reach the app's log
 // A part that fails to render, a promise nobody handled and an exception

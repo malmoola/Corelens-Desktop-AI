@@ -709,6 +709,7 @@ input[type="checkbox"], input[type="radio"] { width: 1.38461538rem; height: 1.38
 .cv-ai-notice { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; }
 .cv-ai-notice ul { list-style: none; margin: 0.46153846rem 0; padding: 0; }
 .cv-ai-notice li { display: flex; align-items: center; justify-content: space-between; gap: 0.61538462rem; padding: 0.15384615rem 0; color: var(--text); overflow-wrap: anywhere; }
+.cv-ws-privacy th:not(:first-child), .cv-ws-privacy td:not(:first-child) { text-align: center; width: 12rem; }
 .cv-audit-proves { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; color: var(--text); font-size: var(--text-sm); }
 .cv-audit-proves p { margin: 0.30769231rem 0; }
 .cv-audit-filters { flex-wrap: wrap; align-items: flex-end; }

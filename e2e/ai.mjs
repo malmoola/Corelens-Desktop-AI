@@ -323,6 +323,62 @@ check("while this computer's local only is on, the workspace's controls are held
 check("and the top bar says local only, from this computer", (await signState()) === "localOnly" && /this computer/.test((await sign.getAttribute("title")) ?? ""), await signState());
 
 
+// ------------------------------------------------- every workspace's switches, on the start screen
+await page.evaluate(() => window.__cvStore.getState().closeProject());
+await page.waitForTimeout(700);
+await page.locator('[data-action="app-settings"]').click();
+await page.waitForTimeout(600);
+const every = page.locator('[data-region="ai-every-workspace"]');
+const wsRow = (id) => every.locator(`tr[data-workspace="${id}"]`);
+check("the application's Settings lists every workspace with its two switches",
+  (await every.count()) === 1 && (await every.locator("tbody tr").count()) === 3
+  && /Example Corp/.test(await wsRow("ws-a").innerText()) && /Other Org/.test(await wsRow("ws-b").innerText()) && /Unassigned/.test(await wsRow("unassigned").innerText())
+  && (await every.locator('[data-field="ws-local-only"]').count()) === 3 && (await every.locator('[data-field="ws-mcp-allowed"]').count()) === 3,
+  await every.innerText().catch(() => "missing"));
+check("each workspace's values are read with the same command the project's screen uses",
+  (await sent("get_workspace_settings")).some((c) => c.args.workspaceId === "ws-b") && (await sent("get_workspace_settings")).some((c) => c.args.workspaceId === "unassigned"));
+check("while this computer's local only is on, every workspace's switches are held and say why",
+  (await every.locator("input:not([disabled])").count()) === 0 && (await every.locator('[data-field="ws-local-only"]:checked').count()) === 3 && (await every.locator('[data-hint="ws-all-held"]').count()) === 1);
+await ai.locator('[data-field="ai-local-only"]').click();
+await page.waitForTimeout(500);
+check("with it off, the controls are free again and the note goes",
+  (await every.locator("input[disabled]").count()) === 0 && (await every.locator('[data-hint="ws-all-held"]').count()) === 0);
+check("two workspaces show their own states: Example Corp lets assistants in, Other Org keeps them out",
+  (await wsRow("ws-a").getAttribute("data-state")) === "assistantsAllowed" && (await wsRow("ws-a").locator('[data-field="ws-mcp-allowed"]').isChecked())
+  && (await wsRow("ws-b").getAttribute("data-state")) === "assistantsOut" && !(await wsRow("ws-b").locator('[data-field="ws-mcp-allowed"]').isChecked()));
+const beforeSets = (await sent("set_workspace_setting")).length;
+const appSets = (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length;
+await wsRow("ws-b").locator('[data-field="ws-local-only"]').click();
+await page.waitForTimeout(400);
+let wsSets = (await sent("set_workspace_setting")).slice(beforeSets);
+check("Local only on a row writes that workspace's aiLocalOnly with the project screen's command, and never the application's",
+  wsSets.length === 1 && wsSets[0].args.workspaceId === "ws-b" && wsSets[0].args.key === "aiLocalOnly" && wsSets[0].args.value === "1"
+  && (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length === appSets, JSON.stringify(wsSets));
+check("and only that row says local only", (await wsRow("ws-b").getAttribute("data-state")) === "localOnly" && (await wsRow("ws-a").getAttribute("data-state")) === "assistantsAllowed");
+await wsRow("ws-b").locator('[data-field="ws-mcp-allowed"]').click();
+await page.waitForTimeout(400);
+wsSets = (await sent("set_workspace_setting")).slice(beforeSets);
+check("Let assistants use Corelens on a row writes that workspace's mcpAllowed",
+  wsSets.length === 2 && wsSets[1].args.workspaceId === "ws-b" && wsSets[1].args.key === "mcpAllowed" && wsSets[1].args.value === "1", JSON.stringify(wsSets));
+await wsRow("ws-a").locator('[data-field="ws-mcp-allowed"]').click();
+await page.waitForTimeout(400);
+wsSets = (await sent("set_workspace_setting")).slice(beforeSets);
+check("unticking it clears that workspace's value, another workspace's is untouched",
+  wsSets.length === 3 && wsSets[2].args.workspaceId === "ws-a" && wsSets[2].args.key === "mcpAllowed" && wsSets[2].args.value === null
+  && (await wsRow("ws-a").getAttribute("data-state")) === "assistantsOut" && (await wsRow("ws-b").locator('[data-field="ws-mcp-allowed"]').isChecked()), JSON.stringify(wsSets));
+// What was set here is what a project of that workspace shows.
+await page.locator('[data-action="app-settings"]').click();
+await page.waitForTimeout(300);
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await page.waitForTimeout(500);
+check("a project of Other Org shows the switches set on the start screen, and the top bar says local only",
+  /This workspace: Other Org/.test(await wsBox.innerText()) && (await wsBox.locator('[data-field="ws-local-only"]').isChecked())
+  && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "workspace" && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked())
+  && (await signState()) === "localOnly", await signState());
+
+
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);
