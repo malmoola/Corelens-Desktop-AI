@@ -1037,6 +1037,61 @@ describe('parallel links folded in a picture export', () => {
     const svg = draw(true, (id) => (id === 'e3' ? 'down' : 'healthy'));
     expect(svg).toContain(STATUS_COLOR_DARK.down);
   });
+
+  // As the canvas draws them: a fold opened by hand, one with a member
+  // selected, and one a shown diagnosis's path runs over are drawn link by
+  // link, so the picture is what is on the screen.
+  const drawWith = (over: Record<string, unknown>, onPage: TopoEdge[] = edges, on: TopoNode[] = nodes) =>
+    renderDiagramSvg({ meta, nodes: on, edges: onPage, nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: false, nodeStyle: 'card', foldParallel: true, now: new Date(0), ...over });
+
+  it('writes the count where the canvas has it, at the fold\'s own place, not moved off what lies there', () => {
+    const at = (svg: string) => /<text[^>]*x="([\d.-]+)"[^>]*y="([\d.-]+)"[^>]*>3 links</.exec(svg)?.slice(1, 3);
+    const clear = at(drawWith({}));
+    expect(clear).toBeTruthy();
+    // A device lying over the middle of the line: the canvas's count is a
+    // button at the fold's place, which nothing moves.
+    const over = { ...device('x', 284, 44), width: 20, height: 16 } as TopoNode;
+    const moved = at(drawWith({}, edges, [...nodes, over]));
+    expect(moved).toEqual(clear);
+  });
+
+  it('draws a fold opened by hand link by link', () => {
+    expect(drawWith({ openFolds: new Set(['fold:n1|n2']) })).not.toContain('3 links');
+    expect(drawWith({ openFolds: new Set(['fold:x|y']) })).toContain('3 links');
+  });
+
+  it('draws a fold with a member selected link by link', () => {
+    expect(drawWith({}, [plain('e1'), { ...plain('e2'), selected: true }, plain('e3')])).not.toContain('3 links');
+  });
+
+  it('draws a fold a shown diagnosis runs over link by link, the path on the link it takes', () => {
+    const on = [device('n1', 0, 0, { label: 'SW1' }), device('n2', 400, 0, { label: 'SW2' })];
+    const diagnosis = {
+      id: 'd1', findings: [], causes: [], devices: [], notChecked: [], tables: {},
+      path: { src: 'SW1', dst: 'SW2', hops: [{ device: 'SW1', inPort: '', outPort: '', checks: [], faults: [] }, { device: 'SW2', inPort: '', outPort: '', checks: [], faults: [] }], firstBreak: null, probe: [], note: '' },
+    };
+    const svg = drawWith({ diagnosis }, edges, on);
+    expect(svg).toContain('class="cv-diag-step"');
+    expect(svg).not.toContain('3 links');
+  });
+
+  it('draws a fold a shown finding is on link by link, the mark on the link it is about', () => {
+    // Ports named in a way the devices' own naming does not read: the links
+    // fold, and a finding names the port of one of them.
+    const naming = { portCount: 8, portNaming: 'Gi1/0/{n}' };
+    const on = [device('n1', 0, 0, { label: 'SW1', ...naming }), device('n2', 400, 0, { label: 'SW2', ...naming })];
+    const port = (id: string, p: string): TopoEdge => ({ ...plain(id), data: { ...plain(id).data!, sourcePortLabel: p, targetPortLabel: p } } as TopoEdge);
+    const onPage = [port('e1', 'Gi0/1'), port('e2', 'Gi0/2'), port('e3', 'Gi0/3')];
+    expect(drawWith({}, onPage, on)).toContain('3 links');
+    const diagnosis = {
+      id: 'd1', devices: [], notChecked: [], tables: {}, path: null,
+      findings: [{ id: 'port|sw1', check: 'port', title: 'Port', layer: 'l2', severity: 'critical', device: 'SW1', says: 'SW1 Gi0/1 is down', fields: { interface: 'Gi0/1' }, evidence: [] }],
+      causes: [{ id: 'c', title: 'Port', severity: 'critical', confidence: 0.9, why: '', findings: ['port|sw1'], supporting: [], rulingOut: [] }],
+    };
+    const svg = drawWith({ diagnosis }, onPage, on);
+    expect(svg).toMatch(/class="cv-diag-linkmark" data-edge="e1"/);
+    expect(svg).not.toContain('3 links');
+  });
 });
 
 describe('a diagnosis drawn into the export', () => {

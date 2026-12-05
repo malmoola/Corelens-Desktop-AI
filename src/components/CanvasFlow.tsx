@@ -33,7 +33,7 @@ import { LinkBands } from './edges/LinkBands';
 import { setChipObstacles } from './edges/chipRegistry';
 import { foldsOf, isFoldId, type Fold } from '../lib/bundles';
 import { useFoldView } from '../state/foldView';
-import { pathOverlay } from '../lib/diagnosisOverlay';
+import { foldOpening } from '../lib/diagnosisOverlay';
 import type { LinkLayout } from '../lib/linkLayout';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
@@ -315,9 +315,8 @@ export const CanvasFlow = memo(function CanvasFlow({
   const diagnosis = useStore((s) => (foldOn ? s.diagnosis : null));
   const allFolds = useMemo(() => {
     if (!foldOn) return NO_FOLDS;
-    const opening = new Set<string>();
+    const opening = foldOpening(pg, diagnosis?.report);
     for (const e of structure.view.edges) if (e.selected) opening.add(e.id);
-    if (diagnosis?.report.path) for (const id of pathOverlay(pg, diagnosis.report).edgeIds) opening.add(id);
     const edges = structure.view.edges.filter((e) => structure.drawn.has(e.source) && structure.drawn.has(e.target));
     return foldsOf(edges, new Map(structure.view.nodes.map((n) => [n.id, n])), undefined, opening);
   }, [foldOn, structure.view, structure.drawn, diagnosis, pg]);

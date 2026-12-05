@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
+import { useFoldView } from '../state/foldView';
 import { migrateDocument } from '../lib/migrate';
 import { ipc } from '../lib/ipc';
 import { openOutside } from '../lib/externalLink';
@@ -258,6 +259,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       lineJumps: page.canvas.lineJumps ?? true,
       glyphVariant: page.canvas.glyphVariant ?? 'outline',
       foldParallel: page.canvas.foldParallel === true,
+      openFolds: useFoldView.getState().open,
       ink: page.canvas.inkHidden ? [] : page.canvas.ink,
       print: printFriendly,
       // What you are looking at is what comes out. Exporting dark from a
@@ -329,6 +331,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           lineJumps: pg.canvas.lineJumps ?? true,
           glyphVariant: pg.canvas.glyphVariant ?? 'outline',
           foldParallel: pg.canvas.foldParallel === true,
+          openFolds: useFoldView.getState().open,
           ink: pg.canvas.inkHidden ? [] : pg.canvas.ink,
           print: printFriendly,
           ground: settings.ground,

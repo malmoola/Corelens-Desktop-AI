@@ -937,6 +937,25 @@ export interface FindingMarks {
 }
 
 /**
+ * The links a fold of parallel links must not hide: those selected, and
+ * those a shown diagnosis draws on (its path's links, or the links its
+ * findings are about). The canvas and every picture export open the folds
+ * these are in, so both draw the same thing.
+ */
+export function foldOpening(
+  page: Pick<ProjectPage, 'nodes' | 'edges'>,
+  report: Pick<DiagnoseReport, 'path' | 'findings' | 'causes' | 'devices' | 'notChecked'> | null | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  for (const e of page.edges) if (e.selected) out.add(e.id);
+  if (report) {
+    const ids = report.path ? pathOverlay(page, report).edgeIds : findingMarks(report, page).links.map((l) => l.edgeId);
+    for (const id of ids) out.add(id);
+  }
+  return out;
+}
+
+/**
  * A report's findings on a page: each finding about a port on the link
  * drawn there, else on its device, which is ringed for its worst finding;
  * the devices not reached or not checked; and where the top cause is.

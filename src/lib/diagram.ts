@@ -58,7 +58,7 @@ import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../types/domain'
 import { stackLevels } from './drawOrder';
 import { foldsOf, worstStatus } from './bundles';
 import { t } from '../i18n';
-import { overlayColours, overlaySvg } from './diagnosisOverlay';
+import { foldOpening, overlayColours, overlaySvg } from './diagnosisOverlay';
 import type { DiagnoseReport } from './ipc';
 
 /** Default node box, matching what the palette and samples create. */
@@ -120,6 +120,9 @@ export interface DiagramInput {
    *  the page draws them. A picture cannot open a fold; a file meant to be
    *  edited is never given this. */
   foldParallel?: boolean;
+  /** The folds opened by hand on the canvas, by fold id: drawn link by
+   *  link, as they are on the screen. */
+  openFolds?: ReadonlySet<string>;
   /** Print-friendly: greys on white, whatever the ground. */
   print?: boolean;
   /** Freehand ink to draw over the diagram, when it is shown. */
@@ -970,7 +973,9 @@ function renderInColour(input: DiagramInput): string {
   // Folded, each group of parallel links is drawn as its middle link, laid
   // out among all of them as on the canvas, with their count for a label
   // and the worst of their colours.
-  const folds = input.foldParallel ? foldsOf(edges, byId) : [];
+  // The canvas's own rule: a fold opened by hand, one with a member
+  // selected, and one the diagnosis shown is on are drawn link by link.
+  const folds = input.foldParallel ? foldsOf(edges, byId, input.openFolds, foldOpening({ nodes, edges }, input.diagnosis)) : [];
   const foldOf = new Map(folds.map((f) => [f.middle, f]));
   const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
   const drawnEdges = folds.length === 0 ? edges : edges.filter((e) => !folded.has(e.id)).map((e) => {
@@ -985,7 +990,13 @@ function renderInColour(input: DiagramInput): string {
   // Labels keep off the devices, the names under them, each other and the
   // other links' lines, by the rule the canvas uses.
   const laid = exportLayout(byId, edges, style);
-  const spots = drawnEdges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null);
+  // A fold's count is written where the canvas's count button is, at the
+  // middle of its line, and nothing moves it or keeps off it: it is not one
+  // of the labels placed.
+  const spots = drawnEdges
+    .filter((e) => !foldOf.has(e.id))
+    .map((e) => centreSpot(e, byId, style, edges))
+    .filter((s): s is LabelSpot => s !== null);
   const shapeOfExport = (n: TopoNode) => {
     const { w, h } = sizeOf(n);
     const kind = (n.data as { deviceType?: string }).deviceType;
@@ -995,6 +1006,12 @@ function renderInColour(input: DiagramInput): string {
     ? sceneOf(nodes, drawnEdges, laid, shapeOfExport as never, (n) => nameBlockHeight(n.data as DeviceNodeData))
     : undefined;
   const shifts = placeLabels(spots, scene);
+  for (const e of drawnEdges) {
+    if (!foldOf.has(e.id)) continue;
+    const g = linkGeometry(e, byId, style, edges);
+    const sp = centreSpot(e, byId, style, edges);
+    if (g && sp) shifts.set(e.id, { dx: g.labelX - sp.x, dy: g.labelY - sp.y });
+  }
   // A diagnosis over the drawing: its own marks, and what it is about kept
   // at full strength while every other device and link fades, as on the map.
   const edgesById = new Map(edges.map((e) => [e.id, e]));
