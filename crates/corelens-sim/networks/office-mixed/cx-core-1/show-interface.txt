@@ -1,0 +1,211 @@
+Interface 1/1/1 is up
+ Admin state is up
+ Link transitions: 1
+ Description: to VEDGE-1 ge0/1
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:02
+ IPv4 address 10.61.20.2/30
+ MTU 1500
+ Type SFP+SR
+ Full-duplex
+ qos trust none
+ Speed 10000 Mb/s
+ Auto-negotiation is on
+ Flow-control: off
+ Error-control: off
+ Rx
+         3145719 total packets             1296036228 total bytes
+         3145679   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 CRC/FCS
+ Tx
+         1835006 total packets              730332388 total bytes
+         1834966   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 collision
+
+Interface 1/1/2 is up
+ Admin state is up
+ Link transitions: 1
+ Description: to SW-ACC-1 49
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:03
+ MTU 1500
+ Type SFP+SR
+ Full-duplex
+ qos trust none
+ Speed 10000 Mb/s
+ Auto-negotiation is on
+ Flow-control: off
+ Error-control: off
+ VLAN Mode: native-untagged
+ Native VLAN: 99
+ Allowed VLAN List: 10,20,99
+ Rx
+         4194292 total packets             1728048304 total bytes
+         4194252   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 CRC/FCS
+ Tx
+         2752509 total packets             1095498582 total bytes
+         2752469   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 collision
+
+Interface 1/1/3 is up
+ Admin state is up
+ Link transitions: 1
+ Description: to SG-ACC-2 gi1/1/28
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:04
+ MTU 1500
+ Type 1G-SX
+ Full-duplex
+ qos trust none
+ Speed 1000 Mb/s
+ Auto-negotiation is on
+ Flow-control: off
+ Error-control: off
+ VLAN Mode: native-untagged
+ Native VLAN: 99
+ Allowed VLAN List: 10,20,99
+ Rx
+         5242865 total packets             2160060380 total bytes
+         5242825   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 CRC/FCS
+ Tx
+         3670012 total packets             1460664776 total bytes
+         3669972   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 collision
+
+Interface 1/1/4 is up
+ Admin state is up
+ Link transitions: 1
+ Description: to WLC-1 port 1
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:05
+ MTU 1500
+ Type 1GbT
+ Full-duplex
+ qos trust none
+ Speed 1000 Mb/s
+ Auto-negotiation is on
+ Flow-control: off
+ Error-control: off
+ VLAN Mode: native-untagged
+ Native VLAN: 99
+ Allowed VLAN List: 30,99
+ Rx
+         6291438 total packets             2592072456 total bytes
+         6291398   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 CRC/FCS
+ Tx
+         4587515 total packets             1825830970 total bytes
+         4587475   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 collision
+
+Interface 1/1/5 is down
+ Admin state is up
+ State information: Waiting for link
+ Link transitions: 0
+ Description: 
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:06
+ MTU 1500
+ Type 1GbT
+ Full-duplex
+ qos trust none
+ Speed 0 Mb/s
+ Auto-negotiation is on
+ Flow-control: off
+ Error-control: off
+ VLAN Mode: access
+ Access VLAN: 10
+ Rx
+               0 total packets                      0 total bytes
+               0   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 CRC/FCS
+ Tx
+               0 total packets                      0 total bytes
+               0   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 collision
+
+Interface 1/1/6 is down
+ Admin state is up
+ State information: Waiting for link
+ Link transitions: 0
+ Description: 
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:07
+ MTU 1500
+ Type 1GbT
+ Full-duplex
+ qos trust none
+ Speed 0 Mb/s
+ Auto-negotiation is on
+ Flow-control: off
+ Error-control: off
+ VLAN Mode: access
+ Access VLAN: 10
+ Rx
+               0 total packets                      0 total bytes
+               0   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 CRC/FCS
+ Tx
+               0 total packets                      0 total bytes
+               0   unicast packets
+              30   multicast packets
+              10   broadcast packets
+               0 errors                               0 dropped
+               0 collision
+
+Interface vlan10 is up
+ Admin state is up
+ Description: USERS
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:01
+ IPv4 address 10.61.100.1/24
+ L3 Counters: Rx Disabled, Tx Disabled
+
+Interface vlan20 is up
+ Admin state is up
+ Description: VOICE
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:01
+ IPv4 address 10.61.120.1/24
+ L3 Counters: Rx Disabled, Tx Disabled
+
+Interface vlan30 is up
+ Admin state is up
+ Description: WIFI
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:01
+ IPv4 address 10.61.130.1/24
+ L3 Counters: Rx Disabled, Tx Disabled
+
+Interface vlan99 is up
+ Admin state is up
+ Description: MGMT
+ Hardware: Ethernet, MAC Address: 02:aa:61:00:03:01
+ IPv4 address 10.61.0.3/24
+ L3 Counters: Rx Disabled, Tx Disabled

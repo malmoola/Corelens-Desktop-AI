@@ -1,0 +1,13 @@
+
+Mobility Protocol Port........................... 16666
+Default Mobility Domain.......................... office
+Multicast Mode .................................. Disabled
+Mobility Domain ID for 802.11r................... 0x1a2b
+Mobility Keepalive Interval...................... 10
+Mobility Keepalive Count......................... 3
+Mobility Group Members Configured................ 1
+Mobility Control Message DSCP Value.............. 0
+
+Controllers configured in the Mobility Group
+ MAC Address        IP Address                                       Group Name                        Multicast IP                                     Status
+ 02:aa:61:00:06:01  10.61.0.6                                        office                            0.0.0.0                                          Up

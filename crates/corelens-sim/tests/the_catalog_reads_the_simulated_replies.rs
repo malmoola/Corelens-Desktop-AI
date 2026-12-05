@@ -316,6 +316,12 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Panos => "panos",
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
+        Aoscx => "aoscx",
+        Aoss => "aoss",
+        CiscoIosxr => "cisco_iosxr",
+        CiscoS300 => "cisco_s300",
+        CiscoViptela => "cisco_viptela",
+        CiscoWlcAireos => "cisco_wlc_aireos",
     }
 }
 
@@ -323,14 +329,34 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
 /// an open fault in a template, not in the network. An FTD's `show version`
 /// puts its model header above LINA's own lines, which ntc-templates' ASA
 /// template refuses, and ntc-templates has no FTD template for it.
-const STILL_FAILING: &[(&str, &str, &str)] = &[("FTD-1", "cisco_asa", "show version")];
+const STILL_FAILING: &[(&str, &str, &str)] = &[
+    ("FTD-1", "cisco_asa", "show version"),
+    // The AOS-CX catalog reads `show interface brief` with ntc-templates'
+    // `show interface` template, which refuses the brief table's lines.
+    ("CX-CORE-1", "aoscx", "show interface brief"),
+    // ntc-templates' ProCurve `show version` template reads an Aruba
+    // access point's `show version`, not a switch's image stamp, and its
+    // `show vlans` template refuses the Mode column `show vlans ports all
+    // detail` adds; the AOS-S catalog reads both commands with them.
+    ("SW-ACC-1", "aoss", "show version"),
+    ("SW-ACC-1", "aoss", "show vlans ports all detail"),
+    // The IOS XR catalog reads its BGP summaries with ntc-templates'
+    // `show bgp` template, which reads the BGP table, not the summary's
+    // neighbours.
+    ("XR-PE-1", "cisco_iosxr", "show bgp summary"),
+    ("XR-PE-1", "cisco_iosxr", "show bgp vrf all summary"),
+    ("XR-PE-1", "cisco_iosxr", "show bgp vpnv4 unicast summary"),
+    // ntc-templates' 300-series switchport template reads one port; the
+    // catalog asks for every port, one block after another.
+    ("SG-ACC-2", "cisco_s300", "show interfaces switchport"),
+];
 
 #[test]
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
     let reader = Reader::new();
     let mut failed = Vec::new();
     let mut read = 0;
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "site-ftd-eos", "office-mixed"] {
         let net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(n)).unwrap();
         for d in &net.devices {
             let os = catalog_of(d.spec.platform);
@@ -616,9 +642,13 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-quiet", 6, 4, 4, 0, 1, 5),
         ("chain-quiet", 4, 3, 3, 0, 0, 4),
         ("campus-flood", 5, 1, 1, 0, 2, 0),
+        // XR-PE-1 is named after its inventory's first module (IOS XR's
+        // `show version` has no hostname, and the inventory's NAME column
+        // is read as one), so its cable to VEDGE-1 is not found by name.
+        ("office-mixed", 5, 4, 4, 0, 0, 0),
     ];
     let mut report = Vec::new();
-    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood"] {
+    for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed"] {
         let d = discovered(n);
         report.push(format!(
             "{n:18} devices {}/{} · cables linked {}/{} · ports right {}/{} · false links {} · segments {}/{} · endpoints {}/{} ({} misplaced)",

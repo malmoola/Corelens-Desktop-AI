@@ -1,0 +1,21 @@
+
+ LLDP Remote Device Information Detail
+
+  Local Port   : 49
+  ChassisType  : mac-address
+  ChassisId    : 02aa61-000301
+  PortType     : interface-name
+  PortId       : 1/1/2
+  SysName      : CX-CORE-1
+  System Descr : Aruba JL662A FL.10.13.1040
+  PortDescr    : 1/1/2
+  Pvid         : 99
+
+  System Capabilities Supported  : bridge, router
+  System Capabilities Enabled    : bridge, router
+
+  Remote Management Address
+     Type    : ipv4
+     Address : 10.61.0.3
+
+------------------------------------------------------------------------------

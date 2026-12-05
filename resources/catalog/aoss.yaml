@@ -29,7 +29,10 @@ session:
     prompt: any key to continue
     answer: ""
     source: netmiko hp_procurve.py session_preparation
-  prompt_pattern: "[>#]"
+  # The switch's whole name and its `>` or `#` (or `(config)#`), as its
+  # privilege levels read it: a pattern of the last character alone makes
+  # the prompt `#`, which is none of them.
+  prompt_pattern: '^[\w.\-@/:()]{1,63}[>#]\s?$'
   privilege_levels:
     exec:
       pattern: ^[\w.\-@/:()]{1,63}>\s?$

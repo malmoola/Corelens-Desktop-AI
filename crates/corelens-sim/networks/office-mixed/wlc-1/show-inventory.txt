@@ -1,0 +1,5 @@
+
+Burned-in MAC Address............................ 02:AA:61:00:06:01
+Maximum number of APs supported.................. 150
+NAME: "Chassis"    , DESCR: "Cisco 3500 Series Wireless LAN Controller"
+PID: AIR-CT3504-K9,  VID: V01,  SN: FAKEWLC0001

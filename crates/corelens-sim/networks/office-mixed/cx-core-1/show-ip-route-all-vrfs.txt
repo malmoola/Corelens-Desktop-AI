@@ -1,0 +1,26 @@
+Displaying ipv4 routes selected for forwarding
+
+'[x/y]' denotes [distance/metric]
+
+0.0.0.0/0, vrf default
+	via  10.61.20.1,  [1/0],  static
+10.61.0.0/24, vrf default
+	via  vlan99,  [0/0],  connected
+10.61.0.3/32, vrf default
+	via  vlan99,  [0/0],  local
+10.61.20.0/30, vrf default
+	via  1/1/1,  [0/0],  connected
+10.61.20.2/32, vrf default
+	via  1/1/1,  [0/0],  local
+10.61.100.0/24, vrf default
+	via  vlan10,  [0/0],  connected
+10.61.100.1/32, vrf default
+	via  vlan10,  [0/0],  local
+10.61.120.0/24, vrf default
+	via  vlan20,  [0/0],  connected
+10.61.120.1/32, vrf default
+	via  vlan20,  [0/0],  local
+10.61.130.0/24, vrf default
+	via  vlan30,  [0/0],  connected
+10.61.130.1/32, vrf default
+	via  vlan30,  [0/0],  local

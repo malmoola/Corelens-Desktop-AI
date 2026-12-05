@@ -1,0 +1,21 @@
+Spanning tree status                : Enabled Protocol: MSTP
+MST0
+  Root ID    Priority   : 4096
+             MAC-Address: 02:aa:61:00:03:01
+             This bridge is the root
+             Hello time(in seconds):2  Max Age(in seconds):20
+             Forward Delay(in seconds):15
+
+  Bridge ID  Priority   : 4096
+             MAC-Address: 02:aa:61:00:03:01
+             Hello time(in seconds):2  Max Age(in seconds):20
+             Forward Delay(in seconds):15
+
+Port         Role           State      Cost    Priority   Type         BPDU-Tx    BPDU-Rx    TCN-Tx     TCN-Rx
+------------ -------------- ---------- ------- ---------- ------------ ---------- ---------- ---------- ----------
+1/1/2        Designated     Forwarding 2000    128        P2P          1781934    3          4          1
+1/1/3        Designated     Forwarding 20000   128        P2P          1781930    2          4          0
+1/1/4        Designated     Forwarding 20000   128        P2P Edge     1781929    0          2          0
+
+Number of topology changes    : 6
+Last topology change occurred : 41 days 6 hours 9 minutes 40 seconds ago

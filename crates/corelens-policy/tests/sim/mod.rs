@@ -31,6 +31,12 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Panos => "panos",
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
+        Aoscx => "aoscx",
+        Aoss => "aoss",
+        CiscoIosxr => "cisco_iosxr",
+        CiscoS300 => "cisco_s300",
+        CiscoViptela => "cisco_viptela",
+        CiscoWlcAireos => "cisco_wlc_aireos",
     }
 }
 

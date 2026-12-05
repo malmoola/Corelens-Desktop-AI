@@ -1,0 +1,15 @@
+VRF Configuration:
+------------------
+VRF Name   : default
+        Interfaces             Status
+        -----------------------------
+        1/1/1                    up
+        vlan10                   up
+        vlan20                   up
+        vlan30                   up
+        vlan99                   up
+
+VRF Name   : mgmt
+        Interfaces             Status
+        -----------------------------
+        mgmt                     down

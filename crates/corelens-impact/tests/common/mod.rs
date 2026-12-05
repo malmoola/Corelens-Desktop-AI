@@ -65,6 +65,12 @@ impl Campus {
             Platform::Panos => "panos",
             Platform::AristaEos => "arista_eos",
             Platform::Junos => "juniper_junos",
+            Platform::Aoscx => "aoscx",
+            Platform::Aoss => "aoss",
+            Platform::CiscoIosxr => "cisco_iosxr",
+            Platform::CiscoS300 => "cisco_s300",
+            Platform::CiscoViptela => "cisco_viptela",
+            Platform::CiscoWlcAireos => "cisco_wlc_aireos",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

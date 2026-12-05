@@ -1,0 +1,10 @@
+
+ Status and Counters - VLAN Information - for ports 1-52
+
+  VLAN ID Name                 | Status     Voice Jumbo Mode
+  ------- -------------------- + ---------- ----- ----- --------
+  1       DEFAULT_VLAN         | Port-based No    No    Untagged
+  10      USERS                | Port-based No    No    Untagged
+  20      VOICE                | Port-based Yes   No    Tagged
+  99      MGMT                 | Port-based No    No    Untagged
+

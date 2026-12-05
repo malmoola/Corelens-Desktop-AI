@@ -59,6 +59,9 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
     match platform {
         Fortios => "get system status",
         Panos => "show system info",
+        Aoss => "show system",
+        CiscoViptela => "show system status",
+        CiscoWlcAireos => "show sysinfo",
         _ => "show version",
     }
 }

@@ -38,10 +38,12 @@ devices:
     address: 127.31.1.1    # where it answers: a loopback address, unique
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
-                           # fortios, panos, arista_eos, junos
+                           # fortios, panos, arista_eos, junos, aoscx,
+                           # aoss, cisco_iosxr, cisco_s300, cisco_viptela,
+                           # cisco_wlc_aireos
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
-    # login_banner, banner_accept, contexts, transport
+    # login_banner, banner_accept, contexts, transport, os_hint
 ```
 
 ## Telnet and hops
@@ -89,12 +91,16 @@ the key is pressed:
 
 | Platform | Marker | Wiped by | Turned off by |
 |---|---|---|---|
-| cisco_ios, arista_eos | ` --More-- ` | backspaces over it | `terminal length 0` |
+| cisco_ios, arista_eos, cisco_iosxr | ` --More-- ` | backspaces over it | `terminal length 0` |
 | cisco_nxos | `--More--` in reverse video | an erase-line code | `terminal length 0` |
 | cisco_asa, cisco_ftd | `<--- More --->` | spaces between carriage returns | `terminal pager 0` |
+| cisco_s300 | `More: <space>,  Quit: q or CTRL+Z, One line: <return> ` | spaces between carriage returns | `terminal datadump` |
+| cisco_viptela | `--More--` | spaces between carriage returns | `paginate false` |
+| cisco_wlc_aireos | `--More-- or (q)uit` | spaces between carriage returns | `config paging disable` |
 | fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
+| aoscx, aoss | `-- MORE --, next page: Space, next line: Enter, quit: Control-C` | an erase-line code | `no page` |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -124,6 +130,37 @@ from its LINA; the ASA catalog recognises it and opens it with its FTD
 session. The EOS switch (`arista_eos`) answers each catalog command's `|
 json` form from its own file (`show-version-json.txt`) and its text form
 where the catalog reads text.
+
+## Platforms built from vendor documentation
+
+`office-mixed` holds the platforms added for the Rust session engine's
+per-OS agreement with the sidecar, one device each, every one written from
+its vendor's CLI guides and nothing else (each platform's module in
+`src/platform/` names its documents):
+
+| Platform | Device | Prompt | Refusal |
+|---|---|---|---|
+| aoscx | CX-CORE-1, an AOS-CX 6300M | `CX-CORE-1#` | `Invalid input: <word>` |
+| aoss | SW-ACC-1, an ArubaOS-Switch 2930F | `SW-ACC-1# ` | `Invalid input: <word>` |
+| cisco_iosxr | XR-PE-1, an ASR 9006 | `RP/0/RSP0/CPU0:XR-PE-1#` | `% Invalid input detected at '^' marker.` |
+| cisco_s300 | SG-ACC-2, an SG300-28 | `SG-ACC-2>`, `SG-ACC-2#` after `enable` | `% Unrecognized command` |
+| cisco_viptela | VEDGE-1, a vEdge 2000 | `VEDGE-1# ` | a caret, then `syntax error: unknown argument` |
+| cisco_wlc_aireos | WLC-1, an AIR-CT3504 | `(WLC-1) >` | `Incorrect Usage. Use the '?' or <TAB> key to list commands.` |
+
+Their agreement says the two engines read the same text the same way; it
+is no evidence about the hardware, and each catalog's session stays
+`session_verified: unverified`.
+
+The AOS-S switch holds its banner on "Press any key to continue" until a
+key arrives, and its `logout` asks "Do you want to log out [y/n]?" (after
+"Do you want to save current configuration [y/n/^C]?" where configuration
+was typed), each answered by one key with no Enter.
+
+The AireOS controller asks for the user and the password again in the
+shell, after `(Cisco Controller)`, so the pass that recognises a device
+never reaches its prompt: `os_hint: cisco_wlc_aireos` on the device names
+the catalog a collection opens it with, as a collection plan does. Its
+`logout` asks whether to save first where configuration was typed.
 
 ## Contexts
 

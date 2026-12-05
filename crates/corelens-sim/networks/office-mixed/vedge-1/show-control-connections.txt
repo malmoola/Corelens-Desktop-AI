@@ -1,0 +1,7 @@
+                                                                                             PEER                                          PEER
+      PEER    PEER PEER            SITE       DOMAIN PEER                                    PRIV  PEER                                    PUB
+INDEX TYPE    PROT SYSTEM IP       ID         ID     PRIVATE IP                              PORT  PUBLIC IP                               PORT  ORGANIZATION            REMOTE COLOR     STATE UPTIME
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+0     vsmart  dtls 10.61.254.250   100        1      203.0.113.20                            12346 203.0.113.20                            12346 office-example          default         up     41:02:09:55
+0     vbond   dtls 0.0.0.0         0          0      203.0.113.10                            12346 203.0.113.10                            12346 office-example          default         up     41:02:10:12
+0     vmanage dtls 10.61.254.251   100        0      203.0.113.30                            12346 203.0.113.30                            12346 office-example          default         up     41:02:10:01

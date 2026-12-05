@@ -1,0 +1,14 @@
+
+RF-Network Name............................. office
+DNS Server Ip Address....................... 10.61.0.10
+Web Mode.................................... Disable
+Secure Web Mode............................. Enable
+Secure Web Mode Cipher-Option High.......... Disable
+Secure Shell (ssh).......................... Enable
+Telnet...................................... Disable
+Ethernet Multicast Forwarding............... Disable
+Ethernet Broadcast Forwarding............... Disable
+AP Multicast Mode .......................... Unicast
+IGMP snooping............................... Disabled
+User Idle Timeout........................... 300 seconds
+ARP Idle Timeout............................ 300 seconds

@@ -1,0 +1,7 @@
+
+ LACP
+
+          LACP      Trunk     Port                LACP      Admin   Oper
+   Port   Enabled   Group     Status    Partner   Status    Key     Key
+   ----   -------   -------   -------   -------   -------   ------  ------
+

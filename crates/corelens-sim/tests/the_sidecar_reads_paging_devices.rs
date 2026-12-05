@@ -55,7 +55,7 @@ async fn collect_all(location: &SidecarLocation, catalogs: &[Catalog], net: &Net
     let mut sidecar = Sidecar::spawn(location).await.expect("the sidecar starts");
     let mut runs = BTreeMap::new();
     for d in &net.devices {
-        let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+        let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: d.spec.os_hint.clone(), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
         let auth = Auth { username: d.login.username.clone(), password: d.login.password.clone(), enable: d.login.enable.clone(), private_key: None };
         runs.insert(d.spec.name.clone(), collect_device(&mut sidecar, catalogs, &target, &auth, &RunOptions::default(), &Quiet).await);
     }
@@ -169,12 +169,23 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             chosen.insert(key, one);
         }
     }
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
+        if net.devices[0].spec.os_hint.is_some() {
+            // Its shell asks for the user again before any prompt: the
+            // recognising pass never reaches one, and a collection is told
+            // its OS.
+            eprintln!("{platform:10} not recognised: collected with its OS named");
+            continue;
+        }
         let probe = match net.devices[0].spec.platform {
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
+            Platform::Aoss => "show system",
+            // Its `show version` is three lines, shorter than a page.
+            Platform::CiscoS300 => "show system",
+            Platform::CiscoViptela => "show system status",
             _ => "show version",
         };
         let name = net.devices[0].spec.name.clone();
@@ -182,7 +193,7 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
         assert!(plain_sim.paged().is_empty(), "{platform} {name}: paged with no pager set");
         let mut locked = net.clone();
         locked.devices[0].spec.page_lines = Some(4);
-        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off"].map(String::from));
+        locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page", "terminal datadump", "paginate false"].map(String::from));
         let (paged, sim) = recognise(&location, &locked, probe).await;
         assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
         assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");

@@ -1,0 +1,19 @@
+Codes Proto-sub-type:
+  IA -> ospf-intra-area, IE -> ospf-inter-area,
+  E1 -> ospf-external1, E2 -> ospf-external2,
+  N1 -> ospf-nssa-external1, N2 -> ospf-nssa-external2,
+  e -> bgp-external, i -> bgp-internal
+Codes Status flags:
+  F -> fib, S -> selected, I -> inactive,
+  B -> blackhole, R -> recursive
+
+                                            PROTOCOL  NEXTHOP     NEXTHOP          NEXTHOP
+VPN    PREFIX              PROTOCOL         SUB TYPE  IF NAME     ADDR             VPN      TLOC IP          COLOR            ENCAP  STATUS
+---------------------------------------------------------------------------------------------------------------------------------------------
+0      0.0.0.0/0           static           -         ge0/0       10.61.10.1       -        -                -                -      F,S
+0      10.61.10.0/30       connected        -         ge0/0       -                -        -                -                -      F,S
+0      10.61.254.2/32      connected        -         system      -                -        -                -                -      F,S
+1      10.61.0.0/16        static           -         ge0/1       10.61.20.2       -        -                -                -      F,S
+1      10.61.20.0/30       connected        -         ge0/1       -                -        -                -                -      F,S
+1      10.62.0.0/16        omp              -         -           -                -        10.61.254.9      biz-internet     ipsec  F,S
+512    10.61.0.0/24        connected        -         mgmt0       -                -        -                -                -      F,S

@@ -7,6 +7,15 @@
 
 use serde::Deserialize;
 
+// Platforms built from vendor documentation for the Rust session engine's
+// per-OS agreement work, one module each. None is hardware evidence.
+mod aoscx;
+pub(crate) mod aoss;
+mod iosxr;
+mod s300;
+mod viptela;
+pub(crate) mod aireos;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
@@ -20,6 +29,18 @@ pub enum Platform {
     Panos,
     AristaEos,
     Junos,
+    /// AOS-CX, the Aruba CX switches (`platform/aoscx.rs`).
+    Aoscx,
+    /// AOS-S, the ArubaOS-Switch and ProCurve switches (`platform/aoss.rs`).
+    Aoss,
+    /// IOS XR, Cisco's service-provider routers (`platform/iosxr.rs`).
+    CiscoIosxr,
+    /// The Cisco 300 series managed switches (`platform/s300.rs`).
+    CiscoS300,
+    /// Viptela OS, the vEdge routers of Cisco SD-WAN (`platform/viptela.rs`).
+    CiscoViptela,
+    /// AireOS, the Cisco wireless LAN controllers (`platform/aireos.rs`).
+    CiscoWlcAireos,
 }
 
 /// Where in the CLI a session is.
@@ -45,6 +66,12 @@ impl Platform {
             (Fortios, _) => format!("{host} # "),
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
+            (Aoscx, mode) => aoscx::prompt(host, mode),
+            (Aoss, mode) => aoss::prompt(host, mode),
+            (CiscoIosxr, mode) => iosxr::prompt(host, mode),
+            (CiscoS300, mode) => s300::prompt(host, mode),
+            (CiscoViptela, mode) => viptela::prompt(host, mode),
+            (CiscoWlcAireos, mode) => aireos::prompt(host, mode),
         }
     }
 
@@ -59,6 +86,12 @@ impl Platform {
             Fortios => "Unknown action 0\nCommand fail. Return code -1\n".into(),
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
+            Aoscx => aoscx::unknown(command),
+            Aoss => aoss::unknown(command),
+            CiscoIosxr => iosxr::unknown(),
+            CiscoS300 => s300::unknown(),
+            CiscoViptela => viptela::unknown(command),
+            CiscoWlcAireos => aireos::unknown(),
         }
     }
 
@@ -75,11 +108,20 @@ impl Platform {
             Fortios => starts("set output") || starts("set console"),
             Panos => starts("set cli"),
             Junos => starts("set cli"),
+            Aoscx => aoscx::is_session_command(&c),
+            Aoss => aoss::is_session_command(&c),
+            CiscoIosxr => iosxr::is_session_command(&c),
+            CiscoS300 => s300::is_session_command(&c),
+            CiscoViptela => viptela::is_session_command(&c),
+            CiscoWlcAireos => aireos::is_session_command(&c),
         }
     }
 
     /// The command that asks to be privileged, where there is one.
     pub fn escalates(self, command: &str) -> bool {
+        if matches!(self, Platform::Aoscx | Platform::Aoss | Platform::CiscoS300) {
+            return command.trim() == "enable";
+        }
         matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
     }
 
@@ -93,6 +135,12 @@ impl Platform {
             // FortiOS: every `config <path>` nests one deeper.
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
+            Platform::Aoscx => aoscx::enters_config(c),
+            Platform::Aoss => aoss::enters_config(c),
+            Platform::CiscoIosxr => iosxr::enters_config(c),
+            Platform::CiscoS300 => s300::enters_config(c),
+            Platform::CiscoViptela => viptela::enters_config(c),
+            Platform::CiscoWlcAireos => aireos::enters_config(c),
         }
     }
 
@@ -120,6 +168,12 @@ impl Platform {
             (Junos, ["set", "cli", "screen-length", n]) => lines(n),
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
+            (Aoscx, words) => aoscx::sets_paging(words, self.page_length()),
+            (Aoss, words) => aoss::sets_paging(words, self.page_length()),
+            (CiscoIosxr, words) => iosxr::sets_paging(words),
+            (CiscoS300, words) => s300::sets_paging(words, self.page_length()),
+            (CiscoViptela, words) => viptela::sets_paging(words, self.page_length()),
+            (CiscoWlcAireos, words) => aireos::sets_paging(words, self.page_length()),
             _ => None,
         }
     }
@@ -139,6 +193,12 @@ impl Platform {
             // PAN-OS pages through `less`, which names the lines on screen.
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
+            Aoscx => aoscx::MORE.into(),
+            Aoss => aoss::MORE.into(),
+            CiscoIosxr => iosxr::MORE.into(),
+            CiscoS300 => s300::MORE.into(),
+            CiscoViptela => viptela::MORE.into(),
+            CiscoWlcAireos => aireos::MORE.into(),
         }
     }
 
@@ -149,9 +209,11 @@ impl Platform {
         let width = visible_width(marker);
         use Platform::*;
         match self {
-            CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
+            CiscoIos | AristaEos | CiscoIosxr => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
+            CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela | CiscoWlcAireos => format!("\r{}\r", " ".repeat(width)),
+            Aoscx => aoscx::WIPE.into(),
+            Aoss => aoss::WIPE.into(),
         }
     }
 

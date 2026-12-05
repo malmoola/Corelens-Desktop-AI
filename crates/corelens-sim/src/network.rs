@@ -62,6 +62,11 @@ pub struct DeviceSpec {
     /// For platforms whose prompt carries the user (`admin@PA-EDGE>`).
     #[serde(default)]
     pub prompt_user: Option<String>,
+    /// The OS a collection plan names for a device the recognising pass
+    /// cannot read: an AireOS controller asks for its user again in the
+    /// shell, so a collection is told the catalog to open it with.
+    #[serde(default)]
+    pub os_hint: Option<String>,
     /// Commands answered with another command's reply (`show run` →
     /// `show running-config`), for the abbreviations engines send.
     #[serde(default)]

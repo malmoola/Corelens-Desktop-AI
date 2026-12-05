@@ -135,3 +135,20 @@ def test_a_fortiswitch_runs_on_the_generic_driver_with_the_catalog_s_prompt():
     assert s.generic
     assert s.conn.comms_prompt_pattern == catalog["session"]["prompt_pattern"]
     assert s._answers_more()
+
+
+def test_the_aoss_prompt_is_read_whole_by_scrapli():
+    # The generic driver's prompt is whatever the catalog's pattern matches;
+    # a pattern of the last character alone made an AOS-S switch's prompt
+    # `#`, which is none of its privilege levels.
+    import pathlib
+
+    import yaml
+
+    catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / "resources/catalog/aoss.yaml").read_text())
+    s = Session("t", "192.0.2.1", 22, "aoss", AUTH, catalog["session"], TIMEOUTS, lambda *a, **k: None)
+    assert s.generic
+    chunks = [b"\r\nSW-ACC-1# "]
+    s.conn.channel.send_return = lambda: None
+    s.conn.channel.read = lambda: chunks.pop(0) if chunks else b""
+    assert s.conn.channel.get_prompt() == "SW-ACC-1#"

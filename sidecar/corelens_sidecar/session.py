@@ -130,9 +130,12 @@ PLATFORMS = {
 # A pager's prompt where a reply stops for a key (IOS's and EOS's
 # ` --More-- `, `-- More --`, the ASA's and FTD's `<--- More --->`; Junos's
 # `---(more 40%)---`; less's `lines 1-24` at the start of a line, as PAN-OS
-# pages), and terminal colour and cursor codes. The erase-line code is kept
-# while a reply is read: after a pager's marker it is the marker's wipe.
-_MORE = re.compile(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z")
+# pages; AOS-CX's and AOS-S's `-- MORE --` with its line of help, and the
+# Cisco 300 series' line of keys, each one's end what the last forty
+# characters hold), and terminal colour and cursor
+# codes. The erase-line code is kept while a reply is read: after a pager's
+# marker it is the marker's wipe.
+_MORE = re.compile(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # Where a marker was taken out (its width between NULs) and what erases it
@@ -140,6 +143,16 @@ _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # erase-line code (NX-OS, less); or as many spaces as the marker was wide
 # between carriage returns, which scrapli's read may already have dropped.
 _WIPE = re.compile(r"\x00(\d+)\x00(?:\x08+ +\x08+|\r?\x1b\[K|\r?( *)\r?)")
+
+
+def _as_scrapli_pattern(pattern: str) -> str:
+    """A catalog's pattern as scrapli's send_interactive reads one: scrapli
+    takes a response that is not `^…$` as literal text, so an unanchored
+    pattern is searched on any line instead, as the Rust engine searches it
+    (case is ignored either way)."""
+    if pattern.startswith("^") and pattern.endswith("$"):
+        return pattern
+    return f"^.*(?:{pattern.removeprefix('(?i)')}).*$"
 
 
 def _unwipe(m: re.Match) -> str:
@@ -481,7 +494,7 @@ class Session:
             prompt = self._prompt()
             if not re.search(lvl["pattern"], prompt):
                 self.conn.send_interactive(
-                    [(lvl["escalate"], lvl.get("escalate_prompt") or "assword", False), (self.enable_secret, "", True)] if lvl.get("escalate_auth") else [(lvl["escalate"], "", False)],
+                    [(lvl["escalate"], _as_scrapli_pattern(lvl.get("escalate_prompt") or "assword"), False), (self.enable_secret, "", True)] if lvl.get("escalate_auth") else [(lvl["escalate"], "", False)],
                     timeout_ops=15,
                 )
         for step in (self.spec.get("paging") or {}).get("off") or self.spec.get("on_open") or []:

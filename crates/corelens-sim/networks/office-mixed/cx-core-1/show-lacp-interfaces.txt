@@ -1,0 +1,17 @@
+State abbreviations :
+A - Active        P - Passive      F - Aggregable I - Individual
+S - Short-timeout L - Long-timeout N - InSync     O - OutofSync
+C - Collecting    D - Distributing
+X - State m/c expired              E - Default neighbor state
+
+Actor details of all interfaces:
+------------------------------------------------------------------------------
+Intf       Aggr       Port  Port  State   System-ID         System Aggr Forwarding
+           Name       Id    Pri                             Pri    Key  State
+------------------------------------------------------------------------------
+
+Partner details of all interfaces:
+------------------------------------------------------------------------------
+Intf       Aggr       Port  Port  State   System-ID         System Aggr
+           Name       Id    Pri                             Pri    Key
+------------------------------------------------------------------------------

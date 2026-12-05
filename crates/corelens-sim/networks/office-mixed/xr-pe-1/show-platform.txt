@@ -1,0 +1,6 @@
+Thu Dec  4 10:15:22.481 UTC
+Node              Type                       State             Config state
+--------------------------------------------------------------------------------
+0/RSP0/CPU0       A9K-RSP440-SE(Active)      IOS XR RUN        NSHUT
+0/0/CPU0          A9K-24X1GE-1G-TR           IOS XR RUN        NSHUT
+0/PS0/M0/SP       PWR-3KW-AC-V2              READY             PWR

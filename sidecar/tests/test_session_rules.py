@@ -50,7 +50,7 @@ class FakeChannel:
         if isinstance(answer, Exception):
             raise answer
         # Split after each pager marker, the marker kept with its page.
-        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---)", answer)
+        pieces = re.split(r"(\x1b\[7m--More--\x1b\[m|--More-- |<--- More --->|lines \d+-\d+ |---\(more \d+%\)---|-- MORE --, next page: Space, next line: Enter, quit: Control-C|More: <space>,  Quit: q or CTRL\+Z, One line: <return> )", answer)
         whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
@@ -165,6 +165,30 @@ def test_an_escalate_step_outside_the_vocabulary_is_refused():
     assert "configure terminal" not in " ".join(conn.sent)
 
 
+def test_a_catalog_s_escalate_prompt_is_read_as_a_pattern_as_the_rust_engine_reads_it():
+    # Scrapli takes a response that is not `^…$` as literal text, so
+    # `(?i)password` waited for those very characters and the 300 series'
+    # `Password:` was never answered. Each catalog's escalate prompt is a
+    # pattern, searched as the Rust engine searches it.
+    import pathlib
+
+    import yaml
+    from scrapli.channel.base_channel import BaseChannel
+
+    catalogs = pathlib.Path(__file__).parents[2] / "resources/catalog"
+    for os_name, asked in [("cisco_s300", "Password:"), ("aruba_os", "Password:"), ("ruckus_icx", "User Name:"), ("aoss", "Username: "), ("cisco_ios", "Password: ")]:
+        spec = yaml.safe_load((catalogs / f"{os_name}.yaml").read_text())["session"]
+        level = spec["privilege_levels"][spec["default_privilege"]]
+        conn = FakeConn(prompt="SW1>")
+        s = session(spec, conn=conn)
+        s._generic_on_open()
+        ((step, (_, _, hidden)),) = conn.interactive
+        assert step[0] == level["escalate"] and hidden, (os_name, step)
+        pattern = BaseChannel._get_prompt_pattern(class_pattern="x", pattern=step[1])
+        assert pattern.search(f"{level['escalate']}\n{asked}".encode()), (os_name, step[1])
+        assert not pattern.search(f"{level['escalate']}\nSW1#".encode()), (os_name, step[1])
+
+
 def test_a_paging_fortigate_is_read_page_by_page_and_its_console_is_never_changed():
     # FortiOS stops paging only by a configuration change; the session answers --More-- instead.
     spec = {
@@ -226,6 +250,8 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
     # the FTD wipe with spaces between carriage returns: none of it is left
     # in the reply.
     bs = "\x08" * 10 + " " * 10 + "\x08" * 10
+    aruba = "-- MORE --, next page: Space, next line: Enter, quit: Control-C"
+    s300 = "More: <space>,  Quit: q or CTRL+Z, One line: <return> "
     cases = {
         "SW1#": "Cisco IOS Software\nline 2\n --More-- " + bs + "SW1 uptime is 1 week\nline 4\n --More-- " + bs + "last",
         "N9K#": "Cisco Nexus Operating System\nline 2\n\x1b[7m--More--\x1b[m\r\x1b[KN9K uptime is 1 week\nline 4\n\x1b[7m--More--\x1b[m\r\x1b[Klast",
@@ -233,8 +259,14 @@ def test_the_pass_that_recognises_a_device_takes_out_each_pager_and_its_wipe():
         # Where the carriage returns are dropped the wipe is the marker's
         # width in spaces, and an indent after it is the line's own.
         "FW#": "Cisco Adaptive Security Appliance\nline 2\n<--- More --->" + " " * 14 + "   FW up 1 week\nline 4\n<--- More --->" + " " * 14 + "last",
+        # AOS-CX and AOS-S: a whole line of help after `-- MORE --`, erased
+        # with the line once the space is pressed.
+        "CX1#": "AOS-CX\nline 2\n" + aruba + "\r\x1b[KCX1 uptime is 1 week\nline 4\n" + aruba + "\r\x1b[Klast",
+        # The Cisco 300 series: its line of keys, spaces over it between
+        # carriage returns.
+        "SG1#": "SW version\nline 2\n" + s300 + "\r" + " " * len(s300) + "\rSG1 up 1 day\nline 4\n" + s300 + "\r" + " " * len(s300) + "\rlast",
     }
-    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week"}
+    answered = {"SW1#": "SW1 uptime is 1 week", "N9K#": "N9K uptime is 1 week", "ASA#": "ASA up 1 week", "FW#": "   FW up 1 week", "CX1#": "CX1 uptime is 1 week", "SG1#": "SG1 up 1 day"}
     for prompt, answer in cases.items():
         s = session(conn=FakeConn({"show version": answer}, prompt=prompt))
         status, raw, _ = s.run("show version", 5000)
