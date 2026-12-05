@@ -716,6 +716,37 @@ pub(crate) fn ready(state: &AppState, text: &str, attachment: Option<&copilot::A
     Ok(Ready { project, settings, which, provider, library, copilot })
 }
 
+/// The most of a question's context that is sent.
+const ABOUT_CHARS: usize = 500;
+
+/// The engineer's message as it is sent: the context it is about, if any,
+/// in front of the question.
+///
+/// The context goes through the gate whole and is cut after: a secret
+/// across the place it is cut would otherwise be cut in two, and its first
+/// part would no longer be what the gate knows it by. A context the gate
+/// cannot make safe is sent as the mark alone. The whole message goes
+/// through the gate again as the turn sends it.
+pub(crate) fn question(text: &str, context: Option<&str>, secrets: &crate::mcp::redact::Secrets) -> String {
+    use crate::mcp::redact;
+    let text = text.trim().to_string();
+    let about = context.map(str::trim).filter(|c| !c.is_empty()).map(|c| match redact::gate(c, secrets) {
+        Ok(clean) => redact::cut(&clean, ABOUT_CHARS).trim_end().to_string(),
+        Err(redact::Withheld) => redact::MARK.to_string(),
+    });
+    match about.filter(|c| !c.is_empty()) {
+        Some(c) => format!("[About: {c}]\n{text}"),
+        None => text,
+    }
+}
+
+/// The log's line for a turn that ended with an error, the error cut
+/// short: scrubbed whole first, since a secret cut in two is no longer what
+/// the log's scrub knows it by.
+fn turn_failed(which: &str, error: &str) -> String {
+    format!("a turn on {which} ended with an error: {}", crate::mcp::redact::cut(&crate::applog::scrub(error), 200))
+}
+
 /// Sends the engineer's message and runs the turn; what happens arrives on
 /// [`EVENT`]. `context` names what the question is about (a device, a
 /// link, a finding), put in front of the message. `attachment` names lines
@@ -725,11 +756,7 @@ pub(crate) fn ready(state: &AppState, text: &str, attachment: Option<&copilot::A
 pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>, attachment: Option<copilot::Attachment>) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let Ready { project, settings, which, provider, library, copilot } = ready(state.inner(), &text, attachment.as_ref())?;
-    let text = text.trim().to_string();
-    let message = match context.map(|c| c.trim().chars().take(500).collect::<String>()).filter(|c| !c.is_empty()) {
-        Some(c) => format!("[About: {c}]\n{text}"),
-        None => text,
-    };
+    let message = question(&text, context.as_deref(), &crate::mcp::vault_secrets(state.inner()));
     {
         let ai = app.state::<AiState>();
         let running = ai.running.lock().map_err(|_| "busy")?;
@@ -765,7 +792,7 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>,
         let keep_body = |_: &Value| {};
         let cfg = chat::ChatConfig { provider: provider.as_ref(), max_tool_calls: settings.max_tool_calls, tool_output_chars: settings.tool_output_chars, library, copilot };
         if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
-            crate::applog::warn("chat", &format!("a turn on {which} ended with an error: {}", e.chars().take(200).collect::<String>()));
+            crate::applog::warn("chat", &turn_failed(&which, &e));
             emit(chat::ChatEvent::Error { message: e });
         }
     });

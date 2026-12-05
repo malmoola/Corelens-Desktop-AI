@@ -62,6 +62,13 @@ export interface CanvasPalette {
   neutralNode: string;
   /** A link nobody is watching: a drawing's line, not an unanswered probe. */
   linkNeutral: string;
+  /** A diagnosed path drawn over the map. A hue no status and no link
+   *  mark uses, so the path is never read as a link being up or a kind of
+   *  port; 3:1 or better on the page and the desk. */
+  pathTrace: string;
+  /** A hop of a diagnosed path that passes traffic, but not cleanly. Shown
+   *  by its mark's shape as well, so it reads without the colour. */
+  pathDegraded: string;
 }
 
 export const CANVAS_DARK: CanvasPalette = {
@@ -76,6 +83,9 @@ export const CANVAS_DARK: CanvasPalette = {
   labelBackground: 'rgba(20, 24, 30, 0.92)',
   neutralNode: '#8fa2b5',
   linkNeutral: '#5f6f82',
+  // Lime and fuchsia: 11.5:1 and 5.3:1 on the page, more on the desk.
+  pathTrace: '#b4f23c',
+  pathDegraded: '#e45cf5',
 };
 
 export const CANVAS_LIGHT: CanvasPalette = {
@@ -89,6 +99,9 @@ export const CANVAS_LIGHT: CanvasPalette = {
   labelBackground: 'rgba(247, 244, 238, 0.96)',
   neutralNode: '#3d4e63',
   linkNeutral: '#3b4a5e',
+  // 4.1:1 and 5.1:1 on the desk.
+  pathTrace: '#4a7300',
+  pathDegraded: '#9c1a9a',
 };
 
 /**

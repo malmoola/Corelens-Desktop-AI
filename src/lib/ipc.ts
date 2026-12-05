@@ -243,8 +243,26 @@ export interface LicenceView {
   seats: number | null;
   features: string[];
   problem: string | null;
+  /** The reason a licence file is not used, as a short name the page words
+   *  itself; null when there is none. Older backends send nothing. */
+  problemKind?: LicenceProblemKind | null;
+  /** The expiry date of a licence refused as expired. */
+  problemExpiry?: string | null;
+  /** This computer's request code, which a licence for it is issued for. */
+  requestCode?: string | null;
+  /** Why this computer has no request code. */
+  machineProblem?: string | null;
   clockBack: boolean;
   edition: 'direct' | 'store';
+}
+/** Why a licence was not used or not loaded. `file` is a file that could not
+ *  be read at all. */
+export type LicenceProblemKind = 'otherComputer' | 'unbound' | 'signature' | 'expired' | 'noMachine' | 'malformed' | 'newer' | 'invalid' | 'file';
+/** What licence_load rejects with. */
+export interface LicenceLoadError {
+  kind: LicenceProblemKind;
+  message: string;
+  expiry: string | null;
 }
 
 /** The AI bridge as Settings shows it. */
@@ -798,6 +816,9 @@ export interface DiagnoseReport {
     legs?: DiagnosePathLeg[];
   } | null;
   playbooks: string[];
+  /** Per device, per table, the rows the run parsed, values redacted;
+   *  what a hop's checks read. */
+  tables?: Record<string, Record<string, Record<string, string>[]>>;
   /** The symptom playbook the complaint matched, `id@version`. */
   symptomPlaybook?: string | null;
   /** What that playbook considered, and what became of each. */
@@ -1662,7 +1683,8 @@ export type PathRequest = {
 };
 export type PathMatched = { prefix: string; protocol: string; kind: string; distance: number | null; metric: number | null; nextHop: string | null; command: string; table: 'forwarding' | 'routing' | 'policy' };
 export type PathL2Step = { device: string; inPort: string | null; outPort: string | null; vlan: string | null; blocked: boolean };
-export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string };
+/** `commands`: the collection steps the decision rests on (the rule's, then its objects'); absent for a default. */
+export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string; commands?: string[] };
 export type PathRewrite = { rule: string; kind: string; field: 'source' | 'destination'; was: string; now: string };
 export type PathOverlay = { tunnel: string; kind: string | null; local: string | null; remote: string; underlay: string[] };
 export type PathDecision = 'local' | 'connected' | 'lpm' | 'default' | 'pbr';
@@ -2935,6 +2957,13 @@ export const ipc = {
   async licenceLoad(): Promise<LicenceView | null> {
     if (!isDesktop) return null;
     return invoke<LicenceView | null>('licence_load');
+  },
+  /** Saves a request file for this computer where the person chooses, with
+   *  the system's save dialog; the path, or null when the dialog was closed.
+   *  Nothing is sent: the person sends the file. */
+  async licenceSaveRequest(label: string | null): Promise<string | null> {
+    if (!isDesktop) return null;
+    return invoke<string | null>('licence_save_request', { label });
   },
   async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
     if (!isDesktop) return () => {};

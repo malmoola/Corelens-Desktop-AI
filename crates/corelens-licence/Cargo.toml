@@ -20,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 ed25519-dalek = "3"
+# The request code: a one-way hash of the operating system's machine id.
+sha2 = "0.10"
 
 [dev-dependencies]
 getrandom = "0.3"

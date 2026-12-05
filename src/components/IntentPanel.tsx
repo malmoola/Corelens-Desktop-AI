@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
+import { chatReady } from '../lib/aiSettings';
 import {
   KINDS,
   asCite,
@@ -242,7 +243,7 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
   useEffect(() => {
     void ipc
       .aiSettings()
-      .then((s) => setAiReady(!!s && s.chatEnabled && s.agreed === true && (s.provider === 'ollama' || s.keys[s.provider] === true)))
+      .then((s) => setAiReady(chatReady(s)))
       .catch(() => setAiReady(false));
   }, [projectId]);
 

@@ -70,8 +70,6 @@ pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[co
                 continue;
             }
             let c = crate::cite::coverage_of(&run.source, run.started_ms, 0, &log, summary, table, catalogs)?;
-            // The two describe the same five states in the same JSON.
-            let c: corelens_intent::Coverage = serde_json::from_value(serde_json::to_value(c).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             coverage.insert((d.device_id.clone(), (*table).to_string()), c);
         }
     }
@@ -82,7 +80,7 @@ pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[co
 fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
-        None => Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).filter(|p| p.exists()),
+        None => crate::collection::repo_root().map(|r| r.join("resources/catalog")).filter(|p| p.exists()),
     };
     dir.and_then(|d| corelens_catalog::load_dir(&d).ok()).unwrap_or_default()
 }

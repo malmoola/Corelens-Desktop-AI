@@ -683,6 +683,9 @@ pub(crate) struct Read {
     rows: Option<Vec<(String, Row)>>,
     /// Read, but only as text.
     as_text: bool,
+    /// The whole reply, kept where the step also feeds `raw_config`: its
+    /// rows are only part of what it says.
+    whole: Option<String>,
 }
 
 impl Read {
@@ -710,28 +713,29 @@ pub(crate) fn read_reply(step: &Step, reply: Result<String, String>, ran_ms: i64
     let reading = |status: &str, output: &str, why: Option<String>| Reading { ran_ms, clock: "computed".into(), status: status.into(), output: kept(&super::gate(output, secrets)), why: why.map(|w| super::gate(&w, secrets)) };
     let raw = match reply {
         Ok(r) => r.replace("\r\n", "\n"),
-        Err(e) => return Read { reading: reading("failed", "", Some(e)), rows: None, as_text: false },
+        Err(e) => return Read { reading: reading("failed", "", Some(e)), rows: None, as_text: false, whole: None },
     };
     if let Some(why) = platform::refused(&raw) {
-        return Read { reading: reading("refused", &raw, Some(why)), rows: None, as_text: false };
+        return Read { reading: reading("refused", &raw, Some(why)), rows: None, as_text: false, whole: None };
     }
     let compared = reads_rows(&step.parser) && !step.feeds.is_empty();
     let Some(catalog) = catalog.filter(|_| compared) else {
-        return Read { reading: reading("ok", &raw, None), rows: None, as_text: true };
+        return Read { reading: reading("ok", &raw, None), rows: None, as_text: true, whole: None };
     };
     let r = rows_from_reply(step, &raw, catalog, options);
     match r.outcome.status.as_str() {
         "ok" => {}
-        "unsupported" => return Read { reading: reading("refused", &raw, r.outcome.error), rows: None, as_text: false },
-        _ => return Read { reading: reading("unreadable", &raw, r.outcome.error.or_else(|| Some("its reply could not be read".into()))), rows: None, as_text: false },
+        "unsupported" => return Read { reading: reading("refused", &raw, r.outcome.error), rows: None, as_text: false, whole: None },
+        _ => return Read { reading: reading("unreadable", &raw, r.outcome.error.or_else(|| Some("its reply could not be read".into()))), rows: None, as_text: false, whole: None },
     }
     // A structured reply that is not the structure asked for (a CLI
     // answering in text) is not a reading of no rows.
     if (step.parser == "xml" && !raw.trim_start().starts_with('<')) || (step.parser == "json" && !raw.trim().is_empty() && serde_json::from_str::<serde_json::Value>(&raw).is_err()) {
-        return Read { reading: reading("unreadable", &raw, Some(format!("the reply is not the {} asked for", step.parser.to_ascii_uppercase()))), rows: None, as_text: false };
+        return Read { reading: reading("unreadable", &raw, Some(format!("the reply is not the {} asked for", step.parser.to_ascii_uppercase()))), rows: None, as_text: false, whole: None };
     }
     let rows = r.rows.into_iter().map(|n| (n.table.clone(), Row { command: step.id.clone(), columns: n.columns, extra: n.extra, at: None })).collect();
-    Read { reading: reading("ok", &raw, None), rows: Some(rows), as_text: false }
+    let whole = step.feeds.iter().any(|f| f == "raw_config").then(|| raw.clone());
+    Read { reading: reading("ok", &raw, None), rows: Some(rows), as_text: false, whole }
 }
 
 /// Reads every planned command on the device, in order. A verify command
@@ -799,6 +803,13 @@ pub(crate) fn compare(planned: &Planned, device: &str, address: &str, before: &[
                 }
                 // Regressions first.
                 row.moved.sort_by_key(|m| m.expected);
+                // A verify command that is the whole configuration stands
+                // for all of it, not only the rows read from it: changed
+                // anywhere, it is for the engineer to compare.
+                let whole = |r: Option<&Read>| r.and_then(|r| r.whole.as_deref()).map(|w| w.lines().map(str::trim_end).collect::<Vec<_>>().join("\n"));
+                if planned.verify.get(i).copied().unwrap_or(false) && step.feeds.iter().any(|f| f == "raw_config") && (whole(b).is_none() || whole(b) != whole(a)) {
+                    row.compared = Compared::Text;
+                }
             }
             _ => {}
         }
@@ -877,7 +888,7 @@ mod tests {
     }
 
     fn read_of(rows: Vec<(String, Row)>) -> Read {
-        Read { reading: Reading { ran_ms: 1, clock: "computed".into(), status: "ok".into(), output: String::new(), why: None }, rows: Some(rows), as_text: false }
+        Read { reading: Reading { ran_ms: 1, clock: "computed".into(), status: "ok".into(), output: String::new(), why: None }, rows: Some(rows), as_text: false, whole: None }
     }
 
     fn running() -> &'static str {
@@ -949,6 +960,32 @@ mod tests {
         let c = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
         assert_eq!((c.rows[0].compared, c.rows[0].after.as_ref().unwrap().status.as_str()), (Compared::NotCaptured, "refused"));
         assert_eq!(c.not_compared, 2);
+    }
+
+    /// `show config running` on PAN-OS is read for its objects and zones,
+    /// but as a verify command it stands for the whole configuration: a
+    /// change elsewhere in it is never "nothing moved".
+    #[test]
+    fn a_whole_configuration_given_to_verify_is_not_compared_on_its_objects_alone() {
+        let config = |action: &str| {
+            format!(
+                "<config><devices><entry name=\"localhost.localdomain\"><vsys><entry name=\"vsys1\"><zone><entry name=\"trust\"><network><layer3><member>ethernet1/2</member></layer3></network></entry></zone><address><entry name=\"LAN\"><ip-netmask>10.0.0.0/16</ip-netmask></entry></address><rulebase><security><rules><entry name=\"r1\"><source><member>LAN</member></source><action>{action}</action></entry></rules></security></rulebase></entry></vsys></entry></devices></config>"
+            )
+        };
+        let p = plan(Platform::PanOs, "FW1", "192.0.2.20", &config("allow"), &["set rulebase security rules r1 action deny".into()], &["show config running".into()], None, &secrets());
+        let i = p.steps.iter().position(|s| s.cmd == "show config running").unwrap();
+        assert!(p.verify[i]);
+        let catalog = verify::catalog_of(Platform::PanOs);
+        let options = RunOptions::default();
+        let take = |text: &str| -> Vec<Read> { p.steps.iter().enumerate().map(|(j, s)| if j == i { read_reply(s, Ok(text.to_string()), 1, catalog, &options, &secrets()) } else { read_of(Vec::new()) }).collect() };
+        let (before, after) = (take(&config("allow")), take(&config("deny")));
+        assert!(before[i].rows.as_ref().is_some_and(|r| r.iter().any(|(t, _)| t == "fw_object")), "{:?}", before[i]);
+        let c = compare(&p, "FW1", "192.0.2.20", &before, &after, &secrets());
+        assert_ne!(c.verdict, Verdict::Clean, "{c:#?}");
+        assert_eq!((c.rows[i].compared, c.verdict), (Compared::Text, Verdict::Incomplete), "{c:#?}");
+        // The same configuration both times: nothing moved, and it is so.
+        let c = compare(&p, "FW1", "192.0.2.20", &before, &take(&config("allow")), &secrets());
+        assert_eq!(c.rows[i].compared, Compared::Facts, "{c:#?}");
     }
 
     #[test]

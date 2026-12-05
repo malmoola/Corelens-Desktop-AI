@@ -165,8 +165,18 @@ impl RunSink for Emit<'_> {
 // ------------------------------------------------------------- locations
 
 /// The repository, for a development build: the resources beside the crate.
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+/// A release build does not carry the build machine's path (the path
+/// remapping cannot reach an environment value), so it has no repository,
+/// and nothing is looked for in a folder relative to where it was started.
+pub(crate) fn repo_root() -> Option<PathBuf> {
+    #[cfg(any(debug_assertions, test))]
+    {
+        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    {
+        None
+    }
 }
 
 fn resource(app: &AppHandle, rel: &str) -> Option<PathBuf> {
@@ -178,13 +188,13 @@ fn resource(app: &AppHandle, rel: &str) -> Option<PathBuf> {
 /// Where the catalogs are: the bundled resource, else the repository (dev).
 pub fn catalog_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     resource(app, "catalog")
-        .or_else(|| Some(repo_root().join("resources/catalog")).filter(|p| p.exists()))
+        .or_else(|| repo_root().map(|r| r.join("resources/catalog")).filter(|p| p.exists()))
         .ok_or_else(|| "The discovery catalogs are not installed.".to_string())
 }
 
 pub(crate) fn templates_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     resource(app, "templates/ntc")
-        .or_else(|| Some(repo_root().join("resources/templates/ntc")).filter(|p| p.exists()))
+        .or_else(|| repo_root().map(|r| r.join("resources/templates/ntc")).filter(|p| p.exists()))
         .ok_or_else(|| "The parser templates are not installed.".to_string())
 }
 
@@ -213,7 +223,10 @@ fn bundled_python(dir: &std::path::Path, intel_mac: bool) -> CmdResult<Option<Pa
 pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
     let templates = templates_dir(app)?;
     if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR").map(PathBuf::from).unwrap_or_else(|_| repo_root().join("sidecar"));
+        let cwd = match std::env::var("CORELENS_SIDECAR_DIR") {
+            Ok(dir) => PathBuf::from(dir),
+            Err(_) => repo_root().map(|r| r.join("sidecar")).ok_or("CORELENS_SIDECAR_PYTHON is set without CORELENS_SIDECAR_DIR, and this build has no development checkout to run it in.")?,
+        };
         return Ok(SidecarLocation { python: PathBuf::from(python), cwd, templates_dir: templates });
     }
     // The installed sidecar: an embeddable CPython whose ._pth puts
@@ -224,10 +237,11 @@ pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
             return Ok(SidecarLocation { python, cwd: dir, templates_dir: templates });
         }
     }
-    let dev = repo_root().join("sidecar");
-    for candidate in [dev.join(".venv/bin/python"), dev.join(".venv/Scripts/python.exe")] {
-        if candidate.exists() {
-            return Ok(SidecarLocation { python: candidate, cwd: dev, templates_dir: templates });
+    if let Some(dev) = repo_root().map(|r| r.join("sidecar")) {
+        for candidate in [dev.join(".venv/bin/python"), dev.join(".venv/Scripts/python.exe")] {
+            if candidate.exists() {
+                return Ok(SidecarLocation { python: candidate, cwd: dev, templates_dir: templates });
+            }
         }
     }
     Err("The collector sidecar is not installed. In development: `cd sidecar && python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`, or set CORELENS_SIDECAR_PYTHON.".into())
@@ -1513,7 +1527,9 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
                 // not when the device said it.
                 o.finished_ms = 0;
                 corelens_collect::run::settle(&mut o, step, catalog, &also, options);
-                if step.parser == "raw" {
+                // A configuration is scrubbed as a live run scrubs it,
+                // whether it is kept as it is or also read by a reader.
+                if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
                     o.raw = corelens_collect::scrub::scrub(&o.raw);
                 }
                 o
@@ -1530,6 +1546,105 @@ async fn import_one(sidecar: &mut Sidecar, catalogs: &[Catalog], host: &str, fil
 
 #[cfg(test)]
 mod tests {
+    /// A release build carries no path of the machine that built it: the
+    /// development checkout is reached only through `repo_root()`, whose
+    /// manifest path is compiled into debug and test builds alone. Every
+    /// other `CARGO_MANIFEST_DIR` in the crate's sources must sit in code
+    /// that is compiled for tests only: a module declared under
+    /// `#[cfg(test)]`, or an item marked so.
+    #[test]
+    fn no_release_code_embeds_the_build_machines_checkout() {
+        use std::collections::HashSet;
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut stack = vec![src.clone()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files.push(p);
+                }
+            }
+        }
+        // Modules declared `#[cfg(test)] mod name;` (or `mod name { ... }`
+        // holding further `mod name;` lines) are test-only, file and folder.
+        let mut test_only: HashSet<PathBuf> = HashSet::new();
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let base = match f.file_name().and_then(|n| n.to_str()) {
+                Some("main.rs" | "lib.rs" | "mod.rs") => f.parent().unwrap().to_path_buf(),
+                _ => f.with_extension(""),
+            };
+            for (i, l) in lines.iter().enumerate() {
+                if l.trim() != "#[cfg(test)]" {
+                    continue;
+                }
+                let Some(next) = lines.get(i + 1).map(|n| n.trim()) else { continue };
+                let decl = next.trim_start_matches("pub(crate) ").trim_start_matches("pub ");
+                if let Some(name) = decl.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')) {
+                    test_only.insert(base.join(format!("{name}.rs")));
+                    test_only.insert(base.join(name));
+                } else if let Some(name) = decl.strip_prefix("mod ").and_then(|r| r.strip_suffix(" {")) {
+                    test_only.insert(base.join(name));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for f in &files {
+            if test_only.iter().any(|t| f == t || f.starts_with(t)) {
+                continue;
+            }
+            let text = std::fs::read_to_string(f).unwrap();
+            // Items marked `#[cfg(test)]` (an inline test module, a test
+            // helper) run from the attribute to the column-0 line that
+            // closes them, or the one line of a declaration.
+            let lines: Vec<&str> = text.lines().collect();
+            let mut skipping = false;
+            let mut gate = String::new();
+            for (n, l) in lines.iter().enumerate() {
+                if l.starts_with("#[cfg(test)]") {
+                    skipping = !lines.get(n + 1).is_some_and(|next| next.ends_with(';'));
+                    continue;
+                }
+                if skipping {
+                    skipping = *l != "}";
+                    continue;
+                }
+                if n > 0 && lines[n - 1].starts_with("#[cfg(test)]") {
+                    continue;
+                }
+                let t = l.trim();
+                if t.starts_with("#[cfg(") {
+                    gate = t.to_string();
+                }
+                if l.contains(concat!("CARGO_", "MANIFEST_DIR")) {
+                    let rel = f.strip_prefix(&src).unwrap().display().to_string();
+                    if rel == "collection.rs" && gate == "#[cfg(any(debug_assertions, test))]" {
+                        continue;
+                    }
+                    found.push(format!("{rel}:{}", n + 1));
+                }
+            }
+        }
+        assert!(found.is_empty(), "release code embeds the build machine's checkout path; use collection::repo_root(): {found:?}");
+    }
+
+    /// A release build has no checkout to fall back on: never a relative
+    /// folder, which would be looked up in whatever folder the program was
+    /// started from (and a Python found there run as the collector).
+    #[test]
+    fn a_release_build_has_no_checkout_to_fall_back_on() {
+        let text = include_str!("collection.rs");
+        let signature = concat!("pub(crate) fn repo_", "root() -> Option<PathBuf> {");
+        let body = text.split(signature).nth(1).unwrap_or_else(|| panic!("repo_root gives an Option, None where there is no checkout"));
+        let release = body.split(concat!("#[cfg(not(any(debug_", "assertions, test)))]")).nth(1).unwrap();
+        let block = release.split('}').next().unwrap().trim().trim_start_matches('{').trim();
+        assert_eq!(block, "None", "the release branch of repo_root");
+    }
+
     /// A collection that cannot be recorded in the ledger fails before its
     /// sidecar is started or any device is dialled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -32,6 +32,7 @@ members = [
     "crates/corelens-query",
     "crates/corelens-intent",
     "crates/corelens-licence",
+    "crates/corelens-machine",
     # Run by the publisher to issue licences; no installer builds or carries it.
     "crates/corelens-licence-issuer",
     "src-tauri",
@@ -43,8 +44,14 @@ members = [
 codegen-units = 1
 lto = true
 opt-level = "s"
+# The binary is stripped, so what ships carries no symbols, file names or
+# build paths. Line tables go to a separate file (a PDB on Windows, a dSYM
+# on macOS, a .dwp on Linux) that stays on the build machine; the crash
+# report's module+offset lines are resolved against it with
+# scripts/symbolise.sh.
 strip = true
-debug = false
+debug = "line-tables-only"
+split-debuginfo = "packed"
 
 # Textfsm-rs with two fixes that make it match Python TextFSM on the
 # whole ntc-templates suite; vendor/textfsm-rs/CORELENS-PATCHES.md says what

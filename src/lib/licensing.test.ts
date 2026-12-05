@@ -97,6 +97,7 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-intent/Cargo.toml',
       'crates/corelens-licence/Cargo.toml',
       'crates/corelens-licence-issuer/Cargo.toml',
+      'crates/corelens-machine/Cargo.toml',
     ]) {
       // Where the releases are is an address, not a statement of who made
       // the app: the account in it is left out of the search.
@@ -213,6 +214,27 @@ describe('what Corelens says its own licence is', () => {
     expect(policy).toMatch(/stays in the system's keychain/);
     expect(policy).toMatch(/so that reinstalling does not start a new trial/);
     expect(policy).toMatch(/Keychain Access on a Mac or Credential Manager on Windows/);
+  });
+
+  // What a request code is made from differs by system, and so does what
+  // keeps it or changes it. The policy, the guide and the page say which,
+  // and the limits an offline check has are written down where the check is.
+  it('says what the request code is read from on each system and what moves it', () => {
+    const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
+    // A Mac's value is its hardware UUID, which a reinstall keeps; it is
+    // not an identifier the system keeps for its installation.
+    expect(policy).not.toMatch(/identifier the operating system keeps for its own installation \(`MachineGuid` on Windows, `IOPlatformUUID` on a Mac/);
+    expect(policy).toMatch(/`IOPlatformUUID`, the Mac's hardware UUID, which stays the same when macOS is reinstalled/);
+    expect(policy).toMatch(/system UUID from the computer's firmware/);
+    const guide = read('docs/USER_GUIDE.md').replace(/\s+/g, ' ');
+    expect(guide).not.toMatch(/A new or rebuilt computer needs a new licence/);
+    expect(guide).toMatch(/A Mac keeps its request code when macOS is reinstalled or the Mac is erased/);
+    expect(guide).toMatch(/On Linux the code comes from `\/etc\/machine-id`/);
+    const hint = aboutLines().find((l) => l.includes(`'licence.request.hint'`)) ?? '';
+    expect(hint).not.toMatch(/a new or rebuilt computer needs a new licence/);
+    const gate = read('src-tauri/src/licence/mod.rs').replace(/\/\/!\s*/g, '').replace(/\s+/g, ' ');
+    expect(gate).toMatch(/root can write another computer's `machine-id`/);
+    expect(gate).toMatch(/a Mac sold after it was erased keeps its code/);
   });
 
   it('reserves copying, passing on, selling, modifying and reverse engineering', () => {

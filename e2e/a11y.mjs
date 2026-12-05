@@ -1,7 +1,8 @@
 // Accessibility as a build: the rail one tab stop with arrows and Ctrl and a
 // digit, controls big enough to hit, focus rings outside the border, the
 // arrows between a table's rows, the status strip read from the keyboard,
-// and high contrast as a bigger, heavier interface. Stubbed backend.
+// and high contrast as a bigger, heavier interface, a diagnosis on the map
+// included. Stubbed backend.
 // Invented names only.
 //
 //     npm run dev            # in another terminal
@@ -195,6 +196,29 @@ const focused = () => page.evaluate(() => {
   });
   check("controls have two-pixel edges", looks.border === "2px", JSON.stringify(looks));
   check("the open tab is marked by a heavy underline", /inset/.test(looks.tab ?? "") && /-3px/.test(looks.tab ?? ""), JSON.stringify(looks));
+  // A diagnosis on the map takes the high-contrast colours, and its badges
+  // are buttons a keyboard reaches.
+  await page.evaluate(() => {
+    const hop = (device, checks = []) => ({ device, inPort: "", outPort: "", checks });
+    window.__cvStore.getState().showDiagnosis({
+      id: "dx", scope: { kind: "path", src: "SW-ONE", dst: "SW-THREE" }, depth: "quick", symptom: null, startedMs: 0, finishedMs: 0, cancelled: false,
+      summary: [], devices: [], causes: [], findings: [], passed: [], notChecked: [], plan: [], diff: null, playbooks: [],
+      path: { src: "SW-ONE", dst: "SW-THREE", hops: [hop("SW-ONE"), hop("SW-TWO", [{ what: "up", ok: false, detail: "down" }]), hop("SW-THREE")], firstBreak: 1, probe: [], note: "" },
+    });
+  });
+  await page.waitForTimeout(600);
+  const diag = await page.evaluate(() => {
+    const el = document.querySelector('[data-region="diagnosis-overlay"]');
+    const badge = document.querySelector('.cv-diag-badge[data-state="break"]');
+    if (!el || !badge) return null;
+    badge.focus();
+    const cs = getComputedStyle(badge);
+    return { path: getComputedStyle(el).getPropertyValue("--diag-path").trim(), brk: getComputedStyle(el).getPropertyValue("--diag-break").trim(), bg: cs.backgroundColor, focused: document.activeElement === badge, ring: cs.outlineStyle };
+  });
+  check("a diagnosis on the map takes the high-contrast path and break colours", diag?.path === "#c8ff3c" && diag?.brk === "#ff6a5c" && diag?.bg === "rgb(255, 106, 92)", JSON.stringify(diag));
+  check("and its break badge takes focus, with a ring", diag?.focused === true && diag?.ring !== "none", JSON.stringify(diag));
+  await page.evaluate(() => window.__cvStore.getState().clearDiagnosis());
+  await page.waitForTimeout(200);
   await page.keyboard.press("Control+k");
   await page.waitForTimeout(300);
   await page.keyboard.type(">high contrast");

@@ -12,7 +12,7 @@ use sim::{collected, device};
 
 #[test]
 fn every_policy_row_is_one_rule_in_order() {
-    for (net, dev, vendor, rules) in [("site-asa", "fw-1", Vendor::Asa, 15), ("branch-fortigate", "fgt-1", Vendor::Fortios, 3), ("edge-paloalto", "pa-edge-1", Vendor::Panos, 10)] {
+    for (net, dev, vendor, rules) in [("site-asa", "fw-1", Vendor::Asa, 15), ("branch-fortigate", "fgt-1", Vendor::Fortios, 3), ("edge-paloalto", "pa-edge-1", Vendor::Panos, 11)] {
         let devices = collected(net);
         let d = device(&devices, dev);
         let set = PolicySet::read(d);
@@ -109,7 +109,18 @@ fn a_palo_alto_rule_keeps_its_applications_and_zones() {
     assert_eq!(web.applications, vec!["ssl".to_string(), "web-browsing".to_string()]);
     assert_eq!(web.concepts, vec![Concept::AppId { applications: vec!["ssl".into(), "web-browsing".into()] }]);
     assert_eq!((web.from.zones.clone(), web.to.zones.clone()), (vec!["trust".to_string()], vec!["untrust".to_string()]));
-    let deny_all = &set.rules[9];
+    // A rule written by object names, which only the configuration
+    // defines: each name resolves to the members the configuration gives it.
+    let mgmt = &set.rules[9];
+    assert_eq!((mgmt.id.as_str(), mgmt.name.as_deref()), ("10", Some("it-to-dmz-mgmt")));
+    assert_eq!((mgmt.src[0].written.as_str(), mgmt.src[0].resolved.clone()), ("IT-NET", vec![Addr::Net { net: "10.60.20.0/24".into() }]));
+    assert_eq!(mgmt.dst[0].written, "DMZ-SERVERS");
+    assert_eq!(mgmt.dst[0].resolved, vec![Addr::Net { net: "172.20.60.10/32".into() }, Addr::Net { net: "172.20.60.25/32".into() }]);
+    assert_eq!(mgmt.services[0].written, "SVC-DMZ-MGMT");
+    assert_eq!(mgmt.services[0].resolved, vec![Svc::Proto { proto: 6, ports: Some((8443, 8443)) }, Svc::Proto { proto: 6, ports: Some((2222, 2222)) }]);
+    assert!(mgmt.applications.is_empty(), "{:?}", mgmt.applications);
+    let deny_all = &set.rules[10];
+    assert_eq!(deny_all.name.as_deref(), Some("deny-all"));
     assert!(deny_all.from.any() && deny_all.to.any() && deny_all.applications.is_empty());
     assert!(set.implicit.iter().any(|i| i.concept == Concept::PanIntrazoneAllow));
     assert!(set.implicit.iter().any(|i| i.concept == Concept::PanInterzoneDeny));

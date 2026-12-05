@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+pub use corelens_query::cite::{AtKind, Cite, Coverage};
+use corelens_query::cite::row_handle;
 use corelens_topology::{DeviceIn, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -288,50 +290,33 @@ pub enum RunSource {
     Import,
 }
 
-/// What a time on a cite means: this computer's clock when the reply
-/// arrived, or, for a run read from files, when they were imported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AtKind {
-    Reply,
-    Import,
-}
-
-/// Why a table holds what it does for one device of one run. The same
-/// five states, and the same JSON, as the application's own coverage.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
-pub enum Coverage {
-    Collected { rows: i64 },
-    /// Asked, answered, and nothing in the answer.
-    RanEmpty { command: String, at: Option<i64>, at_kind: AtKind },
-    /// Asked and not answered: an error or a timeout.
-    Failed { command: String, status: String, error: Option<String> },
-    /// Not asked, and why.
-    NotRun { command: Option<String>, status: String, reason: Option<String> },
-    /// No command feeds this table on this device's platform.
-    NotPlanned,
-}
-
-impl Coverage {
-    /// The state in a sentence, for a reason a verdict gives.
-    pub fn words(&self) -> String {
+impl RunSource {
+    /// The run's source as a cite names it: `live` or `import`.
+    pub fn as_str(self) -> &'static str {
         match self {
-            Coverage::Collected { rows } => format!("{rows} rows collected"),
-            Coverage::RanEmpty { command, .. } => format!("none found by `{command}`"),
-            Coverage::Failed { command, status, error } => match error {
-                Some(e) if !e.is_empty() => format!("`{command}` failed ({status}: {e})"),
-                _ => format!("`{command}` failed ({status})"),
-            },
-            Coverage::NotRun { command, status, reason } => {
-                let what = command.as_deref().map(|c| format!("`{c}` was not run")).unwrap_or_else(|| "not run".into());
-                match reason {
-                    Some(r) if !r.is_empty() => format!("{what} ({status}: {r})"),
-                    _ => format!("{what} ({status})"),
-                }
-            }
-            Coverage::NotPlanned => "no command collects it on this platform".into(),
+            RunSource::Live => "live",
+            RunSource::Import => "import",
         }
+    }
+}
+
+/// A coverage state in a sentence, for a reason a verdict gives.
+fn coverage_words(c: &Coverage) -> String {
+    match c {
+        Coverage::Collected { rows } => format!("{rows} rows collected"),
+        Coverage::RanEmpty { command, .. } => format!("none found by `{command}`"),
+        Coverage::Failed { command, status, error } => match error {
+            Some(e) if !e.is_empty() => format!("`{command}` failed ({status}: {e})"),
+            _ => format!("`{command}` failed ({status})"),
+        },
+        Coverage::NotRun { command, status, reason } => {
+            let what = command.as_deref().map(|c| format!("`{c}` was not run")).unwrap_or_else(|| "not run".into());
+            match reason {
+                Some(r) if !r.is_empty() => format!("{what} ({status}: {r})"),
+                _ => format!("{what} ({status})"),
+            }
+        }
+        Coverage::NotPlanned => "no command collects it on this platform".into(),
     }
 }
 
@@ -378,12 +363,12 @@ impl Run {
             RunSource::Live => row.at,
             RunSource::Import => Some(self.started_ms),
         };
-        let handle = row.extra.get("_h").and_then(Value::as_str).map(|h| format!("ev:{}/{}/{}/{}/{}", self.id, device.device_id, seq.unwrap_or(0), table, h));
+        let handle = row.extra.get("_h").and_then(Value::as_str).map(|h| row_handle(&self.id, &device.device_id, seq, table, h)).unwrap_or_default();
         Cite {
             run: self.id.clone(),
-            run_source: self.source,
+            run_source: self.source.as_str().to_string(),
             device: device.device_id.clone(),
-            name: name.to_string(),
+            name: Some(name.to_string()),
             table: table.to_string(),
             command,
             seq,
@@ -392,30 +377,6 @@ impl Run {
             handle,
         }
     }
-}
-
-/// Where one fact came from: the run, the device, its table and row, the
-/// command as sent, and when the reply arrived.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Cite {
-    pub run: String,
-    pub run_source: RunSource,
-    /// The device's id in the run.
-    pub device: String,
-    /// Its name, as the run knows it.
-    pub name: String,
-    pub table: String,
-    pub command: Option<String>,
-    /// The row's line in the device's command log.
-    pub seq: Option<i64>,
-    /// When the reply arrived (`reply`) or the files were imported
-    /// (`import`), in ms since the epoch by this computer's clock.
-    pub at: Option<i64>,
-    pub at_kind: AtKind,
-    /// The row's evidence handle, where the row carried its hash.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handle: Option<String>,
 }
 
 /// A device and table a verdict could not read, and why.
@@ -431,7 +392,7 @@ pub struct Gap {
 
 impl Gap {
     pub fn words(&self) -> String {
-        format!("{} {}: {}", self.name, self.table, self.coverage.words())
+        format!("{} {}: {}", self.name, self.table, coverage_words(&self.coverage))
     }
 }
 

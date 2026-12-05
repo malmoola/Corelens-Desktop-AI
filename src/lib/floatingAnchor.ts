@@ -93,10 +93,18 @@ export function bearingAnchor(box: Box, toward: { x: number; y: number }, round:
 
   // Back to the 0..1 box-relative form every other anchor uses, so a bearing
   // and a hand-dragged point are the same kind of thing downstream.
-  return {
+  const out = {
     x: (c.x + dx * t - box.x) / box.w,
     y: (c.y + dy * t - box.y) / box.h,
   };
+  // On a box the edge the ray leaves by is exact, not a rounding error away
+  // from it: an anchor with neither coordinate at 0 or 1 is not on the edge
+  // to a copy of the app that reads it as a point.
+  if (!round) {
+    if (dx !== 0 && hw / Math.abs(dx) <= (dy === 0 ? Infinity : hh / Math.abs(dy))) out.x = dx > 0 ? 1 : 0;
+    else out.y = dy > 0 ? 1 : 0;
+  }
+  return out;
 }
 
 /**
@@ -125,7 +133,8 @@ export function nearestAnchorOnBox(box: Box, point: { x: number; y: number }): A
 
 /**
  * The connection points every shape offers: a quarter, halfway and
- * three quarters along each side, and the centre. A link end dragged near one
+ * three quarters along each side, and the centre. Each is a bearing from the
+ * centre, met on the shape's drawn outline like any hand-placed end. A link end dragged near one
  * snaps to it, so two links can meet a device at exactly the same
  * place and a hub can be wired from its middle.
  */
@@ -138,12 +147,19 @@ export const CONNECTION_POINTS: readonly Anchor[] = [
 ];
 
 /** The connection point of `box` nearest `point`, if it is within `tolerance`
- *  (diagram units — divide screen pixels by the zoom first); otherwise none. */
-export function snapToConnection(box: Box, point: { x: number; y: number }, tolerance: number): Anchor | null {
+ *  (diagram units — divide screen pixels by the zoom first); otherwise none.
+ *  `placeOf` is where each point is drawn: on the shape's own outline, which
+ *  for a circle, a diamond or a cloud is not the box's edge. */
+export function snapToConnection(
+  box: Box,
+  point: { x: number; y: number },
+  tolerance: number,
+  placeOf: (a: Anchor) => { x: number; y: number } = (a) => anchorPoint(box, a),
+): Anchor | null {
   let best: Anchor | null = null;
   let bestD = Infinity;
   for (const a of CONNECTION_POINTS) {
-    const p = anchorPoint(box, a);
+    const p = placeOf(a);
     const d = Math.hypot(p.x - point.x, p.y - point.y);
     if (d <= tolerance && d < bestD) {
       best = a;

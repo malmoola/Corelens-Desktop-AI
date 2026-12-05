@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, isDesktop, type LicenceView } from '../lib/ipc';
-import { licenceNotice, licenceSentence } from '../lib/licence';
+import { licenceLoadFailure, licenceNotice, licenceReason, licenceSentence } from '../lib/licence';
 import { useStore } from '../state/store';
 
 /** The licence state as Rust last worked it out, kept current by its event. */
@@ -19,9 +19,76 @@ export function useLicence(): [LicenceView | null, (v: LicenceView) => void] {
 }
 
 /**
- * Settings → Licence: the state in a sentence, the licence's details, the
- * button that loads a licence file, and what read-only keeps and stops.
- * Loading is never refused, whatever the state.
+ * This computer's request code, which a licence for it is issued for: shown
+ * to copy, or saved as a request file with a label. Nothing is sent; the
+ * person sends it. Where the computer's identifier cannot be read, says so
+ * and offers nothing.
+ */
+function LicenceRequest({ view }: { view: LicenceView }) {
+  const [label, setLabel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const code = view.requestCode ?? null;
+  const copy = async () => {
+    if (!code) return;
+    setSaid(null);
+    try {
+      await navigator.clipboard.writeText(code);
+      setSaid({ ok: true, text: t('licence.request.copied') });
+    } catch (e) {
+      setSaid({ ok: false, text: t('licence.request.copyFailed', { why: String(e) }) });
+    }
+  };
+  const save = async () => {
+    setBusy(true);
+    setSaid(null);
+    try {
+      const path = await ipc.licenceSaveRequest(label.trim() || null);
+      if (path) setSaid({ ok: true, text: t('licence.request.saved', { path }) });
+    } catch (e) {
+      setSaid({ ok: false, text: t('licence.request.saveFailed', { why: String(e) }) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="cv-licence-request" data-field="licence-request">
+      <h3>{t('licence.request.title')}</h3>
+      {code ? (
+        <>
+          <p className="cv-help">{t('licence.request.hint')}</p>
+          <div className="cv-row">
+            <code className="cv-mono cv-licence-code" data-field="licence-request-code">{code}</code>
+            <button type="button" className="cv-btn" data-action="licence-request-copy" onClick={() => void copy()}>{t('licence.request.copy')}</button>
+          </div>
+          {isDesktop && (
+            <div className="cv-row">
+              <label className="cv-licence-label">
+                {t('licence.request.label')}
+                <input type="text" className="cv-input" data-field="licence-request-label" maxLength={80} value={label}
+                  placeholder={t('licence.request.labelPlaceholder')} onChange={(e) => setLabel(e.target.value)} />
+              </label>
+              <button type="button" className="cv-btn" data-action="licence-request-save" disabled={busy} onClick={() => void save()}>
+                {busy ? t('licence.request.saving') : t('licence.request.save')}
+              </button>
+            </div>
+          )}
+          <p className="cv-help">{t('licence.request.private')}</p>
+        </>
+      ) : view.machineProblem ? (
+        <p className="cv-licence-state is-readOnly" data-field="licence-request-problem" role="alert">
+          {t('licence.request.unreadable', { why: view.machineProblem })}
+        </p>
+      ) : null}
+      {said && <p className={said.ok ? 'cv-help' : 'cv-licence-state is-readOnly'} role={said.ok ? 'status' : 'alert'} data-field="licence-request-said">{said.text}</p>}
+    </div>
+  );
+}
+
+/**
+ * Settings → Licence: the state in a sentence, the licence's details, this
+ * computer's request code, the button that loads a licence file, and what
+ * read-only keeps and stops. Loading is never refused, whatever the state.
  */
 export function LicenceSettings() {
   const [view, setView] = useLicence();
@@ -37,7 +104,7 @@ export function LicenceSettings() {
         setSaid({ ok: true, text: t('licence.loaded') });
       }
     } catch (e) {
-      setSaid({ ok: false, text: t('licence.loadFailed', { why: String(e) }) });
+      setSaid({ ok: false, text: t('licence.loadFailed', { why: licenceLoadFailure(e) }) });
     } finally {
       setBusy(false);
     }
@@ -61,8 +128,13 @@ export function LicenceSettings() {
               {view.features.length > 0 && <><dt>{t('licence.detail.features')}</dt><dd>{view.features.join(', ')}</dd></>}
             </dl>
           )}
-          {view.problem && <p className="cv-help" data-field="licence-problem">{t('licence.problem', { why: view.problem })}</p>}
+          {view.problem && (
+            <p className="cv-help" data-field="licence-problem" data-kind={view.problemKind ?? undefined}>
+              {t('licence.problem', { why: licenceReason(view.problemKind, view.problem, view.problemExpiry) })}
+            </p>
+          )}
           {view.clockBack && <p className="cv-help" data-field="licence-clock">{t('licence.clockBack')}</p>}
+          {view.state !== 'notRequired' && <LicenceRequest view={view} />}
           {view.state !== 'notRequired' && isDesktop && (
             <div className="cv-row">
               <button type="button" className="cv-btn" data-action="licence-load" disabled={busy} onClick={() => void load()}>
