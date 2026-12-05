@@ -269,7 +269,7 @@ const SESSION_EXTRA = {
     },
     default_privilege: 'privilege_exec',
     paging: { off: ['terminal width 511', 'no page'], needs_enable: true, source: 'netmiko hp_procurve.py session_preparation ("requires elevated privileges to disable output paging"); Corelens arubasw dialect (verified on the lab 2930M)' },
-    on_close: { steps: ['logout'], confirm: { prompt: 'Do you want', answer: 'y' }, source: 'netmiko hp_procurve.py cleanup' },
+    on_close: { steps: ['logout'], confirm: [{ prompt: 'Do you want to save', answer: 'n' }, { prompt: 'Do you want to log out', answer: 'y' }], source: 'netmiko hp_procurve.py cleanup (unsaved configuration is never saved)' },
     ansi: { strip: true, source: 'netmiko hp_procurve.py ansi_escape_codes = True' },
     ssh_note: 'netmiko hp_procurve.py disables rsa-sha2-256/512 pubkey algorithms; kex quirks on old firmware are not handled yet',
     failed_when_contains: ['Invalid input:', 'Incomplete input:', 'Ambiguous input:'],

@@ -580,31 +580,45 @@ impl<L: Link> Live<L> {
         self.disable_paging().await
     }
 
-    /// `on_close`'s steps, each written with no reply read, and its
-    /// confirmation answered when the device asks it.
+    /// `on_close`'s steps, each written with no reply read, and each of
+    /// `confirm`'s questions answered with its own answer when the device
+    /// asks it. `confirm` is one `{prompt, answer}` or a list of them; a
+    /// question is looked for only in what came after the last answer, so
+    /// one answer is never given to another question.
     async fn on_close(&mut self) -> Result<(), Trouble> {
         let on_close = self.spec.get("on_close").cloned().unwrap_or(Value::Null);
         let (steps, confirm) = match &on_close {
-            Value::Array(_) => (strings(&on_close), None),
-            Value::Object(o) => (strings(o.get("steps").unwrap_or(&Value::Null)), o.get("confirm").cloned()),
-            _ => (Vec::new(), None),
+            Value::Array(_) => (strings(&on_close), Value::Null),
+            Value::Object(o) => (strings(o.get("steps").unwrap_or(&Value::Null)), o.get("confirm").cloned().unwrap_or(Value::Null)),
+            _ => (Vec::new(), Value::Null),
         };
+        let confirms = match confirm {
+            Value::Array(list) => list,
+            Value::Null => Vec::new(),
+            one => vec![one],
+        };
+        let mut questions = Vec::new();
+        for c in &confirms {
+            let (Some(question), Some(answer)) = (c.get("prompt").and_then(text_of), c.get("answer").and_then(Value::as_str)) else { continue };
+            questions.push((question, SessionStep::new(answer).map_err(Trouble::Refused)?));
+        }
         for s in steps {
             let step = SessionStep::new(&s).map_err(Trouble::Refused)?;
             self.write(Out::Step(&step)).await?;
             self.write(Out::Return).await?;
-            let Some(confirm) = &confirm else { continue };
-            let (Some(question), Some(answer)) = (confirm.get("prompt").and_then(text_of), confirm.get("answer").and_then(Value::as_str)) else { continue };
-            let answer = SessionStep::new(answer).map_err(Trouble::Refused)?;
-            let deadline = Instant::now() + CONFIRM_WAIT;
+            if questions.is_empty() {
+                continue;
+            }
+            let mut deadline = Instant::now() + CONFIRM_WAIT;
             let mut seen = Vec::new();
             while let Ok(c) = self.chunk(deadline, "closing").await {
                 seen.extend(c);
-                if String::from_utf8_lossy(&seen).contains(&question) {
-                    self.write(Out::Step(&answer)).await?;
-                    self.write(Out::Return).await?;
-                    break;
-                }
+                let text = String::from_utf8_lossy(&seen).into_owned();
+                let Some((_, answer)) = questions.iter().find(|(q, _)| text.contains(q.as_str())) else { continue };
+                self.write(Out::Step(answer)).await?;
+                self.write(Out::Return).await?;
+                seen.clear();
+                deadline = Instant::now() + CONFIRM_WAIT;
             }
         }
         Ok(())

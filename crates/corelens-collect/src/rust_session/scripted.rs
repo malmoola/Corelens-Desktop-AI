@@ -31,6 +31,11 @@ struct Console {
     /// Asked after `logout`, answered `y` to close.
     logout_question: Option<String>,
     awaiting_confirm: bool,
+    /// Asked after `logout`, before the log-out question, where the
+    /// running configuration is unsaved. A `y` saves it.
+    save_question: Option<String>,
+    awaiting_save: bool,
+    saved: Arc<Mutex<bool>>,
     typed: Arc<Mutex<Vec<String>>>,
     pending: String,
     out: VecDeque<Vec<u8>>,
@@ -50,6 +55,9 @@ impl Console {
             pages: VecDeque::new(),
             logout_question: None,
             awaiting_confirm: false,
+            save_question: None,
+            awaiting_save: false,
+            saved: Arc::default(),
             typed: Arc::default(),
             pending: String::new(),
             out: VecDeque::new(),
@@ -102,6 +110,16 @@ impl Console {
             return;
         }
         self.emit("\r\n");
+        if self.awaiting_save {
+            self.awaiting_save = false;
+            if line == "y" {
+                *self.saved.lock().unwrap() = true;
+            }
+            self.awaiting_confirm = true;
+            let q = self.logout_question.clone().unwrap_or_default();
+            self.emit(&q);
+            return;
+        }
         if self.awaiting_confirm {
             self.awaiting_confirm = false;
             if line == "y" {
@@ -122,6 +140,12 @@ impl Console {
                 let p = self.prompt.clone();
                 self.emit(&p);
             }
+            return;
+        }
+        if command == "logout" && self.save_question.is_some() {
+            self.awaiting_save = true;
+            let q = self.save_question.clone().unwrap_or_default();
+            self.emit(&q);
             return;
         }
         if command == "logout" && self.logout_question.is_some() {
@@ -514,6 +538,38 @@ async fn on_close_confirm_answers_the_question() {
     console.logout_question = Some("Do you want to log out (y/n)? ".into());
     let t = console.typed();
     live(confirming(), console).close().await;
+    assert_eq!(said(&t), ["logout", "y"]);
+}
+
+/// The catalog's own `session:` block for `os`.
+fn catalog_session(os: &str) -> Value {
+    let path = format!("{}/../../resources/catalog/{os}.yaml", env!("CARGO_MANIFEST_DIR"));
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    serde_json::to_value(&doc["session"]).unwrap()
+}
+
+/// A ProCurve switch with unsaved changes asks whether to save them before
+/// it asks whether to log out: closing says no to the first and yes to the
+/// second, so the device's configuration is never written.
+#[tokio::test]
+async fn closing_a_procurve_with_unsaved_changes_does_not_save_them() {
+    let mut console = Console::new("SW1# ");
+    console.save_question = Some("Do you want to save current configuration [y/n/^C]? ".into());
+    console.logout_question = Some("Do you want to log out [y/n]? ".into());
+    let t = console.typed();
+    let saved = Arc::clone(&console.saved);
+    live(catalog_session("aoss"), console).close().await;
+    assert!(!*saved.lock().unwrap(), "closing saved the configuration: {:?}", said(&t));
+    assert_eq!(said(&t), ["logout", "n", "y"]);
+}
+
+/// The same switch with nothing unsaved asks only whether to log out.
+#[tokio::test]
+async fn closing_a_procurve_answers_its_log_out_question() {
+    let mut console = Console::new("SW1# ");
+    console.logout_question = Some("Do you want to log out [y/n]? ".into());
+    let t = console.typed();
+    live(catalog_session("aoss"), console).close().await;
     assert_eq!(said(&t), ["logout", "y"]);
 }
 
