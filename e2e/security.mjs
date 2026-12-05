@@ -1,3 +1,4 @@
+/* eslint-env node */
 // Security hardening, driven through the real app with the Tauri bridge stubbed
 // (Phase 7): structured inputs carry only what the backend declares,
 // a refused start is shown as the backend words it, the vault opens
@@ -7,10 +8,14 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/security.mjs
+//     CPU=6 node e2e/security.mjs   # the same on a page slowed six times
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
+// A slowdown for the page, as on a busy machine or a dev server's first,
+// uncached load: the checks wait for what they look at, not for a fixed time.
+const CPU = Number(process.env.CPU ?? 1);
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -31,6 +36,7 @@ const project = {
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+if (CPU > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: CPU });
 await page.addInitScript(({ p }) => {
   let next = 1;
   window.__calls = [];
@@ -55,7 +61,7 @@ await page.addInitScript(({ p }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
       if (cmd === "unlock_vault_from_keychain") return Promise.resolve(window.__keychain);
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: window.__keychain === "opened", credentials: 1, minimumPassphrase: 12, keptInKeychain: window.__kept });
       if (cmd === "set_open_project") { window.__open = args.projectId ?? null; return Promise.resolve(null); }
@@ -99,17 +105,28 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(600);
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
+// Waits until `ok` holds, for at most `ms`; answers whether it did.
+const until = async (ok, ms = 15000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await page.waitForTimeout(100)) if (await ok()) return true;
+  return ok();
+};
+// The page has started once its start screen is drawn and it has asked
+// the keychain; how long that takes depends on the machine and the dev
+// server, so the checks below wait for it rather than for a fixed time.
+await page.locator('[data-action="app-settings"]').waitFor({ timeout: 30000 });
+await until(async () => (await calls("unlock_vault_from_keychain")).length > 0);
+// A second ask would come from the same start, so give it the time a
+// start takes before counting.
+await page.waitForTimeout(600);
 
 // ------------------------------------------------------------ keychain
 check("the app asks the keychain once, at start", (await calls("unlock_vault_from_keychain")).length === 1);
 // The vault's lock is one of the application's settings, on the start screen.
 check("the start screen itself lists no saved credentials until Settings is pressed", (await page.locator(".cv-vault").count()) === 0);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
 const keep = page.getByLabel("Open by itself on this computer");
-check("an open vault offers to open by itself, and shows that it does", (await keep.count()) === 1 && (await keep.isChecked()));
+check("an open vault offers to open by itself, and shows that it does", await until(async () => (await keep.count()) === 1 && (await keep.isChecked())));
 await keep.click();
 await page.waitForTimeout(400);
 check("unticking forgets the kept key", (await calls("forget_vault_key")).length === 1 && !(await keep.isChecked()));
