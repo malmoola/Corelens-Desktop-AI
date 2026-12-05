@@ -610,8 +610,8 @@ fn local_only_refuses_turning_forwarding_on() {
 
 /// Forwarding already on stops sending once the project's workspace is
 /// made local only, or the project is moved into one: nothing more leaves
-/// this computer, the reason is kept for the page, and the records wait in
-/// the ledger until local only is turned off again.
+/// this computer, forwarding is turned off and the reason is kept for the
+/// page. Nothing waits to be sent later.
 #[test]
 fn local_only_turned_on_later_stops_sending() {
     use crate::workspace_settings::LOCAL_ONLY;
@@ -644,7 +644,103 @@ fn local_only_turned_on_later_stops_sending() {
         assert!(refused.contains("Local only"), "moved {moved}: {refused}");
         assert_eq!(server.settle().len(), 1, "moved {moved}: nothing more was sent");
         let s = status_of(&state);
-        assert_eq!(s.pending, 2, "moved {moved}: {s:?}");
+        assert!(!s.enabled && s.pending == 0, "moved {moved}: turned off, nothing waits: {s:?}");
         assert!(s.last_error.as_deref().is_some_and(|e| e.contains("Local only")), "moved {moved}: {s:?}");
+    }
+}
+
+/// How local only is turned on for the project, in a test.
+#[derive(Debug, Clone, Copy)]
+enum Strict {
+    Computer,
+    Workspace,
+    Moved,
+}
+
+/// Puts the project in a workspace of its own and returns a function that
+/// turns local only on, or off again, the way named.
+fn local_only_switch(state: &AppState, how: Strict) -> impl Fn(&AppState, bool) {
+    use crate::workspace_settings::LOCAL_ONLY;
+    let (here, strict) = {
+        let conn = state.db.lock().unwrap();
+        let here = crate::workspaces::create(&conn, "Example Customer").unwrap();
+        crate::workspaces::move_project(&conn, P, &here.id).unwrap();
+        let strict = crate::workspaces::create(&conn, "Other Customer").unwrap();
+        crate::workspace_settings::set(&conn, &strict.id, LOCAL_ONLY, Some("1")).unwrap();
+        (here.id, strict.id)
+    };
+    move |state: &AppState, on: bool| {
+        let conn = state.db.lock().unwrap();
+        match how {
+            Strict::Computer => crate::db::set_setting(&conn, LOCAL_ONLY, on.then_some("1")).unwrap(),
+            Strict::Workspace => crate::workspace_settings::set(&conn, &here, LOCAL_ONLY, on.then_some("1")).unwrap(),
+            Strict::Moved => crate::workspaces::move_project(&conn, P, if on { &strict } else { &here }).unwrap(),
+        }
+    }
+}
+
+/// Local only coming on turns forwarding off, as turning it off by hand
+/// does, even when nothing is written after: the next pass notices, the
+/// ledger says forwarding was turned off and why, and the page reads it
+/// as off with the reason.
+#[test]
+fn local_only_turns_forwarding_off_with_its_reason() {
+    for how in [Strict::Computer, Strict::Workspace, Strict::Moved] {
+        let state = state();
+        let server = Server::start(0, None, Default::default());
+        let switch = local_only_switch(&state, how);
+        turn_on_to(&state, server.port, "tcp", None);
+        let mut links = Links::default();
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 1);
+        server.wait_for(1);
+        let generation = config(&state.db.lock().unwrap(), P).unwrap().unwrap().generation;
+        switch(&state, true);
+        let _ = pump(&state, P, &mut links);
+        let s = status_of(&state);
+        assert!(!s.enabled, "{how:?}: off: {s:?}");
+        assert!(s.last_error.as_deref().is_some_and(|e| e.contains("Local only")), "{how:?}: the reason is kept: {s:?}");
+        let c = config(&state.db.lock().unwrap(), P).unwrap().unwrap();
+        assert!(c.generation > generation, "{how:?}: a new generation, as turning it off by hand makes");
+        let kept = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain(P)).unwrap();
+        let (_, kind, _, body) = kept.last().unwrap();
+        assert_eq!(kind, OFF_KIND, "{how:?}: the ledger says it was turned off");
+        assert_eq!(body["reason"], "localOnly", "{how:?}: and why: {body}");
+        assert_eq!(server.settle().len(), 1, "{how:?}: nothing more was sent");
+        // Off stays off once local only is turned off again.
+        switch(&state, false);
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
+        assert!(!status_of(&state).enabled, "{how:?}: still off");
+        assert_eq!(server.settle().len(), 1);
+    }
+}
+
+/// Nothing written while local only is on ever leaves this computer: not
+/// once local only is turned off, nor once forwarding is turned on again,
+/// which sends only what is written from then on.
+#[test]
+fn records_written_while_local_only_was_on_are_never_sent() {
+    for how in [Strict::Computer, Strict::Workspace, Strict::Moved] {
+        let state = state();
+        let server = Server::start(0, None, Default::default());
+        let switch = local_only_switch(&state, how);
+        turn_on_to(&state, server.port, "tcp", None);
+        let mut links = Links::default();
+        assert_eq!(pump(&state, P, &mut links).unwrap(), 1);
+        server.wait_for(1);
+        switch(&state, true);
+        let kept_here: Vec<i64> = (1..=3).map(|n| note(&state, n).seq).collect();
+        let _ = pump(&state, P, &mut links);
+        switch(&state, false);
+        let _ = pump(&state, P, &mut links);
+        let again = turn_on_to(&state, server.port, "tcp", None);
+        assert!(again.enabled, "{how:?}: {again:?}");
+        let after = note(&state, 4).seq;
+        while pump(&state, P, &mut links).unwrap() > 0 {}
+        let got = server.settle();
+        let sent = seqs(&got);
+        assert!(sent.iter().all(|s| !kept_here.contains(s)), "{how:?}: {sent:?} holds one of {kept_here:?}");
+        assert!(sent.contains(&after), "{how:?}: what is written after turning on again is sent: {sent:?}");
+        assert_eq!(got.iter().filter(|g| g.record["kind"] == ON_KIND).count(), 2, "{how:?}: both turnings on are sent");
+        assert!(got.iter().all(|g| g.record["kind"] != OFF_KIND), "{how:?}: the turning off under local only is not");
     }
 }
