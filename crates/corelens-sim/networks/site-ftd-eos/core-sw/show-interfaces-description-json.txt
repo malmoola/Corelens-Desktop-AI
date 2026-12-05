@@ -1,0 +1,44 @@
+{
+  "interfaceDescriptions": {
+    "Ethernet1": {
+      "description": "TO-ACC-SW-Te1/1/1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "up"
+    },
+    "Ethernet2": {
+      "description": "TO-ACC-SW-Te1/1/2",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "up"
+    },
+    "Ethernet3": {
+      "description": "SRV-PRINT-1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "up"
+    },
+    "Ethernet4": {
+      "description": "SRV-FILE-1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "up"
+    },
+    "Ethernet5": {
+      "description": "",
+      "lineProtocolStatus": "down",
+      "interfaceStatus": "down"
+    },
+    "Ethernet48": {
+      "description": "TO-FTD-1-Ethernet1/2",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "up"
+    },
+    "Management1": {
+      "description": "",
+      "lineProtocolStatus": "down",
+      "interfaceStatus": "adminDown"
+    },
+    "Port-Channel1": {
+      "description": "TO-ACC-SW-Po1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "up"
+    }
+  }
+}

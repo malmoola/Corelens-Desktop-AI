@@ -53,3 +53,18 @@ def test_a_refusal_the_catalog_names_is_not_stored_as_answered():
     s.conn.send_command = send
     status, _, _ = s.run("diagnose ip address list", 5000)
     assert status == "unsupported"
+
+
+def test_an_ftd_runs_on_the_catalog_s_bare_prompt():
+    # The ASA catalog's cisco_ftd variant: the generic driver with its `>`,
+    # not the ASA's `name>`, which an FTD never draws, and its pager answered.
+    import pathlib
+
+    import yaml
+
+    catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / "resources/catalog/cisco_asa.yaml").read_text())
+    (ftd,) = [v for v in catalog["session"]["variants"] if v["os"] == "cisco_ftd"]
+    s = Session("t", "192.0.2.1", 22, "cisco_ftd", AUTH, ftd["session"], TIMEOUTS, lambda *a, **k: None)
+    assert s.generic
+    assert s.conn.comms_prompt_pattern == r"^>\s?$"
+    assert s._answers_more()

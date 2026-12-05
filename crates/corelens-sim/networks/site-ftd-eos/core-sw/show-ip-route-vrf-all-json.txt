@@ -1,0 +1,88 @@
+{
+  "vrfs": {
+    "default": {
+      "routingDisabled": false,
+      "allRoutesProgrammedHardware": true,
+      "allRoutesProgrammedKernel": true,
+      "defaultRouteState": "reachable",
+      "routes": {
+        "0.0.0.0/0": {
+          "kernelProgrammed": true,
+          "directlyConnected": false,
+          "routeAction": "forward",
+          "routeLeaked": false,
+          "vias": [
+            {
+              "nexthopAddr": "10.50.0.1",
+              "interface": "Ethernet48"
+            }
+          ],
+          "metric": 0,
+          "hardwareProgrammed": true,
+          "routeType": "static",
+          "preference": 1
+        },
+        "10.50.0.0/30": {
+          "kernelProgrammed": true,
+          "directlyConnected": true,
+          "routeAction": "forward",
+          "routeLeaked": false,
+          "vias": [
+            {
+              "interface": "Ethernet48"
+            }
+          ],
+          "metric": 1,
+          "hardwareProgrammed": true,
+          "routeType": "connected",
+          "preference": 0
+        },
+        "10.50.10.0/24": {
+          "kernelProgrammed": true,
+          "directlyConnected": true,
+          "routeAction": "forward",
+          "routeLeaked": false,
+          "vias": [
+            {
+              "interface": "Vlan10"
+            }
+          ],
+          "metric": 1,
+          "hardwareProgrammed": true,
+          "routeType": "connected",
+          "preference": 0
+        },
+        "10.50.20.0/24": {
+          "kernelProgrammed": true,
+          "directlyConnected": true,
+          "routeAction": "forward",
+          "routeLeaked": false,
+          "vias": [
+            {
+              "interface": "Vlan20"
+            }
+          ],
+          "metric": 1,
+          "hardwareProgrammed": true,
+          "routeType": "connected",
+          "preference": 0
+        },
+        "10.255.50.0/24": {
+          "kernelProgrammed": true,
+          "directlyConnected": true,
+          "routeAction": "forward",
+          "routeLeaked": false,
+          "vias": [
+            {
+              "interface": "Vlan99"
+            }
+          ],
+          "metric": 1,
+          "hardwareProgrammed": true,
+          "routeType": "connected",
+          "preference": 0
+        }
+      }
+    }
+  }
+}

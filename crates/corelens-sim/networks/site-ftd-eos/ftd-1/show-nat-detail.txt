@@ -1,0 +1,17 @@
+
+Manual NAT Policies (Section 1)
+1 (inside) to (outside) source static SITE-NETWORKS SITE-NETWORKS   destination static HQ-DC HQ-DC no-proxy-arp route-lookup
+    translate_hits = 1204551, untranslate_hits = 1311872
+    Source - Origin: 10.50.0.0/16, 10.255.50.0/24, Translated: 10.50.0.0/16, 10.255.50.0/24
+    Destination - Origin: 10.100.0.0/16, Translated: 10.100.0.0/16
+
+Auto NAT Policies (Section 2)
+1 (dmz) to (outside) source static DMZ-WEB 198.51.100.12
+    translate_hits = 3120, untranslate_hits = 48213
+    Source - Origin: 172.20.50.10/32, Translated: 198.51.100.12/32
+2 (inside) to (outside) source dynamic SITE-USERS-10 interface
+    translate_hits = 892113, untranslate_hits = 41022
+    Source - Origin: 10.50.10.0/24, Translated: 198.51.100.10/24
+3 (inside) to (outside) source dynamic SITE-USERS-20 interface
+    translate_hits = 412870, untranslate_hits = 18766
+    Source - Origin: 10.50.20.0/24, Translated: 198.51.100.10/24

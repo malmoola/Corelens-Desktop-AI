@@ -28,7 +28,7 @@ for (const size of SIZES) {
   await page.addInitScript((p) => {
     localStorage.setItem("livetopo.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   }, pkg);
-  await page.goto("http://localhost:5173/", { waitUntil: "networkidle" });
+  await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
 
   // The launcher is the first thing anyone sees and has its own layout, so it
   // is checked at every size too rather than assumed to be fine.

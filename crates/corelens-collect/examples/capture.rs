@@ -102,7 +102,10 @@ async fn main() {
     let auth = Auth { username: user, password, enable: if enable { std::env::var("CORELENS_CAPTURE_ENABLE").ok() } else { None }, private_key: None };
     let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
 
-    // Which catalog: named, or fingerprinted through a generic session.
+    // Which catalog: named, or fingerprinted through a generic session. The
+    // answer to the fingerprint names the form of the OS to open (an FTD
+    // under the ASA catalog).
+    let mut answer = String::new();
     let os = match os_arg {
         Some(os) => os,
         None => {
@@ -116,6 +119,7 @@ async fn main() {
                 let reply = sidecar.run("fp", &probe, "none", &[], 20000).await.expect("run");
                 if reply.status == "ok" && !is_refusal(&reply.raw) {
                     if let Some(id) = identify(&catalogs, &probe, &reply.raw) {
+                        answer = id.answer;
                         found = Some(id.os);
                         break;
                     }
@@ -129,7 +133,7 @@ async fn main() {
             os
         }
     };
-    let catalog = catalogs.iter().find(|c| c.os == os).unwrap_or_else(|| {
+    let catalog = catalogs.iter().find(|c| c.answers_to(&os)).unwrap_or_else(|| {
         eprintln!("no catalog named {os}");
         std::process::exit(2);
     });
@@ -157,9 +161,9 @@ async fn main() {
     commands.extend(extra);
     commands.dedup();
 
-    let session_spec: Value = serde_json::to_value(&catalog.session).unwrap_or(Value::Null);
+    let (session_os, session_spec): (String, Value) = if answer.is_empty() { catalog.session_spec_as(&os) } else { catalog.session_spec_for(&answer) };
     // First contact is trusted here, as `ssh` does; the fingerprint is printed to compare by hand.
-    let r = sidecar.open("s", &host, port, &os, &auth, &session_spec, 8000, 20000, None, "ssh", &[]).await.expect("open");
+    let r = sidecar.open("s", &host, port, &session_os, &auth, &session_spec, 8000, 20000, None, "ssh", &[]).await.expect("open");
     if let Some(k) = r.extra.get("host_key").and_then(|v| v.as_str()) {
         eprintln!("{host}: host key {k}");
     }
