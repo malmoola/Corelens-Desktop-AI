@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 2.24.1 — 2026-12-05
+
+A fix for Windows. When an assistant asked the Corelens bridge for something
+while the app's window was closed, and the request was refused because local
+only was on or the workspace keeps assistants out, Windows lost the record of
+that refusal, so it never reached the audit ledger. Every such refusal is now
+kept and written to the ledger at the next start, as on macOS and Linux.
+
+**Fixed**
+- **Refusals given while the window was closed reach the ledger on Windows.**
+- **An Ollama address of 0.0.0.0 is explained.** When 0.0.0.0 or [::] is set
+  as the Ollama address and nothing answers, the message says that is the
+  address Ollama listens on and suggests http://127.0.0.1 with the same port.
+
 ## 2.24.0 — 2026-12-05
 
 Changes to Arista EOS, Cisco IOS XR, Cisco ASA, FortiOS and PAN-OS devices are
