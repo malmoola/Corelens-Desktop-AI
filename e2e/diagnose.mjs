@@ -20,11 +20,14 @@ const check = (name, ok, detail = "") => {
   else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
 };
 
+// A one-pixel picture standing in for an imported stencil's artwork.
+const ART = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 const project = {
   meta: { id: "p1", name: "Example project", createdAt: NOW, updatedAt: NOW },
   document: {
     nodes: [
-      { id: "n1", type: "device", position: { x: 260, y: 220 }, data: { label: "SW1", deviceType: "switch", site: "HQ", tags: [], addresses: [{ id: "a1", label: "Management", address: "192.0.2.10", isPrimary: true }] } },
+      { id: "n1", type: "device", position: { x: 260, y: 220 }, data: { label: "SW1", deviceType: "switch", site: "HQ", tags: [], imageDataUrl: ART, addresses: [{ id: "a1", label: "Management", address: "192.0.2.10", isPrimary: true }] } },
       { id: "n2", type: "device", position: { x: 620, y: 220 }, data: { label: "SW2", deviceType: "switch", site: "HQ", tags: [], addresses: [{ id: "a2", label: "Management", address: "192.0.2.11", isPrimary: true }] } },
     ],
     edges: [{
@@ -361,15 +364,46 @@ check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/
   check("its drawer shows the finding, its evidence, the command and the time",
     /VLAN missing on one end of a trunk/.test(text) && /allowed: 1,10/.test(text) && /Read from SW2: show interfaces trunk at /.test(text) && /most likely cause/i.test(text), text.slice(0, 300));
   await page.keyboard.press("Escape");
+  // The picture exports draw what the map shows while it is shown.
+  const exportDiagram = async (label) => {
+    await page.locator('.cv-topbar-actions summary.cv-btn', { hasText: "Export" }).click();
+    const group = page.locator('.cv-dropdown-group[data-group="diagram"]');
+    if ((await group.getAttribute("data-open")) !== "true") await group.locator(".cv-dropdown-section").click();
+    await group.locator("button", { hasText: label }).click();
+    await page.waitForTimeout(400);
+  };
+  const lastSaved = async () => page.evaluate(() => { const c = window.__calls.filter((x) => x.cmd === "save_export").at(-1); return c ? decodeURIComponent(escape(atob(c.args.contentsB64))) : ""; });
+  await exportDiagram("Diagram as SVG");
+  const svgOn = await lastSaved();
+  check("with the diagnosis on the map, the SVG export draws it", svgOn.includes('<g class="cv-diag" data-run="d1" data-kind="findings"') && /class="cv-diag-linkmark" data-edge="e1"/.test(svgOn) && svgOn.includes("data-region=\"diagnosis-cause\""), svgOn.slice(0, 200));
+  await exportDiagram("Diagram as PDF");
+  check("and so does the diagram PDF", ((await sent("diagram_pdf")).at(-1)?.args.svg ?? "").includes('class="cv-diag" data-run="d1"'));
   await rep.locator('[data-field="diagnose-show-on-map"]').uncheck();
   await page.waitForTimeout(300);
   check("unticked, it goes off the map", (await ov.count()) === 0);
+  await exportDiagram("Diagram as SVG");
+  check("and off the exported picture", !(await lastSaved()).includes("cv-diag") && (await lastSaved()).includes("SW1"));
 }
 await rep.locator('[data-action="diagnose-export-md"]').click();
 await page.waitForTimeout(250);
 await rep.locator('[data-action="diagnose-export-pdf"]').click();
 await page.waitForTimeout(250);
 check("Markdown and PDF are made by Rust and saved", (await sent("diagnose_export_md")).length === 1 && (await sent("diagnose_export_pdf")).length === 1 && (await sent("save_export")).length >= 2);
+{
+  const map = (await sent("diagnose_export_pdf")).at(-1)?.args.mapSvg ?? "";
+  check("the PDF carries a map page of the report though it is not on the map", typeof map === "string" && map.includes('<g class="cv-diag" data-run="d1" data-kind="findings"') && map.includes("SW1") && map.includes("SW2") && map.includes("diagnosis d1"), map.slice(0, 200));
+  check("drawn with the imported artwork while vendor-safe is off", map.includes(ART));
+  await rep.locator('[data-field="diagnose-export-vendor-safe"]').check();
+  await rep.locator('[data-action="diagnose-export-pdf"]').click();
+  await page.waitForTimeout(300);
+  const safe = (await sent("diagnose_export_pdf")).at(-1)?.args.mapSvg ?? "";
+  check("with vendor-safe on, the map page carries no imported art", safe.includes("cv-diag") && !safe.includes(ART) && !safe.includes("data:image"));
+  await page.locator('.cv-topbar-actions summary.cv-btn', { hasText: "Export" }).click();
+  check("one vendor-safe choice: the Export menu's follows it", await page.locator(".cv-export-artwork input[type=checkbox]").isChecked());
+  await page.locator('.cv-topbar-actions summary.cv-btn', { hasText: "Export" }).click();
+  await rep.locator('[data-field="diagnose-export-vendor-safe"]').uncheck();
+  check("and nothing of a diagnosis is written into the project", (await sent("save_project")).every((c) => !JSON.stringify(c.args).includes("cv-diag") && !JSON.stringify(c.args).includes('"d1"')));
+}
 await rep.locator('[data-action="diagnose-explain"]').click();
 await page.waitForTimeout(300);
 const ask = await page.locator('[data-field="ai-chat-input"]').inputValue().catch(() => "");
@@ -389,6 +423,12 @@ await page.waitForTimeout(400);
   const unknown = r0.locator('[data-region="diagnose-unknowns"]');
   const next = r0.locator('[data-region="diagnose-next-check"]');
   check("an earlier run opens from the history", (await sent("diagnose_get")).at(-1)?.args.runId === "d0" && (await r0.count()) === 1);
+  await r0.locator('[data-action="diagnose-export-pdf"]').click();
+  await page.waitForTimeout(300);
+  {
+    const map = (await sent("diagnose_export_pdf")).at(-1);
+    check("a report exported later from the history carries its own map page", map?.args.runId === "d0" && (map?.args.mapSvg ?? "").includes('data-run="d0"'));
+  }
   check("what is still unknown is listed with the device and why",
     (await unknown.locator('[data-hypothesis="aaa_down"][data-state="not_checked"] [data-device="SW2"]').count()) === 1 && /Still unknown.*AAA server not answering.*SW2.*over this run's budget/s.test(await unknown.innerText()), await unknown.innerText().catch(() => "none"));
   check("the next check names the device, the cost and why it was not asked",

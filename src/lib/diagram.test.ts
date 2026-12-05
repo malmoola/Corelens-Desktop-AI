@@ -989,3 +989,53 @@ describe('drawn shapes in the export', () => {
     expect(svg).toContain(`points="${[corner(-88, -48), corner(88, -48), corner(88, 48), corner(-88, 48)].join(' ')}"`);
   });
 });
+
+describe('a diagnosis drawn into the export', () => {
+  const n1 = device('n1', 0, 0, { label: 'SW1' });
+  const n2 = device('n2', 400, 0, { label: 'SW2' });
+  const n3 = device('n3', 800, 0, { label: 'SW3' });
+  const other: TopoEdge = { ...link, id: 'e2', source: 'n2', target: 'n3', data: { ...link.data!, sourcePortLabel: 'Gi0/2', targetPortLabel: 'Gi0/3' } } as TopoEdge;
+  const report = {
+    id: 'd1',
+    findings: [{ id: 'trunk|sw2', check: 'trunk', title: 'Trunk', layer: 'l2', severity: 'critical', device: 'SW2', says: 'SW2 Gi0/1 does not carry VLAN 20', fields: { interface: 'Gi0/1' }, evidence: [] }],
+    causes: [{ id: 'c', title: 'Trunk', severity: 'critical', confidence: 0.9, why: '', findings: ['trunk|sw2'], supporting: [], rulingOut: [] }],
+    devices: [],
+    notChecked: [],
+    path: null,
+    tables: {},
+  } as never;
+  const draw = (diagnosis: unknown) =>
+    renderDiagramSvg({
+      meta, nodes: [n1, n2, n3], edges: [link, other],
+      nodeStatus: () => 'healthy', linkStatus: () => 'healthy',
+      includeTitleBlock: true, nodeStyle: 'card', now: new Date(0),
+      diagnosis: diagnosis as never,
+    });
+
+  it('is drawn only when given', () => {
+    expect(draw(undefined)).not.toContain('cv-diag');
+    expect(draw(null)).not.toContain('cv-diag');
+    expect(draw(undefined)).toBe(render([n1, n2, n3], [link, other]));
+    const svg = draw(report);
+    expect(svg).toContain('<g class="cv-diag" data-run="d1" data-kind="findings"');
+    expect(svg).toMatch(/class="cv-diag-linkmark" data-edge="e1"/);
+    // Over the devices, under nothing but the ink.
+    expect(svg.indexOf('class="cv-diag"')).toBeGreaterThan(svg.lastIndexOf('SW3'));
+  });
+
+  it('fades what the diagnosis is not about, as the map does', () => {
+    const svg = draw(report);
+    // SW3 and the link to it fade; SW1, SW2 and the trunk between them do not.
+    const fadedText = [...svg.matchAll(/<g opacity="0.3">([\s\S]*?)<\/g>(?=<g opacity|<g class|<rect|<path|<text|<line|$)/g)].map((m) => m[1]).join('');
+    expect(fadedText).toContain('SW3');
+    expect(svg.match(/<g opacity="0.3">/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(draw(undefined)).not.toContain('<g opacity="0.3">');
+  });
+
+  it('leaves the document it reads as it was', () => {
+    const nodes = [n1, n2, n3];
+    const before = JSON.stringify({ nodes, edges: [link, other] });
+    draw(report);
+    expect(JSON.stringify({ nodes, edges: [link, other] })).toBe(before);
+  });
+});

@@ -526,6 +526,10 @@ interface Store {
   highlightOwner: HighlightOwner | null;
   /** A diagnosis drawn on the map. Window state, never the document. */
   diagnosis: DiagnosisShown | null;
+  /** Exports draw built-in shapes in place of imported stencils. One
+   *  choice for every export of the window, the diagram's and a diagnosis's
+   *  map page alike; window state, never the document. */
+  exportVendorSafe: boolean;
   /** The devices of a traced path in the order a packet meets them, so the
    *  links along it can carry arrows the way it goes. */
   canvasPath: string[] | null;
@@ -722,6 +726,7 @@ interface Store {
   showDiagnosis: (report: DiagnoseReport) => void;
   /** Takes the diagnosis off the map; with `runId`, only that run. */
   clearDiagnosis: (runId?: string) => void;
+  setExportVendorSafe: (on: boolean) => void;
   /** The hop a pointer is on in the report, lit on the map. */
   setDiagnosisHover: (at: HopAt | null) => void;
   setCanvasPath: (ids: string[] | null) => void;
@@ -1343,6 +1348,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   canvasHighlight: null,
   highlightOwner: null,
   diagnosis: null,
+  exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
@@ -1883,6 +1889,7 @@ export const useStore = create<Store>((set, get) => ({
   canvasHighlight: null,
   highlightOwner: null,
   diagnosis: null,
+  exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
   fitRequest: 0,
@@ -4610,6 +4617,10 @@ export const useStore = create<Store>((set, get) => ({
       const lit = s.highlightOwner === 'diagnosis' ? { canvasHighlight: null, highlightOwner: null } : {};
       return { diagnosis: null, ...lit, ...drawer };
     });
+  },
+
+  setExportVendorSafe(on) {
+    set((s) => (s.exportVendorSafe === on ? s : { exportVendorSafe: on }));
   },
 
   setDiagnosisHover(at) {

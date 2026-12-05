@@ -2,6 +2,9 @@
 //! the same SVG-to-PDF writer the diagram export uses, so text stays text.
 //! Headings are larger, evidence and commands monospace, long lines wrapped
 //! by an estimate of their width; nothing in the report is read as markup.
+//! Where the page sends the report's map, the drawing of the page that
+//! holds it with the diagnosis over it, that is the last page, at its own
+//! size.
 
 const W: f64 = 595.0;
 const H: f64 = 842.0;
@@ -109,8 +112,25 @@ pub fn pages(md: &str) -> Vec<String> {
     pages
 }
 
-pub fn markdown_pdf(md: &str) -> Result<Vec<u8>, String> {
-    crate::pdf::svgs_to_pdf(&pages(md))
+/// The largest map drawing taken: a page of a few thousand devices with
+/// their labels is well under it, and a drawing past it is not a map.
+pub const MAP_SVG_MAX: usize = 32 * 1024 * 1024;
+
+/// The report's pages, then its map page where there is one. The map is the
+/// page's own drawing, an SVG document; anything else is refused in words
+/// rather than written into the PDF.
+pub fn report_pdf(md: &str, map_svg: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut all = pages(md);
+    if let Some(svg) = map_svg.map(str::trim).filter(|s| !s.is_empty()) {
+        if svg.len() > MAP_SVG_MAX {
+            return Err("The map page is too large to put in the PDF.".into());
+        }
+        if !(svg.starts_with("<?xml") || svg.starts_with("<svg")) || !svg.contains("<svg") {
+            return Err("The map page is not a drawing Corelens made.".into());
+        }
+        all.push(svg.to_string());
+    }
+    crate::pdf::svgs_to_pdf(&all).map_err(|e| format!("The diagnosis could not be written as a PDF: {e}"))
 }
 
 #[cfg(test)]
@@ -127,7 +147,56 @@ mod tests {
         assert!(p.len() > 3, "{} pages", p.len());
         assert!(p[0].contains("&lt;script&gt;&amp;&quot;") && !p[0].contains("<script>"));
         assert!(p.last().unwrap().contains(&format!("page {}", p.len())));
-        let pdf = markdown_pdf(&md).unwrap();
+        let pdf = report_pdf(&md, None).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    fn page_count(pdf: &[u8]) -> usize {
+        let text = String::from_utf8_lossy(pdf);
+        text.matches("/Type /Page\n").count() + text.matches("/Type /Page\r").count() + text.matches("/Type /Page/").count() + text.matches("/Type /Page ").count()
+    }
+
+    /// A map drawn as the export draws it: a title block, two devices, the
+    /// path between them and a device name with markup in it, escaped.
+    const MAP: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="842" height="595" viewBox="0 0 842 595" font-family="ui-sans-serif, Segoe UI, Roboto, sans-serif">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <text x="18" y="30" font-size="18" font-weight="600" fill="#0d1722">Example project — diagnosis d1 on Page 1</text>
+  <rect x="100" y="200" width="176" height="96" fill="none" stroke="#3b4a5e"/>
+  <text x="120" y="250" font-size="14" fill="#0d1722">EXAMPLE-SW1</text>
+  <rect x="500" y="200" width="176" height="96" fill="none" stroke="#3b4a5e"/>
+  <text x="520" y="250" font-size="14" fill="#0d1722">EXAMPLE-SW2 &lt;b&gt;</text>
+  <g class="cv-diag" data-run="d1" data-kind="path">
+    <path d="M276,248L500,248" fill="none" stroke="#4a7300" stroke-width="7" stroke-opacity="0.6"/>
+    <rect x="492" y="192" width="192" height="112" rx="56" fill="none" stroke="#c0392b" stroke-width="4"/>
+  </g>
+</svg>"##;
+
+    #[test]
+    fn a_map_is_the_last_page_and_its_device_names_can_be_read() {
+        let md = "# Diagnosis — Example project\n\n## Path\n\n- EXAMPLE-SW1 → EXAMPLE-SW2\n";
+        let without = report_pdf(md, None).unwrap();
+        let with = report_pdf(md, Some(MAP)).unwrap();
+        assert_eq!(page_count(&without) + 1, page_count(&with), "one more page");
+        assert!(String::from_utf8_lossy(&with).contains("/MediaBox [0 0 842 595]"), "the map keeps its own size");
+        let text = pdf_extract::extract_text_from_mem(&with).expect("the PDF's text can be read");
+        // The extractor spaces each glyph apart; compared without spaces,
+        // what follows the map's title is the map page.
+        let squashed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let at = squashed.find("diagnosisd1onPage1").expect("the map page's title is read");
+        let map_page = &squashed[at..];
+        assert!(map_page.contains("EXAMPLE-SW1") && map_page.contains("EXAMPLE-SW2"), "the device names are on the map page: {map_page:?}");
+        assert!(map_page.contains("EXAMPLE-SW2<b>"), "a name is shown as written: {map_page:?}");
+        // An empty map is no map.
+        assert_eq!(page_count(&report_pdf(md, Some("  ")).unwrap()), page_count(&without));
+    }
+
+    #[test]
+    fn a_map_that_is_not_a_drawing_is_refused() {
+        let md = "# Diagnosis\n";
+        assert!(report_pdf(md, Some("<html><body>no</body></html>")).unwrap_err().contains("not a drawing"));
+        assert!(report_pdf(md, Some("<svg xmlns=\"http://www.w3.org/2000/svg\"><unclosed")).is_err());
+        let huge = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", " ".repeat(MAP_SVG_MAX));
+        assert!(report_pdf(md, Some(&huge)).unwrap_err().contains("too large"));
     }
 }
