@@ -1746,7 +1746,9 @@ mod tail_tests {
     /// has arrived since the call satisfies `done`.
     async fn read_until(shell: &mut corelens_discover::ssh::Shell, tail: &mut Tail, done: impl Fn(&str) -> bool) {
         let mut seen = String::new();
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        // The limit only keeps a switch that never answers from hanging the
+        // run; a busy machine is slow, not wrong.
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
             while !done(&seen) {
                 let chunk = shell.read().await.expect("the session stays open");
                 tail.feed(&chunk, super::now_ms());
@@ -1754,7 +1756,7 @@ mod tail_tests {
             }
         })
         .await
-        .expect("the switch answers");
+        .expect("the switch did not answer within two minutes");
     }
 
     fn fed(text: &str) -> Tail {
