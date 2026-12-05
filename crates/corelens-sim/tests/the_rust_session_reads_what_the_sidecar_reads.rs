@@ -129,7 +129,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Onyx, Platform::DellOs10, Platform::Esxi];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Onyx, Platform::DellOs10, Platform::Esxi, Platform::Linux];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -184,7 +184,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "DellOs10", "Esxi", "Fortios", "Junos", "Onyx", "Panos"];
+    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "DellOs10", "Esxi", "Fortios", "Junos", "Linux", "Onyx", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -202,6 +202,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             "Onyx" => "onyx",
             "DellOs10" => "dell_os10",
             "Esxi" => "esxi",
+            "Linux" => "hosts",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
@@ -238,6 +239,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
             Platform::Esxi => "esxcli --formatter=json system version get",
+            Platform::Linux => "ip -j link",
             _ => "show version",
         };
         let (plain, _) = recognise(rust.start().await.unwrap(), net, probe).await;

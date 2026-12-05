@@ -1,0 +1,1 @@
+[{"dst":"default","gateway":"10.84.30.1","dev":"ens18","protocol":"dhcp","prefsrc":"10.84.30.41","metric":100,"flags":[]},{"dst":"10.84.30.0/24","dev":"ens18","protocol":"kernel","scope":"link","prefsrc":"10.84.30.41","metric":100,"flags":[]}]

@@ -48,6 +48,7 @@ fn catalog_of(platform: Platform) -> &'static str {
         Platform::Onyx => "onyx",
         Platform::DellOs10 => "dell_os10",
         Platform::Esxi => "esxi",
+        Platform::Linux => "hosts",
     }
 }
 

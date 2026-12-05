@@ -39,7 +39,7 @@ devices:
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
                            # fortios, panos, arista_eos, junos,
-                           # onyx, dell_os10, esxi
+                           # onyx, dell_os10, esxi, linux
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport

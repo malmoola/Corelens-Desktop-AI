@@ -169,13 +169,14 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             chosen.insert(key, one);
         }
     }
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "DellOs10", "Esxi", "Fortios", "Junos", "Onyx", "Panos"];
+    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "DellOs10", "Esxi", "Fortios", "Junos", "Linux", "Onyx", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
         let probe = match net.devices[0].spec.platform {
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",
             Platform::Esxi => "esxcli --formatter=json system version get",
+            Platform::Linux => "ip -j link",
             _ => "show version",
         };
         let name = net.devices[0].spec.name.clone();

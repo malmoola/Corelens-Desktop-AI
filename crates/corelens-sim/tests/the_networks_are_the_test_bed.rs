@@ -60,6 +60,7 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         Fortios => "get system status",
         Panos => "show system info",
         Esxi => "esxcli --formatter=json system version get",
+        Linux => "ip -j link",
         _ => "show version",
     }
 }

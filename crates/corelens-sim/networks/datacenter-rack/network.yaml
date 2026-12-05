@@ -16,6 +16,11 @@ description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with th
 #   esx-01   ESXi 8.0 U2 with the shell enabled, root's login; vmnic0 on
 #            ONYX-1 Eth1/1; vmk0 10.255.84.21/24 (management), vmk1
 #            10.84.30.21/24 (VLAN 30). Its login notice is ESXi's own.
+#   pve-1    Proxmox VE 8.2 on Debian; eno1 on ONYX-1 Eth1/2 in bridge vmbr0,
+#            10.84.30.31/24; lldpd running.
+#   lnx-1    An Ubuntu guest on pve-1 (tap100i0), ens18 10.84.30.41/24 by
+#            DHCP; no lldpd and no pveversion, so those two commands fail
+#            as bash refuses them.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
 devices:
@@ -39,3 +44,5 @@ devices:
 
       The ESXi Shell can be disabled by an administrative user. See the
       vSphere Security documentation for more information.
+  - {name: pve-1, address: 127.84.1.4, platform: linux}
+  - {name: lnx-1, address: 127.84.1.5, platform: linux}

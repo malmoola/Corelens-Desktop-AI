@@ -11,6 +11,7 @@ use serde::Deserialize;
 mod onyx;
 mod dell_os10;
 mod esxi;
+mod linux;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +34,8 @@ pub enum Platform {
     DellOs10,
     /// VMware ESXi's shell: `platform/esxi.rs`.
     Esxi,
+    /// A Linux host's shell, Proxmox VE among them (catalog `hosts`): `platform/linux.rs`.
+    Linux,
 }
 
 /// Where in the CLI a session is.
@@ -61,6 +64,7 @@ impl Platform {
             (Onyx, m) => onyx::prompt(host, m),
             (DellOs10, m) => dell_os10::prompt(host, m),
             (Esxi, _) => esxi::prompt(host, user),
+            (Linux, _) => linux::prompt(host, user),
         }
     }
 
@@ -78,6 +82,7 @@ impl Platform {
             Onyx => onyx::unknown(command),
             DellOs10 => dell_os10::unknown(),
             Esxi => esxi::unknown(command),
+            Linux => linux::unknown(command),
         }
     }
 
@@ -96,7 +101,7 @@ impl Platform {
             Junos => starts("set cli"),
             Onyx => onyx::is_session_command(&starts),
             DellOs10 => dell_os10::is_session_command(&starts),
-            Esxi => false,
+            Esxi | Linux => false,
         }
     }
 
@@ -114,7 +119,7 @@ impl Platform {
     /// Whether the platform has a pager at all. A shell prints a reply
     /// whole.
     pub fn has_pager(self) -> bool {
-        !matches!(self, Platform::Esxi)
+        !matches!(self, Platform::Esxi | Platform::Linux)
     }
 
     pub fn enters_config(self, command: &str) -> bool {
@@ -129,7 +134,7 @@ impl Platform {
             Platform::CiscoFtd => false,
             Platform::Onyx => onyx::enters_config(c),
             Platform::DellOs10 => dell_os10::enters_config(c),
-            Platform::Esxi => false,
+            Platform::Esxi | Platform::Linux => false,
         }
     }
 
@@ -181,7 +186,7 @@ impl Platform {
             Onyx => onyx::more(from, to),
             DellOs10 => dell_os10::MORE.into(),
             // A shell has no pager.
-            Esxi => String::new(),
+            Esxi | Linux => String::new(),
         }
     }
 
@@ -194,7 +199,7 @@ impl Platform {
         match self {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos | Onyx => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos | DellOs10 | Esxi => format!("\r{}\r", " ".repeat(width)),
+            CiscoAsa | CiscoFtd | Fortios | Junos | DellOs10 | Esxi | Linux => format!("\r{}\r", " ".repeat(width)),
         }
     }
 

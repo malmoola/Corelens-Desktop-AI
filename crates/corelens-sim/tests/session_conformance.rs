@@ -92,6 +92,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "onyx" => Platform::Onyx,
         "dell_os10" => Platform::DellOs10,
         "esxi" => Platform::Esxi,
+        "hosts" => Platform::Linux,
         _ => return None,
     })
 }
@@ -109,6 +110,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::Onyx => "onyx",
         Platform::DellOs10 => "dell_os10",
         Platform::Esxi => "esxi",
+        Platform::Linux => "linux",
     }
 }
 

@@ -34,6 +34,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Onyx => "onyx",
         DellOs10 => "dell_os10",
         Esxi => "esxi",
+        Linux => "hosts",
     }
 }
 
