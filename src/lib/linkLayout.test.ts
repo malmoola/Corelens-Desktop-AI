@@ -15,6 +15,7 @@ import {
   facingSide,
   laneOffsetSquare,
   layoutLinks,
+  layoutLinksAfterMove,
   newRouteCache,
   orthoPoints,
   outlineAnchor,
@@ -630,5 +631,73 @@ describe('sameButSelection', () => {
     const picked = nodes.map((n, i) => (i === 0 ? { ...n, selected: true } : n));
     expect(sameButSelection(nodes, picked)).toBe(true);
     expect(layoutLinks(picked as never, edges as never, opts())).toEqual(layoutLinks(nodes as never, edges as never, opts()));
+  });
+});
+
+describe('layoutLinksAfterMove', () => {
+  // A seeded page: devices on a loose grid, links between near ones, curved,
+  // straight and square, some with an end placed by hand.
+  const page = (seed: number) => {
+    let x = seed;
+    const rnd = () => {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      return x / 2147483648;
+    };
+    const nodes = Array.from({ length: 30 }, (_, i) => ({
+      id: `n${i}`,
+      type: 'device',
+      position: { x: (i % 6) * 220 + Math.round(rnd() * 60), y: Math.floor(i / 6) * 180 + Math.round(rnd() * 60) },
+      width: 76,
+      height: 76,
+      data: { label: `n${i}`, deviceType: rnd() < 0.5 ? 'router' : 'switch' },
+    }));
+    const kinds = ['bezier', 'smoothstep', 'straight', 'step'] as const;
+    const edges: { id: string; source: string; target: string; data: Record<string, unknown> }[] = [];
+    for (let i = 0; i < 70; i++) {
+      const a = Math.floor(rnd() * 30);
+      const b = Math.min(29, Math.max(0, a + [1, 6, 7, 5, -1][Math.floor(rnd() * 5)]!));
+      if (a === b) continue;
+      const data: Record<string, unknown> = { pathType: kinds[Math.floor(rnd() * kinds.length)] };
+      if (rnd() < 0.15) data.sourceAnchor = { x: 0, y: 0.5 };
+      edges.push({ id: `e${i}`, source: `n${a}`, target: `n${b}`, data });
+    }
+    return { nodes, edges, rnd };
+  };
+  const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
+
+  for (const seed of [1, 7, 42, 99, 1234]) {
+    it(`keeps every link without a moved end as it was, and places the moved links' ends as a full pass does (seed ${seed})`, () => {
+      const { nodes, edges, rnd } = page(seed);
+      const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+      const movedIds = new Set([`n${Math.floor(rnd() * 30)}`, `n${Math.floor(rnd() * 30)}`]);
+      // As a drag hands them in: copies of every device, the moved ones elsewhere.
+      const after = nodes.map((n) => (movedIds.has(n.id) ? { ...n, position: { x: n.position.x + 37, y: n.position.y - 91 } } : { ...n, position: { ...n.position } }));
+      const frozen = layoutLinksAfterMove(base, after, edges, opts());
+      const full = layoutLinks(after, edges, opts());
+      expect([...frozen.keys()].sort()).toEqual([...full.keys()].sort());
+      let movedLinks = 0;
+      for (const e of edges) {
+        const mine = movedIds.has(e.source) || movedIds.has(e.target);
+        if (!mine) {
+          expect(frozen.get(e.id)).toBe(base.layout.get(e.id));
+          continue;
+        }
+        movedLinks++;
+        const f = frozen.get(e.id)!;
+        const g = full.get(e.id)!;
+        expect({ s: f.s, t: f.t, sBottom: f.sBottom, tBottom: f.tBottom }).toEqual({ s: g.s, t: g.t, sBottom: g.sBottom, tBottom: g.tBottom });
+        if (e.data.pathType === 'bezier' || e.data.pathType === 'straight') expect(f).toEqual(g);
+      }
+      expect(movedLinks).toBeGreaterThan(0);
+    });
+  }
+
+  it('is the layout it was given when nothing moved, and a full pass when the devices are not the same', () => {
+    const { nodes, edges } = page(5);
+    const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+    const same = layoutLinksAfterMove(base, nodes.map((n) => ({ ...n })), edges, opts());
+    for (const [id, lay] of base.layout) expect(same.get(id)).toBe(lay);
+    const fewer = nodes.slice(1);
+    expect(layoutLinksAfterMove(base, fewer, edges, opts())).toEqual(layoutLinks(fewer, edges, opts()));
   });
 });
