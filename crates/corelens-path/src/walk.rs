@@ -1428,7 +1428,7 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
     }
     for l in &req.down_links {
         match net.find_box(&l.device) {
-            Some(b) => ctx.down_links.push((b, key(&l.interface))),
+            Some(b) => ctx.down_links.extend(net.boxes[b].port_keys(&l.interface).into_iter().map(|k| (b, k))),
             None => {
                 ctx.warn(format!("What-if: \"{}\" is not a collected device.", l.device));
             }
