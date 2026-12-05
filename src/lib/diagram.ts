@@ -56,6 +56,8 @@ import type {
 } from '../types/domain';
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
 import { stackLevels } from './drawOrder';
+import { foldsOf, worstStatus } from './bundles';
+import { t } from '../i18n';
 
 /** Default node box, matching what the palette and samples create. */
 const NODE_W = 176;
@@ -112,6 +114,10 @@ export interface DiagramInput {
   lineJumps?: boolean;
   /** Outline or solid device glyphs, as the page draws them. */
   glyphVariant?: 'outline' | 'solid';
+  /** Parallel links folded into one line labelled with their count, as
+   *  the page draws them. A picture cannot open a fold; a file meant to be
+   *  edited is never given this. */
+  foldParallel?: boolean;
   /** Print-friendly: greys on white, whatever the ground. */
   print?: boolean;
   /** Freehand ink to draw over the diagram, when it is shown. */
@@ -941,9 +947,24 @@ function renderInColour(input: DiagramInput): string {
   // a box to hide the other in. Each is given a line of space of its own,
   // by the rule the canvas uses; one placed by hand stays where it is.
   const style = input.nodeStyle ?? 'glyph';
-  const shifts = settleLabels(edges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null));
-  const links = edges.map((e) =>
-    edgeMarkup(e, byId, input.linkStatus(e.id), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id) ?? 0),
+  // Folded, each group of parallel links is drawn as its middle link, laid
+  // out among all of them as on the canvas, with their count for a label
+  // and the worst of their colours.
+  const folds = input.foldParallel ? foldsOf(edges, byId) : [];
+  const foldOf = new Map(folds.map((f) => [f.middle, f]));
+  const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
+  const drawnEdges = folds.length === 0 ? edges : edges.filter((e) => !folded.has(e.id)).map((e) => {
+    const f = foldOf.get(e.id);
+    if (!f) return e;
+    return { ...e, data: { ...(e.data ?? {}), label: t('link.fold', { count: f.members.length }), cableType: undefined, sourcePortLabel: '', targetPortLabel: '', waypoints: undefined } } as TopoEdge;
+  });
+  const statusOf = (e: TopoEdge) => {
+    const f = foldOf.get(e.id);
+    return f ? worstStatus(f.members.map((m) => input.linkStatus(m))) : input.linkStatus(e.id);
+  };
+  const shifts = settleLabels(drawnEdges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null));
+  const links = drawnEdges.map((e) =>
+    edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id) ?? 0),
   );
   const body =
     under.map(({ n }) => draw(n)).join('') +

@@ -52,6 +52,7 @@ import { setTraced, tracedEdge } from './traced';
 import { setDots } from './dotStreams';
 import { t } from '../../i18n';
 import { useEdgeHitHost, type EdgeLayerHosts } from './edgeHitLayer';
+import { useFoldView } from '../../state/foldView';
 import { dropEnd, endDragAt, registerEndDrag, useLinkGesture, type PressLike } from './endDrag';
 
 /** Kept as a named export because the diagram exporter and several panels
@@ -319,6 +320,10 @@ function LiveEdgeInner(props: EdgeProps) {
   // does not re-render. It reads its two devices, never the whole document,
   // so a device dragged anywhere else leaves it alone.
   const isLeader = data.kind === 'leader';
+  // Parallel links folded into this one line, or, on the middle link of a
+  // group opened by hand, the fold it can go back into.
+  const fold = (props.data as { fold?: { count: number; members: string[] } } | undefined)?.fold;
+  const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
   const wantsPortChips = Boolean(data.sourcePortLabel || data.targetPortLabel);
   const {
     reduceMotion, ground, nodeStyle, jumpsEnabled, status, along,
@@ -326,6 +331,7 @@ function LiveEdgeInner(props: EdgeProps) {
     sourceCrowded, targetCrowded, picked, fills, live,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
+    ...(fold ? { members: fold.members } : {}),
   })));
 
   // Where each end meets its device is the page's decision, not this link's:
@@ -988,6 +994,37 @@ function LiveEdgeInner(props: EdgeProps) {
           visible line without taking the device underneath it away from the
           pointer. */}
       <InLabelLayer hosts={hitHost} band={band}>
+        {fold && (
+          <button
+            type="button"
+            className="cv-link-fold nodrag nopan"
+            data-edge={id}
+            data-status={status}
+            title={t('link.fold.hint')}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+            onClick={(e) => {
+              e.stopPropagation();
+              useFoldView.getState().openFold(id);
+            }}
+          >
+            {t('link.fold', { count: fold.count })}
+          </button>
+        )}
+        {foldOpen && (
+          <button
+            type="button"
+            className="cv-link-unfold nodrag nopan"
+            data-fold={foldOpen}
+            title={t('link.foldBack.hint')}
+            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY + 16}px)` }}
+            onClick={(e) => {
+              e.stopPropagation();
+              useFoldView.getState().closeFold(foldOpen);
+            }}
+          >
+            {t('link.foldBack')}
+          </button>
+        )}
         {data.sourcePortLabel ? (
           <div
             className={chipClass(sourceCrowded, 'source', sourceSelected)}

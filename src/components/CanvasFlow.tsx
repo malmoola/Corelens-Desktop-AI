@@ -21,6 +21,7 @@ import {
   useStoreApi,
   ConnectionMode,
   SelectionMode,
+  type EdgeChange,
   type NodeChange,
 } from '@xyflow/react';
 
@@ -29,6 +30,10 @@ import { DeviceNode } from './nodes/DeviceNode';
 import { NoteNode } from './nodes/NoteNode';
 import { LiveEdge } from './edges/LiveEdge';
 import { LinkBands } from './edges/LinkBands';
+import { foldsOf, isFoldId, type Fold } from '../lib/bundles';
+import { useFoldView } from '../state/foldView';
+import { pathOverlay } from '../lib/diagnosisOverlay';
+import type { LinkLayout } from '../lib/linkLayout';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
@@ -78,7 +83,15 @@ function nameClicked(event: React.MouseEvent, nodeId: string | null, edgeId: str
   st.select(nodeId, edgeId);
 }
 const onNodeClick = (event: React.MouseEvent, n: TopoNode) => nameClicked(event, n.id, null);
-const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => nameClicked(event, null, e.id);
+const onEdgeClick = (event: React.MouseEvent, e: TopoEdge) => {
+  // A click on parallel links folded into one opens them.
+  if (isFoldId(e.id)) {
+    useFoldView.getState().openFold(e.id);
+    return;
+  }
+  nameClicked(event, null, e.id);
+};
+const NO_FOLDS: Fold[] = [];
 
 const boxOf = (n: TopoNode): Box => ({
   id: n.id,
@@ -290,10 +303,42 @@ export const CanvasFlow = memo(function CanvasFlow({
     () => layoutLinks(view.nodes, view.edges, { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current }),
     [view.nodes, view.edges, nodeStyle],
   );
+  // Parallel links folded into one line, where the page asks for it: worked
+  // out from the page's shape, not from a drag, and drawn along the middle
+  // member's own route, so folding and opening move no end.
+  const foldOn = pg.canvas.foldParallel === true;
+  const openFolds = useFoldView((s) => s.open);
+  const diagnosis = useStore((s) => (foldOn ? s.diagnosis : null));
+  const allFolds = useMemo(() => {
+    if (!foldOn) return NO_FOLDS;
+    const opening = new Set<string>();
+    for (const e of structure.view.edges) if (e.selected) opening.add(e.id);
+    if (diagnosis?.report.path) for (const id of pathOverlay(pg, diagnosis.report).edgeIds) opening.add(id);
+    const edges = structure.view.edges.filter((e) => structure.drawn.has(e.source) && structure.drawn.has(e.target));
+    return foldsOf(edges, new Map(structure.view.nodes.map((n) => [n.id, n])), undefined, opening);
+  }, [foldOn, structure.view, structure.drawn, diagnosis, pg]);
+  // Those opened by hand are drawn link by link; the middle one of each
+  // offers to fold them again.
+  const { folds, foldOfMiddle } = useMemo(() => {
+    const shut = allFolds.filter((f) => !openFolds.has(f.id));
+    const middles = new Map(allFolds.filter((f) => openFolds.has(f.id)).map((f) => [f.middle, f.id]));
+    return { folds: shut.length ? shut : NO_FOLDS, foldOfMiddle: middles };
+  }, [allFolds, openFolds]);
+  const foldsRef = useRef(folds);
+  foldsRef.current = folds;
+  const shownLayout = useMemo(() => {
+    if (folds.length === 0) return linkLayout;
+    const out = new Map<string, LinkLayout>(linkLayout);
+    for (const f of folds) {
+      const lay = linkLayout.get(f.middle);
+      if (lay) out.set(f.id, lay);
+    }
+    return out;
+  }, [linkLayout, folds]);
   const publishedLayout = useRef<typeof linkLayout | null>(null);
-  if (publishedLayout.current !== linkLayout) {
-    publishedLayout.current = linkLayout;
-    setLinkLayout(linkLayout);
+  if (publishedLayout.current !== shownLayout) {
+    publishedLayout.current = shownLayout;
+    setLinkLayout(shownLayout);
   }
   // Two links' labels that would be written on one another are each given a
   // line of space, by the rule the export uses. After the layout is
@@ -329,7 +374,7 @@ export const CanvasFlow = memo(function CanvasFlow({
     publishedShifts.current = labelShifts;
     setLabelShifts(labelShifts);
   }
-  useLayoutEffect(() => notifyLinkLayout(), [linkLayout, labelShifts]);
+  useLayoutEffect(() => notifyLinkLayout(), [shownLayout, labelShifts]);
 
   const { shown, drawn, lit, hiding, collapsed, folder, names } = structure;
   // The devices drawn: out of a drag, the canvas's; in one, the same
@@ -403,6 +448,7 @@ export const CanvasFlow = memo(function CanvasFlow({
   // and the list is made again only when the links or what is drawn change,
   // so a drag hands React Flow the same links on every frame.
   const derivedEdges = useRef(new WeakMap<TopoEdge, { ariaLabel: string; dimmed: boolean; zIndex: number; out: TopoEdge }>());
+  const foldLines = useRef(new Map<string, { key: string; middle: TopoEdge; out: TopoEdge }>());
   // Over the shapes at the back of the stack, under everything else.
   const linkLevel = levels.links;
   const shownEdges = useMemo(() => {
@@ -410,7 +456,7 @@ export const CanvasFlow = memo(function CanvasFlow({
     const nameOf = (id: string) => names.get(id) ?? unnamed;
     // A link with an end that is not drawn has nowhere to land.
     const edges = view.edges.filter((e) => drawn.has(e.source) && drawn.has(e.target));
-    return edges.map((e) => {
+    const shown = edges.map((e) => {
       const ariaLabel = edgeAriaLabel(e, nameOf);
       const dimmed = !hiding && lit !== null && !(lit.has(e.source) && lit.has(e.target));
       const was = derivedEdges.current.get(e);
@@ -420,7 +466,43 @@ export const CanvasFlow = memo(function CanvasFlow({
       derivedEdges.current.set(e, { ariaLabel, dimmed, zIndex, out });
       return out;
     });
-  }, [view.edges, names, drawn, lit, hiding, linkLevel]);
+    if (folds.length === 0 && foldOfMiddle.size === 0) return shown;
+    // Each fold's members give way to one line, made again only when what
+    // it is made of changes.
+    const byId = new Map(shown.map((e) => [e.id, e]));
+    const hidden = new Set<string>();
+    const lines: TopoEdge[] = [];
+    for (const f of folds) {
+      const middle = byId.get(f.middle);
+      if (!middle) continue;
+      for (const m of f.members) hidden.add(m);
+      const key = `${f.members.join(',')}|${nameOf(f.a)}|${nameOf(f.b)}`;
+      const was = foldLines.current.get(f.id);
+      if (was && was.key === key && was.middle === middle) {
+        lines.push(was.out);
+        continue;
+      }
+      const d = (middle.data ?? {}) as Record<string, unknown>;
+      const out = {
+        ...middle,
+        id: f.id,
+        selected: false,
+        className: `${middle.className ?? ''} is-fold`.trim(),
+        ariaLabel: t('link.fold.aria', { count: f.members.length, a: nameOf(f.a), b: nameOf(f.b) }),
+        data: { ...d, label: '', sourcePortLabel: '', targetPortLabel: '', waypoints: undefined, fold: { count: f.members.length, members: f.members } },
+      } as unknown as TopoEdge;
+      foldLines.current.set(f.id, { key, middle, out });
+      lines.push(out);
+    }
+    return [
+      ...shown.filter((e) => !hidden.has(e.id)).map((e) => {
+        // The middle of a group opened by hand offers to fold it again.
+        const g = foldOfMiddle.get(e.id);
+        return g ? { ...e, data: { ...(e.data ?? {}), foldOpen: g } } as TopoEdge : e;
+      }),
+      ...lines,
+    ];
+  }, [view.edges, names, drawn, lit, hiding, linkLevel, folds, foldOfMiddle]);
 
   /** Sends a batch of node changes where it belongs: positions still
    *  in flight to the drag overlay, everything else — and a drag's last
@@ -636,6 +718,21 @@ export const CanvasFlow = memo(function CanvasFlow({
     [rf, route, altDown, guidesLive],
   );
 
+  /** A selection of a folded line is a selection of the links it holds,
+   *  which opens it; nothing else is asked of a fold. */
+  const onEdgesChange = useCallback((changes: EdgeChange<TopoEdge>[]) => {
+    const out: EdgeChange<TopoEdge>[] = [];
+    for (const c of changes) {
+      if ('id' in c && isFoldId(c.id)) {
+        const f = foldsRef.current.find((x) => x.id === c.id);
+        if (f && c.type === 'select') for (const m of f.members) out.push({ ...c, id: m });
+        continue;
+      }
+      out.push(c);
+    }
+    if (out.length) useStore.getState().onEdgesChange(out);
+  }, []);
+
   const onNodeDragStart = useCallback(() => {
     guidesLive.current = true;
     dragHeld.current = true;
@@ -666,7 +763,7 @@ export const CanvasFlow = memo(function CanvasFlow({
       // backward or to the back — the very moment it is selected.
       elevateNodesOnSelect={false}
       onNodesChange={onNodesChange}
-      onEdgesChange={useStore.getState().onEdgesChange}
+      onEdgesChange={onEdgesChange}
       onNodeDragStart={onNodeDragStart}
       onSelectionDragStart={onSelectionDragStart}
       onSelectionDragStop={onSelectionDragStop}

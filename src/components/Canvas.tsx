@@ -55,10 +55,26 @@ import { Rulers } from './Rulers';
 import { TraceFade } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
 import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
+import { isFoldId } from '../lib/bundles';
 import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
+
+/** Links caught by a box or a lasso, with a folded line standing for the
+ *  links it holds. */
+function withFoldMembers(ids: ReadonlySet<string>, drawn: readonly { id: string; data?: unknown }[]): Set<string> {
+  const out = new Set<string>();
+  for (const id of ids) {
+    if (!isFoldId(id)) {
+      out.add(id);
+      continue;
+    }
+    const members = (drawn.find((e) => e.id === id)?.data as { fold?: { members: string[] } } | undefined)?.fold?.members ?? [];
+    for (const m of members) out.add(m);
+  }
+  return out;
+}
 
 /** How big a shape arrives. A section is an area, so it arrives as one — a
  *  176x96 section would have to be resized before it could hold anything. */
@@ -329,7 +345,7 @@ export function Canvas() {
       if (box || !lines) return;
       // Let go: what was marked is selected, beside whatever the box caught
       // by its devices.
-      const ids = caught;
+      const ids = withFoldMembers(caught, s.edges);
       lines = null;
       mark(new Set());
       if (ids.size === 0) return;
@@ -992,6 +1008,11 @@ export function Canvas() {
         label: (pg.canvas.lineJumps ?? true) ? 'Stop hopping crossed links' : 'Hop crossed links',
         onSelect: () =>
           useStore.getState().setCanvas({ lineJumps: !(pg.canvas.lineJumps ?? true) }),
+      },
+      {
+        // Three or more parallel links drawn as one line with a count.
+        label: pg.canvas.foldParallel ? t('canvas.unfoldParallel') : t('canvas.foldParallel'),
+        onSelect: () => useStore.getState().setCanvas({ foldParallel: !pg.canvas.foldParallel }),
       },
       {
         label: 'Let every link follow its devices',
@@ -1993,7 +2014,7 @@ export function Canvas() {
                 .map((n) => ({ type: 'select', id: n.id, selected: caught.has(n.id) || (adding && Boolean(n.selected)) })),
             );
             // And the links its outline goes across, the same way.
-            const across = new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow)));
+            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
             useStore.getState().onEdgesChange(
               activePage(useStore.getState().doc).edges
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))

@@ -26,7 +26,9 @@ export const DEFAULT_PAGE_CANVAS: ProjectPage['canvas'] = {
 };
 
 export function newPage(name: string, id: string): ProjectPage {
-  return { id, name, nodes: [], edges: [], canvas: { ...DEFAULT_PAGE_CANVAS } };
+  // A new page folds parallel links; one saved before that was possible
+  // says nothing and draws each, so nobody's diagram changes under them.
+  return { id, name, nodes: [], edges: [], canvas: { ...DEFAULT_PAGE_CANVAS, foldParallel: true } };
 }
 
 /** The page being viewed and edited, falling back to the first page — a
