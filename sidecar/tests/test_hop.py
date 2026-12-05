@@ -23,6 +23,12 @@ OPENSSH = (
     "-o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no "
     f"-o NumberOfPasswordPrompts=1 netops@{TARGET}"
 )
+# The tests below are not about how long anything takes. Every wait in them
+# is only a guard against a hang, long enough that a loaded machine never
+# reaches it: the session's own login and command waits, and the fake jump
+# host's wait for the channel.
+HANG_GUARD_S = 120
+TIMEOUTS = {"connect_ms": HANG_GUARD_S * 1000 // 2, "auth_ms": HANG_GUARD_S * 1000 // 2}
 
 
 # ------------------------------------------------------------ the command
@@ -95,13 +101,14 @@ class JumpHost(paramiko.ServerInterface):
         return True
 
 
-def serve(listener, seen):
+def serve(listener, seen, host_key, transports):
     sock, _ = listener.accept()
     t = paramiko.Transport(sock)
-    t.add_server_key(paramiko.Ed25519Key.generate() if hasattr(paramiko.Ed25519Key, "generate") else paramiko.RSAKey.generate(2048))
+    transports.append(t)
+    t.add_server_key(host_key)
     server = JumpHost()
     t.start_server(server=server)
-    ch = t.accept(10)
+    ch = t.accept(HANG_GUARD_S)
     if ch is None:
         return
     jump_prompt, far_prompt = "netops@leaf-b02:mgmt:~$ ", "cx-1# "
@@ -137,22 +144,32 @@ def serve(listener, seen):
                 ch.send(f"{answers.get(cmd, '')}\r\n{far_prompt}")
 
 
+@pytest.fixture(scope="module")
+def host_key():
+    # Made once, before any client connects: generating an RSA key is the
+    # slowest step here and has no place inside a login.
+    return paramiko.Ed25519Key.generate() if hasattr(paramiko.Ed25519Key, "generate") else paramiko.RSAKey.generate(2048)
+
+
 @pytest.fixture
-def jump():
+def jump(host_key):
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
     seen = []
-    thread = threading.Thread(target=serve, args=(listener, seen), daemon=True)
+    transports = []
+    thread = threading.Thread(target=serve, args=(listener, seen, host_key, transports), daemon=True)
     thread.start()
     yield listener.getsockname()[1], seen
     listener.close()
+    for t in transports:
+        t.close()
 
 
 def test_a_session_through_a_jump_host_lands_on_the_far_device_and_runs_there(jump):
     port, seen = jump
     via = [{"host": "127.0.0.1", "port": port, "known_host_key": None, "hop_command": OPENSSH}]
-    s = Session("h", TARGET, 22, "generic", {"username": "netops", "password": PASSWORD}, {}, {"connect_ms": 5000, "auth_ms": 5000}, lambda *a, **k: None, via=via)
+    s = Session("h", TARGET, 22, "generic", {"username": "netops", "password": PASSWORD}, {}, TIMEOUTS, lambda *a, **k: None, via=via)
     info = s.open()
     try:
         assert info["prompt"].startswith("cx-1"), info
@@ -160,7 +177,7 @@ def test_a_session_through_a_jump_host_lands_on_the_far_device_and_runs_there(ju
         # The far device's key was checked by the jump's own client, not
         # by Corelens, so there is nothing of it to remember.
         assert info["host_key"] is None and info["host_key_first_seen"] is False
-        status, raw, _ = s.run("show version", 10000)
+        status, raw, _ = s.run("show version", HANG_GUARD_S * 1000)
         assert status == "ok" and "ML.10.18.1002" in raw, (status, raw)
     finally:
         s.close()
@@ -174,7 +191,7 @@ def test_a_session_through_a_jump_host_lands_on_the_far_device_and_runs_there(ju
 def test_a_far_device_that_refuses_the_login_says_so(jump):
     port, _ = jump
     via = [{"host": "127.0.0.1", "port": port, "known_host_key": None, "hop_command": OPENSSH}]
-    s = Session("h", TARGET, 22, "generic", {"username": "netops", "password": PASSWORD}, {}, {"connect_ms": 5000, "auth_ms": 5000}, lambda *a, **k: None, via=via)
+    s = Session("h", TARGET, 22, "generic", {"username": "netops", "password": PASSWORD}, {}, TIMEOUTS, lambda *a, **k: None, via=via)
     # The jump accepts the password; the far device, scripted to accept
     # only the same one, is sent another by overriding what is sent on.
     s._hop_password = "wrong-password"
