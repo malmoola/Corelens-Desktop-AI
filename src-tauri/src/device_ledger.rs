@@ -163,6 +163,19 @@ pub fn credential_used(state: &AppState, project: Option<&str>, credential_id: &
     ledger::note_logged(state, &secrets(state, &[]), project, CREDENTIAL_USED, ledger::CORELENS, body);
 }
 
+/// Records one use of a workspace's saved login made where no project of
+/// that workspace was open, in the application's chain, naming the
+/// workspace whose login it is.
+pub fn workspace_credential_used(state: &AppState, workspace: &str, credential_id: &str, label: &str, purpose: &str, target: &str, rollup: bool) {
+    let mut body = json!({ "credential": credential_id, "label": label, "purpose": purpose, "target": target });
+    if rollup {
+        body["perHour"] = json!(true);
+    }
+    let mut body = framed(state, None, body);
+    body["workspace"] = json!(workspace);
+    ledger::note_logged(state, &secrets(state, &[]), None, CREDENTIAL_USED, ledger::CORELENS, body);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
