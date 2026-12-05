@@ -4,8 +4,11 @@
 // ranked causes with evidence, fix plan, findings, what could not be
 // checked), Review fix plan opening the approval dialog, Propose again,
 // Markdown and PDF export, Ask AI to explain, and the Diagnose buttons on a
-// device, a link, the inspector and two selected devices. Invented names
-// and documentation-range addresses only.
+// device, a link, the inspector and two selected devices; and a diagnosis
+// on the map: a path drawn with its break, degraded hop, gap and second
+// leg, a hop's evidence in the drawer, a large page's folded fan, and a
+// report's findings on their devices and links. Invented names and
+// documentation-range addresses only.
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -67,7 +70,7 @@ const report = {
   ],
   causes: [{ id: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", severity: "critical", confidence: 0.95, why: "The VLAN exists on both switches but only one end of the trunk carries it.", findings: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20", "x.fhrp_split|sw1|192.0.2.129"], supporting: ["SW2: allowed: 1,10", "SW1 — SW1, SW2 are all active for gateway 192.0.2.129"], rulingOut: ["No interface errors on SW2, so it is not a bad cable."] }],
   findings: [
-    { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: {}, evidence: ["allowed: 1,10"], cites: [{ device: "SW2", command: "show interfaces trunk", atMs: NOW - 120000, table: "trunks" }, { device: "SW1", command: "show interfaces trunk", atMs: NOW - 100000 }] },
+    { id: "x.trunk_vlan_mismatch|sw2|gi1/0/1|20", check: "x.trunk_vlan_mismatch", title: "VLAN missing on one end of a trunk", layer: "l2", severity: "critical", device: "SW2", says: "SW2 Gi1/0/1 does not carry VLAN 20", fields: { interface: "Gi1/0/1" }, evidence: ["allowed: 1,10"], cites: [{ device: "SW2", command: "show interfaces trunk", atMs: NOW - 120000, table: "trunks" }, { device: "SW1", command: "show interfaces trunk", atMs: NOW - 100000 }] },
     { id: "x.known_advisory|sw1|example-sa-1", check: "x.known_advisory", title: "A published security advisory affects its software version", layer: "health", severity: "warning", device: "SW1", says: "SW1 runs 17.9.1, which EXAMPLE-SA-1 affects: a made-up flaw for this harness (the vendor rates it High). Fixed in 17.9.4a. Source: https://example.invalid/EXAMPLE-SA-1", fields: { advisory: "EXAMPLE-SA-1", version: "17.9.1" }, evidence: ["SW1 reports software 17.9.1"] },
     { id: "x.fhrp_split|sw1|192.0.2.129", check: "x.fhrp_split", title: "Gateway redundancy split", layer: "l3", severity: "critical", device: "SW1", says: "SW1, SW2 are all active for gateway 192.0.2.129", fields: {}, evidence: [] },
   ],
@@ -340,6 +343,28 @@ check("a finding with no list shows none", (await rep.locator('[data-check="x.fh
 check("findings are grouped worst first", (await rep.locator('details[data-severity="critical"] [data-check="x.trunk_vlan_mismatch"]').count()) === 1);
 check("what could not be checked is open when a device was not reached", /SW2.*no route/s.test(await rep.locator('[data-region="diagnose-not-checked"]').innerText()));
 check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/.test(await rep.innerText()));
+
+// ------------------------------------------------- the report on the map
+{
+  const ov = page.locator('[data-region="diagnosis-overlay"]');
+  check("a report with no path is not drawn until asked", (await ov.count()) === 0 && !(await rep.locator('[data-field="diagnose-show-on-map"]').isChecked()));
+  await rep.locator('[data-field="diagnose-show-on-map"]').check();
+  await page.waitForTimeout(500);
+  check("Show on map draws it", (await ov.count()) === 1 && (await ov.getAttribute("data-kind")) === "findings");
+  check("the trunk finding marks the SW1-SW2 link", (await ov.locator('.cv-diag-linkmark[data-edge="e1"][data-severity="critical"]').count()) === 1);
+  check("SW1 is ringed for its worst finding, critical", (await ov.locator('.cv-diag-device.is-critical[data-node="n1"]').count()) === 1);
+  check("SW2, not reached, is marked not checked", (await ov.locator('.cv-diag-unchecked[data-node="n2"]').count()) === 1 && /not checked/.test(await ov.innerText()));
+  check("the top cause is badged 1", (await ov.locator('[data-region="diagnosis-cause"][data-edge="e1"]').innerText()) === "1");
+  await ov.locator('[data-region="diagnosis-cause"]').click();
+  await page.waitForTimeout(300);
+  const text = await page.locator('.cv-drawer[data-kind="diagnoseFinding"]').innerText().catch(() => "");
+  check("its drawer shows the finding, its evidence, the command and the time",
+    /VLAN missing on one end of a trunk/.test(text) && /allowed: 1,10/.test(text) && /Read from SW2: show interfaces trunk at /.test(text) && /most likely cause/i.test(text), text.slice(0, 300));
+  await page.keyboard.press("Escape");
+  await rep.locator('[data-field="diagnose-show-on-map"]').uncheck();
+  await page.waitForTimeout(300);
+  check("unticked, it goes off the map", (await ov.count()) === 0);
+}
 await rep.locator('[data-action="diagnose-export-md"]').click();
 await page.waitForTimeout(250);
 await rep.locator('[data-action="diagnose-export-pdf"]').click();
@@ -437,6 +462,251 @@ await panel.locator('[data-action="diagnose-run"]').click();
 await page.waitForTimeout(300);
 const path = (await sent("diagnose_start")).at(-1)?.args;
 check("and runs it with the port", path?.scope === "path" && [path.src, path.dst].sort().join() === "SW1,SW2" && path.port === 8443, JSON.stringify(path));
+
+// ================================================= a diagnosis on the map
+// A project of three pages. A path from R1 to SRV breaks at FW1, which only
+// the second page draws, though the first holds more of the path; SW1 has
+// CRC errors on the port the packet leaves by (degraded, not broken); two
+// cables join SW1 and SW2 and the packet takes the second, drawn the other
+// way round; a second leg goes through CORE2; the second page has no link
+// between SW3 and SRV. The third page is large: 520 devices, the path ends
+// inside a fan of eight.
+await page.close();
+const mapPage = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+{
+  const dev = (id, label, x, y, deviceType = "switch") => ({ id, type: "device", position: { x, y }, width: 76, height: 76, data: { label, deviceType, tags: [], addresses: [], locked: false, maintenance: false, showDetails: false } });
+  const wire = (id, source, target, sp = "", tp = "") => ({ id, source, target, sourceHandle: "r", targetHandle: "l", type: "live", data: { sourcePortLabel: sp, targetPortLabel: tp, label: "", pathType: "straight", direction: "none", width: 2, color: "#7c8fa3", enabled: true, maintenance: false, lineStyle: "solid", healthRule: { type: "manual", manualStatus: "healthy" } } });
+  const canvas = { gridEnabled: true, snapEnabled: true, minimap: false, nodeStyle: "glyph" };
+  // The fan stands to the right, clear of the report's panel at fit.
+  const big = [dev("edge", "BIG-EDGE", 2600, 0, "router"), dev("agg", "AGG", 2900, 0, "distribution-switch"), wire("b1", "edge", "agg", "Gi0/0", "Gi1/0/48")];
+  const bigNodes = [big[0], big[1]];
+  const bigEdges = [big[2]];
+  for (let i = 0; i < 8; i++) { bigNodes.push(dev(`leaf${i}`, `LEAF${i}`, 2800 + i * 110, 250, "server")); bigEdges.push(wire(`bl${i}`, "agg", `leaf${i}`, `Gi1/0/${i + 1}`, "eth0")); }
+  for (let i = 0; i < 510; i++) bigNodes.push(dev(`g${i}`, `GRID-${i}`, (i % 30) * 140, 600 + Math.floor(i / 30) * 140, "access-switch"));
+  const mapProject = {
+    meta: { id: "pm", name: "Map project", createdAt: NOW, updatedAt: NOW },
+    document: {
+      activePageId: "pm1",
+      probes: [],
+      pages: [
+        { id: "pm1", name: "Campus", canvas,
+          nodes: [dev("r1", "R1", 0, 200, "router"), dev("sw1", "SW1", 300, 200), dev("sw2", "SW2", 700, 200), dev("core2", "CORE2", 500, 450)],
+          edges: [wire("e-r1", "r1", "sw1", "Gi0/1", "Gi1/0/1"), wire("e-par1", "sw1", "sw2", "Gi1/0/2", "Gi1/0/2"), wire("e-par2", "sw2", "sw1", "Gi1/0/3", "Gi1/0/3"), wire("e-c1", "sw1", "core2", "Gi1/0/5", "Te1/1/1"), wire("e-c2", "core2", "sw2", "Te1/1/2", "Gi1/0/6")] },
+        { id: "pm2", name: "Edge", canvas,
+          nodes: [dev("fw1", "FW1", 0, 200, "firewall"), dev("sw3", "SW3", 350, 200), dev("srv", "SRV", 700, 200, "server")],
+          edges: [wire("e-fw", "fw1", "sw3", "port2", "Gi0/1")] },
+        { id: "pm3", name: "Large", canvas, nodes: bigNodes, edges: bigEdges },
+      ],
+    },
+  };
+  const ck = (what, ok, over = {}) => ({ what, ok, detail: `${what}: detail`, warn: false, finding: "", command: "", askedMs: 0, ...over });
+  const hp = (device, inPort, outPort, checks = [], faults = []) => ({ device, inPort, outPort, checks, faults });
+  const leg0 = [
+    hp("R1", "", "Gi0/1", [ck("Gi0/1 (out) up", true, { command: "show interfaces status", askedMs: NOW - 90000 })]),
+    hp("SW1", "Gi1/0/1", "Gi1/0/3", [ck("Gi1/0/3 errors", true, { warn: true, detail: "Gi1/0/3 has 12 input errors, 12 CRC: it passes traffic, but loses some", command: "show interfaces", askedMs: NOW - 80000 })]),
+    hp("SW2", "Gi1/0/3", "Gi1/0/24", [ck("Gi1/0/3 (in) up", true, { command: "show interfaces status", askedMs: NOW - 70000 })]),
+    hp("FW1", "port1", "port2", [ck("Policy denies 198.51.100.20", false, { finding: "path.policy_deny|fw1|x", command: "diagnose firewall iprope lookup", askedMs: NOW - 60000 })]),
+    hp("SW3", "Gi0/1", "Gi0/9", []),
+    hp("SRV", "eth0", "", []),
+  ];
+  const leg1 = [leg0[0], hp("SW1", "Gi1/0/1", "Gi1/0/5"), hp("CORE2", "Te1/1/1", "Te1/1/2"), hp("SW2", "Gi1/0/6", "Gi1/0/24"), leg0[3], leg0[4], leg0[5]];
+  const pathReport = {
+    ...report, id: "dp", scope: { kind: "path", src: "R1", dst: "SRV" }, symptom: "the server is unreachable", plan: [], diff: null, causes: [], seenBefore: [], hypotheses: [], specialists: [], timeline: [],
+    findings: [
+      { id: "path.policy_deny|fw1|x", check: "path.policy_deny", title: "A policy denies the traffic", layer: "path", severity: "critical", device: "FW1", says: "FW1 denies 198.51.100.20 by <b>policy</b> 7", fields: {}, evidence: ["policy 7 action deny <script>x</script>"], command: "diagnose firewall iprope lookup", askedMs: NOW - 60000 },
+      { id: "x.crc|sw1|gi1/0/3", check: "x.crc", title: "Errors on a port", layer: "l1", severity: "warning", device: "SW1", says: "SW1 Gi1/0/3 has CRC errors", fields: { interface: "Gi1/0/3" }, evidence: ["CRC 12"] },
+    ],
+    notChecked: [],
+    devices: [],
+    tables: { SW2: { interfaces: [{ port: "Gi1/0/3", status: "up" }], counters: [{ port: "GigabitEthernet1/0/3", crc: "0", input_errors: "0", drops: "731" }] } },
+    path: { src: "R1", dst: "SRV", hops: leg0, firstBreak: 3, probe: [], note: "", legs: [{ hops: leg0, firstBreak: 3 }, { hops: leg1, firstBreak: 4 }] },
+  };
+  // A report stored before hops said what they were read from.
+  const oldReport = { ...pathReport, id: "dold", tables: undefined, path: { src: "R1", dst: "SRV", hops: leg0.map((h) => ({ device: h.device, inPort: h.inPort, outPort: h.outPort, checks: h.checks.map(({ what, ok, detail }) => ({ what, ok, detail })) })), firstBreak: 3, probe: [], note: "" } };
+  const bigReport = { ...pathReport, id: "dbig", findings: [], tables: {}, path: { src: "BIG-EDGE", dst: "LEAF3", hops: [hp("BIG-EDGE", "", "Gi0/0"), hp("AGG", "Gi1/0/48", "Gi1/0/4"), hp("LEAF3", "eth0", "", [ck("eth0 (in) up", false)])], firstBreak: 2, probe: [], note: "" } };
+  const reports = { dp: pathReport, dold: oldReport, dbig: bigReport };
+  await mapPage.addInitScript(({ p, reps, pr }) => {
+    window.__calls = [];
+    let next = 1;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
+      invoke(cmd, args = {}) {
+        window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+        const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+        if (cmd === "list_projects") return Promise.resolve([meta]);
+        if (cmd === "save_project") return Promise.resolve();
+        if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+        if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
+        if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
+        if (cmd === "diagnose_specialists" || cmd === "diagnose_preview") return Promise.resolve([]);
+        if (cmd === "diagnose_list") return Promise.resolve(Object.values(reps).map((r) => ({ id: r.id, scope: r.id, startedMs: pr, source: "operator", critical: 1, warning: 0, topCause: r.id, cancelled: false })));
+        if (cmd === "diagnose_get") return Promise.resolve(reps[args.runId]);
+        return Promise.resolve([]);
+      },
+    };
+  }, { p: mapProject, reps: reports, pr: NOW });
+}
+const mp = mapPage;
+mp.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+await mp.goto(URL, { waitUntil: "networkidle" });
+await mp.waitForTimeout(500);
+await mp.locator(".cv-project-open").first().click();
+await mp.waitForTimeout(800);
+const mstore = (fn, arg) => mp.evaluate(([f, a]) => new Function("s", "a", `return (${f})(s, a)`)(window.__cvStore, a), [fn.toString(), arg]);
+const activeName = () => mstore((s) => { const d = s.getState().doc; return d.pages.find((p) => p.id === d.activePageId).name; });
+const diagStreams = () => mp.evaluate(async () => [...(await import("/src/components/edges/dotStreams.ts")).dotStreams().keys()].filter((k) => k.startsWith("diag:")));
+const overlay = mp.locator('[data-region="diagnosis-overlay"]');
+const mpanel = mp.locator('[data-region="diagnose"]');
+const openReport = async (id) => {
+  if (!(await mpanel.count())) { await mp.locator('[data-action="diagnose-open"]').click(); await mp.waitForTimeout(300); }
+  if (await mpanel.locator('[data-action="diagnose-new"]').count()) { await mpanel.locator('[data-action="diagnose-new"]').click(); await mp.waitForTimeout(200); }
+  const order = ["dp", "dold", "dbig"];
+  await mpanel.locator('[data-action="diagnose-open-report"]').nth(order.indexOf(id)).click();
+  await mp.waitForTimeout(700);
+};
+
+// ------------------------------------------------- the path drawn
+await openReport("dp");
+check("a path report opens with Show on map on, and the overlay drawn", (await mpanel.locator('[data-field="diagnose-show-on-map"]').isChecked()) && (await overlay.count()) === 1 && (await overlay.getAttribute("data-kind")) === "path");
+check("it opens on the page that holds the break, though another holds more of the path", (await activeName()) === "Edge", await activeName());
+check("the break's device is ringed and badged", (await overlay.locator('.cv-diag-ring.is-break[data-node="fw1"]').count()) === 1 && (await overlay.locator('.cv-diag-badge[data-node="fw1"][data-state="break"]').count()) === 1);
+check("a link past the break is drawn not reached, in its own pattern",
+  (await overlay.locator('.cv-diag-step[data-edge="e-fw"][data-reached="false"] .cv-diag-link').first().getAttribute("stroke-dasharray")) === "3 3 3 9");
+check("a step the drawing has no link for is a dashed ghost, said to be not on the diagram",
+  (await overlay.locator('.cv-diag-gap[data-gap="sw3>srv"]').count()) >= 1 && /not on the diagram/.test(await overlay.locator('.cv-diag-gap[data-gap="sw3>srv"]').first().textContent()));
+check("the hops on another page are listed, with a way to it", /Campus/.test(await mpanel.locator('[data-region="diagnose-off-page"]').innerText()));
+check("the rest of the page is dimmed: the canvas's highlight is the diagnosis's", await mstore((s) => s.getState().highlightOwner === "diagnosis" && s.getState().canvasHighlight.has("fw1") && !s.getState().canvasHighlight.has("pm-none")));
+await mpanel.locator('[data-region="diagnose-off-page"] [data-action="diagnose-go-to-page"]').first().click();
+await mp.waitForTimeout(600);
+check("going to the other page draws the path there", (await activeName()) === "Campus" && (await overlay.count()) === 1);
+{
+  const marked = await overlay.locator(".cv-diag-step").evaluateAll((gs) => gs.map((g) => `${g.dataset.edge}${g.dataset.forward === "true" ? "" : "<"}:${g.dataset.leg}`).sort());
+  check("exactly the links the packet takes are marked, the way it travels, on both legs", JSON.stringify(marked) === JSON.stringify(["e-c1:1", "e-c2:1", "e-par2<:0", "e-r1:0", "e-r1:1"].sort()), marked.join(" "));
+  check("of the two cables between SW1 and SW2, the other one is not marked", (await overlay.locator('.cv-diag-step[data-edge="e-par1"]').count()) === 0);
+  check("the second leg is drawn", (await overlay.locator('.cv-diag-step[data-leg="1"]').count()) === 3);
+}
+check("the hop with CRC errors is marked degraded, by its own shape", (await overlay.locator('.cv-diag-ring.is-degraded[data-node="sw1"]').count()) === 1 && (await overlay.locator('.cv-diag-badge.is-degraded[data-node="sw1"]').count()) === 1);
+check("dots move along the path", (await overlay.getAttribute("data-animated")) === "true" && (await diagStreams()).length >= 3, (await diagStreams()).join(","));
+await mp.locator('[data-region="diagnose-path"] li[data-hop="0:2"]').hover();
+await mp.waitForTimeout(150);
+check("pointing at a hop in the report lights its badge", (await overlay.locator('.cv-diag-badge.is-hover[data-node="sw2"]').count()) === 1);
+check("the legend names the marks", (await mpanel.locator('[data-region="diagnose-legend"] li').count()) === 5);
+await mstore((s) => s.setState((st) => ({ settings: { ...st.settings, reduceMotion: true } })));
+await mp.waitForTimeout(200);
+check("with Reduce motion, nothing moves", (await overlay.getAttribute("data-animated")) === "false" && (await diagStreams()).length === 0);
+await mstore((s) => s.setState((st) => ({ settings: { ...st.settings, reduceMotion: false } })));
+await mp.waitForTimeout(200);
+
+// ------------------------------------------------- a hop's evidence
+await overlay.locator('.cv-diag-badge[data-node="sw2"]').click();
+await mp.waitForTimeout(300);
+{
+  const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
+  const text = await drawer.innerText().catch(() => "");
+  const time = await mp.evaluate((ms) => new Date(ms).toLocaleString(), NOW - 70000);
+  check("clicking hop 3 shows its device, the command and the time asked", /Hop 3: SW2/.test(text) && text.includes(`Asked show interfaces status at ${time}`), text.slice(0, 300));
+  check("and the counters row its checks read", (await drawer.locator('[data-table="counters"] td', { hasText: "731" }).count()) === 1);
+  await drawer.locator('[data-action="diagnosis-select-device"]').click();
+  await mp.waitForTimeout(200);
+  check("its button selects the device on the map", (await mstore((s) => s.getState().selectedNodeId)) === "sw2");
+}
+await mp.keyboard.press("Escape");
+await mp.waitForTimeout(200);
+check("Escape closes it", (await mp.locator(".cv-drawer").count()) === 0);
+await overlay.locator('.cv-diag-badge[data-node="sw1"]').focus();
+await mp.keyboard.press("Enter");
+await mp.waitForTimeout(300);
+check("Enter on a badge opens it from the keyboard", /Hop 2: SW1/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+await mp.locator(".cv-drawer .cv-check input").check();
+await mstore((s) => s.getState().selectOnly("r1", null));
+await mp.waitForTimeout(300);
+check("pinned, it stays while the selection moves", /Hop 2: SW1/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+await mp.keyboard.press("Escape");
+await mp.waitForTimeout(200);
+await mpanel.locator('[data-region="diagnose-off-page"] [data-action="diagnose-go-to-page"]').first().click();
+await mp.waitForTimeout(500);
+await overlay.locator('.cv-diag-badge[data-node="fw1"]').focus();
+await mp.keyboard.press(" ");
+await mp.waitForTimeout(300);
+{
+  const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
+  const ev = await drawer.locator('pre[data-hint="diagnosis-evidence"]').first().innerText().catch(() => "");
+  check("Space opens the break's hop; its finding's lines are quoted as text, never markup",
+    ev === "policy 7 action deny <script>x</script>" && (await drawer.locator("script, b").count()) === 0 && (await drawer.locator('[data-verdict="fail"]').count()) === 1, ev);
+}
+await mp.keyboard.press("Escape");
+await mp.waitForTimeout(200);
+
+// ------------------------------------------------- another tool takes the highlight
+await mstore((s) => s.getState().setCanvasHighlight(new Set(["fw1", "sw3"]), "path"));
+await mp.waitForTimeout(300);
+check("a traced path lighting the canvas hides the overlay, and its own highlight wins",
+  (await overlay.count()) === 0 && !(await mpanel.locator('[data-field="diagnose-show-on-map"]').isChecked()) && (await mstore((s) => s.getState().highlightOwner)) === "path" && (await diagStreams()).length === 0);
+await mstore((s) => s.getState().setCanvasHighlight(null, "path"));
+await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
+await mp.waitForTimeout(400);
+check("Show on map draws it again", (await overlay.count()) === 1);
+
+// ------------------------------------------------- the dock's filter holds words
+{
+  const filterBox = mp.locator('input[aria-label="Filter the list"]');
+  await mpanel.locator('[data-field="diagnose-show-on-map"]').uncheck();
+  await mp.waitForTimeout(300);
+  await mstore((s) => { const d = s.getState().doc; if (d.activePageId !== "pm1") s.getState().setActivePage("pm1"); });
+  await mp.waitForTimeout(300);
+  await filterBox.fill("sw");
+  await mp.waitForTimeout(300);
+  check("words in the dock's filter light the canvas", (await mstore((s) => s.getState().highlightOwner)) === "filter");
+  // Showing the diagnosis switches to the page of its break.
+  await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
+  await mp.waitForTimeout(500);
+  check("with words in the dock's filter, Show on map keeps the map through its own page switch",
+    (await activeName()) === "Edge" && (await overlay.count()) === 1 && (await mstore((s) => s.getState().highlightOwner)) === "diagnosis" && (await mpanel.locator('[data-field="diagnose-show-on-map"]').isChecked()));
+  await mstore((s) => s.getState().updateNodeData("sw3", { label: "SW3 renamed" }));
+  await mp.waitForTimeout(400);
+  check("…and through an edit to the diagram", (await overlay.count()) === 1 && (await mstore((s) => s.getState().highlightOwner)) === "diagnosis");
+  await mstore((s) => s.getState().updateNodeData("sw3", { label: "SW3" }));
+  await filterBox.fill("fw");
+  await mp.waitForTimeout(300);
+  check("new words in the filter take the highlight, and the diagnosis off the map", (await overlay.count()) === 0 && (await mstore((s) => s.getState().highlightOwner)) === "filter");
+  await filterBox.fill("");
+  await mp.waitForTimeout(200);
+  await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
+  await mp.waitForTimeout(400);
+}
+await mpanel.locator('[data-action="diagnose-new"]').click();
+await mp.waitForTimeout(300);
+check("closing the report takes the overlay off and every one of its dot streams", (await overlay.count()) === 0 && (await diagStreams()).length === 0 && (await mstore((s) => s.getState().canvasHighlight)) === null);
+
+// ------------------------------------------------- a report from before hops were cited
+await openReport("dold");
+await mp.waitForTimeout(300);
+await overlay.locator('.cv-diag-badge[data-node="fw1"]').click();
+await mp.waitForTimeout(300);
+check("a report stored before commands were recorded says not recorded", /not recorded at not recorded/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+await mp.keyboard.press("Escape");
+
+// ------------------------------------------------- a large page, the hop in a folded fan
+await openReport("dbig");
+await mp.waitForTimeout(800);
+check("the large page opens", (await activeName()) === "Large");
+await mstore((s) => s.getState().requestFit());
+await mp.waitForTimeout(1200);
+{
+  const zoom = await mp.evaluate(() => { const m = document.querySelector(".react-flow__viewport").style.transform.match(/scale\(([\d.]+)\)/); return m ? Number(m[1]) : 0; });
+  check("fitted to the window, the view is below the far zoom", zoom > 0 && zoom < 0.4, String(zoom));
+  check("the fan that holds the hop is open", (await mp.locator('.react-flow__node[data-id="leaf3"]').count()) === 1 && (await mstore((s) => s.getState().drill.includes("agg"))));
+  const badge = overlay.locator('.cv-diag-badge[data-node="leaf3"]');
+  const box = await badge.boundingBox();
+  check("the break's ring and badge are drawn at that zoom, big enough to press", (await overlay.locator('.cv-diag-ring.is-break[data-node="leaf3"]').count()) === 1 && box && box.width >= 20, JSON.stringify(box));
+  await badge.click();
+  await mp.waitForTimeout(300);
+  check("and the badge opens its hop", /Hop 3: LEAF3/.test(await mp.locator('.cv-drawer[data-kind="diagnoseHop"]').innerText().catch(() => "")));
+  await mp.keyboard.press("Escape");
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

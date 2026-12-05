@@ -124,6 +124,7 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "app_log_verbose") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: args.on ? Date.now() + 86400000 : 0 });
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/x" });
       if (cmd === "save_export") return Promise.resolve();
+      if (cmd === "diagnose_get") return window.__diagReport ? Promise.resolve(window.__diagReport) : Promise.reject("no such diagnosis");
       return Promise.resolve([]);
     },
   };
@@ -201,6 +202,32 @@ check("the tool call names its target and command", /on SW1.*show ip arp/s.test(
 await tool.locator("summary").click();
 check("and the rows a template parsed show as a table", (await tool.locator("table td", { hasText: "192.0.2.1" }).count()) === 1 && (await tool.locator("th", { hasText: "INTERFACE" }).count()) === 1);
 check("tokens are counted for the answer and the conversation, with the cache and the cost where known", /this answer 1\.2k in, 80 out, 1\.0k from cache, \$0\.0072.*conversation 1\.2k in, 80 out, 1\.0k from cache, price not known/s.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()), await chat.locator('[data-hint="ai-chat-tokens"]').innerText());
+
+// ------------------------------------------------- a diagnosis the chat ran, on the map
+{
+  await page.evaluate((now) => {
+    window.__diagReport = {
+      id: "d7c0ffee", scope: { kind: "devices", devices: ["SW1"] }, depth: "quick", symptom: null, startedMs: now, finishedMs: now, cancelled: false,
+      summary: [], devices: [{ name: "SW1", address: "192.0.2.10", platform: "cisco_ios", reached: true, error: null, commandsRun: 3, commandsFailed: 0 }],
+      causes: [], passed: [], notChecked: [], plan: [], diff: null, path: null, playbooks: [],
+      findings: [{ id: "x.cpu|sw1", check: "x.cpu", title: "CPU high", layer: "health", severity: "warning", device: "SW1", says: "SW1 CPU at 97%", fields: {}, evidence: ["CPU utilization for five seconds: 97%"] }],
+    };
+  }, NOW);
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "toolCall", id: "t9", name: "run_diagnostic", target: "", command: "devices" });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "toolResult", id: "t9", name: "run_diagnostic", isError: false, text: "# Diagnosis — Example project\n\nSW1 · 2026-01-01 10:00 · run d7c0ffee\n\n## Summary\n" });
+  await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 10, outputTokens: 5 } });
+  await page.waitForTimeout(250);
+  const show = chat.locator('[data-tool="run_diagnostic"] [data-action="ai-chat-show-diagnosis"]');
+  check("a run_diagnostic result offers Show on map", (await show.count()) === 1);
+  await show.click();
+  await page.waitForTimeout(600);
+  const ov = page.locator('[data-region="diagnosis-overlay"][data-run="d7c0ffee"]');
+  check("and Show on map draws that run on the diagram", (await sent("diagnose_get")).at(-1)?.args.runId === "d7c0ffee" && (await ov.locator('.cv-diag-device.is-warning[data-node="n1"]').count()) === 1);
+  await show.click();
+  await page.waitForTimeout(300);
+  check("pressed again, it takes it off", (await ov.count()) === 0);
+}
 
 // ------------------------------------------------- evidence handles and the check's marks
 {

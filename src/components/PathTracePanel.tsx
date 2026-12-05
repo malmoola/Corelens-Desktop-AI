@@ -224,11 +224,12 @@ export function PathTracePanel() {
   };
   const light = (names: string[]) => {
     const ids = pathIdsFor(names);
-    setHighlight(ids.length > 0 ? new Set(ids) : null);
+    // A traced path takes the highlight, and with it a diagnosis off the map.
+    setHighlight(ids.length > 0 ? new Set(ids) : null, 'path');
     setCanvasPath(ids.length > 0 ? ids : null);
   };
   const unlight = useCallback(() => {
-    setHighlight(null);
+    setHighlight(null, 'path');
     setCanvasPath(null);
   }, [setHighlight, setCanvasPath]);
 
