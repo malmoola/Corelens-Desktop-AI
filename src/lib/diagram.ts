@@ -587,10 +587,16 @@ function labelBackground(
 
 /** The page's link layout for an export: one pass per set of nodes, shared
  *  by every link drawn from it. */
-const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; layout: Map<string, LinkLayout> }>();
-export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card'): Map<string, LinkLayout> {
+const exportLayouts = new WeakMap<Map<string, TopoNode>, { edges: readonly TopoEdge[]; nodeStyle: string; outlines: ExportOutlines; layout: Map<string, LinkLayout> }>();
+
+/** What a drawn shape's links meet: the outline drawn for it, as on the
+ *  canvas and in a drawing export, or its box, for a format that draws every
+ *  shape as its box (Visio). */
+export type ExportOutlines = 'drawn' | 'box';
+
+export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoEdge[], nodeStyle: 'glyph' | 'card', outlines: ExportOutlines = 'drawn'): Map<string, LinkLayout> {
   const hit = exportLayouts.get(nodes);
-  if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle) return hit.layout;
+  if (hit && hit.edges === edges && hit.nodeStyle === nodeStyle && hit.outlines === outlines) return hit.layout;
   const all = [...nodes.values()];
   const layout = layoutLinks(all, edges, {
     // The ring round the icon the export draws (GLYPH_ICON wide,
@@ -603,7 +609,7 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
       }
       // A circle, a diamond, a rounded box or a cloud is met on the outline
       // drawn for it, as on the canvas.
-      const outline = n.type === 'device' ? outlineOf((n.data as DeviceNodeData).deviceType) : 'box';
+      const outline = n.type === 'device' && outlines === 'drawn' ? outlineOf((n.data as DeviceNodeData).deviceType) : 'box';
       return { x, y, w, h, round: false, ...(outline === 'box' ? {} : { outline }) };
     },
     // A hand-placed end is saved against the node's own box, and read as a
@@ -612,7 +618,7 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
     anchorBoxOf: (n) => ({ x: n.position.x, y: n.position.y, ...sizeOf(n as TopoNode) }),
     obstacles: () => obstaclesFor(all),
   });
-  exportLayouts.set(nodes, { edges, nodeStyle, layout });
+  exportLayouts.set(nodes, { edges, nodeStyle, outlines, layout });
   return layout;
 }
 
@@ -621,8 +627,8 @@ export function exportLayout(nodes: Map<string, TopoNode>, edges: readonly TopoE
  *  with, so an exported link meets its devices where the canvas shows it.
  *  `corners` is the run through its corners, ends included, before any
  *  corner is rounded; null for a curve, which only its path describes. */
-export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[]) {
-  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle).get(e.id);
+export function linkGeometry(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph' | 'card', siblings?: readonly TopoEdge[], outlines: ExportOutlines = 'drawn') {
+  const lay = exportLayout(nodes, siblings ?? [e], nodeStyle, outlines).get(e.id);
   if (!lay) return null;
   const data = (e.data ?? {}) as LinkData;
   const drawn = linkPath(data.pathType, lay, data.waypoints ?? [], data.curvature);
@@ -871,10 +877,15 @@ function renderInColour(input: DiagramInput): string {
     let maxX = -Infinity, maxY = -Infinity;
     for (const n of nodes) {
       const { w, h } = sizeOf(n);
-      minX = Math.min(minX, n.position.x);
-      minY = Math.min(minY, n.position.y);
-      maxX = Math.max(maxX, n.position.x + w);
-      maxY = Math.max(maxY, n.position.y + h);
+      // A diamond is its box turned about its centre, and its tips reach
+      // outside the box: half the box's width and height together, over √2.
+      const reach = n.type === 'device' && (n.data as DeviceNodeData).deviceType === 'diamond' ? ((w + h) / 2) * Math.SQRT1_2 : 0;
+      const cx = n.position.x + w / 2;
+      const cy = n.position.y + h / 2;
+      minX = Math.min(minX, n.position.x, cx - reach);
+      minY = Math.min(minY, n.position.y, cy - reach);
+      maxX = Math.max(maxX, n.position.x + w, cx + reach);
+      maxY = Math.max(maxY, n.position.y + h, cy + reach);
     }
     if (!nodes.length) { minX = 0; minY = 0; maxX = 800; maxY = 600; }
     // Wide enough for the title block's legend (520px) and a

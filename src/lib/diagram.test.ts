@@ -989,3 +989,26 @@ describe('drawn shapes in the export', () => {
     expect(svg).toContain(`points="${[corner(-88, -48), corner(88, -48), corner(88, 48), corner(-88, 48)].join(' ')}"`);
   });
 });
+
+describe('a diamond in a drawing export', () => {
+  it('is drawn whole: its tips, which reach outside its box, are inside the picture', () => {
+    for (const [w, h, x, y] of [[200, 130, 0, 0], [600, 400, 0, 0], [240, 160, -300, 900]] as const) {
+      const d = { ...device('d', x, y, { deviceType: 'diamond' }), width: w, height: h } as TopoNode;
+      const other = device('o', x + 1200, y + 700);
+      const svg = render([d, other], [], 'healthy', 'card');
+      const size = /<svg[^>]* width="([\d.]+)" height="([\d.]+)"/.exec(svg)!;
+      const move = /<g[^>]*transform="translate\((-?[\d.]+), (-?[\d.]+)\)">/.exec(svg)!;
+      // The title block across the top: the drawing is below it.
+      const top = Number(/<rect x="0" y="0" width="[\d.]+" height="([\d.]+)"/.exec(svg)![1]);
+      const pts = /<polygon points="([^"]+)"/.exec(svg)![1]!.split(' ').map((p) => p.split(',').map(Number) as [number, number]);
+      for (const [px, py] of pts) {
+        const sx = px + Number(move[1]);
+        const sy = py + Number(move[2]);
+        expect(sx, `${w}x${h} at ${x},${y}`).toBeGreaterThanOrEqual(0);
+        expect(sx).toBeLessThanOrEqual(Number(size[1]));
+        expect(sy).toBeGreaterThanOrEqual(top);
+        expect(sy).toBeLessThanOrEqual(Number(size[2]));
+      }
+    }
+  });
+});

@@ -328,7 +328,9 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
   for (const e of edges) {
     if (!sent.has(e.source) || !sent.has(e.target)) continue;
     const data = (e.data ?? {}) as LinkData;
-    const geometry = linkGeometry(e, byId, nodeStyle, edges);
+    // Visio draws every shape as its box, a diamond or a circle too, so the
+    // ends are glued to that box rather than to the outline the canvas has.
+    const geometry = linkGeometry(e, byId, nodeStyle, edges, 'box');
     const run = geometry ? (geometry.corners ?? flattenCurve(geometry.path)) : null;
     const stroke = strokeFor(data, 'unknown');
     links.push({
