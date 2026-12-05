@@ -82,6 +82,26 @@ comes with Windows 11 and current Windows 10; on a machine without it, the
 installer downloads Microsoft's WebView2 setup program from
 `go.microsoft.com` and runs it, so that install needs a way out to the
 internet. Where there is none, install Microsoft's WebView2 Runtime first.
+
+**A machine with no internet: the offline installer.** There are two
+installers. The standard one is small and, on a machine without WebView2,
+downloads Microsoft's setup program as above. The offline installer carries
+Microsoft's WebView2 Runtime inside it, so setup needs no network at all; it
+is about 130 MB larger. Use it for a site with no way out to the internet, or
+a machine you cannot give one. It is not published with each release: it is
+built on request, on a Windows machine with the prerequisites in
+BUILD_NOTES_WINDOWS.md, with
+
+    pwsh -File scripts/build-windows-local.ps1 -Offline
+
+(add `-Thumbprint <cert>` to sign it, as for the standard build). The result
+is `target\release\bundle\nsis\*-offline-setup.exe`, with its checksum in
+`SHA256SUMS.txt` beside it. A build replaces the installer already in that
+folder, so copy the other one away first. The offline installer installs the
+same application and the same collector sidecar. It carries no updater
+signature: **Check for updates** on such a copy downloads the standard
+installer, and an offline machine is better updated by being given each new
+offline installer by hand.
 The installer also installs the collector sidecar — a private copy of Python with its own libraries — in
 its own folder inside the installation directory. It is used only by
 Corelens, is not put on `PATH`, and is removed with Corelens.

@@ -965,7 +965,7 @@ fn write_file(dir: &Path, run_id: &str, text: &str) -> Result<PathBuf, String> {
 pub(crate) fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_catalog::Catalog>, String> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app)?,
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog"),
+        None => crate::collection::repo_root().map(|r| r.join("resources/catalog")).ok_or("The discovery catalogs are not installed.")?,
     };
     corelens_catalog::load_dir(&dir).map_err(|e| format!("The discovery catalogs could not be read: {e}"))
 }

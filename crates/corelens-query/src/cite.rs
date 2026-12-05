@@ -8,15 +8,16 @@
 //! `ev:<run>/<device>/<seq>/<table>/<h12>`, `h12` being the first 12 hex
 //! digits of the SHA-256 of the row's columns and extra as canonical JSON.
 //! The application resolves handles against its database; these are the
-//! types and the hash it shares with the questions asked here.
+//! types and the hash it shares with the questions asked here, and the
+//! cite and coverage types intent checks carry in their verdicts.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// What a time on a cite means: Corelens's clock when the reply arrived,
 /// or, for a run read from files, when they were imported.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum AtKind {
     Reply,
@@ -43,25 +44,37 @@ impl AtKind {
 }
 
 /// Where one fact came from.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub struct Cite {
     pub run: String,
     /// `live` or `import`, as the run was opened.
     pub run_source: String,
+    /// The device's id in the run.
     pub device: String,
+    /// The device's name as the run knows it, where the cite carries it
+    /// (an intent verdict's cites do; a question's facts name the device
+    /// beside them instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub table: String,
     /// The command as sent; `None` for a fact no command log line stands
     /// behind, and for what Corelens derived.
     pub command: Option<String>,
+    /// The row's line in the device's command log.
     pub seq: Option<i64>,
+    /// When the reply arrived (`reply`) or the files were imported
+    /// (`import`), in ms since the epoch by this computer's clock.
     pub at: Option<i64>,
     pub at_kind: AtKind,
+    /// The row's evidence handle. Empty, and then left out of the JSON,
+    /// only for a row an intent check was handed without its hash.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub handle: String,
 }
 
 /// Why a table holds what it does for one device of one run.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
 pub enum Coverage {
     Collected { rows: i64 },
@@ -214,6 +227,41 @@ mod tests {
         assert_eq!(Coverage::Failed { command: "show lldp neighbors".into(), status: "timeout".into(), error: None }.says(), "`show lldp neighbors` failed (timeout)");
         assert_eq!(Coverage::NotRun { command: Some("show vlan".into()), status: "refused".into(), reason: None }.says(), "not asked: `show vlan` refused by the read-only allowlist");
         assert_eq!(Coverage::NotPlanned.says(), "not collected: no command collects it on this platform");
+    }
+
+    #[test]
+    fn a_cite_and_each_coverage_state_keep_their_json() {
+        let cite = Cite {
+            run: "col-1".into(),
+            run_source: "live".into(),
+            device: "dev-a".into(),
+            table: "arp".into(),
+            command: Some("show ip arp".into()),
+            seq: Some(3),
+            at: Some(1_767_225_600_000),
+            at_kind: AtKind::Reply,
+            name: None,
+            handle: "ev:col-1/dev-a/3/arp/0123456789ab".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&cite).unwrap(),
+            r#"{"run":"col-1","runSource":"live","device":"dev-a","table":"arp","command":"show ip arp","seq":3,"at":1767225600000,"atKind":"reply","handle":"ev:col-1/dev-a/3/arp/0123456789ab"}"#
+        );
+        let bare = Cite { run_source: "import".into(), command: None, seq: None, at: None, at_kind: AtKind::Import, handle: "ev:col-1/dev-a/0/arp/0123456789ab".into(), ..cite };
+        assert_eq!(
+            serde_json::to_string(&bare).unwrap(),
+            r#"{"run":"col-1","runSource":"import","device":"dev-a","table":"arp","command":null,"seq":null,"at":null,"atKind":"import","handle":"ev:col-1/dev-a/0/arp/0123456789ab"}"#
+        );
+        let cases = [
+            (Coverage::Collected { rows: 3 }, r#"{"state":"collected","rows":3}"#),
+            (Coverage::RanEmpty { command: "show ip arp".into(), at: Some(5), at_kind: AtKind::Import }, r#"{"state":"ranEmpty","command":"show ip arp","at":5,"atKind":"import"}"#),
+            (Coverage::Failed { command: "show vlan".into(), status: "timeout".into(), error: None }, r#"{"state":"failed","command":"show vlan","status":"timeout","error":null}"#),
+            (Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some("auth".into()) }, r#"{"state":"notRun","command":null,"status":"deviceFailed","reason":"auth"}"#),
+            (Coverage::NotPlanned, r#"{"state":"notPlanned"}"#),
+        ];
+        for (c, want) in cases {
+            assert_eq!(serde_json::to_string(&c).unwrap(), want);
+        }
     }
 
     #[test]

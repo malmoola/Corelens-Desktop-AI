@@ -613,9 +613,11 @@ pub fn verify(conn: &Connection, chain: &str) -> rusqlite::Result<Verification> 
     let mut q = conn.prepare(
         "SELECT l.chain, l.seq, l.at_ms, l.kind, l.project_id, l.actor, l.body_hash, l.prev_hash, l.hash, b.body, b.erased, b.seq IS NOT NULL
          FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq
-         WHERE l.chain = ?1 AND l.seq >= ?2 ORDER BY l.seq",
+         WHERE l.chain = ?1 ORDER BY l.seq",
     )?;
-    let mut rows = q.query(params![chain, start])?;
+    // Every record of the chain is read, those numbered before its start
+    // too: one there was put back or added, and is reported as altered.
+    let mut rows = q.query(params![chain])?;
     let mut expected = start;
     let mut prev = link;
     // What the anchor says, once its record is read and its body's hash
@@ -1344,6 +1346,39 @@ mod tests {
         c.execute("UPDATE ledger_body SET body = ?1 WHERE chain = 'project:p1' AND seq = 11", params![forged]).unwrap();
         c.execute("DELETE FROM ledger WHERE chain = 'project:p1' AND seq IN (4, 5)", []).unwrap();
         assert_eq!(verify(&c, &p).unwrap().broken, Some(Broken { seq: 11, reason: Break::BodyAltered }));
+    }
+
+    #[test]
+    fn a_record_numbered_before_the_chains_start_breaks_it() {
+        // Numbered 0, before a chain never pruned starts.
+        let c = db();
+        let p = project_chain("p1");
+        fill(&c, &p, 3);
+        drop_triggers(&c);
+        c.execute(
+            "INSERT INTO ledger (chain, seq, at_ms, kind, project_id, actor, body_hash, prev_hash, hash) VALUES (?1, 0, 0, 'x', NULL, 'app', '00', '00', '00')",
+            params![p],
+        )
+        .unwrap();
+        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 0, '{}')", params![p]).unwrap();
+        let v = verify(&c, &p).unwrap();
+        assert_eq!(v.broken, Some(Broken { seq: 0, reason: Break::Altered }), "{v:?}");
+        assert_eq!(v.head, None);
+
+        // Put back into the range a pruning removed.
+        let c = db();
+        fill(&c, &p, 10);
+        prune(&c, &p, 1_006, 5_000, None).unwrap().unwrap();
+        assert!(verify(&c, &p).unwrap().ok());
+        drop_triggers(&c);
+        c.execute(
+            "INSERT INTO ledger (chain, seq, at_ms, kind, project_id, actor, body_hash, prev_hash, hash) VALUES (?1, 3, 0, 'x', NULL, 'app', '00', '00', '00')",
+            params![p],
+        )
+        .unwrap();
+        c.execute("INSERT INTO ledger_body (chain, seq, body) VALUES (?1, 3, '{}')", params![p]).unwrap();
+        let v = verify(&c, &p).unwrap();
+        assert_eq!(v.broken, Some(Broken { seq: 3, reason: Break::Altered }), "{v:?}");
     }
 
     #[test]

@@ -122,16 +122,15 @@ pub fn tool_defs() -> Vec<ToolDef> {
     corelens_mcp::tools::TOOLS.iter().map(|t| ToolDef { name: t.name.into(), description: t.description.into(), schema: (t.schema)() }).collect()
 }
 
-/// `text` cut to `max` characters, the beginning and the end kept.
+/// `text` cut to `max` characters, the beginning and the end kept. Never
+/// cut inside a mark the gate left: a mark either cut would split is left
+/// out whole.
 pub fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
-    let head: String = text.chars().take(max * 6 / 10).collect();
-    let tail: String = {
-        let all: Vec<char> = text.chars().collect();
-        all[all.len() - max * 4 / 10..].iter().collect()
-    };
+    let head = mcp::redact::cut(text, max * 6 / 10);
+    let tail = mcp::redact::cut_tail(text, max * 4 / 10);
     let cut = text.chars().count() - head.chars().count() - tail.chars().count();
     format!("{head}\n[... {cut} characters not sent, to keep the conversation short; ask for a narrower command or a line range to see them ...]\n{tail}")
 }
@@ -571,6 +570,20 @@ mod tests {
         assert!(t.contains("characters not sent"));
         assert!(t.chars().count() < 1300);
         assert_eq!(truncate("short", 1000), "short");
+    }
+
+    #[test]
+    fn a_long_result_is_never_cut_inside_a_mark() {
+        let mark = mcp::redact::MARK;
+        for lead in 590..600 {
+            let text = format!("{}{mark}{}{mark}{}", "a".repeat(lead), "b".repeat(2000), "c".repeat(395));
+            let t = truncate(&text, 1000);
+            let (head, rest) = t.split_once("\n[...").expect("cut");
+            let tail = rest.split_once("...]\n").expect("cut").1;
+            for part in [head, tail] {
+                assert!(!part.replace(mark, "").contains('<') && !part.replace(mark, "").contains('>'), "{lead}: a part of a mark in {part:?}");
+            }
+        }
     }
 
     #[test]

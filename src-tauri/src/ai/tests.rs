@@ -2179,3 +2179,121 @@ async fn a_refused_thinking_block_does_not_end_the_conversation() {
     let events = desk.events.lock().unwrap().clone();
     assert!(events.iter().any(|e| matches!(e, ChatEvent::Text { text } if text == "Answered.")), "{events:?}");
 }
+
+/// A context longer than what is sent, with a secret across the place it
+/// is cut: the vault's login and a key written as Junos XML. Cut first,
+/// the first part of each is no longer what the redaction knows it by and
+/// goes to the provider; the whole context is redacted before the cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_across_the_end_of_a_long_context_never_reaches_the_provider() {
+    let desk = desk().await;
+    let secrets = crate::mcp::vault_secrets(&desk.state);
+    let psk = "fixture-psk-value-0003";
+    let reply = anthropic_replies("run_show_command", json!({}))[1].clone();
+    let (mut leaked, mut sent) = (Vec::new(), Vec::new());
+    for (lead, secret, whole) in [
+        // 490 characters before it: ten of the login's are left at the cut.
+        ("x".repeat(490), PASSWORD, PASSWORD.to_string()),
+        ("y".repeat(500 - "<pre-shared-key>".len() - 11), psk, format!("<pre-shared-key>{psk}</pre-shared-key>")),
+    ] {
+        let context = format!("{lead}{whole} and the rest of what the panel shows about SW1");
+        let fragment: String = secret.chars().take(8).collect();
+        let message = super::question("Why is this tunnel down?", Some(&context), &secrets);
+        let fake = fake_provider("text/event-stream", vec![reply.clone()]).await;
+        let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()), "claude-opus-5-5".into());
+        p.base = fake.base.clone();
+        desk.turn(&p, &message, 15).await.unwrap();
+        let bodies = fake.bodies.lock().unwrap().clone();
+        assert!(!bodies.is_empty());
+        if let Some(b) = bodies.iter().find(|b| b.contains(&fragment)) {
+            leaked.push(format!("{fragment} (of {secret}) in {b}"));
+        }
+        sent.push(message);
+    }
+    assert!(leaked.is_empty(), "a part of a secret reached the provider:\n{}", leaked.join("\n"));
+    for message in sent {
+        // The cut falls inside the mark the secret became, which is left out whole.
+        assert!(message.ends_with("]\nWhy is this tunnel down?") && !message.contains("<removed") && message.chars().count() <= 500 + 40, "{message}");
+    }
+}
+
+/// The cut lands inside a mark the redaction left: the mark is left out
+/// whole rather than sent in part.
+#[test]
+fn a_context_is_never_cut_inside_a_mark() {
+    let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
+    for lead in 480..500 {
+        let context = format!("{}{PASSWORD} more", "z".repeat(lead));
+        let message = super::question("q", Some(&context), &secrets);
+        let about = message.strip_prefix("[About: ").and_then(|m| m.strip_suffix("]\nq")).expect("the context in front");
+        let rest = about.trim_start_matches('z');
+        assert!(rest.is_empty() || rest == redact::MARK || rest.starts_with(redact::MARK), "{lead}: {about:?}");
+        assert!(about.chars().count() <= 500);
+    }
+}
+
+/// The cut lands inside the mark the gate leaves inside XML, which is
+/// escaped so the reply stays XML: that mark is left out whole as well.
+#[test]
+fn a_context_is_never_cut_inside_a_mark_written_inside_xml() {
+    let escaped = "&lt;removed-by-corelens&gt;";
+    let open = "<pre-shared-key>";
+    for lead in 500 - open.len() - escaped.len()..500 - open.len() {
+        let context = format!("{}{open}fixture-psk-value-0007</pre-shared-key> more", "z".repeat(lead));
+        let message = super::question("q", Some(&context), &redact::Secrets::default());
+        let about = message.strip_prefix("[About: ").and_then(|m| m.strip_suffix("]\nq")).expect("the context in front");
+        let rest = about.trim_start_matches('z').strip_prefix(open).unwrap_or("");
+        assert!(rest.is_empty() || rest.starts_with(escaped), "{lead}: {about:?}");
+        assert!(about.chars().count() <= 500);
+    }
+}
+
+/// A remembered secret across the place a failed turn's error is cut for
+/// the log: cut first, its first part is no longer what the log's scrub
+/// knows it by.
+#[test]
+fn a_failed_turn_s_error_cut_for_the_log_never_carries_a_part_of_a_secret() {
+    let secret = "fixture-log-secret-0005";
+    crate::applog::remember_secret(secret);
+    let line = super::turn_failed("anthropic", &format!("{}{secret} and more", "e".repeat(190)));
+    assert!(!crate::applog::scrub(&line).contains("fixture-lo"), "{line}");
+    assert!(line.ends_with(redact::MARK) || !line.contains('<'), "{line}");
+}
+
+/// What Show last request keeps of a streamed answer, with the provider's
+/// key across the place it is cut: the stream is kept past the cut, so the
+/// key is redacted whole before it is cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_answer_kept_for_show_last_request_never_carries_a_part_of_the_key() {
+    let desk = desk().await;
+    let key = "sk-ant-api03-FIXTUREfixtureFIXTUREfixture";
+    let stream = |text: String| {
+        sse(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5 } }),
+        ])
+    };
+    for (pad, back) in [('a', 6), ('a', 2), ('a', 30), ('é', 6)] {
+        let prefix = stream(format!("{key} and more")).find(key).unwrap();
+        let n = (KEPT - back - prefix) / pad.len_utf8();
+        let reply = stream(format!("{}{key} and more", pad.to_string().repeat(n)));
+        let at = reply.find(key).unwrap();
+        assert!(at < KEPT && KEPT < at + key.len(), "the key is across byte {KEPT}");
+        let fake = fake_provider("text/event-stream", vec![reply]).await;
+        let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new(key.into()), "claude-opus-5-5".into());
+        p.base = fake.base.clone();
+        let _ = desk.turn(&p, "Say something long.", 15).await;
+        let url = format!("{}/v1/messages", fake.base);
+        let shown = last_exchange_to(&url).unwrap_or_else(|| panic!("nothing kept for {url}"));
+        let response = shown["response"].as_str().unwrap();
+        let end = &response[response.char_indices().nth_back(80).map_or(0, |(i, _)| i)..];
+        assert!(!response.contains("sk-ant"), "{pad} {back}: a part of the key kept: {end}");
+        assert!(!response.contains('\u{fffd}'), "{pad} {back}: a character split: {end}");
+        if pad == 'a' {
+            assert!(response.ends_with(&format!("(cut at {KEPT} characters)")), "{back}: {end}");
+        }
+    }
+}
