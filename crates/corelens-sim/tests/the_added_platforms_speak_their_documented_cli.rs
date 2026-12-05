@@ -136,8 +136,42 @@ fn icx_pages_at_its_long_marker_blanks_it_and_skip_page_display_stops_it() {
     assert!(typed(&mut c, "show version").ends_with("line 6\r\nSSH@SW-1#"));
 }
 
+// ---------------------------------------------------------------- EXOS
+
+#[test]
+fn exos_counts_commands_in_its_prompt_and_exit_ends_the_session() {
+    let mut c = console(device("extreme_exos", "", &[]));
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("SW-1.1 # "));
+    assert!(typed(&mut c, "disable clipaging").ends_with("SW-1.2 # "));
+    assert!(typed(&mut c, "").ends_with("SW-1.2 # "), "an empty line is not counted");
+    assert!(typed(&mut c, "show version").ends_with("SW-1.3 # "));
+    typed(&mut c, "exit");
+    assert!(c.is_closed());
+}
+
+#[test]
+fn exos_refuses_a_command_it_does_not_have_with_its_own_words() {
+    let mut c = console(device("extreme_exos", "", &[]));
+    let out = typed(&mut c, "display version");
+    assert!(out.contains("%% Invalid input detected at '^' marker."), "{out:?}");
+}
+
+#[test]
+fn exos_pages_at_its_press_space_prompt_blanks_it_and_disable_clipaging_stops_it() {
+    let d = device("extreme_exos", ", page_lines: 3", &[("show-version", lines(6))]);
+    let mut c = console(Arc::clone(&d));
+    let marker = "Press <SPACE> to continue or <Q> to quit:";
+    assert!(typed(&mut c, "show version").ends_with(&format!("line 3\r\n{marker}")));
+    let next = String::from_utf8_lossy(&c.input(b" ")).into_owned();
+    assert!(next.starts_with(&format!("\r{}\rline 4", " ".repeat(marker.len()))), "{next:?}");
+    let mut c = console(d);
+    assert_eq!(typed(&mut c, "disable clipaging"), "disable clipaging\r\nSW-1.2 # ");
+    assert_eq!(typed(&mut c, "disable cli prompting"), "disable cli prompting\r\nSW-1.3 # ");
+    assert!(typed(&mut c, "show version").ends_with("line 6\r\nSW-1.4 # "));
+}
+
 /// Each added platform by its catalog's name.
-const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx)];
+const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp), ("ruckus_icx", Platform::RuckusIcx), ("extreme_exos", Platform::ExtremeExos)];
 
 #[test]
 fn the_added_platforms_are_named_as_their_catalogs() {

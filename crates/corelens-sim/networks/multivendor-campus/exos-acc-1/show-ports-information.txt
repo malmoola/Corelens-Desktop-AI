@@ -1,0 +1,11 @@
+Port      Flags               Link      ELSM Link Num Num  Num   Jumbo QOS     Load
+                              State     /OAM UPS  STP VLAN Proto Size  profile Master
+=====================================================================================
+1         Em------e--fMB---x- active    - / -  1    1    1   1   9216  none
+2         Em------e--fMB---x- ready     - / -  0    1    1   1   9216  none
+13        Em------e--fMB---x- active    - / -  1    1    1   1   9216  none
+24        Dm------e--fMB---x- ready     - / -  0    1    1   1   9216  none
+25        Emj-----e--fMB---x- active    - / -  1    1    3   1   9216  none
+=====================================================================================
+> indicates Port Display Name truncated past 8 characters
+Link State: A-Active, R-Ready, NP-Port Not Present, L-Loopback

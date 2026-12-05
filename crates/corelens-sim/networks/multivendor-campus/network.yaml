@@ -25,6 +25,8 @@ description: A campus of switches from six vendors around an HPE Comware core - 
 #   ICX-ACC-1      Ruckus ICX7150-24P (FastIron 08.0.95); ve99 10.255.62.4, default route to
 #                  10.255.62.1; staff ports 1/1/1-12 (VLAN 10), phones 1/1/13-20 (VLAN 20);
 #                  logs in to user EXEC and takes the enable password
+#   EXOS-ACC-1     Extreme X440G2-24p-10G4 (ExtremeXOS 31.7); VLAN MGMT 10.255.62.5, default
+#                  route to 10.255.62.1; staff ports 1-12 (VLAN 10), phones 13-20 (VLAN 20)
 #   The devices answer on 127.62.1.x; their management addresses are 10.255.62.x.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
@@ -33,3 +35,4 @@ devices:
   - {name: CW-ACC-1, address: 127.62.1.2, mgmt: 10.255.62.2, platform: hpe_comware}
   - {name: HW-AGG-1, address: 127.62.1.3, mgmt: 10.255.62.3, platform: huawei_vrp}
   - {name: ICX-ACC-1, address: 127.62.1.4, mgmt: 10.255.62.4, platform: ruckus_icx, privileged: false}
+  - {name: EXOS-ACC-1, address: 127.62.1.5, mgmt: 10.255.62.5, platform: extreme_exos}

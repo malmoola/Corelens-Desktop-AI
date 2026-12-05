@@ -317,6 +317,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         AristaEos => "arista_eos",
         Junos => "juniper_junos",
         HpeComware => "hpe_comware",
+        ExtremeExos => "extreme_exos",
         RuckusIcx => "ruckus_icx",
         HuaweiVrp => "huawei_vrp",
     }
@@ -626,7 +627,7 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-quiet", 6, 4, 4, 0, 1, 5),
         ("chain-quiet", 4, 3, 3, 0, 0, 4),
         ("campus-flood", 5, 1, 1, 0, 2, 0),
-        ("multivendor-campus", 4, 4, 4, 0, 0, 4),
+        ("multivendor-campus", 5, 5, 5, 0, 0, 5),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "multivendor-campus"] {

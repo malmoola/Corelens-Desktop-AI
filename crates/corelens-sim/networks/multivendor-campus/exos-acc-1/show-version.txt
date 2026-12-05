@@ -1,0 +1,8 @@
+Switch      : 800616-00-05 FAKE62050001 Rev 5.0 BootROM: 2.0.1.7    IMG: 31.7.1.4
+PSU-1       : Internal PSU 800616-00-05 FAKE62050002
+
+Image   : ExtremeXOS version 31.7.1.4 by release-manager
+          on Wed Jan 10 07:22:05 EST 2024
+BootROM : Default 2.0.1.7     Alternate 2.0.1.7
+Diagnostics : 5.10
+Certified Version : EXOS Linux  4.14.200, FIPS fips-ecp-2.0.16
