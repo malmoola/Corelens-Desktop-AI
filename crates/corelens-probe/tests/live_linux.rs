@@ -59,17 +59,21 @@ async fn documentation_range_icmp_really_fails() {
 /// process is spawned, and the marker file is never created.
 #[tokio::test]
 async fn injection_target_is_rejected_and_touches_nothing() {
-    let marker = std::path::Path::new("/tmp/corelens_pwned_marker");
-    let _ = std::fs::remove_file(marker);
+    // A folder of this run's own, so another run of this test on the same
+    // machine can neither leave the marker nor take it away.
+    let dir = tempfile::tempdir().expect("a folder of its own");
+    let marker = dir.path().join("corelens_pwned_marker");
+    let m = marker.display();
 
     for hostile in [
-        "10.0.0.1 && touch /tmp/corelens_pwned_marker",
-        "10.0.0.1; touch /tmp/corelens_pwned_marker",
-        "10.0.0.1 | touch /tmp/corelens_pwned_marker",
-        "$(touch /tmp/corelens_pwned_marker)",
-        "`touch /tmp/corelens_pwned_marker`",
-        "-c1 127.0.0.1",
+        format!("10.0.0.1 && touch {m}"),
+        format!("10.0.0.1; touch {m}"),
+        format!("10.0.0.1 | touch {m}"),
+        format!("$(touch {m})"),
+        format!("`touch {m}`"),
+        "-c1 127.0.0.1".to_string(),
     ] {
+        let hostile = hostile.as_str();
         let r = run_once(&probe("evil", hostile, ProbeKind::Icmp)).await;
         println!("{hostile:?} -> {:?} :: {}", r.outcome, r.summary);
         assert_eq!(
@@ -157,7 +161,7 @@ async fn engine_reaches_healthy_and_down_against_the_real_stack() {
 /// no ping process outlives it.
 #[tokio::test]
 async fn stop_kills_the_session_and_leaves_no_children() {
-    let (engine, _rx) = Engine::new(20);
+    let (engine, mut rx) = Engine::new(20);
     engine
         .start(
             "session-2".into(),
@@ -167,7 +171,9 @@ async fn stop_kills_the_session_and_leaves_no_children() {
         .await
         .expect("engine start");
 
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Until the probe has been run at least once: a sample from it is the
+    // proof that it was scheduled.
+    sample_from(&mut rx, "a", 0).await;
     assert_eq!(engine.session_state().await, SessionState::Running);
     // Guard against a vacuous pass: if the probe was never scheduled, the
     // post-stop "snapshot is empty" assertion below would succeed for the
@@ -195,14 +201,76 @@ async fn stop_kills_the_session_and_leaves_no_children() {
     }
 
     // Give any orphaned child a moment to surface, then check for ours.
+    // Ours only: other programs on this machine, another run of this test
+    // among them, ping loopback too.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let out = std::process::Command::new("pgrep")
-        .args(["-f", "ping -c 1 -W 1 127.0.0.1"])
-        .output();
-    if let Ok(o) = out {
-        let pids = String::from_utf8_lossy(&o.stdout);
-        let pids: Vec<_> = pids.split_whitespace().collect();
-        assert!(pids.is_empty(), "ping processes survived stop(): {pids:?}");
+    let pids = ping_children(false);
+    assert!(pids.is_empty(), "ping processes survived stop(): {pids:?}");
+}
+
+/// The next sample from `probe_id` whose attempt started after `after_ms`
+/// (milliseconds since the epoch). Fails, rather than hangs, if none comes.
+async fn sample_from(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
+    probe_id: &str,
+    after_ms: i64,
+) -> corelens_probe::types::ProbeResult {
+    let wait = async {
+        loop {
+            match rx.recv().await {
+                Some(EngineEvent::Sample { result, .. }) if result.probe_id == probe_id && result.timestamp_ms > after_ms => {
+                    return result;
+                }
+                Some(_) => {}
+                None => panic!("the engine went away before {probe_id} was sampled"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), wait)
+        .await
+        .unwrap_or_else(|_| panic!("no sample from {probe_id} in two minutes"))
+}
+
+/// This process's `ping` children, by pid: the running ones, or the defunct
+/// ones waiting to be reaped. Read from /proc, so only ours are counted.
+fn ping_children(defunct: bool) -> Vec<u32> {
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        // "pid (comm) state ppid ...": comm can hold spaces and brackets.
+        let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+        let comm = head.split_once('(').map(|(_, c)| c).unwrap_or("");
+        let mut fields = rest.split_whitespace();
+        let state = fields.next().unwrap_or("");
+        let ppid: u32 = fields.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        if ppid == me && comm == "ping" && (state == "Z") == defunct {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+/// Until this process has a running `ping` child that is not one of
+/// `before`. Linux lists them in /proc; elsewhere nothing here counts
+/// children, and a short while stands in for the spawn.
+async fn started_a_ping(before: Vec<u32>) {
+    if cfg!(target_os = "linux") {
+        eventually("the probe never started its ping", || ping_children(false).iter().any(|p| !before.contains(p))).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+/// Waits until `done` holds, polling; fails with `what` if it has not in two
+/// minutes. The limit is only there so a test that would hang fails instead.
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -255,6 +323,7 @@ async fn dropping_a_probe_future_leaves_no_zombie() {
         // A target that never answers, so the child is still running when the
         // future is dropped.
         let cfg = probe("drop", &format!("192.0.2.{}", 20 + i), ProbeKind::Icmp);
+        let running = ping_children(false);
         let fut = run_once(&cfg);
         tokio::pin!(fut);
         tokio::select! {
@@ -267,18 +336,18 @@ async fn dropping_a_probe_future_leaves_no_zombie() {
                 eprintln!("skipped: a ping to 192.0.2.{} returns at once on this machine, so there is no running probe to drop", 20 + i);
                 return;
             }
-            _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+            // Dropped once its child is running, which is the case under
+            // test, rather than after a guess at how long a spawn takes.
+            _ = started_a_ping(running) => {}
         }
         // `fut` goes out of scope here, which is the cancellation path under
         // test. (An explicit drop() would be a no-op: tokio::pin! rebinds the
         // name to a Pin<&mut Fut>, and dropping a reference drops nothing.)
     }
 
-    // Let any reaper task run.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-
-    let z = zombie_pings();
-    assert_eq!(z, 0, "{z} ping zombie(s) survived a dropped probe future");
+    // Every dropped child is reaped: polled for, since how soon the reaper
+    // runs is the machine's business. One left defunct stays so, and fails.
+    eventually("ping zombie(s) survived a dropped probe future", || zombie_pings() == 0).await;
 }
 
 /// Counts this process's defunct children.
@@ -335,16 +404,11 @@ async fn a_timed_out_probe_leaves_no_zombie() {
         assert!(!result.outcome.is_success(), "192.0.2.1 must not answer");
     }
 
-    // Long enough that a lazy reap would have had every chance, and with
-    // nothing else spawning — which is the condition that exposes it.
-    tokio::time::sleep(Duration::from_secs(3)).await;
-
-    let after = zombie_children();
-    assert_eq!(
-        after, before,
-        "left {} defunct child process(es) behind",
-        after.saturating_sub(before)
-    );
+    // Every child reaped, with nothing else spawning — the condition that
+    // exposes a lazy reap. Polled for rather than given a fixed while: how
+    // soon the reaper runs is the machine's business; one never reaped
+    // stays defunct, and fails.
+    eventually("a timed-out probe left a defunct child process behind", || zombie_children() == before).await;
 }
 
 /// The same, for a probe cancelled part-way rather than timing out — and with
@@ -356,20 +420,19 @@ async fn a_cancelled_probe_leaves_no_zombie() {
 
     for i in 0..4 {
         let id = format!("c{i}");
+        let running = ping_children(false);
         let fut = probe_icmp(&id, "192.0.2.2", 4_000, 0);
         tokio::pin!(fut);
-        // Poll it far enough to spawn the child, then abandon it.
-        let _ = tokio::time::timeout(Duration::from_millis(120), &mut fut).await;
+        // Poll it until its child is running, then abandon it. Where the
+        // machine has no route at all the ping ends at once, and there is
+        // nothing running to abandon.
+        tokio::select! {
+            _ = &mut fut => {}
+            _ = started_a_ping(running) => {}
+        }
     }
 
-    tokio::time::sleep(Duration::from_secs(3)).await;
-
-    let after = zombie_children();
-    assert_eq!(
-        after, before,
-        "left {} defunct child process(es) behind",
-        after.saturating_sub(before)
-    );
+    eventually("a cancelled probe left a defunct child process behind", || zombie_children() == before).await;
 }
 
 /// A probe added while the session runs starts producing samples
@@ -395,37 +458,35 @@ async fn a_probe_added_mid_session_starts_probing() {
     assert_eq!(count, 2, "the session now watches both");
 
     // Samples for the joiner must arrive without any restart.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut joined = false;
-    while Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
-            Ok(Some(EngineEvent::Sample { result, .. })) if result.probe_id == "second" => {
-                joined = true;
-                break;
-            }
-            Ok(Some(_)) => {}
-            _ => break,
-        }
-    }
-    assert!(joined, "the added probe never produced a sample");
+    sample_from(&mut rx, "second", 0).await;
 
-    // And a removed one stops: drop the first, drain briefly, then require
-    // silence from it.
+    // And a removed one stops. An attempt already under way when it was
+    // removed may still report; one started after the removal may not.
+    // Watched across three more rounds of the probe that stayed, so the
+    // engine is seen to go on running while the removed one keeps quiet.
     engine.update(vec![second]).await.expect("update 2");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    while tokio::time::timeout(Duration::from_millis(50), rx.recv()).await.is_ok() {}
-    let mut late_first = false;
-    let quiet_until = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < quiet_until {
-        if let Ok(Some(EngineEvent::Sample { result, .. })) =
-            tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
-        {
-            if result.probe_id == "first" {
-                late_first = true;
+    let removed_at = corelens_probe::engine::now_ms();
+    let mut rounds = 0;
+    let watch = async {
+        while rounds < 3 {
+            match rx.recv().await {
+                Some(EngineEvent::Sample { result, .. }) => {
+                    assert!(
+                        !(result.probe_id == "first" && result.timestamp_ms > removed_at),
+                        "a removed probe kept producing samples"
+                    );
+                    if result.probe_id == "second" && result.timestamp_ms > removed_at {
+                        rounds += 1;
+                    }
+                }
+                Some(_) => {}
+                None => panic!("the engine went away"),
             }
         }
-    }
-    assert!(!late_first, "a removed probe kept producing samples");
+    };
+    tokio::time::timeout(Duration::from_secs(120), watch)
+        .await
+        .expect("the probe that stayed was not sampled three times in two minutes");
 
     engine.stop().await;
 }
