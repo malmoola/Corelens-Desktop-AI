@@ -56,6 +56,15 @@
 //! fills it. UDP has no acknowledgement at all: a record sent while nothing
 //! listens is lost, and the setting says so.
 //!
+//! **Local only keeps it here.** Forwarding sends the ledger off this
+//! computer, so it is refused while local only is on, for this computer or
+//! for the project's workspace: it cannot be turned on, and forwarding
+//! already on sends nothing more once local only is turned on or the
+//! project is moved into a local-only workspace. Both are read again just
+//! before each record is written. The records wait in the ledger, as they
+//! do while the server cannot be reached, and the reason is kept for the
+//! page.
+//!
 //! **TLS verifies the server.** Its certificate is checked against the
 //! system's trusted certificates, plus the CA certificate the person may
 //! paste for a private CA, and against the host name typed. There is no
@@ -367,6 +376,18 @@ pub fn forget(conn: &Connection, project_id: &str) -> rusqlite::Result<()> {
 /// The rows of projects that are gone.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute("DELETE FROM syslog_forward WHERE project_id NOT IN (SELECT id FROM projects)", [])
+}
+
+/// Why nothing is forwarded while local only is on.
+pub const LOCAL_ONLY_REFUSAL: &str = "Local only is on for this project's workspace or this computer: the ledger is not forwarded off this computer. Turn local only off to forward it.";
+
+/// Whether local only holds for a project: this computer's switch or its
+/// workspace's. A switch or workspace that cannot be read counts as on.
+fn local_only(conn: &Connection, project_id: &str) -> bool {
+    match crate::workspaces::workspace_of(conn, project_id) {
+        Ok(workspace) => crate::ai::local_only_in(conn, workspace.as_deref()).on(),
+        Err(_) => true,
+    }
 }
 
 fn enabled_projects(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
@@ -686,14 +707,18 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
     let chain = ledger::project_chain(project_id);
     let mut sent = 0;
     while sent < BATCH {
-        let c = {
+        let (c, kept_here) = {
             let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
-            config(&conn, project_id).map_err(db_err)?.filter(|c| c.enabled)
+            (config(&conn, project_id).map_err(db_err)?.filter(|c| c.enabled), local_only(&conn, project_id))
         };
         let Some(c) = c else {
             links.0.remove(project_id);
             return Ok(sent);
         };
+        if kept_here {
+            links.0.remove(project_id);
+            return Err(failed(state, project_id, c.generation, LOCAL_ONLY_REFUSAL));
+        }
         if let Some(open) = links.0.get_mut(project_id) {
             let health = if open.generation == c.generation { open.link.health() } else { Health::Closed };
             if health != Health::Open {
@@ -722,6 +747,11 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
         // is honoured.
         let record = {
             let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+            if local_only(&conn, project_id) {
+                drop(conn);
+                links.0.remove(project_id);
+                return Err(failed(state, project_id, c.generation, LOCAL_ONLY_REFUSAL));
+            }
             match config(&conn, project_id).map_err(db_err)? {
                 Some(now) if now.enabled && now.generation == c.generation && now.sent_seq == c.sent_seq => next_record(&conn, &chain, c.sent_seq).map_err(db_err)?,
                 _ => None,
@@ -856,6 +886,9 @@ pub fn set(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>
             let conn = state.db.lock().map_err(db_err)?;
             if crate::db::load_project(&conn, project_id).map_err(db_err)?.is_none() {
                 return Err("That project no longer exists.".into());
+            }
+            if local_only(&conn, project_id) {
+                return Err(LOCAL_ONLY_REFUSAL.into());
             }
             turn_on(&conn, project_id, &to, super::now_ms())?
         };
