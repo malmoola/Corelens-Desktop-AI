@@ -16,16 +16,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use corelens_path::firewall::{self, Kind};
-use corelens_path::model::{items, Box_, Prefix};
+use corelens_path::model::{items, object_class, Box_, ObjectClass, Prefix};
 use corelens_topology::ifname::key;
 use corelens_topology::{DeviceIn, Row};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The vendors whose policy is read. PAN-OS rules are read now; their
-/// address and service objects arrive with the PAN-OS object reader, and
-/// until then a rule naming one lists it as unresolved.
+/// The vendors whose policy is read. A PAN-OS run that did not read the
+/// running configuration has no address or service objects, and a rule
+/// naming one then lists it as unresolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Vendor {
@@ -70,7 +70,7 @@ impl Vendor {
 /// command as sent and its line in the command log, when its reply
 /// arrived, and the row's hash. With the run's id these make the row's
 /// evidence handle ([`Cite::handle`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cite {
     /// The device's id in the run.
@@ -407,11 +407,22 @@ impl Nat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Address,
     Service,
+}
+
+impl ObjectKind {
+    /// The kind of object a path-model class stands for.
+    pub fn of(class: ObjectClass) -> ObjectKind {
+        if class == ObjectClass::Service {
+            ObjectKind::Service
+        } else {
+            ObjectKind::Address
+        }
+    }
 }
 
 /// An address or service object, or a group, as defined on the device.
@@ -487,13 +498,20 @@ pub struct PolicySet {
     pub os: Option<String>,
     pub rules: Vec<Rule>,
     pub nat: Vec<Nat>,
-    pub objects: BTreeMap<String, Object>,
+    /// By kind and name: an address and a service may share a name.
+    #[serde(serialize_with = "objects_as_list")]
+    pub objects: BTreeMap<(ObjectKind, String), Object>,
     pub zones: Vec<Zone>,
     pub bindings: Vec<Binding>,
     pub implicit: Vec<Implicit>,
     /// `fw_policy` rows not read as rules: an FTD's compiled list beside
     /// the FMC's rules.
     pub skipped: Vec<Skipped>,
+}
+
+/// The objects as a list: each carries its own name and kind.
+fn objects_as_list<S: serde::Serializer>(objects: &BTreeMap<(ObjectKind, String), Object>, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(objects.values())
 }
 
 /// Every device of a run that holds a firewall policy, or is a firewall
@@ -551,8 +569,9 @@ impl PolicySet {
     fn read_objects(&mut self, d: &DeviceIn, b: &Box_) {
         for r in d.rows("fw_object") {
             let Some(name) = col(r, "name") else { continue };
-            let kind = if r.command.contains("service") { ObjectKind::Service } else { ObjectKind::Address };
-            let o = self.objects.entry(name.clone()).or_insert_with(|| Object { name: name.clone(), kind, members: b.objects.get(&name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
+            let class = object_class(r);
+            let kind = ObjectKind::of(class);
+            let o = self.objects.entry((kind, name.clone())).or_insert_with(|| Object { name: name.clone(), kind, members: b.object(class, &name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
             if let Some(f) = col(r, "fqdn") {
                 o.fqdn = Some(f);
             }
@@ -568,6 +587,11 @@ impl PolicySet {
             let security = extra_word(r, "security").and_then(|v| v.parse::<u8>().ok());
             self.zones.push(Zone { name, interfaces, security, cite: Cite::of(&d.device_id, "fw_zone", r) });
         }
+    }
+
+    /// The object of this kind and name, as defined on the device.
+    pub fn object(&self, kind: ObjectKind, name: &str) -> Option<&Object> {
+        self.objects.get(&(kind, name.to_string()))
     }
 
     /// The interfaces a zone (or an interface named as one) holds.
@@ -733,11 +757,11 @@ impl PolicySet {
     /// An address item: literals as they are, names through the objects.
     fn addr_ref(&self, item: &str, b: &Box_) -> AddrRef {
         let item = item.trim();
-        let named = b.objects.contains_key(item) || (literal_addr(item).is_none() && !item.starts_with("isdb:") && !item.starts_with("mac:"));
+        let named = b.object(ObjectClass::Address, item).is_some() || (literal_addr(item).is_none() && !item.starts_with("isdb:") && !item.starts_with("mac:"));
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
-        self.walk(item, b, 0, &mut |leaf, defined| {
-            if let Some(f) = self.objects.get(leaf).and_then(|o| o.fqdn.clone()) {
+        self.walk(item, ObjectClass::Address, b, 0, &mut |leaf, defined| {
+            if let Some(f) = self.object(ObjectKind::Address, leaf).and_then(|o| o.fqdn.clone()) {
                 resolved.push(Addr::Fqdn { name: f });
                 return;
             }
@@ -763,10 +787,10 @@ impl PolicySet {
     fn svc_ref(&self, item: &str, b: &Box_) -> SvcRef {
         let item = item.trim();
         let kind = self.vendor.kind();
-        let named = b.objects.contains_key(item) || firewall::predefined(kind, item).is_some() || (literal_svc(item).is_none() && !firewall::is_any(item));
+        let named = b.object(ObjectClass::Service, item).is_some() || firewall::predefined(kind, item).is_some() || (literal_svc(item).is_none() && !firewall::is_any(item));
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
-        self.walk(item, b, 0, &mut |leaf, defined| {
+        self.walk(item, ObjectClass::Service, b, 0, &mut |leaf, defined| {
             if defined {
                 push_unique(&mut unresolved, leaf.to_string());
                 return;
@@ -799,14 +823,14 @@ impl PolicySet {
 
     /// Each leaf an item stands for, through the objects: `defined` is
     /// true for an object the tables define with nothing in it.
-    fn walk(&self, item: &str, b: &Box_, depth: usize, f: &mut dyn FnMut(&str, bool)) {
-        match b.objects.get(item) {
+    fn walk(&self, item: &str, class: ObjectClass, b: &Box_, depth: usize, f: &mut dyn FnMut(&str, bool)) {
+        match b.object(class, item) {
             Some(members) if depth < 8 && !members.is_empty() => {
                 for m in members {
-                    self.walk(m.trim(), b, depth + 1, f);
+                    self.walk(m.trim(), class, b, depth + 1, f);
                 }
             }
-            Some(_) => f(item, self.objects.get(item).map(|o| o.fqdn.is_none()).unwrap_or(true)),
+            Some(_) => f(item, self.object(ObjectKind::of(class), item).map(|o| o.fqdn.is_none()).unwrap_or(true)),
             None => f(item, false),
         }
     }
@@ -902,6 +926,9 @@ impl PolicySet {
                 NatKind::Other(ty.clone())
             };
             let addr = |v: Option<String>| v.map(|v| self.addr_ref(&v, b));
+            // Translated to the egress interface's address: the interface's
+            // name, which no address object defines.
+            let trans_src = if kind == NatKind::Interface { None } else { trans_src };
             let name = extra_word(r, "name").or_else(|| col(r, "seq"));
             let (real_if, mapped_if) = match kind {
                 // A VIP's interface is where the mapped address arrives.
@@ -1012,6 +1039,17 @@ impl PolicySet {
 /// An ASA NAT rule's section, number, and real and mapped interfaces.
 type AsaNatKey = (Option<String>, Option<String>, Option<String>, Option<String>);
 
+/// Whether an object row defines a service or an address: by its `kind`
+/// (`service` or `service-group`, against `address` or `address-group`)
+/// where the reader gave one, as the PAN-OS reader does for every object
+/// of its one `show config running`; otherwise by the command that listed
+/// it, as the ASA's and FortiOS's object commands name what they list.
+/// The path model decides it, so both read an object as the same kind.
+#[cfg(test)]
+fn object_kind(r: &Row) -> ObjectKind {
+    ObjectKind::of(object_class(r))
+}
+
 /// FortiOS internet-service entries used in place of addresses.
 fn internet_service(r: &Row, field: &str) -> Option<Vec<String>> {
     let on = r.extra.get(field).and_then(Value::as_str).map(|v| v.trim().eq_ignore_ascii_case("enable")).unwrap_or(false);
@@ -1108,6 +1146,22 @@ mod tests {
         assert_eq!(literal_svc("ip"), Some(Svc::Any));
         assert!(matches!(literal_svc("443"), Some(Svc::Other { .. })));
         assert_eq!(dotted("10.50.0.0/16"), Some(("10.50.0.0".into(), "255.255.0.0".into())));
+    }
+
+    /// A PAN-OS object row comes from `show config running`, whose name
+    /// says nothing of services: its `kind` says which it is.
+    #[test]
+    fn an_object_s_kind_decides_before_its_command() {
+        let pan = |kind: &str| row("show_config_running", &[("name", "X"), ("kind", kind)], Value::Null);
+        assert_eq!(object_kind(&pan("service")), ObjectKind::Service);
+        assert_eq!(object_kind(&pan("service-group")), ObjectKind::Service);
+        assert_eq!(object_kind(&pan("address")), ObjectKind::Address);
+        assert_eq!(object_kind(&pan("address-group")), ObjectKind::Address);
+        // A row with no kind: the command that listed it.
+        assert_eq!(object_kind(&row("show_running_config_object_service", &[("name", "X")], Value::Null)), ObjectKind::Service);
+        assert_eq!(object_kind(&row("show_running_config_object_network", &[("name", "X")], Value::Null)), ObjectKind::Address);
+        // A kind wins over a command that happens to say service.
+        assert_eq!(object_kind(&row("show_service_objects", &[("name", "X"), ("kind", "address")], Value::Null)), ObjectKind::Address);
     }
 
     /// A group whose member the tables do not define: the rest resolves,

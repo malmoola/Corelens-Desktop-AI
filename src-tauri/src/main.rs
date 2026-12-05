@@ -35,7 +35,9 @@ mod cite;
 mod timetravel;
 mod intent;
 mod whatif;
+mod migrate;
 mod asbuilt;
+mod incident;
 mod query;
 mod terminal;
 mod vault_commands;
@@ -618,11 +620,16 @@ fn main() {
             timetravel::run_mark_set,
             timetravel::run_timeline,
             whatif::whatif_failure,
+            whatif::whatif_change,
+            migrate::migrate_sources,
+            migrate::migrate_translate,
             asbuilt::asbuilt_data,
             intent::intent_evaluate,
             intent::intent_drafts,
             intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
+            incident::incident_report,
+            incident::incident_summary,
             query::query_run,
             discovery::cancel_crawl,
             discovery::ping_from_device,

@@ -74,6 +74,79 @@ pub struct VisioShape {
     /// `images`; empty for its type's glyph.
     #[serde(default)]
     pub image: String,
+    /// How its name is written, where it is styled; the drawing's own
+    /// default otherwise. The lines under the name keep the default.
+    #[serde(default)]
+    pub font: Option<VisioFont>,
+}
+
+/// How a name or a note's text is written.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisioFont {
+    /// One of `FACES`; any other name is left to the drawing's default.
+    #[serde(default)]
+    pub face: String,
+    /// In diagram pixels; 0 is the default size.
+    #[serde(default)]
+    pub size: f64,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    /// `#rrggbb`; anything else is left to the default.
+    #[serde(default)]
+    pub color: String,
+}
+
+/// The faces a label can be given, as Visio names them, with each one's
+/// PANOSE number for the document's face table. The same short list the
+/// application offers, each a face every Windows and Mac machine has.
+const FACES: [(&str, &str); 3] = [
+    ("Arial", "2 11 6 4 2 2 2 2 2 4"),
+    ("Times New Roman", "2 2 6 3 5 4 5 2 3 4"),
+    ("Consolas", "2 11 6 9 2 2 4 3 2 4"),
+];
+
+/// A Character section's row for a font: only what it sets, so the rest
+/// comes from the style sheet. Empty when it sets nothing.
+fn character_row(ix: usize, f: &VisioFont) -> String {
+    let mut cells = String::new();
+    if let Some((face, _)) = FACES.iter().find(|(name, _)| *name == f.face) {
+        let _ = writeln!(cells, r#"          <Cell N="Font" V="{}"/>"#, esc_attr(face));
+    }
+    if let Some(c) = colour(&f.color) {
+        let _ = writeln!(cells, r#"          <Cell N="Color" V="{c}"/>"#);
+    }
+    let style = u8::from(f.bold) | (u8::from(f.italic) << 1);
+    if style != 0 {
+        let _ = writeln!(cells, r#"          <Cell N="Style" V="{style}"/>"#);
+    }
+    if f.size.is_finite() && f.size > 0.0 {
+        let size = f.size.clamp(4.0, 96.0);
+        let _ = writeln!(cells, r#"          <Cell N="Size" V="{}" U="PT"/>"#, frac(inches(size)));
+    }
+    if cells.is_empty() {
+        return String::new();
+    }
+    format!("        <Row IX=\"{ix}\">\n{cells}        </Row>\n")
+}
+
+/// The Character section and the text for a shape whose first line is
+/// written in `font` and the rest, if any, in the default. Without a font,
+/// or with one that sets nothing, the text is written as it always was.
+fn styled_text(font: Option<&VisioFont>, lines: &[&str]) -> (String, String) {
+    let plain = esc(&lines.join("\n"));
+    let Some(row) = font.map(|f| character_row(0, f)).filter(|r| !r.is_empty()) else {
+        return (String::new(), plain);
+    };
+    if lines.len() <= 1 {
+        return (format!("      <Section N=\"Character\">\n{row}      </Section>\n"), plain);
+    }
+    // The rest in a row of its own that sets nothing, which is the default.
+    let section = format!("      <Section N=\"Character\">\n{row}        <Row IX=\"1\">\n        </Row>\n      </Section>\n");
+    let text = format!("<cp IX=\"0\"/>{}\n<cp IX=\"1\"/>{}", esc(lines[0]), esc(&lines[1..].join("\n")));
+    (section, text)
 }
 
 /// A device type's glyph, as SVG. Sent once for each type drawn with one.
@@ -143,6 +216,12 @@ pub struct VisioLink {
     pub double: bool,
     #[serde(default)]
     pub data: Vec<VisioDatum>,
+    /// How the label is written, where it is styled.
+    #[serde(default)]
+    pub label_font: Option<VisioFont>,
+    /// How the ports are written, where they are styled.
+    #[serde(default)]
+    pub port_font: Option<VisioFont>,
 }
 
 /// A labelled area drawn behind the devices.
@@ -169,6 +248,9 @@ pub struct VisioNote {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// How its text is written; the drawing's default otherwise.
+    #[serde(default)]
+    pub font: Option<VisioFont>,
 }
 
 /// One page of the drawing.
@@ -432,6 +514,10 @@ fn document_rels() -> String {
 /// names a style the document does not hold is one of the things Visio
 /// repairs.
 fn document_xml() -> String {
+    let faces: String = FACES
+        .iter()
+        .map(|(name, panose)| format!("    <FaceName NameU=\"{name}\" Panose=\"{panose}\"/>\n"))
+        .collect();
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <VisioDocument xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
   <DocumentSettings TopPage="0" DefaultTextStyle="0" DefaultLineStyle="0" DefaultFillStyle="0" DefaultGuideStyle="0">
@@ -446,7 +532,7 @@ fn document_xml() -> String {
   </DocumentSettings>
   <FaceNames>
     <FaceName NameU="Calibri" UnicodeRanges="-469750017 -1040178053 9 0" CharSets="536871423 0" Panose="2 15 5 2 2 2 4 3 2 4" Flags="357"/>
-  </FaceNames>
+{faces}  </FaceNames>
   <StyleSheets>
     <StyleSheet ID="0" NameU="No Style" IsCustomNameU="1" Name="No Style" IsCustomName="1">
       <Cell N="EnableLineProps" V="1"/>
@@ -515,7 +601,7 @@ fn document_xml() -> String {
     </StyleSheet>
   </StyleSheets>
 </VisioDocument>"#
-        .to_string()
+        .replace("{faces}", &faces)
 }
 
 fn pages_rels(pages: usize) -> String {
@@ -1231,10 +1317,40 @@ fn facing_side(b: &Placed, toward: (f64, f64), avoid: Option<usize>) -> usize {
         .unwrap_or(0)
 }
 
-fn link_text(l: &VisioLink) -> String {
+/// The ports line and the label, each with the font it is written in;
+/// only those with text.
+fn link_runs(l: &VisioLink) -> Vec<(String, Option<&VisioFont>)> {
     let (a, b) = (l.source_port.trim(), l.target_port.trim());
     let ports = if a.is_empty() && b.is_empty() { String::new() } else { format!("{a} <> {b}").trim().to_string() };
-    [ports.as_str(), l.label.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n")
+    [(ports, l.port_font.as_ref()), (l.label.clone(), l.label_font.as_ref())].into_iter().filter(|(t, _)| !t.is_empty()).collect()
+}
+
+fn link_text(l: &VisioLink) -> String {
+    link_runs(l).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n")
+}
+
+/// The Character section and the text for a link: the ports and the label
+/// each in its own style. Without a style that sets anything the text is
+/// written as it always was; with one run it needs no marks in the text.
+fn link_styled_text(l: &VisioLink) -> (String, String) {
+    let runs = link_runs(l);
+    let rows: Vec<String> = runs.iter().enumerate().map(|(ix, (_, f))| f.map(|f| character_row(ix, f)).unwrap_or_default()).collect();
+    let plain = esc(&runs.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("\n"));
+    if rows.iter().all(String::is_empty) {
+        return (String::new(), plain);
+    }
+    // A run that sets nothing still has its row, which is the default.
+    let section: String = rows
+        .iter()
+        .enumerate()
+        .map(|(ix, r)| if r.is_empty() { format!("        <Row IX=\"{ix}\">\n        </Row>\n") } else { r.clone() })
+        .collect();
+    let section = format!("      <Section N=\"Character\">\n{section}      </Section>\n");
+    if runs.len() == 1 {
+        return (section, plain);
+    }
+    let text = runs.iter().enumerate().map(|(ix, (t, _))| format!("<cp IX=\"{ix}\"/>{}", esc(t))).collect::<Vec<_>>().join("\n");
+    (section, text)
 }
 
 /// The line cells a link states: colour, weight, pattern, arrows, double.
@@ -1507,6 +1623,10 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
             cells.push_str(&format!("      <Cell N=\"FillForegnd\" V=\"{c}\"/>\n"));
         }
         let text: Vec<&str> = std::iter::once(s.name.as_str()).chain(s.caption.iter().map(String::as_str)).filter(|t| !t.trim().is_empty()).collect();
+        // The name in its own style when it has one; a name left empty has
+        // no line of its own to style.
+        let named = !s.name.trim().is_empty();
+        let (chars, text) = styled_text(s.font.as_ref().filter(|_| named), &text);
         // Named as Visio names a copy of a master, `Router.12`, which is
         // also what the importer takes the type from.
         device_xml.push(format!(
@@ -1515,7 +1635,7 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         <Cell N="NoFill" V="{no_fill}"/>
         <Cell N="NoLine" V="{no_line}"/>
 {BOX_GEOMETRY}      </Section>
-{drawn}{paragraph}{props}      <Text>{text}</Text>
+{drawn}{paragraph}{chars}{props}      <Text>{text}</Text>
     </Shape>
 "#,
             no_fill = u8::from(bare && !clear_fill),
@@ -1524,7 +1644,6 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
             mid = masters.id_of(&master),
             conn = connection_section(&points[i], b.w, b.h),
             props = property_section(&s.data),
-            text = esc(&text.join("\n")),
         ));
     }
     next_id = first_device + d.shapes.len();
@@ -1555,6 +1674,7 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         }
         let _ = writeln!(rows, r#"        <Row T="LineTo" IX="{ix}"><Cell N="X" V="{}"/><Cell N="Y" V="{}"/></Row>"#, num(w), num(h));
         let text = link_text(l);
+        let (link_chars, link_label) = link_styled_text(l);
         let longest = text.lines().map(|t| t.chars().count()).max().unwrap_or(0) as f64;
         let lines = text.lines().count().max(1) as f64;
         // What Visio's text formulas would give for 8 pt text; it works them
@@ -1590,7 +1710,7 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         <Cell N="NoShow" V="0"/>
         <Cell N="NoSnap" V="0"/>
 {rows}      </Section>
-{props}      <Text>{label}</Text>
+{chars}{props}      <Text>{label}</Text>
     </Shape>
 "#,
             cn = CONNECTOR_MASTER,
@@ -1613,7 +1733,8 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
             route = route_cells(l),
             line = line_cells(l),
             props = property_section(&l.data),
-            label = esc(&text),
+            chars = link_chars,
+            label = link_label,
         );
         // Glue: which end of the connector is held by which point. A
         // connection point is part 100 and up, by its row.
@@ -1661,6 +1782,8 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
 
     for n in &d.notes {
         let b = Placed::new(page_h, n.x, n.y, n.width, n.height);
+        // A note is one run of text: its style is all of it.
+        let (chars, text) = styled_text(n.font.as_ref(), &[n.text.as_str()]);
         let _ = write!(
             shapes,
             r#"    <Shape ID="{next_id}" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0">
@@ -1668,11 +1791,10 @@ fn page_xml(d: &VisioPage, masters: &Masters, art: &Art) -> (String, Vec<usize>)
         <Cell N="NoFill" V="1"/>
         <Cell N="NoLine" V="1"/>
 {BOX_GEOMETRY}      </Section>
-      <Text>{text}</Text>
+{chars}      <Text>{text}</Text>
     </Shape>
 "#,
             cells = b.cells(),
-            text = esc(&n.text),
         );
         next_id += 1;
     }
@@ -1835,7 +1957,7 @@ mod tests {
             shapes: vec![core, sw, ap],
             links: vec![uplink, wifi],
             zones: vec![VisioZone { name: "DMZ".into(), x: 48.0, y: 48.0, width: 320.0, height: 240.0, fill: "#eef".into(), line: String::new() }],
-            notes: vec![VisioNote { text: "Change window: Saturday".into(), x: 1000.0, y: 96.0, width: 300.0, height: 60.0 }],
+            notes: vec![VisioNote { text: "Change window: Saturday".into(), x: 1000.0, y: 96.0, width: 300.0, height: 60.0, font: None }],
         };
         let mut second = lab();
         second.pages[0].name = "Branch".into();
@@ -2962,5 +3084,120 @@ mod tests {
         let page = part(&bytes, "visio/pages/page1.xml");
         assert_eq!(page.matches("Type=\"Shape\"").count(), 3, "the ghost link must not be drawn");
         assert_consistent(&bytes);
+    }
+    /// A styled name is written in its face, size, weight, slant and colour,
+    /// the lines under it in the default, and the text still reads back as
+    /// it was written.
+    #[test]
+    fn a_styled_name_is_written_in_its_font() {
+        let mut d = full();
+        d.pages[0].shapes[0].font = Some(VisioFont { face: "Times New Roman".into(), size: 24.0, bold: true, italic: true, color: "#112233".into() });
+        d.pages[0].notes[0].font = Some(VisioFont { face: "Consolas".into(), size: 18.0, ..Default::default() });
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        roxmltree::Document::parse(&page).expect("the page is well-formed XML");
+        let doc = roxmltree::Document::parse(&page).unwrap();
+        let shape_with = |text: &str| {
+            doc.descendants()
+                .find(|n| n.has_tag_name("Shape") && n.children().any(|t| t.has_tag_name("Text") && t.descendants().filter(|x| x.is_text()).any(|x| x.text().is_some_and(|x| x.contains(text)))))
+                .unwrap_or_else(|| panic!("a shape with {text}"))
+        };
+        let row_cells = |shape: roxmltree::Node, ix: &str| -> BTreeMap<String, (String, Option<String>)> {
+            let section = shape.children().find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character")).expect("a Character section");
+            let row = section.children().find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix)).expect("the row");
+            row.children()
+                .filter(|c| c.has_tag_name("Cell"))
+                .map(|c| (c.attribute("N").unwrap().to_string(), (c.attribute("V").unwrap().to_string(), c.attribute("U").map(str::to_string))))
+                .collect()
+        };
+        let fw = shape_with("EDGE-FW1");
+        let name = row_cells(fw, "0");
+        assert_eq!(name.get("Font").map(|v| v.0.as_str()), Some("Times New Roman"));
+        assert_eq!(name.get("Color").map(|v| v.0.as_str()), Some("#112233"));
+        assert_eq!(name.get("Style").map(|v| v.0.as_str()), Some("3"), "bold and italic");
+        // 24px is a quarter of an inch, shown as 18pt.
+        assert_eq!(name.get("Size"), Some(&("0.25".to_string(), Some("PT".to_string()))));
+        assert!(row_cells(fw, "1").is_empty(), "the address under the name keeps the default");
+        assert!(page.contains("<cp IX=\"0\"/>EDGE-FW1\n<cp IX=\"1\"/>192.0.2.1</Text>"), "{page}");
+
+        let note = shape_with("Change window");
+        let cells = row_cells(note, "0");
+        assert_eq!(cells.get("Font").map(|v| v.0.as_str()), Some("Consolas"));
+        assert_eq!(cells.get("Size").map(|v| v.0.as_str()), Some("0.1875"));
+        assert!(!cells.contains_key("Style"), "neither bold nor italic");
+
+        // Every face named is in the document's table of faces.
+        let document = part(&bytes, "visio/document.xml");
+        for (face, _) in FACES {
+            assert!(document.contains(&format!("<FaceName NameU=\"{face}\"")), "{face} in {document}");
+        }
+
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        let fw = read.pages[0].devices.iter().find(|d| d.label == "EDGE-FW1").expect("the firewall, by its name");
+        assert_eq!(fw.addresses, vec!["192.0.2.1".to_string()], "the caption still reads as the address");
+    }
+
+    /// A link's ports are written in their style and its label under them
+    /// in its own, each in a run of its own, and the text still reads back
+    /// as the two ports and the label.
+    #[test]
+    fn a_styled_link_label_is_written_in_its_font() {
+        let mut d = full();
+        d.pages[0].links[0].port_font = Some(VisioFont { face: "Consolas".into(), bold: true, ..Default::default() });
+        d.pages[0].links[0].label_font = Some(VisioFont { face: "Times New Roman".into(), size: 16.0, color: "#112233".into(), ..Default::default() });
+        // Only the label styled, on a link with no ports.
+        d.pages[0].links[1].source_port = String::new();
+        d.pages[0].links[1].target_port = String::new();
+        d.pages[0].links[1].label = "Air".into();
+        d.pages[0].links[1].label_font = Some(VisioFont { face: "Arial".into(), ..Default::default() });
+        let bytes = to_vsdx(&d).expect("vsdx");
+        assert_consistent(&bytes);
+        let page = part(&bytes, "visio/pages/page1.xml");
+        let doc = roxmltree::Document::parse(&page).expect("the page is well-formed XML");
+        let shape_with = |text: &str| {
+            doc.descendants()
+                .find(|n| n.has_tag_name("Shape") && n.children().any(|t| t.has_tag_name("Text") && t.descendants().filter(|x| x.is_text()).any(|x| x.text().is_some_and(|x| x.contains(text)))))
+                .unwrap_or_else(|| panic!("a shape with {text}"))
+        };
+        let row = |shape: roxmltree::Node, ix: &str| -> BTreeMap<String, String> {
+            let section = shape.children().find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Character")).expect("a Character section");
+            let row = section.children().find(|r| r.has_tag_name("Row") && r.attribute("IX") == Some(ix)).expect("the row");
+            row.children().filter(|c| c.has_tag_name("Cell")).map(|c| (c.attribute("N").unwrap().to_string(), c.attribute("V").unwrap().to_string())).collect()
+        };
+        let uplink = shape_with("Uplink");
+        let ports = row(uplink, "0");
+        assert_eq!(ports.get("Font").map(String::as_str), Some("Consolas"));
+        assert_eq!(ports.get("Style").map(String::as_str), Some("1"));
+        let label = row(uplink, "1");
+        assert_eq!(label.get("Font").map(String::as_str), Some("Times New Roman"));
+        assert_eq!(label.get("Color").map(String::as_str), Some("#112233"));
+        assert!(page.contains("<cp IX=\"0\"/>Gi0/1 &lt;&gt; Te1/0/1\n<cp IX=\"1\"/>Uplink</Text>"), "{page}");
+        let air = shape_with("Air");
+        assert_eq!(row(air, "0").get("Font").map(String::as_str), Some("Arial"));
+        assert!(page.contains("<Text>Air</Text>"), "{page}");
+
+        let read = corelens_formats::visio_import::import_vsdx(&bytes).expect("reads back");
+        let uplink = read.pages[0].links.iter().find(|l| l.source_port == "Gi0/1").expect("the uplink, by its port");
+        assert_eq!(uplink.target_port, "Te1/0/1");
+    }
+
+    /// A link without a style is written as it always was.
+    #[test]
+    fn an_unstyled_link_has_no_character_section() {
+        let page = part(&to_vsdx(&full()).expect("vsdx"), "visio/pages/page1.xml");
+        assert!(page.contains("<Text>Gi0/1 &lt;&gt; Te1/0/1\nUplink</Text>"), "{page}");
+    }
+
+    /// A face not on the list, a colour that is not one and a size of
+    /// nothing set nothing, and the text is written as it always was.
+    #[test]
+    fn a_font_outside_the_list_changes_nothing() {
+        let plain = part(&to_vsdx(&lab()).expect("vsdx"), "visio/pages/page1.xml");
+        let mut d = lab();
+        d.pages[0].shapes[0].font = Some(VisioFont { face: "Comic Sans MS\" onload=\"x".into(), size: 0.0, bold: false, italic: false, color: "red".into() });
+        let page = part(&to_vsdx(&d).expect("vsdx"), "visio/pages/page1.xml");
+        assert_eq!(page, plain);
+        assert!(!page.contains("Comic Sans"));
     }
 }

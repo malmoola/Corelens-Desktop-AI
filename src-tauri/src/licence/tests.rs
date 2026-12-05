@@ -658,6 +658,25 @@ fn a_question_to_a_model_outside_the_chat_is_refused_while_read_only() {
     assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
 }
 
+/// A model's summary of an investigation's incident is refused while
+/// read-only before anything is sent; the report itself is still made.
+#[test]
+fn an_incident_summary_is_refused_while_read_only() {
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    state.licence = read_only_licensing();
+    let incident = {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::investigations::seed_approved(&conn, "p1");
+        let row = crate::mcp::audit::Entry { at_ms: 1_756_000_000_000, project_id: Some("p1".into()), tool: "run_show_command".into(), device: "SW1".into(), command: "show clock".into(), outcome: "ok".into(), result: "09:00:00 UTC".into(), investigation_id: Some(crate::mcp::investigations::TEST_ID.into()), ..Default::default() };
+        crate::mcp::audit::record(&conn, &row).unwrap();
+        crate::incident::build(&conn, "p1", crate::mcp::investigations::TEST_ID, &Default::default(), 1_756_000_100_000).unwrap()
+    };
+    let refused = tauri::async_runtime::block_on(crate::incident::summarise(&state, "p1", &incident)).unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("send a question to the assistant"), "{refused}");
+    let md = crate::incident::markdown(&incident, crate::incident::Audience::Customer, &Default::default(), None).unwrap();
+    assert!(md.contains("| SW1 | show clock | answered |"), "{md}");
+}
+
 /// A terminal copilot question is refused while read-only, before the
 /// session's lines are read.
 #[test]
@@ -750,6 +769,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("whatif.rs", include_str!("../whatif.rs")),
         ("workspace_transfer.rs", include_str!("../workspace_transfer.rs")),
         ("mcp/forward.rs", include_str!("../mcp/forward.rs")),
+        ("incident.rs", include_str!("../incident.rs")),
+        ("migrate.rs", include_str!("../migrate.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -772,6 +793,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/changes/mod.rs", "pub(crate) fn decide_with_request(", "Action::Change"),
         // An assistant's draft is offered for the document.
         ("intent.rs", "fn draft(", "Action::AiTool"),
+        // A model's summary of an investigation, before its record is read.
+        ("incident.rs", "pub async fn incident_summary(", "Action::AiChat"),
     ] {
         let b = body(src(file), head);
         assert!(b.contains("crate::licence::permit(") && b.contains(action), "{file}: {head} is not gated with {action}");
@@ -866,8 +889,10 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", "pub fn intent_evaluate("),
         ("intent.rs", "pub fn intent_drafts("),
         ("intent.rs", "pub fn intent_draft_discard("),
-        // A failure modelled over a run reads what the run already holds.
+        // A failure, or a proposed change, modelled over a run reads what
+        // the run already holds; the change is applied to the model only.
         ("whatif.rs", "pub fn whatif_failure("),
+        ("whatif.rs", "pub fn whatif_change("),
         ("whatif.rs", "pub(crate) fn what_if_tool("),
         // Forwarding the ledger to the person's syslog server copies records
         // already kept, as an export does: no collection, device, AI
@@ -876,6 +901,14 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/forward.rs", "pub fn forward_set("),
         ("mcp/forward.rs", "pub fn set("),
         ("mcp/forward.rs", "pub fn pump("),
+        // An investigation's incident report is written from what is kept.
+        ("incident.rs", "pub fn incident_report("),
+        ("incident.rs", "pub(crate) fn report_tool("),
+        // A translation reads what a run already holds, and writes only
+        // text for the engineer to review: nothing is sent to a device.
+        ("migrate.rs", "pub fn migrate_sources("),
+        ("migrate.rs", "pub fn migrate_translate("),
+        ("migrate.rs", "pub(crate) fn report_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };

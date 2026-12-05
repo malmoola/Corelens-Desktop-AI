@@ -80,3 +80,60 @@ describe('draw.io export', () => {
     expect(file).toContain('<Array as="points"><mxPoint x="40" y="20"/><mxPoint x="340" y="20"/></Array>');
   });
 });
+
+describe('a styled name in draw.io', () => {
+  it('carries its face with its size and weight', () => {
+    const styled = device('n1', 0, 'router', 'EDGE-RTR1');
+    (styled.data as { labelStyle?: unknown }).labelStyle = { font: 'serif', size: 20, bold: true };
+    const xml = drawioFile([{ name: 'P', nodes: [styled], edges: [] }], new Date(0));
+    const cell = parse(xml).all('mxCell').find((c) => c.value === 'EDGE-RTR1')!;
+    expect(cell.style).toContain('fontFamily=Times New Roman;');
+    expect(cell.style).toContain('fontSize=20;');
+  });
+});
+
+describe('a note in draw.io', () => {
+  const noteOf = (data: Record<string, unknown>) =>
+    ({ id: 'm', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { title: 'Window', body: '', variant: 'plain', fontSize: 13, locked: false, ...data } }) as unknown as TopoNode;
+  const styleOf = (n: TopoNode) => parse(drawioFile([{ name: 'P', nodes: [n], edges: [] }], new Date(0))).all('mxCell').find((c) => c.value === 'Window')!.style!;
+
+  it('carries its face, size and colour, plain or sticky', () => {
+    for (const variant of ['plain', 'sticky']) {
+      const style = styleOf(noteOf({ variant, font: 'serif', fontSize: 20, textColor: '#112233' }));
+      expect(style).toContain('fontFamily=Times New Roman;');
+      expect(style).toContain('fontSize=20;');
+      expect(style).toContain('fontColor=#112233;');
+    }
+  });
+
+  it('leaves a note at the size every note is made at to draw.io’s default', () => {
+    expect(styleOf(noteOf({}))).not.toMatch(/font(Size|Family|Color)=/);
+  });
+});
+
+describe('a styled link label in draw.io', () => {
+  const ends = [device('n1', 0, 'router', 'A'), device('n2', 300, 'router', 'B')];
+  const cells = (e: TopoEdge) => parse(drawioFile([{ name: 'P', nodes: ends, edges: [e] }], new Date(0))).all('mxCell');
+  const styles = { labelStyle: { font: 'serif', size: 14, color: '#112233' }, portLabelStyle: { font: 'mono', bold: true } };
+
+  it('writes the ports in their face and the label beside them in its own', () => {
+    const all = cells(link('e', 'n1', 'n2', { label: 'Trunk', ...styles }));
+    const line = all.find((c) => c.edge === '1')!;
+    expect(line.style).toContain('fontFamily=Consolas;');
+    expect(line.style).toContain('fontStyle=1;');
+    const label = all.find((c) => c.value === 'Trunk')!;
+    expect(label.style).toContain('fontFamily=Times New Roman;');
+    expect(label.style).toContain('fontSize=14;');
+    expect(label.style).toContain('fontColor=#112233;');
+  });
+
+  it('writes a label on the line in its face, and a port standing alone in the ports’ face', () => {
+    const all = cells(link('e', 'n1', 'n2', { label: 'Trunk', targetPortLabel: '', ...styles }));
+    expect(all.find((c) => c.edge === '1')!.style).toContain('fontFamily=Times New Roman;');
+    expect(all.find((c) => c.value === 'Gi0/1')!.style).toContain('fontFamily=Consolas;');
+  });
+
+  it('writes nothing of a style a link does not have', () => {
+    for (const c of cells(link('e', 'n1', 'n2', { label: 'Trunk' }))) expect(c.style ?? '').not.toMatch(/font(Size|Family|Color|Style)=/);
+  });
+});

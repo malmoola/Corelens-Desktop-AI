@@ -423,6 +423,8 @@ mod tests {
             seen_before: Vec::new(),
             specialists: Vec::new(),
             investigation: None,
+            asked: Vec::new(),
+            inside: None,
         }
     }
 
