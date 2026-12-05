@@ -1,0 +1,168 @@
+{
+  "interfaces": {
+    "Ethernet1": {
+      "name": "Ethernet1",
+      "description": "TO-ACC-SW-Te1/1/1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "ethernet",
+      "mtu": 9214,
+      "bandwidth": 25000000000,
+      "forwardingModel": "bridged",
+      "physicalAddress": "00:1c:73:00:0a:01",
+      "interfaceAddress": []
+    },
+    "Ethernet2": {
+      "name": "Ethernet2",
+      "description": "TO-ACC-SW-Te1/1/2",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "ethernet",
+      "mtu": 9214,
+      "bandwidth": 25000000000,
+      "forwardingModel": "bridged",
+      "physicalAddress": "00:1c:73:00:0a:02",
+      "interfaceAddress": []
+    },
+    "Ethernet3": {
+      "name": "Ethernet3",
+      "description": "SRV-PRINT-1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "ethernet",
+      "mtu": 9214,
+      "bandwidth": 10000000000,
+      "forwardingModel": "bridged",
+      "physicalAddress": "00:1c:73:00:0a:03",
+      "interfaceAddress": []
+    },
+    "Ethernet4": {
+      "name": "Ethernet4",
+      "description": "SRV-FILE-1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "ethernet",
+      "mtu": 9214,
+      "bandwidth": 10000000000,
+      "forwardingModel": "bridged",
+      "physicalAddress": "00:1c:73:00:0a:04",
+      "interfaceAddress": []
+    },
+    "Ethernet5": {
+      "name": "Ethernet5",
+      "description": "",
+      "lineProtocolStatus": "down",
+      "interfaceStatus": "notconnect",
+      "hardware": "ethernet",
+      "mtu": 9214,
+      "bandwidth": 0,
+      "forwardingModel": "bridged",
+      "physicalAddress": "00:1c:73:00:0a:05",
+      "interfaceAddress": []
+    },
+    "Ethernet48": {
+      "name": "Ethernet48",
+      "description": "TO-FTD-1-Ethernet1/2",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "ethernet",
+      "mtu": 1500,
+      "bandwidth": 1000000000,
+      "forwardingModel": "routed",
+      "physicalAddress": "00:1c:73:00:0a:30",
+      "interfaceAddress": [
+        {
+          "primaryIp": {
+            "address": "10.50.0.2",
+            "maskLen": 30
+          },
+          "secondaryIpsOrderedList": []
+        }
+      ]
+    },
+    "Management1": {
+      "name": "Management1",
+      "description": "",
+      "lineProtocolStatus": "down",
+      "interfaceStatus": "disabled",
+      "hardware": "ethernet",
+      "mtu": 1500,
+      "bandwidth": 0,
+      "forwardingModel": "routed",
+      "physicalAddress": "00:1c:73:00:0a:01",
+      "interfaceAddress": []
+    },
+    "Port-Channel1": {
+      "name": "Port-Channel1",
+      "description": "TO-ACC-SW-Po1",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "portChannel",
+      "mtu": 9214,
+      "bandwidth": 50000000000,
+      "forwardingModel": "bridged",
+      "physicalAddress": "00:1c:73:00:0a:01",
+      "interfaceAddress": []
+    },
+    "Vlan10": {
+      "name": "Vlan10",
+      "description": "STAFF",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "vlan",
+      "mtu": 1500,
+      "bandwidth": 0,
+      "forwardingModel": "routed",
+      "physicalAddress": "00:1c:73:00:0a:0a",
+      "interfaceAddress": [
+        {
+          "primaryIp": {
+            "address": "10.50.10.1",
+            "maskLen": 24
+          },
+          "secondaryIpsOrderedList": []
+        }
+      ]
+    },
+    "Vlan20": {
+      "name": "Vlan20",
+      "description": "FINANCE",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "vlan",
+      "mtu": 1500,
+      "bandwidth": 0,
+      "forwardingModel": "routed",
+      "physicalAddress": "00:1c:73:00:0a:14",
+      "interfaceAddress": [
+        {
+          "primaryIp": {
+            "address": "10.50.20.1",
+            "maskLen": 24
+          },
+          "secondaryIpsOrderedList": []
+        }
+      ]
+    },
+    "Vlan99": {
+      "name": "Vlan99",
+      "description": "MGMT",
+      "lineProtocolStatus": "up",
+      "interfaceStatus": "connected",
+      "hardware": "vlan",
+      "mtu": 1500,
+      "bandwidth": 0,
+      "forwardingModel": "routed",
+      "physicalAddress": "00:1c:73:00:0a:63",
+      "interfaceAddress": [
+        {
+          "primaryIp": {
+            "address": "10.255.50.2",
+            "maskLen": 24
+          },
+          "secondaryIpsOrderedList": []
+        }
+      ]
+    }
+  }
+}

@@ -23,4 +23,4 @@ pub use allowlist::{verdict, Verdict};
 pub use gate::{Facts, Gate};
 pub use load::{load_dir, load_str, CatalogError};
 pub use plan::{plan, Plan, Skipped, Step};
-pub use schema::{Catalog, Command, Parser, Probe, Verified, Weight};
+pub use schema::{Catalog, Command, Parser, Probe, Session, SessionVariant, Verified, Weight};

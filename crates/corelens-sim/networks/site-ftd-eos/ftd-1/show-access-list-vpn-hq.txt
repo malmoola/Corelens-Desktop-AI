@@ -1,0 +1,6 @@
+access-list cached ACL log flows: total 0, denied 0 (deny-flow-max 4096)
+            alert-interval 300
+access-list VPN-HQ; 2 elements; name hash: 0x22013cbc
+access-list VPN-HQ line 1 extended permit ip object-group SITE-NETWORKS object HQ-DC (hitcnt=1321516) 0xbb940172
+  access-list VPN-HQ line 1 extended permit ip 10.50.0.0 255.255.0.0 10.100.0.0 255.255.0.0 (hitcnt=1311872) 0xbc4601d8
+  access-list VPN-HQ line 1 extended permit ip 10.255.50.0 255.255.255.0 10.100.0.0 255.255.0.0 (hitcnt=9644) 0x49d2d387

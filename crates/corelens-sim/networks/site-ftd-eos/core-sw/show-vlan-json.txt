@@ -1,0 +1,51 @@
+{
+  "vlans": {
+    "1": {
+      "name": "default",
+      "dynamic": false,
+      "status": "active",
+      "interfaces": {
+        "Ethernet5": {
+          "privatePromoted": false
+        }
+      }
+    },
+    "10": {
+      "name": "STAFF",
+      "dynamic": false,
+      "status": "active",
+      "interfaces": {
+        "Ethernet3": {
+          "privatePromoted": false
+        },
+        "Port-Channel1": {
+          "privatePromoted": false
+        }
+      }
+    },
+    "20": {
+      "name": "FINANCE",
+      "dynamic": false,
+      "status": "active",
+      "interfaces": {
+        "Ethernet4": {
+          "privatePromoted": false
+        },
+        "Port-Channel1": {
+          "privatePromoted": false
+        }
+      }
+    },
+    "99": {
+      "name": "MGMT",
+      "dynamic": false,
+      "status": "active",
+      "interfaces": {
+        "Port-Channel1": {
+          "privatePromoted": false
+        }
+      }
+    }
+  },
+  "sourceDetail": ""
+}

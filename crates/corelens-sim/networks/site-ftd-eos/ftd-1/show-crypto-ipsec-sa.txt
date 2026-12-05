@@ -1,0 +1,95 @@
+interface: outside
+    Crypto map tag: outside_map, seq num: 1, local addr: 198.51.100.10
+
+      access-list VPN-HQ extended permit ip 10.50.0.0 255.255.0.0 10.100.0.0 255.255.0.0 
+      Protected vrf (ivrf): Global
+      local ident (addr/mask/prot/port): (10.50.0.0/255.255.0.0/0/0)
+      remote ident (addr/mask/prot/port): (10.100.0.0/255.255.0.0/0/0)
+      current_peer: 192.0.2.20
+
+      #pkts encaps: 1204551, #pkts encrypt: 1204551, #pkts digest: 1204551
+      #pkts decaps: 1311872, #pkts decrypt: 1311872, #pkts verify: 1311872
+      #pkts compressed: 0, #pkts decompressed: 0
+      #pkts not compressed: 1204551, #pkts comp failed: 0, #pkts decomp failed: 0
+      #pre-frag successes: 0, #pre-frag failures: 0, #fragments created: 0
+      #PMTUs sent: 0, #PMTUs rcvd: 0, #decapsulated frgs needing reassembly: 0
+      #TFC rcvd: 0, #TFC sent: 0
+      #Valid ICMP Errors rcvd: 0, #Invalid ICMP Errors rcvd: 0
+      #send errors: 0, #recv errors: 0
+
+      local crypto endpt.: 198.51.100.10/500, remote crypto endpt.: 192.0.2.20/500
+      path mtu 1500, ipsec overhead 74(44), media mtu 1500
+      PMTU time remaining (sec): 0, DF policy: copy-df
+      ICMP error validation: disabled, TFC packets: disabled
+      current outbound spi: 7A1C33E1
+      current inbound spi : C2F01B4D
+
+    inbound esp sas:
+      spi: 0xC2F01B4D (3270515533)
+         SA State: active
+         transform: esp-aes-256 esp-sha-512-hmac no compression 
+         in use settings ={L2L, Tunnel, PFS Group 20, IKEv2, }
+         slot: 0, conn_id: 61440, crypto-map: outside_map
+         sa timing: remaining key lifetime (kB/sec): (3627042/12705)
+         IV size: 16 bytes
+         replay detection support: Y
+         Anti replay bitmap: 
+          0xFFFFFFFF 0xFFFFFFFF
+    outbound esp sas:
+      spi: 0x7A1C33E1 (2048668641)
+         SA State: active
+         transform: esp-aes-256 esp-sha-512-hmac no compression 
+         in use settings ={L2L, Tunnel, PFS Group 20, IKEv2, }
+         slot: 0, conn_id: 61440, crypto-map: outside_map
+         sa timing: remaining key lifetime (kB/sec): (3446991/17159)
+         IV size: 16 bytes
+         replay detection support: Y
+         Anti replay bitmap: 
+          0x00000000 0x00000001
+
+      access-list VPN-HQ extended permit ip 10.255.50.0 255.255.255.0 10.100.0.0 255.255.0.0 
+      Protected vrf (ivrf): Global
+      local ident (addr/mask/prot/port): (10.255.50.0/255.255.255.0/0/0)
+      remote ident (addr/mask/prot/port): (10.100.0.0/255.255.0.0/0/0)
+      current_peer: 192.0.2.20
+
+      #pkts encaps: 9120, #pkts encrypt: 9120, #pkts digest: 9120
+      #pkts decaps: 9644, #pkts decrypt: 9644, #pkts verify: 9644
+      #pkts compressed: 0, #pkts decompressed: 0
+      #pkts not compressed: 9120, #pkts comp failed: 0, #pkts decomp failed: 0
+      #pre-frag successes: 0, #pre-frag failures: 0, #fragments created: 0
+      #PMTUs sent: 0, #PMTUs rcvd: 0, #decapsulated frgs needing reassembly: 0
+      #TFC rcvd: 0, #TFC sent: 0
+      #Valid ICMP Errors rcvd: 0, #Invalid ICMP Errors rcvd: 0
+      #send errors: 0, #recv errors: 0
+
+      local crypto endpt.: 198.51.100.10/500, remote crypto endpt.: 192.0.2.20/500
+      path mtu 1500, ipsec overhead 74(44), media mtu 1500
+      PMTU time remaining (sec): 0, DF policy: copy-df
+      ICMP error validation: disabled, TFC packets: disabled
+      current outbound spi: 1B9F4C62
+      current inbound spi : 5E7D0A19
+
+    inbound esp sas:
+      spi: 0x5E7D0A19 (1585252889)
+         SA State: active
+         transform: esp-aes-256 esp-sha-512-hmac no compression 
+         in use settings ={L2L, Tunnel, PFS Group 20, IKEv2, }
+         slot: 0, conn_id: 61441, crypto-map: outside_map
+         sa timing: remaining key lifetime (kB/sec): (3117361/11895)
+         IV size: 16 bytes
+         replay detection support: Y
+         Anti replay bitmap: 
+          0xFFFFFFFF 0xFFFFFFFF
+    outbound esp sas:
+      spi: 0x1B9F4C62 (463424610)
+         SA State: active
+         transform: esp-aes-256 esp-sha-512-hmac no compression 
+         in use settings ={L2L, Tunnel, PFS Group 20, IKEv2, }
+         slot: 0, conn_id: 61441, crypto-map: outside_map
+         sa timing: remaining key lifetime (kB/sec): (4293471/19718)
+         IV size: 16 bytes
+         replay detection support: Y
+         Anti replay bitmap: 
+          0x00000000 0x00000001
+

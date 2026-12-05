@@ -1,0 +1,258 @@
+: Saved
+
+: 
+: Serial Number: FAKEFPR1120A01
+: Hardware:   FPR-1120, 7934 MB RAM, CPU Atom C3000 series 2200 MHz, 1 CPU (8 cores)
+:
+NGFW Version 7.4.1 
+!
+hostname FTD-1
+domain-name site.example
+enable password ***** pbkdf2
+service-module 0 keepalive-timeout 4
+service-module 0 keepalive-counter 6
+names
+no mac-address auto
+
+!
+interface Ethernet1/1
+ description ISP-UPLINK
+ nameif outside
+ security-level 0
+ ip address 198.51.100.10 255.255.255.248 
+!
+interface Ethernet1/2
+ description TO-CORE-SW-Ethernet48
+ nameif inside
+ security-level 100
+ ip address 10.50.0.1 255.255.255.252 
+!
+interface Ethernet1/3
+ description DMZ-WEB
+ nameif dmz
+ security-level 50
+ ip address 172.20.50.1 255.255.255.0 
+!
+interface Ethernet1/4
+ shutdown
+ no nameif
+ no security-level
+ no ip address
+!
+interface Ethernet1/5
+ shutdown
+ no nameif
+ no security-level
+ no ip address
+!
+interface Ethernet1/6
+ shutdown
+ no nameif
+ no security-level
+ no ip address
+!
+interface Ethernet1/7
+ shutdown
+ no nameif
+ no security-level
+ no ip address
+!
+interface Ethernet1/8
+ shutdown
+ no nameif
+ no security-level
+ no ip address
+!
+interface Management1/1
+ description OOB-MGMT
+ management-only
+ nameif management
+ security-level 0
+ ip address 10.255.50.1 255.255.255.0 
+!
+ftp mode passive
+clock timezone UTC 0
+dns domain-lookup inside
+dns server-group DefaultDNS
+ name-server 10.100.0.10 inside
+ domain-name site.example
+object network SITE-NET
+ subnet 10.50.0.0 255.255.0.0
+ description Everything routed behind CORE-SW
+object network SITE-MGMT
+ subnet 10.255.50.0 255.255.255.0
+ description Switch and firewall management
+object network SITE-USERS-10
+ subnet 10.50.10.0 255.255.255.0
+ description Staff VLAN 10
+object network SITE-USERS-20
+ subnet 10.50.20.0 255.255.255.0
+ description Finance VLAN 20
+object network HQ-DC
+ subnet 10.100.0.0 255.255.0.0
+ description Data centre at HQ, over the site-to-site VPN
+object network HQ-INFRA
+ host 10.100.0.10
+ description DHCP, DNS and NTP at the data centre
+object network HQ-RADIUS-1
+ host 10.100.0.11
+object network HQ-RADIUS-2
+ host 10.100.0.12
+object network DMZ-WEB
+ host 172.20.50.10
+ description Public web server, published as 198.51.100.12
+object service ERP-WEB
+ service tcp destination eq https 
+ description ERP web front end
+object service ERP-CLIENT
+ service tcp destination eq 8443 
+ description ERP client
+object-group network SITE-USERS
+ network-object object SITE-USERS-10
+ network-object object SITE-USERS-20
+object-group network SITE-NETWORKS
+ network-object object SITE-NET
+ network-object object SITE-MGMT
+object-group network HQ-RADIUS
+ network-object object HQ-RADIUS-1
+ network-object object HQ-RADIUS-2
+object-group service ERP-PORTS
+ service-object object ERP-WEB 
+ service-object object ERP-CLIENT 
+access-list outside_access_in remark the public web server 
+access-list outside_access_in extended permit tcp any host 172.20.50.10 eq https 
+access-list inside_access_in remark ERP at the data centre: web front end and ERP client 
+access-list inside_access_in extended permit object-group ERP-PORTS object-group SITE-USERS object HQ-DC 
+access-list inside_access_in remark public web server in the DMZ 
+access-list inside_access_in extended permit tcp object-group SITE-USERS object DMZ-WEB eq https 
+access-list inside_access_in remark name resolution, time and addresses from the data centre 
+access-list inside_access_in extended permit udp object-group SITE-USERS object HQ-INFRA eq domain 
+access-list inside_access_in extended permit udp object-group SITE-NETWORKS object HQ-INFRA eq ntp 
+access-list inside_access_in extended permit udp object-group SITE-NETWORKS object HQ-INFRA eq bootps 
+access-list inside_access_in remark RADIUS for 802.1X from the access switch 
+access-list inside_access_in extended permit udp object SITE-MGMT object-group HQ-RADIUS range 1812 1813 
+access-list inside_access_in remark web browsing 
+access-list inside_access_in extended permit tcp object-group SITE-USERS any eq www 
+access-list inside_access_in extended permit tcp object-group SITE-USERS any eq https 
+access-list inside_access_in extended deny ip any any log 
+access-list dmz_access_in remark nothing from the DMZ to the site networks 
+access-list dmz_access_in extended deny ip any object-group SITE-NETWORKS log 
+access-list dmz_access_in remark the web server's own lookups, time and updates 
+access-list dmz_access_in extended permit udp host 172.20.50.10 any eq domain 
+access-list dmz_access_in extended permit udp host 172.20.50.10 any eq ntp 
+access-list dmz_access_in extended permit tcp host 172.20.50.10 any eq https 
+access-list VPN-HQ extended permit ip object-group SITE-NETWORKS object HQ-DC 
+pager lines 24
+logging enable
+logging timestamp
+logging buffer-size 1048576
+logging buffered notifications
+logging trap informational
+logging rate-limit 1 20 message 106023
+logging host inside 10.100.0.40
+mtu outside 1500
+mtu inside 1500
+mtu dmz 1500
+mtu management 1500
+no failover
+no monitor-interface service-module 
+icmp unreachable rate-limit 1 burst-size 1
+asdm image disk0:/asdm-7181-152.bin
+no asdm history enable
+arp timeout 14400
+no arp permit-nonconnected
+arp rate-limit 16384
+nat (inside,outside) source static SITE-NETWORKS SITE-NETWORKS destination static HQ-DC HQ-DC no-proxy-arp route-lookup
+!
+object network DMZ-WEB
+ nat (dmz,outside) static 198.51.100.12
+object network SITE-USERS-10
+ nat (inside,outside) dynamic interface
+object network SITE-USERS-20
+ nat (inside,outside) dynamic interface
+access-group outside_access_in in interface outside
+access-group inside_access_in in interface inside
+access-group dmz_access_in in interface dmz
+route outside 0.0.0.0 0.0.0.0 198.51.100.9 1
+route inside 10.50.0.0 255.255.0.0 10.50.0.2 1
+route inside 10.255.50.0 255.255.255.0 10.50.0.2 1
+timeout xlate 3:00:00
+timeout pat-xlate 0:00:30
+timeout conn 1:00:00 half-closed 0:10:00 udp 0:02:00 sctp 0:02:00 icmp 0:00:02
+timeout sunrpc 0:10:00 h323 0:05:00 h225 1:00:00 mgcp 0:05:00 mgcp-pat 0:05:00
+timeout sip 0:30:00 sip_media 0:02:00 sip-invite 0:03:00 sip-disconnect 0:02:00
+timeout sip-provisional-media 0:02:00 uauth 0:05:00 absolute
+timeout tcp-proxy-reassembly 0:01:00
+timeout floating-conn 0:00:00
+timeout conn-holddown 0:00:15
+timeout igp stale-route 0:01:10
+user-identity default-domain LOCAL
+aaa authentication ssh console LOCAL 
+aaa authentication login-history
+http server enable
+http 10.100.0.0 255.255.0.0 inside
+http 10.255.50.0 255.255.255.0 management
+no snmp-server location
+no snmp-server contact
+crypto ipsec ikev2 ipsec-proposal AES256-SHA512
+ protocol esp encryption aes-256
+ protocol esp integrity sha-512
+crypto ipsec security-association pmtu-aging infinite
+crypto map outside_map 1 match address VPN-HQ
+crypto map outside_map 1 set pfs group20
+crypto map outside_map 1 set peer 192.0.2.20 
+crypto map outside_map 1 set ikev2 ipsec-proposal AES256-SHA512
+crypto map outside_map interface outside
+crypto ca trustpool policy
+crypto ikev2 policy 10
+ encryption aes-256
+ integrity sha512
+ group 20
+ prf sha512
+ lifetime seconds 86400
+crypto ikev2 enable outside
+telnet timeout 5
+ssh stricthostkeycheck
+ssh 10.100.0.0 255.255.0.0 inside
+ssh 10.255.50.0 255.255.255.0 management
+ssh timeout 30
+ssh version 2
+ssh key-exchange group dh-group14-sha256
+console timeout 0
+management-access inside
+
+threat-detection basic-threat
+threat-detection statistics access-list
+no threat-detection statistics tcp-intercept
+ntp server 10.100.0.10 source inside prefer
+dynamic-access-policy-record DfltAccessPolicy
+username netadmin password ***** pbkdf2 privilege 15
+tunnel-group 192.0.2.20 type ipsec-l2l
+tunnel-group 192.0.2.20 ipsec-attributes
+ ikev2 remote-authentication pre-shared-key *****
+ ikev2 local-authentication pre-shared-key *****
+!
+class-map inspection_default
+ match default-inspection-traffic
+!
+!
+policy-map type inspect dns preset_dns_map
+ parameters
+  message-length maximum client auto
+  message-length maximum 512
+  no tcp-inspection
+policy-map global_policy
+ class inspection_default
+  inspect dns preset_dns_map 
+  inspect ftp 
+  inspect icmp 
+  inspect sqlnet 
+  inspect sunrpc 
+  inspect tftp 
+  inspect xdmcp 
+!
+service-policy global_policy global
+prompt hostname context 
+no call-home reporting anonymous
+Cryptochecksum:da0e32e04cfb1d5955e645490fecc335
+: end

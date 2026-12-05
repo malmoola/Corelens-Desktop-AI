@@ -74,8 +74,75 @@ pub struct Session {
     pub on_open: Vec<String>,
     #[serde(default)]
     pub contexts: Option<Contexts>,
+    /// Another form of the OS whose command line differs from this one
+    /// (an FTD under the ASA catalog): its own session, opened when the
+    /// device's answer to the fingerprint probe says it is that form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<SessionVariant>,
     #[serde(flatten)]
     pub rest: BTreeMap<String, serde_yaml_ng::Value>,
+}
+
+/// One of a session's [`Session::variants`].
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionVariant {
+    /// A pattern the device's answer to the fingerprint probe matches.
+    pub when: String,
+    /// The OS the sidecar is told it is opening.
+    pub os: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub session: Box<Session>,
+}
+
+impl Catalog {
+    /// The OS and the session to open on a device that answered the
+    /// fingerprint probe with `version_text`: the first variant whose
+    /// `when` matches it, otherwise the catalog's own. An empty answer is
+    /// the catalog's own.
+    pub fn session_for(&self, version_text: &str) -> (&str, &Session) {
+        for v in &self.session.variants {
+            if regex::Regex::new(&format!("(?m){}", v.when)).is_ok_and(|r| r.is_match(version_text)) {
+                return (v.os.as_str(), &v.session);
+            }
+        }
+        (self.os.as_str(), &self.session)
+    }
+
+    /// Whether `os` is this catalog's OS or one of its session variants'.
+    pub fn answers_to(&self, os: &str) -> bool {
+        self.os == os || self.session.variants.iter().any(|v| v.os == os)
+    }
+
+    /// [`Catalog::session_for`] as the sidecar is given it: the OS, and the
+    /// session block as JSON without its variants.
+    pub fn session_spec_for(&self, version_text: &str) -> (String, serde_json::Value) {
+        let (os, session) = self.session_for(version_text);
+        Self::spec_of(os, session)
+    }
+
+    /// The session named `os` (the catalog's own or a variant's) as the
+    /// sidecar is given it; the catalog's own for an OS it does not hold.
+    pub fn session_spec_as(&self, os: &str) -> (String, serde_json::Value) {
+        match self.session.variants.iter().find(|v| v.os == os) {
+            Some(v) => Self::spec_of(&v.os, &v.session),
+            None => Self::spec_of(&self.os, &self.session),
+        }
+    }
+
+    /// Every refusal marker of the catalog's session and of its variants'.
+    pub fn refusal_markers(&self) -> impl Iterator<Item = &str> {
+        self.session.failed_when_contains.iter().chain(self.session.variants.iter().flat_map(|v| v.session.failed_when_contains.iter())).map(String::as_str).filter(|m| !m.is_empty())
+    }
+
+    fn spec_of(os: &str, session: &Session) -> (String, serde_json::Value) {
+        let mut spec = serde_json::to_value(session).unwrap_or(serde_json::Value::Null);
+        if let Some(o) = spec.as_object_mut() {
+            o.remove("variants");
+        }
+        (os.to_string(), spec)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

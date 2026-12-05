@@ -1,0 +1,35 @@
+access-list cached ACL log flows: total 0, denied 0 (deny-flow-max 4096)
+            alert-interval 300
+access-list inside_access_in; 19 elements; name hash: 0x51744d74
+access-list inside_access_in line 1 remark ERP at the data centre: web front end and ERP client
+access-list inside_access_in line 2 extended permit object-group ERP-PORTS object-group SITE-USERS object HQ-DC (hitcnt=176693) 0x04f96d73
+  access-list inside_access_in line 2 extended permit tcp 10.50.10.0 255.255.255.0 10.100.0.0 255.255.0.0 eq https (hitcnt=51230) 0x98462811
+  access-list inside_access_in line 2 extended permit tcp 10.50.10.0 255.255.255.0 10.100.0.0 255.255.0.0 eq 8443 (hitcnt=10224) 0x67f51b8a
+  access-list inside_access_in line 2 extended permit tcp 10.50.20.0 255.255.255.0 10.100.0.0 255.255.0.0 eq https (hitcnt=18822) 0x7b69000d
+  access-list inside_access_in line 2 extended permit tcp 10.50.20.0 255.255.255.0 10.100.0.0 255.255.0.0 eq 8443 (hitcnt=96417) 0x6dea1464
+access-list inside_access_in line 3 remark public web server in the DMZ
+access-list inside_access_in line 4 extended permit tcp object-group SITE-USERS object DMZ-WEB eq https (hitcnt=9922) 0xce4cd326
+  access-list inside_access_in line 4 extended permit tcp 10.50.10.0 255.255.255.0 host 172.20.50.10 eq https (hitcnt=7712) 0x4951d59d
+  access-list inside_access_in line 4 extended permit tcp 10.50.20.0 255.255.255.0 host 172.20.50.10 eq https (hitcnt=2210) 0xd9b9fb88
+access-list inside_access_in line 5 remark name resolution, time and addresses from the data centre
+access-list inside_access_in line 6 extended permit udp object-group SITE-USERS object HQ-INFRA eq domain (hitcnt=590571) 0xb2368113
+  access-list inside_access_in line 6 extended permit udp 10.50.10.0 255.255.255.0 host 10.100.0.10 eq domain (hitcnt=402331) 0xcd8cd017
+  access-list inside_access_in line 6 extended permit udp 10.50.20.0 255.255.255.0 host 10.100.0.10 eq domain (hitcnt=188240) 0x79a899c3
+access-list inside_access_in line 7 extended permit udp object-group SITE-NETWORKS object HQ-INFRA eq ntp (hitcnt=6561) 0xe663143b
+  access-list inside_access_in line 7 extended permit udp 10.50.0.0 255.255.0.0 host 10.100.0.10 eq ntp (hitcnt=3721) 0x81db41c5
+  access-list inside_access_in line 7 extended permit udp 10.255.50.0 255.255.255.0 host 10.100.0.10 eq ntp (hitcnt=2840) 0x85156812
+access-list inside_access_in line 8 extended permit udp object-group SITE-NETWORKS object HQ-INFRA eq bootps (hitcnt=1260) 0xad377d76
+  access-list inside_access_in line 8 extended permit udp 10.50.0.0 255.255.0.0 host 10.100.0.10 eq bootps (hitcnt=1260) 0xd6c0e358
+  access-list inside_access_in line 8 extended permit udp 10.255.50.0 255.255.255.0 host 10.100.0.10 eq bootps (hitcnt=0) 0x41254519
+access-list inside_access_in line 9 remark RADIUS for 802.1X from the access switch
+access-list inside_access_in line 10 extended permit udp object SITE-MGMT object-group HQ-RADIUS range 1812 1813 (hitcnt=3429) 0x07508fc3
+  access-list inside_access_in line 10 extended permit udp 10.255.50.0 255.255.255.0 host 10.100.0.11 range 1812 1813 (hitcnt=3388) 0xfb12ec3d
+  access-list inside_access_in line 10 extended permit udp 10.255.50.0 255.255.255.0 host 10.100.0.12 range 1812 1813 (hitcnt=41) 0xbf98e9b2
+access-list inside_access_in line 11 remark web browsing
+access-list inside_access_in line 12 extended permit tcp object-group SITE-USERS any eq www (hitcnt=118893) 0x1e578ce8
+  access-list inside_access_in line 12 extended permit tcp 10.50.10.0 255.255.255.0 any eq www (hitcnt=88341) 0x02db25ab
+  access-list inside_access_in line 12 extended permit tcp 10.50.20.0 255.255.255.0 any eq www (hitcnt=30552) 0x1059d7fb
+access-list inside_access_in line 13 extended permit tcp object-group SITE-USERS any eq https (hitcnt=1800981) 0x63a008fa
+  access-list inside_access_in line 13 extended permit tcp 10.50.10.0 255.255.255.0 any eq https (hitcnt=1288104) 0xfd003a06
+  access-list inside_access_in line 13 extended permit tcp 10.50.20.0 255.255.255.0 any eq https (hitcnt=512877) 0x9420ffa1
+access-list inside_access_in line 14 extended deny ip any any log informational interval 300 (hitcnt=3110) 0x08551e29
