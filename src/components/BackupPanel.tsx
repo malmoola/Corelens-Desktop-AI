@@ -221,7 +221,6 @@ export function BackupPanel({
 
   // As the panel is shown, and as each group of a run ends: what is on disk
   // has changed, whether or not the panel was on the screen for it.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(refreshDevices, [groupsEnded]);
 
   // The global list comes back between sessions; it is the operator's own and

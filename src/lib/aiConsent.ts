@@ -36,7 +36,7 @@ export function sendsTo(settings: Pick<AiSettingsDto, 'openaiBaseUrl' | 'ollamaB
     case 'anthropic':
       return t('aiAgree.anthropic');
     case 'openai': {
-      let own = false;
+      let own: boolean;
       try {
         own = new URL(settings.openaiBaseUrl).hostname.toLowerCase() === 'api.openai.com';
       } catch {

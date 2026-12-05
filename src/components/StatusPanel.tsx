@@ -251,6 +251,9 @@ export function StatusPanel() {
     }
     useStore.getState().requestPanelTab(null);
   }, [panelRequest, setTab]);
+  const [query, setQuery] = useState('');
+  /** All, problems (warning and down), or down only. */
+  const [problems, setProblems] = useState<'all' | 'problems' | 'down'>('all');
   // A health count in the top bar sets the list's filter and opens it.
   useEffect(() => {
     if (!dockFilterRequest) return;
@@ -273,7 +276,6 @@ export function StatusPanel() {
   // How many shells are open, on the tab itself.
   const sshCount = useStore((s) => s.sshSessions.filter((x) => !x.console).length);
   const consoleCount = useStore((s) => s.sshSessions.filter((x) => x.console).length);
-  const [query, setQuery] = useState('');
   const rf = useReactFlow();
   // The active page only: jumpToFirst below centres the viewport on
   // it, which only works for a node React Flow actually has rendered.
@@ -292,8 +294,6 @@ export function StatusPanel() {
     );
     useStore.getState().select(first.id, null);
   };
-  /** All, problems (warning and down), or down only. */
-  const [problems, setProblems] = useState<'all' | 'problems' | 'down'>('all');
   const problemsOnly = problems !== 'all';
   const dockMaxRaw = useStore((s) => s.dockMax);
   const detached = useStore((s) => s.dockDetached);

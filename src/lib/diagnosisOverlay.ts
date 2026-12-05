@@ -1115,8 +1115,8 @@ export function overlaySvg(
     const b = geometry.box(to);
     return a && b ? straight(a, b) : null;
   };
-  let nodeIds: string[] = [];
-  let edgeIds: string[] = [];
+  let nodeIds: string[];
+  let edgeIds: string[];
   if (report.path) {
     const drawn = pathOverlay(page, report);
     nodeIds = drawn.nodeIds;

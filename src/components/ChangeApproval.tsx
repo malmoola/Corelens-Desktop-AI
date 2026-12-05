@@ -56,7 +56,7 @@ export function ChangeApproval() {
   const openApproval = useStore((s) => s.openApproval);
   const [shown, setShown] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     // Removed even when it arrives after cleanup (React mounts twice in

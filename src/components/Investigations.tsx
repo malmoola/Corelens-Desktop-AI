@@ -17,7 +17,7 @@ import { ChromeIcon } from './chromeIcons';
 
 /** The time now in milliseconds, ticking once a second while `on`. */
 function useNow(on: boolean): number {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;
     setNow(Date.now());

@@ -441,6 +441,10 @@ export function Canvas() {
   const drawnNow = useRef<ReadonlySet<string>>(new Set());
   /** React Flow has a device, or a selection of them, in a drag. */
   const dragHeld = useRef(false);
+  /** Where the left button went down on the canvas and is still held — so
+   *  space pressed a moment after the button can still turn the drag into a
+   *  pan. */
+  const pointerHeld = useRef<{ x: number; y: number } | null>(null);
   // The window gone from under a drag. React Flow ends a drag when the
   // button comes up and on nothing else, and a button let go in another
   // window, or behind a locked screen, never comes up here. The drag then
@@ -474,10 +478,6 @@ export function Canvas() {
    *  refused is a snap that gets fought. A ref, not state — it is read inside
    *  the drag path and must not re-render the canvas per keypress. */
   const altDown = useRef(false);
-  /** Where the left button went down on the canvas and is still held — so
-   *  space pressed a moment after the button can still turn the drag into a
-   *  pan. */
-  const pointerHeld = useRef<{ x: number; y: number } | null>(null);
   const panFrom = useRef<{
     from: { x: number; y: number; zoom: number };
     startX: number;
