@@ -406,10 +406,35 @@ describe('what Corelens is allowed to ship', () => {
       .map((line) => line.split('|')[3]!.trim());
     expect(rows.length).toBeGreaterThan(100);
 
+    // GCC's runtime libraries are the one GPL allowed, and only with the
+    // runtime library exception written into their licence.
+    const gccRuntime = /^GPL-3\.0-or-later WITH GCC-exception-3\.1$/;
     const blocking = rows.filter(
-      (l) => /\b(AGPL|SSPL|OSL|EUPL|CPAL)\b/i.test(l) || (/\bGPL-[23]/i.test(l) && !/ OR /i.test(l)),
+      (l) => /\b(AGPL|SSPL|OSL|EUPL|CPAL)\b/i.test(l) || (/\bGPL-[23]/i.test(l) && !/ OR /i.test(l) && !gccRuntime.test(l)),
     );
     expect(blocking).toEqual([]);
+    expect(notices).toContain('GCC RUNTIME LIBRARY EXCEPTION');
+  });
+
+  it('credits the Visio converter the Windows installer carries, with its source', () => {
+    const packages = JSON.parse(read('scripts/visio/packages.json')) as {
+      packages: { name: string; version: string; licence: string; source: string; take: string[] }[];
+    };
+    expect(packages.packages.length).toBeGreaterThan(5);
+    for (const p of packages.packages) {
+      const row = notices.split('\n').find((l) => l.startsWith(`| ${p.name} (Visio converter) | ${p.version} |`));
+      expect(row, p.name).toBeDefined();
+      expect(row).toContain(p.licence);
+      expect(row).toContain(p.source);
+      for (const t of p.take) expect(row).toContain(t.split('/').pop());
+    }
+    // The MPL's source offer names the exact source of each version.
+    expect(notices).toMatch(/- \*\*libvisio \(Visio converter\) 0\.1\.12-1\*\* — https:\/\/repo\.msys2\.org\/mingw\/sources\/mingw-w64-libvisio-0\.1\.12-1\.src\.tar\.zst/);
+    // And the LGPL library is said to be replaceable where it is installed.
+    expect(notices).toContain('in the `visio` folder of the installation directory on Windows');
+    for (const text of ['Mozilla Public License Version 2.0', 'UNICODE LICENSE V3', 'GNU LESSER GENERAL PUBLIC LICENSE', 'Jean-loup Gailly', 'Daniel Veillard', 'mingw-w64 project']) {
+      expect(notices, text).toContain(text);
+    }
   });
 
   it('names the MPL components and where their source is', () => {

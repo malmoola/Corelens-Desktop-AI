@@ -315,6 +315,32 @@ for (const e of sidecar) {
     process.exit(1);
   }
 }
+// libvisio's converter, which the Windows installer carries in its `visio`
+// folder (scripts/windows-libvisio.mjs lays it from the packages pinned in
+// scripts/visio/packages.json). Each package says its licence, where its
+// exact source is, and which licence texts in scripts/visio/licenses/ are
+// its own.
+const visioIndex = JSON.parse(readFileSync("scripts/visio/packages.json", "utf8"));
+const visio = visioIndex.packages.map((p) => ({
+  name: `${p.name} (Visio converter)`,
+  version: p.version,
+  licence: p.licence,
+  url: p.url,
+  source: p.source,
+  files: p.take.map((t) => t.split("/").pop()),
+  texts: p.licenceFiles.map((f) => readFileSync(`scripts/visio/licenses/${f}`, "utf8").trim()),
+}));
+for (const c of visio) {
+  if (!/^https:\/\//.test(c.source ?? "")) {
+    console.error(`scripts/visio/packages.json: ${c.name} does not say where its source is.`);
+    process.exit(1);
+  }
+  if (c.texts.length === 0) {
+    console.error(`scripts/visio/packages.json: ${c.name} names no licence text.`);
+    process.exit(1);
+  }
+}
+
 /** LGPL: a library a proprietary program may use, provided the user can
  *  replace it with a modified version and its source is offered. */
 const LESSER = /\bLGPL/i;
@@ -322,7 +348,7 @@ const lgplOnly = (c) => LESSER.test(c.licence) && !/ OR /i.test(c.licence);
 
 // -------------------------------------------------------------------- checks
 
-const all = [...npm, ...crates, ...vendored, ...sidecar];
+const all = [...npm, ...crates, ...vendored, ...sidecar, ...visio];
 const { failures, choices } = gate(all.map((c) => ({ ...c, licence: c.declared ?? c.licence, texts: [...c.texts, ...(c.extra ?? [])] })));
 if (failures.length) {
   console.error("Components a build sold under Corelens's own licence cannot ship:");
@@ -341,7 +367,7 @@ const fileCopyleft = all.filter((c) => FILE_COPYLEFT.test(c.licence));
 const mplSource = (c) =>
   crates.includes(c) ? `https://crates.io/crates/${c.name}/${c.version}`
     : npm.includes(c) ? `https://www.npmjs.com/package/${c.name}/v/${c.version}`
-    : c.url;
+    : c.source ?? c.url;
 const missing = all.filter((c) => c.texts.length === 0);
 
 /** Who holds the copyright in a crate that ships no licence file: its
@@ -386,6 +412,12 @@ const sidecarTable = (rows) =>
   ["| Component | Version | Licence | Carried by |", "| --- | --- | --- | --- |",
     ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} | ${r.where} |`)].join("\n");
 
+/** The Visio converter's table also says which files each is and where
+ *  its source is. */
+const visioTable = (rows) =>
+  ["| Component | Version | Licence | Files | Source |", "| --- | --- | --- | --- | --- |",
+    ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} | ${r.files.join(", ")} | ${r.source} |`)].join("\n");
+
 const texts = (rows) =>
   grouped(rows)
     .map(({ text, users }) => {
@@ -412,7 +444,10 @@ Run it again whenever dependencies change.
 proprietary software.** A component that offers the GPL, AGPL or SSPL as one
 choice beside a permissive licence is used under the permissive one, as listed
 below; the generator fails rather than writes this file if a component ever
-offers no permissive choice.
+offers no permissive choice. The one exception it allows is written into the
+licence itself: GCC's runtime libraries, which the Visio converter on Windows
+loads, are under the GPL-3.0 with the GCC Runtime Library Exception 3.1,
+which lets them be distributed with a program under any terms.
 
 ${fileCopyleft.length ? `## Mozilla Public License 2.0 components
 
@@ -454,16 +489,18 @@ crate's own licence.
 ` : ""}
 ${all.some(lgplOnly) ? `## LGPL components
 
-${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.url}`).join("\n")}
+${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.source ?? c.url}`).join("\n")}
 
-These are used unmodified, as published, and installed as ordinary files
-in the \`sidecar\` folder of the installation: \`sidecar\\Lib\\site-packages\`
-in the installation directory on Windows, and
-\`Contents/Resources/sidecar/lib/python3.12/site-packages\` inside the
-application bundle on the Mac. There they can be replaced with a modified
-version without touching anything else — which is what the LGPL asks of a program that uses a
-library under it. Their source is at the addresses above, and on request
-from the author of Corelens.
+These are used unmodified, as published, and installed as ordinary files:
+the collector's in the \`sidecar\` folder of the installation
+(\`sidecar\\Lib\\site-packages\` in the installation directory on Windows,
+and \`Contents/Resources/sidecar/lib/python3.12/site-packages\` inside the
+application bundle on the Mac), and the Visio converter's as separate DLLs
+in the \`visio\` folder of the installation directory on Windows. There
+they can be replaced with a modified version without touching anything
+else — which is what the LGPL asks of a program that uses a library under
+it. Their source is at the addresses above, and on request from the author
+of Corelens.
 
 ` : ""}## Collector sidecar — ${sidecar.length} components in the Windows installer and the Mac app
 
@@ -474,6 +511,20 @@ libraries listed with it, and both carry the same pinned packages.
 ${tally(sidecar)}
 
 ${sidecarTable(sidecar)}
+
+## Visio converter — ${visio.length} components in the Windows installer
+
+libvisio's command-line converter, which turns Visio stencils and drawings
+into icons. On Windows it is carried in the \`visio\` folder of the
+installation directory: the packages below, built by the MSYS2 project
+(UCRT64), used unmodified. Each one's exact source, as built, is at the
+address given, and is also available on request from the publisher of
+Corelens. On Linux and the Mac the converter is the system's own and is not
+carried.
+
+${tally(visio)}
+
+${visioTable(visio)}
 
 ## Vendored data — ${vendored.length} sources under resources/
 
@@ -515,6 +566,10 @@ ${texts(vendored)}
 ## Collector sidecar
 
 ${texts(sidecar)}
+
+## Visio converter
+
+${texts(visio)}
 `);
 
 console.log(

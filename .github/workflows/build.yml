@@ -623,6 +623,20 @@ jobs:
         shell: pwsh
         run: sidecar/build/sign.ps1
 
+      # libvisio's Visio converter, which turns a folder of Visio stencils
+      # into icons: pinned, checksummed MSYS2 packages laid flat under
+      # src-tauri/visio/, tried on a drawing, signed, and shipped by
+      # tauri.visio.conf.json as a resource.
+      - name: Lay the Visio converter
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          node scripts/windows-libvisio.mjs
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error title=Visio converter::scripts/windows-libvisio.mjs failed"; exit 1 }
+          $out = & src-tauri\visio\vsd2xhtml.exe src-tauri\fixtures\blue-box.vsdx | Out-String
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch "<svg:svg") { Write-Host "::error title=Visio converter::the laid vsd2xhtml.exe produced no drawing"; exit 1 }
+          sidecar/build/sign.ps1 -Folder visio
+
       # This one carries a WebView2 *bootstrapper* rather than the runtime: the
       # runtime itself goes in both the NSIS exe and the MSI and takes them
       # past 500 MB, for a 7.8 MB application. WebView2 ships with Windows 11
@@ -673,7 +687,7 @@ jobs:
         run: |
           $extra = @()
           if ("${{ matrix.os }}" -eq "windows-latest") {
-            $extra = @("--config", "src-tauri/tauri.sidecar.conf.json", "--runner", "${{ github.workspace }}\scripts\sbom\cargo-auditable-runner.cmd")
+            $extra = @("--config", "src-tauri/tauri.sidecar.conf.json", "--config", "src-tauri/tauri.visio.conf.json", "--runner", "${{ github.workspace }}\scripts\sbom\cargo-auditable-runner.cmd")
           }
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             $extra += @("--config", "src-tauri/tauri.updater.conf.json")
@@ -1237,9 +1251,12 @@ jobs:
           if (-not $exe) { Fail "corelens-desktop-ai.exe is not installed anywhere expected" }
           $dir = $exe.DirectoryName
           # The paths src-tauri/src/collection.rs resolves under the resource directory.
-          foreach ($need in @("sidecar\python.exe", "sidecar\python312._pth", "sidecar\Lib\site-packages\corelens_sidecar\__main__.py", "sidecar\Lib\site-packages\scrapli", "sidecar\Lib\site-packages\paramiko", "catalog\cisco_ios.yaml", "catalog\fortios.yaml", "templates\ntc\index", "templates\ntc\cisco_ios_show_version.textfsm", "templates\LICENSE", "THIRD-PARTY-NOTICES.md")) {
+          foreach ($need in @("sidecar\python.exe", "sidecar\python312._pth", "sidecar\Lib\site-packages\corelens_sidecar\__main__.py", "sidecar\Lib\site-packages\scrapli", "sidecar\Lib\site-packages\paramiko", "catalog\cisco_ios.yaml", "catalog\fortios.yaml", "templates\ntc\index", "templates\ntc\cisco_ios_show_version.textfsm", "templates\LICENSE", "THIRD-PARTY-NOTICES.md", "visio\vss2xhtml.exe", "visio\vsd2xhtml.exe", "visio\libvisio-0.1.dll")) {
             if (-not (Test-Path (Join-Path $dir $need))) { Fail "installed tree lacks $need (under $dir)" }
           }
+          # The installed Visio converter starts from its own folder and draws.
+          $visio = & (Join-Path $dir "visio\vsd2xhtml.exe") src-tauri\fixtures\blue-box.vsdx | Out-String
+          if ($visio -notmatch "<svg:svg") { Fail "the installed visio\vsd2xhtml.exe produced no drawing" }
           $sig = Get-AuthenticodeSignature $exe.FullName
           Write-Host "::notice title=Install check::installed at $dir; corelens-desktop-ai.exe signed by $($sig.SignerCertificate.Subject)"
           "CORELENS_INSTALL=$dir" >> $env:GITHUB_ENV

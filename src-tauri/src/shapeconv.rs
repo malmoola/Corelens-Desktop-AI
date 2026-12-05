@@ -449,30 +449,91 @@ fn found_by_name(name: &str) -> bool {
     std::env::split_paths(&path).any(|folder| folder.join(&file).is_file())
 }
 
-/// The converter `name`, as it is to be started on this system.
+/// The folder beside the executable that the Windows installer lays
+/// libvisio's converter in (scripts/windows-libvisio.mjs, shipped by
+/// tauri.visio.conf.json).
+pub const BUNDLED_VISIO_FOLDER: &str = "visio";
+
+/// Where a converter that ships with Corelens itself sits: on Windows,
+/// libvisio's tools in the `visio` folder beside the executable. Nothing
+/// elsewhere, where the system's package manager provides them.
+fn bundled_place(system: System, name: &str, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = exe_dir?;
+    match system {
+        System::Windows if visio_tool_name(name) => Some(exe_dir.join(BUNDLED_VISIO_FOLDER).join(format!("{name}.exe"))),
+        _ => None,
+    }
+}
+
+/// Whether `name` is one of libvisio's converters.
+fn visio_tool_name(name: &str) -> bool {
+    matches!(name, "vss2xhtml" | "vsd2xhtml")
+}
+
+/// The converter `name`, as it is to be started on this system: the copy
+/// that ships with Corelens where there is one, else the one the system
+/// finds by name, else one in its usual places.
 pub fn program(name: &str) -> PathBuf {
     let system = System::this();
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    if let Some(bundled) = bundled_place(system, name, exe_dir.as_deref()).filter(|p| p.is_file()) {
+        return bundled;
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let folders: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     choose_program(name, found_by_name(name), &usual_places(system, name, home.as_deref(), &folders), &|p| p.is_file())
 }
 
+/// A command for a converter that opens no window of its own: a console
+/// program started from a windowed one on Windows otherwise flashes a
+/// console for every stencil converted.
+pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// What a person is told to do about a converter that is not there. The
+/// page words each one (`iconLibrary.advice.*` in the catalogue).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Advice {
+    /// Linux: the distribution's package.
+    InstallLibreofficeDraw,
+    /// Mac and Windows: LibreOffice's own installer.
+    InstallLibreoffice,
+    /// Linux: the distribution's libvisio-tools.
+    InstallLibvisioTools,
+    /// Mac: Homebrew's libvisio.
+    BrewLibvisio,
+    /// Windows: the converter ships with Corelens, so one that is missing
+    /// is a damaged installation, not something to go and find.
+    ReinstallCorelens,
+    /// The App Store's copy, which cannot start a converter at all.
+    StoreEdition,
+}
+
 /// What a person is told to do where LibreOffice is not found.
-pub fn libreoffice_advice(system: System) -> &'static str {
+pub fn libreoffice_advice(system: System) -> Advice {
     match system {
-        System::Other => "install libreoffice-draw and reload",
-        System::Mac | System::Windows => "install LibreOffice and reload",
+        System::Other => Advice::InstallLibreofficeDraw,
+        System::Mac | System::Windows => Advice::InstallLibreoffice,
     }
 }
 
-/// What a person is told to do where libvisio's tools are not found. They
-/// are not offered for Windows, and saying "install it" there sends a
-/// person looking for something that does not exist.
-pub fn libvisio_advice(system: System) -> &'static str {
+/// What a person is told to do where libvisio's tools are not found. On
+/// Windows they come with Corelens, beside the executable.
+pub fn libvisio_advice(system: System) -> Advice {
     match system {
-        System::Other => "install libvisio-tools and reload",
-        System::Mac => "install libvisio with Homebrew (brew install libvisio) and reload",
-        System::Windows => "libvisio's tools are not offered for Windows: bring the shapes in as SVG, or convert them on a Mac or on Linux",
+        System::Other => Advice::InstallLibvisioTools,
+        System::Mac => Advice::BrewLibvisio,
+        System::Windows => Advice::ReinstallCorelens,
     }
 }
 
@@ -494,7 +555,7 @@ pub fn libvisio_available() -> bool {
     if crate::edition::STORE {
         return false;
     }
-    std::process::Command::new(program("vss2xhtml"))
+    quiet_command(program("vss2xhtml"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -531,10 +592,23 @@ pub fn split_visio_xhtml(xhtml: &str) -> Vec<String> {
 pub fn convert_visio(path: &Path) -> Result<Vec<String>, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let tool = visio_tool_for(ext).ok_or_else(|| format!("not a Visio file: {ext}"))?;
-    let out = std::process::Command::new(program(tool))
-        .arg(path)
-        .output()
-        .map_err(|e| format!("{tool} failed to start: {e}"))?;
+    // The Windows tools read their argument in the system's ANSI code page,
+    // where a name in another script does not survive; such a file is read
+    // from a copy under a plain name instead.
+    let copy = (cfg!(windows) && !path.to_string_lossy().is_ascii()).then(|| {
+        let dir = unique_work_dir("corelens-visio");
+        let _ = std::fs::create_dir_all(&dir);
+        (dir.clone(), dir.join(format!("stencil.{}", ext.to_ascii_lowercase())))
+    });
+    if let Some((_, plain)) = &copy {
+        std::fs::copy(path, plain).map_err(|e| format!("could not be copied to be read: {e}"))?;
+    }
+    let read = copy.as_ref().map(|(_, plain)| plain.as_path()).unwrap_or(path);
+    let out = quiet_command(program(tool)).arg(read).stdin(std::process::Stdio::null()).output();
+    if let Some((dir, _)) = &copy {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let out = out.map_err(|e| format!("{tool} failed to start: {e}"))?;
     if !out.status.success() {
         return Err(format!("{tool}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -818,7 +892,7 @@ pub fn soffice_available() -> bool {
     *found = remembering_a_yes(*found, || {
         let profile = unique_profile_dir();
         let _ = std::fs::create_dir_all(&profile);
-        let ok = std::process::Command::new(program("soffice"))
+        let ok = quiet_command(program("soffice"))
             .arg(profile_arg(&profile))
             .arg("--version")
             .stdout(std::process::Stdio::null())
@@ -903,7 +977,7 @@ pub fn convert_batch(files: &[PathBuf], out_dir: &Path) -> Result<Vec<PathBuf>, 
     // per invocation removes the lock entirely.
     let profile = unique_profile_dir();
     let _ = std::fs::create_dir_all(&profile);
-    let mut cmd = std::process::Command::new(program("soffice"));
+    let mut cmd = quiet_command(program("soffice"));
     cmd.args(soffice_args(&profile, out_dir, files));
     let result = cmd.output().map_err(|e| format!("soffice failed to start: {e}"));
     let produced: Vec<PathBuf> = files
@@ -1361,13 +1435,34 @@ mod tests {
 
     #[test]
     fn a_missing_converter_is_explained_for_the_system_it_is_missing_on() {
-        assert_eq!(libreoffice_advice(System::Other), "install libreoffice-draw and reload");
-        assert_eq!(libreoffice_advice(System::Mac), "install LibreOffice and reload");
-        assert_eq!(libreoffice_advice(System::Windows), "install LibreOffice and reload");
-        assert!(libvisio_advice(System::Other).contains("libvisio-tools"));
-        assert!(libvisio_advice(System::Mac).contains("brew install libvisio"));
-        let windows = libvisio_advice(System::Windows);
-        assert!(windows.contains("not offered for Windows") && !windows.contains("install"), "{windows}");
+        assert_eq!(libreoffice_advice(System::Other), Advice::InstallLibreofficeDraw);
+        assert_eq!(libreoffice_advice(System::Mac), Advice::InstallLibreoffice);
+        assert_eq!(libreoffice_advice(System::Windows), Advice::InstallLibreoffice);
+        assert_eq!(libvisio_advice(System::Other), Advice::InstallLibvisioTools);
+        assert_eq!(libvisio_advice(System::Mac), Advice::BrewLibvisio);
+        // Windows carries its own: a missing one is a damaged install, and
+        // nothing is to be fetched from elsewhere.
+        assert_eq!(libvisio_advice(System::Windows), Advice::ReinstallCorelens);
+    }
+
+    /// On Windows libvisio's tools ship in the `visio` folder beside the
+    /// executable, and that copy is the one started, ahead of anything on
+    /// PATH; nothing ships beside it anywhere else, nor for another program.
+    #[test]
+    fn the_windows_converter_is_found_beside_the_executable() {
+        let install = tempfile::tempdir().expect("tempdir");
+        let exe_dir = install.path();
+        let place = bundled_place(System::Windows, "vss2xhtml", Some(exe_dir)).expect("a place on Windows");
+        assert_eq!(place, exe_dir.join("visio").join("vss2xhtml.exe"));
+        assert_eq!(bundled_place(System::Windows, "vsd2xhtml", Some(exe_dir)), Some(exe_dir.join("visio").join("vsd2xhtml.exe")));
+        assert_eq!(bundled_place(System::Windows, "soffice", Some(exe_dir)), None, "LibreOffice is not shipped");
+        assert_eq!(bundled_place(System::Mac, "vss2xhtml", Some(exe_dir)), None);
+        assert_eq!(bundled_place(System::Other, "vss2xhtml", Some(exe_dir)), None);
+        assert_eq!(bundled_place(System::Windows, "vss2xhtml", None), None);
+        // Laid as the installer lays it, the file is there to be started.
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, b"MZ").unwrap();
+        assert!(place.is_file());
     }
 
     /// Against a real drawing from libvisio's own test suite (MPL, committed

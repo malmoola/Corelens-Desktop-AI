@@ -11,8 +11,12 @@
 #      extra --config file rather than into tauri.conf.json, so the working
 #      tree is left as it was. Without one the installer is unsigned.
 #   3. the collector sidecar: sidecar/build/windows.ps1 with Python 3.12,
-#      then sidecar/build/sign.ps1 (which signs nothing without a certificate)
-#   4. tauri build --bundles nsis with tauri.sidecar.conf.json, through
+#      then sidecar/build/sign.ps1 (which signs nothing without a certificate);
+#      and libvisio's Visio converter: scripts/windows-libvisio.mjs (pinned,
+#      checksummed MSYS2 packages into src-tauri\visio), smoke-tested on
+#      a Visio drawing, then signed the same way
+#   4. tauri build --bundles nsis with tauri.sidecar.conf.json and
+#      tauri.visio.conf.json, through
 #      cargo-auditable, and tauri.updater.conf.json when the updater key is
 #      there: TAURI_SIGNING_PRIVATE_KEY, or %USERPROFILE%\.tauri\corelens-desktop-ai.key
 #   5. the file names a download URL can carry (scripts/asset-names.mjs)
@@ -114,6 +118,17 @@ Check "sidecar/build/windows.ps1"
 & pwsh -NoProfile -File sidecar/build/sign.ps1
 Check "sidecar/build/sign.ps1"
 
+Step "Visio converter (libvisio)"
+node scripts/windows-libvisio.mjs
+Check "scripts/windows-libvisio.mjs"
+# The smoke test the icon library relies on: the laid converter starts with
+# nothing else on PATH and turns a Visio drawing into SVG.
+$visioOut = & (Join-Path $root "src-tauri\visio\vsd2xhtml.exe") (Join-Path $root "src-tauri\fixtures\blue-box.vsdx") | Out-String
+Check "vsd2xhtml.exe"
+if ($visioOut -notmatch "<svg:svg") { Fail "the laid vsd2xhtml.exe produced no drawing" }
+& pwsh -NoProfile -File sidecar/build/sign.ps1 -Folder visio
+Check "sidecar/build/sign.ps1 -Folder visio"
+
 Step "Updater signature"
 $keyFile = Join-Path $env:USERPROFILE ".tauri\corelens-desktop-ai.key"
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path $keyFile)) {
@@ -158,7 +173,7 @@ if (-not $NoSbom) {
 Step "tauri build --bundles nsis"
 $nsis = Join-Path $root "target\release\bundle\nsis"
 if (Test-Path $nsis) { Remove-Item -Recurse -Force $nsis }
-npm run tauri build -- --bundles nsis --config src-tauri/tauri.sidecar.conf.json @extra
+npm run tauri build -- --bundles nsis --config src-tauri/tauri.sidecar.conf.json --config src-tauri/tauri.visio.conf.json @extra
 Check "tauri build"
 node scripts/asset-names.mjs target/release/bundle/nsis
 Check "asset-names.mjs"

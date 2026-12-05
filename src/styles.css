@@ -1714,6 +1714,21 @@ button.cv-start-card:hover { border-color: var(--accent); }
   line-height: 1.45;
 }
 
+/* What a scan made of the folder: one thing per line. */
+.cv-palette-report {
+  margin: 0;
+  padding-left: 1rem;
+  display: grid;
+  gap: 0.23076923rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.cv-palette-problems > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+}
+
 .cv-muted {
   color: var(--text-dim);
 }

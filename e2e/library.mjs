@@ -53,8 +53,19 @@ await page.addInitScript(({ p, lib }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
+      // A folder of stencils takes a while: the answer comes after a pause,
+      // with what the scan has to say about the folder.
       if (cmd === "list_icon_library")
-        return Promise.resolve({ dir: "/shapes", icons: lib, skipped: [] });
+        return new Promise((resolve) => setTimeout(() => resolve({
+          dir: "/shapes", icons: lib, skipped: ["Pack.zip › broken.vss: vss2xhtml: bad header"],
+          notes: [
+            { kind: "zipsOpened", zips: 2, files: 140 },
+            { kind: "visioConverted", files: 140, icons: 3120 },
+            { kind: "notShapes", files: 35, extensions: [".ai", ".cdr", ".pdf", ".pptx", ".xls"] },
+          ],
+          problems: [{ file: "Pack.zip › broken.vss", why: "conversionFailed", detail: "vss2xhtml: bad header" }],
+        }), 1500));
+      if (cmd === "job_cancel") { window.__cancelled = args.id; return Promise.resolve(true); }
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       return Promise.resolve([]);
     },
@@ -73,10 +84,39 @@ await page.locator('[data-region="icon-library"] > summary').click();
 await page.waitForTimeout(200);
 await page.getByPlaceholder("/path/to/icons").fill("/shapes");
 await page.locator("button", { hasText: "Load folder" }).first().click();
-await page.waitForTimeout(900);
+await page.waitForTimeout(200);
+
+// While the folder is read, the section says where the scan is and offers Stop.
+await page.evaluate(() => window.__cvStore.getState().setJobs([
+  { id: 7, kind: "icon-scan", state: "running", phase: "Converting Catalyst 9300.vss", done: 3, total: 140, startedMs: Date.now() },
+]));
+await page.waitForTimeout(150);
+const progress = page.locator('[data-region="icon-library-progress"]');
+const progressText = (await progress.count()) ? await progress.innerText() : "";
+check("the panel shows the scan's progress while it converts",
+  /Converting Catalyst 9300\.vss · 3 of 140/.test(progressText), progressText);
+await progress.locator("button", { hasText: "Stop" }).click();
+await page.waitForTimeout(200);
+check("Stop asks the scan to stop", (await page.evaluate(() => window.__cancelled)) === 7);
+await page.evaluate(() => window.__cvStore.getState().setJobs([]));
+await page.waitForTimeout(1600);
 
 const note = await page.locator(".cv-palette-note").first().innerText();
 check("it says how many it loaded and from where", /5 icons from/.test(note), note.replace(/\n/g, " "));
+
+// What the scan made of the folder: short lines, one thing each, and the
+// file it could not use named with why, never a developer's script.
+const report = page.locator('[data-region="icon-library-report"]');
+const lines = await report.locator(".cv-palette-report > li").allTextContents();
+check("the report is a list of short lines",
+  lines.includes("140 Visio stencils converted into 3,120 icons")
+    && lines.includes("2 zip files opened: 140 shape files inside")
+    && lines.some((l) => l.startsWith("35 files skipped (Illustrator, CorelDRAW, PDF, PowerPoint, Excel): not shape formats")),
+  JSON.stringify(lines));
+check("no line tells a person to run a script", !(await report.innerText()).match(/scripts\/|\.mjs/));
+await report.locator("summary", { hasText: "1 file could not be used" }).click();
+check("a stencil that failed names itself and why",
+  (await report.innerText()).includes("Pack.zip › broken.vss: could not be converted (vss2xhtml: bad header)"));
 
 // Grouped, because a real set is hundreds across a dozen families and one
 // alphabetical list of them is not something anyone finds anything in.
@@ -110,6 +150,37 @@ check("a library shape can be dropped on the canvas",
   `${before} -> ${await page.locator(".react-flow__node").count()}`);
 check("it arrives carrying its artwork",
   (await page.locator(".react-flow__node img").count()) >= 1);
+
+// A My Shapes folder of vendor stencils is thousands of masters. A closed
+// group draws nothing and a search draws its first matches, so the palette
+// stays a few hundred pictures however large the library.
+{
+  const started = await page.evaluate(() => {
+    const body = (i) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="${i % 20}" y="2" width="3" height="20"/></svg>`;
+    const many = Array.from({ length: 6000 }, (_, i) => ({ id: `m${i}`, name: `Master ${i}`, category: `Stencil ${String(i % 140).padStart(3, "0")}`, svg: body(i) }));
+    const t0 = performance.now();
+    window.__cvStore.setState({ iconLibrary: many });
+    return t0;
+  });
+  await page.waitForTimeout(400);
+  const drawnClosed = await page.locator('[data-region="icon-library"] .cv-palette-item').count();
+  const groups = await page.locator('[data-region="icon-library"] details > summary.cv-palette-sub').count();
+  check("6,000 icons in 140 groups draw only the open group", groups === 140 && drawnClosed <= 60, `${groups} groups, ${drawnClosed} drawn`);
+  const typed = await page.evaluate(async () => {
+    const input = document.querySelector(".cv-palette input");
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    const t0 = performance.now();
+    set.call(input, "master 1");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return performance.now() - t0;
+  });
+  const drawnSearch = await page.locator('[data-region="icon-library"] .cv-palette-item').count();
+  const capped = await page.locator('[data-region="icon-library"]', { hasText: "Showing the first 240 of" }).count();
+  check("a search across them draws its first matches and says so", drawnSearch <= 240 && capped === 1, `${drawnSearch} drawn`);
+  console.log(`     6,000 icons: loaded and drawn in ${Math.round(await page.evaluate((t0) => performance.now() - t0, started) - 400)} ms; a search keystroke took ${Math.round(typed)} ms`);
+  await page.locator(".cv-palette input").first().fill("");
+}
 
 if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/library.png` });
 await browser.close();
