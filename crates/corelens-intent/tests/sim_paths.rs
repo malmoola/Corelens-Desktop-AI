@@ -38,7 +38,7 @@ fn assert_cited(e: &Evaluated) {
     assert!(!cites.is_empty(), "{:?}", e.verdict);
     for c in cites {
         assert_eq!(c.run, e.run);
-        assert!(c.command.as_deref().is_some_and(|x| x.starts_with("show ")) && c.at.is_some_and(|t| t > 0) && c.handle.is_some(), "{c:?}");
+        assert!(c.command.as_deref().is_some_and(|x| x.starts_with("show ")) && c.at.is_some_and(|t| t > 0) && !c.handle.is_empty(), "{c:?}");
     }
 }
 
@@ -56,8 +56,8 @@ fn vlan_10_reaches_the_dmz_web_server_only_through_fw_1() {
     assert!(says.starts_with("Passed for 10.50.10.1 (CORE-SW Vlan10), 10.50.10.21 (ARP on CORE-SW Vlan10), 10.50.10.22 (ARP on CORE-SW Vlan10), 10.50.10.23 (ARP on CORE-SW Vlan10) to 172.20.50.10"), "{says}");
     assert!(says.contains("crosses FW-1"), "{says}");
     // The routes followed on both devices.
-    assert!(evidence.iter().any(|c| c.name == "CORE-SW" && c.command.as_deref() == Some("show ip cef")), "{evidence:#?}");
-    assert!(evidence.iter().any(|c| c.name == "FW-1"), "{evidence:#?}");
+    assert!(evidence.iter().any(|c| c.name.as_deref() == Some("CORE-SW") && c.command.as_deref() == Some("show ip cef")), "{evidence:#?}");
+    assert!(evidence.iter().any(|c| c.name.as_deref() == Some("FW-1")), "{evidence:#?}");
     assert!(e.notes.iter().any(|n| n.contains("at most 3 hosts")), "{:?}", e.notes);
     assert_cited(&e);
     // The same by the zone it leaves FW-1 into.
@@ -85,7 +85,7 @@ fn vlan_10_to_vlan_20_avoids_fw_1_and_fails_naming_the_core_sw_path() {
     let Verdict::Fail { failures } = &e.verdict else { panic!("{:#?}", e.verdict) };
     assert!(failures.iter().all(|f| f.device == "CORE-SW" && f.says.contains("by CORE-SW") && f.says.ends_with("without crossing FW-1.")), "{failures:#?}");
     let host = failures.iter().find(|f| f.says.starts_with("10.50.10.21 (ARP on CORE-SW Vlan10) → 10.50.20.21 (ARP on CORE-SW Vlan20) by CORE-SW")).unwrap_or_else(|| panic!("{failures:#?}"));
-    assert!(host.cites.iter().any(|c| c.name == "CORE-SW" && c.table == "fib"), "{:#?}", host.cites);
+    assert!(host.cites.iter().any(|c| c.name.as_deref() == Some("CORE-SW") && c.table == "fib"), "{:#?}", host.cites);
     // Delivered to CORE-SW's own VLAN 20 address cites the row that says it holds it.
     let own = failures.iter().find(|f| f.says.contains("→ 10.50.20.1 (CORE-SW Vlan20)")).unwrap();
     assert!(own.cites.iter().any(|c| c.table == "ip_address"), "{:#?}", own.cites);
