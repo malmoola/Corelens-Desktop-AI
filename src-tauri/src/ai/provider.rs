@@ -383,9 +383,27 @@ pub fn record(provider: &str, method: &str, url: &str, headers: &[(String, Strin
         "status": status,
         "response": if cut { format!("{answer}\n… (cut at {KEPT} characters)") } else { answer },
     });
+    #[cfg(test)]
+    if let Ok(mut l) = exchanges_by_url().lock() {
+        l.insert(url.to_string(), entry.clone());
+    }
     if let Ok(mut l) = exchanges().lock() {
         l.insert(provider.to_string(), entry);
     }
+}
+
+/// Tests run side by side in one process, and many record under the same
+/// provider: each reads back its own call by its fake server's address.
+#[cfg(test)]
+fn exchanges_by_url() -> &'static Mutex<HashMap<String, Value>> {
+    static L: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// The last call recorded to `url`, whichever provider made it.
+#[cfg(test)]
+pub fn last_exchange_to(url: &str) -> Option<Value> {
+    exchanges_by_url().lock().ok().and_then(|l| l.get(url).cloned())
 }
 
 /// The last call recorded for `provider`.

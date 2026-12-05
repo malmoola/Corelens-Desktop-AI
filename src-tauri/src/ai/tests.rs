@@ -2286,7 +2286,8 @@ async fn a_streamed_answer_kept_for_show_last_request_never_carries_a_part_of_th
         let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new(key.into()), "claude-opus-5-5".into());
         p.base = fake.base.clone();
         let _ = desk.turn(&p, "Say something long.", 15).await;
-        let shown = last_exchange("anthropic").expect("kept");
+        let url = format!("{}/v1/messages", fake.base);
+        let shown = last_exchange_to(&url).unwrap_or_else(|| panic!("nothing kept for {url}"));
         let response = shown["response"].as_str().unwrap();
         let end = &response[response.char_indices().nth_back(80).map_or(0, |(i, _)| i)..];
         assert!(!response.contains("sk-ant"), "{pad} {back}: a part of the key kept: {end}");
