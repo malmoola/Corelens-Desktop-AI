@@ -6,7 +6,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use corelens_licence::{parse_public_key, verify, Date, Refusal};
+use corelens_licence::{parse_public_key, verify, Date, MachineCode, Refusal, Request};
+
+/// The computer the licences here are issued for: a made-up machine id.
+fn computer() -> MachineCode {
+    MachineCode::from_os_id("5c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f")
+}
+
+/// The same code with one character typed wrongly.
+fn mistyped() -> String {
+    let code = computer().to_string();
+    let first = &code[..1];
+    code.replacen(first, if first == "0" { "1" } else { "0" }, 1)
+}
 
 struct Scratch(PathBuf);
 
@@ -84,12 +96,15 @@ fn a_licence_is_issued_and_reads_back_as_issued() {
     let s = Scratch::new("issue");
     let key = s.path("signing.key");
     let public = parse_public_key(&keygen(&key)).unwrap();
-    let licence_path = s.path("example.licence");
+    let licence_path = s.path("example.lic");
     let expiry = next_year();
+    let code = computer().to_string();
     let out = tool(&[
         "issue",
         "--key",
         key.to_str().unwrap(),
+        "--request",
+        &code.to_lowercase(),
         "--customer",
         "Example Networks Ltd",
         "--seats",
@@ -110,8 +125,13 @@ fn a_licence_is_issued_and_reads_back_as_issued() {
     // tool says so rather than letting a useless licence go out.
     assert!(said.contains("NOT the key this build of Corelens checks against"), "{said}");
 
+    assert!(said.contains(&format!("computer  {code}\n")), "the report names the computer: {said}");
     let file = fs::read_to_string(&licence_path).unwrap();
-    let licence = verify(&file, &public, Date::today()).unwrap();
+    let licence = verify(&file, &public, &computer(), Date::today()).unwrap();
+    assert_eq!(licence.machine, code);
+    // It is for that computer and no other.
+    let other = MachineCode::from_os_id("ffeeddccbbaa99887766554433221100");
+    assert_eq!(verify(&file, &public, &other, Date::today()), Err(Refusal::OtherComputer { licence: licence.clone() }));
     assert_eq!(licence.customer, "Example Networks Ltd");
     assert_eq!(licence.seats, 12);
     assert_eq!(licence.id, "LIC-TEST-0042");
@@ -124,13 +144,13 @@ fn a_licence_is_issued_and_reads_back_as_issued() {
 
     // The application's own key refuses it.
     assert_eq!(
-        verify(&file, &corelens_licence::publisher_key(), Date::today()),
+        verify(&file, &corelens_licence::publisher_key(), &computer(), Date::today()),
         Err(Refusal::BadSignature)
     );
 
     // An existing licence file is not overwritten.
     let again = tool(&[
-        "issue", "--key", key.to_str().unwrap(), "--customer", "Other", "--seats", "1", "--expiry", &expiry,
+        "issue", "--key", key.to_str().unwrap(), "--request", &code, "--customer", "Other", "--seats", "1", "--expiry", &expiry,
         "--id", "LIC-TEST-0043", "--out", licence_path.to_str().unwrap(),
     ]);
     assert!(!again.status.success());
@@ -143,11 +163,12 @@ fn what_would_make_a_bad_licence_is_refused_before_anything_is_written() {
     let s = Scratch::new("refuse");
     let key = s.path("signing.key");
     keygen(&key);
-    let out_path = s.path("refused.licence");
+    let out_path = s.path("refused.lic");
     let expiry = next_year();
+    let code = computer().to_string();
     let base = |seats: &str, expiry: &str, features: &str, customer: &str| -> Vec<String> {
         [
-            "issue", "--key", key.to_str().unwrap(), "--customer", customer, "--seats", seats, "--expiry", expiry,
+            "issue", "--key", key.to_str().unwrap(), "--request", &code, "--customer", customer, "--seats", seats, "--expiry", expiry,
             "--features", features, "--id", "LIC-TEST-0099", "--out", out_path.to_str().unwrap(),
         ]
         .iter()
@@ -173,7 +194,7 @@ fn what_would_make_a_bad_licence_is_refused_before_anything_is_written() {
     let not_key = s.path("not.key");
     fs::write(&not_key, "something else\n").unwrap();
     let out = tool(&[
-        "issue", "--key", not_key.to_str().unwrap(), "--customer", "Example", "--seats", "1", "--expiry", &expiry,
+        "issue", "--key", not_key.to_str().unwrap(), "--request", &code, "--customer", "Example", "--seats", "1", "--expiry", &expiry,
         "--id", "LIC-TEST-0100", "--out", out_path.to_str().unwrap(),
     ]);
     assert!(!out.status.success());
@@ -183,4 +204,92 @@ fn what_would_make_a_bad_licence_is_refused_before_anything_is_written() {
     let out = tool(&["issue", "--key", key.to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(text(&out).contains("is required"), "{}", text(&out));
+}
+
+/// The flags of a licence for `request`, written to `out`.
+fn issue_args<'a>(key: &'a str, request: Option<&'a str>, out: &'a str, expiry: &'a str) -> Vec<&'a str> {
+    let mut a = vec!["issue", "--key", key];
+    if let Some(r) = request {
+        a.extend(["--request", r]);
+    }
+    a.extend(["--customer", "Example Networks Ltd", "--seats", "1", "--expiry", expiry, "--id", "LIC-TEST-0200", "--out", out]);
+    a
+}
+
+#[test]
+fn no_licence_is_issued_without_a_request_or_with_a_mistyped_one() {
+    let s = Scratch::new("request");
+    let key = s.path("signing.key");
+    keygen(&key);
+    let key = key.to_str().unwrap().to_string();
+    let out_path = s.path("refused.lic");
+    let out = out_path.to_str().unwrap().to_string();
+    let expiry = next_year();
+
+    let none = tool(&issue_args(&key, None, &out, &expiry));
+    assert!(!none.status.success());
+    assert!(text(&none).contains("--request is required"), "{}", text(&none));
+
+    let typo = mistyped();
+    let bad = tool(&issue_args(&key, Some(&typo), &out, &expiry));
+    assert!(!bad.status.success());
+    assert!(text(&bad).contains("mistyped"), "{}", text(&bad));
+
+    let short = tool(&issue_args(&key, Some("ABCDE-12345"), &out, &expiry));
+    assert!(!short.status.success());
+    assert!(text(&short).contains("not a request code"), "{}", text(&short));
+
+    // A request file whose code was changed by hand.
+    let mut request = Request::new(computer(), "2.24.0", Date::today(), Some("Ali's laptop")).unwrap();
+    request.code = typo;
+    let changed = s.path("changed.request");
+    fs::write(&changed, request.to_text()).unwrap();
+    let r = tool(&issue_args(&key, Some(changed.to_str().unwrap()), &out, &expiry));
+    assert!(!r.status.success());
+    assert!(text(&r).contains("mistyped"), "{}", text(&r));
+
+    // A licence file is written as .lic.
+    let wrong = s.path("refused.json");
+    let r = tool(&issue_args(&key, Some(&computer().to_string()), wrong.to_str().unwrap(), &expiry));
+    assert!(!r.status.success());
+    assert!(text(&r).contains("must end in .lic"), "{}", text(&r));
+    assert!(!wrong.exists() && !out_path.exists());
+}
+
+#[test]
+fn a_request_file_names_the_computer_and_its_label() {
+    let s = Scratch::new("request-file");
+    let key = s.path("signing.key");
+    let public = parse_public_key(&keygen(&key)).unwrap();
+    let key = key.to_str().unwrap().to_string();
+    let expiry = next_year();
+
+    let request = Request::new(computer(), "2.24.0", Date::today(), Some("Ali's laptop")).unwrap();
+    let request_path = s.path("this-computer.corelens-request");
+    fs::write(&request_path, request.to_text()).unwrap();
+    let out_path = s.path("ali.lic");
+    let r = tool(&issue_args(&key, Some(request_path.to_str().unwrap()), out_path.to_str().unwrap(), &expiry));
+    let said = text(&r);
+    assert!(r.status.success(), "{said}");
+    assert!(said.contains(&format!("computer  {} (Ali's laptop)", computer())), "{said}");
+    let licence = verify(&fs::read_to_string(&out_path).unwrap(), &public, &computer(), Date::today()).unwrap();
+    assert_eq!(licence.machine, computer().to_string());
+
+    // A plain text file holding only the code, as a customer might send it.
+    let code_only = s.path("code.txt");
+    fs::write(&code_only, format!("{}\n", computer())).unwrap();
+    let second = s.path("second.lic");
+    let r = tool(&[
+        "issue", "--key", &key, "--request", code_only.to_str().unwrap(), "--customer", "Example Networks Ltd", "--seats", "1",
+        "--expiry", &expiry, "--id", "LIC-TEST-0201", "--out", second.to_str().unwrap(),
+    ]);
+    assert!(r.status.success(), "{}", text(&r));
+    assert!(verify(&fs::read_to_string(&second).unwrap(), &public, &computer(), Date::today()).is_ok());
+}
+
+#[test]
+fn the_usage_says_a_licence_is_for_one_computer() {
+    let out = tool(&["help"]);
+    let said = text(&out);
+    assert!(said.contains("--request <request code or file>") && said.contains("Each computer needs its own licence"), "{said}");
 }

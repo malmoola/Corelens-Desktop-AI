@@ -36,6 +36,19 @@ on:
   computer, kept in the data folder, its database and the system's keychain.
   The licence is checked here, against a key built into the application,
   with no network call; neither it nor the trial's record is sent anywhere.
+- this computer's request code, which a licence is issued for. It is a
+  one-way hash of the identifiers the computer is known by, salted with the
+  product's name, so it cannot be turned back into them and says nothing
+  about the computer or who uses it. On Windows they are `MachineGuid`,
+  which Windows sets when it is installed, and the system UUID from the
+  computer's firmware; on a Mac, `IOPlatformUUID`, the Mac's hardware UUID,
+  which stays the same when macOS is reinstalled; on Linux, `machine-id`,
+  which the system sets when it is installed. It is worked out each time it is needed and shown only to
+  you, in Settings → Licence; the application never sends it anywhere. You
+  send it to your supplier yourself, by hand, when you ask for a licence,
+  with a label for the computer if you type one. The identifiers
+  themselves never leave the computer, and neither the host name, a network address
+  nor a disk's serial number is read for it.
 
 Deleting a project deletes what belongs to it, and not what you exported or
 saved elsewhere. Its records in the ledger, the

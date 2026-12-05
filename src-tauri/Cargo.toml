@@ -29,6 +29,9 @@ corelens-query = { path = "../crates/corelens-query" }
 corelens-macos = { path = "../crates/corelens-macos" }
 # The licence file, checked offline against the publisher's public key.
 corelens-licence = { path = "../crates/corelens-licence" }
+# The operating system's identifier for this installation, which the
+# licence's request code is a hash of.
+corelens-machine = { path = "../crates/corelens-machine" }
 # The trial markers' integrity tags.
 hmac = "0.12"
 # The trial markers' tags, the ledger's hash chain, and evidence handles,

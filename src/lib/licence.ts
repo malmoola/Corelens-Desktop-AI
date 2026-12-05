@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import type { LicenceView } from './ipc';
+import type { LicenceLoadError, LicenceProblemKind, LicenceView } from './ipc';
 
 /** How loudly a licence state is said: a trial quietly, an expiry soon as a
  *  warning, read-only as plainly as anything in the chrome. */
@@ -33,4 +33,28 @@ export function licenceNotice(v: LicenceView | null): { tone: LicenceTone; text:
   }
   if (v.state === 'trial') return { tone: 'trial', text: t('licence.notice.trial', { count }), short: t('licence.notice.short.trial', { count }) };
   return null;
+}
+
+/** Why a licence is not used, in the page's own words where the reason is
+ *  one it knows, and in the backend's sentence otherwise. */
+export function licenceReason(kind: LicenceProblemKind | null | undefined, message: string, expiry?: string | null): string {
+  switch (kind) {
+    case 'otherComputer': return t('licence.reason.otherComputer');
+    case 'unbound': return t('licence.reason.unbound');
+    case 'signature': return t('licence.reason.signature');
+    case 'expired': return expiry ? t('licence.reason.expired', { expiry }) : message;
+    case 'noMachine': return t('licence.reason.noMachine');
+    default: return message;
+  }
+}
+
+/** What a refused Load licence… is said as: the backend rejects with a
+ *  reason and its sentence, or, where the message never reached it, with a
+ *  sentence alone. */
+export function licenceLoadFailure(e: unknown): string {
+  if (e && typeof e === 'object' && 'kind' in e && 'message' in e) {
+    const err = e as LicenceLoadError;
+    return licenceReason(err.kind, String(err.message), err.expiry);
+  }
+  return String(e);
 }

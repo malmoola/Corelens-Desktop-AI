@@ -464,6 +464,7 @@ fn main() {
             commands::app_info,
             licence::licence_status,
             licence::licence_load,
+            licence::licence_save_request,
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,
