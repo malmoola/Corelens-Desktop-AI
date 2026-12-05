@@ -12,6 +12,7 @@
 pub mod api;
 pub mod capabilities;
 pub mod collector;
+pub mod engine;
 pub mod fingerprint;
 pub mod follow;
 pub mod live;
@@ -19,6 +20,7 @@ pub mod pool;
 pub mod readers;
 pub mod reply;
 pub mod run;
+pub mod rust_session;
 pub mod scrub;
 pub mod session;
 pub mod sidecar;

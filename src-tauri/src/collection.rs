@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use corelens_catalog::Catalog;
 use corelens_collect::run::{DeviceRun, RunEvent, RunOptions, RunSink, Target};
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::session::StartSession;
 use corelens_collect::tables::normalise_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -870,20 +871,23 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
 /// finished. Its events go to `send`.
 async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnded {
     let RunPlan { targets, limits, scan_subnets, port, os_hint, role_override, transport, hop_through, following, rules, auth, more_logins, api_login, fmc_host, snmp_auth, catalogs, options, location, host_keys, diagnostic, secrets, run_id: run_id2, project_id: project_id2, token, progress, login: _ } = plan;
+    // The sidecar, unless CORELENS_SESSION_ENGINE=rust chooses the Rust
+    // session engine (off by default; nothing in the app sets it).
+    let location = corelens_collect::engine::EngineLocation::from_env(location);
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
-    let first = match Sidecar::spawn(&location).await {
+    let first = match location.start().await {
         Ok(s) => s,
         Err(e) => {
             if let Ok(conn) = state.db.lock() {
                 let _ = cdb::finish_run(&conn, &run_id2, "failed");
             }
-            send(CollectionEvent::Failed { run_id: run_id2.clone(), error: e.to_string() });
+            send(CollectionEvent::Failed { run_id: run_id2.clone(), error: e });
             return RunEnded { status: "failed", devices: 0, failed: 0 };
         }
     };
-    let mut slots = vec![corelens_collect::collector::SidecarSlot::started(location.clone(), first)];
-    slots.extend((1..COLLECT_AT_ONCE).map(|_| corelens_collect::collector::SidecarSlot::new(location.clone())));
+    let mut slots = vec![corelens_collect::collector::EngineSlot::started(location.clone(), first)];
+    slots.extend((1..COLLECT_AT_ONCE).map(|_| corelens_collect::collector::EngineSlot::new(location.clone())));
     let mut run = Collecting {
         frontier: corelens_collect::follow::Frontier::new(&targets, limits),
         found_by: Default::default(),
@@ -923,7 +927,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // REST. Several run at once, each on a slot of its own.
     // Each login's use is the run's project's, whatever is open by then.
     let project = project_id2.as_str();
-    let visit = |job: CollectJob, mut slot: corelens_collect::collector::SidecarSlot| {
+    let visit = |job: CollectJob, mut slot: corelens_collect::collector::EngineSlot| {
         let (catalogs, options, token, run_id2, rules, snmp_auth, api_login, fmc_host, host_keys) = (&catalogs, &options, &token, &run_id2, &rules, &snmp_auth, &api_login, &fmc_host, &host_keys);
         async move {
             let host = job.host.clone();

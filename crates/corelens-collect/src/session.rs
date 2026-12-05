@@ -85,7 +85,7 @@ pub async fn guarded_run<S: CollectorSession>(session: &mut S, id: &str, cmd: &s
 }
 
 /// The allowlist's verdict on `cmd`, as an [`Allowed`] or the reason it was refused.
-fn check(cmd: &str) -> Result<Allowed, String> {
+pub(crate) fn check(cmd: &str) -> Result<Allowed, String> {
     match corelens_catalog::verdict(cmd) {
         Verdict::Ok => Ok(Allowed { cmd: cmd.to_string() }),
         Verdict::Refused(reason) => Err(reason),

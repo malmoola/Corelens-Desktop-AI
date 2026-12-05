@@ -16,6 +16,10 @@ use crate::sidecar::{Auth, SidecarLocation};
 /// A slot whose engine is the sidecar.
 pub type SidecarSlot = SessionSlot<SidecarLocation>;
 
+/// A slot whose engine is the sidecar, or the Rust session engine where
+/// the environment chooses it (`engine::EngineLocation`).
+pub type EngineSlot = SessionSlot<crate::engine::EngineLocation>;
+
 pub struct SessionSlot<L: StartSession> {
     location: L,
     engine: Option<L::Session>,
