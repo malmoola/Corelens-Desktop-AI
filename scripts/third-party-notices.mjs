@@ -28,8 +28,9 @@ import { gate } from "./licence-gate.mjs";
 /** File-level copyleft: fine to link, but the source must be pointed at. */
 const FILE_COPYLEFT = /\bMPL-2\.0\b/i;
 /** The Eclipse Public License 2.0, the other file-level copyleft licence a
- *  component is used under (elkjs offers it beside the GPL). */
-const ECLIPSE = /\bEPL-2\.0\b/i;
+ *  component is used under (elkjs offers it beside the GPL). The gate lets
+ *  no other version of the EPL through. */
+const ECLIPSE = /\b(?:EPL-2\.0|Eclipse Public Licen[cs]e(?:\s*[-,]?\s*v(?:ersion)?\s*|\s+)2(?:\.0)?)(?![\d.])/i;
 
 const LICENCE_FILE = /^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-.].*)?$/i;
 
@@ -365,14 +366,36 @@ if (!all.some((c) => c.texts.some((t) => /Apache License\s+Version 2\.0/.test(t)
   process.exit(1);
 }
 const fileCopyleft = all.filter((c) => FILE_COPYLEFT.test(c.licence));
-const eclipse = all.filter((c) => ECLIPSE.test(c.licence));
-/** How each EPL component reaches the application. */
+// Used under the EPL-2.0: offering it, and not used under another licence
+// it offers beside it.
+const eclipse = all.filter((c) => {
+  if (!ECLIPSE.test(c.licence)) return false;
+  const choice = choices.find((x) => x.name === c.name && x.version === c.version);
+  return !choice || ECLIPSE.test(choice.taken);
+});
+/** How each EPL component reaches the application, as the build does it. */
 const ECLIPSE_HOW = {
-  elkjs: "The Eclipse Layout Kernel (https://github.com/eclipse-elk/elk) compiled to JavaScript: the layout worker `elk-worker.min.js` is installed as a file of its own, and the small interface that starts it (`elk-api.js`) is compiled into the application's script",
+  elkjs: "The Eclipse Layout Kernel compiled to JavaScript. The layout worker `elk-worker.min.js` is installed as a file of its own, unmodified, as published. The small interface that starts it (`elk-api.js`) is bundled into a chunk of the application's script, re-minified by the build, which changes its form and not what it does",
 };
-/** Where the exact source of an MPL or EPL component's version is
- *  published: the registry's page for that version, not the head of its
- *  repository. */
+/** The exact Source Code of each EPL component's version: where the files
+ *  were built from, at the tag of that version. A registry's package is
+ *  not it when the package holds only compiled files, as elkjs's does
+ *  (elkjs 0.12.1's release notes give the ELK release it is built on). A
+ *  version not recorded here stops the generator, so an upgrade cannot
+ *  leave the notice pointing at the wrong source. */
+const ECLIPSE_SOURCE = {
+  elkjs: {
+    "0.12.1": "the elkjs build at https://github.com/kieler/elkjs/tree/0.12.1, and the Eclipse Layout Kernel it compiles, release 0.12.1, at https://github.com/eclipse-elk/elk/tree/v0.12.1",
+  },
+};
+const unsourced = eclipse.filter((c) => !ECLIPSE_SOURCE[c.name]?.[c.version]);
+if (unsourced.length) {
+  console.error("Refusing to write THIRD-PARTY-NOTICES.md: the exact Source Code of these EPL-2.0 components is not recorded in ECLIPSE_SOURCE:");
+  for (const c of unsourced) console.error(`  ${c.name} ${c.version}`);
+  process.exit(1);
+}
+/** Where the exact source of an MPL component's version is published: the
+ *  registry's page for that version, not the head of its repository. */
 const mplSource = (c) =>
   crates.includes(c) ? `https://crates.io/crates/${c.name}/${c.version}`
     : npm.includes(c) ? `https://www.npmjs.com/package/${c.name}/v/${c.version}`
@@ -452,9 +475,10 @@ Run it again whenever dependencies change.
 **No component is under a licence that prevents Corelens being distributed as
 proprietary software.** A component that offers the GPL, AGPL or SSPL as one
 choice beside a permissive licence is used under the permissive one, and one
-that offers it beside a file-level copyleft licence (the EPL-2.0) is used under
-that, as listed below; the generator fails rather than writes this file if a
-component ever offers no choice but a strong copyleft licence. The one
+that offers it beside only a weak copyleft licence is used under that one,
+whose obligations are described below; each is listed below. The generator
+fails rather than writes this file if a component ever offers no choice but a
+strong copyleft licence. The one
 exception it allows is written into the licence itself: GCC's runtime
 libraries, which the Visio converter on Windows loads, are under the GPL-3.0
 with the GCC Runtime Library Exception 3.1, which lets them be distributed
@@ -479,22 +503,22 @@ ${eclipse.length ? `## Eclipse Public License 2.0 components
 ${eclipse.length} component${eclipse.length === 1 ? " is" : "s are"} used under the Eclipse Public License 2.0, which is
 copyleft for the files of the program it covers and not for a larger work
 that only uses them: Corelens's own code keeps its own licence. Corelens
-distributes these files unmodified, as published, in object code form, as
-said for each below. As the EPL-2.0 requires, the Source Code is available:
-the exact source of each version is at the address below, and is also
-available on request from the publisher of Corelens. Nothing in Corelens's
+distributes these files in object code form, as said for each below. As the
+EPL-2.0 requires, the Source Code is available: the exact Source Code of
+each version is at the addresses below, and is also available on request
+from the publisher of Corelens. Nothing in Corelens's
 licence limits or alters the rights the EPL-2.0 gives recipients in that
 Source Code, and its warranty disclaimer and limitation of liability apply to
 these files as the EPL-2.0 states them.
 
-${eclipse.map((c) => `- **${c.name} ${c.version}** — ${mplSource(c)}, repository ${c.url.replace(/^git\+/, "").replace(/\.git$/, "")}${ECLIPSE_HOW[c.name] ? `. ${ECLIPSE_HOW[c.name]}` : ""}.`).join("\n")}
+${eclipse.map((c) => `- **${c.name} ${c.version}** — Source Code: ${ECLIPSE_SOURCE[c.name][c.version]}.${ECLIPSE_HOW[c.name] ? ` ${ECLIPSE_HOW[c.name]}.` : ""}`).join("\n")}
 ` : ""}
 ${choices.length ? `## Components offering a choice of licence
 
 These offer a copyleft option beside another licence. Corelens uses each
-under the licence named, permissive where one is offered, otherwise the
-file-level copyleft EPL-2.0 described above, and its text is reproduced
-below.
+under the licence named: a permissive one where one is offered, otherwise a
+weak copyleft one, whose obligations are described above. Its text is
+reproduced below.
 
 ${choices.map((c) => `- ${c.name} ${c.version} — ${c.licence}: used under ${c.taken}`).join("\n")}
 

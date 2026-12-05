@@ -37,7 +37,15 @@ export const WEAK_COPYLEFT = /\b(?:LGPL[\w.+-]*|GNU (?:Lesser|Library) General P
  *  for. */
 const GCC_RUNTIME = /\bGPL-3\.0(?:-or-later|-only|\+)?\s+WITH\s+GCC-exception-3\.1\b/gi;
 
-const acceptable = (option) => !STRONG_COPYLEFT.test(option.replace(GCC_RUNTIME, "")) && !NON_COMMERCIAL.test(option);
+/** Any version of the Eclipse Public License, and the one version the
+ *  notices describe: the EPL-1.0 asks other things of a distributor (its
+ *  patent and source terms differ), so it is not taken for the 2.0. */
+const ECLIPSE_ANY = /\b(?:EPL\b|Eclipse Public Licen[cs]e)/i;
+const ECLIPSE_2 = /\b(?:EPL-2\.0|Eclipse Public Licen[cs]e(?:\s*[-,]?\s*v(?:ersion)?\s*|\s+)2(?:\.0)?)(?![\d.])/i;
+const otherEclipse = (option) => ECLIPSE_ANY.test(option) && !ECLIPSE_2.test(option);
+
+const acceptable = (option) =>
+  !STRONG_COPYLEFT.test(option.replace(GCC_RUNTIME, "")) && !NON_COMMERCIAL.test(option) && !otherEclipse(option);
 const permissive = (option) => acceptable(option) && !WEAK_COPYLEFT.test(option);
 
 /** The choices a licence string offers: SPDX `OR`, and the older `/`. An
@@ -69,7 +77,11 @@ export function verdict(licence, texts = []) {
   const opts = options(declared);
   const good = opts.filter(acceptable);
   if (good.length === 0) {
-    const what = NON_COMMERCIAL.test(declared) ? "non-commercial or source-available terms" : "strong copyleft with no permissive option";
+    const what = NON_COMMERCIAL.test(declared)
+      ? "non-commercial or source-available terms"
+      : opts.some(otherEclipse)
+        ? "an Eclipse Public License other than 2.0, whose terms the notices do not describe"
+        : "strong copyleft with no permissive option";
     return { ok: false, why: `${what}: ${declared}` };
   }
   const free = opts.filter(permissive);

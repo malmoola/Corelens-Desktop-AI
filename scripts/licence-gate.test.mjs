@@ -91,3 +91,19 @@ describe('the licence gate', () => {
     expect(choices).toEqual([{ name: 'b', version: '1', licence: 'MIT OR GPL-3.0-only', taken: 'MIT' }]);
   });
 });
+
+describe('the Eclipse Public License', () => {
+  // The notices describe what the EPL-2.0 asks; an earlier version asks
+  // other things, so it is not let through as if it were the same licence.
+  it.each([['EPL-1.0'], ['EPL-1.0 OR GPL-2.0'], ['Eclipse Public License 1.0'], ['Eclipse Public License - v 1.0']])('stops %s', (licence) => {
+    expect(verdict(licence, [MIT_TEXT])).toEqual({ ok: false, why: expect.stringMatching(/Eclipse Public License other than 2\.0/) });
+  });
+
+  it.each([['EPL-2.0'], ['Eclipse Public License 2.0'], ['Eclipse Public License - v 2.0'], ['Eclipse Public License v2.0']])('lets %s through', (licence) => {
+    expect(verdict(licence, [MIT_TEXT])).toEqual({ ok: true });
+  });
+
+  it('still takes a permissive licence over it', () => {
+    expect(verdict('MIT OR EPL-1.0', [MIT_TEXT])).toEqual({ ok: true, taken: 'MIT' });
+  });
+});

@@ -13,9 +13,10 @@ Run it again whenever dependencies change.
 **No component is under a licence that prevents Corelens being distributed as
 proprietary software.** A component that offers the GPL, AGPL or SSPL as one
 choice beside a permissive licence is used under the permissive one, and one
-that offers it beside a file-level copyleft licence (the EPL-2.0) is used under
-that, as listed below; the generator fails rather than writes this file if a
-component ever offers no choice but a strong copyleft licence. The one
+that offers it beside only a weak copyleft licence is used under that one,
+whose obligations are described below; each is listed below. The generator
+fails rather than writes this file if a component ever offers no choice but a
+strong copyleft licence. The one
 exception it allows is written into the licence itself: GCC's runtime
 libraries, which the Visio converter on Windows loads, are under the GPL-3.0
 with the GCC Runtime Library Exception 3.1, which lets them be distributed
@@ -49,22 +50,22 @@ Corelens.
 1 component is used under the Eclipse Public License 2.0, which is
 copyleft for the files of the program it covers and not for a larger work
 that only uses them: Corelens's own code keeps its own licence. Corelens
-distributes these files unmodified, as published, in object code form, as
-said for each below. As the EPL-2.0 requires, the Source Code is available:
-the exact source of each version is at the address below, and is also
-available on request from the publisher of Corelens. Nothing in Corelens's
+distributes these files in object code form, as said for each below. As the
+EPL-2.0 requires, the Source Code is available: the exact Source Code of
+each version is at the addresses below, and is also available on request
+from the publisher of Corelens. Nothing in Corelens's
 licence limits or alters the rights the EPL-2.0 gives recipients in that
 Source Code, and its warranty disclaimer and limitation of liability apply to
 these files as the EPL-2.0 states them.
 
-- **elkjs 0.12.1** — https://www.npmjs.com/package/elkjs/v/0.12.1, repository https://github.com/kieler/elkjs. The Eclipse Layout Kernel (https://github.com/eclipse-elk/elk) compiled to JavaScript: the layout worker `elk-worker.min.js` is installed as a file of its own, and the small interface that starts it (`elk-api.js`) is compiled into the application's script.
+- **elkjs 0.12.1** — Source Code: the elkjs build at https://github.com/kieler/elkjs/tree/0.12.1, and the Eclipse Layout Kernel it compiles, release 0.12.1, at https://github.com/eclipse-elk/elk/tree/v0.12.1. The Eclipse Layout Kernel compiled to JavaScript. The layout worker `elk-worker.min.js` is installed as a file of its own, unmodified, as published. The small interface that starts it (`elk-api.js`) is bundled into a chunk of the application's script, re-minified by the build, which changes its form and not what it does.
 
 ## Components offering a choice of licence
 
 These offer a copyleft option beside another licence. Corelens uses each
-under the licence named, permissive where one is offered, otherwise the
-file-level copyleft EPL-2.0 described above, and its text is reproduced
-below.
+under the licence named: a permissive one where one is offered, otherwise a
+weak copyleft one, whose obligations are described above. Its text is
+reproduced below.
 
 - elkjs 0.12.1 — EPL-2.0 OR GPL-3.0-or-later: used under EPL-2.0
 - r-efi 5.3.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later: used under MIT
