@@ -64,13 +64,12 @@ fn rig() -> Rig {
 }
 
 fn run_with(text: &str, extra: &[&str]) -> (i32, String) {
-    let file = std::env::temp_dir().join(format!("corelens-workspace-ledger-{}-{}", std::process::id(), ledger::sha256_hex(text.as_bytes())));
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("ledger.jsonl");
     std::fs::write(&file, text).unwrap();
     let mut args = vec!["corelens-desktop-ai".to_string(), "--verify-audit".to_string(), file.display().to_string()];
     args.extend(extra.iter().map(|s| s.to_string()));
-    let out = run_cli(&args);
-    let _ = std::fs::remove_file(&file);
-    out
+    run_cli(&args)
 }
 
 fn lines_of(text: &str) -> Vec<Value> {
