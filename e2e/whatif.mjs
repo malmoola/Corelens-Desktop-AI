@@ -195,6 +195,13 @@ await panel.locator('[data-action="whatif-go"]').click();
 await page.waitForSelector('[data-region="whatif-flows"]');
 check("a modelled shutdown shows its flow with no path and no partial warning", (await panel.locator('[data-field="whatif-summary"]').innerText()) === "1 of 2 lines modelled; the rest not shown" && (await panel.locator('[data-region="whatif-flows"] [data-result="no_path_in_collected_routes"]').count()) === 1);
 
+// A run in focus that cannot be modelled is not handed to the chat either,
+// and the newest is not put in its place.
+for (const id of ["col-0", "col-3"]) {
+  await choose(id);
+  check(`with ${id} in focus, which cannot be modelled, the chat is not offered the what-if`, (await chosenRun().getAttribute("data-refused")) === id && (await panel.locator('[data-action="whatif-ask"]').isDisabled()));
+}
+
 // The chat, over the older run the engineer picks: the request names that run and the flows, not the newest.
 await choose("col-1");
 await panel.locator('[data-field="whatif-flows"]').fill("10.30.0.5 203.0.113.10");

@@ -12,8 +12,8 @@
  * compares the run with the newest earlier run marked as working.
  *
  * "Ask the assistant" only fills the chat's input with a request to run the
- * same what-if through its own tool, and only where a provider is ready and
- * agreed to; the engineer reads and sends it, and nothing from the answer
+ * same what-if through its own tool, over the same run, and only where a
+ * provider is ready and agreed to; with no run to model it is not offered; the engineer reads and sends it, and nothing from the answer
  * leaves from here.
  */
 import { useEffect, useMemo, useState } from 'react';
@@ -101,6 +101,7 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
   };
 
   const ask = () => {
+    if (!chosen) return;
     const f = parseFlows(flows);
     if (f.bad.length) return setProblem(t('whatif.badFlows', { lines: f.bad.join('; ') }));
     const request = whatIfAskRequest({
@@ -227,7 +228,7 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
         <div className="cv-intent-english" data-region="whatif-ask">
           <h4>{t('whatif.ask.heading')}</h4>
           <p className="cv-help">{t('whatif.ask.help')}</p>
-          <button type="button" className="cv-btn" data-action="whatif-ask" disabled={mode === 'failure' ? splitNames(devices).length + parseLinks(links).links.length === 0 : !device.trim() || changeLines(lines).length === 0} onClick={ask}>{t('whatif.ask.send')}</button>
+          <button type="button" className="cv-btn" data-action="whatif-ask" disabled={!chosen || (mode === 'failure' ? splitNames(devices).length + parseLinks(links).links.length === 0 : !device.trim() || changeLines(lines).length === 0)} onClick={ask}>{t('whatif.ask.send')}</button>
         </div>
       )}
     </section>
