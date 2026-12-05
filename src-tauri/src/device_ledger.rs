@@ -165,7 +165,8 @@ pub fn credential_used(state: &AppState, project: Option<&str>, credential_id: &
 
 /// Records one use of a workspace's saved login made where no project of
 /// that workspace was open, in the application's chain, naming the
-/// workspace whose login it is.
+/// workspace whose login it is. Deleting the workspace erases the body
+/// ([`ledger::forget_workspace`]).
 pub fn workspace_credential_used(state: &AppState, workspace: &str, credential_id: &str, label: &str, purpose: &str, target: &str, rollup: bool) {
     let mut body = json!({ "credential": credential_id, "label": label, "purpose": purpose, "target": target });
     if rollup {
