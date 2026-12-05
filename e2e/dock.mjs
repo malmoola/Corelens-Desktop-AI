@@ -287,6 +287,124 @@ check("and that is remembered too, keyed by the tab",
     (await st(() => window.__cvStore.getState().dockTab)) === "backup" && (await page.locator(".cv-panel").filter({ hasText: /stopped working/ }).count()) === 0);
 }
 
+// ------------------------------------------- a long branch, drawn in part
+// A branch of more rows than are drawn at once shows a window of them with
+// a row above or below for the rest. Two sites: HQ with 150 devices, DC
+// with 300; the first 150 of each are named "zq", the rest of DC "wv".
+{
+  const errorsBefore = pageErrors.length;
+  await st(() => {
+    const s = window.__cvStore.getState();
+    const add = (id, label, site) => s.addNode({
+      id, type: "device", position: { x: 600 + (Number(id.slice(1)) % 20) * 90, y: (id[0] === "h" ? 0 : 1200) + Math.floor(Number(id.slice(1)) / 20) * 90 }, width: 76, height: 76,
+      data: { label, deviceType: "access-switch", site, tags: [], addresses: [], locked: false, maintenance: false, showDetails: true },
+    });
+    const pad = (i) => String(i).padStart(3, "0");
+    for (let i = 0; i < 150; i += 1) add(`h${pad(i)}`, `HQ-zq${pad(i)}`, "HQ");
+    for (let i = 0; i < 300; i += 1) add(`d${pad(i)}`, i < 150 ? `DC-zq${pad(i)}` : `DC-wv${pad(i)}`, "DC");
+    s.select(null, null);
+    s.setPanelOpen(true);
+    s.requestPanelTab("objects");
+  });
+  await page.waitForTimeout(600);
+  // Opens a site and the role under it by hand, so they stay open whatever is selected.
+  const openByHand = async (site) => {
+    for (let step = 0; step < 2; step += 1) {
+      const clicked = await page.evaluate((site) => {
+        const rows = [...document.querySelectorAll(".cv-panel table tr.cv-tree-branch")];
+        const at = rows.findIndex((r) => r.querySelector(".cv-tree-label")?.textContent === site);
+        if (at < 0) return "no site";
+        if (rows[at].getAttribute("aria-expanded") !== "true") { rows[at].click(); return "site"; }
+        const role = rows[at + 1];
+        if (role && role.getAttribute("aria-expanded") !== "true") { role.click(); return "role"; }
+        return "";
+      }, site);
+      await page.waitForTimeout(250);
+      if (!clicked) return;
+    }
+  };
+  await openByHand("HQ");
+  await openByHand("DC");
+  const drawnRow = (id) => page.locator(`.cv-panel table tr[data-id="${id}"]`).count();
+  const moreBefore = (id) => page.locator(`.cv-panel table tr.cv-tree-more:has(+ tr[data-id="${id}"]) button`);
+  const moreAfter = (id) => page.locator(`.cv-panel table tr[data-id="${id}"] + tr.cv-tree-more button`);
+  const focused = () => page.evaluate(() => {
+    const a = document.activeElement;
+    return a?.closest("tr")?.getAttribute("data-id") ?? (a?.closest(".cv-panel") ? `${a.tagName} in the dock` : a?.tagName ?? "nothing");
+  });
+  const filter = page.locator('.cv-panel input[aria-label="Filter the list"]');
+
+  // A window chosen with "show earlier" does not outlive a new filter.
+  await st(() => window.__cvStore.getState().select("d250", null));
+  await page.waitForTimeout(500);
+  check("(a selection deep in a long branch draws a window around it)", (await drawnRow("d250")) === 1 && (await drawnRow("d199")) === 0 && (await moreBefore("d200").count()) === 1);
+  await moreBefore("d200").click();
+  await page.waitForTimeout(300);
+  check("(and Show earlier draws the hundred before it)", (await drawnRow("d100")) === 1 && (await moreBefore("d100").count()) === 1);
+  await st(() => window.__cvStore.getState().select(null, null));
+  await page.waitForTimeout(300);
+  await filter.fill("zq");
+  await page.waitForTimeout(500);
+  check("a filter draws a branch's matches from the first, not from where an earlier window was",
+    (await drawnRow("d000")) === 1 && (await page.locator(".cv-panel table tr.cv-tree-more button", { hasText: /earlier/ }).count()) === 0,
+    `d000 drawn: ${await drawnRow("d000")}; earlier rows: ${await page.locator(".cv-panel table tr.cv-tree-more button", { hasText: /earlier/ }).count()}`);
+  await filter.fill("");
+  await page.waitForTimeout(500);
+
+  // The keyboard keeps its place when the last "show earlier" or "show more" goes.
+  await st(() => window.__cvStore.getState().select("h149", null));
+  await page.waitForTimeout(500);
+  const earlier = moreBefore("h050");
+  check("(a selection at the end of a branch draws the rows before it, and a row for the rest)", (await earlier.count()) === 1);
+  await earlier.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  check("Show earlier from the keyboard, when it draws the last of them, leaves the focus on the first row it drew",
+    (await drawnRow("h000")) === 1 && (await focused()) === "h000", await focused());
+  await st(() => window.__cvStore.getState().select(null, null));
+  await page.waitForTimeout(400);
+  const more = moreAfter("d099");
+  check("(with nothing selected a long branch draws its first hundred, and a row for the rest)", (await more.count()) === 1);
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  check("Show more from the keyboard keeps the focus on the button while there are more", (await drawnRow("d199")) === 1 && (await moreAfter("d199").evaluate((b) => b === document.activeElement).catch(() => false)));
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  check("and when it draws the last of them, the focus is on the first row it drew",
+    (await drawnRow("d299")) === 1 && (await focused()) === "d200", await focused());
+
+  // In the dock's own window, the table scrolls to a selection made
+  // elsewhere even while the main window draws no frames, as when it is
+  // minimised: frames are asked of the window the dock is in.
+  const [dock] = await Promise.all([
+    page.context().waitForEvent("page"),
+    page.locator('[data-action="dock-window"]').click(),
+  ]);
+  await dock.waitForSelector(".cv-panel.is-detached", { timeout: 5000 });
+  await dock.locator('.cv-panel button[role="tab"]', { hasText: "Event timeline" }).click();
+  await dock.waitForTimeout(300);
+  await st(() => {
+    window.__cvHeldFrame = window.requestAnimationFrame;
+    window.requestAnimationFrame = () => 0;
+    window.__cvStore.getState().select("d290", null);
+  });
+  await dock.locator('.cv-panel button[role="tab"]', { hasText: /^Monitored objects/ }).click();
+  await dock.waitForTimeout(800);
+  const inView = await dock.evaluate(() => {
+    const row = document.querySelector('.cv-panel table tr[data-id="d290"]');
+    if (!row) return "not drawn";
+    const r = row.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + 20, r.top + r.height / 2);
+    return hit && row.contains(hit) ? "in view" : `out of view at ${Math.round(r.top)}`;
+  });
+  await st(() => { window.requestAnimationFrame = window.__cvHeldFrame; });
+  check("in the dock's own window the selected row is scrolled into view while the main window draws no frames", inView === "in view", inView);
+  await dock.locator('[data-action="dock-window"]').click();
+  await page.waitForTimeout(600);
+  check("and nothing was thrown in the long branch", pageErrors.length === errorsBefore, pageErrors.slice(errorsBefore).join(" | ").slice(0, 300));
+}
+
 await browser.close();
 if (failures) {
   console.log(`\n${failures} check(s) failed`);
