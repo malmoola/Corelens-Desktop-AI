@@ -2542,7 +2542,7 @@ fn evidence(a: &corelens_collect::live::LiveAnswer) -> corelens_path::compare::L
 /// Each collected device on a modeled path asked, with its
 /// catalog's `live_path` commands, what it would do with this flow now.
 /// One login per device, never cycled; the read-only guard in
-/// `Sidecar::run` is the one every collection command passes.
+/// `session::guarded_run` is the one every collection command passes.
 #[tauri::command]
 pub async fn collection_live(app: AppHandle, state: State<'_, AppState>, input: PathLiveInput, credentials: Option<CredentialInput>) -> CmdResult<LiveReport> {
     // It logs into every device on the path: refused while read-only,
