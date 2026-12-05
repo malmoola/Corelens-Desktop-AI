@@ -63,11 +63,40 @@ send it yourself, by email, or delete it. A report you send can contain
 device addresses and names unless you mask them. See *When something goes
 wrong* in the user guide.
 
-**The publisher's copy carries a read-only download pass.** The installers are
-release assets of a private repository, so a copy of Corelens that is updating
-itself shows a pass built into the application, which can only download them.
-The pass is the same in every copy and says nothing of who you are, and the
-application shows it only to an installer of that repository.
+**A copy that updates itself carries a read-only download pass.** The
+installers are release assets of a repository the public cannot open, so a
+release is built with a pass that can only download them. The pass is the
+same in every copy of a release and says nothing of who you are. The
+application shows it only when it downloads an installer from that
+repository, never with the update check and never to any other address. A
+build made without a pass has none, and its copies are updated by hand. The
+Mac App Store edition has no update check and no pass.
+
+## The licence
+
+Corelens Desktop AI is commercial software, licensed by Ritaj LLC. A licence
+is a file signed with the publisher's Ed25519 key; the application holds only
+the public key and checks the file on this computer, with no network call, at
+start, every hour while it runs, and when the computer wakes or its clock
+jumps.
+
+- Without a licence it runs as a 14-day trial, and a licence's expiry is
+  announced 14 days ahead.
+- A licence is issued for one computer's request code, a one-way hash of the
+  identifier the system keeps for that computer. Corelens shows the code and
+  never sends it anywhere; you do.
+- When the trial or the licence ends, Corelens is read-only: no new
+  collection, crawl or backup, no AI action, and no change, save or rollback
+  proposed or approved, except your own rollback of a change already applied,
+  which only puts a device back as it was. Opening, viewing and exporting
+  projects, the vault, the settings and loading a licence stay open, and
+  nothing is hidden or deleted.
+- Whether the copy is licensed is worked out from the file, the request code
+  and the trial's markers, and held in memory; no setting or database row
+  says so, so editing either unlocks nothing. An offline check cannot stop a
+  modified program from skipping it.
+- The Mac App Store edition has no licence file: Apple licenses that copy,
+  and the check is off there.
 
 ## Secrets
 
@@ -90,13 +119,37 @@ stored. The vault's key goes in the system's keychain only if you turn on
 keychain and are sent only to their own provider. A saved login is used to log
 in to your devices and is never given to a model. A login belongs to one
 project, or to every project of one workspace, and is reached only from a
-project open in that workspace. Deleting a workspace deletes its logins.
+project open in that workspace. Each workspace's logins are sealed with a key
+of the workspace's own, itself sealed by the vault's key, so one passphrase
+opens them all. Deleting a workspace deletes its logins and that key, and the
+deleted rows are overwritten in the database; exports of the vault or of a
+project saved earlier still hold those logins, under the vault's passphrase.
+Every use of a saved login is logged on this computer: which login, what for,
+on which device, when and how often, and never the secret. A workspace's
+logins have a log of their own, erased with the workspace.
 
-**Local only** keeps every question on this computer. While it is on, the chat
-is built through one check that refuses any provider but Ollama on this
-computer (localhost, 127.x or ::1), the assistants' bridge stops listening,
-and a program that tries to use it is refused. An assistant connected through
-the bridge is separate from the chat: what it reads goes to its own provider.
+**Local only** keeps every question on this computer. It holds for a project
+when this computer's switch or the switch of the project's workspace is on.
+While it holds, the chat is built through one check that refuses any provider
+but Ollama on this computer (localhost, 127.x or ::1), the assistants' bridge
+is off, and a program that tries to use it is refused. An assistant connected
+through the bridge is separate from the chat: what it reads goes to its own
+provider. It can use a project only where the project's workspace lets
+assistants in, which a new workspace does not.
+
+## Workspaces
+
+A workspace holds one customer's projects, its logins, its local-only switch
+and whether assistants may use its projects. An export, a `.corelens` package
+and the shared folder's copy of a project carry only the workspace's name and
+whether local only held and assistants were let in; no setting, folder, key
+or login. A project brought in joins a workspace only when the person
+chooses one, and the workspace it joins is made at least as strict as the
+one it came from. Deleting a workspace deletes its projects, its settings,
+its logins, their key and their use log, and erases the content of its
+projects' ledger records. It does not reach copies of its projects in a
+shared folder, the backup and export folders its projects wrote to, or vault
+and ledger exports saved earlier.
 
 ## Changes to a device
 
@@ -116,7 +169,8 @@ record in the ledger.
 
 The ledger is an append-only record, one hash-chained chain per project and
 one for the application, signed at checkpoints with an Ed25519 key that is made
-when the vault is first unlocked and kept sealed in the system's keychain.
+when the vault is first unlocked, sealed with the vault's key and kept in the
+system's keychain.
 
 - Retention is the time you chose for what AI was given and changed. Older
   records are pruned from the start of a chain only while the vault is
