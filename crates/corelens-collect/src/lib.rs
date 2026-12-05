@@ -17,6 +17,7 @@ pub mod fingerprint;
 pub mod follow;
 pub mod live;
 pub mod pool;
+mod pyjson;
 pub mod readers;
 pub mod reply;
 pub mod run;

@@ -75,7 +75,8 @@ pub fn refused(catalog: &Catalog, raw: &str) -> bool {
 /// decoded (a list of objects is rows already, anything else one row under
 /// `json`; nothing at all is no rows, as NX-OS prints for an empty table;
 /// NaN, Infinity, a number past a double, an unpaired surrogate escape or
-/// nesting past `JSON_MAX_DEPTH` a parse error), XML carried whole under
+/// nesting past the sidecar's `JSON_MAX_DEPTH` a parse error, each in
+/// the sidecar's words: `pyjson`), XML carried whole under
 /// `xml`, and nothing for a parser that reads no rows.
 pub(crate) fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
     match parser {
@@ -83,12 +84,9 @@ pub(crate) fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
             if raw.trim_matches(python_space).is_empty() {
                 return Ok(Vec::new());
             }
-            // serde_json already refuses NaN, Infinity, a number past a
-            // double and an unpaired surrogate, as the sidecar does.
-            let value: Value = serde_json::from_str(&integer_zeros_unsigned(raw)).map_err(|e| format!("json: {e}"))?;
-            if too_deep(&value, JSON_MAX_DEPTH) {
-                return Err(format!("json: nested deeper than {JSON_MAX_DEPTH} levels"));
-            }
+            // Read as Python's `json.loads` reads it in the sidecar: the
+            // same values, the same refusals, the same messages.
+            let value = crate::pyjson::loads(raw)?;
             Ok(match value {
                 Value::Array(items) if items.iter().all(Value::is_object) => items,
                 other => vec![serde_json::json!({ "json": other })],
@@ -99,68 +97,12 @@ pub(crate) fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// How deep a JSON reply may nest, in both readers: the sidecar's reply
-/// line adds three levels to it and is read to serde_json's 127.
-const JSON_MAX_DEPTH: usize = 100;
-
-/// Whether `value` holds arrays or objects nested deeper than `room`.
-fn too_deep(value: &Value, room: usize) -> bool {
-    let inner: Box<dyn Iterator<Item = &Value>> = match value {
-        Value::Array(items) => Box::new(items.iter()),
-        Value::Object(map) => Box::new(map.values()),
-        _ => return false,
-    };
-    room == 0 || inner.into_iter().any(|v| too_deep(v, room - 1))
-}
-
 /// Whitespace as the sidecar strips it before deciding a JSON reply is
 /// empty: Unicode white space and the four separator controls
 /// U+001C..U+001F, which Python's `str.strip` also removes and Rust's
 /// `trim` keeps.
 fn python_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// The JSON text with each integer `-0` written `0`. Python reads `-0` as
-/// the integer 0, so the sidecar hands back `0`; serde_json reads it as the
-/// float -0.0. Only where a value starts and outside strings: never an
-/// exponent's sign or a `-0` after a digit, so no broken reply becomes a
-/// valid one. `-0.0` and `-0e1` are floats in both and are left alone.
-fn integer_zeros_unsigned(raw: &str) -> std::borrow::Cow<'_, str> {
-    if !raw.contains("-0") {
-        return raw.into();
-    }
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut last = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        if in_string {
-            match b {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        if b == b'"' {
-            in_string = true;
-        } else if b == b'-'
-            && (i == 0 || matches!(bytes[i - 1], b'[' | b',' | b':' | b' ' | b'\t' | b'\n' | b'\r'))
-            && bytes.get(i + 1) == Some(&b'0')
-            && !matches!(bytes.get(i + 2), Some(b'0'..=b'9' | b'.' | b'e' | b'E'))
-        {
-            out.push_str(&raw[last..i]);
-            last = i + 1;
-        }
-    }
-    if last == 0 {
-        return raw.into();
-    }
-    out.push_str(&raw[last..]);
-    out.into()
 }
 
 /// The reply to `step` as a collection outcome, read the way a collection
