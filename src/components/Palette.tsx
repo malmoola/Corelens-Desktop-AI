@@ -4,7 +4,10 @@ import { useStore } from '../state/store';
 import { isDesktop } from '../lib/ipc';
 import { DEVICE_LABEL, ICONS, PALETTE_GROUPS } from './icons';
 import { BOUNDARIES, BOUNDARY_KINDS } from '../lib/boundaries';
-import type { DeviceType } from '../types/domain';
+import { STENCIL_CLASSES } from '../lib/shapeCatalog';
+import { activePage } from '../lib/pages';
+import type { DeviceNodeData, DeviceType } from '../types/domain';
+import type { IconLibEntry } from '../lib/ipc';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
 import { Layers } from './Layers';
@@ -356,7 +359,7 @@ function StencilPacksSection() {
   );
 }
 
-/** SVGs indexed from a folder the operator chose; loading it is optional now
+/** Icons (SVG, PNG, JPG) indexed from a folder the operator chose; loading it is optional now
  *  that a library ships built-in, and nothing is copied into the app. */
 function IconLibrarySection({
   query,
@@ -371,6 +374,7 @@ function IconLibrarySection({
   const load = useStore((s) => s.loadIconLibrary);
   const clear = useStore((s) => s.clearIconLibrary);
   const [path, setPath] = useState('');
+  const [setup, setSetup] = useState<string | null>(null);
 
   const shown = icons.filter(
     (i) =>
@@ -397,6 +401,9 @@ function IconLibrarySection({
         <div className="cv-palette-note">
           <p className="cv-muted">
             {t('palette.pointCorelensAtA')}
+          </p>
+          <p className="cv-muted" data-region="vendor-icon-sets">
+            {t('palette.vendorIconSets')}
           </p>
           <input
             className="cv-input"
@@ -443,21 +450,33 @@ function IconLibrarySection({
           </summary>
           <div className="cv-palette-grid">
             {items.slice(0, 400).map((icon) => (
-              <button
-                key={icon.id}
-                type="button"
-                className="cv-palette-item"
-                draggable
-                onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
-                title={`${icon.name} — ${icon.category}`}
-              >
-                <img
-                  className="cv-palette-icon"
-                  alt=""
-                  src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(icon.svg)))}`}
-                />
-                {icon.name}
-              </button>
+              <div key={icon.id} className="cv-palette-item-wrap">
+                <button
+                  type="button"
+                  className="cv-palette-item"
+                  draggable
+                  onDragStart={(e) => onDrag(e, `icon:${icon.id}`)}
+                  title={`${icon.name} — ${icon.category}`}
+                >
+                  <img
+                    className="cv-palette-icon"
+                    alt=""
+                    src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(icon.svg)))}`}
+                  />
+                  {icon.name}
+                </button>
+                <button
+                  type="button"
+                  className="cv-palette-item-set"
+                  title={t('palette.iconSetup', { name: icon.name })}
+                  aria-label={t('palette.iconSetup', { name: icon.name })}
+                  aria-expanded={setup === icon.id}
+                  onClick={() => setSetup(setup === icon.id ? null : icon.id)}
+                >
+                  <ChromeIcon name="settings" size={12} />
+                </button>
+                {setup === icon.id && <IconSetup icon={icon} />}
+              </div>
             ))}
           </div>
         </details>
@@ -466,6 +485,59 @@ function IconLibrarySection({
       {dir && shown.length === 0 && (
         <p className="cv-muted cv-palette-note">{t('palette.noIconMatchesThat')}</p>
       )}
+    </div>
+  );
+}
+
+/** What an imported icon stands for, and drawing every device of that
+ *  kind on the page with it. The class is this computer's, kept in its
+ *  settings; the person's folder is never written to. */
+function IconSetup({ icon }: { icon: IconLibEntry }) {
+  const chosen = useStore((s) => s.iconClasses[icon.id]);
+  const setIconClass = useStore((s) => s.setIconClass);
+  const applyIconToType = useStore((s) => s.applyIconToType);
+  const setStatusMessage = useStore((s) => s.setStatusMessage);
+  // A manifest's class stands until the person chooses another.
+  const manifest = STENCIL_CLASSES.includes(icon.meta?.class as DeviceType) ? (icon.meta?.class as DeviceType) : undefined;
+  const cls = chosen ?? manifest;
+  const count = useStore((s) =>
+    cls ? activePage(s.doc).nodes.filter((n) => n.type === 'device' && (n.data as DeviceNodeData).deviceType === cls).length : 0,
+  );
+  const type = cls ? DEVICE_LABEL[cls] : '';
+  return (
+    <div className="cv-icon-setup" role="group" aria-label={t('palette.iconSetup', { name: icon.name })}>
+      <label className="cv-icon-setup-row">
+        <span>{t('palette.iconClass')}</span>
+        <select
+          className="cv-input"
+          value={cls ?? ''}
+          onChange={(e) => setIconClass(icon.id, (e.target.value || null) as DeviceType | null)}
+        >
+          <option value="">{t('palette.iconClassNone')}</option>
+          {STENCIL_CLASSES.filter((c) => c !== 'generic').map((c) => (
+            <option key={c} value={c}>
+              {DEVICE_LABEL[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="cv-muted cv-icon-setup-hint">{t('palette.iconClassHint')}</p>
+      <button
+        type="button"
+        className="cv-btn"
+        disabled={!cls || count === 0}
+        onClick={() => {
+          if (!cls) return;
+          const changed = applyIconToType(icon.id, cls, t('palette.useIconUndo', { type }));
+          setStatusMessage(
+            changed > 0
+              ? t('palette.usedIcon', { count: changed, name: icon.name })
+              : t('palette.usedIconAlready', { name: icon.name, type }),
+          );
+        }}
+      >
+        {cls ? t('palette.useIconForEvery', { count, type }) : t('palette.useIconNoClass')}
+      </button>
     </div>
   );
 }

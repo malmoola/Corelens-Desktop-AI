@@ -1,8 +1,8 @@
 //! Local icon library.
 //!
 //! Corelens ships 26 self-drawn glyphs and no vendor artwork. This module lets
-//! an operator point the app at a folder of their own SVGs — a licensed vendor
-//! set, a corporate kit — which is indexed at runtime. The artwork is never
+//! an operator point the app at a folder of their own icons — SVG, PNG or JPG,
+//! a licensed vendor set, a corporate kit — which is indexed at runtime. The artwork is never
 //! bundled into the binary and never committed to the repository.
 //!
 //! Two independent defences against a hostile SVG:
@@ -24,6 +24,103 @@ use std::path::{Path, PathBuf};
 const MAX_SVG_BYTES: u64 = 8 * 1024 * 1024;
 /// Refuse a runaway directory.
 const MAX_ICONS: usize = 2000;
+/// A PNG or JPG icon is carried inside its SVG as base64, a third larger
+/// again, and inlined into every device drawn with it: a picture past this
+/// is a photograph, not an icon.
+const MAX_RASTER_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The kind of bitmap a file holds, read from its first bytes rather than
+/// trusted from its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raster {
+    Png,
+    Jpeg,
+}
+
+impl Raster {
+    fn mime(self) -> &'static str {
+        match self {
+            Raster::Png => "image/png",
+            Raster::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+/// A PNG's width and height, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// A JPEG's width and height, from its first start-of-frame segment.
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 3 < bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        // Fill bytes before a marker.
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        // Markers that stand alone, with no length after them.
+        if (0xD0..=0xD9).contains(&marker) || marker == 0x01 {
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        if len < 2 {
+            return None;
+        }
+        // Every start of frame except the three markers in its range that
+        // are something else (DHT, JPG, DAC).
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            if i + 9 > bytes.len() {
+                return None;
+            }
+            let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        // The image data begins: no frame was declared before it.
+        if marker == 0xDA {
+            return None;
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// A PNG or JPG wrapped as an SVG holding the picture, at its own size, so
+/// the palette, the canvas and every export take it exactly as they take a
+/// drawn icon. The picture travels inside as a data URI, which an image
+/// cannot use to reach anything.
+fn raster_svg(bytes: &[u8]) -> Result<String, &'static str> {
+    use base64::Engine as _;
+    let (kind, size) = if let Some(size) = png_size(bytes) {
+        (Raster::Png, size)
+    } else if let Some(size) = jpeg_size(bytes) {
+        (Raster::Jpeg, size)
+    } else {
+        return Err("not a PNG or JPEG picture");
+    };
+    let (w, h) = size;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}"><image width="{w}" height="{h}" preserveAspectRatio="xMidYMid meet" href="data:{};base64,{data}"/></svg>"#,
+        kind.mime()
+    ))
+}
 
 /// Gives every shape an id no other shape has.
 ///
@@ -129,6 +226,8 @@ fn folder_category(roots: &[&Path], path: &Path) -> String {
 #[derive(Default)]
 struct Found {
     svgs: Vec<PathBuf>,
+    /// PNG and JPG pictures, each wrapped as an SVG holding it.
+    rasters: Vec<PathBuf>,
     /// EMF and WMF — convertible here, through LibreOffice.
     convertible: Vec<PathBuf>,
     /// Visio files — stencils and drawings, read through libvisio.
@@ -174,6 +273,11 @@ fn collect(dir: &Path, depth: usize, found: &mut Found, skip: &[String]) -> Resu
         }
         match path.extension().and_then(|x| x.to_str()) {
             Some(ext) if ext.eq_ignore_ascii_case("svg") => found.svgs.push(path),
+            Some(ext)
+                if ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)) =>
+            {
+                found.rasters.push(path)
+            }
             // An EMF is a shape, not a refusal. Converted below.
             Some(ext) if ext.eq_ignore_ascii_case("emf") || ext.eq_ignore_ascii_case("wmf") => {
                 found.convertible.push(path)
@@ -514,6 +618,7 @@ pub fn scan_watched(
         ));
     }
     found.svgs.sort();
+    found.rasters.sort();
     found.convertible.sort();
     // A folder of Visio stencils and PPTX decks found one loose SVG and
     // reported "1 icon", which reads as an empty library rather than as a
@@ -544,7 +649,8 @@ pub fn scan_watched(
     let entries = std::mem::take(&mut found.svgs);
     // One count for the whole scan, so the header's "n of total" does not
     // start over at each kind of file.
-    let total = (entries.len() + found.visio.len() + found.convertible.len()) as u64;
+    let total =
+        (entries.len() + found.rasters.len() + found.visio.len() + found.convertible.len()) as u64;
     let mut read: u64 = 0;
     progress("Reading SVGs", read, Some(total));
     let mut halted = false;
@@ -599,6 +705,56 @@ pub fn scan_watched(
             svg: sanitise(&raw),
             meta,
         });
+    }
+
+    // A PNG or JPG — the form a vendor's icon download often comes in — is
+    // wrapped as an SVG holding the picture, and from there on it is an
+    // icon like any other.
+    if !halted {
+        for path in std::mem::take(&mut found.rasters) {
+            if stopped() {
+                halted = true;
+                break;
+            }
+            read += 1;
+            progress("Reading pictures", read, Some(total));
+            if icons.len() >= MAX_ICONS {
+                skipped.push(format!("stopped at {MAX_ICONS} icons"));
+                break;
+            }
+            let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            match std::fs::metadata(&path) {
+                Ok(m) if m.len() > MAX_RASTER_BYTES => {
+                    skipped.push(format!("{file_name}: larger than {} KB", MAX_RASTER_BYTES / 1024));
+                    continue;
+                }
+                Err(e) => {
+                    skipped.push(format!("{file_name}: {e}"));
+                    continue;
+                }
+                _ => {}
+            }
+            let svg = match std::fs::read(&path) {
+                Ok(bytes) => match raster_svg(&bytes) {
+                    Ok(svg) => svg,
+                    Err(why) => {
+                        skipped.push(format!("{file_name}: {why}"));
+                        continue;
+                    }
+                },
+                Err(e) => {
+                    skipped.push(format!("{file_name}: {e}"));
+                    continue;
+                }
+            };
+            let id = stem(&path);
+            let (name, category) = meta
+                .get(&file_name)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), folder_category(&roots, &path)));
+            let (name, category, meta) = describe(&file_name, name, category);
+            icons.push(IconEntry { name: display_name(&name, &id), id, category, svg, meta });
+        }
     }
 
     // A Visio file — a My Shapes folder full of .vss and
@@ -1208,6 +1364,78 @@ mod folder_tests {
         write(&root.join("Deck.pptx"), "PK\u{3}\u{4}not-really-a-pptx");
         write(&root.join("Affinity-Native.lcsl"), "{}");
         dir
+    }
+
+    /// A PNG whose header says it is `w` by `h`: an invented picture, made
+    /// here, carrying nothing but the header and an end marker.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(b"IEND");
+        b
+    }
+
+    /// A JPEG whose frame says it is `w` by `h`, after an APP0 segment.
+    fn jpeg(w: u16, h: u16) -> Vec<u8> {
+        let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
+        b.extend_from_slice(b"JFIF\0");
+        b.extend_from_slice(&[1, 1, 0, 0, 1, 0, 1, 0, 0]);
+        b.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8]);
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&[1, 1, 0x11, 0]);
+        b.extend_from_slice(&[0xFF, 0xD9]);
+        b
+    }
+
+    #[test]
+    fn a_png_or_jpg_in_the_folder_is_an_icon() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("Example Set")).unwrap();
+        fs::write(root.join("Example Set/box-switch.png"), png(64, 48)).unwrap();
+        fs::write(root.join("Example Set/round-router.JPG"), jpeg(40, 40)).unwrap();
+        fs::write(root.join("not-a-picture.png"), "hello").unwrap();
+        let lib = super::scan(root.to_str().expect("path")).expect("scan");
+        let ids: Vec<&str> = lib.icons.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(lib.icons.len(), 2, "{ids:?} skipped {:?}", lib.skipped);
+
+        let sw = lib.icons.iter().find(|i| i.id == "box-switch").expect("the PNG is an icon");
+        assert_eq!(sw.category, "Example Set");
+        assert_eq!(sw.name, "Box Switch");
+        assert!(sw.svg.starts_with("<svg") && sw.svg.contains(r#"viewBox="0 0 64 48""#), "{}", sw.svg);
+        assert!(sw.svg.contains("href=\"data:image/png;base64,iVBORw0KGgo"), "{}", sw.svg);
+        let rt = lib.icons.iter().find(|i| i.id == "round-router").expect("the JPG is an icon");
+        assert!(rt.svg.contains(r#"viewBox="0 0 40 40""#) && rt.svg.contains("data:image/jpeg;base64,/9j/"), "{}", rt.svg);
+
+        // A file named .png that holds no picture is reported by name, and
+        // none of the pictures is counted among the formats it cannot read.
+        assert!(lib.skipped.iter().any(|s| s.contains("not-a-picture.png")), "{:?}", lib.skipped);
+        assert!(!lib.skipped.iter().any(|s| s.contains("cannot read directly")), "{:?}", lib.skipped);
+    }
+
+    #[test]
+    fn a_picture_too_large_for_an_icon_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut big = png(4000, 3000);
+        big.resize(super::MAX_RASTER_BYTES as usize + 1, 0);
+        fs::write(dir.path().join("photo.png"), big).unwrap();
+        let lib = super::scan(dir.path().to_str().expect("path")).expect("scan");
+        assert!(lib.icons.is_empty());
+        assert!(lib.skipped.iter().any(|s| s.contains("photo.png") && s.contains("larger than")), "{:?}", lib.skipped);
+    }
+
+    #[test]
+    fn a_pictures_size_is_read_from_its_header() {
+        assert_eq!(super::png_size(&png(17, 9)), Some((17, 9)));
+        assert_eq!(super::jpeg_size(&jpeg(320, 200)), Some((320, 200)));
+        assert_eq!(super::png_size(b"not a png at all, not at all"), None);
+        assert_eq!(super::jpeg_size(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 2]), None);
+        assert_eq!(super::png_size(&png(0, 9)), None);
     }
 
     #[test]

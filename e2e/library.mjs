@@ -21,6 +21,10 @@ const icons = [
   { id: "firewall", name: "Firewall", category: "Security", svg: svg('<path d="M12 3l8 4v6l-8 8-8-8V7z"/>') },
   { id: "shield-lock", name: "Shield Lock", category: "Security", svg: svg('<path d="M12 3l8 4v6"/>') },
   { id: "cisco", name: "Cisco", category: "Vendors", svg: svg('<circle cx="12" cy="12" r="8"/>') },
+  // A PNG in the folder arrives wrapped as an SVG holding the picture, the
+  // way the backend wraps one: here an invented 4 by 4 block of one colour.
+  { id: "block-picture", name: "Block Picture", category: "Pictures",
+    svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="4" height="4"><image width="4" height="4" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGNwaDjwHxkzkC4AADqHJ/Gxa48KAAAAAElFTkSuQmCC"/></svg>' },
 ];
 
 let failures = 0;
@@ -33,7 +37,16 @@ const project = {
   meta: { id: "lib", name: "Library", customer: "", site: "", ticket: "", engineer: "",
     description: "", createdAt: NOW, updatedAt: NOW, archived: false },
   documentVersion: 1,
-  document: { nodes: [], edges: [], probes: [], canvas: {} },
+  document: {
+    // Three access switches and a router a crawl might have drawn, for
+    // using one icon for every device of a kind.
+    nodes: ["acc-1", "acc-2", "acc-3"].map((id, i) => ({
+      id, type: "device", position: { x: 100 + i * 160, y: 650 }, width: 76, height: 76,
+      data: { label: id, deviceType: "access-switch", tags: [], addresses: [], locked: false, maintenance: false },
+    })).concat([{ id: "rtr-1", type: "device", position: { x: 900, y: 650 }, width: 76, height: 76,
+      data: { label: "rtr-1", deviceType: "router", tags: [], addresses: [], locked: false, maintenance: false } }]),
+    edges: [], probes: [], canvas: {},
+  },
 };
 
 const browser = await chromium.launch();
@@ -43,9 +56,11 @@ await page.addInitScript(({ p, lib }) => {
   const listeners = {}, callbacks = {};
   let next = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__settingsWritten = [];
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args) {
+      if (cmd === "set_setting") { window.__settingsWritten.push([args.key, args.value]); return Promise.resolve(null); }
       if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt,
@@ -76,7 +91,7 @@ await page.locator("button", { hasText: "Load folder" }).first().click();
 await page.waitForTimeout(900);
 
 const note = await page.locator(".cv-palette-note").first().innerText();
-check("it says how many it loaded and from where", /5 icons from/.test(note), note.replace(/\n/g, " "));
+check("it says how many it loaded and from where", /6 icons from/.test(note), note.replace(/\n/g, " "));
 
 // Grouped, because a real set is hundreds across a dozen families and one
 // alphabetical list of them is not something anyone finds anything in.
@@ -87,6 +102,8 @@ check("the shapes are grouped by family",
 
 const counted = groups.find((g) => /Network/.test(g)) ?? "";
 check("each group says how many it holds", /2/.test(counted), counted);
+check("a PNG from the folder is listed as an icon",
+  (await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Block Picture" }).count()) === 1);
 
 // Searching has to reach inside a collapsed group, or the search is useless
 // on exactly the libraries it exists for.
@@ -143,6 +160,7 @@ const iconId = await page.evaluate(() => {
     : n);
   const pages = doc.pages.map((p) => (p.id === doc.activePageId ? { ...p, nodes: [...nodes, peer], edges: [...p.edges, link] } : p));
   window.__cvStore.setState({ doc: { ...doc, pages } });
+  window.__cvStore.getState().requestFit();
   return icon.id;
 });
 await page.waitForTimeout(600);
@@ -189,6 +207,77 @@ await page.waitForTimeout(600);
     data.targetPortLabel === "Gi0/0/3" && data.targetAnchor && Math.abs(data.targetAnchor.x - 0.625) < 0.01 && Math.abs(data.targetAnchor.y - 1) < 0.01,
     JSON.stringify({ label: data.targetPortLabel, anchor: data.targetAnchor }));
 }
+
+// ------------------------------------------------------------- a vendor set brought in: pictures, classes, one icon for a kind
+
+{
+  // A PNG icon reaches the canvas and its picture is drawn there.
+  await page.locator('[data-region="icon-library"] details', { hasText: "Pictures" }).first().evaluate((d) => { d.open = true; });
+  await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Block Picture" }).first()
+    .dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 300, y: 120 } });
+  await page.waitForTimeout(600);
+  const pic = await page.evaluate(() => {
+    const n = window.__cvStore.getState().doc.pages[0].nodes.find((x) => x.data.iconRef === "block-picture");
+    if (!n) return null;
+    const img = document.querySelector(`.react-flow__node[data-id="${n.id}"] img`);
+    return { type: n.data.deviceType, src: n.data.imageDataUrl?.slice(0, 26), loaded: img ? img.complete && img.naturalWidth > 0 : false };
+  });
+  check("a PNG icon dropped on the canvas is drawn there", pic && pic.loaded && pic.src === "data:image/svg+xml;base64,", JSON.stringify(pic));
+
+  // The library's Switch is said to stand for an access switch.
+  const sw = page.locator('[data-region="icon-library"] .cv-palette-item-wrap', { hasText: "Switch" }).first();
+  await sw.locator(".cv-palette-item-set").click();
+  await page.waitForTimeout(200);
+  const setup = page.locator(".cv-icon-setup");
+  check("an imported icon opens its setup", (await setup.count()) === 1);
+  const before = await setup.locator("button").innerText();
+  check("with nothing chosen, it cannot yet be used for a kind of device", await setup.locator("button").isDisabled(), before);
+  await setup.locator("select").selectOption("access-switch");
+  await page.waitForTimeout(200);
+  const written = await page.evaluate(() => window.__settingsWritten.filter(([k]) => k === "iconClasses").pop());
+  check("the class is kept in this computer's settings",
+    written && JSON.parse(written[1])["switch"] === "access-switch", JSON.stringify(written));
+  const label = await setup.locator("button").innerText();
+  check("it offers to draw every access switch on the page with it, and says how many", /every Access switch on this page \(3\)/i.test(label), label);
+
+  // Dropped from now on as an access switch.
+  await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Switch" }).first()
+    .dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 520, y: 120 } });
+  await page.waitForTimeout(600);
+  const droppedType = await page.evaluate(() => {
+    const n = window.__cvStore.getState().doc.pages[0].nodes.filter((x) => x.data.iconRef === "switch").pop();
+    return n?.data.deviceType;
+  });
+  check("a classed icon drops as that class", droppedType === "access-switch", String(droppedType));
+
+  // Every access switch on the page, now four with the one just dropped.
+  const art = (ids) => page.evaluate((ids) => window.__cvStore.getState().doc.pages[0].nodes
+    .filter((n) => ids.includes(n.id)).map((n) => n.data.iconRef ?? null), ids);
+  await setup.locator("button").click();
+  await page.waitForTimeout(400);
+  const after = await art(["acc-1", "acc-2", "acc-3", "rtr-1"]);
+  check("use for every access switch draws all three of them with the icon, and not the router",
+    JSON.stringify(after) === JSON.stringify(["switch", "switch", "switch", null]), JSON.stringify(after));
+  const drawn = await page.locator('.react-flow__node[data-id="acc-2"] img').count();
+  check("and the canvas draws them with it", drawn === 1, String(drawn));
+  await page.locator('[data-region="undo"]').click();
+  await page.waitForTimeout(400);
+  const undone = await art(["acc-1", "acc-2", "acc-3", "rtr-1"]);
+  check("one Undo puts all three back", JSON.stringify(undone) === JSON.stringify([null, null, null, null]), JSON.stringify(undone));
+  const keptDrop = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.filter((x) => x.data.iconRef === "switch").length);
+  check("and leaves the step before it alone", keptDrop === 1, String(keptDrop));
+}
+
+// The empty state says how a vendor's set comes in, before a folder is chosen.
+await page.locator('[data-region="icon-library"] button', { hasText: "clear" }).click();
+await page.waitForTimeout(300);
+if (!(await page.locator('[data-region="icon-library"]').evaluate((d) => d.open))) {
+  await page.locator('[data-region="icon-library"] > summary').click();
+  await page.waitForTimeout(200);
+}
+const vendor = await page.locator('[data-region="vendor-icon-sets"]').innerText({ timeout: 5000 }).catch(() => "");
+check("with no folder loaded, the library says a vendor set such as Cisco's comes from your own folder as SVG, PNG or JPG",
+  /Cisco/.test(vendor) && /SVG, PNG or JPG/.test(vendor) && /Visio/.test(vendor) && /not on Windows/.test(vendor), vendor);
 
 if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/library.png` });
 await browser.close();
