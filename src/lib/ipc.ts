@@ -11,6 +11,7 @@ import { EMPTY_WORKSPACES, privacyChanged, readWorkspaceSettings, readWorkspaces
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { attachmentPayload, type Suggestion, type TerminalAttachment } from './copilot';
+import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assertions';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
@@ -220,8 +221,26 @@ export interface LicenceView {
   seats: number | null;
   features: string[];
   problem: string | null;
+  /** The reason a licence file is not used, as a short name the page words
+   *  itself; null when there is none. Older backends send nothing. */
+  problemKind?: LicenceProblemKind | null;
+  /** The expiry date of a licence refused as expired. */
+  problemExpiry?: string | null;
+  /** This computer's request code, which a licence for it is issued for. */
+  requestCode?: string | null;
+  /** Why this computer has no request code. */
+  machineProblem?: string | null;
   clockBack: boolean;
   edition: 'direct' | 'store';
+}
+/** Why a licence was not used or not loaded. `file` is a file that could not
+ *  be read at all. */
+export type LicenceProblemKind = 'otherComputer' | 'unbound' | 'signature' | 'expired' | 'noMachine' | 'malformed' | 'newer' | 'invalid' | 'file';
+/** What licence_load rejects with. */
+export interface LicenceLoadError {
+  kind: LicenceProblemKind;
+  message: string;
+  expiry: string | null;
 }
 
 /** The AI bridge as Settings shows it. */
@@ -496,6 +515,8 @@ export interface ChangeSafetyNet {
   refusedLine: string;
   /** What the device does by itself when its timer runs out; absent or null without a timer. */
   atExpiry?: string | null;
+  /** Whether the platform's procedure has met a device of its kind; absent on older records, which had not. */
+  verifiedAgainstHardware?: boolean;
 }
 /** Where a claim about what a change reaches was read: a device's reply to a command, by Corelens's clock. */
 export interface ChangeCited {
@@ -615,7 +636,7 @@ export interface ChangeChecks {
   verdict: ChangeVerdict;
 }
 /** How a rollback puts a device back: exactly one per proposal. */
-export type ChangeRollbackMechanism = 'revertNow' | 'deviceCopy' | 'reverseLines';
+export type ChangeRollbackMechanism = 'revertNow' | 'abortSession' | 'deviceCopy' | 'reverseLines';
 /** Diagnose network: what a run is asked for. */
 export type DiagnoseScopeKind = 'project' | 'site' | 'devices' | 'path';
 export interface DiagnoseArgs {
@@ -921,6 +942,27 @@ export interface Change {
   targets: ChangeTarget[];
   /** The change and device a rollback or a keep is about. */
   parent?: { id: string; seq: number } | null;
+  /** The ticket, class and window the change board asks for. */
+  request?: ChangeRequest;
+}
+
+/** The change board's ticket, class and window, and who they are from. */
+export interface ChangeRequest {
+  ticket: string;
+  /** Empty when not given. */
+  changeType: '' | 'standard' | 'normal' | 'emergency';
+  window: string;
+  /** `proposer` until the engineer sets or confirms them in the dialog. */
+  by: '' | 'proposer' | 'engineer';
+}
+
+/** What the engineer set in the dialog, sent with a decision. */
+export interface ChangeRequestEdit {
+  ticket: string;
+  changeType: ChangeRequest['changeType'];
+  window: string;
+  /** Ticked that they are right as they stand. */
+  confirmed: boolean;
 }
 
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
@@ -1619,7 +1661,8 @@ export type PathRequest = {
 };
 export type PathMatched = { prefix: string; protocol: string; kind: string; distance: number | null; metric: number | null; nextHop: string | null; command: string; table: 'forwarding' | 'routing' | 'policy' };
 export type PathL2Step = { device: string; inPort: string | null; outPort: string | null; vlan: string | null; blocked: boolean };
-export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string };
+/** `commands`: the collection steps the decision rests on (the rule's, then its objects'); absent for a default. */
+export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string; commands?: string[] };
 export type PathRewrite = { rule: string; kind: string; field: 'source' | 'destination'; was: string; now: string };
 export type PathOverlay = { tunnel: string; kind: string | null; local: string | null; remote: string; underlay: string[] };
 export type PathDecision = 'local' | 'connected' | 'lpm' | 'default' | 'pbr';
@@ -1696,6 +1739,33 @@ export type TimelineRun = {
 };
 /** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
 export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
+
+/** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`). */
+export type WhatIfCite = { device: string; command: string; at: number; when: string };
+/** A prefix a device would hold with no way left once the failure is modelled. */
+export type WhatIfPrefix = {
+  device: string; vrf: string; vlan: string | null; prefix: string;
+  loss: 'no_next_hop' | 'connected_down' | 'behind_cut'; protocol: string | null; nextHops: number; cites: WhatIfCite[];
+};
+export type WhatIfHop = {
+  device: string; inInterface?: string; outInterface?: string; nextHop?: string; nextDevice?: string; route?: string;
+  l2?: { device: string; inPort: string | null; outPort: string | null; vlan: string | null }[]; nat?: PathRewrite[]; cites: WhatIfCite[];
+};
+export type WhatIfResult =
+  | { kind: 'no_path_in_collected_routes' | 'rerouted' | 'ecmp_narrowed' | 'verdict_changed' | 'nat_changed' | 'unchanged' }
+  | { kind: 'unjudged'; reason: string };
+export type WhatIfFlow = {
+  from: string; to: string; vrf: string | null; protocol: string | null; port: number | null;
+  origin: 'proposal' | 'diagnose_scope' | 'check_target'; result: WhatIfResult;
+  before: { hops: WhatIfHop[]; ending: PathEnding }[]; after: { hops: WhatIfHop[]; ending: PathEnding }[];
+  narrowed: { device: string; before: number; after: number; cite: WhatIfCite | null }[]; warnings: string[];
+};
+/** A device or link failure modelled over a run; `limits` is always to be shown first. */
+export type WhatIfAnswer = {
+  op: 'failure'; limits: string[]; run: { id: string; source: string; times: string }; citedTo: 'command';
+  down: { devices: string[]; links: { device: string; interface: string }[] };
+  prefixes: WhatIfPrefix[]; flows: WhatIfFlow[]; withheld: string[];
+};
 
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
@@ -2842,6 +2912,13 @@ export const ipc = {
     if (!isDesktop) return null;
     return invoke<LicenceView | null>('licence_load');
   },
+  /** Saves a request file for this computer where the person chooses, with
+   *  the system's save dialog; the path, or null when the dialog was closed.
+   *  Nothing is sent: the person sends the file. */
+  async licenceSaveRequest(label: string | null): Promise<string | null> {
+    if (!isDesktop) return null;
+    return invoke<string | null>('licence_save_request', { label });
+  },
   async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -2928,8 +3005,12 @@ export const ipc = {
     if (!isDesktop) return [];
     return invoke<Change[]>('change_list', { limit });
   },
-  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null) {
-    return invoke<void>('change_decide', { id, approve, typed, note });
+  changeDecide(id: string, approve: number[], typed: string[], note: string | null = null, request: ChangeRequestEdit | null = null) {
+    return invoke<void>('change_decide', { id, approve, typed, note, request });
+  },
+  /** The change as the record a change board accepts, made from the ledger: JSON or a PDF. Reads only. */
+  async changeRecordExport(id: string, format: 'json' | 'pdf'): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<number[]>('change_record_export', { id, format }));
   },
   /** Plans a rollback of one device of a change and returns that proposal, which waits for approval like any other; it reads and sends nothing. */
   changePlanRollback(id: string, seq: number) {
@@ -3252,6 +3333,34 @@ export const ipc = {
   /** The open project's runs with their marks and what changed in each. */
   runTimeline(projectId: string) {
     return invoke<RunTimeline>('run_timeline', { projectId });
+  },
+  /** The page's assertions judged over a run of the open project; with `against`, what changed since that earlier run. */
+  intentEvaluate(projectId: string, runId: string, assertions: AssertionSet, against?: string | null) {
+    return invoke<IntentJudged>('intent_evaluate', { projectId, runId, assertions, against: against ?? null });
+  },
+  /** The assertions assistants drafted in the open project, not yet added or discarded. */
+  intentDrafts(projectId: string) {
+    return invoke<IntentDraft[]>('intent_drafts', { projectId });
+  },
+  /** A draft no longer offered: added to the document, or discarded. */
+  intentDraftDiscard(projectId: string, id: string) {
+    return invoke<null>('intent_draft_discard', { projectId, id });
+  },
+  /** A run finished and is to be checked against the one before it. */
+  async onIntentsRun(handler: (e: { projectId: string; runId: string; previous: string | null }) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://intents', (e) => handler(e.payload as { projectId: string; runId: string; previous: string | null }));
+  },
+  /** An assistant offered a draft. */
+  async onIntentDraft(handler: (e: { projectId: string; id: string }) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://intent-drafts', (e) => handler(e.payload as { projectId: string; id: string }));
+  },
+  /** Devices and links taken down over a run of the open project (the newest when none is named): what loses its way, and the flows of interest re-traced. */
+  whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: { from: string; to: string }[]) {
+    return invoke<WhatIfAnswer>('whatif_failure', { projectId: forProject(), runId: runId ?? null, downDevices, downLinks, flows: flows ?? null });
   },
   collectionPath(runId: string, request: PathRequest) {
     return invoke<PathOutcome>('collection_path', { runId, request: pathRequest(request) });

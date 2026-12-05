@@ -104,6 +104,7 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
         open_workspace: Mutex::new(None),
         ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
         licence: Arc::new(crate::licence::Licensing::permitting()),
+        drafts: Default::default(),
     }
 }
 
@@ -257,6 +258,8 @@ fn sample(key: &str, schema: &Value) -> Value {
     match schema["type"].as_str() {
         Some("integer") => schema.get("minimum").cloned().unwrap_or(json!(1)),
         Some("string") if schema["enum"].is_array() => schema["enum"][0].clone(),
+        // An intent draft's assertion: one kind, which needs no fields.
+        Some("object") if key == "assertion" => json!({ "kind": "no_half_duplex" }),
         // An object whose keys depend on another argument (a question's
         // own arguments) is sampled empty; one that names its keys, whole.
         Some("object") if schema["properties"].as_object().is_none_or(|p| p.is_empty()) => json!({}),

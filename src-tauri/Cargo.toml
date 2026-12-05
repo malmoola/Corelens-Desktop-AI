@@ -21,6 +21,7 @@ corelens-catalog = { path = "../crates/corelens-catalog" }
 corelens-collect = { path = "../crates/corelens-collect" }
 corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
+corelens-intent = { path = "../crates/corelens-intent" }
 corelens-impact = { path = "../crates/corelens-impact" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
@@ -28,6 +29,9 @@ corelens-query = { path = "../crates/corelens-query" }
 corelens-macos = { path = "../crates/corelens-macos" }
 # The licence file, checked offline against the publisher's public key.
 corelens-licence = { path = "../crates/corelens-licence" }
+# The operating system's identifier for this installation, which the
+# licence's request code is a hash of.
+corelens-machine = { path = "../crates/corelens-machine" }
 # The trial markers' integrity tags.
 hmac = "0.12"
 # The trial markers' tags, the ledger's hash chain, and evidence handles,
@@ -116,6 +120,8 @@ tempfile = "3"
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.
 corelens-sim = { path = "../crates/corelens-sim" }
+# A firewall's policy written for another vendor, held to the gate.
+corelens-policy = { path = "../crates/corelens-policy" }
 # The fake device the AI tools are tested against.
 russh = "0.65"
 rand = "0.10"

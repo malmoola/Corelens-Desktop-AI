@@ -21,12 +21,18 @@ mod ipc_contract;
 mod file_properties;
 #[cfg(test)]
 mod test_wait;
+#[cfg(test)]
+mod sim_tests {
+    mod phase6;
+}
 mod commands;
 mod discovery;
 mod collection;
 mod collection_db;
 mod cite;
 mod timetravel;
+mod intent;
+mod whatif;
 mod asbuilt;
 mod query;
 mod terminal;
@@ -354,6 +360,7 @@ fn main() {
             open_workspace: Mutex::new(None),
             ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
             licence: licensing,
+            drafts: Default::default(),
         })
         .setup(move |app| {
             // Only the copy that stays gets this far.
@@ -461,6 +468,7 @@ fn main() {
             commands::app_info,
             licence::licence_status,
             licence::licence_load,
+            licence::licence_save_request,
             commands::close_dock_windows,
             commands::log_client_error,
             updater::check_for_update,
@@ -506,6 +514,7 @@ fn main() {
             mcp::changes::change_plan_rollback,
             mcp::changes::change_read_back,
             mcp::changes::change_export,
+            mcp::changes::record::change_record_export,
             diagnose::diagnose_start,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,
@@ -598,7 +607,11 @@ fn main() {
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
+            whatif::whatif_failure,
             asbuilt::asbuilt_data,
+            intent::intent_evaluate,
+            intent::intent_drafts,
+            intent::intent_draft_discard,
             asbuilt::asbuilt_summary,
             query::query_run,
             discovery::cancel_crawl,

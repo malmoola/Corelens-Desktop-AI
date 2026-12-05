@@ -20,8 +20,9 @@ use crate::model::*;
 /// its row. NX-OS and EOS put a route's next hops in one row and its
 /// length in the prefix, and AOS-CX names no interface for a route, so on
 /// those the routes over a port cannot be read and the platform is not
-/// mapped.
-const MAPPED: &[&str] = &["cisco_ios", "cisco_xe"];
+/// mapped. ASA is mapped for what its change mapper names, its access
+/// lists as policies, whose rows and bindings are its own tables.
+const MAPPED: &[&str] = &["cisco_ios", "cisco_xe", "cisco_asa"];
 
 /// The column that names the port a row is about, per table.
 const PORT_COLUMN: &[(&str, &str)] = &[
@@ -85,7 +86,7 @@ fn reads(object: &Object) -> &'static [&'static str] {
         Object::Route { .. } => &["route"],
         Object::RoutingProcess { .. } => &["routing_neighbor", "route"],
         Object::Acl { .. } => &["acl", "fw_binding"],
-        Object::Policy { .. } => &["fw_policy"],
+        Object::Policy { .. } => &["fw_policy", "fw_binding"],
         Object::NatRule { .. } => &["nat_rule"],
         Object::FhrpGroup { .. } => &["fhrp"],
         Object::Vrf { .. } => &["vrf"],
@@ -140,7 +141,7 @@ fn impact(run: Option<&Run>, t: &Touched) -> Impact {
         Object::Route { vrf, prefix, mask } => w.route(d, vrf, prefix, &mask.to_string()),
         Object::RoutingProcess { proto, .. } => w.process(d, proto, t.change),
         Object::Acl { name } => w.acl(d, name),
-        Object::Policy { name } => w.own(d, "fw_policy", |r| r.get("name") == Some(name.as_str())),
+        Object::Policy { name } => w.policy(d, name),
         Object::NatRule { seq } => w.own(d, "nat_rule", |r| r.get("seq") == Some(seq.as_str())),
         Object::FhrpGroup { interface, group } => w.fhrp(d, Some(interface), Some(group)),
         Object::Vrf { name } => w.vrf(d, name),
@@ -595,12 +596,25 @@ impl<'a> Walk<'a> {
     /// An access list: its entries, and every interface it is applied to.
     fn acl(&mut self, device: &str, name: &str) {
         self.own(device, "acl", |r| r.get("name") == Some(name));
+        self.bindings(device, name);
+    }
+
+    /// Every interface a binding applies list or policy `name` to.
+    fn bindings(&mut self, device: &str, name: &str) {
         let Some(d) = self.device(device) else { return };
         for r in d.rows("fw_binding").iter().filter(|r| r.row.get("policy") == Some(name)) {
             let subject = [r.row.get("interface"), r.row.get("direction")].into_iter().flatten().collect::<Vec<_>>().join(" ");
             self.depend(r, &d.name, Kind::Binding, subject, Because::AppliedTo);
             self.expect_row(&d.name, "fw_binding", &r.row);
         }
+    }
+
+    /// A firewall policy: its rules, and where a binding names it (ASA's
+    /// `access-group` binds an access list, its policy, to an interface),
+    /// every interface it is applied to.
+    fn policy(&mut self, device: &str, name: &str) {
+        self.own(device, "fw_policy", |r| r.get("name") == Some(name));
+        self.bindings(device, name);
     }
 
     /// An object whose own rows are all that is known to move.

@@ -14,6 +14,19 @@
 //!   what puts each changed block back as it was.
 //!
 //! Every function here is pure, so each rule has a test.
+//!
+//! **Cisco ASA** ([`Dialect::Asa`]) is read with rules of its own beside
+//! the shared ones. An access list is flat `access-list` lines, one per
+//! entry, in an order that matters: an entry is added beside the others,
+//! `line N` puts it before the entry at that place (remarks count), and the
+//! reverse puts a removed entry back with `line N`. Where the order cannot
+//! be put back line by line, the reverse is refused rather than typed out
+//! of order. `object network` and `object service` open blocks. ASA prints
+//! a pre-shared key, an AAA key or an LDAP password as `*****`
+//! ([`masked`]): a reverse line holding one is never typed, and a line
+//! typed with such a value took effect where the device shows the setting
+//! masked, the value itself being unreadable. Built from Cisco's ASA
+//! documentation; none of it has met an ASA.
 
 use std::collections::HashSet;
 
@@ -45,10 +58,33 @@ impl DiffLine {
     }
 }
 
+/// Which configuration language a tree is read in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// IOS, IOS-XE, NX-OS, AOS-CX.
+    Cisco,
+    Asa,
+}
+
+/// What ASA prints in place of a secret it keeps: a pre-shared key, an
+/// AAA server's key, an LDAP login password.
+pub const ASA_MASK: &str = "*****";
+
+/// Whether a line holds a secret the device printed only as its mask: a
+/// line that cannot be typed back, since it would set the mask itself.
+pub fn masked(line: &str) -> bool {
+    line.split_whitespace().any(|w| w.contains(ASA_MASK))
+}
+
 /// The lines a `show running-config` prints that are not configuration.
 fn is_noise(line: &str) -> bool {
     let t = line.trim();
     t.is_empty()
+        // ASA's header and trailer: `: Saved`, `: Serial Number: …`,
+        // `ASA Version …`, `Cryptochecksum:…`, `: end`.
+        || t.starts_with(':')
+        || t.starts_with("Cryptochecksum:")
+        || t.starts_with("ASA Version ")
         // `!` alone separates blocks; `!Time:`, `!Version …` and the like
         // are comments the device writes.
         || t.starts_with('!')
@@ -181,6 +217,14 @@ pub fn canonical(line: &str) -> String {
 /// Lines that open a block at the top level of a Cisco-style
 /// configuration.
 pub fn opens_block(line: &str) -> bool {
+    opens_block_in(Dialect::Cisco, line)
+}
+
+/// [`opens_block`] in a dialect.
+pub fn opens_block_in(dialect: Dialect, line: &str) -> bool {
+    if dialect == Dialect::Asa {
+        return asa_opens_block(line);
+    }
     let l = canonical(line).to_ascii_lowercase();
     const OPENERS: &[&str] = &[
         "interface ",
@@ -218,7 +262,12 @@ pub fn opens_block(line: &str) -> bool {
 
 /// Settings that hold more than one value, so a new one is added beside
 /// the others instead of replacing them.
-fn many_valued(line: &str) -> bool {
+///
+/// In a dialect, for a line at the top level (`top`) or inside a block.
+fn many_valued_in(dialect: Dialect, line: &str, top: bool) -> bool {
+    if dialect == Dialect::Asa && asa_many_valued(line, top) {
+        return true;
+    }
     let l = line.to_ascii_lowercase();
     ["ip helper-address", "permit", "deny", "remark", "neighbor ", "network ", "seq ", "ip address " /* secondary handled below */, "standby ", "vrrp ", "logging host", "logging server", "ntp server", "snmp-server host", "ip route ", "ipv6 route ", "ip name-server", "match ", "set ", "channel-group"]
         .iter()
@@ -230,6 +279,16 @@ fn many_valued(line: &str) -> bool {
 /// first: `description`, `switchport access vlan`, `ip address`,
 /// `hostname`…
 fn key_of(line: &str) -> String {
+    key_of_in(Dialect::Cisco, line)
+}
+
+/// [`key_of`] in a dialect.
+fn key_of_in(dialect: Dialect, line: &str) -> String {
+    if dialect == Dialect::Asa {
+        if let Some(k) = asa_key(line) {
+            return k;
+        }
+    }
     let words: Vec<&str> = line.split_whitespace().collect();
     let take = match words.first().map(|w| w.to_ascii_lowercase()).as_deref() {
         Some("switchport") => match words.get(1).map(|w| w.to_ascii_lowercase()).as_deref() {
@@ -346,9 +405,15 @@ fn apply_allowed(lines: &mut Vec<Node>, word: &str, list: &str) {
     }
 }
 
-/// Applies one line inside a block's children (or the top level).
-fn apply_line(lines: &mut Vec<Node>, line: &str) {
+/// Applies one line inside a block's children (or the top level, `top`).
+fn apply_line(dialect: Dialect, lines: &mut Vec<Node>, line: &str, top: bool) {
     let t = line.trim();
+    if dialect == Dialect::Asa && top {
+        if let Some((no, ace)) = asa_ace_typed(t) {
+            apply_ace(lines, &ace, no);
+            return;
+        }
+    }
     if let Some((word, list)) = allowed_words(t) {
         apply_allowed(lines, &word, &list);
         return;
@@ -366,9 +431,9 @@ fn apply_line(lines: &mut Vec<Node>, line: &str) {
         }
         return;
     }
-    if !many_valued(t) {
-        let key = key_of(t);
-        if let Some(n) = lines.iter_mut().find(|n| key_of(&n.text) == key && n.children.is_empty()) {
+    if !many_valued_in(dialect, t, top) {
+        let key = key_of_in(dialect, t);
+        if let Some(n) = lines.iter_mut().find(|n| key_of_in(dialect, &n.text) == key && n.children.is_empty()) {
             n.text = t.to_string();
             return;
         }
@@ -381,6 +446,11 @@ fn apply_line(lines: &mut Vec<Node>, line: &str) {
 /// The configuration after `commands` — the lines a person would type in
 /// configuration mode, one per entry, sub-mode lines indented or not.
 pub fn apply(before: &Tree, commands: &[String]) -> Tree {
+    apply_in(Dialect::Cisco, before, commands)
+}
+
+/// [`apply`] in a dialect.
+pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
     let mut after = before.clone();
     // The open block: its index among the top-level lines.
     let mut open: Option<usize> = None;
@@ -395,7 +465,7 @@ pub fn apply(before: &Tree, commands: &[String]) -> Tree {
             open = None;
             continue;
         }
-        if !indented && opens_block(line) {
+        if !indented && opens_block_in(dialect, line) {
             let text = canonical(line);
             let at = match after.lines.iter().position(|n| n.text.eq_ignore_ascii_case(&text)) {
                 Some(i) => i,
@@ -411,7 +481,7 @@ pub fn apply(before: &Tree, commands: &[String]) -> Tree {
         if !indented && open.is_none() {
             if let Some(named) = line.strip_prefix("no ") {
                 let named = canonical(named);
-                if opens_block(&named) {
+                if opens_block_in(dialect, &named) {
                     after.lines.retain(|n| !n.text.eq_ignore_ascii_case(&named));
                     continue;
                 }
@@ -420,10 +490,10 @@ pub fn apply(before: &Tree, commands: &[String]) -> Tree {
         match open {
             // A line typed flush left while a block is open goes into it
             // unless it is a setting only the top level has.
-            Some(i) if indented || !global_only(line) => apply_line(&mut after.lines[i].children, line),
+            Some(i) if indented || !global_only_in(dialect, line) => apply_line(dialect, &mut after.lines[i].children, line, false),
             _ => {
                 open = None;
-                apply_line(&mut after.lines, line);
+                apply_line(dialect, &mut after.lines, line, true);
             }
         }
     }
@@ -432,8 +502,11 @@ pub fn apply(before: &Tree, commands: &[String]) -> Tree {
 
 /// Settings that only exist at the top level, so typing one leaves the
 /// block that was open (as the device does).
-fn global_only(line: &str) -> bool {
+fn global_only_in(dialect: Dialect, line: &str) -> bool {
     let l = line.trim_start_matches("no ").to_ascii_lowercase();
+    if dialect == Dialect::Asa {
+        return ASA_GLOBAL.iter().any(|p| l.starts_with(p));
+    }
     ["hostname", "ip route", "ipv6 route", "ip default-gateway", "ip domain", "ip name-server", "snmp-server", "logging ", "ntp ", "username ", "aaa ", "banner ", "service ", "clock ", "boot ", "enable ", "vtp ", "ip ssh", "ip http", "spanning-tree mode", "spanning-tree vlan", "errdisable", "cdp run", "lldp run"]
         .iter()
         .any(|p| l.starts_with(p))
@@ -496,7 +569,60 @@ fn flat(n: &Node) -> String {
 /// lines added are removed with `no`, lines removed are typed again, a
 /// block that was created is removed, a block that was removed is typed
 /// again whole.
+#[cfg(test)]
 pub fn reverse(before: &Tree, after: &Tree) -> Vec<String> {
+    reverse_blocks(Dialect::Cisco, before, after)
+}
+
+/// The reverse commands (see `reverse`) in a dialect, or why the reverse cannot be typed line by
+/// line. On ASA the access lists are put back entry by entry, in their
+/// order: an entry the change added is removed, one it removed is put back
+/// with `line N` at the place it held, and a change that moves entries
+/// relative to each other cannot be undone that way, so it is refused. A
+/// binding (`access-group`) the change added is taken off before the
+/// entries go, and one it removed is put back last, once its list has its
+/// entries again: ASA refuses to bind an empty list, and drops a binding
+/// whose list loses its last entry.
+pub fn reverse_in(dialect: Dialect, before: &Tree, after: &Tree) -> Result<Vec<String>, String> {
+    if dialect == Dialect::Cisco {
+        return Ok(reverse_blocks(dialect, before, after));
+    }
+    let (mut removals, mut insertions) = (Vec::new(), Vec::new());
+    for name in acl_names(&[before, after]) {
+        let (b, a) = (acl_entries(before, &name), acl_entries(after, &name));
+        for (which, list) in [("before", &b), ("after", &a)] {
+            let keys: Vec<String> = list.iter().map(|e| ace_key(e)).collect();
+            if keys.iter().enumerate().any(|(i, k)| keys[..i].contains(k)) {
+                return Err(format!("access list {name} holds the same entry twice {which} the change, so which of them is which cannot be told line by line"));
+            }
+        }
+        let in_list = |list: &[String], e: &str| list.iter().any(|x| ace_key(x) == ace_key(e));
+        let common_b: Vec<String> = b.iter().filter(|e| in_list(&a, e)).map(|e| ace_key(e)).collect();
+        let common_a: Vec<String> = a.iter().filter(|e| in_list(&b, e)).map(|e| ace_key(e)).collect();
+        if common_b != common_a {
+            return Err(format!("the change moves entries of access list {name} relative to each other, and the reverse lines cannot put that order back"));
+        }
+        for e in a.iter().filter(|e| !in_list(&b, e)) {
+            removals.push(format!("no {e}"));
+        }
+        // The k-th entry put back finds the list holding the entries both
+        // share and the k put back before it.
+        for (k, (i, e)) in b.iter().enumerate().filter(|(_, e)| !in_list(&a, e)).enumerate() {
+            insertions.push(if i < common_b.len() + k { at_line(e, i + 1) } else { e.clone() });
+        }
+    }
+    let strip = |t: &Tree| Tree { lines: t.lines.iter().filter(|n| asa_ace(&n.text).is_none()).cloned().collect() };
+    let rest = reverse_blocks(dialect, &strip(before), &strip(after));
+    let binding = |l: &str, no: bool| l.to_ascii_lowercase().starts_with(if no { "no access-group " } else { "access-group " });
+    let mut out: Vec<String> = rest.iter().filter(|l| binding(l, true)).cloned().collect();
+    out.extend(removals);
+    out.extend(rest.iter().filter(|l| !binding(l, true) && !binding(l, false)).cloned());
+    out.extend(insertions);
+    out.extend(rest.iter().filter(|l| binding(l, false)).cloned());
+    Ok(out)
+}
+
+fn reverse_blocks(dialect: Dialect, before: &Tree, after: &Tree) -> Vec<String> {
     let mut out = Vec::new();
     let find = |t: &Tree, text: &str| t.lines.iter().find(|n| n.text == text).cloned();
     let mut seen = HashSet::new();
@@ -512,7 +638,7 @@ pub fn reverse(before: &Tree, after: &Tree) -> Vec<String> {
             (Some(b), Some(a)) => {
                 out.push(b.text.clone());
                 for c in &a.children {
-                    if !b.children.iter().any(|x| x.text == c.text) && !b.children.iter().any(|x| key_of(&x.text) == key_of(&c.text) && !many_valued(&x.text)) {
+                    if !b.children.iter().any(|x| x.text == c.text) && !b.children.iter().any(|x| key_of_in(dialect, &x.text) == key_of_in(dialect, &c.text) && !many_valued_in(dialect, &x.text, false)) {
                         out.push(format!(" {}", negate(&c.text)));
                     }
                 }
@@ -562,8 +688,36 @@ fn unprinted_default(line: &str) -> bool {
 /// `shutdown` and `no shutdown` ends with no `shutdown`; a VLAN added to a
 /// trunk is in the trunk's list, which never holds the word `add`; a
 /// default is not printed at all.
+#[cfg(test)]
 pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>> {
+    took_effect_in(Dialect::Cisco, &Tree::default(), after, commands)
+}
+
+/// Whether the lines took effect (see `took_effect`), in a dialect, from the configuration `before` the push.
+///
+/// On ASA an access list the lines change is asked whole: its entries in
+/// the device's order against those [`apply_in`] predicted from `before`,
+/// since an entry in the wrong place is not the change approved. A line
+/// that sets a value ASA prints as [`ASA_MASK`] took effect where the
+/// setting is there, masked: its value cannot be read back.
+pub fn took_effect_in(dialect: Dialect, before: &Tree, after: &Tree, commands: &[String]) -> Result<(), Vec<String>> {
     let mut missing = Vec::new();
+    if dialect == Dialect::Asa {
+        let predicted = apply_in(dialect, before, commands);
+        let typed: Vec<String> = commands.iter().filter(|c| !c.starts_with([' ', '\t'])).filter_map(|c| asa_ace_typed(c.trim()).map(|(_, a)| a.name)).collect();
+        for name in acl_names(&[before, after, &predicted]).into_iter().filter(|n| typed.contains(n)) {
+            let keys = |t: &Tree| acl_entries(t, &name).iter().map(|e| ace_key(e)).collect::<Vec<_>>();
+            let (want, got) = (acl_entries(&predicted, &name), keys(after));
+            if want.iter().map(|e| ace_key(e)).collect::<Vec<_>>() != got {
+                let absent: Vec<&String> = want.iter().filter(|e| !got.contains(&ace_key(e))).collect();
+                missing.push(if absent.is_empty() {
+                    format!("access list {name} in the order predicted ({} entries)", want.len())
+                } else {
+                    absent.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")
+                });
+            }
+        }
+    }
     // Each line with the block it was typed in (`None`: the top level).
     let mut typed: Vec<(Option<String>, String)> = Vec::new();
     let mut open: Option<String> = None;
@@ -578,7 +732,7 @@ pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>>
             open = None;
             continue;
         }
-        if !indented && opens_block(line) {
+        if !indented && opens_block_in(dialect, line) {
             let text = canonical(line);
             if !after.lines.iter().any(|n| n.text.eq_ignore_ascii_case(&text)) {
                 missing.push(text.clone());
@@ -586,8 +740,12 @@ pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>>
             open = Some(text);
             continue;
         }
-        if !(open.is_some() && (indented || !global_only(line))) {
+        if !(open.is_some() && (indented || !global_only_in(dialect, line))) {
             open = None;
+        }
+        // An access list's entries are asked whole, above.
+        if dialect == Dialect::Asa && open.is_none() && asa_ace_typed(line).is_some() {
+            continue;
         }
         typed.push((open.clone(), line.to_string()));
     }
@@ -600,7 +758,7 @@ pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>>
             // `no shutdown`, then `shutdown`.
             (Some(named), None) => removed_by(later, &canonical(named)),
             // `description a`, then `description b`.
-            (None, None) => allowed_words(line).is_none() && !many_valued(line) && key_of(line) == key_of(later),
+            (None, None) => allowed_words(line).is_none() && !many_valued_in(dialect, line, block.is_none()) && key_of_in(dialect, line) == key_of_in(dialect, later),
             (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         })
     };
@@ -630,7 +788,7 @@ pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>>
                 let named = canonical(named);
                 !scope.iter().any(|l| removed_by(l, &named))
             }
-            (None, None) => scope.iter().any(|l| l.eq_ignore_ascii_case(line)) || (unprinted_default(line) && !scope.iter().any(|l| key_of(l) == key_of(line))),
+            (None, None) => scope.iter().any(|l| l.eq_ignore_ascii_case(line)) || (unprinted_default(line) && !scope.iter().any(|l| key_of(l) == key_of(line))) || (dialect == Dialect::Asa && shown_masked(&scope, line)),
         };
         if !ok {
             missing.push(match block {
@@ -691,6 +849,8 @@ fn is_volatile(line: &str) -> bool {
         || t.starts_with("!Time:")
         || t.starts_with("Current configuration")
         || t.starts_with("Building configuration")
+        // IOS XR: `!! Last configuration change at <time> by <user>`.
+        || t.starts_with("!! Last configuration change")
         || t.starts_with("## Last commit:")
         || t.starts_with("#config-version=")
 }
@@ -733,6 +893,212 @@ fn lcs_ops(a: &[&str], b: &[&str]) -> Vec<DiffLine> {
 /// A diff as text, `+`/`-`/` ` in front of each line.
 pub fn render(diff: &[DiffLine]) -> String {
     diff.iter().map(|d| format!("{}{}\n", d.mark, d.text)).collect()
+}
+
+/// ASA's settings that only exist at the top level: typing one leaves the
+/// block that was open. `nat` is not one: inside `object network` it is
+/// the object's own.
+const ASA_GLOBAL: &[&str] = &[
+    "access-list ", "access-group ", "route ", "ssh ", "http ", "telnet ", "icmp ", "logging ", "ntp ", "snmp-server ", "aaa ", "aaa-server ", "hostname ", "domain-name ", "names", "name ", "mtu ", "timeout ", "crypto map ", "same-security-traffic ", "management-access ", "service-policy ", "banner ", "username ", "tunnel-group ", "group-policy ", "object ", "object-group ", "interface ", "failover", "monitor-interface ", "arp ", "dns domain-lookup ", "pager ", "clock ", "boot ", "enable ", "threat-detection ", "asdm ", "ftp ", "console ",
+];
+
+/// The blocks of an ASA configuration, by the line that opens them.
+fn asa_opens_block(line: &str) -> bool {
+    let l = canonical(line).to_ascii_lowercase();
+    if l.starts_with("no ") {
+        return false;
+    }
+    const OPENERS: &[&str] = &[
+        "interface ", "object network ", "object service ", "object-group ", "crypto ikev1 policy ", "crypto ikev2 policy ", "crypto ipsec ikev2 ipsec-proposal ", "crypto ca trustpoint ", "crypto ca certificate chain ", "class-map ", "policy-map ", "router ", "dns server-group ", "dynamic-access-policy-record ", "failover group ", "ldap attribute-map ", "time-range ",
+    ];
+    let w: Vec<&str> = l.split_whitespace().collect();
+    OPENERS.iter().any(|o| l.starts_with(o))
+        || l == "webvpn"
+        // `tunnel-group X ipsec-attributes`, `group-policy X attributes`,
+        // `username X attributes`.
+        || (matches!(w.first(), Some(&"tunnel-group") | Some(&"group-policy") | Some(&"username")) && w.len() == 3 && w[2].ends_with("attributes"))
+        // `aaa-server ISE (inside) host 192.0.2.11`.
+        || (w.first() == Some(&"aaa-server") && w.get(2).is_some_and(|i| i.starts_with('(')) && w.get(3) == Some(&"host"))
+}
+
+/// ASA settings that hold more than one value: a management address
+/// (`ssh 192.0.2.0 255.255.255.0 inside`), a route, a twice NAT rule at
+/// the top level, an object group's members.
+fn asa_many_valued(line: &str, top: bool) -> bool {
+    let l = line.trim().to_ascii_lowercase();
+    let w: Vec<&str> = l.split_whitespace().collect();
+    let address = |i: usize| w.get(i).is_some_and(|x| x.parse::<std::net::Ipv4Addr>().is_ok() || x.contains(':'));
+    match w.first().copied() {
+        Some("ssh") | Some("http") | Some("telnet") => address(1),
+        Some("route") | Some("name") => true,
+        Some("nat") => top,
+        _ => ["network-object", "service-object", "port-object", "group-object", "icmp-object", "protocol-object", "logging host", "ntp server", "snmp-server host", "name-server", "inspect "].iter().any(|p| l.starts_with(p)),
+    }
+}
+
+/// What identifies an ASA setting where it differs from IOS: a binding by
+/// its interface and direction, a crypto map entry by all but its value,
+/// an object's one address and one NAT rule.
+fn asa_key(line: &str) -> Option<String> {
+    let l = line.trim().to_ascii_lowercase();
+    let w: Vec<&str> = l.split_whitespace().collect();
+    Some(match w.as_slice() {
+        ["access-group", _, rest @ ..] if !rest.is_empty() => format!("access-group * {}", rest.join(" ")),
+        ["crypto", "map", .., _] if w.len() > 3 => w[..w.len() - 1].join(" "),
+        ["host" | "subnet" | "range" | "fqdn", ..] => "object address".into(),
+        ["nat", ..] => "nat".into(),
+        ["service", ..] => "service".into(),
+        _ => return None,
+    })
+}
+
+/// One ASA access-list line: the list it belongs to, the place `line N`
+/// asked for, and the entry as the device prints it, without the place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ace {
+    pub name: String,
+    pub line: Option<usize>,
+    pub entry: String,
+}
+
+/// An `access-list` line as ASA reads it, or `None` where it is not one
+/// (an IOS numbered list is not read here).
+pub fn asa_ace(line: &str) -> Option<Ace> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    if !w.first().is_some_and(|f| f.eq_ignore_ascii_case("access-list")) || w.len() < 3 {
+        return None;
+    }
+    let name = w[1].to_string();
+    let (at, rest) = if w[2].eq_ignore_ascii_case("line") { (Some(w.get(3)?.parse::<usize>().ok()?), &w[4.min(w.len())..]) } else { (None, &w[2..]) };
+    if rest.is_empty() {
+        return None;
+    }
+    Some(Ace { entry: format!("access-list {name} {}", rest.join(" ")), name, line: at })
+}
+
+/// A typed line that adds (`false`) or removes (`true`) an access-list
+/// entry.
+fn asa_ace_typed(line: &str) -> Option<(bool, Ace)> {
+    match line.trim().strip_prefix("no ") {
+        Some(rest) => asa_ace(rest).map(|a| (true, a)),
+        None => asa_ace(line).map(|a| (false, a)),
+    }
+}
+
+/// An entry with `line N` put in after its list's name.
+fn at_line(entry: &str, n: usize) -> String {
+    let w: Vec<&str> = entry.split_whitespace().collect();
+    format!("{} {} line {n} {}", w[0], w[1], w[2..].join(" "))
+}
+
+/// The port names ASA prints in place of a port number, where the name
+/// means one port whatever the protocol: an entry typed with the number
+/// is the same entry as the one the device prints with the name.
+const ASA_PORTS: &[(&str, &str)] = &[
+    ("ftp", "21"), ("ssh", "22"), ("telnet", "23"), ("smtp", "25"), ("tacacs", "49"), ("domain", "53"), ("bootps", "67"), ("bootpc", "68"), ("tftp", "69"), ("www", "80"), ("pop3", "110"), ("nntp", "119"), ("ntp", "123"), ("imap4", "143"), ("snmp", "161"), ("snmptrap", "162"), ("bgp", "179"), ("ldap", "389"), ("https", "443"), ("ldaps", "636"), ("sqlnet", "1521"),
+];
+
+/// What tells one access-list entry from another: its words, lower case,
+/// a port name as its number, and no `line N`.
+pub fn ace_key(entry: &str) -> String {
+    let w: Vec<String> = match asa_ace(entry) {
+        Some(a) => a.entry.split_whitespace().map(str::to_ascii_lowercase).collect(),
+        None => entry.split_whitespace().map(str::to_ascii_lowercase).collect(),
+    };
+    let mut out = Vec::with_capacity(w.len());
+    let mut ports: u8 = 0;
+    for word in w {
+        let named = (ports > 0).then(|| ASA_PORTS.iter().find(|(n, _)| *n == word).map(|(_, p)| p.to_string())).flatten();
+        ports = match word.as_str() {
+            "eq" | "lt" | "gt" | "neq" => 1,
+            "range" => 2,
+            _ => ports.saturating_sub(1),
+        };
+        out.push(named.unwrap_or(word));
+    }
+    out.join(" ")
+}
+
+/// The names of the access lists of `trees`, in the order first met.
+fn acl_names(trees: &[&Tree]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in trees {
+        for n in &t.lines {
+            if let Some(a) = asa_ace(&n.text) {
+                if !out.contains(&a.name) {
+                    out.push(a.name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The entries of access list `name`, in order, as the tree holds them.
+pub fn acl_entries(tree: &Tree, name: &str) -> Vec<String> {
+    tree.lines.iter().filter_map(|n| asa_ace(&n.text)).filter(|a| a.name == name).map(|a| a.entry).collect()
+}
+
+/// An access-list entry added at its place, or removed. A list left with
+/// no entry but remarks loses its bindings, as ASA drops the `access-group`
+/// of a list whose last entry is removed.
+fn apply_ace(lines: &mut Vec<Node>, ace: &Ace, remove: bool) {
+    let key = ace_key(&ace.entry);
+    let of_list = |n: &Node| asa_ace(&n.text).is_some_and(|a| a.name == ace.name);
+    if remove {
+        if let Some(i) = lines.iter().position(|n| of_list(n) && ace_key(&n.text) == key) {
+            lines.remove(i);
+        }
+        let left = lines.iter().filter(|n| of_list(n)).any(|n| !ace_key(&n.text).split_whitespace().nth(2).is_some_and(|w| w == "remark"));
+        if !left {
+            lines.retain(|n| !n.text.split_whitespace().take(2).map(str::to_ascii_lowercase).eq(["access-group".to_string(), ace.name.to_ascii_lowercase()]));
+        }
+        return;
+    }
+    if lines.iter().any(|n| of_list(n) && ace_key(&n.text) == key) {
+        return;
+    }
+    let at: Vec<usize> = lines.iter().enumerate().filter(|(_, n)| of_list(n)).map(|(i, _)| i).collect();
+    let i = match (ace.line, at.last()) {
+        (Some(n), _) if n >= 1 && n <= at.len() => at[n - 1],
+        (_, Some(last)) => last + 1,
+        (_, None) => lines.len(),
+    };
+    lines.insert(i, Node { text: ace.entry.clone(), children: Vec::new() });
+}
+
+/// Whether a line set in `scope` is how ASA shows `typed` once set: the
+/// same words up to where the device prints the mask in place of the
+/// value.
+fn shown_masked(scope: &[String], typed: &str) -> bool {
+    let t: Vec<&str> = typed.split_whitespace().collect();
+    scope.iter().any(|s| {
+        let w: Vec<&str> = s.split_whitespace().collect();
+        w.iter().position(|x| x.contains(ASA_MASK)).is_some_and(|at| at > 0 && t.len() > at && !masked(typed) && t[..at].iter().zip(&w[..at]).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+    })
+}
+
+/// Why an ASA line is refused before anything is sent: what the model
+/// here cannot predict, and so could neither show nor take back.
+pub fn asa_unmodelled(line: &str) -> Option<String> {
+    let t = line.trim();
+    let l = t.to_ascii_lowercase();
+    let w: Vec<&str> = l.split_whitespace().collect();
+    if w.first() == Some(&"clear") {
+        return Some("it clears configuration wholesale, which Corelens can neither show as a diff nor take back line by line".into());
+    }
+    let bare = l.strip_prefix("no ").unwrap_or(&l);
+    let b: Vec<&str> = bare.split_whitespace().collect();
+    if b.first() == Some(&"access-list") {
+        let parsed = asa_ace(bare);
+        if parsed.is_none() || parsed.as_ref().is_some_and(|a| a.line == Some(0)) {
+            return Some("it is not an access-list entry Corelens can place: give the list's name, then `line N` with N from 1 if a place is wanted, then the entry".into());
+        }
+        if parsed.is_some_and(|a| a.entry.split_whitespace().nth(2).is_some_and(|k| k.eq_ignore_ascii_case("rename"))) {
+            return Some("renaming an access list is not modelled; propose the entries under their new name".into());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -867,6 +1233,124 @@ mod tests {
         let before = parse(RUNNING);
         let missing = took_effect(&before, &lines(&["interface Gi1/0/24", " description LAB-PORT"])).unwrap_err();
         assert_eq!(missing, ["interface GigabitEthernet1/0/24 / description LAB-PORT"]);
+    }
+
+    // An ASA access list is flat lines in order, one per entry: a second
+    // entry was read as a new value of the first, which it replaced.
+    #[test]
+    fn a_second_access_list_entry_is_added_beside_the_first() {
+        let before = parse("access-list OUT extended permit tcp any host 192.0.2.5 eq https\n");
+        let after = apply_in(Dialect::Asa, &before, &lines(&["access-list OUT extended permit tcp any host 192.0.2.6 eq https"]));
+        let texts: Vec<&str> = after.lines.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(texts, ["access-list OUT extended permit tcp any host 192.0.2.5 eq https", "access-list OUT extended permit tcp any host 192.0.2.6 eq https"]);
+    }
+
+    const ASA: &str = ": Saved\n:\nASA Version 9.16(4)\n!\nhostname FW1\ninterface GigabitEthernet1/2\n nameif inside\n security-level 100\n ip address 192.0.2.1 255.255.255.0\nobject network WEB\n host 192.0.2.80\naccess-list IN remark staff\naccess-list IN extended permit tcp any any eq www\naccess-list IN extended permit tcp any any eq https\naccess-list IN extended deny ip any any\naccess-list ONE extended permit icmp any any\naccess-group IN in interface inside\naccess-group ONE in interface outside\ntunnel-group 198.51.100.7 type ipsec-l2l\ntunnel-group 198.51.100.7 ipsec-attributes\n ikev1 pre-shared-key *****\nCryptochecksum:0123456789abcdef\n: end\n";
+
+    fn acl(t: &Tree, name: &str) -> Vec<String> {
+        acl_entries(t, name)
+    }
+
+    #[test]
+    fn an_asa_header_and_trailer_are_not_configuration() {
+        let t = parse(ASA);
+        assert_eq!(t.lines[0].text, "hostname FW1");
+        assert!(!t.lines.iter().any(|n| n.text.starts_with(':') || n.text.starts_with("Cryptochecksum") || n.text.starts_with("ASA Version")));
+        assert!(t.lines.iter().any(|n| n.text == "object network WEB" && n.children[0].text == "host 192.0.2.80"), "an object is a block");
+    }
+
+    #[test]
+    fn an_entry_typed_at_a_line_goes_before_the_entry_there_and_its_reverse_takes_it_out() {
+        let before = parse(ASA);
+        let cmds = lines(&["access-list IN line 3 extended permit tcp any host 192.0.2.80 eq 8443"]);
+        let after = apply_in(Dialect::Asa, &before, &cmds);
+        assert_eq!(acl(&after, "IN"), ["access-list IN remark staff", "access-list IN extended permit tcp any any eq www", "access-list IN extended permit tcp any host 192.0.2.80 eq 8443", "access-list IN extended permit tcp any any eq https", "access-list IN extended deny ip any any"]);
+        let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
+        assert_eq!(back, ["no access-list IN extended permit tcp any host 192.0.2.80 eq 8443"]);
+        assert_eq!(acl(&apply_in(Dialect::Asa, &after, &back), "IN"), acl(&before, "IN"));
+        assert_eq!(took_effect_in(Dialect::Asa, &before, &after, &cmds), Ok(()));
+        // At the end of the list where no place is given, or past its end.
+        let end = apply_in(Dialect::Asa, &before, &lines(&["access-list IN line 40 extended permit udp any any eq domain"]));
+        assert_eq!(acl(&end, "IN").last().unwrap(), "access-list IN extended permit udp any any eq domain");
+    }
+
+    #[test]
+    fn a_removed_entry_is_put_back_at_its_line() {
+        let before = parse(ASA);
+        let cmds = lines(&["no access-list IN extended permit tcp any any eq www", "no access-list IN remark staff"]);
+        let after = apply_in(Dialect::Asa, &before, &cmds);
+        let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
+        assert_eq!(back, ["access-list IN line 1 remark staff", "access-list IN line 2 extended permit tcp any any eq www"]);
+        assert_eq!(acl(&apply_in(Dialect::Asa, &after, &back), "IN"), acl(&before, "IN"));
+        // One removed from the end is typed back at the end, with no place.
+        let last = apply_in(Dialect::Asa, &before, &lines(&["no access-list IN extended deny ip any any"]));
+        assert_eq!(reverse_in(Dialect::Asa, &before, &last).unwrap(), ["access-list IN extended deny ip any any"]);
+    }
+
+    #[test]
+    fn a_change_that_reorders_a_list_or_holds_an_entry_twice_has_no_reverse() {
+        let before = parse(ASA);
+        let moved = apply_in(Dialect::Asa, &before, &lines(&["no access-list IN extended deny ip any any", "access-list IN line 1 extended deny ip any any"]));
+        assert_eq!(acl(&moved, "IN")[0], "access-list IN extended deny ip any any");
+        assert!(reverse_in(Dialect::Asa, &before, &moved).unwrap_err().contains("order"));
+        let twice = parse("access-list IN remark x\naccess-list IN extended permit ip any any\naccess-list IN remark x\n");
+        let after = apply_in(Dialect::Asa, &twice, &lines(&["access-list IN extended deny ip any any"]));
+        assert!(reverse_in(Dialect::Asa, &twice, &after).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn a_list_emptied_loses_its_binding_and_its_reverse_binds_it_again_last() {
+        let before = parse(ASA);
+        let after = apply_in(Dialect::Asa, &before, &lines(&["no access-list ONE extended permit icmp any any"]));
+        assert!(!after.lines.iter().any(|n| n.text.starts_with("access-group ONE")), "ASA drops the binding of an emptied list");
+        let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
+        assert_eq!(back, ["access-list ONE extended permit icmp any any", "access-group ONE in interface outside"]);
+        // A list and its binding added together: the binding goes first.
+        let added = apply_in(Dialect::Asa, &before, &lines(&["access-list DMZ extended permit ip any any", "access-group DMZ in interface dmz"]));
+        assert_eq!(reverse_in(Dialect::Asa, &before, &added).unwrap(), ["no access-group DMZ in interface dmz", "no access-list DMZ extended permit ip any any"]);
+        // A binding moved to another list on the same interface replaces it.
+        let rebound = apply_in(Dialect::Asa, &before, &lines(&["access-group ONE in interface inside"]));
+        assert!(!rebound.lines.iter().any(|n| n.text == "access-group IN in interface inside"));
+    }
+
+    #[test]
+    fn an_entry_the_device_prints_with_a_port_name_is_the_one_typed_with_its_number() {
+        assert_eq!(ace_key("access-list IN line 2 extended permit tcp any host 192.0.2.80 eq 443"), ace_key("access-list IN extended permit tcp any host 192.0.2.80 eq https"));
+        assert_ne!(ace_key("access-list IN extended permit tcp host 192.0.2.22 any eq 443"), ace_key("access-list IN extended permit tcp host 192.0.2.22 any eq 22"));
+        // Only a port is a port: an address named `www` stays a name.
+        assert_eq!(ace_key("access-list IN extended permit tcp any object www"), "access-list in extended permit tcp any object www");
+    }
+
+    #[test]
+    fn a_secret_asa_masks_took_effect_where_its_setting_is_shown_masked_and_is_never_typed_back() {
+        let before = parse(ASA);
+        let cmds = lines(&["tunnel-group 198.51.100.7 ipsec-attributes", " ikev1 pre-shared-key fixture-new-psk"]);
+        let device = parse(ASA);
+        assert_eq!(took_effect_in(Dialect::Asa, &before, &device, &cmds), Ok(()), "the device shows it as *****");
+        let after = apply_in(Dialect::Asa, &before, &cmds);
+        let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
+        assert!(back.iter().any(|l| masked(l)), "the reverse holds the mask, so it is not typed: {back:?}");
+        let gone = parse(&ASA.replace(" ikev1 pre-shared-key *****\n", ""));
+        assert!(took_effect_in(Dialect::Asa, &before, &gone, &cmds).is_err());
+    }
+
+    #[test]
+    fn an_access_list_out_of_its_predicted_order_did_not_take_effect() {
+        let before = parse(ASA);
+        let cmds = lines(&["access-list IN line 2 extended permit tcp any host 192.0.2.80 eq 8443"]);
+        let appended = parse(&ASA.replace("access-list IN extended deny ip any any\n", "access-list IN extended deny ip any any\naccess-list IN extended permit tcp any host 192.0.2.80 eq 8443\n"));
+        let said = took_effect_in(Dialect::Asa, &before, &appended, &cmds).unwrap_err();
+        assert!(said[0].contains("order"), "{said:?}");
+    }
+
+    #[test]
+    fn what_the_asa_model_cannot_predict_is_named() {
+        assert!(asa_unmodelled("clear configure access-list IN").is_some());
+        assert!(asa_unmodelled("no access-list IN").is_some());
+        assert!(asa_unmodelled("access-list IN line 0 extended permit ip any any").is_some());
+        assert!(asa_unmodelled("access-list IN line two extended permit ip any any").is_some());
+        assert!(asa_unmodelled("access-list IN line 2 extended permit ip any any").is_none());
+        assert!(asa_unmodelled("object network WEB").is_none());
     }
 
     #[test]

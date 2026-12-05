@@ -1,0 +1,634 @@
+//! What-if: a device or link failure over a collection run of the open
+//! project.
+//!
+//! The sweep is `corelens_impact::sweep`'s: the prefixes each device would
+//! hold with no way left, and the flows of interest re-traced and judged.
+//! This reads the run from the database the way a change's blast radius
+//! does (`impact_source::load`), refuses a device or interface the run does
+//! not hold with the names it could be (as `trace_path` does), takes the
+//! project's own flows of interest, and shapes the answer:
+//!
+//! - every result states its limits first;
+//! - every prefix and every hop cites device, command and time, and the
+//!   answer says what the times are: Corelens's clock when each reply
+//!   arrived, or when the files were imported;
+//! - each device's prefixes, and each flow, are made safe as one part, so a
+//!   value that still looks as if it holds a secret withholds that part and
+//!   says so, and the rest goes out.
+//!
+//! It reads the database only. No device is contacted and nothing is
+//! changed: what is down is down in the model alone.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::State;
+
+use corelens_impact::paths::{CitedPath, Down, Flow, FlowImpact, Origin};
+use corelens_impact::sweep::{self, LostPrefix, Sweep};
+use corelens_impact::Cite;
+use corelens_path::walk::{DownLink, Ending};
+
+use crate::cite::AtKind;
+use crate::collection_db as cdb;
+use crate::commands::AppState;
+use crate::mcp::changes::impact_source;
+use crate::mcp::redact;
+
+/// The run a what-if was answered over.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSeen {
+    pub id: String,
+    /// `live` or `import`, as the run was opened.
+    pub source: String,
+    /// What the times of its cites are.
+    pub times: String,
+}
+
+/// Where a claim was read: the device, the command as sent, and the time.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cited {
+    pub device: String,
+    pub command: String,
+    pub at: i64,
+    pub when: String,
+}
+
+/// What a cite's time is: when the reply arrived, or, for a run read from
+/// files, when they were imported, since a capture file does not say when
+/// the device answered.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    imported_at: Option<i64>,
+}
+
+impl Clock {
+    fn cite(self, c: &Cite) -> Cited {
+        let at = self.imported_at.unwrap_or(c.ran_at);
+        Cited { device: c.device.clone(), command: c.command.clone(), at, when: crate::mcp::audit_time(at) }
+    }
+}
+
+/// What was taken down, as the run names it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DownSeen {
+    pub devices: Vec<String>,
+    pub links: Vec<DownLink>,
+}
+
+/// A failure over a run, as the page and the assistants are given it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfAnswer {
+    /// `failure`.
+    pub op: String,
+    /// What the sweep does not do: always first, always all of them.
+    pub limits: Vec<String>,
+    pub run: RunSeen,
+    /// Always `command`: a cite names the command whose reply a row came
+    /// from, not the row.
+    pub cited_to: String,
+    pub down: DownSeen,
+    /// Each prefix a device would hold with no way left: `device`, `vrf`,
+    /// `vlan` (for an address behind a cut), `prefix`, `loss`
+    /// (`no_next_hop`, `connected_down`, `behind_cut`), `protocol`,
+    /// `nextHops` (before) and `cites`.
+    pub prefixes: Vec<Value>,
+    /// Each flow of interest: where it was named, its `result`, both
+    /// traces hop by hop with each hop's cites, the devices whose
+    /// equal-cost next hops narrow, and the trace's warnings.
+    pub flows: Vec<Value>,
+    /// One line per part withheld because it still looked as if it held a secret.
+    pub withheld: Vec<String>,
+}
+
+/// One hop as an answer shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HopSeen {
+    device: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_hop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_device: Option<String>,
+    /// The route it was forwarded by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route: Option<String>,
+    /// The switches it crossed after this hop: device, ports and VLAN.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    l2: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    nat: Vec<Value>,
+    cites: Vec<Cited>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PathSeen {
+    hops: Vec<HopSeen>,
+    ending: Ending,
+}
+
+fn paths_seen(paths: &[CitedPath], clock: Clock) -> Vec<PathSeen> {
+    paths
+        .iter()
+        .map(|p| PathSeen {
+            hops: p
+                .hops
+                .iter()
+                .map(|h| HopSeen {
+                    device: h.hop.device.clone(),
+                    in_interface: h.hop.in_interface.clone(),
+                    out_interface: h.hop.out_interface.clone(),
+                    next_hop: h.hop.next_hop.clone(),
+                    next_device: h.hop.next_device.clone(),
+                    route: h.hop.matched.as_ref().map(|m| m.prefix.clone()),
+                    l2: h.hop.l2.iter().map(|l| serde_json::json!({ "device": l.device, "inPort": l.in_port, "outPort": l.out_port, "vlan": l.vlan })).collect(),
+                    nat: h.hop.nat.iter().filter_map(|r| serde_json::to_value(r).ok()).collect(),
+                    cites: h.cites.iter().map(|c| clock.cite(c)).collect(),
+                })
+                .collect(),
+            ending: p.ending.clone(),
+        })
+        .collect()
+}
+
+fn prefix_seen(p: &LostPrefix, clock: Clock) -> Value {
+    serde_json::json!({
+        "device": p.device,
+        "vrf": p.vrf,
+        "vlan": p.vlan,
+        "prefix": p.prefix,
+        "loss": p.loss,
+        "protocol": p.protocol,
+        "nextHops": p.next_hops,
+        "cites": p.cites.iter().map(|c| clock.cite(c)).collect::<Vec<_>>(),
+    })
+}
+
+fn flow_seen(f: &sweep::FlowSweep, clock: Clock) -> Value {
+    let i: &FlowImpact = &f.impact;
+    serde_json::json!({
+        "from": i.flow.from,
+        "to": i.flow.to,
+        "vrf": i.flow.vrf,
+        "protocol": i.flow.protocol,
+        "port": i.flow.port,
+        "origin": i.flow.origin,
+        "result": f.result,
+        "before": paths_seen(&i.before, clock),
+        "after": paths_seen(&i.after, clock),
+        "narrowed": i.narrowed.iter().map(|n| serde_json::json!({ "device": n.device, "before": n.before, "after": n.after, "cite": n.cite.as_ref().map(|c| clock.cite(c)) })).collect::<Vec<_>>(),
+        "warnings": i.warnings,
+    })
+}
+
+/// A failure as it is asked: what is down, the run, and the flows named
+/// besides the project's own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Failure {
+    pub run_id: Option<String>,
+    pub down_devices: Vec<String>,
+    pub down_links: Vec<DownLink>,
+    pub flows: Vec<FlowArg>,
+}
+
+/// The run asked for, which must be the project's, or its newest.
+fn run_of(state: &AppState, project_id: &str, asked: Option<&str>) -> Result<cdb::RunSummary, String> {
+    let runs = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        cdb::list_runs(&conn, project_id).map_err(|e| e.to_string())?
+    };
+    match asked.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => runs.into_iter().find(|r| r.id == id).ok_or_else(|| format!("{id} is not a collection run of the open project.")),
+        None => {
+            let newest = crate::collection::newest_run(state, project_id)?.ok_or("The open project has no collection run to model a failure over. The engineer collects first (Discover → Collect).")?;
+            runs.into_iter().find(|r| r.id == newest).ok_or_else(|| "The newest collection run could not be read.".to_string())
+        }
+    }
+}
+
+/// The failure swept over the run: names refused with what they could be,
+/// the project's flows of interest and those named re-traced, the answer
+/// made safe part by part.
+pub(crate) fn failure(state: &AppState, project_id: &str, ask: &Failure) -> Result<WhatIfAnswer, String> {
+    if ask.down_devices.is_empty() && ask.down_links.is_empty() {
+        return Err("A failure needs something taken down: down_devices, down_links or both.".into());
+    }
+    // Read before the database is held: it holds the database itself.
+    let secrets = crate::mcp::vault_secrets(state);
+    let run = run_of(state, project_id, ask.run_id.as_deref())?;
+    let source = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        impact_source::load(&conn, &run.id).map_err(|e| e.to_string())?
+    };
+    if source.net.boxes.is_empty() {
+        return Err(format!("Collection run {} reached no device, so there is nothing to model a failure over.", run.id));
+    }
+    let request = corelens_path::Request { down_devices: ask.down_devices.clone(), down_links: ask.down_links.clone(), ..Default::default() };
+    crate::collection::known_down(&source.net, &run.id, &request)?;
+    // Names as the run gives them.
+    let named = |n: &str| source.net.find_box(n).map(|b| source.net.boxes[b].name.clone()).unwrap_or_else(|| n.trim().to_string());
+    let down = Down {
+        devices: ask.down_devices.iter().map(|d| named(d)).collect(),
+        links: ask.down_links.iter().map(|l| DownLink { device: named(&l.device), interface: l.interface.trim().to_string() }).collect(),
+        not_modelled: Vec::new(),
+    };
+    let proposal: Vec<Flow> = ask.flows.iter().map(|f| Flow::new(f.from.trim(), f.to.trim(), Origin::Proposal)).collect();
+    let flows = impact_source::flows_of_interest(state, project_id, &proposal);
+    let swept = sweep::sweep(&source.net, &source.run, &down, &flows);
+    let at_kind = if run.source == "import" { AtKind::Import } else { AtKind::Reply };
+    let clock = Clock { imported_at: (at_kind == AtKind::Import).then_some(run.started_ms) };
+    gated(answer(&swept, RunSeen { id: run.id.clone(), source: run.source.clone(), times: crate::timetravel::times_of(at_kind) }, clock), &secrets)
+}
+
+/// The sweep as an answer, before it is made safe: each device's prefixes
+/// together, in the sweep's order.
+fn answer(s: &Sweep, run: RunSeen, clock: Clock) -> WhatIfAnswer {
+    WhatIfAnswer {
+        op: "failure".into(),
+        limits: s.limits.clone(),
+        run,
+        cited_to: "command".into(),
+        down: DownSeen { devices: s.down.devices.clone(), links: s.down.links.clone() },
+        prefixes: s.prefixes.iter().map(|p| prefix_seen(p, clock)).collect(),
+        flows: s.flows.iter().map(|f| flow_seen(f, clock)).collect(),
+        withheld: Vec::new(),
+    }
+}
+
+fn strings_of(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| strings_of(x, out)),
+        Value::Object(o) => o.values().for_each(|x| strings_of(x, out)),
+        _ => {}
+    }
+}
+
+fn put_strings(v: &mut Value, it: &mut impl Iterator<Item = String>) {
+    match v {
+        Value::String(s) => {
+            if let Some(n) = it.next() {
+                *s = n;
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| put_strings(x, it)),
+        Value::Object(o) => o.values_mut().for_each(|x| put_strings(x, it)),
+        _ => {}
+    }
+}
+
+/// The part's strings made safe together, or the line that says it was
+/// withheld, naming it by `label` made safe or else by `fallback`.
+fn clean(parts: &mut [Value], label: &str, fallback: &str, secrets: &redact::Secrets) -> Option<String> {
+    let mut texts = Vec::new();
+    for p in parts.iter() {
+        strings_of(p, &mut texts);
+    }
+    let sections: Vec<(&str, &str)> = texts.iter().map(|t| (label, t.as_str())).collect();
+    let out = redact::gate_sections(&sections, secrets);
+    if out.iter().any(|s| s.withheld) {
+        let name = match redact::gate_sections(&[("", label)], secrets).pop() {
+            Some(s) if !s.withheld => s.text,
+            _ => fallback.to_string(),
+        };
+        return Some(format!("withheld: {name} held something that looks like a secret"));
+    }
+    let mut it = out.into_iter().map(|s| s.text);
+    for p in parts.iter_mut() {
+        put_strings(p, &mut it);
+    }
+    None
+}
+
+/// The answer made safe to hand on: each device's prefixes as one part,
+/// each flow as one part, and what was taken down as one. A part that
+/// cannot be made safe is left out and said so in `withheld`. What is
+/// assembled then passes the gate whole, and is refused unless it passes
+/// unchanged.
+fn gated(mut a: WhatIfAnswer, secrets: &redact::Secrets) -> Result<WhatIfAnswer, String> {
+    let mut withheld = Vec::new();
+    let mut prefixes: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < a.prefixes.len() {
+        let device = a.prefixes[i]["device"].as_str().unwrap_or("").to_string();
+        let n = a.prefixes[i..].iter().take_while(|p| p["device"].as_str() == Some(device.as_str())).count().max(1);
+        let mut part: Vec<Value> = a.prefixes[i..i + n].to_vec();
+        match clean(&mut part, &device, "a device", secrets) {
+            Some(line) => withheld.push(line),
+            None => prefixes.extend(part),
+        }
+        i += n;
+    }
+    a.prefixes = prefixes;
+    let flows = std::mem::take(&mut a.flows);
+    for f in flows {
+        let label = format!("the flow from {} to {}", f["from"].as_str().unwrap_or(""), f["to"].as_str().unwrap_or(""));
+        let mut part = [f];
+        match clean(&mut part, &label, "a flow", secrets) {
+            Some(line) => withheld.push(line),
+            None => a.flows.extend(part),
+        }
+    }
+    let mut down = [serde_json::to_value(&a.down).map_err(|e| e.to_string())?];
+    if let Some(line) = clean(&mut down, "what was taken down", "what was taken down", secrets) {
+        return Err(line);
+    }
+    a.down = serde_json::from_value(down[0].take()).map_err(|e| e.to_string())?;
+    a.withheld = withheld;
+    let whole = serde_json::to_string(&a).map_err(|e| e.to_string())?;
+    match redact::gate(&whole, secrets) {
+        Ok(safe) if safe == whole => Ok(a),
+        _ => Err("The what-if was withheld: after removing passwords, keys and community strings it still looked as if it held one.".into()),
+    }
+}
+
+// ------------------------------------------------------------ what_if tool
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkArg {
+    target: String,
+    interface: String,
+}
+
+/// A flow named on the request: from a device or address to another.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowArg {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhatIfArgs {
+    op: String,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    down_devices: Vec<String>,
+    #[serde(default)]
+    down_links: Vec<LinkArg>,
+    #[serde(default)]
+    flows: Vec<FlowArg>,
+}
+
+/// The `what_if` tool: `failure` over the open project's newest collection
+/// run, or the one named.
+pub(crate) fn what_if_tool(state: &AppState, project_id: &str, arguments: &Value) -> Result<String, String> {
+    let a: WhatIfArgs = crate::mcp::tools::args("what_if", arguments)?;
+    if a.op != "failure" {
+        return Err(format!("what_if: op is failure, not \"{}\".", a.op));
+    }
+    if a.flows.len() > 12 || a.down_devices.len() > 64 || a.down_links.len() > 64 {
+        return Err("what_if: at most 64 devices, 64 links and 12 flows.".into());
+    }
+    let ask = Failure {
+        run_id: a.run_id,
+        down_devices: a.down_devices.into_iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect(),
+        down_links: a.down_links.into_iter().map(|l| DownLink { device: l.target.trim().to_string(), interface: l.interface.trim().to_string() }).collect(),
+        flows: a.flows,
+    };
+    let answer = failure(state, project_id, &ask)?;
+    serde_json::to_string(&answer).map_err(|e| e.to_string())
+}
+
+/// A failure over a run of the open project, for the page.
+#[tauri::command(async)]
+pub fn whatif_failure(state: State<'_, AppState>, project_id: String, run_id: Option<String>, down_devices: Vec<String>, down_links: Vec<DownLink>, flows: Option<Vec<FlowArg>>) -> Result<WhatIfAnswer, String> {
+    crate::commands::not_another_project(&state, &project_id)?;
+    failure(&state, &project_id, &Failure { run_id, down_devices, down_links, flows: flows.unwrap_or_default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corelens_collect::run::{DeviceRun, RunOptions};
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    const T: u64 = 1_767_225_600_000;
+
+    fn campus(at: u64) -> Vec<DeviceRun> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/campus")).unwrap();
+        let catalog = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+        let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+        net.devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+                corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
+            })
+            .collect()
+    }
+
+    /// The window's state with a run of the campus in its database, and a
+    /// Diagnose run scoped to a host's path to the ERP server.
+    fn with_run() -> (AppState, String) {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let run = {
+            let conn = state.db.lock().unwrap();
+            let run = crate::collection::write_offline_run(&conn, "p1", &campus(T)).unwrap();
+            conn.execute("INSERT INTO diagnostic_runs (id, project_id, scope_key, started_ms, source, body) VALUES ('diag-1', 'p1', 'path:10.10.0.101>10.100.0.20', 1, 'engineer', '{}')", []).unwrap();
+            run
+        };
+        (state, run)
+    }
+
+    fn call_on(state: &AppState, source: crate::mcp::Source, args: Value, ssh_port: u16) -> corelens_mcp::Outcome {
+        let emit = |_: &crate::mcp::Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let host = crate::mcp::Host { state, templates: None, ssh_port, emit: &emit, changes: None, emit_change: &emit_change, source, app: None };
+        tauri::async_runtime::block_on(crate::mcp::execute(&host, "what_if", args))
+    }
+
+    fn call(state: &AppState, args: Value) -> corelens_mcp::Outcome {
+        call_on(state, mcp(), args, 22)
+    }
+
+    fn mcp() -> crate::mcp::Source {
+        crate::mcp::Source::Mcp { client: None }
+    }
+
+    fn answer(out: &corelens_mcp::Outcome) -> Value {
+        assert!(!out.is_error, "{}", out.text);
+        serde_json::from_str(&out.text).unwrap_or_else(|e| panic!("{e}: {}", out.text))
+    }
+
+    /// DIST-1 down: the limits come first, the Diagnose scope and the flow
+    /// named both go by DIST-2, no access VLAN loses its way, and every
+    /// prefix and hop is cited by device, command and time.
+    #[test]
+    fn dist_1_down_is_answered_with_its_limits_and_cited() {
+        let (state, run) = with_run();
+        let out = call(&state, json!({ "op": "failure", "down_devices": ["dist-1"], "flows": [{ "from": "CORE-1", "to": "10.30.0.21" }] }));
+        let text = out.text.clone();
+        let a = answer(&out);
+        assert!(text.starts_with("{\"op\":\"failure\",\"limits\":"), "{}", &text[..80.min(text.len())]);
+        assert_eq!(a["limits"], json!(sweep::LIMITS));
+        // A run written from replies is opened as an import, and its times say so.
+        assert_eq!((a["run"]["id"].as_str(), a["run"]["source"].as_str()), (Some(run.as_str()), Some("import")));
+        assert_eq!(a["run"]["times"], "when the files were imported, not when the device answered");
+        assert_eq!(a["down"]["devices"], json!(["DIST-1"]), "named as the run names it");
+
+        let started = cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap().into_iter().find(|r| r.id == run).unwrap().started_ms;
+        let flows = a["flows"].as_array().unwrap();
+        let origins: Vec<(&str, &str, &str)> = flows.iter().map(|f| (f["from"].as_str().unwrap(), f["to"].as_str().unwrap(), f["origin"].as_str().unwrap())).collect();
+        assert_eq!(origins, vec![("CORE-1", "10.30.0.21", "proposal"), ("10.10.0.101", "10.100.0.20", "diagnose_scope")]);
+        for f in flows {
+            assert!(["rerouted", "ecmp_narrowed"].contains(&f["result"]["kind"].as_str().unwrap()), "{f}");
+            let after: Vec<&str> = f["after"].as_array().unwrap().iter().flat_map(|p| p["hops"].as_array().unwrap()).map(|h| h["device"].as_str().unwrap()).collect();
+            assert!(after.contains(&"DIST-2") && !after.contains(&"DIST-1"), "{after:?}");
+            for h in f["after"].as_array().unwrap().iter().flat_map(|p| p["hops"].as_array().unwrap()) {
+                let cites = h["cites"].as_array().unwrap();
+                assert!(!cites.is_empty(), "{h}");
+                assert!(cites.iter().all(|c| c["command"].as_str().unwrap().starts_with("show ") && c["at"].as_i64() == Some(started) && c["when"].as_str().unwrap().ends_with("UTC")), "{h}");
+            }
+        }
+        let prefixes = a["prefixes"].as_array().unwrap();
+        assert!(!prefixes.is_empty());
+        for p in prefixes {
+            assert!(!["10.10.0.0/24", "10.20.0.0/24", "10.30.0.0/24", "10.100.0.0/24"].contains(&p["prefix"].as_str().unwrap()), "{p}");
+            let cites = p["cites"].as_array().unwrap();
+            assert!(cites.iter().any(|c| c["device"] == p["device"]), "{p}");
+            assert!(cites.iter().all(|c| c["command"].as_str().unwrap().starts_with("show ") && c["at"].as_i64() == Some(started)), "{p}");
+        }
+        assert!(prefixes.iter().any(|p| p["device"] == "CORE-1" && p["prefix"] == "10.0.0.11/32" && p["loss"] == "no_next_hop"), "{prefixes:?}");
+        assert!(a["withheld"].as_array().unwrap().is_empty());
+    }
+
+    /// Over a live run, a cite's time is Corelens's clock when that
+    /// device's reply arrived.
+    #[test]
+    fn a_live_run_cites_when_each_reply_arrived() {
+        let (state, run) = with_run();
+        state.db.lock().unwrap().execute("UPDATE collection_runs SET source = 'live' WHERE id = ?1", [&run]).unwrap();
+        let a = answer(&call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"] })));
+        assert_eq!(a["run"]["times"], "Corelens's clock when each reply arrived");
+        let cites: Vec<&Value> = a["prefixes"].as_array().unwrap().iter().flat_map(|p| p["cites"].as_array().unwrap()).collect();
+        assert!(!cites.is_empty());
+        assert!(cites.iter().all(|c| (T as i64..T as i64 + 60_000).contains(&c["at"].as_i64().unwrap())), "{cites:?}");
+    }
+
+    /// A name the run does not hold is refused with what it could be;
+    /// nothing down, another project's run and another operation are refused.
+    #[test]
+    fn what_the_run_does_not_hold_is_refused_with_what_it_could_be() {
+        let (state, _) = with_run();
+        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-9"] }));
+        assert!(out.is_error && out.text.contains("DIST-9") && out.text.contains("DIST-1"), "{}", out.text);
+        let out = call(&state, json!({ "op": "failure", "down_links": [{ "target": "DIST-1", "interface": "Twe9/9/9" }] }));
+        assert!(out.is_error && out.text.contains("Twe9/9/9") && out.text.contains("It could be"), "{}", out.text);
+        let out = call(&state, json!({ "op": "failure" }));
+        assert!(out.is_error && out.text.contains("something taken down"), "{}", out.text);
+        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"], "run_id": "col-other" }));
+        assert!(out.is_error && out.text.contains("not a collection run of the open project"), "{}", out.text);
+        let out = call(&state, json!({ "op": "change", "down_devices": ["DIST-1"] }));
+        assert!(out.is_error, "{}", out.text);
+        let out = call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"], "sql": "DELETE FROM collection_runs" }));
+        assert!(out.is_error, "{}", out.text);
+    }
+
+    /// The same failure over the same run says the same, and the page's
+    /// command gives what the tool gives.
+    #[test]
+    fn the_answer_is_the_same_every_time_and_the_same_for_the_page() {
+        let (state, run) = with_run();
+        let args = json!({ "op": "failure", "down_links": [{ "target": "ACC-1", "interface": "Po1" }], "run_id": run });
+        let once = call(&state, args.clone());
+        let again = call(&state, args);
+        assert_eq!(answer(&once), answer(&again));
+        let ask = Failure { run_id: Some(run), down_links: vec![DownLink { device: "ACC-1".into(), interface: "Po1".into() }], ..Failure::default() };
+        let page = serde_json::to_value(failure(&state, "p1", &ask).unwrap()).unwrap();
+        assert_eq!(page, answer(&once));
+    }
+
+    /// A part that still looks as if it holds a secret is withheld alone:
+    /// a vault secret, a keyword secret no vault holds, and a Junos `$9$`.
+    #[test]
+    fn a_part_holding_a_secret_is_withheld_and_the_rest_goes_out() {
+        let secrets = redact::Secrets::new(vec!["vault-fixture-secret-0001".into()]);
+        let run = RunSeen { id: "col-1".into(), source: "live".into(), times: "t".into() };
+        let prefix = |device: &str, prefix: &str| json!({ "device": device, "vrf": "default", "prefix": prefix, "loss": "no_next_hop", "cites": [] });
+        let flow = |from: &str, warning: &str| json!({ "from": from, "to": "10.100.0.20", "result": { "kind": "rerouted" }, "warnings": [warning] });
+        let a = WhatIfAnswer {
+            op: "failure".into(),
+            limits: sweep::LIMITS.iter().map(|l| l.to_string()).collect(),
+            run,
+            cited_to: "command".into(),
+            down: DownSeen { devices: vec!["DIST-1".into()], links: Vec::new() },
+            prefixes: vec![prefix("CORE-1", "10.0.0.11/32"), prefix("CORE-1", "10.0.1.2/31"), prefix("CORE-2", "snmp-server community fixture-kw-0001 RO")],
+            flows: vec![flow("ACC-1", "uplink vault-fixture-secret-0001"), flow("ACC-2", "note $9$ab"), flow("ACC-3", "approximates")],
+            withheld: Vec::new(),
+        };
+        let out = gated(a, &secrets).unwrap();
+        let text = serde_json::to_string(&out).unwrap();
+        for gone in ["vault-fixture-secret-0001", "fixture-kw-0001", "$9$"] {
+            assert!(!text.contains(gone), "{gone} survived: {text}");
+        }
+        // The keyword secret and the vault's are taken out where they stand;
+        // the `$9$` withholds its flow alone.
+        assert_eq!(out.prefixes.len(), 3, "{text}");
+        assert!(out.prefixes[2]["prefix"].as_str().unwrap().starts_with("snmp-server community "), "{text}");
+        let from: Vec<&str> = out.flows.iter().map(|f| f["from"].as_str().unwrap()).collect();
+        assert_eq!(from, ["ACC-1", "ACC-3"], "{text}");
+        assert_eq!(out.withheld, vec!["withheld: the flow from ACC-2 to 10.100.0.20 held something that looks like a secret".to_string()]);
+        assert_eq!(out.limits.len(), 4);
+    }
+
+    /// The chat is offered the tool MCP is; it reads only, and local only
+    /// keeps the bridge from it.
+    #[test]
+    fn the_chat_is_offered_it_and_local_only_refuses_it_over_the_bridge() {
+        let chat: Vec<String> = crate::ai::chat::tool_defs().into_iter().map(|t| t.name).collect();
+        assert!(chat.iter().any(|t| t == "what_if"));
+        let t = corelens_mcp::tools::find("what_if").unwrap();
+        assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
+        assert!(!crate::licence::DEVICE_TOOLS.contains(&"what_if"));
+        let (state, _) = with_run();
+        let args = json!({ "op": "failure", "down_devices": ["DIST-1"] });
+        let by_mcp = call(&state, args.clone());
+        let by_chat = call_on(&state, crate::mcp::Source::Chat { provider: "ollama".into(), model: "m".into() }, args, 22);
+        assert_eq!(answer(&by_mcp), answer(&by_chat));
+        assert!(crate::mcp::refusal(&state, "what_if").is_none());
+        crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+        assert!(crate::mcp::refusal(&state, "what_if").is_some_and(|o| o.is_error));
+    }
+
+    /// It reaches no device: a switch at the project's address is asked
+    /// nothing, the audit row names no address or command, and nothing in
+    /// this module can open a session, send a command or change anything.
+    #[test]
+    fn it_asks_no_device_and_changes_nothing() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let fake = rt.block_on(crate::mcp::fake_device::FakeDevice::start());
+        let (state, _) = with_run();
+        let runs_before: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0)).unwrap();
+        for args in [json!({ "op": "failure", "down_devices": ["DIST-1", "SW1"] }), json!({ "op": "failure", "down_links": [{ "target": "DIST-1", "interface": "Twe1/1/1" }] })] {
+            call_on(&state, mcp(), args, fake.port);
+        }
+        assert!(fake.asked_all().is_empty(), "{:?}", fake.asked_all());
+        let rows: Vec<(String, String)> = state.db.lock().unwrap().prepare("SELECT address, command FROM mcp_audit WHERE tool = 'what_if'").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|(a, c)| a.is_empty() && c.is_empty()), "{rows:?}");
+        let runs_after: i64 = state.db.lock().unwrap().query_row("SELECT COUNT(*) FROM collection_runs", [], |r| r.get(0)).unwrap();
+        assert_eq!(runs_before, runs_after);
+
+        let source = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/whatif.rs")).unwrap();
+        let body = &source[..source.find("#[cfg(test)]").unwrap()];
+        for never in ["run_show", "Instruction", "ssh_send", "ssh::", "terminal::", "diagnose::tool", "changes::propose", "propose_", "reqwest", "ai::", "execute("] {
+            assert!(!body.contains(never), "the what-if module names {never}");
+        }
+    }
+}

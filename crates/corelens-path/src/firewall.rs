@@ -57,7 +57,8 @@ impl Tri {
     }
 }
 
-fn is_any(s: &str) -> bool {
+/// A word every vendor uses for every address or every service.
+pub fn is_any(s: &str) -> bool {
     matches!(s.trim().to_ascii_lowercase().as_str(), "any" | "all" | "any4" | "0.0.0.0/0" | "0.0.0.0 0.0.0.0" | "*" | "any-ipv4")
 }
 
@@ -162,7 +163,7 @@ pub fn addr_match(list: &[String], ip: IpAddr, names: &[String]) -> Tri {
 /// PAN-OS's `service-http`, its `SMB` is 445 and `SAMBA` 139, its `SNMP`
 /// is TCP as well as UDP. One table for all said a FortiGate's policy on
 /// HTTP allowed 8080.
-fn predefined(kind: Kind, name: &str) -> Option<&'static [(u8, u16, u16)]> {
+pub fn predefined(kind: Kind, name: &str) -> Option<&'static [(u8, u16, u16)]> {
     const TCP: u8 = 6;
     const UDP: u8 = 17;
     const ICMP: u8 = 1;
@@ -220,7 +221,7 @@ pub fn proto_number(p: &str) -> Option<u8> {
 }
 
 /// `tcp/443`, `tcp_443`, `TCP-443`, `udp:53`, `tcp/1000-2000`, `443`.
-fn port_form(s: &str) -> Option<(Option<u8>, u16, u16)> {
+pub fn port_form(s: &str) -> Option<(Option<u8>, u16, u16)> {
     let t = s.trim().to_ascii_lowercase();
     let (proto, rest) = match t.find(['/', '_', ':', '-']) {
         Some(i) if t[..i].chars().all(|c| c.is_ascii_alphabetic()) && !t[..i].is_empty() && proto_number(&t[..i]).is_some() => (proto_number(&t[..i]), &t[i + 1..]),
@@ -432,6 +433,10 @@ pub struct FwVerdict {
     pub verdict: Verdict,
     /// In one sentence, why.
     pub reason: String,
+    /// The steps whose replies the decision rests on: the rule's, then
+    /// those that defined the objects it named. Empty for a default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
 }
 
 fn allows(action: &str) -> bool {
@@ -460,7 +465,7 @@ fn first_named_zone(b: &Box_, zones: &[String]) -> Option<String> {
 pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
     let zone_in = first_named_zone(b, flow.zones_in);
     let zone_out = first_named_zone(b, flow.zones_out);
-    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new() };
+    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new(), commands: Vec::new() };
     if !b.has_table("fw_policy") {
         out.reason = format!("No firewall policy was collected from {}, so what it does with this flow is not known.", b.name);
         return out;
@@ -497,6 +502,7 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
                 out.policy = Some(p.label());
                 out.action = Some(p.action.clone());
                 out.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                out.commands = rests_on(p);
                 return out;
             }
         }
@@ -527,6 +533,7 @@ fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<
                 o.policy = Some(p.label());
                 o.action = Some(p.action.clone());
                 o.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                o.commands = rests_on(p);
                 return Some(o);
             }
         }
@@ -622,7 +629,13 @@ fn decided(mut out: FwVerdict, p: &FwPolicy) -> FwVerdict {
     out.action = Some(p.action.clone());
     out.verdict = if allows(&p.action) { Verdict::Allow } else { Verdict::Deny };
     out.reason = format!("{} is the first enabled rule that matches, and it says {}.", p.label(), if p.action.is_empty() { "nothing" } else { &p.action });
+    out.commands = rests_on(p);
     out
+}
+
+/// The steps a rule's decision rests on: its own, then its objects'.
+fn rests_on(p: &FwPolicy) -> Vec<String> {
+    std::iter::once(&p.command).chain(&p.object_commands).filter(|c| !c.is_empty()).cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

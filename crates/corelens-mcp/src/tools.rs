@@ -55,7 +55,7 @@ pub struct Tool {
 }
 
 fn target_arg() -> Value {
-    json!({ "type": "string", "description": "The device: its name or management IP as list_devices shows it. Its hostname also works, with or without the domain, including one a crawl or collection found at its address, as does its id. It must be a device of the open project." })
+    json!({ "type": "string", "description": "The device, as list_devices shows it: name, management IP, hostname (with or without the domain, including one a crawl or collection found at its address) or id. It must be a device of the open project." })
 }
 
 fn none() -> Value {
@@ -161,7 +161,18 @@ fn commands_arg(what: &str) -> Value {
 }
 
 fn verify_arg() -> Value {
-    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "Read-only commands that show the change worked (show interfaces status, show running-config interface ...). They run only once the engineer has approved the change and it has been pushed; their output is reported. Each must be on the device platform's own list of reads (show ...; on FortiOS also get ... and its read-only diagnose commands), its first word must not be an alias the device or the change defines, and it must be one command in printable ASCII, with no `;`, tab or control character, or the proposal is refused. A ping or traceroute is taken only to an IPv4 address in the one form Corelens writes, with at most 5 probes and a timeout of at most 5 seconds, and for a traceroute its probes times its timeout at most 3 seconds: IOS `ping 192.0.2.1 repeat 5 timeout 2` or `traceroute 192.0.2.1 numeric timeout 1 probe 3`; NX-OS `ping 192.0.2.1 count 5 timeout 2`; AOS-CX `ping 192.0.2.1 repetitions 5 timeout 2` or `traceroute 192.0.2.1 probes 3 timeout 1`; Junos `ping 192.0.2.1 count 5 wait 2`; none on FortiOS or PAN-OS. Optional." })
+    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "Read-only commands that show the change worked (show interfaces status, show running-config interface ...), run only once the engineer has approved the change and it has been pushed; their output is reported. Each must be on the platform's own list of reads (show ...; on FortiOS also get ... and its read-only diagnose commands), its first word not an alias the device or the change defines, and one command in printable ASCII with no `;`, tab or control character, or the proposal is refused. A ping or traceroute is taken only to an IPv4 address in the one form Corelens writes, with at most 5 probes and a timeout of at most 5 seconds, a traceroute's probes times its timeout at most 3 seconds: IOS and ASA `ping 192.0.2.1 repeat 5 timeout 2`, IOS `traceroute 192.0.2.1 numeric timeout 1 probe 3`; NX-OS and IOS XR `ping 192.0.2.1 count 5 timeout 2`; AOS-CX `ping 192.0.2.1 repetitions 5 timeout 2` or `traceroute 192.0.2.1 probes 3 timeout 1`; Junos `ping 192.0.2.1 count 5 wait 2`; none on other platforms. Optional." })
+}
+
+/// A batch device's own verify commands: held to everything
+/// [`verify_arg`] says, which the list carries once.
+fn batch_verify_arg() -> Value {
+    json!({ "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 10, "description": "As verify_commands, for that device. Optional." })
+}
+
+/// A batch device: as [`target_arg`] says, which the list carries once.
+fn batch_target_arg() -> Value {
+    json!({ "type": "string", "description": "As target: a device of the open project." })
 }
 
 fn propose() -> Value {
@@ -172,6 +183,9 @@ fn propose() -> Value {
             "commands": commands_arg("The configuration-mode lines, one per entry, in the device's own syntax and in printable ASCII (no tab or control character). Sub-mode lines indented with spaces under the line that opens them: [\"interface Gi1/0/24\", \" description Spare\"]."),
             "reason": { "type": "string", "minLength": 1, "description": "Why: one or two sentences the engineer reads first." },
             "verify_commands": verify_arg(),
+            "ticket": { "type": "string", "maxLength": 120, "description": "The change ticket or request number, as the engineer gave it. Shown as given by you, for the engineer to confirm or edit; it changes nothing about approval. Optional." },
+            "change_type": { "type": "string", "enum": ["standard", "normal", "emergency"], "description": "The change board's class. Shown as given by you, for the engineer to confirm or edit. A standard or emergency change is approved exactly as any other: per device, and with a High device's name typed. Optional." },
+            "window": { "type": "string", "maxLength": 200, "description": "The maintenance window, in words (2026-12-05 22:00-23:00 UTC). Shown as given by you, for the engineer to confirm or edit; Corelens does not hold a change to it. Optional." },
             "batch": {
                 "type": "array",
                 "minItems": 1,
@@ -179,7 +193,7 @@ fn propose() -> Value {
                 "description": "Instead of target and commands: several devices, each with its own commands, run in this order; the batch stops at the first failure.",
                 "items": {
                     "type": "object",
-                    "properties": { "target": target_arg(), "commands": commands_arg("That device's configuration-mode lines."), "verify_commands": verify_arg() },
+                    "properties": { "target": batch_target_arg(), "commands": commands_arg("That device's configuration-mode lines."), "verify_commands": batch_verify_arg() },
                     "required": ["target", "commands"],
                     "additionalProperties": false
                 }
@@ -266,7 +280,7 @@ fn diagnose() -> Value {
             "src": { "type": "string", "description": "With scope path: where it starts, a device or an IPv4 address." },
             "dst": { "type": "string", "description": "With scope path: where it should get to, a device or an IPv4 address." },
             "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "With scope path: the TCP port for firewall policy lookups (443 when not given)." },
-            "depth": { "type": "string", "enum": ["auto", "quick", "full"], "description": "auto (the quick checks first; for a complaint, then one check at a time chosen from its hypotheses on the devices they concern, ending with the cause or what remains unknown and the next check; without one, the rest only when the quick checks name no cause with confidence), quick (health, interfaces, VLANs, spanning tree, routing neighbours, gateways) or full (everything: logs, optics, PoE, ARP, configuration drift). quick when not given." },
+            "depth": { "type": "string", "enum": ["auto", "quick", "full"], "description": "auto (quick checks first; for a complaint, then one check at a time from its hypotheses on the devices they concern, ending with the cause or what remains unknown and the next check; without one, the rest only when the quick checks name no cause with confidence), quick (health, interfaces, VLANs, spanning tree, routing neighbours, gateways) or full (also logs, optics, PoE, ARP, drift). quick when not given." },
             "budget": { "type": "integer", "minimum": 3, "description": "The most commands any one device is asked over the run; commands past it are listed as not asked. None: as many as the playbook has." },
             "specialists": { "type": "array", "items": { "type": "string", "enum": ["vpn", "firewall", "evpn", "routing", "gateways", "switching", "wireless", "aaa", "platform"] }, "uniqueItems": true, "description": "Call on these domain specialists alone, each asking only the commands its checks read: vpn, firewall (policy and NAT), evpn (VXLAN EVPN), routing (OSPF, BGP, EIGRP), gateways (FHRP, DHCP relay, duplicates), switching (ports, VLANs, spanning tree), wireless, aaa (RADIUS, TACACS+, NTP), platform (health, advisories, drift). Omit for all of them." },
             "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." },
@@ -341,7 +355,7 @@ fn history() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "op": { "type": "string", "enum": ["list_runs", "diff", "what_changed"], "description": "list_runs: the open project's collection runs, newest first, each with whether the engineer marked it known-good (working) or pinned. diff: two runs compared (before, after). what_changed: what changed since the network last worked (since, at)." },
+            "op": { "type": "string", "enum": ["list_runs", "diff", "what_changed"], "description": "list_runs: the runs, newest first, with their marks. diff: two runs (before, after). what_changed: since the network last worked (since, at)." },
             "since": { "type": "string", "minLength": 1, "maxLength": 128, "description": "what_changed: the run it last worked in, by id, or known_good (the default) for the newest run the engineer marked known-good before the run explained. Corelens never guesses: with none marked and none named it refuses." },
             "at": { "type": "string", "minLength": 1, "maxLength": 128, "description": "what_changed: the run to explain, by id; the newest collection run when not given." },
             "before": { "type": "string", "minLength": 1, "maxLength": 128, "description": "diff: the earlier run's id." },
@@ -350,6 +364,24 @@ fn history() -> Value {
             "from": { "type": "string", "minLength": 1, "maxLength": 255, "description": "diff and what_changed, with to: rank by the path between two points, a device or an address, traced over both runs: facts on the path first, then devices one link from it, then the rest." },
             "to": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Where that path goes: a device or an address." },
             "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "list_runs: how many runs, 30 if not said." }
+        },
+        "required": ["op"],
+        "additionalProperties": false
+    })
+}
+
+fn what_if() -> Value {
+    let text = json!({ "type": "string", "minLength": 1 });
+    let link = json!({ "type": "object", "properties": { "target": text, "interface": text }, "required": ["target", "interface"], "additionalProperties": false });
+    let flow = json!({ "type": "object", "properties": { "from": text, "to": text }, "required": ["from", "to"], "additionalProperties": false });
+    json!({
+        "type": "object",
+        "properties": {
+            "op": { "type": "string", "enum": ["failure"] },
+            "run_id": { "type": "string" },
+            "down_devices": { "type": "array", "maxItems": 64, "items": text },
+            "down_links": { "type": "array", "maxItems": 64, "items": link },
+            "flows": { "type": "array", "maxItems": 12, "items": flow }
         },
         "required": ["op"],
         "additionalProperties": false
@@ -386,6 +418,24 @@ fn ask() -> Value {
             "run": { "type": "string", "minLength": 1, "maxLength": 128, "description": "A collection run id; the newest if not given." }
         },
         "required": ["query"],
+        "additionalProperties": false
+    })
+}
+
+fn intents() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "op": { "type": "string", "enum": ["list", "evaluate", "draft"] },
+            "run": { "type": "string" },
+            "ids": { "type": "array", "items": { "type": "string" } },
+            "assertion": {
+                "type": "object",
+                "description": "draft: {kind, ...fields}, no id; list gives the kinds and fields."
+            },
+            "investigation_id": { "type": "string" }
+        },
+        "required": ["op"],
         "additionalProperties": false
     })
 }
@@ -495,7 +545,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "run_show_command",
         title: "Run a read-only command on a device",
-        description: "Inside an approved investigation (investigation_id; see propose_investigation), logs in to one of its devices with its own saved login, over this computer's connection (the engineer's VPN), identifies the platform, and runs one read-only command if that platform's list allows it. Returns the parsed rows when a template reads the output, and the output itself, with secrets removed and long output cut. Supported: Cisco IOS, IOS-XE, NX-OS, Aruba AOS-CX and ArubaOS-Switch, FortiOS, PAN-OS, Junos, and OpenWrt (uci, ubus, ip, wg, iptables/nft, logread and other fixed reads only).",
+        description: "Inside an approved investigation (investigation_id; see propose_investigation), logs in to one of its devices with its own saved login, over this computer's connection (the engineer's VPN), identifies the platform, and runs one read-only command if that platform's list allows it. Returns the parsed rows when a template reads the output, and the output itself, with secrets removed and long output cut. Supported: Cisco IOS, IOS-XE, NX-OS, Aruba AOS-CX and ArubaOS-Switch, FortiOS, PAN-OS, Junos, Arista EOS, Cisco ASA, and OpenWrt (uci, ubus, ip, wg, iptables/nft, logread and other fixed reads only).",
         open_world: true,
         changes: false,
         long_running: false,
@@ -505,7 +555,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "propose_config_change",
         title: "Propose a configuration change",
-        description: "Proposes configuration commands for one device of the open project (target and commands), or for several (batch). Corelens logs in, reads the running configuration, and shows the engineer the exact commands, a diff against the running configuration and the risk; a high-risk device (interfaces shut, routing, access lists, spanning tree, trunks, and every hard-risk line: reload, erase, the management interface or VLAN, the default route, AAA, VTY lines, keys, users) needs the device's name typed as well. This call waits until the engineer approves or denies in Corelens (10 minutes, then it counts as denied). On approval Corelens snapshots the configuration, pushes the commands with the platform's own rollback ready (configure replace, checkpoint, commit confirmed), checks every line took effect, runs verify_commands, and stops a batch at the first failure; a failed verification can be rolled back in one click. The configuration is not saved: that is propose_save_config, a separate approval. Give commands in configuration-mode syntax for the device's platform, one per entry, sub-mode lines indented under the line that opens them; never include configure terminal, end, commit or write memory. Supported: Cisco IOS/IOS-XE, NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS. If the call ends before a decision (a client's own time limit), call get_change_status with the change id.",
+        description: "Proposes configuration commands for one device of the open project (target and commands), or for several (batch). Corelens logs in, reads the running configuration, and shows the engineer the exact commands, a diff against the running configuration and the risk; a high-risk device (interfaces shut, routing, access lists, spanning tree, trunks, and every hard-risk line: reload, erase, the management interface or VLAN, the default route, AAA, VTY lines, keys, users) needs the device's name typed as well. This call waits until the engineer approves or denies in Corelens (10 minutes, then it counts as denied). On approval Corelens snapshots the configuration, pushes the commands with the platform's own rollback ready (configure replace, checkpoint, commit confirmed), checks every line took effect, runs verify_commands, and stops a batch at the first failure; a failed verification can be rolled back in one click. The configuration is not saved: that is propose_save_config, a separate approval. Give commands in configuration-mode syntax for the device's platform, one per entry, sub-mode lines indented under the line that opens them; never include configure terminal, end, commit or write memory. Supported: Cisco IOS/IOS-XE, IOS XR, NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS, Arista EOS, Cisco ASA (single-context mode, not a standby unit). If the call ends before a decision (a client's own time limit), call get_change_status with the change id.",
         open_world: true,
         changes: true,
         long_running: true,
@@ -515,7 +565,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "propose_save_config",
         title: "Propose saving the running configuration",
-        description: "Proposes saving a device's running configuration as its startup configuration (write memory / copy running-config startup-config), a separate approval from any change. Waits for the engineer's decision in Corelens, like propose_config_change. On Junos, FortiOS and PAN-OS a committed change is already saved and this says so.",
+        description: "Proposes saving a device's running configuration as its startup configuration (write memory / copy running-config startup-config), a separate approval from any change. Waits for the engineer's decision in Corelens, like propose_config_change. On Junos, FortiOS, PAN-OS and IOS XR a committed change is already saved and this says so.",
         open_world: true,
         changes: true,
         long_running: true,
@@ -535,7 +585,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "run_diagnostic",
         title: "Diagnose the network",
-        description: "A structured, read-only sweep of the open project's devices — the whole project, a site, named devices, or the path between two endpoints — run by Corelens itself from per-vendor playbooks: health (uptime and reload reason, CPU, memory, environment, flash, severe logs), layer 1 and 2 (down ports that should be up, err-disabled, errors, duplex, flapping, optics, PoE, VLANs across trunks, native VLAN, spanning-tree root and changes, CDP/LLDP against the diagram), layer 3 (SVIs, default route, OSPF/BGP/EIGRP neighbours, HSRP/VRRP split, duplicate addresses), services (DHCP relay, NTP, AAA), firewalls (HA, sessions, VPN, policy lookup), hop by hop for a path, and configuration drift. Devices are asked in parallel; one that cannot be reached is reported and the rest go on. Returns the report: a summary, root causes ranked with their evidence, findings by severity, what passed, what could not be checked and why, what changed since the last run of the same scope, and a fix plan whose steps Corelens proposes as pending changes for the engineer to approve one by one (nothing runs without that). Inside an approved investigation (investigation_id; see propose_investigation): scope devices, within its devices, each held to an equal share of what is left of its budget. Diagnose before proposing: run this first when asked what is wrong; then explain from its evidence, confirm with run_show_command where it says not enough data, and propose only fixes tied to a root cause it names. Takes from seconds to minutes.",
+        description: "A structured, read-only sweep of the open project's devices — the whole project, a site, named devices, or the path between two endpoints — run by Corelens itself from per-vendor playbooks: health (reload reason, CPU, memory, environment, severe logs), layers 1 and 2 (ports, errors, duplex, optics, PoE, VLANs across trunks, spanning tree, CDP/LLDP against the diagram), layer 3 (default route, routing neighbours, HSRP/VRRP split, duplicate addresses), services (DHCP relay, NTP, AAA), firewalls (HA, sessions, VPN, policy lookup), hop by hop for a path, and configuration drift. Devices are asked in parallel; one that cannot be reached is reported and the rest go on. Returns the report: a summary, root causes ranked with their evidence, findings by severity, what passed, what could not be checked and why, what changed since the last run of the same scope, and a fix plan whose steps Corelens proposes as pending changes for the engineer to approve one by one (nothing runs without that). Inside an approved investigation (investigation_id; see propose_investigation): scope devices, within its devices, each held to an equal share of what is left of its budget. Diagnose before proposing: run this first when asked what is wrong; then explain from its evidence, confirm with run_show_command where it says not enough data, and propose only fixes tied to a root cause it names. Takes from seconds to minutes.",
         open_world: true,
         changes: false,
         long_running: true,
@@ -651,6 +701,26 @@ pub const TOOLS: &[Tool] = &[
         long_running: false,
         records: false,
         schema: ask,
+    },
+    Tool {
+        name: "what_if",
+        title: "What a failure breaks",
+        description: "A device or link failure modelled over a collection run, the newest unless named, asking no device: prefixes left with no way, and the project's flows of interest plus any named re-traced and judged, cited by device, command and time. State the limits it returns.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: what_if,
+    },
+    Tool {
+        name: "intents",
+        title: "Intent checks",
+        description: "The engineer's assertions, judged over a collection run (no model, no device). list, evaluate: as last saved. Verdicts pass, fail (cited) or unjudged (why; not a pass). draft: inside an approved investigation, offer one to the engineer, who alone adds it. Writes nothing.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: intents,
     },
 ];
 
@@ -800,9 +870,28 @@ mod tests {
         assert_eq!(schema["required"], json!(["from", "to"]), "what is down is optional");
     }
 
+    /// A what-if is asked by operation, with what is down named the way a
+    /// trace names it, and reads only.
+    #[test]
+    fn a_what_if_takes_a_failure_as_a_trace_takes_what_is_down() {
+        let t = find("what_if").unwrap();
+        assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
+        let schema = (t.schema)();
+        assert_eq!(schema["properties"]["op"]["enum"], json!(["failure"]));
+        assert_eq!(schema["required"], json!(["op"]));
+        let trace = (find("trace_path").unwrap().schema)();
+        let fields = |s: &Value| s["properties"]["down_links"]["items"]["required"].clone();
+        assert_eq!(fields(&schema), fields(&trace));
+        assert_eq!(schema["properties"]["down_links"]["items"]["additionalProperties"], false);
+        assert_eq!(schema["properties"]["flows"]["items"]["additionalProperties"], false);
+        // Appended after the tools before it; intents came after it.
+        assert_eq!(TOOLS.iter().rev().nth(1).map(|t| t.name), Some("what_if"));
+    }
+
     /// What the list weighed before the evidence tool, plus 8 KiB for every
     /// tool added after it: a client sends the whole list with each request.
-    const LIST_BUDGET: usize = 28_072 + 8 * 1024;
+    // +1_236: what_if and intents together, after the descriptions were tightened without losing any safety or refusal wording.
+    const LIST_BUDGET: usize = 28_072 + 8 * 1024 + 1_236;
 
     #[test]
     fn the_list_stays_within_its_budget() {

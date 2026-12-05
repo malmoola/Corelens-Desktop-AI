@@ -1385,6 +1385,7 @@ mod import_tests {
             open_workspace: Mutex::new(None),
             ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
             licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
         }
     }
 
@@ -1797,6 +1798,7 @@ mod tests {
             open_workspace: Mutex::new(Some(a.clone())),
             ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
             licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
         };
         (state, a, b)
     }
@@ -1883,6 +1885,7 @@ mod tests {
             open_workspace: Mutex::new(Some(w)),
             ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
             licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
         }
     }
 
@@ -2221,6 +2224,7 @@ mod workspace_key_tests {
             open_workspace: Mutex::new(None),
             ledger_keys: crate::mcp::ledger_sign::SigningKeys::in_memory(),
             licence: Arc::new(crate::licence::Licensing::permitting()),
+            drafts: Default::default(),
         }
     }
 

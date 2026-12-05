@@ -34,14 +34,20 @@ struct Campus {
 /// given each device's reply to each command first: what the run kept may
 /// differ from what the devices answer now.
 fn offline_runs_with(net: &Network, edit: impl Fn(&str, &str, String) -> Option<String>) -> Vec<corelens_collect::run::DeviceRun> {
-    let catalog = corelens_catalog::load_dir(&repo().join("resources/catalog")).unwrap().into_iter().find(|c| c.os == "cisco_ios").unwrap();
+    let catalogs = corelens_catalog::load_dir(&repo().join("resources/catalog")).unwrap();
     let options = corelens_collect::run::RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo().join("resources/templates/ntc")))), ..Default::default() };
     net.devices
         .iter()
         .enumerate()
         .map(|(i, d)| {
+            // Each device read by its own platform's catalog.
+            let os = match d.spec.platform {
+                corelens_sim::Platform::CiscoAsa => "cisco_asa",
+                _ => "cisco_ios",
+            };
+            let catalog = catalogs.iter().find(|c| c.os == os).unwrap();
             let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned().and_then(|r| edit(&d.spec.name, cmd, r));
-            corelens_collect::reply::device_run_from_replies(&catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, RAN_AT + i as u64 * 1000)
+            corelens_collect::reply::device_run_from_replies(catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, RAN_AT + i as u64 * 1000)
         })
         .collect()
 }
@@ -64,7 +70,13 @@ async fn campus_run_as(edit: impl Fn(&str, &str, String) -> Option<String>) -> C
 }
 
 async fn campus_with(runs: Option<Vec<corelens_collect::run::DeviceRun>>) -> Campus {
-    let net = network("campus");
+    served("campus", runs).await
+}
+
+/// A simulated network served, drawn as the project, with `runs` written
+/// as its collection run.
+async fn served(name: &str, runs: Option<Vec<corelens_collect::run::DeviceRun>>) -> Campus {
+    let net = network(name);
     let sim = Simulator::start(&net, None, 0).await.unwrap();
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
@@ -614,4 +626,39 @@ async fn a_neighbour_that_cannot_be_read_before_the_change_stops_the_push() {
     assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("copy ")), "{asked:?}");
     assert!(lab.sim.effects_in_force().is_empty(), "{:?}", lab.sim.effects_in_force());
     assert!(lab.asked_of("CORE-1").is_empty(), "{:?}", lab.asked_of("CORE-1"));
+}
+
+/// On the simulated site with an ASA, over an offline run of it: an
+/// access-list entry proposed on the firewall is its access list's policy,
+/// whose rules the run read into `fw_policy` and whose `access-group` binds
+/// it to the inside interface in `fw_binding`, each cited. The proposal is
+/// denied: nothing is configured.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_asa_access_list_change_names_the_interface_it_is_bound_to_and_its_policy() {
+    let net = network("site-asa");
+    let runs = offline_runs_with(&net, |_, _, reply| Some(reply));
+    let lab = served("site-asa", Some(runs)).await;
+    let (_, c) = lab
+        .decide(change("FW-1", &["access-list inside_access_in line 1 extended deny tcp any any eq telnet"], "no telnet out"), |c| {
+            let t = &c.targets[0];
+            assert_eq!(t.platform, Platform::CiscoAsa, "{}", t.message);
+            let b = t.blast_radius.as_ref().unwrap();
+            let policy = b.objects.iter().find(|o| o.object["kind"] == "policy").unwrap_or_else(|| panic!("{b:?}"));
+            assert_eq!(policy.object["name"], "inside_access_in", "{b:?}");
+            assert!(policy.known, "{b:?}");
+            let bound = policy.dependents.iter().find(|d| d.kind == "binding").unwrap_or_else(|| panic!("{policy:?}"));
+            assert_eq!(bound.subject, "inside in", "{bound:?}");
+            assert_eq!(bound.cite.command, "show running-config access-group", "{bound:?}");
+            // The checks before and after read the policy's own rules.
+            let plan = t.check_plan.as_ref().unwrap_or_else(|| panic!("no plan: {}", t.message));
+            assert!(plan.steps.iter().any(|s| s.command == "show running-config access-list" && s.tables.iter().any(|t| t == "fw_policy")), "{plan:?}");
+            assert!(plan.tables.iter().any(|t| t == "fw_binding"), "{plan:?}");
+            assert_eq!(t.assessment.class, risk::Class::High);
+            (Vec::new(), Vec::new())
+        })
+        .await;
+    assert_eq!(c.status, ChangeStatus::Denied);
+    let asked = lab.asked_of("FW-1");
+    assert!(asked.iter().any(|a| a == "show mode") && asked.iter().any(|a| a == "show failover"), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("copy") || a.starts_with("access-list")), "{asked:?}");
 }

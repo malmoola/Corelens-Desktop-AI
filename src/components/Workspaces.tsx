@@ -47,19 +47,33 @@ export async function workspaceFor(choice: WorkspaceChoice): Promise<string> {
   return w.id;
 }
 
+/**
+ * A workspace that was made but could not be marked local only: the error
+ * names it, so that trying again marks that one rather than making a
+ * second of the same name.
+ */
+export class MadeNotLocalOnly extends Error {
+  constructor(readonly workspace: Workspace, why: string) {
+    super(`${workspace.name} was made, but not marked local only: ${why}`);
+  }
+}
+
 async function makeWorkspace(name: string, localOnly: boolean): Promise<Workspace> {
   const w = await ipc.createWorkspace(name);
-  if (localOnly) {
-    try {
-      await ipc.setWorkspaceSetting(w.id, 'aiLocalOnly', '1');
-    } catch (e) {
-      // Made, but not as asked: said, so nothing goes into it thinking
-      // it is local only.
-      await useStore.getState().refreshProjects();
-      throw new Error(`${w.name} was made, but not marked local only: ${said(e)}`);
-    }
-  }
+  if (localOnly) await markLocalOnly(w);
   return w;
+}
+
+/** Marks a workspace just made local only, or says it is not. */
+export async function markLocalOnly(w: Workspace): Promise<void> {
+  try {
+    await ipc.setWorkspaceSetting(w.id, 'aiLocalOnly', '1');
+  } catch (e) {
+    // Made, but not as asked: said, so nothing goes into it thinking
+    // it is local only.
+    await useStore.getState().refreshProjects();
+    throw new MadeNotLocalOnly(w, said(e));
+  }
 }
 
 /** A new workspace's name and its local-only tick. */

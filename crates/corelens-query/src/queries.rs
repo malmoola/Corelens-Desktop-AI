@@ -324,6 +324,7 @@ impl<'a> Ctx<'a> {
             run: self.run.id.to_string(),
             run_source: self.run.source.to_string(),
             device: device_id.to_string(),
+            name: None,
             table: table.to_string(),
             command,
             seq: seq.filter(|s| *s > 0),
