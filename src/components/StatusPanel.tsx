@@ -509,10 +509,22 @@ export function StatusPanel() {
   const showRows = (key: string, w: LeafWindow) => setChosenWindow((was) => new Map(was).set(key, w));
   const toggleBranch = (key: string) => setManualOpen((was) => new Map(was).set(key, !openKeys.has(key)));
   // The table follows the canvas: the selected row is brought into view.
+  // Once the frame that selected it is drawn: scrolling asks for the page's
+  // layout there and then, and in the frame that selects a device (a click,
+  // or the start of a drag) that was the whole page laid out twice.
   useEffect(() => {
     if (!selectedId || tab !== 'objects') return;
-    const row = bodyRef.current?.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(selectedId)}"]`);
-    row?.scrollIntoView({ block: 'nearest' });
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        const row = bodyRef.current?.querySelector<HTMLElement>(`tr[data-id="${CSS.escape(selectedId)}"]`);
+        row?.scrollIntoView({ block: 'nearest' });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, [selectedId, tab, drawn]);
 
   // Tick events, then copy or save exactly those. The table
