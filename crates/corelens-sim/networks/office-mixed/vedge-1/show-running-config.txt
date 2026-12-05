@@ -1,0 +1,51 @@
+system
+ host-name               VEDGE-1
+ system-ip               10.61.254.2
+ site-id                 61
+ organization-name       office-example
+ vbond 203.0.113.10
+ aaa
+  auth-order local
+  usergroup basic
+   task system read write
+   task interface read write
+  !
+ !
+ logging
+  disk
+   enable
+  !
+ !
+!
+omp
+ no shutdown
+ graceful-restart
+!
+vpn 0
+ interface ge0/0
+  ip address 10.61.10.2/30
+  tunnel-interface
+   encapsulation ipsec
+   color biz-internet
+  !
+  no shutdown
+ !
+ ip route 0.0.0.0/0 10.61.10.1
+!
+vpn 1
+ interface ge0/1
+  description "to CX-CORE-1 1/1/1"
+  ip address 10.61.20.1/30
+  no shutdown
+ !
+ ip route 10.61.0.0/16 10.61.20.2
+ omp
+  advertise static
+ !
+!
+vpn 512
+ interface mgmt0
+  ip address 10.61.0.2/24
+  no shutdown
+ !
+!

@@ -151,3 +151,19 @@ fn the_300_series_pages_until_datadump_and_knows_no_terminal_length() {
     said(&mut c, "terminal datadump\n");
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1#"));
 }
+
+/// Viptela OS: `name# `, no `enable`, `paginate false` for the session,
+/// and a word it does not know marked with a caret and refused.
+#[test]
+fn viptela_pages_until_paginate_false_and_refuses_with_a_caret() {
+    let mut c = paging("cisco_viptela", 2);
+    assert_eq!(c.prompt(), "SW-1# ");
+    assert!(said(&mut c, "terminal length 0\n").contains("^\r\nsyntax error: unknown argument"));
+    let first = said(&mut c, "show long\n");
+    assert!(first.ends_with("line 2\r\n--More--"), "{first:?}");
+    assert!(said(&mut c, " ").starts_with("\r        \rline 3"));
+    said(&mut c, "q");
+    said(&mut c, "paginate false\n");
+    assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1# "));
+    assert!(said(&mut c, "config\n").ends_with("SW-1(config)# "));
+}

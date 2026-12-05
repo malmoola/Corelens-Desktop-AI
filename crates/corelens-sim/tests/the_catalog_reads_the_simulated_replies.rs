@@ -320,6 +320,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Aoss => "aoss",
         CiscoIosxr => "cisco_iosxr",
         CiscoS300 => "cisco_s300",
+        CiscoViptela => "cisco_viptela",
     }
 }
 
@@ -640,10 +641,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-quiet", 6, 4, 4, 0, 1, 5),
         ("chain-quiet", 4, 3, 3, 0, 0, 4),
         ("campus-flood", 5, 1, 1, 0, 2, 0),
-        // XR-PE-1 is named after its inventory's first module: IOS XR's
+        // XR-PE-1 is named after its inventory's first module (IOS XR's
         // `show version` has no hostname, and the inventory's NAME column
-        // is read as one.
-        ("office-mixed", 3, 2, 2, 0, 0, 0),
+        // is read as one), so its cable to VEDGE-1 is not found by name.
+        ("office-mixed", 4, 3, 3, 0, 0, 0),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed"] {
