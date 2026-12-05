@@ -367,12 +367,14 @@ pub fn record(provider: &str, method: &str, url: &str, headers: &[(String, Strin
     if body.is_some() {
         shown.insert(0, serde_json::json!(["content-type", "application/json"]));
     }
-    let mut answer: String = response.chars().take(KEPT).collect();
+    // Redacted whole and cut after: a key cut in two is no longer found.
+    let mut whole = response.to_string();
     for s in &secrets {
-        answer = answer.replace(s, "<redacted>");
+        whole = whole.replace(s, "<redacted>");
     }
-    let answer = redact::shapes_only(&answer);
-    let cut = response.chars().count() > KEPT;
+    let whole = redact::shapes_only(&whole);
+    let answer = redact::cut(&whole, KEPT);
+    let cut = answer.len() < whole.len();
     let entry = serde_json::json!({
         "method": method,
         "url": url,
@@ -606,8 +608,9 @@ pub fn error_message(body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let m = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).or_else(|| v["message"].as_str()).unwrap_or("");
     let m = if m.is_empty() { body.trim() } else { m };
-    let m: String = m.chars().take(300).collect();
-    redact::shapes_only(&m)
+    // The shapes are removed from the whole message before it is cut, so
+    // that a key across the cut is still known by its shape.
+    redact::cut(&redact::shapes_only(m), 300)
 }
 
 #[cfg(test)]
@@ -687,5 +690,32 @@ mod tests {
     fn an_error_message_never_carries_a_key() {
         let m = error_message(r#"{"error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-api03-FIXTUREfixtureFIXTURE"}}"#);
         assert!(!m.contains("sk-ant-api03"), "{m}");
+    }
+
+    /// A key across the place an error is cut: cut first, what is left of
+    /// it is too short to be known by its shape.
+    #[test]
+    fn an_error_message_cut_short_never_carries_a_part_of_a_key() {
+        let body = format!(r#"{{"error":{{"message":"{} sk-ant-api03-FIXTUREfixtureFIXTURE"}}}}"#, "e".repeat(289));
+        let m = error_message(&body);
+        assert!(!m.contains("sk-ant-"), "{m}");
+        assert!(m.chars().count() <= 300, "{m}");
+    }
+
+    /// What Show last request keeps of an answer, with the key and a key's
+    /// shape across the place it is cut.
+    #[test]
+    fn a_kept_answer_cut_short_never_carries_a_part_of_a_key() {
+        let key = "fixture-provider-key-0004";
+        for (pad, secret) in [(KEPT - 8, key), (KEPT - 10, "sk-ant-api03-FIXTUREfixtureFIXTURE")] {
+            let provider = format!("fixture-cut-{pad}");
+            record(&provider, "POST", "https://api.example.invalid/v1", &[("x-api-key".into(), key.into())], None, Some(200), &format!("{}{secret} and more", "r".repeat(pad)));
+            let shown = last_exchange(&provider).expect("kept");
+            let response = shown["response"].as_str().unwrap();
+            let fragment: String = secret.chars().take(7).collect();
+            assert!(!response.contains(&fragment), "{fragment} kept: {}", &response[response.len().saturating_sub(80)..]);
+            assert!(response.ends_with(&format!("(cut at {KEPT} characters)")));
+            assert!(!response.contains("<redacte") || response.contains("<redacted>"));
+        }
     }
 }
