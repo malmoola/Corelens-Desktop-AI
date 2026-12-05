@@ -47,6 +47,9 @@ session:
     - "Invalid input"
     - "Incomplete command"
     - "Ambiguous input"
+    # scrapli_community's ruckus_fastiron fails a reply on it too, which the
+    # sidecar applies; here so the Rust engine applies it alike.
+    - "Error -"
   source: scrapli_community ruckus_fastiron; netmiko ruckus_fastiron.py
 role_hint:
   - match: ICX|FastIron
