@@ -737,9 +737,9 @@ export function layoutLinks(
     // where it was put, label or not.
     const d = self.data as DeviceNodeData | undefined;
     const pinnedOnly = p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor;
-    // An imported icon's ports lie on the edge of its square, so there a
-    // coordinate on the edge is the one that may be a port's own point.
-    const atPortPoint = anchor ? (d?.imageDataUrl ? !insideBox(anchor) : insideBox(anchor)) : !pinnedOnly;
+    // An imported icon's ports lie on the edge of its square, but the point
+    // a drop on one saves is a hair inside it, so the same test holds there.
+    const atPortPoint = anchor ? insideBox(anchor) : !pinnedOnly;
     if (shape.round && d && self.type === 'device' && atPortPoint) {
       const ported = portedOf(d);
       const k = portFromLabel(ported, which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel);

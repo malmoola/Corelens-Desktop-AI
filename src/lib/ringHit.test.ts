@@ -34,7 +34,10 @@ describe('what a point near a device lands on', () => {
     const p = { x: 76 * (2.5 / 4), y: 79 };
     const hit = endTargetAt([icon], p, { zoom: 1, shapeOf });
     expect(hit?.port).toEqual({ k: 3, name: 'port 3' });
-    expect(hit?.anchor.y).toBeCloseTo(1, 9);
+    // What is saved: a hair inside the square, under the port, so a drop on
+    // a port is told from an end let go elsewhere, saved on the box's edge.
+    expect(hit?.anchor.y).toBeLessThan(1);
+    expect(hit?.anchor.y).toBeGreaterThan(0.99);
     expect(hit?.anchor.x).toBeCloseTo(2.5 / 4, 9);
     // The same press on the built-in glyph is measured against its circle.
     expect(endTargetAt([plain], p, { zoom: 1, shapeOf })?.anchor.y).toBeLessThan(1);

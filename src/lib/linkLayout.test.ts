@@ -25,6 +25,7 @@ import {
   squareWaypoints,
 } from './linkLayout';
 import { linkPath } from './linkPath';
+import { nearestPort, portedOf } from './portPoints';
 import { obstaclesFor } from './avoidRoute';
 import { SCENARIOS } from './linkLayout.golden';
 import GOLDEN from './linkLayout.golden.json';
@@ -393,6 +394,33 @@ describe('a hand-placed end is a bearing from its device\'s centre', () => {
     expect(labelled.side).toBe(free.side);
   });
 
+  it('keeps a port end slid off its port on an imported icon where it was let go', () => {
+    // Slid round the ring of a device drawn with an imported icon and let go
+    // near the top of its right-hand side: what is saved is the point of the
+    // box's edge on that bearing, as on a glyph, and the port label stays.
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 300, 0)];
+    const placed = { pathType: 'straight', sourceAnchor: { x: 1, y: 0.024 }, pinnedSides: true };
+    const free = layout(nodes, [link('e1', 'a', 'b', placed)]).get('e1')!.s;
+    const labelled = layout(nodes, [link('e1', 'a', 'b', { ...placed, sourcePortLabel: 'Gi1/0/3' })]).get('e1')!.s;
+    expect(apart(labelled, free)).toBeLessThanOrEqual(0.01);
+    expect(labelled.side).toBe(free.side);
+  });
+
+  it('lands an end dropped on an imported icon\'s port on that port', () => {
+    // What a drop on port 3 along the bottom of the icon saves.
+    const ported = { portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' };
+    const a = glyph('a', 0, 0);
+    const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 300, 0)];
+    const shape = canvasShapeOf('glyph')(nodes[0] as never);
+    const dropped = nearestPort(shape, portedOf(nodes[0]!.data as never), { x: 76 * (2.5 / 4), y: 79 }, 14)!;
+    expect(dropped.k).toBe(3);
+    const got = layout(nodes, [link('e1', 'a', 'b', { pathType: 'straight', sourceAnchor: dropped.anchor, sourcePortLabel: 'Gi1/0/3', pinnedSides: true })]).get('e1')!.s;
+    expect(got.side).toBe('b');
+    expect(Math.atan2(got.y - 38, got.x - 38)).toBeCloseTo(Math.atan2(76 - 38, 47.5 - 38), 3);
+  });
+
   it('keeps ends wired from the middle of a drawn shape at its middle', () => {
     const hub = { id: 'h', type: 'device', position: { x: 0, y: 0 }, width: 200, height: 100, data: { label: 'h', deviceType: 'rectangle' } };
     const nodes = [hub, glyph('b', 400, 0), glyph('c', 400, 300)] as ReturnType<typeof glyph>[];
@@ -408,8 +436,9 @@ describe('a hand-placed end is a bearing from its device\'s centre', () => {
     const ported = { portCount: 4, portNaming: 'Gi1/0/{n}', imageDataUrl: 'data:image/svg+xml;base64,AAAA' };
     const a = glyph('a', 0, 0);
     const nodes = [{ ...a, data: { ...a.data, ...ported } }, glyph('b', 0, 300)];
-    // A link labelled with port 3, its coordinate saved anywhere on the bottom.
-    const data = { pathType: 'straight', sourceAnchor: { x: 0.5, y: 1 }, sourcePortLabel: 'Gi1/0/3', pinnedSides: true };
+    // A link labelled with port 3, its coordinate saved anywhere along the
+    // bottom, a hair inside the square as a drop on a port saves it.
+    const data = { pathType: 'straight', sourceAnchor: { x: 0.5, y: 0.998 }, sourcePortLabel: 'Gi1/0/3', pinnedSides: true };
     const got = layout(nodes, [link('e1', 'a', 'b', data)]).get('e1')!.s;
     expect(got.side).toBe('b');
     // On the ring, on the bearing of port 3 along the bottom of the square:

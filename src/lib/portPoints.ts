@@ -129,7 +129,27 @@ export function portsAlong(box: Box, d: PortedDevice, side: Side): { k: number; 
   return out;
 }
 
-/** The port nearest a point on the side facing it, within `tolerance`. */
+/** How far inside an imported icon's square, as a share of its size, the
+ *  point saved for an end dropped on one of its ports lies. */
+const ART_PORT_INSET = 0.002;
+
+/** The point saved for an end dropped on a port: always inside the node's
+ *  box, which is what tells it from an end let go elsewhere on the ring,
+ *  saved as a point of the box's edge. A glyph's ports are inside the box
+ *  already; an imported icon's lie on its edge, so theirs is moved a hair
+ *  inward, square to the side the port is on. */
+function savedPortAnchor(d: PortedDevice, side: Side, a: Anchor): Anchor {
+  if (!d.art) return a;
+  switch (side) {
+    case 't': return { x: a.x, y: a.y + ART_PORT_INSET };
+    case 'b': return { x: a.x, y: a.y - ART_PORT_INSET };
+    case 'l': return { x: a.x + ART_PORT_INSET, y: a.y };
+    default: return { x: a.x - ART_PORT_INSET, y: a.y };
+  }
+}
+
+/** The port nearest a point on the side facing it, within `tolerance`.
+ *  `at` is where the port is; `anchor` is what an end dropped on it saves. */
 export function nearestPort(box: Box, d: PortedDevice, point: { x: number; y: number }, tolerance: number): { k: number; name: string; at: { x: number; y: number }; anchor: Anchor; side: Side } | null {
   if (portCountOf(d) === 0) return null;
   const side = sideToward(box, d, point);
@@ -138,7 +158,7 @@ export function nearestPort(box: Box, d: PortedDevice, point: { x: number; y: nu
   for (const p of portsAlong(box, d, side)) {
     const dist = Math.hypot(p.at.x - point.x, p.at.y - point.y);
     if (dist <= tolerance && dist < bestD) {
-      best = { ...p, side };
+      best = { ...p, anchor: savedPortAnchor(d, side, p.anchor), side };
       bestD = dist;
     }
   }
