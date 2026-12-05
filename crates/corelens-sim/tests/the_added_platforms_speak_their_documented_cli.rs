@@ -65,8 +65,43 @@ fn comware_pages_at_its_marker_wipes_it_with_the_cursor_and_screen_length_disabl
     assert!(typed(&mut c, "display version").ends_with("line 6\r\n<SW-1>"), "no pager once it is disabled");
 }
 
+// ----------------------------------------------------------------- VRP
+
+#[test]
+fn vrp_shows_user_view_and_system_view_and_quit_leaves_each() {
+    let mut c = console(device("huawei_vrp", "", &[]));
+    assert!(String::from_utf8_lossy(&c.greeting()).ends_with("<SW-1>"));
+    assert!(typed(&mut c, "system-view").ends_with("[SW-1]"));
+    assert!(typed(&mut c, "return").ends_with("<SW-1>"));
+    typed(&mut c, "quit");
+    assert!(c.is_closed(), "quit in user view ends the session");
+}
+
+#[test]
+fn vrp_refuses_a_command_it_does_not_have_with_its_own_words() {
+    let mut c = console(device("huawei_vrp", "", &[]));
+    let out = typed(&mut c, "show version");
+    assert!(out.contains("Error: Unrecognized command found at '^' position."), "{out:?}");
+    assert!(out.ends_with("<SW-1>"));
+}
+
+#[test]
+fn vrp_turns_paging_off_for_the_terminal_and_asks_before_it_changes_the_width() {
+    let d = device("huawei_vrp", ", page_lines: 3", &[("display-version", lines(6))]);
+    let mut c = console(d);
+    assert!(typed(&mut c, "display version").ends_with("  ---- More ----"));
+    let mut c = console(device("huawei_vrp", ", page_lines: 3", &[("display-version", lines(6))]));
+    let out = typed(&mut c, "screen-length 0 temporary");
+    assert!(out.contains("Info: The configuration takes effect on the current user terminal interface only."), "{out:?}");
+    assert!(out.ends_with("<SW-1>"));
+    let out = typed(&mut c, "screen-width 256");
+    assert!(out.ends_with("Continue? [Y/N]:"), "{out:?}");
+    assert!(typed(&mut c, "y").ends_with("<SW-1>"), "the answer brings the prompt back");
+    assert!(typed(&mut c, "display version").ends_with("line 6\r\n<SW-1>"), "no pager once it is off");
+}
+
 /// Each added platform by its catalog's name.
-const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware)];
+const ADDED: &[(&str, Platform)] = &[("hpe_comware", Platform::HpeComware), ("huawei_vrp", Platform::HuaweiVrp)];
 
 #[test]
 fn the_added_platforms_are_named_as_their_catalogs() {

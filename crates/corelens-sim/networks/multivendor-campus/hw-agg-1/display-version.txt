@@ -1,0 +1,15 @@
+Huawei Versatile Routing Platform Software
+VRP (R) software, Version 5.170 (S6730 V200R021C10SPC600)
+Copyright (C) 2000-2024 HUAWEI TECH Co., Ltd.
+HUAWEI S6730-H24X6C Routing Switch uptime is 3 days, 4 hours, 20 minutes
+
+ES5D21Q24S00 0(Master) : uptime is 3 days, 4 hours, 19 minutes
+DDR             Memory Size : 4096  M bytes
+FLASH Total     Memory Size : 1024  M bytes
+FLASH Available Memory Size : 715   M bytes
+Pcb           Version   : VER.B
+BootROM       Version   : 020a.0001
+BootLoad      Version   : 020a.0001
+CPLD          Version   : 0107
+Software      Version   : VRP (R) Software, Version 5.170 (V200R021C10SPC600)
+FLASH         Version   : 0000.0000

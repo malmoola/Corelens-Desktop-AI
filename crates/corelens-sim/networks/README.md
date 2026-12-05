@@ -97,6 +97,7 @@ the key is pressed:
 | panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
 | junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
 | hpe_comware | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length disable` |
+| huawei_vrp | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length 0 temporary` |
 
 A length other than 0 pages at that length, for that session only. On
 FortiOS paging is the console's configuration, so turning it off is a
@@ -156,6 +157,7 @@ evidence about hardware, and its catalog's `session_verified` stays
 | Platform | Prompt | Leaves with | Refuses with |
 |---|---|---|---|
 | hpe_comware | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `% Unrecognized command found at '^' position.` |
+| huawei_vrp | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `Error: Unrecognized command found at '^' position.` |
 
 ## The answer key
 

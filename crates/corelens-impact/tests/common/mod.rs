@@ -66,6 +66,7 @@ impl Campus {
             Platform::AristaEos => "arista_eos",
             Platform::Junos => "juniper_junos",
             Platform::HpeComware => "hpe_comware",
+            Platform::HuaweiVrp => "huawei_vrp",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }
