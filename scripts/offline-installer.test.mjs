@@ -62,6 +62,20 @@ describe('the offline installer config', () => {
     expect(ps).toContain('--bundles nsis @configs @extra');
   });
 
+  it('ships the Visio converter in the standard and the offline installer alike', () => {
+    const withVisio = merged('tauri.conf.json', 'tauri.sidecar.conf.json', 'tauri.visio.conf.json', 'tauri.offline.conf.json');
+    expect(withVisio.bundle.resources['visio/']).toBe('visio/');
+    expect(withVisio.bundle.resources['sidecar/']).toBe('sidecar/');
+    const ps = text('scripts/build-windows-local.ps1');
+    const configs = ps.slice(ps.indexOf('$configs = @('));
+    expect(configs.slice(0, configs.indexOf('\n'))).toContain('tauri.visio.conf.json');
+    // Laid before either build, not only the standard one.
+    const lay = ps.indexOf('node scripts/windows-libvisio.mjs');
+    expect(lay).toBeGreaterThan(-1);
+    expect(ps.slice(0, lay)).not.toMatch(/if \(\$Offline\)\s*\{[^}]*$/);
+    expect(lay).toBeLessThan(ps.indexOf('npm run tauri build'));
+  });
+
   it('leaves the CI offline job switched off', () => {
     const yml = text('.github/workflows/build.yml');
     const job = yml.slice(yml.indexOf('  bundle-windows-offline:'));

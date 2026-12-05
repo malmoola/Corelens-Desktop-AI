@@ -22,9 +22,14 @@
 # which needs admin rights to download.
 #
 # With no certificate configured it signs nothing and says so; docs/SIGNING.md.
+# -Folder names another folder of PEs under src-tauri\ that the installer
+# ships beside the application the same way: `visio`, libvisio's converter
+# (scripts/windows-libvisio.mjs).
 param(
   [string]$Thumbprint = $env:CORELENS_SIGN_THUMBPRINT,
-  [string]$TimestampUrl = "http://timestamp.digicert.com"
+  [string]$TimestampUrl = "http://timestamp.digicert.com",
+  [ValidateSet("sidecar", "visio")]
+  [string]$Folder = "sidecar"
 )
 $ErrorActionPreference = "Stop"
 function Fail([string]$message) {
@@ -32,13 +37,13 @@ function Fail([string]$message) {
   exit 1
 }
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
-$dir = Join-Path $root "src-tauri\sidecar"
-if (-not (Test-Path $dir)) { Fail "no sidecar under $dir; windows.ps1 did not run" }
+$dir = Join-Path $root "src-tauri\$Folder"
+if (-not (Test-Path $dir)) { Fail "no $Folder under $dir; its layout script did not run" }
 $pes = @(Get-ChildItem -Recurse $dir -Include *.exe, *.dll, *.pyd)
 
 if ([string]::IsNullOrWhiteSpace($Thumbprint)) {
   $unsigned = @($pes | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne "Valid" })
-  Write-Host "::notice title=Sidecar signing::No certificate configured - $($unsigned.Count) of $($pes.Count) sidecar PE files are UNSIGNED."
+  Write-Host "::notice title=Sidecar signing::No certificate configured - $($unsigned.Count) of $($pes.Count) $Folder PE files are UNSIGNED."
   exit 0
 }
 
@@ -67,4 +72,4 @@ foreach ($pe in $pes) {
 if ($failed.Count -gt 0) {
   Fail ("{0} of {1} not signed: {2}" -f $failed.Count, $pes.Count, ($failed | Select-Object -First 5) -join '; ')
 }
-Write-Host "::notice title=Sidecar signing::$($pes.Count) sidecar PE files signed: $publisher by their publisher (kept), $ours by the configured certificate."
+Write-Host "::notice title=Sidecar signing::$($pes.Count) $Folder PE files signed: $publisher by their publisher (kept), $ours by the configured certificate."

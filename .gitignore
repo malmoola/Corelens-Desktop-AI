@@ -29,3 +29,6 @@ src-tauri/sidecar/
 # Screenshots written by e2e/linkshots.mjs when it is run without an output folder.
 linkshots/
 harness-logs/
+
+# libvisio's converter laid for the Windows installer (scripts/windows-libvisio.mjs); never committed.
+src-tauri/visio/

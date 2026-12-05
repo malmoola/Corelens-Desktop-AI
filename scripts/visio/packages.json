@@ -1,0 +1,105 @@
+{
+  "about": "libvisio's command-line converter for the Windows installer: MSYS2's UCRT64 packages, each pinned by version and SHA-256, and the files taken from each. scripts/windows-libvisio.mjs lays them under src-tauri/visio/; scripts/third-party-notices.mjs credits them. Licence texts are in licenses/.",
+  "repository": "https://repo.msys2.org/mingw/ucrt64/",
+  "packages": [
+    {
+      "name": "libvisio",
+      "version": "0.1.12-1",
+      "file": "mingw-w64-ucrt-x86_64-libvisio-0.1.12-1-any.pkg.tar.zst",
+      "sha256": "630ac762ad3a5f6b1cb0949a77a2fb8bbc9a1d2fb1db6db65627b2827ff457ed",
+      "take": ["ucrt64/bin/vss2xhtml.exe", "ucrt64/bin/vsd2xhtml.exe", "ucrt64/bin/libvisio-0.1.dll"],
+      "licence": "MPL-2.0",
+      "url": "https://wiki.documentfoundation.org/DLP/Libraries/libvisio",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-libvisio-0.1.12-1.src.tar.zst",
+      "licenceFiles": ["MPL-2.0.txt"]
+    },
+    {
+      "name": "librevenge",
+      "version": "0.0.6-1",
+      "file": "mingw-w64-ucrt-x86_64-librevenge-0.0.6-1-any.pkg.tar.zst",
+      "sha256": "c614473fdacab65f941ed23ea29c5f13582dfc2355f07d3cf6079258589b192f",
+      "take": ["ucrt64/bin/librevenge-0.0.dll", "ucrt64/bin/librevenge-stream-0.0.dll"],
+      "licence": "MPL-2.0 OR LGPL-2.1-or-later",
+      "url": "https://sourceforge.net/p/libwpd/librevenge/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-librevenge-0.0.6-1.src.tar.zst",
+      "licenceFiles": ["MPL-2.0.txt", "LGPL-2.1.txt"]
+    },
+    {
+      "name": "ICU",
+      "version": "78.3-4",
+      "file": "mingw-w64-ucrt-x86_64-icu-78.3-4-any.pkg.tar.zst",
+      "sha256": "db9282bbd0a2e74c31d66af6bd89eb68d647a09f721eef4c661768588dca4324",
+      "take": ["ucrt64/bin/libicuuc78.dll", "ucrt64/bin/libicudt78.dll"],
+      "licence": "Unicode-3.0",
+      "url": "https://icu.unicode.org/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-icu-78.3-4.src.tar.zst",
+      "licenceFiles": ["icu-78.3.txt"]
+    },
+    {
+      "name": "libxml2",
+      "version": "2.15.4-3",
+      "file": "mingw-w64-ucrt-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst",
+      "sha256": "e774c85139c004ce9b4085474d6b3450526c718d2e8c555a87e47adc11f376b1",
+      "take": ["ucrt64/bin/libxml2-16.dll"],
+      "licence": "MIT",
+      "url": "https://gitlab.gnome.org/GNOME/libxml2",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-libxml2-2.15.4-3.src.tar.zst",
+      "licenceFiles": ["libxml2.txt"]
+    },
+    {
+      "name": "GNU libiconv",
+      "version": "1.19.1-1",
+      "file": "mingw-w64-ucrt-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+      "sha256": "8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf",
+      "take": ["ucrt64/bin/libiconv-2.dll"],
+      "licence": "LGPL-2.1-or-later",
+      "url": "https://www.gnu.org/software/libiconv/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-libiconv-1.19.1-1.src.tar.zst",
+      "licenceFiles": ["libiconv-LGPL-2.1.txt"]
+    },
+    {
+      "name": "zlib",
+      "version": "1.4-2",
+      "file": "mingw-w64-ucrt-x86_64-zlib-1.4-2-any.pkg.tar.zst",
+      "sha256": "172541cf5e2391a402f092104988699b0163129d22be1d6b4b201bfb84af6fcf",
+      "take": ["ucrt64/bin/zlib1.dll"],
+      "licence": "Zlib",
+      "url": "https://www.zlib.net/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-zlib-1.4-2.src.tar.zst",
+      "licenceFiles": ["zlib.txt"]
+    },
+    {
+      "name": "GCC runtime (libgcc)",
+      "version": "16.2.0-7",
+      "file": "mingw-w64-ucrt-x86_64-libgcc-16.2.0-7-any.pkg.tar.zst",
+      "sha256": "bc0ae31c582e0847964b4c8c4b55bb2404a9b7ddce7ebf0b176b6693b76e0c62",
+      "take": ["ucrt64/bin/libgcc_s_seh-1.dll"],
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "url": "https://gcc.gnu.org/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-gcc-16.2.0-7.src.tar.zst",
+      "licenceFiles": ["GCC-exception-3.1.txt", "GPL-3.0.txt"]
+    },
+    {
+      "name": "GCC runtime (libstdc++)",
+      "version": "16.2.0-7",
+      "file": "mingw-w64-ucrt-x86_64-libstdc++-16.2.0-7-any.pkg.tar.zst",
+      "sha256": "4dd4b216b0e92ffa160127dd50620372609e98cb219ff1c5dcb9b3fbfe153253",
+      "take": ["ucrt64/bin/libstdc++-6.dll"],
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "url": "https://gcc.gnu.org/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-gcc-16.2.0-7.src.tar.zst",
+      "licenceFiles": ["GCC-exception-3.1.txt", "GPL-3.0.txt"]
+    },
+    {
+      "name": "mingw-w64 winpthreads",
+      "version": "14.0.0.r777.g38da246f8-1",
+      "file": "mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r777.g38da246f8-1-any.pkg.tar.zst",
+      "sha256": "742c7fedbc9b519dca35186e19bd657ff5204b2b76f135bdcb9de1387ab0f146",
+      "take": ["ucrt64/bin/libwinpthread-1.dll"],
+      "licence": "MIT AND BSD-3-Clause",
+      "url": "https://www.mingw-w64.org/",
+      "source": "https://repo.msys2.org/mingw/sources/mingw-w64-winpthreads-14.0.0.r777.g38da246f8-1.src.tar.zst",
+      "licenceFiles": ["winpthreads.txt"]
+    }
+  ]
+}

@@ -2481,7 +2481,49 @@ export type IconLibEntry = {
    *  never counted as third-party. */
   own?: boolean;
 };
-export type IconLibrary = { dir: string; icons: IconLibEntry[]; skipped: string[] };
+/** What to do about a converter that is not there. */
+export type IconScanAdvice =
+  | 'installLibreofficeDraw'
+  | 'installLibreoffice'
+  | 'installLibvisioTools'
+  | 'brewLibvisio'
+  | 'reinstallCorelens'
+  | 'storeEdition';
+/** What a scan of an icon folder says about the folder as a whole. */
+export type IconScanNote =
+  | { kind: 'visioConverted'; files: number; icons: number }
+  | { kind: 'zipsOpened'; zips: number; files: number }
+  | { kind: 'notShapes'; files: number; extensions: string[] }
+  | { kind: 'lucidStencils'; files: number }
+  | { kind: 'converterMissing'; converter: 'libvisio' | 'libreoffice'; files: number; advice: IconScanAdvice }
+  | { kind: 'metafilePictures'; icons: number; advice: IconScanAdvice }
+  | { kind: 'nestedZips'; zips: number }
+  | { kind: 'limit'; icons: number };
+/** One file that did not become an icon. */
+export type IconScanProblem = {
+  file: string;
+  why:
+    | 'tooLarge'
+    | 'notAnSvg'
+    | 'notAPicture'
+    | 'unreadable'
+    | 'conversionFailed'
+    | 'nothingDrawn'
+    | 'archiveUnreadable'
+    | 'archiveEntriesRefused'
+    | 'archiveTooLarge'
+    | 'archiveTooManyFiles'
+    | 'manifest';
+  detail?: string;
+};
+export type IconLibrary = {
+  dir: string;
+  icons: IconLibEntry[];
+  /** The problems in a line of English each, for a log. */
+  skipped: string[];
+  problems?: IconScanProblem[];
+  notes?: IconScanNote[];
+};
 
 /** Preferences that outlive a restart. Paths only — nothing secret. */
 export type StoredSettings = Partial<{
@@ -2737,7 +2779,7 @@ export const ipc = {
     return picked;
   },
 
-  /** Index a user-chosen folder of SVGs. Desktop only. */
+  /** Index a user-chosen folder of icons. Desktop only. */
   /** The diagram as a PDF. Vector, at the chosen paper size. */
   async diagramPdf(svg: string): Promise<Uint8Array> {
     if (!isDesktop) throw new BackendUnavailable('Exporting a PDF');
