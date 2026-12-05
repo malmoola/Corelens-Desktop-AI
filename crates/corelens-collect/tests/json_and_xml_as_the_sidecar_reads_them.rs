@@ -99,7 +99,9 @@ fn simulated_replies() -> BTreeMap<(String, String), Vec<PathBuf>> {
 /// Replies every json and xml step is read on: nothing, blank lines,
 /// whitespace JSON does not allow, every kind of JSON value, numbers at
 /// their edges, a list that is not all objects, broken JSON, text that is
-/// not JSON, a byte-order mark, and XML in a few shapes.
+/// not JSON, a byte-order mark, XML in a few shapes, and the JSON Python
+/// reads that cannot be carried back as JSON (NaN and Infinity, numbers
+/// past a double, unpaired surrogate escapes, nesting past the limit).
 fn edge_replies() -> Vec<String> {
     [
         "",
@@ -162,10 +164,44 @@ fn edge_replies() -> Vec<String> {
         "<?xml version=\"1.0\"?>\n<a>&amp;&lt;</a>\n",
         "<a><b>unclosed</a>",
         "not markup at all\n",
+        // What Python's json module reads and the collector cannot carry:
+        // both readers answer `parse_error`.
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "[{\"a\":1},{\"b\":Infinity}]",
+        "{\"x\": NaN}",
+        "{\"x\": 1e400}",
+        "-1e400",
+        "[1.8e308]",
+        "{\"s\": \"\\ud800\"}",
+        "{\"\\udc00\": 1}",
+        "[\"a\\ud83d\"]",
+        "[1.7976931348623157e308, 5e-324, 1e-400]",
     ]
     .iter()
     .map(|s| s.to_string())
+    .chain([
+        "1".repeat(300),
+        "1".repeat(400),
+        format!("-{}", "1".repeat(5000)),
+        // Nesting at the limit both readers share, and past it.
+        nested(100),
+        format!("[{{\"a\": {}}}]", nested(98)),
+        nested(101),
+        format!("[{{\"a\":1}},{{\"b\": {}}}]", nested(99)),
+        format!("{{\"x\": {}}}", nested(100)),
+        format!("{{\"x\": {}}}", nested(129)),
+        nested(127),
+        nested(128),
+        nested(200),
+        nested(5000),
+    ])
     .collect()
+}
+
+fn nested(depth: usize) -> String {
+    format!("{}{}", "[".repeat(depth), "]".repeat(depth))
 }
 
 fn json_or_xml(c: &Command) -> bool {
