@@ -1,9 +1,10 @@
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * What a shipped build leaves out. The installer carries the page and the
@@ -12,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
  * machine it was built on.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = (p: string) => readFileSync(join(root, p), 'utf8');
+const read = (p: string) => readText(join(root, p));
 const script = join(root, 'scripts/check-release-bundle.mjs');
 
 const dirs: string[] = [];

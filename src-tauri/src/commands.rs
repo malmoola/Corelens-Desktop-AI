@@ -385,6 +385,11 @@ pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usi
         crate::workspaces::delete(&conn, &db::data_dir(), &id)?
     };
     sign_deleted(&state, &projects);
+    if projects.is_empty() {
+        // Bodies on the application's chain naming the workspace may have
+        // been erased even where it held no project.
+        crate::mcp::ledger_sign::checkpoint_logged(&state, crate::mcp::ledger::APP_CHAIN, "workspace deleted");
+    }
     Ok(projects.len())
 }
 

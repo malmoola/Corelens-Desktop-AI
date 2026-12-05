@@ -34,20 +34,27 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // The saved login whose Delete was pressed and not yet answered.
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  // The use log, for one credential or all of them.
+  // The use log, for one credential or all of them: the open project's,
+  // or its workspace's (every use of the workspace's logins, from any of
+  // its projects or from none).
   const [usage, setUsage] = useState<CredentialUse[] | null>(null);
   const [usageFor, setUsageFor] = useState('');
-  const loadUsage = (id: string) => {
+  const [usageOf, setUsageOf] = useState<'project' | 'workspace'>('project');
+  const loadUsage = (id: string, of: 'project' | 'workspace' = usageOf) => {
     setUsageFor(id);
-    void ipc.listCredentialUse(id || undefined).then(setUsage).catch((e: unknown) => setProblem(String(e)));
+    setUsageOf(of);
+    void ipc.listCredentialUse(id || undefined, 500, of === 'workspace').then(setUsage).catch((e: unknown) => setProblem(String(e)));
   };
-  // The whole log of the open project, for a program or a spreadsheet.
+  // The whole log of the open project, or of its workspace, for a program
+  // or a spreadsheet.
   const projectName = useStore((st) => st.meta?.name ?? 'project');
   const exportUsage = async (format: 'csv' | 'json') => {
     setProblem(null);
     try {
-      const text = await ipc.exportCredentialUse(format);
-      await saveExport(`${slug(projectName)}-credential-use.${format}`, text, format === 'csv' ? 'text/csv' : 'application/json');
+      const ofWorkspace = usageOf === 'workspace' && !!workspace;
+      const text = await ipc.exportCredentialUse(format, ofWorkspace);
+      const name = ofWorkspace ? `${slug(workspace.name)}-workspace` : slug(projectName);
+      await saveExport(`${name}-credential-use.${format}`, text, format === 'csv' ? 'text/csv' : 'application/json');
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
@@ -519,17 +526,31 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
           <p className="cv-help">
             {t('vaultSettings.everyTimeASaved')}
           </p>
-          {workspace && <p className="cv-help" data-region="use-log-scope">{t('vaultSettings.useLogScope', { name: workspace.name })}</p>}
+          {workspace && (
+            <p className="cv-help" data-region="use-log-scope" data-of={usageOf}>
+              {t(usageOf === 'workspace' ? 'vaultSettings.useLogWorkspace' : 'vaultSettings.useLogScope', { name: workspace.name })}
+            </p>
+          )}
           <div className="cv-discover-actions">
+            {workspace && (
+              <label className="cv-field cv-field-narrow">
+                <span>{t('vaultSettings.useLogOf')}</span>
+                <select className="cv-input" data-field="use-log-of" value={usageOf}
+                  onChange={(e) => loadUsage('', e.target.value === 'workspace' ? 'workspace' : 'project')}>
+                  <option value="project">{t('vaultSettings.useLogOfProject')}</option>
+                  <option value="workspace">{t('vaultSettings.useLogOfWorkspace', { name: workspace.name })}</option>
+                </select>
+              </label>
+            )}
             <label className="cv-field cv-field-narrow">
               <span>{t('vaultSettings.credential')}</span>
-              <select className="cv-input" value={usageFor} onChange={(e) => loadUsage(e.target.value)}>
+              <select className="cv-input" data-field="use-log-credential" value={usageFor} onChange={(e) => loadUsage(e.target.value)}>
                 <option value="">{t('vaultSettings.all')}</option>
-                {credentials.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                {credentials.filter((c) => usageOf !== 'workspace' || c.forWorkspace).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
               </select>
             </label>
-            <button type="button" className="cv-btn cv-btn-small" disabled={!usage?.length}
-              onClick={() => act(ipc.clearCredentialUse().then(() => setUsage([])), 'The use log is cleared.')}>
+            <button type="button" className="cv-btn cv-btn-small" data-action="credential-use-clear" disabled={!usage?.length}
+              onClick={() => act(ipc.clearCredentialUse(usageOf === 'workspace' && !!workspace).then(() => setUsage([])), 'The use log is cleared.')}>
               {t('vaultSettings.clearTheLog')}
             </button>
             <button type="button" className="cv-btn cv-btn-small" data-action="credential-use-export-csv" disabled={!usage?.length}

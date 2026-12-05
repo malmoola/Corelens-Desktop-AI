@@ -1,9 +1,10 @@
 import { execFileSync } from 'child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * scripts/symbolise.sh hands llvm-symbolizer something it can open, at the
@@ -32,7 +33,7 @@ function symbolizer(fail: boolean): { bin: string; args: () => string[] } {
     : `printf '%s\\n' "$@" > '${log}'; for a in "$@"; do case "$a" in 0x*) printf '%s\\nmain\\nsrc/main.rs:294:5\\n\\n' "$a";; esac; done`;
   writeFileSync(join(bin, 'llvm-symbolizer'), `#!/usr/bin/env bash\n${body}\n`);
   chmodSync(join(bin, 'llvm-symbolizer'), 0o755);
-  return { bin, args: () => readFileSync(log, 'utf8').trim().split('\n') };
+  return { bin, args: () => readText(log).trim().split('\n') };
 }
 
 function run(bin: string, report: string, syms: string): { ok: boolean; out: string; err: string } {

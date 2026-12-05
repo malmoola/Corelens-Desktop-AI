@@ -133,7 +133,6 @@ pub fn list(conn: &Connection, project_id: Option<&str>, limit: i64) -> rusqlite
 /// The rows of one investigation of a project, oldest first: the calls
 /// made inside it and what happened to it. Nothing else written in the
 /// same minutes is among them.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn of_investigation(conn: &Connection, project_id: &str, investigation_id: &str) -> rusqlite::Result<Vec<Entry>> {
     if investigation_id.is_empty() {
         return Ok(Vec::new());

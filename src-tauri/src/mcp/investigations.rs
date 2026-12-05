@@ -353,6 +353,19 @@ fn who(source: &Source) -> String {
     }
 }
 
+/// Whether `actor`, as the ledger names whoever proposed a change, is
+/// whoever proposed investigation `i`: the same assistant over the AI
+/// bridge, or the same chat model. The two name their proposer each their
+/// own way ([`who`] and [`Source::describe`]).
+pub fn proposed_by(i: &Investigation, actor: &str) -> bool {
+    let named = match i.source.as_str() {
+        "mcp" => i.proposer.strip_prefix("An assistant over the AI bridge (").and_then(|s| s.strip_suffix(')')).map(|c| if c == "client not named" { "an MCP client".to_string() } else { format!("{c} (MCP)") }),
+        "chat" => i.proposer.strip_prefix("The chat in Corelens (").and_then(|s| s.strip_suffix(')')).map(|pm| format!("Corelens chat ({pm})")),
+        _ => None,
+    };
+    named.as_deref() == Some(actor)
+}
+
 /// Withdraws a proposal whose call went away before a decision (the chat's
 /// Stop, or the chat leaving the project): nobody waits for it any more, it
 /// is recorded as withdrawn, and the window is told, so its dialog goes.
@@ -863,6 +876,22 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
 mod tests {
     use super::*;
 
+    /// An investigation and a change proposed by the same assistant are
+    /// known to be its, however each names it; another's are not.
+    #[test]
+    fn a_change_is_known_by_who_proposed_the_investigation() {
+        let sources = [Source::Mcp { client: Some("Example client".into()) }, Source::Mcp { client: None }, Source::Chat { provider: "ollama".into(), model: "m".into() }];
+        for s in &sources {
+            let mut i = inv(State::Approved, 0);
+            i.proposer = who(s);
+            i.source = s.kind().into();
+            for other in &sources {
+                assert_eq!(proposed_by(&i, &other.describe()), std::ptr::eq(s, other), "{} and {}", i.proposer, other.describe());
+            }
+            assert!(!proposed_by(&i, &Source::Operator.describe()) && !proposed_by(&i, &Source::Diagnose { run: "d1".into() }.describe()));
+        }
+    }
+
     /// A symptom longer than what is kept, with the vault's login across
     /// the place it is cut: cut first, its first part is no longer what the
     /// gate knows it by, and it is kept and shown.
@@ -915,7 +944,7 @@ mod tests {
     /// ones, each cut before its test module, and this file cut before its
     /// test-only fixture as well.
     fn shipped_sources() -> Vec<(String, String)> {
-        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs"];
+        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs", "phase6_tests.rs"];
         // Every file under these is compiled only into test builds.
         const TEST_DIRS: &[&str] = &["live_tests"];
         let mut out = Vec::new();
@@ -933,14 +962,12 @@ mod tests {
                 if !name.ends_with(".rs") || TEST_FILES.contains(&name.as_str()) {
                     continue;
                 }
-                // Read the same on every system: a Windows checkout may end
-                // lines with CR LF and writes paths with backslashes.
-                let text = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+                let text = crate::source_scan::read(&p);
                 let mut cut = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
                 if name == "investigations.rs" {
                     cut = cut.min(text.find("/// The id of the investigation the shared test fixture").unwrap());
                 }
-                out.push((p.to_string_lossy().replace('\\', "/"), text[..cut].to_string()));
+                out.push((crate::source_scan::path(&p), text[..cut].to_string()));
             }
         }
         out
@@ -952,7 +979,7 @@ mod tests {
     /// the engineer's own live session, both inside `propose`.
     #[test]
     fn nothing_shipped_treats_an_investigation_as_approved_but_the_engineer() {
-        let me = include_str!("investigations.rs");
+        let me = crate::source_scan::text(include_str!("investigations.rs"));
         for item in ["pub const TEST_ID", "pub fn seed_approved"] {
             let at = me.find(item).unwrap();
             let before = me[..at].trim_end();

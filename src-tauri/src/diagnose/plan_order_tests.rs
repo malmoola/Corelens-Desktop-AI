@@ -57,6 +57,8 @@ fn report(plan: Vec<PlanStep>) -> Report {
         seen_before: Vec::new(),
         specialists: Vec::new(),
         investigation: None,
+        asked: Vec::new(),
+        inside: None,
     }
 }
 

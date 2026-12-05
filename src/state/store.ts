@@ -1,16 +1,18 @@
 import { moveSession, nudgeSession } from '../lib/sshOrder';
+import { planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
+import { BASE_MINOR } from '../lib/gridScale';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
 import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
-import { EMPTY_WORKSPACES, type WorkspaceTree } from '../lib/workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, type WorkspaceTree } from '../lib/workspaces';
 import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -34,6 +36,7 @@ import {
   type CustomFieldDraft,
 } from '../lib/ipamMeta';
 import { tidyLayout as evenOutSpacing } from '../lib/tidyLayout';
+import { t } from '../i18n';
 import { readDockPlacements } from '../lib/dockPlacement';
 import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
@@ -226,7 +229,14 @@ export interface SshTab {
 
 /** A `.corelens` file as exported: the project's details, its document,
  *  and its sealed credentials when it was exported with them. */
-export type ProjectPackageFile = { meta: ProjectMeta; document: ProjectDocument; vault?: unknown };
+export type ProjectPackageFile = {
+  meta: ProjectMeta;
+  document: ProjectDocument;
+  vault?: unknown;
+  /** The workspace it was exported from, as `readStamp` reads it; absent
+   *  in a file from before workspaces. */
+  workspace?: unknown;
+};
 
 /** Reads a `.corelens` file's text, refusing what is not a project. */
 export function parseProjectPackage(text: string): ProjectPackageFile {
@@ -651,7 +661,9 @@ interface Store {
   stopKeepingShared: () => Promise<void>;
   /** Opens a project from the shared folder, bringing it onto this
    *  machine first when it is not here yet. */
-  openSharedProject: (entry: SharedEntry) => Promise<void>;
+  /** Opens a project listed in the shared folder; one not on this machine
+   *  yet is brought in, into the workspace the person chose. */
+  openSharedProject: (entry: SharedEntry, target?: ImportTarget) => Promise<void>;
   openProject: (id: string) => Promise<void>;
   closeProject: () => Promise<void>;
   /** `over`: the stamp of a stored copy this save may replace, when that
@@ -729,6 +741,22 @@ interface Store {
   pasteInPlace: () => number;
   /** Whether there is anything to paste. */
   canPaste: () => boolean;
+  /** Resizes several shapes at once about their centres, as one undo step.
+   *  Locked shapes are left as they are and counted. */
+  resizeNodes: (ids: string[], op: ResizeOp) => { changed: number; skipped: number };
+  /** One text change — face, size, colour, bold, italic, alignment,
+   *  background — to several shapes, as one undo step; the same field of
+   *  the same shapes changed again without a pause is the same step, so a
+   *  colour dragged across its picker is one. Returns how many changed. */
+  styleNodesText: (ids: string[], patch: TextPatch) => number;
+  /** How a shape looks, taken by Copy style; kept until the next copy and
+   *  never saved. */
+  copiedStyle: StyleSample | null;
+  /** Takes the look of one shape. Returns whether there was one to take. */
+  copyStyle: (id: string) => boolean;
+  /** Puts the copied look on several shapes, its size too when asked, as
+   *  one undo step. Locked shapes keep their size and are counted. */
+  pasteStyle: (ids: string[], withSize: boolean) => { changed: number; skipped: number };
   selectAll: (only?: ReadonlySet<string>) => void;
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
@@ -1104,6 +1132,10 @@ interface Store {
     ids: string[],
     change: (data: DeviceNodeData & NoteNodeData) => Partial<DeviceNodeData & NoteNodeData>,
     label?: string,
+    /** When given, repeated changes with the same key in quick succession
+     *  are one step, as typing in one field is: a colour dragged across
+     *  its picker sends a change for every colour it passes. */
+    burst?: string,
   ) => void;
   updateEdgeData: (id: string, patch: Partial<LinkData>) => void;
   /** Moves one end of a link to another device, as one undoable step.
@@ -1565,25 +1597,44 @@ function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullabl
   });
 }
 
-/** The shared copy of a kept project, read as this project and no other. */
-async function readSharedCopy(id: string): Promise<ProjectPackage> {
-  const shared = JSON.parse(await ipc.readKeptProject(id)) as Partial<ProjectPackage>;
+/**
+ * The shared copy of a kept project, read as this project and no other,
+ * and what reading it made stricter in the project's workspace here, to
+ * be said: the copy's content lands in that workspace whichever copy is
+ * kept as the project, so the backend first makes it at least as strict
+ * as the one the copy was kept from.
+ */
+async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null; workspaceId: string }> {
+  const { text, placed } = await ipc.readKeptProject(id);
+  const to = get().workspaceTree.workspaces.find((w) => w.id === placed.workspaceId)?.name ?? placed.workspaceId;
+  const said = [placed.madeLocalOnly ? t('shared.copy.madeLocalOnly', { to }) : null, placed.keptAssistantsOut ? t('shared.copy.keptAssistantsOut', { to }) : null].filter(Boolean);
+  const stricter = said.length ? said.join(' ') : null;
+  const shared = JSON.parse(text) as Partial<ProjectPackage>;
   if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
-  return { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document };
+  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter, workspaceId: placed.workspaceId };
 }
+
+/** Two notices as one status line. */
+const andThen = (first: string | null, then: string | null): string | null => (first && then ? `${first} ${then}` : (first ?? then));
 
 /**
  * Keeps a copy that is not going to be the open one as a project of its
  * own, on this machine only, and gives back the name it was kept under.
  * Whichever of two copies is chosen, the work in the other is still there.
+ *
+ * `workspaceId` is the project's workspace as the backend gave it, where
+ * it did: a shared copy's content goes into the workspace the backend made
+ * at least as strict as the copy, never into one guessed from the page's
+ * cached list, which can be stale or, failed to load, empty (and so
+ * Unassigned).
  */
-async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window'): Promise<string> {
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
   if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
   // Beside the project it is a copy of, in its workspace and its folder.
-  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, get().workspaceTree.placement[pkg.meta.id] ?? null);
+  await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, workspaceId ?? get().workspaceTree.placement[pkg.meta.id] ?? null);
   const folder = get().folderTree.placement[pkg.meta.id];
   if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
   return meta.name;
@@ -1855,6 +1906,23 @@ function dropPendingSamples(): void {
   sampleTimer = null;
 }
 
+/** Shapes put back on the open page in place of those with their ids, as
+ *  one step to undo. Every other shape keeps the object it was, so the
+ *  canvas draws again only what changed. Nothing changed is no step. With
+ *  `burst`, a change with the same key straight after the last one joins
+ *  its step, as typing in one field does. */
+function replaceNodesAsOneStep(changed: TopoNode[], label: string, burst?: string): void {
+  if (changed.length === 0) return;
+  const st = useStore.getState();
+  if (burst) st.commitEdit(burst);
+  else st.commit(label);
+  const byId = new Map(changed.map((n) => [n.id, n]));
+  useStore.setState((s) => ({
+    doc: withPage(s.doc, { nodes: activePage(s.doc).nodes.map((n) => byId.get(n.id) ?? n) }),
+    dirty: true,
+  }));
+}
+
 export const useStore = create<Store>((set, get) => ({
   projects: [],
   folderTree: EMPTY_TREE,
@@ -2108,9 +2176,14 @@ export const useStore = create<Store>((set, get) => ({
       let notice = choice.notice;
       const theirsAt = status?.updatedAt ?? null;
       let shared: ProjectPackage | null = null;
+      // What reading the shared copy made stricter here, said whichever
+      // copy opens.
+      let stricter: string | null = null;
+      // The project's workspace, as the backend gave it with the copy.
+      let sharedWs: string | undefined;
       if (choice.use !== 'local') {
         try {
-          shared = await readSharedCopy(id);
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, id));
         } catch (err) {
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
@@ -2135,16 +2208,17 @@ export const useStore = create<Store>((set, get) => ({
         const by = status?.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
         const answer = await askWhichCopy(set, { id, name: local.meta.name, localAt: local.meta.updatedAt, sharedAt: theirsAt ?? shared.meta.updatedAt, by });
         if (answer === 'shared') {
-          const aside = await keepAside(get, local, 'local');
+          const aside = await keepAside(get, local, 'local', sharedWs);
           await takeShared(shared);
           notice = `Opened the shared copy. This computer's copy is now the project “${aside}”.`;
         } else {
-          const aside = await keepAside(get, shared, 'shared');
+          const aside = await keepAside(get, shared, 'shared', sharedWs);
           keptSeenAt = theirsAt;
           writeFolder = true;
           notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
         }
       }
+      notice = andThen(notice, stricter);
       if (notice) set({ statusMessage: notice });
     }
     storedAt = { id, at: pkg.meta.updatedAt };
@@ -2459,8 +2533,10 @@ export const useStore = create<Store>((set, get) => ({
         keptSeenAt = status.updatedAt;
       } else {
         let shared: ProjectPackage;
+        let stricter: string | null;
+        let sharedWs: string;
         try {
-          shared = await readSharedCopy(meta.id);
+          ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, meta.id));
         } catch (err) {
           await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
@@ -2471,18 +2547,18 @@ export const useStore = create<Store>((set, get) => ({
         if (answer === 'shared') {
           // What is open here is kept as a project of its own, and the
           // folder's copy becomes this project.
-          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local');
+          const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local', sharedWs);
           await ipc.saveProject(shared);
           await ipc.noteKeptSeen(meta.id, status.updatedAt).catch(() => undefined);
           clearRecovery(meta.id);
           set({ dirty: false });
           await get().openProject(meta.id);
-          set({ statusMessage: `Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.` });
+          set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, stricter) });
           return dir;
         }
-        const aside = await keepAside(get, shared, 'shared');
+        const aside = await keepAside(get, shared, 'shared', sharedWs);
         keptSeenAt = status.updatedAt;
-        set({ statusMessage: `Kept in the shared folder. The copy that was there is now the project “${aside}”.` });
+        set({ statusMessage: andThen(`Kept in the shared folder. The copy that was there is now the project “${aside}”.`, stricter) });
       }
     }
     // Written now, whether or not anything has changed, so the folder
@@ -2503,17 +2579,21 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ settings: { ...s.settings, projectFolder: null }, sharedNotice: null }));
   },
 
-  async openSharedProject(entry) {
+  async openSharedProject(entry, target) {
     if (get().projects.some((p) => p.id === entry.id)) {
       await get().openProject(entry.id);
       return;
     }
-    // Not on this machine yet: the shared copy is saved here under its
-    // own id, and the folder remembered as the project's, before it opens.
-    const text = await ipc.adoptSharedProject(entry.folder);
+    // Not on this machine yet: it joins no workspace until the person
+    // has chosen one.
+    if (!target) throw new Error('Choose the workspace this project joins first.');
+    // The shared copy is saved here under its own id, in the workspace
+    // chosen, and the folder remembered as the project's, before it opens.
+    const { text, placed } = await ipc.adoptSharedProject(entry.folder, target);
+    privacyChanged();
     const pkg = JSON.parse(text) as Partial<ProjectPackage>;
     if (!pkg?.meta?.id || !pkg.meta.name || !pkg.document) throw new Error(`${entry.folder} does not hold a Corelens project.`);
-    await ipc.saveProject({ meta: pkg.meta, documentVersion: pkg.documentVersion ?? 1, document: pkg.document });
+    await ipc.saveProject({ meta: pkg.meta, documentVersion: pkg.documentVersion ?? 1, document: pkg.document }, null, placed.workspaceId);
     await get().refreshProjects();
     await get().openProject(pkg.meta.id);
   },
@@ -4580,6 +4660,49 @@ export const useStore = create<Store>((set, get) => ({
     return clipboard.nodes.length;
   },
 
+  copiedStyle: null,
+
+  resizeNodes(ids, op) {
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const mode = page.canvas.nodeStyle ?? 'glyph';
+    // The grid at 100 %, whose lines every finer grid also draws.
+    const grid = get().doc.gridSnap ? BASE_MINOR : undefined;
+    const { changed, skipped } = planResize(page.nodes.filter((n) => wanted.has(n.id)), op, mode, grid);
+    replaceNodesAsOneStep(changed, 'Resize');
+    return { changed: changed.length, skipped };
+  },
+
+  styleNodesText(ids, patch) {
+    const wanted = new Set(ids);
+    const changed = planText(activePage(get().doc).nodes.filter((n) => wanted.has(n.id)), patch);
+    // Keyed on the shapes and the fields: dragging one colour is one step,
+    // a different field or a different selection is a step of its own.
+    const burst = `text:${[...wanted].sort().join(',')}:${Object.keys(patch).sort().join(',')}`;
+    replaceNodesAsOneStep(changed, 'Text style', burst);
+    return changed.length;
+  },
+
+  copyStyle(id) {
+    const node = activePage(get().doc).nodes.find((n) => n.id === id);
+    const sample = node ? sampleStyle(node) : null;
+    if (!sample) return false;
+    set({ copiedStyle: sample });
+    return true;
+  },
+
+  pasteStyle(ids, withSize) {
+    const sample = get().copiedStyle;
+    if (!sample) return { changed: 0, skipped: 0 };
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const mode = page.canvas.nodeStyle ?? 'glyph';
+    const grid = get().doc.gridSnap ? BASE_MINOR : undefined;
+    const { changed, skipped } = planPasteStyle(page.nodes.filter((n) => wanted.has(n.id)), sample, withSize, mode, grid);
+    replaceNodesAsOneStep(changed, 'Paste style');
+    return { changed: changed.length, skipped };
+  },
+
   canPaste() {
     return Boolean(copiedAt && copiedAt.nodes.length > 0);
   },
@@ -4865,10 +4988,11 @@ export const useStore = create<Store>((set, get) => ({
     }));
   },
 
-  mapManyNodeData(ids, change, label) {
+  mapManyNodeData(ids, change, label, burst) {
     if (ids.length === 0) return;
     const wanted = new Set(ids);
-    get().commit(label ?? 'Edit devices');
+    if (burst) get().commitEdit(`${burst}:${[...wanted].sort().join(',')}`);
+    else get().commit(label ?? 'Edit devices');
     set((s) => ({
       doc: withPage(s.doc, {
         nodes: activePage(s.doc).nodes.map((n) =>

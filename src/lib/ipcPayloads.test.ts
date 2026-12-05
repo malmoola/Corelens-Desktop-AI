@@ -1,8 +1,9 @@
-import { readFileSync, writeFileSync } from 'fs';
+import { writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
 import { backupCheck, backupInput, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
+import { readText } from './sourceText.fixture';
 
 // Every field set, and one field the backend does not declare on each object,
 // which the builders must drop. Obviously fake secrets.
@@ -61,11 +62,12 @@ const payloads: Record<string, unknown> = {
     pages: [{ name: 'Core', width: 1584, height: 1224, ...extra,
       shapes: [{ id: 'a', name: 'CORE-SW1', x: 0, y: 0, width: 76, height: 76, deviceType: 'core-switch', caption: ['192.0.2.10'], fill: '#ffffff', line: '#0e7490',
         data: [{ label: 'Serial', value: 'FOC0000X0AA', ...extra }], icon: [15, 4, 46, 46], outline: false, ...extra },
-      { id: 'b', name: 'EDGE-FW1', x: 300, y: 0, width: 160, height: 60, deviceType: 'firewall', icon: [10, 15, 30, 30], outline: true, image: 'image-1', ...extra }],
+      { id: 'b', name: 'EDGE-FW1', x: 300, y: 0, width: 160, height: 60, deviceType: 'firewall', icon: [10, 15, 30, 30], outline: true, image: 'image-1', font: { face: 'Times New Roman', size: 14, bold: true, italic: true, color: '#112233', ...extra }, ...extra }],
       links: [{ from: 'a', to: 'a', label: 'Gi0/1', points: [[10, 20]], sourcePort: 'Gi0/1', targetPort: 'Gi0/2', sourcePoint: [38, 0], targetPoint: [38, 76],
-        route: 'step', color: '#0070c0', weight: 2, pattern: 'dashed', arrows: 'forward', double: true, data: [{ label: 'Kind', value: 'cable', ...extra }], ...extra }],
+        route: 'step', color: '#0070c0', weight: 2, pattern: 'dashed', arrows: 'forward', double: true, data: [{ label: 'Kind', value: 'cable', ...extra }],
+        labelFont: { face: 'Arial', size: 12, ...extra }, portFont: { face: 'Consolas', bold: true, ...extra }, ...extra }],
       zones: [{ name: 'Server room', x: -20, y: -20, width: 400, height: 300, fill: '#f2f2f2', line: '#7f7f7f', ...extra }],
-      notes: [{ text: 'Change window', x: 200, y: 200, width: 160, height: 60, ...extra }] }],
+      notes: [{ text: 'Change window', x: 200, y: 200, width: 160, height: 60, font: { face: 'Consolas', size: 13, ...extra }, ...extra }] }],
   }),
 };
 
@@ -77,7 +79,7 @@ describe('what the backend is sent', () => {
       const json = `${JSON.stringify(payload, null, 2)}\n`;
       if (process.env.UPDATE_IPC_FIXTURES) writeFileSync(fixture(name), json);
       expect(json).not.toContain('injected');
-      expect(json).toBe(readFileSync(fixture(name), 'utf8'));
+      expect(json).toBe(readText(fixture(name)));
     });
   }
 

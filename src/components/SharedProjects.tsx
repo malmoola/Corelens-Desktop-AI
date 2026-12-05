@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 
 import { useStore } from '../state/store';
-import { isDesktop } from '../lib/ipc';
+import { isDesktop, type SharedEntry } from '../lib/ipc';
 import { heldBy } from '../lib/sharedProjects';
 import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { readStamp } from '../lib/workspaces';
+import { ImportWorkspaceDialog } from './Workspaces';
 
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -23,6 +25,9 @@ export function SharedProjectsSection() {
   const projects = useStore((s) => s.projects);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // A project not on this machine yet, waiting for the person to choose
+  // the workspace it joins.
+  const [asking, setAsking] = useState<SharedEntry | null>(null);
   useEffect(() => {
     void useStore.getState().refreshSharedProjects();
   }, [folder]);
@@ -83,7 +88,14 @@ export function SharedProjectsSection() {
                   {held && <span className="cv-help cv-shared-held" data-region="shared-held">{held}</span>}
                 </span>
                 <button type="button" className="cv-btn cv-btn-small" disabled={busy !== null}
-                  onClick={() => act(e.id, () => useStore.getState().openSharedProject(e))}>
+                  onClick={() => {
+                    if (here) {
+                      act(e.id, () => useStore.getState().openSharedProject(e));
+                      return;
+                    }
+                    setProblem(null);
+                    setAsking(e);
+                  }}>
                   {here ? t('shared.open') : t('shared.openFromFolder')}
                 </button>
               </li>
@@ -92,6 +104,14 @@ export function SharedProjectsSection() {
         </ul>
       )}
       {problem && <p className="cv-error" data-region="shared-problem">{problem}</p>}
+      {asking && (
+        <ImportWorkspaceDialog projectName={asking.name} stamp={readStamp(asking.workspace)}
+          onCancel={() => setAsking(null)}
+          bring={async (target) => {
+            await useStore.getState().openSharedProject(asking, target);
+            setAsking(null);
+          }} />
+      )}
     </section>
   );
 }

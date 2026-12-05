@@ -508,6 +508,8 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         seen_before: Vec::new(),
         specialists: Vec::new(),
         investigation: None,
+        asked: model::Asked::of(run.devices),
+        inside: None,
     };
     // What the symptom's playbook considered, and what became of each: ruled
     // out only where its check passed on every device reached that could

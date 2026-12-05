@@ -750,7 +750,11 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       if (!loaded) return;
       const pkg = { ...loaded, document: scopeOf(migrateDocument(loaded.document).doc) };
       const project = vendorSafe ? { ...pkg, document: vendorSafeDocument(pkg.document) } : pkg;
-      const { json, yaml } = projectFolderFiles(project as unknown as Record<string, unknown>);
+      // The workspace it is in travels by name with its two switches, so
+      // wherever it is brought in it is offered that workspace again and
+      // never lands less private than it was.
+      const stamp = await ipc.projectWorkspaceStamp(meta.id);
+      const { json, yaml } = projectFolderFiles({ ...project, ...(stamp ? { workspace: stamp } : {}) } as unknown as Record<string, unknown>);
       // The folder is a token a dialog (or the chosen export folder) gave.
       const target = await ipc.pickExportFolder(folder);
       if (!target) return;
@@ -782,9 +786,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // A vendor-safe package holds no imported artwork on any page.
     const project = vendorSafe ? { ...pkg, document: vendorSafeDocument(pkg.document) } : pkg;
     const wanted = [...credentialsUsedBy(project.document as ProjectDocument)];
+    // The workspace's name and its two switches, and nothing else of it.
+    const stamp = await ipc.projectWorkspaceStamp(meta.id);
+    const stamped = stamp ? { ...project, workspace: stamp } : project;
     const payload = withCredentials
-      ? { ...project, vault: await ipc.exportVault(wanted) }
-      : project;
+      ? { ...stamped, vault: await ipc.exportVault(wanted) }
+      : stamped;
     if (withCredentials) {
       useStore.getState().setStatusMessage(
         wanted.length
