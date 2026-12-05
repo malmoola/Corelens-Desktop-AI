@@ -185,3 +185,88 @@ describe('the layered (ELK) layout', () => {
     expect(started).toBe(false);
   });
 });
+
+const zone = (id: string, x: number, y: number, width: number, height: number, over: Record<string, unknown> = {}) =>
+  ({ id, type: 'device', position: { x, y }, width, height, data: { label: id, deviceType: 'zone', tags: [], addresses: [], ...over } }) as never;
+
+/** The sections each device stands in, by where its middle is: what moves
+ *  with a section when it is dragged. */
+function standing(): Record<string, string[]> {
+  const all = nodes();
+  const zones = all.filter((n) => (n.data as { deviceType?: string }).deviceType === 'zone');
+  const out: Record<string, string[]> = {};
+  for (const n of all) {
+    if (zones.includes(n)) continue;
+    const cx = n.position.x + (n.width ?? 76) / 2;
+    const cy = n.position.y + (n.height ?? 76) / 2;
+    out[n.id] = zones
+      .filter((z) => cx >= z.position.x && cx <= z.position.x + z.width! && cy >= z.position.y && cy <= z.position.y + z.height!)
+      .map((z) => z.id)
+      .sort();
+  }
+  return out;
+}
+const overlap = (a: { position: { x: number; y: number }; width?: number; height?: number }, b: typeof a) =>
+  a.position.x < b.position.x + (b.width ?? 76) && b.position.x < a.position.x + (a.width ?? 76) &&
+  a.position.y < b.position.y + (b.height ?? 76) && b.position.y < a.position.y + (a.height ?? 76);
+
+describe('the layered (ELK) layout and what stays put', () => {
+  it('places nothing inside a locked section, so nothing joins it', async () => {
+    page(
+      [
+        zone('dmz', 0, 0, 1400, 900, { locked: true }),
+        dev('fw', 40, 40, 'firewall'),
+        dev('c1', 2000, 0, 'core-switch'),
+        dev('c2', 2200, 0, 'core-switch'),
+        ...Array.from({ length: 6 }, (_, i) => dev(`a${i}`, 2000 + i * 120, 400, 'access-switch')),
+      ],
+      [
+        link('f1', 'fw', 'c1'), link('f2', 'fw', 'c2'),
+        ...Array.from({ length: 6 }, (_, i) => [link(`x${i}`, 'c1', `a${i}`), link(`y${i}`, 'c2', `a${i}`)]).flat(),
+      ],
+    );
+    const before = standing();
+    const r = await useStore.getState().elkLayout();
+    expect(r.outcome).toBe('done');
+    expect(r.moved).toBeGreaterThan(0);
+    expect(where().fw).toEqual({ x: 40, y: 40 });
+    expect(standing()).toEqual(before);
+  });
+
+  it('keeps each section whole and apart from the others whatever a kept device is in the way of', async () => {
+    const failures: string[] = [];
+    for (let px = -600; px <= 1400; px += 200) {
+      for (const py of [-200, 0, 150, 300, 450]) {
+        page(
+          [
+            dev('core', 0, 0, 'core-switch', { locked: true }),
+            dev('core2', 200, 0, 'core-switch'),
+            zone('A', 0, 300, 500, 200),
+            dev('a1', 40, 340, 'access-switch'),
+            dev('a2', 180, 340, 'access-switch'),
+            dev('a3', 320, 340, 'access-switch'),
+            zone('B', 600, 300, 400, 200),
+            dev('b1', 640, 340, 'access-switch'),
+            dev('b2', 800, 340, 'access-switch'),
+            dev('p', px, py, 'access-switch', { placedBy: 'hand' }),
+          ],
+          ['a1', 'a2', 'a3', 'b1', 'b2', 'p'].flatMap((d) => [link(`x${d}`, 'core', d), link(`y${d}`, 'core2', d)]),
+        );
+        const before = standing();
+        const r = await useStore.getState().elkLayout();
+        if (r.outcome !== 'done') {
+          failures.push(`p at ${px},${py}: ${r.outcome}`);
+          continue;
+        }
+        const after = standing();
+        for (const id of Object.keys(before)) {
+          if (JSON.stringify(after[id]) !== JSON.stringify(before[id])) failures.push(`p at ${px},${py}: ${id} stood in ${before[id]} and now in ${after[id]}`);
+        }
+        const [a, b] = ['A', 'B'].map((id) => nodes().find((n) => n.id === id)!);
+        if (overlap(a!, b!)) failures.push(`p at ${px},${py}: sections overlap`);
+        expect(where().p).toEqual({ x: px, y: py });
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+});

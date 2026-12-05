@@ -38,9 +38,18 @@
  *   arrangement, are not moved. ELK cannot hold a node at a fixed place in
  *   a layered drawing, so they take part in the layout like any device and
  *   the result is then shifted so that the best-connected of them lands
- *   exactly where it is; anything the result would put over a device that
- *   stays is moved along its row. A section that is locked is not a box
- *   for ELK, and what stands in it stays with it.
+ *   exactly where it is.
+ * - **A locked section** is one node for ELK, as large as the section and
+ *   linked wherever what stands in it is linked, so the arrangement leaves
+ *   room for it; it and everything in it stay exactly where they are.
+ * - **What the result is placed round**: a device or locked section that
+ *   stays, a section that is not a box (one that holds nothing being laid
+ *   out), and whatever the caller names (the devices left out of a
+ *   selection). The arrangement is moved into place in whole pieces, each
+ *   device or section box at the top of ELK's drawing with all it holds, so
+ *   a section is never pulled apart and two never come to overlap: a piece
+ *   that would land on any of those moves along its row, and pushes the
+ *   rest of its row with it.
  *
  * The graph is built in a fixed order (sorted ids) with a fixed random
  * seed, so the same diagram laid out twice lands the same way twice.
@@ -98,12 +107,27 @@ export interface ElkSection {
   width: number;
   height: number;
   locked?: boolean;
+  /** Also holds devices that are not being laid out (a selection took only
+   *  some of what stands in it): not a box, not in the way, and left as it
+   *  is, so the devices of it that are laid out move without it. */
+  partial?: boolean;
+}
+
+/** A rectangle on the page. */
+export interface ElkRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface ElkLayoutInput {
   devices: ElkDevice[];
   links: ElkLink[];
   sections?: ElkSection[];
+  /** Things on the page that are not being laid out and that nothing may
+   *  be put on: the devices a selection left out. */
+  obstacles?: ElkRect[];
   /** Where the top-left of the arrangement goes when nothing stays put. */
   origin: { x: number; y: number };
 }
@@ -124,10 +148,23 @@ export interface ElkGraphNode {
 /** What was decided while building the graph, needed to read it back. */
 export interface ElkPlan {
   tiers: Map<string, number>;
+  /** The tier of each node in ELK's graph that is not a box: a device's
+   *  own, a locked section's the highest of what it holds. */
+  nodeTiers: Map<string, number>;
   tierCount: number;
   /** Devices that stay where they are: locked, pinned, or in a locked
    *  section. */
   kept: Set<string>;
+  /** The graph nodes that stay where they are, and where that is: each kept
+   *  device outside a locked section, and each locked section that holds
+   *  something, as one node. */
+  fixed: Map<string, ElkRect>;
+  /** The node standing for a device in ELK's graph, where it is not the
+   *  device itself (one in a locked section). */
+  nodeOf: Map<string, string>;
+  /** Sections that are not boxes and not fixed nodes, which the
+   *  arrangement is placed round. */
+  obstacles: ElkRect[];
   /** The container each graph node sits in (`root` at the top). */
   parentOf: Map<string, string>;
   /** Section ids given to ELK as boxes. */
@@ -142,6 +179,8 @@ export interface ElkPlan {
 
 const ROOT = 'root';
 const siteBox = (name: string) => `site:${name}`;
+const lockNode = (id: string) => `lock:${id}`;
+const area = (s: ElkRect) => s.width * s.height;
 
 /** Whether a point lies inside a section's box. */
 const inside = (s: ElkSection, x: number, y: number) =>
@@ -192,20 +231,41 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
   // --- sections and sites ---------------------------------------------------
   const allSections = [...(input.sections ?? [])].sort((a, b) => (a.id < b.id ? -1 : 1));
   const lockedSections = allSections.filter((s) => s.locked);
-  const openSections = allSections.filter((s) => !s.locked);
+  const openSections = allSections.filter((s) => !s.locked && !s.partial);
   const centre = (d: ElkDevice) => ({ x: d.x + d.width / 2, y: d.y + d.height / 2 });
 
+  // A device in a locked section is held by the outermost one, which stands
+  // for it in ELK's graph.
+  const nodeOf = new Map<string, string>();
+  const locks = new Map<string, ElkSection>();
   const kept = new Set<string>();
   for (const d of devices) {
     const c = centre(d);
-    if (d.locked || d.pinned || lockedSections.some((s) => inside(s, c.x, c.y))) kept.add(d.id);
+    const lock = lockedSections
+      .filter((s) => inside(s, c.x, c.y))
+      .sort((a, b) => area(b) - area(a) || (a.id < b.id ? -1 : 1))[0];
+    if (lock) {
+      nodeOf.set(d.id, lockNode(lock.id));
+      locks.set(lockNode(lock.id), lock);
+    }
+    if (d.locked || d.pinned || lock) kept.add(d.id);
   }
+  const free = devices.filter((d) => !nodeOf.has(d.id));
+  const lockIds = [...locks.keys()].sort();
+  /** What ELK's graph holds: the devices outside locked sections, and one
+   *  node for each locked section that holds any. */
+  const members: { id: string; x: number; y: number }[] = [
+    ...free.map((d) => ({ id: d.id, ...centre(d) })),
+    ...lockIds.map((id) => {
+      const s = locks.get(id)!;
+      return { id, x: s.x + s.width / 2, y: s.y + s.height / 2 };
+    }),
+  ];
 
   const parentOf = new Map<string, string>();
-  for (const d of devices) {
-    const c = centre(d);
-    const holder = smallestHolding(openSections, c.x, c.y);
-    if (holder) parentOf.set(d.id, holder.id);
+  for (const m of members) {
+    const holder = smallestHolding(openSections, m.x, m.y);
+    if (holder) parentOf.set(m.id, holder.id);
   }
   // Only sections holding something are boxes; a section's own parent is the
   // smallest larger section its middle is in.
@@ -222,8 +282,8 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
     );
     if (holder) parentOf.set(s.id, holder.id);
   }
-  for (const d of devices) {
-    const p = parentOf.get(d.id);
+  for (const m of members) {
+    const p = parentOf.get(m.id);
     if (p) markUp(p);
   }
   const sections = openSections.filter((s) => holding.has(s.id));
@@ -231,10 +291,18 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
 
   // Sites: only for devices standing in no section, and only when there are
   // two or more, since one box round everything says nothing.
-  const siteNames = [...new Set(devices.filter((d) => !parentOf.has(d.id) && d.site?.trim()).map((d) => d.site!.trim()))].sort();
+  const siteNames = [...new Set(free.filter((d) => !parentOf.has(d.id) && d.site?.trim()).map((d) => d.site!.trim()))].sort();
   const sites = siteNames.length >= 2 ? siteNames : [];
   if (sites.length) {
-    for (const d of devices) if (!parentOf.has(d.id) && d.site?.trim()) parentOf.set(d.id, siteBox(d.site.trim()));
+    for (const d of free) if (!parentOf.has(d.id) && d.site?.trim()) parentOf.set(d.id, siteBox(d.site.trim()));
+  }
+
+  // A locked section stands at the highest tier of what it holds.
+  const tierOf = new Map<string, number>();
+  for (const d of devices) {
+    const t = tiers.get(d.id) ?? 0;
+    const n = nodeOf.get(d.id) ?? d.id;
+    tierOf.set(n, Math.min(tierOf.get(n) ?? Infinity, t));
   }
 
   // --- the padding a section keeps: the room it had round its devices ------
@@ -264,9 +332,9 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
   // The highest tier inside each container, which is the row a box starts
   // in within its own parent, and the row its children count from.
   const topTier = new Map<string, number>();
-  for (const d of devices) {
-    const t = tiers.get(d.id) ?? 0;
-    for (let at = parentOf.get(d.id); at; at = parentOf.get(at)) topTier.set(at, Math.min(topTier.get(at) ?? Infinity, t));
+  for (const m of members) {
+    const t = tierOf.get(m.id) ?? 0;
+    for (let at = parentOf.get(m.id); at; at = parentOf.get(at)) topTier.set(at, Math.min(topTier.get(at) ?? Infinity, t));
   }
   const rowIn = (id: string, ownTier: number) => {
     const p = parentOf.get(id);
@@ -285,16 +353,29 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
     if (!mine.has(label)) mine.set(label, side);
     return `${device}::${label}`;
   };
+  // A link to a device in a locked section is a link to the section's node,
+  // without the port, and one inside a locked section is not ELK's concern.
   const pairs = new Map<string, ElkLink>();
   for (const l of links) {
-    const key = l.source < l.target ? `${l.source}|${l.target}` : `${l.target}|${l.source}`;
-    if (!pairs.has(key)) pairs.set(key, l);
+    const source = nodeOf.get(l.source) ?? l.source;
+    const target = nodeOf.get(l.target) ?? l.target;
+    if (source === target) continue;
+    const key = source < target ? `${source}|${target}` : `${target}|${source}`;
+    if (!pairs.has(key)) {
+      pairs.set(key, {
+        ...l,
+        source,
+        target,
+        sourcePort: source === l.source ? l.sourcePort : undefined,
+        targetPort: target === l.target ? l.targetPort : undefined,
+      });
+    }
   }
   let sideways = 0;
   const edges: { id: string; sources: string[]; targets: string[] }[] = [];
   for (const [key, l] of [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    const ts = tiers.get(l.source) ?? 0;
-    const tt = tiers.get(l.target) ?? 0;
+    const ts = tierOf.get(l.source) ?? 0;
+    const tt = tierOf.get(l.target) ?? 0;
     if (ts === tt) {
       sideways += 1;
       continue;
@@ -308,7 +389,17 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
   }
 
   // --- the nodes ------------------------------------------------------------
-  for (const d of devices) {
+  for (const s of lockIds) {
+    const box = locks.get(s)!;
+    containers.get(parentOf.get(s) ?? ROOT)!.children!.push({
+      id: s,
+      width: box.width,
+      height: box.height,
+      x: 0,
+      y: rowIn(s, tierOf.get(s) ?? 0) * ROW_PITCH,
+    });
+  }
+  for (const d of free) {
     const t = tiers.get(d.id) ?? 0;
     const mine = ports.get(d.id);
     const node: ElkGraphNode = {
@@ -337,9 +428,20 @@ export function buildElkGraph(input: ElkLayoutInput): { graph: ElkGraphNode; pla
   const root = containers.get(ROOT)!;
   root.edges = edges;
 
+  const fixed = new Map<string, ElkRect>();
+  for (const d of free) if (kept.has(d.id)) fixed.set(d.id, { x: d.x, y: d.y, width: d.width, height: d.height });
+  for (const id of lockIds) {
+    const s = locks.get(id)!;
+    fixed.set(id, { x: s.x, y: s.y, width: s.width, height: s.height });
+  }
+  const boxes = new Set(sections.map((s) => s.id));
+  const obstacles = allSections
+    .filter((s) => !s.partial && !boxes.has(s.id) && !locks.has(lockNode(s.id)))
+    .map((s) => ({ x: s.x, y: s.y, width: s.width, height: s.height }));
+
   return {
     graph: root,
-    plan: { tiers, tierCount, kept, parentOf, sections: sections.map((s) => s.id), sites, edges: edges.length, sideways },
+    plan: { tiers, nodeTiers: tierOf, tierCount, kept, fixed, nodeOf, obstacles, parentOf, sections: sections.map((s) => s.id), sites, edges: edges.length, sideways },
   };
 }
 
@@ -375,7 +477,7 @@ function lineUpRows(result: ElkGraphNode, plan: ElkPlan): void {
       for (const c of n.children) best = Math.min(best, rowOf(c));
       return best;
     }
-    return plan.tiers.get(n.id) ?? 0;
+    return plan.nodeTiers.get(n.id) ?? 0;
   };
   const walk = (n: ElkGraphNode) => {
     const rows = new Map<number, ElkGraphNode[]>();
@@ -398,7 +500,8 @@ export interface ElkPlacement {
   tiers: number;
   locked: number;
   pinned: number;
-  /** The device the arrangement was anchored on, when something stayed. */
+  /** What the arrangement was anchored on, when something stayed: a
+   *  device's id, or `lock:` and a locked section's. */
   anchor?: string;
 }
 
@@ -412,56 +515,91 @@ export function placeFromElk(result: ElkGraphNode, plan: ElkPlan, input: ElkLayo
   lineUpRows(result, plan);
   const at = absolute(result);
 
-  // Moved into place: on the device that stays and has the most links when
-  // anything stays, otherwise with the arrangement's top-left at the origin.
-  let dx: number;
-  let dy: number;
-  let anchor: string | undefined;
-  if (plan.kept.size) {
-    const degree = new Map<string, number>();
-    for (const l of input.links) {
-      degree.set(l.source, (degree.get(l.source) ?? 0) + 1);
-      degree.set(l.target, (degree.get(l.target) ?? 0) + 1);
+  // How many links each graph node has, for choosing what to anchor on.
+  const degree = new Map<string, number>();
+  for (const l of input.links) {
+    for (const end of [l.source, l.target]) {
+      const n = plan.nodeOf.get(end) ?? end;
+      degree.set(n, (degree.get(n) ?? 0) + 1);
     }
-    anchor = [...plan.kept].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0) || (a < b ? -1 : 1))[0]!;
-    const d = devices.get(anchor)!;
-    const p = at.get(anchor)!;
-    dx = d.x - p.x;
-    dy = d.y - p.y;
+  }
+  const best = (ids: Iterable<string>) =>
+    [...ids].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0) || (a < b ? -1 : 1))[0];
+  const shiftOnto = (id: string) => {
+    const real = plan.fixed.get(id)!;
+    const p = at.get(id)!;
+    return { dx: real.x - p.x, dy: real.y - p.y };
+  };
+
+  // Moved into place: on what stays and has the most links when anything
+  // stays, otherwise with the arrangement's top-left at the origin.
+  const anchor = plan.fixed.size ? best(plan.fixed.keys()) : undefined;
+  let shift: { dx: number; dy: number };
+  if (anchor) {
+    shift = shiftOnto(anchor);
   } else {
     let left = Infinity, top = Infinity;
     for (const c of result.children ?? []) {
       left = Math.min(left, c.x ?? 0);
       top = Math.min(top, c.y ?? 0);
     }
-    dx = input.origin.x - (Number.isFinite(left) ? left : 0);
-    dy = input.origin.y - (Number.isFinite(top) ? top : 0);
+    shift = { dx: input.origin.x - (Number.isFinite(left) ? left : 0), dy: input.origin.y - (Number.isFinite(top) ? top : 0) };
   }
 
-  const moved = new Map<string, { x: number; y: number }>();
-  const order = [...devices.values()]
-    .filter((d) => !plan.kept.has(d.id) && at.has(d.id))
-    .map((d) => ({ d, x: Math.round(at.get(d.id)!.x + dx), y: Math.round(at.get(d.id)!.y + dy) }))
-    .sort((a, b) => a.y - b.y || a.x - b.x || (a.d.id < b.d.id ? -1 : 1));
+  // The pieces: each node at the top of ELK's drawing, with everything it
+  // holds. A piece holding something that stays is placed on it (the
+  // anchor's own offset, or its best-connected fixed node's); any other
+  // piece is placed with the anchor and then kept clear.
+  interface Piece { id: string; devices: string[]; fixed: string[] }
+  const pieces: Piece[] = [];
+  for (const top of result.children ?? []) {
+    const piece: Piece = { id: top.id, devices: [], fixed: [] };
+    const walk = (n: ElkGraphNode) => {
+      if (plan.fixed.has(n.id)) piece.fixed.push(n.id);
+      else if (devices.has(n.id)) piece.devices.push(n.id);
+      for (const c of n.children ?? []) walk(c);
+    };
+    walk(top);
+    pieces.push(piece);
+  }
 
-  // Clear of what stays: a device the arrangement would put over a kept
-  // device moves along its row, and pushes the rest of its row with it.
-  const taken: { x: number; y: number; w: number; h: number }[] = [...plan.kept]
-    .map((id) => devices.get(id)!)
-    .map((d) => ({ x: d.x, y: d.y, w: d.width, h: d.height }));
-  const clash = (x: number, y: number, w: number, h: number) =>
-    taken.find((b) => x < b.x + b.w + KEEP_CLEAR && x + w + KEEP_CLEAR > b.x && y < b.y + b.h + KEEP_CLEAR && y + h + KEEP_CLEAR > b.y);
-  for (const o of order) {
-    let x = o.x;
-    if (plan.kept.size) {
-      for (let guard = 0; guard <= taken.length; guard += 1) {
-        const hit = clash(x, o.y, o.d.width, o.d.height);
-        if (!hit) break;
-        x = hit.x + hit.w + KEEP_CLEAR;
-      }
+  const taken: ElkRect[] = [...plan.fixed.values(), ...plan.obstacles, ...(input.obstacles ?? [])];
+  const clash = (r: ElkRect) =>
+    taken.find((b) => r.x < b.x + b.width + KEEP_CLEAR && r.x + r.width + KEEP_CLEAR > b.x && r.y < b.y + b.height + KEEP_CLEAR && r.y + r.height + KEEP_CLEAR > b.y);
+  const moved = new Map<string, { x: number; y: number }>();
+  const put = (piece: Piece, dx: number, dy: number) => {
+    for (const id of piece.devices) {
+      const p = at.get(id)!;
+      moved.set(id, { x: Math.round(p.x + dx), y: Math.round(p.y + dy) });
     }
-    taken.push({ x, y: o.y, w: o.d.width, h: o.d.height });
-    moved.set(o.d.id, { x, y: o.y });
+  };
+  const rectOf = (id: string, dx: number, dy: number): ElkRect => {
+    const p = at.get(id)!;
+    return { x: p.x + dx, y: p.y + dy, width: p.width, height: p.height };
+  };
+
+  // What holds something that stays goes first, exactly where that is.
+  for (const piece of pieces.filter((p) => p.fixed.length && !plan.fixed.has(p.id))) {
+    const own = piece.fixed.includes(anchor!) ? shift : shiftOnto(best(piece.fixed)!);
+    put(piece, own.dx, own.dy);
+    taken.push(rectOf(piece.id, own.dx, own.dy));
+  }
+  // Then the rest, row by row from the top left, each moved along its row
+  // past whatever it would land on.
+  const rest = pieces
+    .filter((p) => !p.fixed.length)
+    .map((p) => ({ p, r: rectOf(p.id, shift.dx, shift.dy) }))
+    .sort((a, b) => a.r.y - b.r.y || a.r.x - b.r.x || (a.p.id < b.p.id ? -1 : 1));
+  for (const { p, r } of rest) {
+    let x = Math.round(r.x);
+    for (let guard = 0; guard <= taken.length; guard += 1) {
+      const hit = clash({ ...r, x });
+      if (!hit) break;
+      x = Math.round(hit.x + hit.width + KEEP_CLEAR);
+    }
+    const dx = shift.dx + (x - r.x);
+    put(p, dx, shift.dy);
+    taken.push({ ...r, x });
   }
   return { moved, tiers: plan.tierCount, locked, pinned, anchor };
 }
