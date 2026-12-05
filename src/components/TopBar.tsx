@@ -254,6 +254,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       nodeStyle: page.canvas.nodeStyle ?? 'glyph',
       lineJumps: page.canvas.lineJumps ?? true,
       glyphVariant: page.canvas.glyphVariant ?? 'outline',
+      foldParallel: page.canvas.foldParallel === true,
       ink: page.canvas.inkHidden ? [] : page.canvas.ink,
       print: printFriendly,
       // What you are looking at is what comes out. Exporting dark from a
@@ -323,6 +324,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           nodeStyle: pg.canvas.nodeStyle ?? 'glyph',
           lineJumps: pg.canvas.lineJumps ?? true,
           glyphVariant: pg.canvas.glyphVariant ?? 'outline',
+          foldParallel: pg.canvas.foldParallel === true,
           ink: pg.canvas.inkHidden ? [] : pg.canvas.ink,
           print: printFriendly,
           ground: settings.ground,

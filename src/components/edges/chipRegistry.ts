@@ -14,6 +14,17 @@
 import { pushChips, type ChipBox } from '../../lib/portLabels';
 
 const chips = new Map<string, ChipBox>();
+/** The devices on the page, which chips keep off. */
+let obstacles: readonly { x: number; y: number; w: number; h: number }[] = [];
+
+/** The devices chips keep off, by their middle and size; given by the
+ *  canvas when the page's shape changes. */
+export function setChipObstacles(next: readonly { x: number; y: number; w: number; h: number }[]): void {
+  if (next === obstacles) return;
+  obstacles = next;
+  pushedAt = -1;
+  scheduleNotify();
+}
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let version = 0;
@@ -63,7 +74,7 @@ export function subscribeChips(listener: () => void): () => void {
 export function chipPush(key: string): { dx: number; dy: number } {
   if (pushedAt !== version) {
     pushed = new Map();
-    for (const [k, at] of pushChips([...chips.values()])) {
+    for (const [k, at] of pushChips([...chips.values()], obstacles)) {
       const c = chips.get(k)!;
       if (at.x !== c.x || at.y !== c.y) pushed.set(k, { dx: at.x - c.x, dy: at.y - c.y });
     }

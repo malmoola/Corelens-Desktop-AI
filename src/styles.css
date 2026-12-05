@@ -961,7 +961,10 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
   width: 8px; height: 8px; background: var(--panel-2);
   border: 1.5px solid var(--line-strong); border-radius: 50%;
 }
-.cv-handle:hover { background: var(--accent); border-color: var(--accent); }
+/* React Flow measures a device's handles to know where its links attach,
+   so they stay on every device; a new link is drawn from the ring band
+   instead, and nobody sees or presses them. */
+.react-flow__handle.cv-handle { visibility: hidden; pointer-events: none; }
 /* The resizer's line rectangle was the square box drawn round every
    selected shape — a circle glyph wore a box. Each shape draws its own
    highlight (ring, stroked outline, radius-following shadow), so the line
@@ -2599,7 +2602,6 @@ input[type="password"]::-webkit-credentials-auto-fill-button {
   border-radius: 50%;
   pointer-events: auto;
 }
-.cv-glyph-node .react-flow__handle,
 .cv-glyph-node .react-flow__resize-control { pointer-events: auto; }
 /* The drawing itself: the glyph's svg, or an image somebody chose. It owns
    every pixel of the node and none of the pointer: clicks and drags land on
@@ -2765,18 +2767,6 @@ img.cv-glyph-art { object-fit: contain; }
   pointer-events: none;
   transition: opacity 120ms ease, visibility 120ms;
 }
-.cv-glyph-node .react-flow__handle::after {
-  /* A bigger target than the dot, so grabbing one does not need precision. */
-  content: ''; position: absolute; inset: -7px;
-}
-.cv-glyph-node:hover .react-flow__handle,
-.cv-glyph-node.is-selected .react-flow__handle,
-.react-flow.is-connecting .cv-glyph-node .react-flow__handle {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
 /* On the ring, not the box: the ring is where a link meets a glyph (see
    lib/linkLayout.ts, RING_GAP), so the dots a new link is drawn from sit
    exactly where a link's end sits once it is drawn. */
@@ -3516,6 +3506,47 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
   pointer-events: auto; cursor: grab; z-index: 7; opacity: 0.85;
 }
 .cv-edge-endpoint:hover { opacity: 1; background: var(--page); }
+
+/* --- the ring band: along the outline of the device under the pointer, a
+   new link is drawn from anywhere on it. Above the devices, so a link can be
+   started from a device drawn under another; it stands aside (data-yield)
+   over a selected device's resize corners and a selected link's grips. --- */
+.cv-link-bands { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; z-index: 1000; }
+.cv-link-band {
+  fill: none; stroke: var(--canvas-accent); stroke-opacity: 0.22;
+  stroke-width: 12px; vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.cv-link-band.is-live { pointer-events: stroke; cursor: crosshair; }
+.cv-link-band.is-live:hover { stroke-opacity: 0.34; }
+.cv-link-band.is-selected { stroke-opacity: 0.12; }
+.cv-link-bands[data-yield] .cv-link-band { pointer-events: none; }
+.cv-link-ghost {
+  stroke: var(--canvas-accent); stroke-width: 1.5px; stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke; pointer-events: none;
+}
+.cv-link-snap { z-index: 1001; }
+/* An end of any link at the device under the pointer: taken hold of by a
+   press within a few pixels of it, before the band round it. */
+.cv-link-grip {
+  fill: var(--page); stroke: var(--canvas-accent); stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke; pointer-events: all; cursor: grab;
+}
+.cv-link-grip:hover { fill: var(--canvas-accent); }
+.cv-link-grip:active { cursor: grabbing; }
+.cv-link-bands[data-yield] .cv-link-grip { pointer-events: none; }
+.cv-canvas.is-far .cv-link-bands { display: none; }
+
+/* --- parallel links folded into one line: a single line with a count on
+   it, never the double line a port-channel is. --- */
+.cv-link-fold, .cv-link-unfold {
+  position: absolute; pointer-events: auto; cursor: pointer; z-index: 6;
+  font-family: var(--mono); font-size: var(--canvas-text-xs); font-weight: 600;
+  color: var(--ink); background: var(--label-bg);
+  border: 1px solid var(--canvas-accent); border-radius: 999px; padding: 0 0.4rem;
+  white-space: nowrap;
+}
+.cv-link-unfold { border-style: dashed; color: var(--ink-muted); }
 .cv-edge-endpoint:active { cursor: grabbing; }
 
 /* --- the clickable band along a link.

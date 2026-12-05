@@ -1012,3 +1012,29 @@ describe('a diamond in a drawing export', () => {
     }
   });
 });
+
+describe('parallel links folded in a picture export', () => {
+  const plain = (id: string): TopoEdge => ({
+    ...link, id, data: { ...link.data!, sourcePortLabel: '', targetPortLabel: '', label: '' },
+  } as TopoEdge);
+  const nodes = [device('n1', 0, 0), device('n2', 400, 0)];
+  const edges = [plain('e1'), plain('e2'), plain('e3')];
+  const draw = (foldParallel: boolean, status: (id: string) => HealthStatus = () => 'healthy') =>
+    renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'healthy', linkStatus: status, includeTitleBlock: false, nodeStyle: 'card', foldParallel, now: new Date(0) });
+  const lines = (svg: string) => (svg.match(/<path[^>]*stroke-width="2"[^>]*fill="none"|<path[^>]*fill="none"[^>]*stroke-width="2"/g) ?? []).length;
+
+  it('draws one line labelled with the count when the page folds them', () => {
+    const svg = draw(true);
+    expect(svg).toContain('3 links');
+    expect(lines(svg)).toBeLessThan(lines(draw(false)));
+  });
+
+  it('draws every link when the page does not', () => {
+    expect(draw(false)).not.toContain('3 links');
+  });
+
+  it('colours the folded line by the worst of its links', () => {
+    const svg = draw(true, (id) => (id === 'e3' ? 'down' : 'healthy'));
+    expect(svg).toContain(STATUS_COLOR_DARK.down);
+  });
+});

@@ -19,6 +19,7 @@
 import { filledShapes, type FilledShape } from '../lib/backdrop';
 import { linkCountsOf, CROWDED_LINKS } from '../lib/linkCounts';
 import { stepAlong } from '../lib/linkStyle';
+import { worstStatus } from '../lib/bundles';
 import { canvasShapeOf } from '../lib/linkLayout';
 import { activePage, pageNodeById } from '../lib/pages';
 import { nameBlockHeight } from '../lib/portLabels';
@@ -96,6 +97,8 @@ export interface LinkAsk {
   portChips: boolean;
   /** It has a label of any kind, which takes its ink from what it lies on. */
   labelled: boolean;
+  /** Parallel links folded into this one line: it takes the worst of them. */
+  members?: readonly string[];
 }
 
 /** What a link draws from one of its devices. `nameBlock` is the height of
@@ -130,7 +133,7 @@ export function linkViewOf(s: State, ask: LinkAsk) {
     targetSelected: to.selected,
     targetNameBlock: to.nameBlock,
     targetBoxBottom: to.boxBottom,
-    status: s.linkStatus(ask.id),
+    status: ask.members ? worstStatus(ask.members.map((m) => s.linkStatus(m))) : s.linkStatus(ask.id),
     along: ask.leader ? 0 : stepAlong(s.canvasPath, ask.source, ask.target),
     sourceCrowded: counts ? (counts.get(ask.source) ?? 0) > CROWDED_LINKS : false,
     targetCrowded: counts ? (counts.get(ask.target) ?? 0) > CROWDED_LINKS : false,

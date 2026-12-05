@@ -13,6 +13,7 @@ import { MerakiSettings } from './MerakiSettings';
 import { LicenceSettings } from './LicenceSettings';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
+import { activePage } from '../lib/pages';
 import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/timeFormat';
 
 /**
@@ -24,12 +25,12 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * rail inside that project, and nowhere else.
  */
 type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'support';
-type ProjectSection = 'logins' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
+type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
 const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'support'];
 /** A project's sections, inside the project. */
-const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
+const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
 /**
  * Two panes: the sections down the left, the content capped at a reading
@@ -283,6 +284,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
  * says plainly that it is the whole machine.
  */
 export function SettingsView() {
+  const foldParallel = useStore((s) => activePage(s.doc).canvas.foldParallel === true);
   const settings = useStore((s) => s.settings);
   const projectDefaults = useStore((s) => s.doc.credentialDefaults);
   const vaultRevision = useStore((s) => s.vaultRevision);
@@ -389,6 +391,17 @@ export function SettingsView() {
         </p>
         {pruned > 0 && <p className="cv-help cv-settings-pruned">{t('settings.pruned', { count: pruned })}</p>}
         {elsewhere > 0 && <p className="cv-help cv-settings-pruned" data-hint="logins-elsewhere">{t('settings.loginsElsewhere', { count: elsewhere })}</p>}
+      </section>
+
+      {/* How the page being drawn is drawn: a page's own, saved with it. */}
+      <section id="settings-page" data-settings-section="page" className="cv-settings-block" data-region="page-drawing">
+        <h2>{t('settings.page')}</h2>
+        <label className="cv-check cv-switch" title={t('settings.foldParallelHint')}>
+          <input type="checkbox" data-field="fold-parallel" checked={foldParallel}
+            onChange={(e) => useStore.getState().setCanvas({ foldParallel: e.target.checked })} />
+          <span>{t('settings.foldParallel')}</span>
+        </label>
+        <p className="cv-help">{t('settings.foldParallelHint')}</p>
       </section>
 
       {/* This project's folders, chosen where the project is open. */}

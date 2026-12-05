@@ -34,7 +34,7 @@ import { glyphMarkup } from './glyphSvg';
 import { jumpsFor, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
-import { LABEL_LINE, centreLines, labelSize, settleLabels, spotOf, type LabelSpot } from './linkLabels';
+import { LABEL_LINE, centreLines, labelSize, placeLabels, sceneOf, spotOf, type LabelShift, type LabelSpot } from './linkLabels';
 import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
@@ -45,7 +45,7 @@ import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
 import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
 import { drawnLegend, lineColourOf } from './drawnLinks';
 import { fitOnSheet } from './paper';
-import { placePortChip } from './portLabels';
+import { nameBlockHeight, placePortChip } from './portLabels';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type {
   DeviceNodeData,
@@ -56,6 +56,8 @@ import type {
 } from '../types/domain';
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
 import { stackLevels } from './drawOrder';
+import { foldsOf, worstStatus } from './bundles';
+import { t } from '../i18n';
 
 /** Default node box, matching what the palette and samples create. */
 const NODE_W = 176;
@@ -112,6 +114,10 @@ export interface DiagramInput {
   lineJumps?: boolean;
   /** Outline or solid device glyphs, as the page draws them. */
   glyphVariant?: 'outline' | 'solid';
+  /** Parallel links folded into one line labelled with their count, as
+   *  the page draws them. A picture cannot open a fold; a file meant to be
+   *  edited is never given this. */
+  foldParallel?: boolean;
   /** Print-friendly: greys on white, whatever the ground. */
   print?: boolean;
   /** Freehand ink to draw over the diagram, when it is shown. */
@@ -658,8 +664,9 @@ function edgeMarkup(
   siblings?: readonly TopoEdge[],
   /** The filled shape a point lies on, if any: its label is inked for it. */
   fillUnder?: (x: number, y: number) => string | undefined,
-  /** How far down (or up) this link's label is written, to lie on no other. */
-  shift = 0,
+  /** How far this link's label is written from its place, to lie on nothing
+   *  it keeps off. */
+  shift: LabelShift = { dx: 0, dy: 0 },
 ): { line: string; labels: string } {
   const geometry = linkGeometry(e, nodes, nodeStyle, siblings);
   if (!geometry) return { line: '', labels: '' };
@@ -669,8 +676,8 @@ function edgeMarkup(
   // source's name when it would sit on it, or the place along the link it
   // was dragged to, which used to be exported at the middle all the same.
   const spot = centreSpot(e, nodes, nodeStyle, siblings);
-  const labelX = spot?.x ?? geometry.labelX;
-  const labelY = (spot?.y ?? geometry.labelY) + shift;
+  const labelX = (spot?.x ?? geometry.labelX) + shift.dx;
+  const labelY = (spot?.y ?? geometry.labelY) + shift.dy;
   const drawn = hop ? hop(path) : path;
 
   const color = status === 'unknown' ? canvasPalette(sheet.ground).linkNeutral : statusColors(sheet.ground)[status];
@@ -952,9 +959,36 @@ function renderInColour(input: DiagramInput): string {
   // a box to hide the other in. Each is given a line of space of its own,
   // by the rule the canvas uses; one placed by hand stays where it is.
   const style = input.nodeStyle ?? 'glyph';
-  const shifts = settleLabels(edges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null));
-  const links = edges.map((e) =>
-    edgeMarkup(e, byId, input.linkStatus(e.id), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id) ?? 0),
+  // Folded, each group of parallel links is drawn as its middle link, laid
+  // out among all of them as on the canvas, with their count for a label
+  // and the worst of their colours.
+  const folds = input.foldParallel ? foldsOf(edges, byId) : [];
+  const foldOf = new Map(folds.map((f) => [f.middle, f]));
+  const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
+  const drawnEdges = folds.length === 0 ? edges : edges.filter((e) => !folded.has(e.id)).map((e) => {
+    const f = foldOf.get(e.id);
+    if (!f) return e;
+    return { ...e, data: { ...(e.data ?? {}), label: t('link.fold', { count: f.members.length }), cableType: undefined, sourcePortLabel: '', targetPortLabel: '', waypoints: undefined } } as TopoEdge;
+  });
+  const statusOf = (e: TopoEdge) => {
+    const f = foldOf.get(e.id);
+    return f ? worstStatus(f.members.map((m) => input.linkStatus(m))) : input.linkStatus(e.id);
+  };
+  // Labels keep off the devices, the names under them, each other and the
+  // other links' lines, by the rule the canvas uses.
+  const laid = exportLayout(byId, edges, style);
+  const spots = drawnEdges.map((e) => centreSpot(e, byId, style, edges)).filter((s): s is LabelSpot => s !== null);
+  const shapeOfExport = (n: TopoNode) => {
+    const { w, h } = sizeOf(n);
+    const kind = (n.data as { deviceType?: string }).deviceType;
+    return { x: n.position.x, y: n.position.y, w, h, round: style === 'glyph' && n.type === 'device' && !SHAPE_DEVICE_TYPES.has(kind as never) && kind !== 'text' };
+  };
+  const scene = spots.some((sp) => sp.movable)
+    ? sceneOf(nodes, drawnEdges, laid, shapeOfExport as never, (n) => nameBlockHeight(n.data as DeviceNodeData))
+    : undefined;
+  const shifts = placeLabels(spots, scene);
+  const links = drawnEdges.map((e) =>
+    edgeMarkup(e, byId, statusOf(e), sheet, style, hopFor(e), edges, (x, y) => fillAt(input.nodes, x, y), shifts.get(e.id)),
   );
   const body =
     under.map(({ n }) => draw(n)).join('') +

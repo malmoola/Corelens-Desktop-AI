@@ -125,6 +125,11 @@ export interface ProjectPage {
     /** Management links are on the page and not drawn: the network
      *  without the ports it is managed through. */
     hideManagement?: boolean;
+    /** Three or more parallel links between two devices drawn as one line
+     *  labelled with how many there are. A view of the page only: the
+     *  links are kept and exported one by one wherever a reader cannot
+     *  open a fold. A page saved without it draws every link. */
+    foldParallel?: boolean;
     /** The sheet the diagram is drawn on. On by default; turning it off gives
      *  back the endless desk for a diagram that is not going on paper. Named
      *  apart from "page" so the print-sheet boundary of one drawing
