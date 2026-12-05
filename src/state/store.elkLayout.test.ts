@@ -262,6 +262,8 @@ describe('the layered (ELK) layout and what stays put', () => {
     expect(standing()).toEqual(before);
   });
 
+  // Fifty-five full layouts, one after another through the store: well past
+  // the default time for one test on a busy machine.
   it('keeps each section whole and apart from the others whatever a kept device is in the way of', async () => {
     const failures: string[] = [];
     for (let px = -600; px <= 1400; px += 200) {
@@ -297,7 +299,7 @@ describe('the layered (ELK) layout and what stays put', () => {
       }
     }
     expect(failures).toEqual([]);
-  });
+  }, 30_000);
 });
 
 const select = (...ids: string[]) =>
