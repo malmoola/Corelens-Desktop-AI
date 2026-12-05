@@ -16,6 +16,7 @@ import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSett
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
+import { libraryReport } from '../lib/iconLibraryReport';
 import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
 import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
 import { uid } from '../lib/id';
@@ -578,6 +579,11 @@ interface Store {
    *  person chose in the library. Kept in this computer's settings, never
    *  written into the icon folder. */
   iconClasses: Record<string, DeviceType>;
+  /** What the last scan said about the folder, a line each, and the files
+   *  it could not use, each named. */
+  iconLibraryReport: { lines: string[]; problems: string[] } | null;
+  /** A folder is being read. */
+  iconLibraryLoading: boolean;
   /** The shapes that ship inside the installer — always there,
    *  untouched by loading or clearing the user's own folder. */
   bundledIcons: IconLibEntry[];
@@ -1992,6 +1998,8 @@ export const useStore = create<Store>((set, get) => ({
   iconLibraryDir: null,
   iconLibraryError: null,
   iconClasses: {},
+  iconLibraryReport: null,
+  iconLibraryLoading: false,
   bundledIcons: [],
   stencilPacks: [],
   settings: {
@@ -5698,21 +5706,24 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ settings: { ...s.settings, [which]: null } }));
   },
 
-  /** Index a folder of SVGs and expose them in the palette.
+  /** Index a folder of icons (SVGs, pictures, Visio stencils, zips of them)
+   *  and expose them in the palette.
    *  Desktop only: in browser mode there is no filesystem access. */
   async loadIconLibrary(dir: string) {
     if (!isDesktop) {
       set({ iconLibraryError: 'An icon library needs the desktop app.' });
       return;
     }
+    set({ iconLibraryLoading: true, iconLibraryError: null });
     try {
       const lib = await ipc.listIconLibrary(dir);
+      const report = libraryReport(lib);
       set({
         iconLibrary: lib.icons,
         iconLibraryDir: lib.dir,
-        iconLibraryError: lib.skipped.length
-          ? `${lib.icons.length} loaded, ${lib.skipped.length} skipped: ${lib.skipped.slice(0, 3).join('; ')}`
-          : null,
+        iconLibraryError: null,
+        iconLibraryReport: report.lines.length || report.problems.length ? report : null,
+        iconLibraryLoading: false,
       });
       // Into the database, which is where loadSettings reads it back from on
       // startup. This wrote to localStorage, which nothing has ever read, so
@@ -5724,7 +5735,10 @@ export const useStore = create<Store>((set, get) => ({
         /* the icons still loaded; only remembering the folder failed */
       }
     } catch (e) {
-      set({ iconLibrary: [], iconLibraryError: String(e) });
+      // A stopped scan keeps what the palette had; any other failure is said.
+      set(String(e).includes('was stopped')
+        ? { iconLibraryLoading: false }
+        : { iconLibrary: [], iconLibraryError: String(e), iconLibraryReport: null, iconLibraryLoading: false });
     }
   },
 
@@ -5759,7 +5773,7 @@ export const useStore = create<Store>((set, get) => ({
    *  folder input comes back. Nothing on disk is touched — the icons were
    *  never copied in. */
   async clearIconLibrary() {
-    set({ iconLibrary: [], iconLibraryDir: null, iconLibraryError: null });
+    set({ iconLibrary: [], iconLibraryDir: null, iconLibraryError: null, iconLibraryReport: null });
     try {
       await ipc.setSetting('iconLibraryDir', null);
     } catch {

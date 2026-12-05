@@ -1169,6 +1169,7 @@ dependencies = [
  "open",
  "pdf-extract",
  "pdf-writer",
+ "png 0.18.1",
  "proptest",
  "rand 0.10.2",
  "regex",
@@ -1192,6 +1193,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]

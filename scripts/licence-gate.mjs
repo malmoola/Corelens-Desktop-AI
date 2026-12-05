@@ -27,7 +27,14 @@ export const NON_COMMERCIAL_TEXT =
 /** Weak copyleft: allowed, with the obligations the notices describe. */
 export const WEAK_COPYLEFT = /\b(?:LGPL[\w.+-]*|GNU (?:Lesser|Library) General Public Licen[cs]e|MPL[\w.-]*|Mozilla Public Licen[cs]e)\b/i;
 
-const acceptable = (option) => !STRONG_COPYLEFT.test(option) && !NON_COMMERCIAL.test(option);
+/** The GCC Runtime Library Exception: GCC's own runtime libraries
+ *  (libgcc, libstdc++) under the GPL-3.0 with the exception that lets a
+ *  program compiled by GCC be distributed under any terms. Only this one
+ *  exception lifts the GPL here, and only from the GPL-3.0 it is written
+ *  for. */
+const GCC_RUNTIME = /\bGPL-3\.0(?:-or-later|-only|\+)?\s+WITH\s+GCC-exception-3\.1\b/gi;
+
+const acceptable = (option) => !STRONG_COPYLEFT.test(option.replace(GCC_RUNTIME, "")) && !NON_COMMERCIAL.test(option);
 const permissive = (option) => acceptable(option) && !WEAK_COPYLEFT.test(option);
 
 /** The choices a licence string offers: SPDX `OR`, and the older `/`. An
