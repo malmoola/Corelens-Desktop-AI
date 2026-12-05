@@ -1,0 +1,6 @@
+config firewall address
+    edit "BRANCH-NET"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000101
+        set subnet 10.41.10.0 255.255.255.0
+    next
+end

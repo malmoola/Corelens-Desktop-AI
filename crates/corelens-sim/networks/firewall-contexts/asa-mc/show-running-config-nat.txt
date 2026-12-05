@@ -1,0 +1,8 @@
+nat (inside,outside) source static SITE-NETWORKS SITE-NETWORKS destination static HQ-DC HQ-DC no-proxy-arp route-lookup
+!
+object network DMZ-WEB
+ nat (dmz,outside) static 198.51.100.12
+object network SITE-USERS-10
+ nat (inside,outside) dynamic interface
+object network SITE-USERS-20
+ nat (inside,outside) dynamic interface

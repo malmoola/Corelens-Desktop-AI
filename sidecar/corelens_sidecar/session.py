@@ -111,11 +111,26 @@ PLATFORMS = {
     "vyos": "vyos_vyos",
 }
 
-# A pager's prompt where a reply stops for a key (`--More--`, `-- More --`),
-# what erases it after the key, and terminal colour and cursor codes.
-_MORE = re.compile(r"-{2,} ?More ?-{2,} ?")
-_WIPE = re.compile(r"\r {4,}\r")
+# A pager's prompt where a reply stops for a key (IOS's and EOS's
+# ` --More-- `, `-- More --`, the ASA's `<--- More --->`; Junos's
+# `---(more 40%)---`; less's `lines 1-24` at the start of a line, as PAN-OS
+# pages), and terminal colour and cursor codes. The erase-line code is kept
+# while a reply is read: after a pager's marker it is the marker's wipe.
+_MORE = re.compile(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
+# Where a marker was taken out (its width between NULs) and what erases it
+# once the key is pressed: backspaces, spaces and backspaces (IOS, EOS); an
+# erase-line code (NX-OS, less); or as many spaces as the marker was wide
+# between carriage returns, which scrapli's read has already dropped.
+_WIPE = re.compile(r"\x00(\d+)\x00(?:\x08+ +\x08+|\r?\x1b\[K|\r?( *)\r?)")
+
+
+def _unwipe(m: re.Match) -> str:
+    spaces = m.group(2) or ""
+    width = int(m.group(1))
+    # Spaces past the wipe's width are the next line's own indent.
+    return spaces[width:] if len(spaces) >= width else spaces
 
 # The only shapes a session step may take. A catalog is data Rust controls,
 # but a step outside this vocabulary is still refused here and reported.
@@ -569,15 +584,15 @@ class Session:
                 if not chunk:
                     time.sleep(0.02)
                     continue
-                buf += _ANSI.sub("", chunk.decode(errors="replace"))
+                buf += _ANSI_BUT_ERASE.sub("", chunk.decode(errors="replace"))
                 if _MORE.search(buf[-40:]):
-                    buf = _MORE.sub("", buf)
+                    buf = _MORE.sub(lambda m: f"\x00{len(m.group())}\x00", buf)
                     ch.write(" ")
                     continue
                 last = buf.rstrip("\r\n").rsplit("\n", 1)[-1].replace("\r", "")
                 if prompt.search(last):
                     break
-        text = _WIPE.sub("", buf).replace("\r\n", "\n").replace("\r", "")
+        text = _ANSI.sub("", _WIPE.sub(_unwipe, buf)).replace("\r\n", "\n").replace("\r", "")
         lines = text.split("\n")
         # The echo's line end comes first; the prompt is last.
         if lines and not lines[0].strip():

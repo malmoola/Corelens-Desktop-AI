@@ -1,0 +1,5 @@
+config system dns
+    set primary 10.100.0.10
+    set secondary 10.100.0.11
+    set protocol cleartext
+end

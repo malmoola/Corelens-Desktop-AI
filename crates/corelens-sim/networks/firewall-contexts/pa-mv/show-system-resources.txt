@@ -1,0 +1,13 @@
+top - 10:41:17 up 63 days,  4:17,  1 user,  load average: 1.12, 1.05, 1.01
+Tasks: 281 total,   1 running, 279 sleeping,   0 stopped,   1 zombie
+%Cpu(s):  3.1 us,  1.4 sy,  0.3 ni, 94.9 id,  0.2 wa,  0.0 hi,  0.1 si,  0.0 st
+MiB Mem :  15841.6 total,   1312.4 free,   9204.7 used,   5324.5 buff/cache
+MiB Swap:   6143.0 total,   6118.2 free,     24.8 used.   5631.1 avail Mem
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+   4012 root      20   0 1294388 412204  60112 S   5.9   2.5   3102:44 useridd
+   3561 root      20   0 6418892 1.9g  221304 S   3.9  12.3   5518:10 mgmtsrvr
+   3880 root      20   0 1022188 318004  48810 S   2.0   2.0   1210:05 logrcvr
+   2905 root      20   0  410228  92104  21300 S   1.0   0.6    712:51 sysd
+   4107 root      20   0  840226 201338  41220 S   1.0   1.2    601:39 devsrvr
+      1 root      20   0    2924   1288   1052 S   0.0   0.0   0:21.77 init

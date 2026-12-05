@@ -1,0 +1,5 @@
+Name: "Chassis", DESCR: "ASA 5516-X with FirePOWER services, 8GE, AC, DES"
+PID: ASA5516            , VID: V07     , SN: FAKE5516A01
+
+Name: "Storage Device 1", DESCR: "ASA 5516-X SSD"
+PID: ASA5516-SSD        , VID: N/A     , SN: FAKESSD5516

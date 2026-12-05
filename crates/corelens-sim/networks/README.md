@@ -40,7 +40,8 @@ devices:
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
                            # fortios, panos, arista_eos, junos
     # optional: dir, privileged (false: `enable` needed), login, banner,
-    # prompt_user, aliases {"show run": "show running-config"}
+    # prompt_user, aliases {"show run": "show running-config"}, page_lines,
+    # login_banner, banner_accept, contexts
 ```
 
 `mgmt` matters: every reply of every device has each device's `mgmt`
@@ -59,11 +60,59 @@ whose only routed interface is its management VLAN (a 9800 switching its
 clients centrally) has no adjacency in the simulator that it would have on
 a real network.
 
-`page_lines: N` on a device makes its console stop every N lines at
-`--More--` and wait for a key (space: a page, Enter: a line, `q`: stop), as
-a FortiGate does with its console output at `more`. On FortiOS,
-`config system console` / `set output standard` turns it off, and is kept
-among the configuration lines a session typed.
+## Paging
+
+`page_lines: N` on a device makes its console stop every N lines at its
+platform's pager marker and wait for a key (space: a page, Enter: a line,
+`q`: stop). Each platform has its own marker and wipes it its own way once
+the key is pressed:
+
+| Platform | Marker | Wiped by | Turned off by |
+|---|---|---|---|
+| cisco_ios, arista_eos | ` --More-- ` | backspaces over it | `terminal length 0` |
+| cisco_nxos | `--More--` in reverse video | an erase-line code | `terminal length 0` |
+| cisco_asa, cisco_ftd | `<--- More --->` | spaces between carriage returns | `terminal pager 0` |
+| fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
+| panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
+| junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
+
+A length other than 0 pages at that length, for that session only. On
+FortiOS paging is the console's configuration, so turning it off is a
+configuration change and is kept among the lines a session typed; a
+reading session answers each marker instead. The markers are written from
+each vendor's documentation and the patterns netmiko and scrapli match, not
+from a device.
+
+`Network::paging_on()` (and `corelens-sim <network> --paging`) makes every
+device page at its platform's default of 24 lines where the network sets no
+length of its own; a FortiGate is left as its network has it, because its
+own replies say whether its console pages.
+
+## Banners
+
+`login_banner` is sent with the SSH handshake, before the login (as `banner
+login` or a pre-login banner reaches an SSH client). `banner` is printed
+after the login, before the first prompt. `banner_accept: true` (FortiOS
+only) follows the banner with `(Press 'a' to accept):`: the prompt comes
+once `a` is pressed, and any other key ends the session.
+
+## Contexts
+
+`contexts: [name, ...]` gives an ASA its security contexts, a FortiGate its
+VDOMs and a Palo Alto its virtual systems. The replies inside a context are
+in `<device dir>/<context>/`, named as at the top; a command with no reply
+there is answered as at the top. FortiOS's `global` scope reads
+`<device dir>/global/` the same way when it exists.
+
+| Platform | Entered by | Left by | Prompt inside |
+|---|---|---|---|
+| cisco_asa | `changeto context <name>` | `changeto system` | `FW-1/CUST-A#` |
+| fortios | `config vdom`, `edit <name>` (or `config global`) | `end` | `FGT-1 (CUST-A) # ` |
+| panos | `set system setting target-vsys <name>` | `set system setting target-vsys none` | `admin@PA-1(vsys2)> ` |
+
+A name the device does not have is refused, and a device with no contexts
+has no `changeto` or `target-vsys`. A scenario's overrides change the
+replies at the top only. `firewall-contexts` is the network that uses them.
 
 ## The answer key
 

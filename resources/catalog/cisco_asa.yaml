@@ -53,7 +53,9 @@ session:
       source: spec
     list:
       cmd: show context
-      match: ^\*?\s*(\S+)\s+\S+
+      # A context's line starts with * (the current one) or a space; the
+      # header (Context Name ...) and the total line start with a letter.
+      match: '^[* ](\S+) +\S+'
       source: spec; unverified
     enter:
       - changeto context {ctx}

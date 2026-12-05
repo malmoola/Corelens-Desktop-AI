@@ -1,0 +1,6 @@
+config router static
+    edit 1
+        set gateway 192.0.2.65
+        set device "port4"
+    next
+end
