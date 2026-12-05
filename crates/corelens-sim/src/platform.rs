@@ -12,6 +12,7 @@ mod onyx;
 mod dell_os10;
 mod esxi;
 mod linux;
+mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +37,8 @@ pub enum Platform {
     Esxi,
     /// A Linux host's shell, Proxmox VE among them (catalog `hosts`): `platform/linux.rs`.
     Linux,
+    /// Windows over OpenSSH with PowerShell as its shell: `platform/windows.rs`.
+    Windows,
 }
 
 /// Where in the CLI a session is.
@@ -65,6 +68,7 @@ impl Platform {
             (DellOs10, m) => dell_os10::prompt(host, m),
             (Esxi, _) => esxi::prompt(host, user),
             (Linux, _) => linux::prompt(host, user),
+            (Windows, _) => windows::prompt(user),
         }
     }
 
@@ -83,6 +87,7 @@ impl Platform {
             DellOs10 => dell_os10::unknown(),
             Esxi => esxi::unknown(command),
             Linux => linux::unknown(command),
+            Windows => windows::unknown(command),
         }
     }
 
@@ -101,7 +106,7 @@ impl Platform {
             Junos => starts("set cli"),
             Onyx => onyx::is_session_command(&starts),
             DellOs10 => dell_os10::is_session_command(&starts),
-            Esxi | Linux => false,
+            Esxi | Linux | Windows => false,
         }
     }
 
@@ -119,7 +124,7 @@ impl Platform {
     /// Whether the platform has a pager at all. A shell prints a reply
     /// whole.
     pub fn has_pager(self) -> bool {
-        !matches!(self, Platform::Esxi | Platform::Linux)
+        !matches!(self, Platform::Esxi | Platform::Linux | Platform::Windows)
     }
 
     pub fn enters_config(self, command: &str) -> bool {
@@ -134,7 +139,7 @@ impl Platform {
             Platform::CiscoFtd => false,
             Platform::Onyx => onyx::enters_config(c),
             Platform::DellOs10 => dell_os10::enters_config(c),
-            Platform::Esxi | Platform::Linux => false,
+            Platform::Esxi | Platform::Linux | Platform::Windows => false,
         }
     }
 
@@ -186,7 +191,7 @@ impl Platform {
             Onyx => onyx::more(from, to),
             DellOs10 => dell_os10::MORE.into(),
             // A shell has no pager.
-            Esxi | Linux => String::new(),
+            Esxi | Linux | Windows => String::new(),
         }
     }
 
@@ -199,7 +204,7 @@ impl Platform {
         match self {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos | Onyx => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos | DellOs10 | Esxi | Linux => format!("\r{}\r", " ".repeat(width)),
+            CiscoAsa | CiscoFtd | Fortios | Junos | DellOs10 | Esxi | Linux | Windows => format!("\r{}\r", " ".repeat(width)),
         }
     }
 

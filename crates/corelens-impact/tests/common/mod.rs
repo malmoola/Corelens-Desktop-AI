@@ -69,6 +69,7 @@ impl Campus {
             Platform::DellOs10 => "dell_os10",
             Platform::Esxi => "esxi",
             Platform::Linux => "hosts",
+            Platform::Windows => "windows",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

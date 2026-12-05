@@ -61,6 +61,7 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         Panos => "show system info",
         Esxi => "esxcli --formatter=json system version get",
         Linux => "ip -j link",
+        Windows => "Get-NetAdapter | ConvertTo-Json",
         _ => "show version",
     }
 }

@@ -1,0 +1,26 @@
+[
+    {
+        "IPAddress":  "10.84.30.51",
+        "InterfaceIndex":  7,
+        "InterfaceAlias":  "Ethernet",
+        "AddressFamily":  2,
+        "Type":  1,
+        "PrefixLength":  24,
+        "PrefixOrigin":  1,
+        "SuffixOrigin":  1,
+        "AddressState":  4,
+        "SkipAsSource":  false
+    },
+    {
+        "IPAddress":  "127.0.0.1",
+        "InterfaceIndex":  1,
+        "InterfaceAlias":  "Loopback Pseudo-Interface 1",
+        "AddressFamily":  2,
+        "Type":  1,
+        "PrefixLength":  8,
+        "PrefixOrigin":  0,
+        "SuffixOrigin":  0,
+        "AddressState":  4,
+        "SkipAsSource":  false
+    }
+]

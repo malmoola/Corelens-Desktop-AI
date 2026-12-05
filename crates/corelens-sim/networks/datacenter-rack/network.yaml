@@ -21,6 +21,9 @@ description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with th
 #   lnx-1    An Ubuntu guest on pve-1 (tap100i0), ens18 10.84.30.41/24 by
 #            DHCP; no lldpd and no pveversion, so those two commands fail
 #            as bash refuses them.
+#   WIN-1    Windows Server 2022 with its OpenSSH server and Windows
+#            PowerShell 5.1 as the default shell; Ethernet on ONYX-1 Eth1/3,
+#            10.84.30.51/24. Its login prints PowerShell's own header.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
 devices:
@@ -46,3 +49,12 @@ devices:
       vSphere Security documentation for more information.
   - {name: pve-1, address: 127.84.1.4, platform: linux}
   - {name: lnx-1, address: 127.84.1.5, platform: linux}
+  - name: WIN-1
+    address: 127.84.1.6
+    platform: windows
+    banner: |
+      Windows PowerShell
+      Copyright (C) Microsoft Corporation. All rights reserved.
+
+      Install the latest PowerShell for new features and improvements! https://aka.ms/PSWindows
+
