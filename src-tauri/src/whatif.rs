@@ -20,7 +20,10 @@
 //!   arrived, or when the files were imported;
 //! - each device's prefixes, and each flow, are made safe as one part, so a
 //!   value that still looks as if it holds a secret withholds that part and
-//!   says so, and the rest goes out.
+//!   says so, and the rest goes out;
+//! - an assistant's answer fits a tool result: where the whole does not,
+//!   each list gives as many as fit and says how many there were and how
+//!   to ask for the rest, so its JSON is never cut in two.
 //!
 //! It reads the database only. No device is contacted and nothing is
 //! changed: what is down is down in the model alone, and a proposed change
@@ -123,6 +126,11 @@ pub struct WhatIfAnswer {
     pub flows: Vec<Value>,
     /// One line per part withheld because it still looked as if it held a secret.
     pub withheld: Vec<String>,
+    /// Where an assistant's answer left lines, routes, prefixes or flows
+    /// out to fit a tool result: how many of each there were, and how to
+    /// ask for the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<Value>,
 }
 
 /// A proposed change as an answer gives it: how much of it the model
@@ -408,6 +416,7 @@ fn change_answer(c: &ChangeSweep, run: RunSeen, clock: Clock) -> WhatIfAnswer {
         prefixes: c.prefixes.iter().map(|p| prefix_seen(p, clock)).collect(),
         flows: c.flows.iter().map(|f| flow_seen(f, clock)).collect(),
         withheld: Vec::new(),
+        more: None,
     }
 }
 
@@ -424,6 +433,7 @@ fn answer(s: &Sweep, run: RunSeen, clock: Clock) -> WhatIfAnswer {
         prefixes: s.prefixes.iter().map(|p| prefix_seen(p, clock)).collect(),
         flows: s.flows.iter().map(|f| flow_seen(f, clock)).collect(),
         withheld: Vec::new(),
+        more: None,
     }
 }
 
@@ -590,6 +600,77 @@ struct WhatIfArgs {
     flows: Vec<FlowArg>,
 }
 
+/// How long an assistant's answer may be: within a tool result, with room
+/// for the wrapping, so its JSON is never cut in two by the cap.
+const ANSWER_CHARS: usize = corelens_mcp::tools::MAX_RESULT_CHARS * 5 / 6;
+
+/// An answer as an assistant is given it: whole where it fits, else the
+/// lines of the change first, then the flows, the routes and the prefixes,
+/// each in its order for as many as fit, with how many there were of each
+/// and how to ask for the rest. What is left out is never a part of one.
+fn fitted(mut a: WhatIfAnswer) -> String {
+    let size = |a: &WhatIfAnswer| serde_json::to_string(a).map(|t| t.len()).unwrap_or(usize::MAX);
+    if size(&a) <= ANSWER_CHARS {
+        return serde_json::to_string(&a).unwrap_or_default();
+    }
+    let (edits, routes) = match a.change.as_mut() {
+        Some(c) => (std::mem::take(&mut c.edits), std::mem::take(&mut c.routes)),
+        None => (Vec::new(), Vec::new()),
+    };
+    let flows = std::mem::take(&mut a.flows);
+    let prefixes = std::mem::take(&mut a.prefixes);
+    let mut more = serde_json::json!({
+        "flowsTotal": flows.len(),
+        "prefixesTotal": prefixes.len(),
+        "narrow": "Not all of this answer fits one tool result: each list gives as many as fit, in its order, and its total is here. \
+                   Ask again for the rest with fewer lines (the change in parts) or fewer flows named; a failure with fewer devices or links down. \
+                   The project's own flows of interest are always traced.",
+    });
+    if a.change.is_some() {
+        more["linesTotal"] = edits.len().into();
+        more["routesTotal"] = routes.len().into();
+    }
+    a.more = Some(more);
+    let fits = |a: &WhatIfAnswer| size(a) <= ANSWER_CHARS;
+    for item in edits {
+        if let Some(c) = a.change.as_mut() {
+            c.edits.push(item);
+        }
+        if !fits(&a) {
+            if let Some(c) = a.change.as_mut() {
+                c.edits.pop();
+            }
+            break;
+        }
+    }
+    for item in flows {
+        a.flows.push(item);
+        if !fits(&a) {
+            a.flows.pop();
+            break;
+        }
+    }
+    for item in routes {
+        if let Some(c) = a.change.as_mut() {
+            c.routes.push(item);
+        }
+        if !fits(&a) {
+            if let Some(c) = a.change.as_mut() {
+                c.routes.pop();
+            }
+            break;
+        }
+    }
+    for item in prefixes {
+        a.prefixes.push(item);
+        if !fits(&a) {
+            a.prefixes.pop();
+            break;
+        }
+    }
+    serde_json::to_string(&a).unwrap_or_default()
+}
+
 /// The `what_if` tool: `failure` or `change` over the open project's
 /// newest collection run, or the one named.
 pub(crate) fn what_if_tool(state: &AppState, project_id: &str, arguments: &Value) -> Result<String, String> {
@@ -602,8 +683,7 @@ pub(crate) fn what_if_tool(state: &AppState, project_id: &str, arguments: &Value
         "failure" => return Err("what_if: failure takes down_devices and down_links; on and lines are for change.".into()),
         "change" if a.down_devices.is_empty() && a.down_links.is_empty() => {
             let ask = Proposed { run_id: a.run_id, device: a.on.unwrap_or_default().trim().to_string(), lines: a.lines, flows: a.flows };
-            let answer = change(state, project_id, &ask)?;
-            return serde_json::to_string(&answer).map_err(|e| e.to_string());
+            return change(state, project_id, &ask).map(fitted);
         }
         "change" => return Err("what_if: change takes on and lines; down_devices and down_links are for failure.".into()),
         other => return Err(format!("what_if: op is failure or change, not \"{other}\".")),
@@ -614,8 +694,7 @@ pub(crate) fn what_if_tool(state: &AppState, project_id: &str, arguments: &Value
         down_links: a.down_links.into_iter().map(|l| DownLink { device: l.target.trim().to_string(), interface: l.interface.trim().to_string() }).collect(),
         flows: a.flows,
     };
-    let answer = failure(state, project_id, &ask)?;
-    serde_json::to_string(&answer).map_err(|e| e.to_string())
+    failure(state, project_id, &ask).map(fitted)
 }
 
 /// A failure over a run of the open project, for the page.
@@ -815,6 +894,7 @@ mod tests {
             prefixes: vec![prefix("CORE-1", "10.0.0.11/32"), prefix("CORE-1", "10.0.1.2/31"), prefix("CORE-2", "snmp-server community fixture-kw-0001 RO")],
             flows: vec![flow("ACC-1", "uplink vault-fixture-secret-0001"), flow("ACC-2", "note $9$ab"), flow("ACC-3", "approximates")],
             withheld: Vec::new(),
+            more: None,
         };
         let out = gated(a, &secrets).unwrap();
         let text = serde_json::to_string(&out).unwrap();
@@ -1009,6 +1089,7 @@ mod tests {
             prefixes: Vec::new(),
             flows: Vec::new(),
             withheld: Vec::new(),
+            more: None,
         };
         let out = gated(a, &secrets).unwrap();
         let text = serde_json::to_string(&out).unwrap();

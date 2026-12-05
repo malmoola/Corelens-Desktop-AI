@@ -55,24 +55,52 @@ fn campus(scenario: Option<&str>, at: u64) -> Vec<DeviceRun> {
         .collect()
 }
 
+/// The ASA site's devices as a collection reads them, each with its own
+/// platform's catalog.
+fn site_asa(at: u64) -> Vec<DeviceRun> {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let net = corelens_sim::Network::load(repo.join("crates/corelens-sim/networks/site-asa")).unwrap();
+    let catalogs = corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap();
+    let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo.join("resources/templates/ntc")))), ..Default::default() };
+    net.devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let os = if d.spec.platform == corelens_sim::platform::Platform::CiscoAsa { "cisco_asa" } else { "cisco_ios" };
+            let catalog = catalogs.iter().find(|c| c.os == os).unwrap();
+            let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+            corelens_collect::reply::device_run_from_replies(catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &options, at + i as u64 * 1000)
+        })
+        .collect()
+}
+
+/// The ASA's zones, each to the FortiGate port it becomes.
+fn asa_map() -> Value {
+    json!({ "outside": "port1", "inside": "port2", "dmz": "port3", "management": "mgmt" })
+}
+
 /// Two workspaces, A holding `p1` (open) and B holding `p2`, both letting
 /// assistants in and neither local only. `p1` has the campus as built and,
 /// a day later, with VLAN 30 gone from one end of DIST-1's Po13, where
 /// DIST-1's interface descriptions hold a vault secret and a keyword
-/// secret; it has two assertions saved and an approved investigation.
+/// secret; it has two assertions saved and an approved investigation,
+/// and, a day before the campus, a run of the ASA site for a migration.
 /// `p2` has a run of its own and an investigation approved for it.
 struct World {
     t: Two,
     base: String,
     after: String,
     other: String,
+    asa: String,
 }
 
 fn world() -> World {
     let t = two_workspaces();
-    let (base, after, other) = {
+    let (base, after, other, asa) = {
         let conn = t.state.db.lock().unwrap();
         workspace_settings::set(&conn, &t.a, LOCAL_ONLY, None).unwrap();
+        let asa = crate::collection::write_offline_run(&conn, "p1", &site_asa(T_BASE - 86_400_000)).unwrap();
+        conn.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![asa, (T_BASE - 86_400_000) as i64]).unwrap();
         let base = crate::collection::write_offline_run(&conn, "p1", &campus(None, T_BASE)).unwrap();
         let after = crate::collection::write_offline_run(&conn, "p1", &campus(Some("vlan-missing-on-trunk"), T_AFTER)).unwrap();
         let other = crate::collection::write_offline_run(&conn, "p2", &campus(None, T_BASE)).unwrap();
@@ -95,9 +123,9 @@ fn world() -> World {
         theirs.id = "i-approved-p2".into();
         theirs.project_id = "p2".into();
         investigations::put(&conn, &theirs).unwrap();
-        (base, after, other)
+        (base, after, other, asa)
     };
-    World { t, base, after, other }
+    World { t, base, after, other, asa }
 }
 
 fn bridge_source() -> Source {
@@ -136,6 +164,10 @@ fn one_call_each(w: &World, handle: &str) -> Vec<(&'static str, Value)> {
         ("ask_network", json!({ "query": "interfaces", "args": { "on": "DIST-1" }, "run": w.after })),
         ("what_if", json!({ "op": "failure", "run_id": w.after, "down_devices": ["DIST-1"] })),
         ("intents", json!({ "op": "evaluate", "run": w.after })),
+        // Each other kind of answer the same tools give.
+        ("write_report", json!({ "kind": "incident", "investigation": investigations::TEST_ID })),
+        ("write_report", json!({ "kind": "migration", "run": w.asa, "firewall": "FW-1", "to": "fortios", "map": asa_map() })),
+        ("what_if", json!({ "op": "change", "run_id": w.after, "on": "DIST-1", "lines": ["interface Vlan30", "shutdown"] })),
     ]
 }
 
@@ -251,6 +283,9 @@ fn no_reader_is_routed_to_a_device_a_change_or_the_device_gate() {
         ("whatif.rs", include_str!("../whatif.rs")),
         ("intent.rs", include_str!("../intent.rs")),
         ("ai/copilot.rs", include_str!("../ai/copilot.rs")),
+        // The kinds of report write_report hands to these.
+        ("incident.rs", include_str!("../incident.rs")),
+        ("migrate.rs", include_str!("../migrate.rs")),
     ];
     for (file, text) in modules {
         let shipped = &text[..text.find("#[cfg(test)]").unwrap_or(text.len())];
@@ -265,7 +300,12 @@ fn no_reader_is_routed_to_a_device_a_change_or_the_device_gate() {
             .replace("impact_source::", "")
             .replace("verify::catalog_of(", "")
             .replace("objects::map_lines(", "")
-            .replace("objects::Mapped::", "");
+            .replace("objects::Mapped::", "")
+            // The incident report reads the change records the ledger
+            // keeps, and finds an assistant's show commands in the AI
+            // audit record by the tool's name.
+            .replace("crate::mcp::changes::record", "")
+            .replace("\"run_show_command\"", "");
         // The keystroke command is spelled in two halves: the window's source
         // scan holds that no MCP module names it, this test included.
         for never in ["run_show", concat!("ssh", "_send"), "Instruction", "diagnose::tool", "changes::", "needs_investigation", "propose_config_change", "propose_save_config"] {
@@ -298,13 +338,23 @@ async fn each_reader_answers_cited_without_a_secret_and_asks_no_device() {
         }
         match tool {
             "write_report" => {
-                assert!(text.contains("evidence handle") && text.contains("No model wrote any of it"), "{text}");
-                let path = text.split(" to ").nth(1).and_then(|r| r.split(".md").next()).map(|p| format!("{p}.md")).unwrap();
+                let kind = args["kind"].as_str().unwrap();
+                let path = text.split(" to ").filter_map(|r| r.split(".md").next().filter(|p| p.contains("reports"))).next().map(|p| format!("{p}.md")).unwrap_or_else(|| panic!("{kind}: {text}"));
                 let report = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
                 assert!(PathBuf::from(&path).starts_with(crate::asbuilt::tests::scratch_projects().join("p1").join("reports")), "{path}");
-                assert!(report.contains("ev:") && report.contains("show "), "the report cites its rows");
                 for gone in [KEYWORD_SECRET, super::fake_device::PASSWORD] {
-                    assert!(!report.contains(gone), "the report holds {gone}");
+                    assert!(!report.contains(gone), "the {kind} report holds {gone}");
+                }
+                match kind {
+                    "asbuilt" => {
+                        assert!(text.contains("evidence handle") && text.contains("No model wrote any of it"), "{text}");
+                        assert!(report.contains("ev:") && report.contains("show "), "the report cites its rows");
+                    }
+                    "incident" => assert!(text.contains("cites the device, command and time") && text.contains("No device was asked and no model wrote any of it"), "{text}"),
+                    _ => {
+                        assert!(text.contains("evidence handles") && text.contains("command and time"), "{text}");
+                        assert!(report.contains("ev:") && report.contains("show "), "the migration cites its rows: {report}");
+                    }
                 }
             }
             _ => {
@@ -358,13 +408,25 @@ async fn a_run_a_handle_or_an_investigation_of_another_project_is_refused() {
         ("write_report", json!({ "kind": "asbuilt", "run": w.other })),
         ("ask_network", json!({ "query": "devices", "run": w.other })),
         ("what_if", json!({ "op": "failure", "run_id": w.other, "down_devices": ["DIST-1"] })),
+        ("what_if", json!({ "op": "change", "run_id": w.other, "on": "DIST-1", "lines": ["interface Vlan30", "shutdown"] })),
         ("intents", json!({ "op": "evaluate", "run": w.other })),
         ("intents", json!({ "op": "draft", "investigation_id": "i-approved-p2", "assertion": { "kind": "no_half_duplex" } })),
+        ("write_report", json!({ "kind": "incident", "investigation": "i-approved-p2" })),
+        ("write_report", json!({ "kind": "migration", "run": w.other, "firewall": "FW-1", "to": "fortios", "map": asa_map() })),
     ];
     for (tool, args) in asks {
         let out = call(state, tool, args.clone()).await;
         assert!(out.is_error, "{tool} {args} reached p2: {}", out.text);
         assert!(!out.text.contains("ev:"), "{tool} {args} gave a fact: {}", out.text);
+        // Refused for being another project's, not for anything else.
+        if args["kind"].is_string() || args["op"] == "change" {
+            assert!(out.text.contains("open project") || out.text.contains("the one that is open"), "{tool} {args}: {}", out.text);
+        }
+    }
+    // No report of p2's was written into either project.
+    for p in ["p1", "p2"] {
+        let written: Vec<String> = std::fs::read_dir(crate::asbuilt::reports_dir(p)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!written.iter().any(|f| f.contains("i-approved-p2") || f.contains(w.other.as_str())), "{p}: {written:?}");
     }
     // No draft was kept for either project.
     assert!(crate::intent::drafts_of(state, "p1").is_empty() && crate::intent::drafts_of(state, "p2").is_empty(), "a draft was kept");
@@ -510,6 +572,9 @@ async fn each_reader_s_largest_answer_fits_or_says_how_to_narrow() {
         ("ask_network", crate::query::ask_tool(state, None, "p1", &json!({ "query": "interfaces", "run": w.after }))),
         ("ask_network", crate::query::ask_tool(state, None, "p1", &json!({ "query": "list" }))),
         ("what_if", crate::whatif::what_if_tool(state, "p1", &json!({ "op": "failure", "run_id": w.after, "down_devices": devices[1..].to_vec(), "flows": flows }))),
+        ("what_if", crate::whatif::what_if_tool(state, "p1", &json!({ "op": "change", "run_id": w.after, "on": "DIST-1", "lines": change_lines(), "flows": flows }))),
+        ("write_report", crate::asbuilt::report_tool(&host, "p1", &json!({ "kind": "incident", "investigation": investigations::TEST_ID }))),
+        ("write_report", crate::asbuilt::report_tool(&host, "p1", &json!({ "kind": "migration", "run": w.asa, "firewall": "FW-1", "to": "fortios", "map": asa_map() }))),
         ("intents", crate::intent::intents_tool(&host, "p1", &json!({ "op": "evaluate", "run": w.after }))),
         ("intents", crate::intent::intents_tool(&host, "p1", &json!({ "op": "list" }))),
     ];
@@ -525,11 +590,39 @@ async fn each_reader_s_largest_answer_fits_or_says_how_to_narrow() {
             assert!(results.iter().any(|r| cut(r, "failures") || r["failures"].as_array().is_some_and(|f| f.iter().any(|f| cut(f, "cites")))), "{text}");
             assert!(a["more"].as_str().is_some_and(|m| m.contains("ids") && m.contains("narrow")), "{text}");
         }
+        if tool == "what_if" && text.contains("\"op\":\"change\"") {
+            // Every line is said, and what is left out is counted with how to narrow it.
+            let a: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("what_if change: {e}: {}", &text[..200.min(text.len())]));
+            let lines = a["change"]["lines"].as_u64().unwrap_or(0);
+            assert!(lines > 50, "{text}");
+            assert_eq!(a["change"]["edits"].as_array().map_or(0, Vec::len) as u64, lines, "every line is said: {text}");
+            let more = &a["more"];
+            if !more.is_null() {
+                let shown = a["flows"].as_array().map_or(0, Vec::len);
+                assert!(more["flowsTotal"].as_u64().is_some_and(|n| n as usize >= shown), "{text}");
+                assert!(more["narrow"].as_str().is_some_and(|m| m.contains("flows") && m.contains("lines")), "{text}");
+            }
+        }
         if text.len() <= MAX_RESULT_CHARS {
             continue;
         }
         panic!("{tool}'s answer is {} characters, over a tool result's {MAX_RESULT_CHARS}: the cap would cut its JSON in two: {}…", text.len(), &text[..200]);
     }
+}
+
+/// A change of 64 lines on DIST-1, the most what_if models: each of its
+/// interfaces shut with a new OSPF cost, then static routes to the rest.
+fn change_lines() -> Vec<String> {
+    let mut lines = Vec::new();
+    for i in ["Vlan10", "Vlan20", "Vlan30", "Vlan99", "Port-channel1", "Port-channel11", "Port-channel12", "Port-channel13", "TwentyFiveGigE1/1/1", "TwentyFiveGigE1/1/2", "Loopback0"] {
+        lines.extend([format!("interface {i}"), " shutdown".to_string(), " ip ospf cost 50".to_string()]);
+    }
+    let mut n = 0;
+    while lines.len() < 64 {
+        lines.push(format!("ip route 10.200.{n}.0 255.255.255.0 10.0.1.6"));
+        n += 1;
+    }
+    lines
 }
 
 /// The evidence tool's answer for a row late in a long reply still shows
