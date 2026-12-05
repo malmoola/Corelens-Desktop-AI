@@ -923,25 +923,41 @@ pub fn start(app: AppHandle) {
 
 // ------------------------------------------------------------------ commands
 
-fn the_open_project(state: &AppState) -> CmdResult<String> {
-    open_project(state).ok_or_else(|| "Open a project first: forwarding is set per project.".to_string())
+/// The project the page was sent from, refused unless it is the one open:
+/// a page left over from a project since closed, or a switch that ran
+/// first, never reads or sets another project's forwarding.
+fn the_pages_project(state: &AppState, project_id: &str) -> CmdResult<String> {
+    let open = open_project(state).ok_or_else(|| "Open a project first: forwarding is set per project.".to_string())?;
+    crate::commands::not_another_project(state, project_id)?;
+    Ok(open)
 }
 
-/// The open project's forwarding.
+/// The forwarding of the project whose page asks, which is the open one.
 #[tauri::command(async)]
-pub fn forward_status(state: State<'_, AppState>) -> CmdResult<Status> {
-    let project = the_open_project(&state)?;
+pub fn forward_status(state: State<'_, AppState>, project_id: String) -> CmdResult<Status> {
+    forward_status_for(&state, &project_id)
+}
+
+/// [`forward_status`], without the window.
+pub fn forward_status_for(state: &AppState, project_id: &str) -> CmdResult<Status> {
+    let project = the_pages_project(state, project_id)?;
     let conn = state.db.lock().map_err(db_err)?;
     status(&conn, &project).map_err(db_err)
 }
 
-/// Turns the open project's forwarding on to a server, or off. Both are
-/// records in the project's chain: turning on is the first record the
-/// server receives, and turning off is written after the last.
+/// Turns the forwarding of the project whose page asks, which is the open
+/// one, on to a server, or off. Both are records in the project's chain:
+/// turning on is the first record the server receives, and turning off is
+/// written after the last.
 #[tauri::command(async)]
-pub fn forward_set(state: State<'_, AppState>, enabled: bool, host: Option<String>, port: Option<u16>, transport: Option<String>, ca_pem: Option<String>) -> CmdResult<Status> {
-    let project = the_open_project(&state)?;
-    set(&state, &project, enabled, host.as_deref(), port, transport.as_deref(), ca_pem.as_deref())
+pub fn forward_set(state: State<'_, AppState>, project_id: String, enabled: bool, host: Option<String>, port: Option<u16>, transport: Option<String>, ca_pem: Option<String>) -> CmdResult<Status> {
+    forward_set_for(&state, &project_id, enabled, host.as_deref(), port, transport.as_deref(), ca_pem.as_deref())
+}
+
+/// [`forward_set`], without the window.
+pub fn forward_set_for(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>, port: Option<u16>, transport: Option<&str>, ca_pem: Option<&str>) -> CmdResult<Status> {
+    let project = the_pages_project(state, project_id)?;
+    set(state, &project, enabled, host, port, transport, ca_pem)
 }
 
 /// [`forward_set`] for a project named.

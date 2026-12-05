@@ -39,7 +39,7 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
     if (!isDesktop || !projectId) return;
     let live = true;
     ipc
-      .forwardStatus()
+      .forwardStatus(projectId)
       .then((s) => live && shown(s, true))
       .catch((e: unknown) => live && setProblem(said(e)));
     return () => {
@@ -50,19 +50,21 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
   // While it is on, what has been sent and what waits moves on its own.
   const on = status?.enabled ?? false;
   useEffect(() => {
-    if (!on) return;
+    if (!on || !projectId) return;
     const timer = window.setInterval(() => {
-      ipc.forwardStatus().then((s) => shown(s, false)).catch(() => {});
+      ipc.forwardStatus(projectId).then((s) => shown(s, false)).catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [on, shown]);
+  }, [on, projectId, shown]);
 
   const turn = async (enabled: boolean) => {
+    if (!projectId) return;
     setProblem(null);
     setBusy(true);
     try {
       const typed = port.trim();
       const s = await ipc.forwardSet(
+        projectId,
         enabled,
         enabled ? { host: host.trim(), port: typed ? Number(typed) : null, transport, caPem: transport === 'tls' && caPem.trim() ? caPem : null } : null,
       );

@@ -48,6 +48,8 @@ await page.addInitScript(({ p, now }) => {
       if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: false, chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "audit_records") return Promise.resolve({ records: [], matching: 0, total: 0, kinds: [], devices: [] });
+      // Rust refuses a project other than the one open, as here.
+      if ((cmd === "forward_status" || cmd === "forward_set") && args?.projectId !== p.meta.id) return Promise.reject("That belongs to a project other than the one that is open.");
       if (cmd === "forward_status") return Promise.resolve(window.__forward);
       if (cmd === "forward_set") {
         const f = window.__forward;
@@ -127,6 +129,8 @@ let set = await sent("forward_set");
 check("Turn on sends the server, port, transport and CA certificate once",
   set.length === 1 && set[0].args.enabled === true && set[0].args.host === "syslog.example.net" && set[0].args.port === 6514 && set[0].args.transport === "tls" && set[0].args.caPem === CA,
   JSON.stringify(set));
+check("each read and each setting names the project the page belongs to",
+  [...set, ...(await sent("forward_status"))].every((c) => c.args?.projectId === "fwd"), JSON.stringify(set));
 check("it is on, naming where it sends", (await part.getAttribute("data-on")) === "true"
   && /On: sending to syslog\.example\.net:6514 over TLS \(certificate checked\)\./.test(await part.locator('[data-hint="forward-state"]').innerText()));
 check("what waits is counted", /1 record is waiting to be sent\./.test(await part.locator('[data-hint="forward-queue"]').innerText()));

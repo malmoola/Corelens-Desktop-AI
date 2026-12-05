@@ -3197,13 +3197,16 @@ export const ipc = {
   auditRecordsCsv(scope: AuditScope, filter: AuditFilter = {}) {
     return invoke<string>('audit_records_csv', { scope: scope.kind, id: scope.id ?? null, kind: filter.kind ?? null, device: filter.device ?? null, fromMs: filter.fromMs ?? null, toMs: filter.toMs ?? null });
   },
-  /** The open project's forwarding of its ledger to a syslog server. */
-  forwardStatus() {
-    return invoke<ForwardStatus>('forward_status');
+  /** A project's forwarding of its ledger to a syslog server; refused
+   * unless the project is the open one. */
+  forwardStatus(projectId: string) {
+    return invoke<ForwardStatus>('forward_status', { projectId });
   },
-  /** Turns it on to a server, or off; each is a record in the project's chain. */
-  forwardSet(enabled: boolean, target: ForwardTarget | null = null) {
+  /** Turns it on to a server, or off; each is a record in the project's
+   * chain. Refused unless the project is the open one. */
+  forwardSet(projectId: string, enabled: boolean, target: ForwardTarget | null = null) {
     return invoke<ForwardStatus>('forward_set', {
+      projectId,
       enabled,
       host: target?.host ?? null,
       port: target?.port ?? null,

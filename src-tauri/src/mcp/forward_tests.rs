@@ -771,3 +771,51 @@ fn local_only_coming_on_is_followed_at_once() {
         assert_eq!(server.settle().len(), 1, "{how:?}: nothing more was sent");
     }
 }
+
+/// A second project beside `P`, for the page's project to differ from the
+/// open one.
+fn another_project(state: &AppState, id: &str) {
+    let package: crate::db::ProjectPackage = serde_json::from_value(json!({
+        "meta": { "id": id, "name": "Other project", "customer": "Other Co", "site": "Branch", "created_at": 1, "updated_at": 1 },
+        "document_version": 1,
+        "document": crate::mcp::project::fixture::document()
+    }))
+    .unwrap();
+    crate::db::upsert_project(&state.db.lock().unwrap(), &package).unwrap();
+}
+
+fn open(state: &AppState, project: &str) {
+    *state.open_project.lock().unwrap() = Some(project.to_string());
+}
+
+/// The page names the project it was sent from. When another project was
+/// opened meanwhile, turning forwarding on or off, or reading it, is
+/// refused: no project's forwarding is turned on to a server meant for
+/// another, and turning one off never lands on another while the one meant
+/// keeps sending.
+#[test]
+fn the_page_sets_only_the_project_it_was_sent_from() {
+    let state = state();
+    another_project(&state, "p2");
+    let enabled = |p: &str| status(&state.db.lock().unwrap(), p).unwrap().enabled;
+    // Turning on from P's page, after p2 was opened.
+    open(&state, "p2");
+    let on = forward_set_for(&state, P, true, Some("127.0.0.1"), Some(9), Some("tcp"), None);
+    assert!(on.is_err(), "refused: {on:?}");
+    assert!(!enabled("p2"), "p2 never opted in");
+    assert!(!enabled(P), "nor was P turned on");
+    assert!(forward_status_for(&state, P).is_err(), "P's status is not read while p2 is open");
+    // Turning on from P's page while P is open.
+    open(&state, P);
+    assert!(forward_set_for(&state, P, true, Some("127.0.0.1"), Some(9), Some("tcp"), None).unwrap().enabled);
+    assert!(forward_status_for(&state, P).unwrap().enabled);
+    // Turning off from P's page, after p2 was opened.
+    open(&state, "p2");
+    assert!(forward_set_for(&state, P, false, None, None, None, None).is_err());
+    assert!(enabled(P), "refused, and the page says so: P is still on");
+    assert!(!enabled("p2"));
+    // And from P's page while P is open.
+    open(&state, P);
+    assert!(!forward_set_for(&state, P, false, None, None, None, None).unwrap().enabled);
+    assert!(!enabled(P));
+}
