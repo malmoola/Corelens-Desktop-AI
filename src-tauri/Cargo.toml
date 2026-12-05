@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.24.2"
+version = "2.24.3"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
