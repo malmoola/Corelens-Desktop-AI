@@ -60,6 +60,9 @@ fn main() {
                 let cmd = req["cmd"].as_str().unwrap_or("");
                 sent.push(cmd.to_string());
                 if script.get(cmd).and_then(|e| e.get("stall")).and_then(Value::as_bool) == Some(true) {
+                    // Said in a file beside the script, so a test can act once
+                    // the command is stuck rather than guess when it is.
+                    let _ = std::fs::write(std::path::PathBuf::from(std::env::var("FAKE_SIDECAR_SCRIPT").unwrap_or_default()).with_extension("stalled"), cmd);
                     std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
                 // `"status_once": "timeout"`: that status the first time, the entry as written after.

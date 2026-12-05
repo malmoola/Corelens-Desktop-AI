@@ -63,11 +63,19 @@ fn executables() -> &'static Executables {
 }
 
 /// Cargo's own folder for an integration test's files, inside target/:
-/// nothing is left behind in the system's temporary folder.
+/// nothing is left behind in the system's temporary folder. A new folder
+/// for each test process, so markers an earlier run left (one whose process
+/// had the same id, on a machine that keeps its target/) are never read.
 fn process_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("corelens-fake-sidecar-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("corelens-fake-sidecar-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap()
+            .keep()
+    })
+    .clone()
 }
 
 /// A folder of its own for one fake sidecar's script, contexts and markers.
@@ -400,18 +408,29 @@ async fn stop_ends_a_device_stuck_on_a_command_at_once() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let mut script = catalyst_script();
     script["show cdp neighbors detail"]["stall"] = json!(true);
-    let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
+    let location = fake_location(&script, "[]");
+    let stalled = location.cwd.join("script.stalled");
+    let mut slot = SidecarSlot::new(location);
     let stop = tokio_util::sync::CancellationToken::new();
     let stopper = stop.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    // Stop is pressed once the device is stuck on the command, which the
+    // fake says in a file; the time from Stop to the device's end is what
+    // is measured. The limit is only so a command never reached fails.
+    let pressed = tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !stalled.exists() {
+            assert!(std::time::Instant::now() < deadline, "the device never reached the stuck command");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         stopper.cancel();
+        std::time::Instant::now()
     });
-    let started = std::time::Instant::now();
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let out = slot.collect(&catalogs, &target, &auth(), &RunOptions::default(), &Quiet, &stop).await;
+    let ended = std::time::Instant::now();
     assert!(out.is_none(), "a cancelled device reports nothing");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "Stop waited {:?}", started.elapsed());
+    let pressed = pressed.await.unwrap();
+    assert!(ended - pressed < std::time::Duration::from_millis(3_500), "Stop waited {:?}", ended - pressed);
     slot.quit().await;
 }
 
