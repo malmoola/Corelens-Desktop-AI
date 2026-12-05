@@ -1,0 +1,17 @@
+"lab-to-internet; index: 1" {
+        from lab;
+        source 10.61.0.0/24;
+        source-region none;
+        to untrust;
+        destination any;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service [ ssl/tcp/any/443 ];
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+

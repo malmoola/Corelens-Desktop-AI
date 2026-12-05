@@ -1,0 +1,5 @@
+GwID/client IP  TnID   Peer-Address           Tunnel(Gateway)                                Algorithm          SPI(in)  SPI(out) life(Sec/KB)             remain-time(Sec)
+--------------  ----   ------------           ---------------                                ---------          -------  -------- ------------             ----------------
+1               1      192.0.2.30             TUN-HQ(GW-HQ)                                  ESP/A128/SHA256    9A1B2C3D 4E5F6A7B 3600/Unlimited           2811
+
+Show IPSec SA: Total 1 tunnels found. 1 ipsec sa found.

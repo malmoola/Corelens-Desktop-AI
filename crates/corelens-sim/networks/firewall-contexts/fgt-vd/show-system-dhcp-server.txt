@@ -1,0 +1,28 @@
+config system dhcp server
+    edit 1
+        set dns-service default
+        set default-gateway 10.40.10.1
+        set netmask 255.255.255.0
+        set interface "VL10-USERS"
+        config ip-range
+            edit 1
+                set start-ip 10.40.10.20
+                set end-ip 10.40.10.199
+            next
+        end
+        set dns-server1 10.100.0.10
+    next
+    edit 2
+        set dns-service default
+        set default-gateway 10.40.20.1
+        set netmask 255.255.255.0
+        set interface "VL20-VOICE"
+        config ip-range
+            edit 1
+                set start-ip 10.40.20.20
+                set end-ip 10.40.20.199
+            next
+        end
+        set dns-server1 10.100.0.10
+    next
+end

@@ -1,0 +1,45 @@
+name: firewall-contexts
+description: Three firewalls split into contexts - a FortiGate 100F with two VDOMs (root and BRANCH), an ASA 5516-X in multiple context mode (admin and CUST-A), and a PA-3220 with two virtual systems - each with a banner before and after the login. A test bed for a session's context switching and banner handling; its devices are not cabled to each other.
+# Written by hand from the branch-fortigate, site-asa and edge-paloalto
+# devices (their replies copied, names changed), with invented names and
+# addresses (RFC 1918 and documentation ranges). Not a capture.
+#
+# Plan
+#   FGT-VD    VDOMs root (the branch-fortigate unit's interfaces, policy and
+#             routes) and BRANCH (port3 10.41.10.1/24, port4 192.0.2.66/29,
+#             default route via 192.0.2.65, one policy with NAT). The
+#             per-VDOM replies are under fgt-vd/root/ and fgt-vd/BRANCH/;
+#             global commands are answered at the top and in `config global`.
+#   ASA-MC    multiple context mode, contexts admin (Management1/1) and CUST-A
+#             (the site-asa unit's data interfaces); `show route` and
+#             `show nameif` differ per context, everything else is answered as
+#             in the system execution space.
+#   PA-MV     multi-vsys on, vsys1 (the edge-paloalto unit's rules) and vsys2
+#             (one rule); `show running security-policy` differs per vsys.
+#   Banners   each device sends a pre-login banner with its SSH handshake and
+#             a banner after the login, before its first prompt.
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - name: FGT-VD
+    address: 127.41.1.1
+    mgmt: 10.40.99.11
+    platform: fortios
+    contexts: [root, BRANCH]
+    login_banner: "Authorised access only. Activity on this system is logged."
+    banner: "This is a simulated FortiGate. Nothing here is a real network."
+  - name: ASA-MC
+    address: 127.41.1.2
+    mgmt: 10.255.50.1
+    platform: cisco_asa
+    contexts: [admin, CUST-A]
+    aliases: {"show run": "show running-config"}
+    login_banner: "Authorised access only. Activity on this system is logged."
+    banner: "This is a simulated ASA. Nothing here is a real network."
+  - name: PA-MV
+    address: 127.41.1.3
+    mgmt: 10.255.60.1
+    platform: panos
+    contexts: [vsys1, vsys2]
+    login_banner: "Authorised access only. Activity on this system is logged."
+    banner: "This is a simulated firewall. Nothing here is a real network."

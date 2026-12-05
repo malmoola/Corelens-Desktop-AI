@@ -1,0 +1,25 @@
+total configured hardware interfaces: 6
+
+name                    id    speed/duplex/state            mac address
+--------------------------------------------------------------------------------
+ethernet1/1             16    1000/full/up                  02:1b:17:60:01:10
+ethernet1/2             17    1000/full/up                  02:1b:17:60:01:11
+ethernet1/3             18    1000/full/up                  02:1b:17:60:01:12
+vlan                    1     [n/a]/[n/a]/up                02:1b:17:60:01:01
+loopback                3     [n/a]/[n/a]/up                02:1b:17:60:01:03
+tunnel                  4     [n/a]/[n/a]/up                02:1b:17:60:01:04
+
+aggregation groups: 0
+
+
+total configured logical interfaces: 7
+
+name                id    vsys zone             forwarding               tag    address
+------------------- ----- ---- ---------------- ------------------------ ------ ------------------
+ethernet1/1         16    1    untrust          vr:default               0      203.0.113.10/29
+ethernet1/2         17    1    trust            vr:default               0      10.60.0.1/30
+ethernet1/3         18    1    dmz              vr:default               0      172.20.60.1/24
+vlan                1     1                     N/A                      0      N/A
+loopback            3     1                     N/A                      0      N/A
+tunnel              4     1                     N/A                      0      N/A
+tunnel.1            257   1    vpn              vr:default               0      N/A

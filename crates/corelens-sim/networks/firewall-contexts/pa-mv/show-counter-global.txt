@@ -1,0 +1,29 @@
+
+Global counters:
+
+name                                   value     rate severity  category  aspect    description
+--------------------------------------------------------------------------------
+pkt_recv                               12104229881     2163 info      packet    pktproc   Packets received
+pkt_sent                               12016482210     2149 info      packet    pktproc   Packets transmitted
+session_allocated                        48211937       37 info      session   resource  Sessions allocated
+session_freed                            48211030       37 info      session   resource  Sessions freed
+session_installed                        47990152       36 info      session   resource  Sessions installed
+flow_rcv_dot1q_tag_err                       1204        0 drop      flow      parse     Packets dropped: 802.1q tag not configured
+flow_policy_deny                           221740        0 drop      flow      session   Session setup: denied by policy
+flow_tcp_non_syn_drop                       90122        0 drop      flow      packet    Packets dropped: non-SYN TCP without session match
+flow_fwd_l3_noarp                             311        0 drop      flow      forward   Packets dropped: no ARP
+flow_arp_pkt_rcv                          5621877        0 info      flow      arp       ARP packets received
+flow_arp_pkt_xmt                          1092214        0 info      flow      arp       ARP packets transmitted
+flow_arp_pkt_replied                       830119        0 info      flow      arp       ARP requests replied
+flow_arp_resolve_xmt                       262101        0 info      flow      arp       ARP resolution packets transmitted
+flow_ip_cksm_sw_validated              6012233874     1076 info      flow      pktproc   IP checksum valid by software
+flow_host_pkt_rcv                        19883012        3 info      flow      pktproc   Packets received from control plane
+flow_host_pkt_xmt                        26110345        4 info      flow      pktproc   Packets transmitted to control plane
+nat_dynamic_port_xlat                    35102288       27 info      nat       resource  The total number of dynamic_ip_port NAT translate called
+nat_dynamic_port_release                 35101801       27 info      nat       resource  The total number of dynamic_ip_port NAT release called
+dfa_sw                                  371120455       66 info      dfa       offload   The total number of dfa match using software
+ctd_pkt_slowpath                        902215340      160 info      ctd       pktproc   Packets processed by slowpath
+--------------------------------------------------------------------------------
+Total counters shown: 20
+--------------------------------------------------------------------------------
+

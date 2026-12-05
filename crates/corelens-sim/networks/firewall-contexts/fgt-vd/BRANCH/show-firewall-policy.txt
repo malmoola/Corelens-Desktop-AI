@@ -1,0 +1,15 @@
+config firewall policy
+    edit 1
+        set name "BRANCH-to-Internet"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000101
+        set srcintf "port3"
+        set dstintf "port4"
+        set action accept
+        set srcaddr "BRANCH-NET"
+        set dstaddr "all"
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+        set nat enable
+    next
+end

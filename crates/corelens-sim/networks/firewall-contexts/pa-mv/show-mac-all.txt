@@ -1,0 +1,10 @@
+
+maximum of entries supported :      3000
+default timeout :                   1800 seconds
+total MAC entries in table :        0
+total MAC entries shown :           0
+status: s - static, c - complete, i - incomplete
+
+vlan                hw address        interface         status   ttl
+--------------------------------------------------------------------------------
+

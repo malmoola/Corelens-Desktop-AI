@@ -1,0 +1,26 @@
+Local information:
+Index 17
+Local interface: ethernet1/2
+Local Port ID: 2
+Neighbor information:
+
+Chassis type: MAC address
+Chassis ID: 02:00:0c:61:00:01
+Port type: Interface name
+Port ID: Gi1/0/48
+Port description: TO-PA-MV-ethernet1/2
+TTL: 104
+System name: CORE-SW
+System description: Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a, RELEASE SOFTWARE (fc3)
+Technical Support: http://www.cisco.com/techsupport
+Copyright (c) 1986-2023 by Cisco Systems, Inc.
+Compiled Fri 20-Oct-23 10:44 by mcpre
+System capabilities:
+Supported: B, R,
+Enabled: B, R,
+Management address type: ipv4
+Management address: 10.255.60.2
+Interface number: 48
+Interface type: System Port Number
+oid:
+

@@ -1,0 +1,4 @@
+== [ port3 ]
+name: port3   mode: static    ip: 10.41.10.1 255.255.255.0   status: up    netbios-forward: disable    type: physical   netflow-sampler: disable    sflow-sampler: disable    src-check: enable    trunk: disable    wccp: disable    drop-fragment: disable    mtu-override: disable
+== [ port4 ]
+name: port4   mode: static    ip: 192.0.2.66 255.255.255.248   status: up    netbios-forward: disable    type: physical   netflow-sampler: disable    sflow-sampler: disable    src-check: enable    trunk: disable    wccp: disable    drop-fragment: disable    mtu-override: disable

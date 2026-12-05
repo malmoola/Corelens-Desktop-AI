@@ -1,0 +1,12 @@
+config vpn ipsec phase1-interface
+    edit "HQ-VPN"
+        set interface "wan1"
+        set ike-version 2
+        set peertype any
+        set net-device disable
+        set proposal aes256-sha256
+        set dhgrp 14
+        set remote-gw 192.0.2.10
+        set psksecret ENC FAKEFAKEFAKE
+    next
+end

@@ -1,0 +1,8 @@
+config system global
+    set admin-sport 8443
+    set alias "FGT-VD"
+    set gui-auto-upgrade-setup-warning disable
+    set hostname "FGT-VD"
+    set switch-controller disable
+    set timezone "UTC"
+end

@@ -1,0 +1,5 @@
+tab=254 vf=4 scope=0 type=1 proto=11 prio=1 0.0.0.0/0.0.0.0/0->0.0.0.0/0 pref=0.0.0.0 gwy=192.0.2.65 dev=12(port4)
+tab=254 vf=4 scope=253 type=1 proto=2 prio=0 0.0.0.0/0.0.0.0/0->10.41.10.0/24 pref=10.41.10.1 gwy=0.0.0.0 dev=11(port3)
+tab=254 vf=4 scope=253 type=1 proto=2 prio=0 0.0.0.0/0.0.0.0/0->192.0.2.64/29 pref=192.0.2.66 gwy=0.0.0.0 dev=12(port4)
+tab=255 vf=4 scope=254 type=2 proto=2 prio=0 0.0.0.0/0.0.0.0/0->10.41.10.1/32 pref=10.41.10.1 gwy=0.0.0.0 dev=11(port3)
+tab=255 vf=4 scope=254 type=2 proto=2 prio=0 0.0.0.0/0.0.0.0/0->192.0.2.66/32 pref=192.0.2.66 gwy=0.0.0.0 dev=12(port4)

@@ -1,6 +1,7 @@
 //! How each platform's CLI looks from a session: its prompts, what it says
-//! to a command it does not know, and the session commands (paging, width,
-//! contexts) it accepts quietly. Taken from the prompt patterns and
+//! to a command it does not know, the session commands (paging, width) it
+//! accepts quietly, its pager's marker and how the marker is wiped, and how
+//! a context shows in its prompt. Taken from the prompt patterns and
 //! `on_open` commands in `resources/catalog/*.yaml`, which the engines use
 //! to recognise the device, so the simulator is held to what they expect.
 
@@ -69,7 +70,7 @@ impl Platform {
         use Platform::*;
         match self {
             CiscoIos | CiscoNxos | AristaEos => starts("terminal length") || starts("terminal width") || starts("terminal no monitor") || starts("terminal monitor"),
-            CiscoAsa => starts("terminal pager") || starts("terminal width") || starts("changeto"),
+            CiscoAsa => starts("terminal pager") || starts("terminal width"),
             CiscoFtd => starts("terminal pager"),
             Fortios => starts("set output") || starts("set console"),
             Panos => starts("set cli"),
@@ -98,4 +99,89 @@ impl Platform {
     pub fn is_logout(self, command: &str) -> bool {
         matches!(command.trim(), "exit" | "logout" | "quit")
     }
+
+    /// The page length a session starts with when its device pages: a vty's
+    /// 24 lines on every platform simulated.
+    pub fn page_length(self) -> usize {
+        24
+    }
+
+    /// What a session command does to paging, where it is one that sets it:
+    /// `Some(None)` turns it off, `Some(Some(n))` pages at `n` lines.
+    /// FortiOS has none: its paging is the console's configuration.
+    pub fn sets_paging(self, command: &str) -> Option<Option<usize>> {
+        let lower = command.trim().to_ascii_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        let lines = |n: &str| n.parse::<usize>().ok().map(|n| (n > 0).then_some(n));
+        use Platform::*;
+        match (self, words.as_slice()) {
+            (CiscoIos | CiscoNxos | AristaEos, ["terminal" | "term", "length" | "len", n]) => lines(n),
+            (CiscoAsa | CiscoFtd, ["terminal", "pager", n] | ["terminal", "pager", "lines", n]) => lines(n),
+            (Junos, ["set", "cli", "screen-length", n]) => lines(n),
+            (Panos, ["set", "cli", "pager", "off"]) => Some(None),
+            (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
+            _ => None,
+        }
+    }
+
+    /// The pager's marker after a page, given the lines on screen (`from`
+    /// to `to`, counted from 1) and the reply's whole length. Written from each vendor's documentation
+    /// and the patterns netmiko and scrapli match; not checked against a
+    /// device.
+    pub fn more(self, from: usize, to: usize, total: usize) -> String {
+        use Platform::*;
+        match self {
+            CiscoIos | AristaEos => " --More-- ".into(),
+            // NX-OS draws its marker in reverse video.
+            CiscoNxos => "\x1b[7m--More--\x1b[m".into(),
+            CiscoAsa | CiscoFtd => "<--- More --->".into(),
+            Fortios => "--More-- ".into(),
+            // PAN-OS pages through `less`, which names the lines on screen.
+            Panos => format!("lines {from}-{to} "),
+            Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
+        }
+    }
+
+    /// What takes a marker off the line once a key is pressed: backspaces
+    /// over it on IOS and EOS, an erase-line code where the terminal is
+    /// driven by escape codes, spaces between carriage returns elsewhere.
+    pub fn wipe(self, marker: &str) -> String {
+        let width = visible_width(marker);
+        use Platform::*;
+        match self {
+            CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
+            CiscoNxos | Panos => "\r\x1b[K".into(),
+            CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
+        }
+    }
+
+    /// The prompt's host part inside a context: `FW-1/CUST-A` on an ASA,
+    /// `PA-1(vsys2)` on PAN-OS. FortiOS shows its VDOM as a configuration
+    /// path instead.
+    pub fn in_context(self, host: &str, context: Option<&str>) -> String {
+        match (self, context) {
+            (Platform::CiscoAsa, Some(c)) => format!("{host}/{c}"),
+            (Platform::Panos, Some(c)) => format!("{host}({c})"),
+            _ => host.to_string(),
+        }
+    }
+}
+
+/// Columns a text takes on a terminal: its characters less escape codes.
+fn visible_width(text: &str) -> usize {
+    let mut width = 0;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // CSI: `ESC [`, parameters, then one final letter.
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else if !c.is_control() {
+            width += 1;
+        }
+    }
+    width
 }

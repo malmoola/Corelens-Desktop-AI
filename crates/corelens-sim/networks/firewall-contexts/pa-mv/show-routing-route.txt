@@ -1,0 +1,20 @@
+flags: A:active, ?:loose, C:connect, H:host, S:static, ~:internal, R:rip, O:ospf, B:bgp,
+       Oi:ospf intra-area, Oo:ospf inter-area, O1:ospf ext-type-1, O2:ospf ext-type-2, E:ecmp, M:multicast
+
+
+VIRTUAL ROUTER: default (id 1)
+  ==========
+destination                                 nexthop                                 metric flags      age   interface          next-AS
+0.0.0.0/0                                   203.0.113.9                             10     A S              ethernet1/1
+10.60.0.0/30                                10.60.0.1                               0      A C              ethernet1/2
+10.60.0.1/32                                0.0.0.0                                 0      A H
+10.60.10.0/24                               10.60.0.2                               10     A S              ethernet1/2
+10.60.20.0/24                               10.60.0.2                               10     A S              ethernet1/2
+10.100.0.0/16                               0.0.0.0                                 10     A S              tunnel.1
+172.20.60.0/24                              172.20.60.1                             0      A C              ethernet1/3
+172.20.60.1/32                              0.0.0.0                                 0      A H
+192.0.2.30/32                               203.0.113.9                             10     A S              ethernet1/1
+203.0.113.8/29                              203.0.113.10                            0      A C              ethernet1/1
+203.0.113.10/32                             0.0.0.0                                 0      A H
+total routes shown: 11
+

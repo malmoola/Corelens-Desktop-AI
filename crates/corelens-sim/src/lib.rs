@@ -68,6 +68,7 @@ struct Handler {
     device: Arc<Device>,
     refuse: bool,
     journal: Journal,
+    paged: Journal,
     user: String,
     consoles: HashMap<ChannelId, Arc<Mutex<Console>>>,
     /// Sessions that ended, with what they configured, for the change
@@ -94,6 +95,11 @@ impl Handler {
 impl server::Handler for Handler {
     type Error = russh::Error;
 
+    /// The device's pre-login banner, sent before the client authenticates.
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(self.device.spec.login_banner.as_deref().map(|b| if b.ends_with('\n') { b.to_string() } else { format!("{b}\n") }))
+    }
+
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         if !self.refuse && user == self.device.login.username && password == self.device.login.password {
             self.user = user.to_string();
@@ -104,7 +110,7 @@ impl server::Handler for Handler {
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
-        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects));
+        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects)).with_paged(Arc::clone(&self.paged));
         self.consoles.insert(channel.id(), Arc::new(Mutex::new(console)));
         reply.accept().await;
         Ok(())
@@ -119,7 +125,7 @@ impl server::Handler for Handler {
     async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         if let Some(console) = self.console(channel) {
-            let greeting = console.lock().map(|c| c.greeting()).unwrap_or_default();
+            let greeting = console.lock().map(|mut c| c.greeting()).unwrap_or_default();
             session.data(channel, greeting)?;
         }
         Ok(())
@@ -131,6 +137,7 @@ impl server::Handler for Handler {
         let Some(console) = self.console(channel) else { return Ok(()) };
         let reply = {
             let Ok(mut c) = console.lock() else { return Ok(()) };
+            c.without_pager();
             let mut line = data.to_vec();
             line.push(b'\n');
             let out = c.input(&line);
@@ -184,6 +191,7 @@ impl server::Handler for Handler {
 pub struct Simulator {
     port: u16,
     journal: Journal,
+    paged: Journal,
     configured: Configured,
     effects: Arc<Effects>,
     tasks: Vec<JoinHandle<()>>,
@@ -262,6 +270,7 @@ impl Simulator {
         let addresses: Vec<&str> = up.iter().map(|d| d.spec.address.as_str()).collect();
         let (port, listeners) = listen_on_all(&addresses, port).await?;
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        let paged: Journal = Arc::new(Mutex::new(Vec::new()));
         let configured: Configured = Arc::new(Mutex::new(Vec::new()));
         let mut tasks = Vec::new();
         let mut listening = Vec::new();
@@ -279,6 +288,7 @@ impl Simulator {
                 device: Arc::new(device.clone()),
                 refuse: scenario.is_some_and(|s| s.refuses_login(&device.spec.name)),
                 journal: Arc::clone(&journal),
+                paged: Arc::clone(&paged),
                 user: String::new(),
                 consoles: HashMap::new(),
                 configured: Arc::clone(&configured),
@@ -294,7 +304,7 @@ impl Simulator {
                 }
             }));
         }
-        Ok(Simulator { port, journal, configured, effects, tasks, listening })
+        Ok(Simulator { port, journal, paged, configured, effects, tasks, listening })
     }
 
     pub fn port(&self) -> u16 {
@@ -309,6 +319,11 @@ impl Simulator {
     /// Every command sent so far, in order.
     pub fn asked(&self) -> Vec<Asked> {
         self.journal.lock().map(|j| j.clone()).unwrap_or_default()
+    }
+
+    /// Every command whose reply stopped at its device's pager, in order.
+    pub fn paged(&self) -> Vec<Asked> {
+        self.paged.lock().map(|p| p.clone()).unwrap_or_default()
     }
 
     /// The configuration lines each finished session typed, per device.
