@@ -26,3 +26,28 @@ export function readAiSettings(v: unknown): AiSettingsDto | null {
   }
   return v as unknown as AiSettingsDto;
 }
+
+/** Whether an address's host is this computer: localhost, 127.x.x.x or ::1, as the backend reads it. */
+function onThisComputer(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return false;
+  }
+  return host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/**
+ * Whether a panel may offer to hand something to the chat: the chat is on,
+ * the person agreed to what is chosen now, the provider can answer (Ollama,
+ * or a key is kept), and, while local only is on, the questions would go to
+ * Ollama on this computer and nowhere else. The backend refuses the rest
+ * again when the question is sent; this keeps the offer from being made.
+ */
+export function chatReady(s: AiSettingsDto | null): boolean {
+  if (!s || !s.chatEnabled || s.agreed !== true) return false;
+  if (s.provider !== 'ollama' && s.keys[s.provider] !== true) return false;
+  if (s.localOnly && !(s.provider === 'ollama' && onThisComputer(s.ollamaBaseUrl))) return false;
+  return true;
+}

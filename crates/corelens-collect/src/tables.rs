@@ -227,6 +227,9 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
         // The address and service objects rules name.
         "fw_object" => &[
             ("name", &["name", "object_name"]),
+            // `address`, `address-group`, `service` or `service-group`,
+            // where the reader knows which.
+            ("kind", &["kind"]),
             ("type", &["type"]),
             ("host", &["host"]),
             ("network", &["network", "subnet"]),
@@ -433,7 +436,9 @@ fn panos_rule_fixups(table: &str, out: &mut Normalised) {
             let entries = pan_list(&list);
             let mut services: Vec<String> = entries.iter().map(|e| pan_service(e)).collect();
             services.dedup();
-            let apps: Vec<&str> = entries.iter().filter_map(|e| e.split('/').next()).filter(|a| !a.is_empty() && *a != "any").collect();
+            // An application is the first of an entry's four parts; an
+            // entry that is one name (a service object) names none.
+            let apps: Vec<&str> = entries.iter().filter(|e| e.split('/').count() == 4).filter_map(|e| e.split('/').next()).filter(|a| !a.is_empty() && *a != "any").collect();
             out.columns.insert("services".into(), services.join(", "));
             if !apps.is_empty() {
                 out.extra.insert("applications".into(), Value::String(apps.join(", ")));

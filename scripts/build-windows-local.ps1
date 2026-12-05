@@ -1,7 +1,7 @@
 # Build the standard Windows installer (NSIS, WebView2 bootstrapper) on this
 # machine, the way the CI Windows bundle job does, and print where it is.
 #
-#   pwsh -File scripts/build-windows-local.ps1 [-Thumbprint <cert>] [-NoSbom] [-NoNpmCi]
+#   pwsh -File scripts/build-windows-local.ps1 [-Offline] [-Thumbprint <cert>] [-NoSbom] [-NoNpmCi]
 #
 # The steps, in the job's order:
 #   1. npm ci
@@ -19,6 +19,11 @@
 #      tauri.visio.conf.json, through
 #      cargo-auditable, and tauri.updater.conf.json when the updater key is
 #      there: TAURI_SIGNING_PRIVATE_KEY, or %USERPROFILE%\.tauri\corelens-desktop-ai.key
+#      CARGO_ENCODED_RUSTFLAGS carries --remap-path-prefix for the user profile and the cargo
+#      registry for this step only, so the executable holds no build path and
+#      the test builds' sccache keys stay as they were. The PDB and the
+#      executable it belongs to are copied to target\release\symbols\ and
+#      are never part of the installer.
 #   5. the file names a download URL can carry (scripts/asset-names.mjs)
 #   6. the SBOM and audit of what shipped: cargo audit of the exe (reported,
 #      not failed), cargo cyclonedx, pip-audit of the sidecar (fails on an
@@ -27,10 +32,19 @@
 #      VIRUSTOTAL_API_KEY is set, a Microsoft Defender scan of the installer
 #      when Defender is installed (fails on a threat), and SHA256SUMS.txt
 #
+# -Offline builds the offline installer instead: the same steps, with
+# src-tauri/tauri.offline.conf.json merged after the sidecar config so that
+# Microsoft's WebView2 runtime is inside the installer and setup needs no
+# internet (about 130 MB larger). The file is named *-offline-setup.exe, and
+# it carries no updater signature: copies are updated from the standard
+# installer. It replaces the standard installer in target\release\bundle\nsis,
+# so copy that one away first if you want both.
+#
 # -NoSbom skips cargo-auditable and step 6 (a quicker build for trying
 # something; not what CI ships). -NoNpmCi keeps node_modules as it is.
 # Prerequisites: BUILD_NOTES_WINDOWS.md.
 param(
+  [switch]$Offline,
   [string]$Thumbprint = $env:CORELENS_SIGN_THUMBPRINT,
   [switch]$NoSbom,
   [switch]$NoNpmCi
@@ -137,7 +151,9 @@ if (-not $env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path $keyFile)) {
   if ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "" }
   Write-Host "Using the updater key from $keyFile"
 }
-if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+if ($Offline) {
+  Write-Host "Offline installer: no updater signature is produced."
+} elseif ($env:TAURI_SIGNING_PRIVATE_KEY) {
   $extra += @("--config", "src-tauri/tauri.updater.conf.json")
 } else {
   Write-Host "No updater key (TAURI_SIGNING_PRIVATE_KEY or $keyFile): no updater signature is produced."
@@ -170,11 +186,52 @@ if (-not $NoSbom) {
   $extra += @("--runner", $runner)
 }
 
-Step "tauri build --bundles nsis"
+# The Visio converter ships in both installers, standard and offline.
+$configs = @("--config", "src-tauri/tauri.sidecar.conf.json", "--config", "src-tauri/tauri.visio.conf.json")
+if ($Offline) {
+  # Merged after the sidecar config, which it must not replace.
+  $configs += @("--config", "src-tauri/tauri.offline.conf.json")
+}
+Step "tauri build --bundles nsis$(if ($Offline) { ' (offline WebView2)' })"
 $nsis = Join-Path $root "target\release\bundle\nsis"
 if (Test-Path $nsis) { Remove-Item -Recurse -Force $nsis }
-npm run tauri build -- --bundles nsis --config src-tauri/tauri.sidecar.conf.json --config src-tauri/tauri.visio.conf.json @extra
+# Build paths are remapped for this step only; the previous value is put back.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$remap = @("--remap-path-prefix=$($env:USERPROFILE)=/build/home", "--remap-path-prefix=$(Join-Path $cargoHome 'registry\src')=/build/registry", "--remap-path-prefix=$root=/build/src")
+# Cargo splits RUSTFLAGS on whitespace, which would cut a remap of a folder
+# with a space in its name (C:\Users\Jane Doe) in two. CARGO_ENCODED_RUSTFLAGS
+# takes the flags one by one, separated by 0x1f, and wins over RUSTFLAGS, so
+# any flags already set are carried into it.
+$sep = [char]0x1f
+$savedEncoded = $env:CARGO_ENCODED_RUSTFLAGS
+$before = if ($savedEncoded) { @($savedEncoded -split $sep) } elseif ($env:RUSTFLAGS) { @($env:RUSTFLAGS.Trim() -split '\s+') } else { @() }
+$env:CARGO_ENCODED_RUSTFLAGS = (@($before) + $remap | Where-Object { $_ }) -join $sep
+try {
+  npm run tauri build -- --bundles nsis @configs @extra
+  $buildExit = $LASTEXITCODE
+} finally {
+  $env:CARGO_ENCODED_RUSTFLAGS = $savedEncoded
+}
+$global:LASTEXITCODE = $buildExit
 Check "tauri build"
+# The symbol file stays here. It is copied beside the installer's folder, not
+# into it, so nothing that uploads or publishes the installer picks it up.
+$symbols = Join-Path $root "target\release\symbols"
+New-Item -ItemType Directory -Force -Path $symbols | Out-Null
+$pdb = Join-Path $root "target\release\corelens_desktop_ai.pdb"
+if (-not (Test-Path $pdb)) { Fail "no PDB at $pdb; the release profile should produce one" }
+Copy-Item -Force $pdb $symbols
+# The executable too: llvm-symbolizer reads a PDB only through the program
+# whose debug directory names it (scripts/symbolise.sh looks beside the PDB).
+$exe = Join-Path $root "target\release\corelens-desktop-ai.exe"
+if (-not (Test-Path $exe)) { Fail "no executable at $exe" }
+Copy-Item -Force $exe $symbols
+Write-Host "Symbols kept in $symbols (never shipped)."
+if ($Offline) {
+  foreach ($f in Get-ChildItem (Join-Path $nsis "*-setup.exe")) {
+    Rename-Item $f.FullName ($f.Name -replace '-setup\.exe$', '-offline-setup.exe')
+  }
+}
 node scripts/asset-names.mjs target/release/bundle/nsis
 Check "asset-names.mjs"
 
