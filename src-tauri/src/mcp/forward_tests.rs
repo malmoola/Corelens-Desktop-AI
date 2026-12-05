@@ -1,0 +1,490 @@
+//! Forwarding against syslog servers on loopback: plain TCP, TLS with a
+//! throwaway CA made here, and UDP. Fixture values only.
+
+use std::io::Read;
+use std::net::{TcpListener, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::mcp::ledger;
+use crate::mcp::redact::Secrets;
+
+const P: &str = "p1";
+
+fn state() -> AppState {
+    super::super::roundtrip::app_state()
+}
+
+fn note(state: &AppState, n: i64) -> ledger::Appended {
+    ledger::note(state, &Secrets::default(), Some(P), "note", "test", json!({ "n": n })).unwrap()
+}
+
+fn head_seq(state: &AppState) -> i64 {
+    head(&state.db.lock().unwrap(), &ledger::project_chain(P)).unwrap().0
+}
+
+fn status_of(state: &AppState) -> Status {
+    status(&state.db.lock().unwrap(), P).unwrap()
+}
+
+/// One message as received: its header and its record.
+#[derive(Debug, Clone)]
+struct Got {
+    header: String,
+    record: Value,
+}
+
+fn parse(message: &[u8]) -> Got {
+    let text = std::str::from_utf8(message).expect("UTF-8");
+    let (header, json) = text.split_once('\u{feff}').expect("the MSG starts with a byte-order mark");
+    Got { header: header.to_string(), record: serde_json::from_str(json).expect("the MSG is JSON") }
+}
+
+/// A syslog server on loopback that reads octet-counted messages, over
+/// TCP or TLS, until it is stopped; stopping closes every connection.
+struct Server {
+    port: u16,
+    got: Arc<Mutex<Vec<Got>>>,
+    connections: Arc<Mutex<usize>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+}
+
+impl Server {
+    fn start(port: u16, tls: Option<Arc<rustls::ServerConfig>>, got: Arc<Mutex<Vec<Got>>>) -> Server {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(l) => break l,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => panic!("the port could not be bound again: {e}"),
+            }
+        };
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let connections = Arc::new(Mutex::new(0));
+        let (s, g, c, t) = (stop.clone(), got.clone(), connections.clone(), tls.clone());
+        let thread = std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((sock, _)) => {
+                        *c.lock().unwrap() += 1;
+                        sock.set_nonblocking(false).unwrap();
+                        sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+                        match &t {
+                            None => read_frames(sock, &s, &g),
+                            Some(config) => {
+                                let conn = rustls::ServerConnection::new(config.clone()).unwrap();
+                                read_frames(rustls::StreamOwned::new(conn, sock), &s, &g);
+                            }
+                        }
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Server { port, got, connections, stop, thread: Some(thread), tls }
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
+
+    /// The same server again, on the same port, keeping what it received.
+    fn restart(&mut self) {
+        self.stop();
+        *self = Server::start(self.port, self.tls.clone(), self.got.clone());
+    }
+
+    fn received(&self) -> Vec<Got> {
+        self.got.lock().unwrap().clone()
+    }
+
+    /// Waits until `n` messages arrived, or a few seconds.
+    fn wait_for(&self, n: usize) -> Vec<Got> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.got.lock().unwrap().len() < n && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // And a moment more, so one too many would be seen.
+        std::thread::sleep(Duration::from_millis(50));
+        self.received()
+    }
+}
+
+impl Server {
+    /// What arrived, after a moment for anything still on its way.
+    fn settle(&self) -> Vec<Got> {
+        std::thread::sleep(Duration::from_millis(300));
+        self.received()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Reads `LEN SP MSG` frames from one connection until it ends or the
+/// server stops; dropping the stream closes it.
+fn read_frames(mut stream: impl Read, stop: &AtomicBool, got: &Mutex<Vec<Got>>) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while !stop.load(Ordering::SeqCst) {
+        match stream.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(_) => return,
+        }
+        while let Some(space) = buf.iter().position(|b| *b == b' ') {
+            let len: usize = std::str::from_utf8(&buf[..space]).unwrap().parse().expect("octet counting");
+            if buf.len() < space + 1 + len {
+                break;
+            }
+            let message: Vec<u8> = buf[space + 1..space + 1 + len].to_vec();
+            buf.drain(..space + 1 + len);
+            got.lock().unwrap().push(parse(&message));
+        }
+    }
+}
+
+fn seqs(got: &[Got]) -> Vec<i64> {
+    got.iter().map(|g| g.record["seq"].as_i64().unwrap()).collect()
+}
+
+/// A certificate valid from yesterday for thirty days: short enough for
+/// every system's rules on server certificates.
+fn valid_now(params: &mut rcgen::CertificateParams) {
+    let at = |days: i64| {
+        let (y, m, d) = crate::terminal::civil_from_days(crate::mcp::now_ms().div_euclid(86_400_000) + days);
+        rcgen::date_time_ymd(y as i32, m as u8, d as u8)
+    };
+    params.not_before = at(-1);
+    params.not_after = at(30);
+}
+
+/// A throwaway CA, and a server certificate it signed for 127.0.0.1: the
+/// CA's certificate as PEM, and the server's configuration.
+fn authority(name: &str) -> (String, Arc<rustls::ServerConfig>) {
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType};
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    ca.distinguished_name.push(DnType::CommonName, name);
+    valid_now(&mut ca);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let mut leaf = CertificateParams::new(Vec::<String>::new()).unwrap();
+    leaf.subject_alt_names = vec![SanType::IpAddress(std::net::IpAddr::from([127, 0, 0, 1]))];
+    leaf.distinguished_name.push(DnType::CommonName, "syslog.example");
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
+    valid_now(&mut leaf);
+    let key = KeyPair::generate().unwrap();
+    let cert = leaf.signed_by(&key, &ca).unwrap();
+    let chain = vec![cert.der().clone(), ca.der().clone()];
+    let key = rustls_pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(chain, key).unwrap();
+    (ca.pem(), Arc::new(config))
+}
+
+fn turn_on_to(state: &AppState, port: u16, transport: &str, ca: Option<&str>) -> Status {
+    set(state, P, true, Some("127.0.0.1"), Some(port), Some(transport), ca).unwrap()
+}
+
+/// Everything written before forwarding was turned on stays here; the
+/// record of turning it on and every record after it arrive, in order,
+/// once each, with the hashes the ledger holds.
+#[test]
+fn a_loopback_listener_receives_every_record_after_opt_in_and_nothing_before() {
+    let state = state();
+    let server = Server::start(0, None, Default::default());
+    for n in 1..=3 {
+        note(&state, n);
+    }
+    let mut links = Links::default();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 0, "off by default: nothing is sent");
+    assert!(server.settle().is_empty() && *server.connections.lock().unwrap() == 0, "and nothing is even dialled");
+    let before = head_seq(&state);
+    let on = turn_on_to(&state, server.port, "tcp", None);
+    assert!(on.enabled && on.sent_seq == before && on.pending == 1, "{on:?}");
+    for n in 4..=6 {
+        note(&state, n);
+    }
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 4);
+    let got = server.wait_for(4);
+    assert_eq!(seqs(&got), (before + 1..=before + 4).collect::<Vec<_>>(), "nothing before turning on, everything after");
+    assert_eq!(got[0].record["kind"], ON_KIND, "the first is the record of turning it on");
+    let kept = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain(P)).unwrap();
+    for g in &got {
+        let seq = g.record["seq"].as_i64().unwrap();
+        let (_, kind, _, body) = kept.iter().find(|(s, ..)| *s == seq).unwrap();
+        assert_eq!(&g.record["kind"], kind);
+        // The body as kept, whose hash the chain holds.
+        let text = g.record["body"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), *body);
+        assert_eq!(ledger::sha256_hex(text.as_bytes()), g.record["bodyHash"].as_str().unwrap());
+        // And the record's own hash, which a server can work out again.
+        let mut fields = g.record.as_object().unwrap().clone();
+        for k in ["hash", "body"] {
+            fields.remove(k);
+        }
+        assert_eq!(ledger::sha256_hex(ledger::canonical(&Value::Object(fields)).as_bytes()), g.record["hash"].as_str().unwrap(), "seq {seq}");
+    }
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 0, "a second pass sends nothing again");
+    assert_eq!(server.settle().len(), 4);
+    let s = status_of(&state);
+    assert_eq!((s.sent_seq, s.pending, s.last_error.as_deref()), (before + 4, 0, None));
+}
+
+/// The server stops, records are written meanwhile, it comes back: each
+/// is sent once, in order, nothing lost and nothing twice.
+fn outage(transport: &str) {
+    let state = state();
+    let (ca, tls) = if transport == "tls" { let (ca, c) = authority("Example syslog CA"); (Some(ca), Some(c)) } else { (None, None) };
+    let mut server = Server::start(0, tls, Default::default());
+    note(&state, 1);
+    let start = head_seq(&state);
+    turn_on_to(&state, server.port, transport, ca.as_deref());
+    note(&state, 2);
+    let mut links = Links::default();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 2);
+    assert_eq!(server.wait_for(2).len(), 2);
+
+    server.stop();
+    for n in 3..=7 {
+        note(&state, n);
+    }
+    let down = pump(&state, P, &mut links).unwrap_err();
+    assert!(down.contains("127.0.0.1"), "{down}");
+    assert!(pump(&state, P, &mut links).is_err(), "still down");
+    let s = status_of(&state);
+    assert_eq!((s.sent_seq, s.pending), (start + 2, 5), "the five wait in the ledger: {s:?}");
+    assert!(s.last_error.is_some());
+
+    server.restart();
+    note(&state, 8);
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 6);
+    let got = server.wait_for(8);
+    assert_eq!(seqs(&got), (start + 1..=start + 8).collect::<Vec<_>>(), "every record once, in order");
+    for w in got.windows(2) {
+        assert_eq!(w[1].record["prevHash"], w[0].record["hash"], "each links to the one before");
+    }
+    let s = status_of(&state);
+    assert_eq!((s.sent_seq, s.pending, s.last_error), (start + 8, 0, None));
+}
+
+#[test]
+fn over_tcp_when_the_listener_stops_and_comes_back_nothing_is_lost_or_duplicated() {
+    outage("tcp");
+}
+
+#[test]
+fn over_tls_when_the_listener_stops_and_comes_back_nothing_is_lost_or_duplicated() {
+    outage("tls");
+}
+
+/// A server whose certificate no trusted authority signed is refused:
+/// nothing is sent and the cursor stays. There is no way to skip the check.
+#[test]
+fn tls_verifies_the_servers_certificate() {
+    let state = state();
+    let (_, tls) = authority("Example syslog CA");
+    let server = Server::start(0, Some(tls), Default::default());
+    let (other, _) = authority("Another example CA");
+    for ca in [None, Some(other.as_str())] {
+        set(&state, P, false, None, None, None, None).unwrap();
+        turn_on_to(&state, server.port, "tls", ca);
+        let mut links = Links::default();
+        let refused = pump(&state, P, &mut links).unwrap_err();
+        assert!(refused.contains("TLS") && refused.to_lowercase().contains("certificate"), "{refused}");
+        assert!(server.settle().is_empty());
+        let s = status_of(&state);
+        assert_eq!(s.pending, 1, "{s:?}");
+        assert!(s.last_error.as_deref().is_some_and(|e| e.contains("certificate")), "{s:?}");
+    }
+    let text = include_str!("forward.rs");
+    assert!(!text.contains("danger_accept") && !text.contains("NoVerifier") && !text.contains("insecure"), "no switch turns verification off");
+}
+
+/// Turning forwarding off stops the next record at once: the connection
+/// is closed, nothing written after is sent, nor the record of turning it
+/// off. Turning it on again starts from then, not from where it stopped.
+#[test]
+fn turning_it_off_stops_sending_at_once() {
+    let state = state();
+    let server = Server::start(0, None, Default::default());
+    turn_on_to(&state, server.port, "tcp", None);
+    let mut links = Links::default();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 1);
+    assert_eq!(server.wait_for(1).len(), 1);
+    note(&state, 1);
+    let off = set(&state, P, false, None, None, None, None).unwrap();
+    assert!(!off.enabled && off.pending == 0, "{off:?}");
+    note(&state, 2);
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
+    assert!(links.0.is_empty(), "the connection is closed");
+    assert_eq!(server.settle().len(), 1, "nothing after turning it off, the record written just before included");
+    let kinds: Vec<String> = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain(P)).unwrap().into_iter().map(|(_, k, ..)| k).collect();
+    assert!(kinds.contains(&OFF_KIND.to_string()), "turning it off is recorded here: {kinds:?}");
+    let again_from = head_seq(&state);
+    turn_on_to(&state, server.port, "tcp", None);
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 1);
+    let got = server.wait_for(2);
+    assert_eq!(seqs(&got)[1], again_from + 1, "on again: from then on");
+    assert_eq!(got[1].record["kind"], ON_KIND);
+}
+
+/// A send that raced with turning off, or on again, never moves the cursor
+/// of the forwarding now on; turning on again to the same server keeps
+/// what is queued, and changing the server needs it off first.
+#[test]
+fn the_cursor_belongs_to_the_forwarding_that_is_on() {
+    let state = state();
+    let to = Destination::checked("127.0.0.1", Some(9), Transport::Tcp, None).unwrap();
+    turn_on_to(&state, 9, "tcp", None);
+    note(&state, 1);
+    let queued = status_of(&state);
+    assert_eq!(queued.pending, 2);
+    // On again to the same place: nothing queued is skipped.
+    assert!(!turn_on(&state.db.lock().unwrap(), P, &to, 1).unwrap());
+    assert_eq!(status_of(&state), queued);
+    let elsewhere = set(&state, P, true, Some("127.0.0.2"), Some(9), Some("tcp"), None).unwrap_err();
+    assert!(elsewhere.contains("Turn it off"), "{elsewhere}");
+    // A send under the generation before: the cursor does not move.
+    let conn = state.db.lock().unwrap();
+    let g = config(&conn, P).unwrap().unwrap().generation;
+    turn_off(&conn, P).unwrap();
+    turn_on(&conn, P, &to, 2).unwrap();
+    let now = config(&conn, P).unwrap().unwrap();
+    let moved = conn.execute("UPDATE syslog_forward SET sent_seq = 99 WHERE project_id = ?1 AND generation = ?2 AND enabled = 1", params![P, g]).unwrap();
+    assert_eq!(moved, 0);
+    assert_eq!(config(&conn, P).unwrap().unwrap().sent_seq, now.sent_seq);
+}
+
+/// A message is the record as the ledger keeps it: a secret written to it
+/// was removed before it was kept, an erased body goes as erased, the
+/// application's chain is never sent, and nothing else is added.
+#[test]
+fn a_message_holds_the_record_as_kept_and_nothing_more() {
+    let state = state();
+    let server = Server::start(0, None, Default::default());
+    turn_on_to(&state, server.port, "tcp", None);
+    let vault = Secrets::new(vec!["fixture-vault-value-7".into()]);
+    let body = json!({ "device": "SW-EXAMPLE-1", "reply": "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0\nbanner fixture-vault-value-7" });
+    let secret = ledger::note(&state, &vault, Some(P), "command.sent", "test", body).unwrap();
+    let erased = note(&state, 2);
+    {
+        let conn = state.db.lock().unwrap();
+        ledger::erase(&conn, &ledger::project_chain(P), erased.seq, erased.seq, "held a secret", 5, "test").unwrap();
+    }
+    ledger::note(&state, &Secrets::default(), None, "app.note", "test", json!({ "workspace": "Example Corp B" })).unwrap();
+    let mut links = Links::default();
+    let sent = pump(&state, P, &mut links).unwrap();
+    let got = server.wait_for(sent);
+    assert_eq!(got.len(), sent);
+    let all = format!("{got:?}");
+    for leaked in ["$1$mERr", "fixture-vault-value-7", "Example Corp B", "app.note"] {
+        assert!(!all.contains(leaked), "{leaked} was sent: {all}");
+    }
+    assert!(got.iter().all(|g| g.record["chain"] == ledger::project_chain(P)), "only this project's chain");
+    let s = got.iter().find(|g| g.record["seq"] == secret.seq).unwrap();
+    assert!(s.record["body"].as_str().unwrap().contains(redact::MARK));
+    let e = got.iter().find(|g| g.record["seq"] == erased.seq).unwrap();
+    assert_eq!(e.record["erased"], "held a secret");
+    assert!(e.record.get("body").is_none());
+    let keys: Vec<&str> = s.record.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["actor", "atMs", "body", "bodyHash", "chain", "hash", "kind", "prevHash", "projectId", "seq"], "the record's fields and nothing else");
+    // RFC 5424: priority (log audit, informational), version, time, no
+    // host name, the app, no process, the kind, no structured data.
+    let h = &s.header;
+    assert!(h.starts_with("<110>1 ") && h.ends_with(" - corelens - command.sent - "), "{h}");
+    let time = h.split(' ').nth(1).unwrap();
+    assert!(time.len() == 24 && time.ends_with('Z') && &time[10..11] == "T" && &time[19..20] == ".", "{time}");
+}
+
+/// A body longer than the transport takes is left out, its hashes kept;
+/// over UDP each record is one datagram.
+#[test]
+fn over_udp_each_record_is_a_datagram_and_a_long_body_is_left_out() {
+    let state = state();
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    turn_on_to(&state, server.local_addr().unwrap().port(), "udp", None);
+    ledger::note(&state, &Secrets::default(), Some(P), "note", "test", json!({ "text": "x".repeat(DATAGRAM_LIMIT) })).unwrap();
+    note(&state, 2);
+    let mut links = Links::default();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 3);
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 65_536];
+    for _ in 0..3 {
+        let n = server.recv(&mut buf).unwrap();
+        assert!(n <= DATAGRAM_LIMIT);
+        got.push(parse(&buf[..n]));
+    }
+    assert_eq!(got[0].record["kind"], ON_KIND);
+    let long = &got[1].record;
+    assert!(long.get("body").is_none() && long["bodyOmitted"]["limit"] == DATAGRAM_LIMIT && long["bodyHash"].is_string(), "{long}");
+    assert_eq!(got[2].record["body"], "{\"n\":2}");
+}
+
+#[test]
+fn a_destination_is_a_host_alone_and_a_ca_holds_no_key() {
+    let ok = |h: &str| Destination::checked(h, None, Transport::Tls, None);
+    assert_eq!(ok(" syslog.example ").unwrap().port, 6514);
+    assert_eq!(Destination::checked("192.0.2.5", None, Transport::Udp, None).unwrap().port, 514);
+    assert_eq!(ok("[2001:db8::5]").unwrap().host, "2001:db8::5");
+    for bad in ["", "tls://syslog.example", "syslog.example:6514", "user@syslog.example", "syslog.example/path", "two words"] {
+        assert!(ok(bad).is_err(), "{bad}");
+    }
+    assert!(Destination::checked("syslog.example", Some(0), Transport::Tcp, None).is_err());
+    let (ca, _) = authority("Example syslog CA");
+    assert!(Destination::checked("syslog.example", None, Transport::Tls, Some(&ca)).is_ok());
+    assert!(Destination::checked("syslog.example", None, Transport::Tcp, Some(&ca)).unwrap_err().contains("only over TLS"));
+    assert!(Destination::checked("syslog.example", None, Transport::Tls, Some("not a certificate")).is_err());
+    let with_key = format!("{ca}\n-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n");
+    assert!(Destination::checked("syslog.example", None, Transport::Tls, Some(&with_key)).unwrap_err().contains("private key"));
+    assert!(Transport::parse("http").is_err());
+}
+
+/// Deleting a project takes its forwarding with it.
+#[test]
+fn a_deleted_projects_forwarding_goes_with_it() {
+    let state = state();
+    turn_on_to(&state, 9, "tcp", None);
+    let conn = state.db.lock().unwrap();
+    crate::db::delete_project(&conn, P).unwrap();
+    assert!(config(&conn, P).unwrap().is_none());
+    conn.execute("INSERT INTO syslog_forward (project_id, host, port, transport) VALUES ('gone', '127.0.0.1', 9, 'tcp')", []).unwrap();
+    assert_eq!(purge_orphans(&conn).unwrap(), 1);
+}
+
+/// Nothing connects before forwarding is on: a project never set, and one
+/// turned off, are not dialled.
+#[test]
+fn nothing_is_dialled_while_it_is_off() {
+    let state = state();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    note(&state, 1);
+    let mut links = Links::default();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
+    let port = listener.local_addr().unwrap().port();
+    turn_on_to(&state, port, "tcp", None);
+    set(&state, P, false, None, None, None, None).unwrap();
+    assert_eq!(pump(&state, P, &mut links).unwrap(), 0);
+    assert!(listener.accept().is_err(), "no connection was made");
+    assert!(enabled_projects(&state.db.lock().unwrap()).unwrap().is_empty());
+}

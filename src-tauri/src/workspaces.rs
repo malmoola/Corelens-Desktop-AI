@@ -470,6 +470,9 @@ mod tests {
                 // A row that names its project is that project's alone; a
                 // login is a project's or a workspace's, never both.
                 rusqlite::types::Value::Text(String::new())
+            } else if table == "syslog_forward" && name == "transport" {
+                // One of the transports the table allows.
+                rusqlite::types::Value::Text("tls".into())
             } else if name == "sealed_by" {
                 // Sealed under the vault's key, as a project's login is.
                 rusqlite::types::Value::Text(String::new())

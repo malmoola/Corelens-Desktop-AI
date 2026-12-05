@@ -288,6 +288,7 @@ pub fn note(state: &AppState, secrets: &redact::Secrets, project_id: Option<&str
         append(&conn, &chain, &record).map_err(|e| format!("the ledger could not record {kind}: {e}"))?
     };
     super::ledger_sign::after_append(state, &chain, appended.seq);
+    super::forward::wake();
     Ok(appended)
 }
 
