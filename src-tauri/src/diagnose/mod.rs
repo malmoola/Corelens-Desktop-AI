@@ -1020,6 +1020,11 @@ pub async fn propose_step(host: &Host<'_>, project_id: &str, report_id: &str, se
 /// same device has ended (decided, and if approved, carried out), so that
 /// what the save shows, and is held to, is the configuration those
 /// changes left.
+/// The steps whose proposal has begun, by report: what a test reads to see
+/// which steps of a plan are still waiting for others to finish.
+#[cfg(test)]
+pub(crate) static PROPOSING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
 pub(crate) async fn propose_plan(host: &Host<'_>, project_id: &str, report: &Report, after: &(dyn Fn(u32) + Send + Sync)) {
     let ready: Vec<&corelens_diagnose::model::PlanStep> = report.plan.iter().filter(|s| s.status == StepStatus::Ready).collect();
     let report_id = report.id.as_str();
@@ -1038,6 +1043,8 @@ pub(crate) async fn propose_plan(host: &Host<'_>, project_id: &str, report: &Rep
                     // An error is a step that ended without saying so.
                     let _ = rx.wait_for(|done| *done).await;
                 }
+                #[cfg(test)]
+                PROPOSING.lock().unwrap().push((report_id.to_string(), seq));
                 if let Err(e) = propose_step(host, project_id, report_id, seq).await {
                     crate::applog::info("diagnose", &format!("run {report_id} step {seq} not proposed: {}", e.chars().take(200).collect::<String>()));
                 }
