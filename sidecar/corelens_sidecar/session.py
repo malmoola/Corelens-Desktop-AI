@@ -111,9 +111,11 @@ PLATFORMS = {
     "vyos": "vyos_vyos",
 }
 
-# A pager's prompt where a reply stops for a key (`--More--`, `-- More --`),
-# what erases it after the key, and terminal colour and cursor codes.
-_MORE = re.compile(r"-{2,} ?More ?-{2,} ?")
+# A pager's prompt where a reply stops for a key (`--More--`, `-- More --`,
+# `<--- More --->`; Junos's `---(more 40%)---`; less's `lines 1-24` at the
+# start of a line, as PAN-OS pages), what erases it after the key, and
+# terminal colour and cursor codes.
+_MORE = re.compile(r"-{2,} ?More ?-{2,} ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z")
 _WIPE = re.compile(r"\r {4,}\r")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 

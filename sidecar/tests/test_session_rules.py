@@ -1,5 +1,7 @@
 """The session's rules, without a network."""
 
+import re
+
 import pytest
 from scrapli.exceptions import ScrapliTimeout
 
@@ -17,8 +19,9 @@ class Reply:
 
 class FakeChannel:
     """Scrapli's channel as the paged reader uses it: what is typed is
-    recorded, Enter answers from the script, and an answer holding
-    `--More-- ` stops there until a space is typed."""
+    recorded, Enter answers from the script, and an answer holding a pager
+    marker (`--More-- `, less's `lines 1-24 `, Junos's `---(more 40%)---`)
+    stops there until a space is typed."""
 
     def __init__(self, conn):
         self.conn = conn
@@ -45,8 +48,9 @@ class FakeChannel:
         answer = self.conn.script.get(cmd, "")
         if isinstance(answer, Exception):
             raise answer
-        parts = answer.split("--More-- ")
-        whole = [p + "--More-- " for p in parts[:-1]] + [parts[-1] + "\n" + self.conn.prompt]
+        # Split after each pager marker, the marker kept with its page.
+        pieces = re.split(r"(--More-- |lines \d+-\d+ |---\(more \d+%\)---)", answer)
+        whole = [pieces[i] + pieces[i + 1] for i in range(0, len(pieces) - 1, 2)] + [pieces[-1] + "\n" + self.conn.prompt]
         self.out.append("\n" + whole[0])
         self.pages = whole[1:]
 
@@ -166,3 +170,20 @@ def test_a_private_key_given_as_text_is_refused_without_being_quoted():
         Session("t", "192.0.2.1", 22, "generic", auth, {}, TIMEOUTS, lambda *a, **k: None)
     assert "fixture-not-a-real-key" not in str(e.value)
     assert e.value.status == "auth"
+
+
+def test_the_pass_that_recognises_a_device_reads_past_less_and_junos_pagers():
+    # Before the OS is known nothing has turned paging off: a Palo Alto pages
+    # through less, which names the lines on screen and erases the line with
+    # an escape code; Junos says how far through the reply it is.
+    conn = FakeConn({
+        "show system info": "hostname: PA-1\nlines 1-1 \r\x1b[Kmodel: PA-3220\nlines 2-2 \r\x1b[Kmulti-vsys: off",
+        "show version": "Hostname: ex-1\n---(more 33%)---\r                \rModel: ex2300-24p\n---(more 66%)---\r                \rJunos: 23.4R1",
+    }, prompt="admin@PA-1>")
+    s = session(conn=conn)
+    status, raw, _ = s.run("show system info", 5000)
+    assert status == "ok"
+    assert raw.split("\n") == ["hostname: PA-1", "model: PA-3220", "multi-vsys: off"], repr(raw)
+    status, raw, _ = s.run("show version", 5000)
+    assert status == "ok"
+    assert raw.split("\n") == ["Hostname: ex-1", "Model: ex2300-24p", "Junos: 23.4R1"], repr(raw)
