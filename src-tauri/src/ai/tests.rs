@@ -2243,3 +2243,40 @@ fn a_failed_turn_s_error_cut_for_the_log_never_carries_a_part_of_a_secret() {
     assert!(!crate::applog::scrub(&line).contains("fixture-lo"), "{line}");
     assert!(line.ends_with(redact::MARK) || !line.contains('<'), "{line}");
 }
+
+/// What Show last request keeps of a streamed answer, with the provider's
+/// key across the place it is cut: the stream is kept past the cut, so the
+/// key is redacted whole before it is cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_answer_kept_for_show_last_request_never_carries_a_part_of_the_key() {
+    let desk = desk().await;
+    let key = "sk-ant-api03-FIXTUREfixtureFIXTUREfixture";
+    let stream = |text: String| {
+        sse(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5 } }),
+        ])
+    };
+    for (pad, back) in [('a', 6), ('a', 2), ('a', 30), ('é', 6)] {
+        let prefix = stream(format!("{key} and more")).find(key).unwrap();
+        let n = (KEPT - back - prefix) / pad.len_utf8();
+        let reply = stream(format!("{}{key} and more", pad.to_string().repeat(n)));
+        let at = reply.find(key).unwrap();
+        assert!(at < KEPT && KEPT < at + key.len(), "the key is across byte {KEPT}");
+        let fake = fake_provider("text/event-stream", vec![reply]).await;
+        let mut p = anthropic::Anthropic::new(zeroize::Zeroizing::new(key.into()), "claude-opus-5-5".into());
+        p.base = fake.base.clone();
+        let _ = desk.turn(&p, "Say something long.", 15).await;
+        let shown = last_exchange("anthropic").expect("kept");
+        let response = shown["response"].as_str().unwrap();
+        let end = &response[response.char_indices().nth_back(80).map_or(0, |(i, _)| i)..];
+        assert!(!response.contains("sk-ant"), "{pad} {back}: a part of the key kept: {end}");
+        assert!(!response.contains('\u{fffd}'), "{pad} {back}: a character split: {end}");
+        if pad == 'a' {
+            assert!(response.ends_with(&format!("(cut at {KEPT} characters)")), "{back}: {end}");
+        }
+    }
+}

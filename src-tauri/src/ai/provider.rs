@@ -338,7 +338,7 @@ fn exchanges() -> &'static Mutex<HashMap<String, Value>> {
 }
 
 /// How much of an answer is kept.
-const KEPT: usize = 20_000;
+pub(super) const KEPT: usize = 20_000;
 
 fn is_secret_header(name: &str) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "authorization" | "api-key" | "x-api-key" | "proxy-authorization")
@@ -452,7 +452,11 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
     let mut parser = provider.parser();
     let mut response = response;
     let mut bytes = 0usize;
-    // The start of the stream, for Show last request.
+    // The start of the stream, for Show last request. Kept well past what
+    // is shown: `record` redacts it whole and cuts it after, by characters,
+    // so a key across the place it is shown to is still found whole, and
+    // a character the bytes end inside lies past the cut.
+    let room = 4 * KEPT + 4096 + req.headers.iter().filter(|(k, _)| is_secret_header(k)).map(|(_, v)| v.len()).max().unwrap_or(0);
     let mut head: Vec<u8> = Vec::new();
     let keep = |head: &[u8], note: &str| record(provider.id(), "POST", &req.url, &req.headers, Some(&req.body), Some(status), &format!("{}{note}", String::from_utf8_lossy(head)));
     loop {
@@ -470,8 +474,8 @@ pub async fn send(provider: &dyn Provider, turn: &Turn, secrets: &redact::Secret
                 break;
             }
             Ok(Ok(Some(chunk))) => {
-                if head.len() < KEPT {
-                    head.extend_from_slice(&chunk[..chunk.len().min(KEPT - head.len())]);
+                if head.len() < room {
+                    head.extend_from_slice(&chunk[..chunk.len().min(room - head.len())]);
                 }
                 bytes += chunk.len();
                 for d in parser.feed(&chunk)? {
