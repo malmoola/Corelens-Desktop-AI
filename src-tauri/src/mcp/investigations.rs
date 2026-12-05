@@ -924,7 +924,7 @@ mod tests {
     /// ones, each cut before its test module, and this file cut before its
     /// test-only fixture as well.
     fn shipped_sources() -> Vec<(String, String)> {
-        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs"];
+        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs", "phase6_tests.rs"];
         // Every file under these is compiled only into test builds.
         const TEST_DIRS: &[&str] = &["live_tests"];
         let mut out = Vec::new();

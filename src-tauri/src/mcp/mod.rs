@@ -24,6 +24,8 @@ pub mod redact;
 #[cfg(test)]
 pub(crate) mod local_only_tests;
 #[cfg(test)]
+mod phase6_tests;
+#[cfg(test)]
 pub(crate) mod roundtrip;
 pub mod show;
 pub mod tools;
