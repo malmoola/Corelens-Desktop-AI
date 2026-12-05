@@ -255,9 +255,20 @@ fn no_reader_is_routed_to_a_device_a_change_or_the_device_gate() {
     for (file, text) in modules {
         let shipped = &text[..text.find("#[cfg(test)]").unwrap_or(text.len())];
         // The what-if reads the run a proposal's impact is read from, and
-        // nothing else of the change module.
-        let shipped = shipped.replace("crate::mcp::changes::impact_source", "").replace("impact_source::", "");
-        for never in ["run_show", "ssh_send", "Instruction", "diagnose::tool", "changes::", "needs_investigation", "propose_config_change", "propose_save_config"] {
+        // models proposed lines with the change module's pure readers: the
+        // platform's name, its verify catalog and the map from lines to the
+        // objects they touch. Nothing else of the change module.
+        let shipped = shipped
+            .replace("crate::mcp::changes::{impact_source, objects, verify}", "")
+            .replace("crate::mcp::changes::platform::Platform", "")
+            .replace("crate::mcp::changes::impact_source", "")
+            .replace("impact_source::", "")
+            .replace("verify::catalog_of(", "")
+            .replace("objects::map_lines(", "")
+            .replace("objects::Mapped::", "");
+        // The keystroke command is spelled in two halves: the window's source
+        // scan holds that no MCP module names it, this test included.
+        for never in ["run_show", concat!("ssh", "_send"), "Instruction", "diagnose::tool", "changes::", "needs_investigation", "propose_config_change", "propose_save_config"] {
             assert!(!shipped.contains(never), "{file} names {never}");
         }
     }
