@@ -80,3 +80,14 @@ describe('draw.io export', () => {
     expect(file).toContain('<Array as="points"><mxPoint x="40" y="20"/><mxPoint x="340" y="20"/></Array>');
   });
 });
+
+describe('a styled name in draw.io', () => {
+  it('carries its face with its size and weight', () => {
+    const styled = device('n1', 0, 'router', 'EDGE-RTR1');
+    (styled.data as { labelStyle?: unknown }).labelStyle = { font: 'serif', size: 20, bold: true };
+    const xml = drawioFile([{ name: 'P', nodes: [styled], edges: [] }], new Date(0));
+    const cell = parse(xml).all('mxCell').find((c) => c.value === 'EDGE-RTR1')!;
+    expect(cell.style).toContain('fontFamily=Times New Roman;');
+    expect(cell.style).toContain('fontSize=20;');
+  });
+});

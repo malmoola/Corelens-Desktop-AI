@@ -30,11 +30,23 @@ import { effectivePage } from './pageRect';
 import { printedPage } from './printedPage';
 import { vendorSafeNodes } from './thirdPartyArt';
 import { deviceColor } from '../theme';
+import { safeColour, safeSize, visioFace } from './textStyle';
+import type { TextFont } from '../types/domain';
 
 /** `VisioDatum` in `src-tauri/src/visio.rs`. */
 export interface VisioDatum {
   label: string;
   value: string;
+}
+
+/** `VisioFont`: how a shape's name or a note's text is written. Sizes are
+ *  in diagram pixels; a face is one of the names `visioFace` gives. */
+export interface VisioFont {
+  face?: string;
+  size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
 }
 
 /** `VisioShape`. */
@@ -56,6 +68,8 @@ export interface VisioShape {
   outline?: boolean;
   /** The id of the picture it is drawn with, one of `images`. */
   image?: string;
+  /** How its name is written, where it is styled. */
+  font?: VisioFont;
 }
 
 /** `VisioGlyph`: a device type's glyph, as SVG. */
@@ -107,6 +121,7 @@ export interface VisioNote {
   y: number;
   width: number;
   height: number;
+  font?: VisioFont;
 }
 
 /** `VisioPage`. */
@@ -118,6 +133,22 @@ export interface VisioPage {
   links: VisioLink[];
   zones?: VisioZone[];
   notes?: VisioNote[];
+}
+
+/** A label's style as Visio is told it; nothing when it is not styled, so
+ *  an unstyled label keeps the drawing's own default. */
+export function visioFont(t: { font?: TextFont; size?: number; bold?: boolean; italic?: boolean; color?: string } | undefined): VisioFont | undefined {
+  if (!t) return undefined;
+  const out: VisioFont = {};
+  const face = visioFace(t.font);
+  if (face) out.face = face;
+  const size = safeSize(t.size);
+  if (size) out.size = size;
+  if (t.bold) out.bold = true;
+  if (t.italic) out.italic = true;
+  const color = safeColour(t.color);
+  if (color) out.color = color;
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** `VisioDrawing`. */
@@ -271,7 +302,8 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
     if (n.type === 'note') {
       const d = n.data as NoteNodeData;
       const text = [d.title, ...noteBlocks(d.body ?? '').map((b) => plainLine(b).text)].filter(Boolean).join('\n');
-      notes.push({ text, ...box });
+      const font = visioFont({ font: d.font, size: d.fontSize, color: d.textColor });
+      notes.push({ text, ...box, ...(font ? { font } : {}) });
       continue;
     }
     if (n.type !== 'device') continue;
@@ -281,7 +313,8 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
       continue;
     }
     if (d.deviceType === 'text' && !linked.has(n.id)) {
-      notes.push({ text: d.label ?? '', ...box });
+      const font = visioFont(d.labelStyle);
+      notes.push({ text: d.label ?? '', ...box, ...(font ? { font } : {}) });
       continue;
     }
     const primary = d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
@@ -309,6 +342,7 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
     // The type's glyph goes even under a picture, so a picture that does
     // not paint still leaves the device drawn.
     if (icon) art.types.add(d.deviceType);
+    const nameFont = visioFont(d.labelStyle);
     shapes.push({
       id: n.id,
       name: String(d.label ?? ''),
@@ -320,6 +354,7 @@ function page(src: VisioSourcePage, vendorSafe: boolean, art: Art): VisioPage {
       data: deviceData(d),
       ...(icon ? { icon, outline: !glyph } : {}),
       ...(image ? { image } : {}),
+      ...(nameFont ? { font: nameFont } : {}),
     });
   }
 

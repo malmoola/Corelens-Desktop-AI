@@ -7,6 +7,7 @@ import { ipc } from '../../lib/ipc';
 import type { NoteNodeData } from '../../types/domain';
 import { inlinePieces, noteBlocks } from '../../lib/noteMarkdown';
 import { t } from '../../i18n';
+import { fontStack } from '../../lib/textStyle';
 import { ChromeIcon } from '../chromeIcons';
 
 /** Every link — in body text or the note's own Link field — opens the same
@@ -94,6 +95,7 @@ function NoteNodeInner({ data, selected }: NodeProps) {
         color: d.textColor ?? fallback.text,
         borderColor: selected ? canvasPalette(ground).selection : (d.borderColor ?? fallback.border),
         fontSize: d.fontSize,
+        fontFamily: fontStack(d.font),
         transition: reduceMotion ? 'none' : undefined,
       }}
     >

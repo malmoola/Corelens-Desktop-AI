@@ -336,8 +336,12 @@ export interface DeviceNodeData extends Record<string, unknown> {
     glyphVariant?: 'outline' | 'solid';
   };
   /** How the device's name is written. */
-  labelStyle?: { bold?: boolean; italic?: boolean; size?: number; color?: string; background?: string; align?: 'left' | 'center' | 'right' };
+  labelStyle?: { bold?: boolean; italic?: boolean; size?: number; color?: string; background?: string; align?: 'left' | 'center' | 'right'; font?: TextFont };
 }
+
+/** A typeface chosen for a label or a note, from a short fixed list every
+ *  export can draw: unset is the application's own sans. */
+export type TextFont = 'sans' | 'serif' | 'mono';
 
 export interface NoteNodeData extends Record<string, unknown> {
   /** Which views this note appears on. Unset means every view. */
@@ -350,6 +354,8 @@ export interface NoteNodeData extends Record<string, unknown> {
   /** `sticky` is the yellow sticky note. */
   variant: 'plain' | 'change' | 'sticky';
   fontSize: number;
+  /** The note's typeface; unset is the application's own. */
+  font?: TextFont;
   /** Left unset means "follow the ground". A colour here is a decision and is
    *  kept whichever ground the diagram is being drawn on. */
   textColor?: string;
@@ -482,8 +488,8 @@ export interface LinkData extends Record<string, unknown> {
    *  site uses. */
   cableLength?: string;
   /** How the centre label and the two port labels are written. */
-  labelStyle?: { bold?: boolean; italic?: boolean; size?: number; color?: string; background?: string; align?: 'left' | 'center' | 'right' };
-  portLabelStyle?: { bold?: boolean; italic?: boolean; size?: number; color?: string; background?: string; align?: 'left' | 'center' | 'right' };
+  labelStyle?: { bold?: boolean; italic?: boolean; size?: number; color?: string; background?: string; align?: 'left' | 'center' | 'right'; font?: TextFont };
+  portLabelStyle?: { bold?: boolean; italic?: boolean; size?: number; color?: string; background?: string; align?: 'left' | 'center' | 'right'; font?: TextFont };
   /** Overrides what `direction` would put at each end. Left unset, an arrow
    *  follows the flow direction as it always has. */
   startCap?: LinkCap;

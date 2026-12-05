@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULTS, chipInk, deviceColor, statusMark } from '../../theme';
 
-import { useRuntimeSlowly, useStore, type InspectorTab } from '../../state/store';
+import { useRuntimeSlowly, useStore, type InspectorTab, type TopoNode } from '../../state/store';
 import { openSsh } from '../sshActions';
 import { deviceContext } from '../../lib/aiChat';
 import { isDesktop } from '../../lib/ipc';
@@ -19,7 +19,7 @@ import { probeFromTemplate, templateFromProbe } from '../../lib/probeTemplates';
 import { CredentialOverride } from '../CredentialOverride';
 import { SavedCredentialSelect } from '../CredentialPicker';
 import { portNames } from '../../lib/shapeCatalog';
-import { MAX_TEXT_SIZE, MIN_TEXT_SIZE, isStyled, safeSize, type TextAlign, type TextStyle } from '../../lib/textStyle';
+import { MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_FONTS, isStyled, isTextFont, safeSize, type TextAlign, type TextFont, type TextStyle } from '../../lib/textStyle';
 import { CABLES, CABLE_TYPES, isCableType } from '../../lib/cables';
 import { BOUNDARIES, BOUNDARY_KINDS, boundaryIdProblem, isBoundaryKind } from '../../lib/boundaries';
 import { uid } from '../../lib/id';
@@ -31,7 +31,7 @@ import { DEVICE_LABEL } from '../icons';
 import { drawnSaidText } from '../drawnSaid';
 import { STATUS_COLOR } from '../edges/LiveEdge';
 import { describeRule, linkStatus } from '../../health/evaluate';
-import { describeSelection, shared, withTag, withoutTag } from '../../lib/bulkEdit';
+import { describeSelection, shared, withTag, withoutTag, type ResizeOp, type TextPatch } from '../../lib/bulkEdit';
 import type { Shared } from '../../lib/bulkEdit';
 import { buildTimeline, shortDuration, totals } from '../../lib/statusHistory';
 import { capsFor, kindOf } from '../../lib/linkStyle';
@@ -200,6 +200,9 @@ function TextStyleFields({
           </select>
         )}
       </div>
+      <Field label={tr('bulk.font')}>
+        <FontSelect label={`${title} ${tr('bulk.font').toLowerCase()}`} value={t.font} onChange={(font) => set({ font })} />
+      </Field>
       <div className="cv-row">
         <ColorField
           label="Colour"
@@ -219,6 +222,258 @@ function TextStyleFields({
       </div>
       )}
     </details>
+  );
+}
+
+/** The fixed list of faces, with the application's own first. */
+function FontSelect({
+  value,
+  mixed = false,
+  label,
+  onChange,
+}: {
+  value: TextFont | undefined;
+  mixed?: boolean;
+  label: string;
+  onChange: (font: TextFont | undefined) => void;
+}) {
+  return (
+    <select
+      className="cv-input"
+      aria-label={label}
+      value={mixed ? '__mixed' : (value ?? '')}
+      onChange={(e) => onChange(isTextFont(e.target.value) ? e.target.value : undefined)}
+    >
+      {mixed && <option value="__mixed" disabled>{tr('inspector.mixed')}</option>}
+      <option value="">{tr('bulk.default')}</option>
+      {TEXT_FONTS.map((f) => (
+        <option key={f} value={f}>{tr(`font.${f}`)}</option>
+      ))}
+    </select>
+  );
+}
+
+/** A number for a whole selection, set when it is changed and left or Enter
+ *  is pressed, so typing 120 is one change and not three. */
+function BulkNumber({
+  label,
+  aria,
+  shared: value,
+  min,
+  max,
+  placeholder,
+  onSet,
+}: {
+  label: string;
+  aria: string;
+  shared: Shared<number | undefined>;
+  min: number;
+  max: number;
+  placeholder?: string;
+  onSet: (v: number | null) => void;
+}) {
+  const current = value.kind === 'same' && value.value !== undefined ? String(value.value) : '';
+  const [text, setText] = useState(current);
+  useEffect(() => setText(current), [current]);
+  const commit = () => {
+    const clean = text.trim();
+    if (clean === current) return;
+    if (clean === '') {
+      if (value.kind === 'same' && value.value !== undefined) onSet(null);
+      return;
+    }
+    const n = Number(clean);
+    if (!Number.isFinite(n)) {
+      setText(current);
+      return;
+    }
+    onSet(Math.min(max, Math.max(min, n)));
+  };
+  return (
+    <Field label={label} hint={value.kind === 'mixed' ? tr('bulk.mixedTyping') : undefined}>
+      <input
+        className="cv-input"
+        type="number"
+        min={min}
+        max={max}
+        aria-label={aria}
+        value={text}
+        placeholder={value.kind === 'mixed' ? tr('inspector.mixed') : (placeholder ?? '')}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit();
+          }
+        }}
+      />
+    </Field>
+  );
+}
+
+/**
+ * Size, text and style for a whole selection of shapes, devices and notes
+ * alike. Each control changes every selected shape in one step; a value the
+ * selection disagrees on reads as mixed until one is chosen.
+ */
+function BulkShapeStyle({ chosen, sel }: { chosen: TopoNode[]; sel: ReturnType<typeof describeSelection> }) {
+  const resize = useStore((s) => s.resizeNodes);
+  const styleText = useStore((s) => s.styleNodesText);
+  const pasteStyle = useStore((s) => s.pasteStyle);
+  const copied = useStore((s) => s.copiedStyle);
+  const status = useStore((s) => s.setStatusMessage);
+  const [withSize, setWithSize] = useState(false);
+  const ids = chosen.map((n) => n.id);
+  const hasDevices = sel.devices.length > 0;
+
+  const sized = (op: ResizeOp) => {
+    const got = resize(ids, op);
+    status(
+      [
+        got.changed > 0 ? tr('bulk.resized', { count: got.changed }) : tr('bulk.nothingResized'),
+        got.skipped > 0 ? tr('bulk.lockedSkipped', { count: got.skipped }) : '',
+      ].filter(Boolean).join(' '),
+    );
+  };
+  const text = (patch: TextPatch) => styleText(ids, patch);
+  const nameOf = (n: TopoNode) =>
+    n.type === 'note'
+      ? (n.data as NoteNodeData).title || ((n.data as NoteNodeData).body ?? '').split('\n')[0]?.slice(0, 40) || tr('inspector.note')
+      : (n.data as DeviceNodeData).label || DEVICE_LABEL[(n.data as DeviceNodeData).deviceType];
+  const NEUTRAL = '#64748b';
+
+  return (
+    <div className="cv-bulk-style" data-region="bulk-style">
+      <h3 className="cv-field-label">{tr('bulk.size')}</h3>
+      <div className="cv-row">
+        <BulkNumber label={tr('bulk.width')} aria={tr('bulk.widthAll')} shared={sel.width} min={36} max={2000} onSet={(v) => v !== null && sized({ kind: 'set', width: v })} />
+        <BulkNumber label={tr('bulk.height')} aria={tr('bulk.heightAll')} shared={sel.height} min={36} max={2000} onSet={(v) => v !== null && sized({ kind: 'set', height: v })} />
+      </div>
+      <div className="cv-row cv-row-tight">
+        <button type="button" className="cv-btn cv-btn-small" onClick={() => sized({ kind: 'step', direction: -1 })}>
+          {tr('bulk.smaller')}
+        </button>
+        <button type="button" className="cv-btn cv-btn-small" onClick={() => sized({ kind: 'step', direction: 1 })}>
+          {tr('bulk.larger')}
+        </button>
+        <select
+          className="cv-input"
+          aria-label={tr('bulk.sameSizeAs')}
+          value=""
+          onChange={(e) => {
+            const from = chosen.find((n) => n.id === e.target.value);
+            if (from) sized({ kind: 'match', to: { width: from.width ?? from.measured?.width ?? 76, height: from.height ?? from.measured?.height ?? 76 } });
+          }}
+        >
+          <option value="">{tr('bulk.sameSizeAsMenu')}</option>
+          {chosen.map((n) => (
+            <option key={n.id} value={n.id}>{nameOf(n)}</option>
+          ))}
+        </select>
+      </div>
+      <p className="cv-field-hint">
+        {tr('bulk.sizeHint')}
+        {sel.lockedCount > 0 ? ` ${tr('bulk.lockedSkipped', { count: sel.lockedCount })}` : ''}
+      </p>
+
+      <h3 className="cv-field-label">{tr('bulk.text')} <span className="cv-field-hint">· {tr('bulk.textHint')}</span></h3>
+      <div className="cv-row">
+        <Field label={tr('bulk.font')} hint={sel.font.kind === 'mixed' ? tr('bulk.mixedChoosing') : undefined}>
+          <FontSelect label={tr('bulk.fontAll')} value={sel.font.kind === 'same' ? sel.font.value : undefined} mixed={sel.font.kind === 'mixed'} onChange={(font) => text({ font: font ?? null })} />
+        </Field>
+        <BulkNumber
+          label={tr('bulk.textSize')}
+          aria={tr('bulk.textSizeAll')}
+          shared={sel.textSize}
+          min={MIN_TEXT_SIZE}
+          max={MAX_TEXT_SIZE}
+          placeholder={tr('bulk.default')}
+          onSet={(v) => text({ size: v })}
+        />
+      </div>
+      {hasDevices && (
+        <div className="cv-row cv-row-tight">
+          <button
+            type="button"
+            className={`cv-btn cv-btn-small${sel.bold.kind === 'same' && sel.bold.value ? ' is-active' : ''}`}
+            aria-pressed={sel.bold.kind === 'mixed' ? 'mixed' : sel.bold.kind === 'same' && sel.bold.value}
+            aria-label={tr('bulk.boldAll')}
+            title={tr('inspector.bold')}
+            onClick={() => text({ bold: !(sel.bold.kind === 'same' && sel.bold.value) })}
+          >
+            <b>B</b>
+          </button>
+          <button
+            type="button"
+            className={`cv-btn cv-btn-small${sel.italic.kind === 'same' && sel.italic.value ? ' is-active' : ''}`}
+            aria-pressed={sel.italic.kind === 'mixed' ? 'mixed' : sel.italic.kind === 'same' && sel.italic.value}
+            aria-label={tr('bulk.italicAll')}
+            title={tr('inspector.italic')}
+            onClick={() => text({ italic: !(sel.italic.kind === 'same' && sel.italic.value) })}
+          >
+            <i>I</i>
+          </button>
+          <select
+            className="cv-input"
+            aria-label={tr('bulk.alignAll')}
+            value={sel.align.kind === 'same' ? sel.align.value : '__mixed'}
+            onChange={(e) => text({ align: e.target.value as TextAlign })}
+          >
+            {sel.align.kind === 'mixed' && <option value="__mixed" disabled>{tr('inspector.mixed')}</option>}
+            <option value="left">{tr('inspector.left')}</option>
+            <option value="center">{tr('inspector.centre')}</option>
+            <option value="right">{tr('inspector.right')}</option>
+          </select>
+        </div>
+      )}
+      <div className="cv-row">
+        <ColorField
+          label={tr('bulk.textColour')}
+          value={sel.textColor.kind === 'same' && sel.textColor.value ? sel.textColor.value : NEUTRAL}
+          isSet={sel.textColor.kind !== 'same' || !!sel.textColor.value}
+          hint={sel.textColor.kind === 'mixed' ? tr('bulk.mixedChoosing') : undefined}
+          onChange={(v) => text({ color: v })}
+          onReset={() => text({ color: null })}
+        />
+        {hasDevices && (
+          <ColorField
+            label={tr('bulk.nameBackground')}
+            value={sel.labelBackground.kind === 'same' && sel.labelBackground.value ? sel.labelBackground.value : NEUTRAL}
+            isSet={sel.labelBackground.kind !== 'same' || !!sel.labelBackground.value}
+            hint={sel.labelBackground.kind === 'mixed' ? tr('bulk.mixedChoosing') : undefined}
+            onChange={(v) => text({ background: v })}
+            onReset={() => text({ background: null })}
+          />
+        )}
+      </div>
+
+      <h3 className="cv-field-label">{tr('bulk.style')}</h3>
+      <div className="cv-row cv-row-tight">
+        <button
+          type="button"
+          className="cv-btn cv-btn-small"
+          disabled={!copied}
+          title={copied ? undefined : tr('bulk.styleNothing')}
+          onClick={() => {
+            const got = pasteStyle(ids, withSize);
+            status(
+              [
+                got.changed > 0 ? tr('bulk.stylePasted', { count: got.changed }) : tr('bulk.styleUnchanged'),
+                got.skipped > 0 ? tr('bulk.lockedSkipped', { count: got.skipped }) : '',
+              ].filter(Boolean).join(' '),
+            );
+          }}
+        >
+          {tr('bulk.pasteStyle')}
+        </button>
+        <label className="cv-check">
+          <input type="checkbox" checked={withSize} onChange={(e) => setWithSize(e.target.checked)} />
+          {tr('bulk.includeSize')}
+        </label>
+      </div>
+      <p className="cv-help">{tr('bulk.oneStep')}</p>
+    </div>
   );
 }
 
@@ -577,6 +832,8 @@ function MultiInspector({ ids }: { ids: string[] }) {
           </div>
         </>
       )}
+
+      <BulkShapeStyle chosen={chosen} sel={sel} />
     </>
   );
 }
@@ -1165,6 +1422,9 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
             </select>
           </Field>
         </div>
+        <Field label={tr('bulk.font')}>
+          <FontSelect label={tr('bulk.font')} value={d.font} onChange={(font) => update(nodeId, { font })} />
+        </Field>
         <div className="cv-row">
           <Field label="Text">
             <input

@@ -187,7 +187,8 @@ describe('the Visio export sends what the screen draws', () => {
     expect(page.zones).toHaveLength(1);
     expect(page.zones![0]).toMatchObject({ x: -40, y: -40, width: 600, height: 400 });
     expect(page.zones![0]!.name).toContain('Server room');
-    expect(page.notes).toEqual([{ text: 'Change window\nSaturday 02:00', x: 300, y: 300, width: 160, height: 60 }]);
+    // A note's text goes at the size it is written at.
+    expect(page.notes).toEqual([{ text: 'Change window\nSaturday 02:00', x: 300, y: 300, width: 160, height: 60, font: { size: 12 } }]);
     expect(page.shapes.map((s) => s.id)).toEqual(['a']);
   });
 
@@ -248,5 +249,20 @@ describe('the Visio export sends what the screen draws', () => {
     const b = device('b', 400, 300);
     const out = visioExport('Lab', [pageOf([a, b], [link('ab', 'a', 'b')])]);
     expect(visioDrawing(out)).toEqual(JSON.parse(JSON.stringify(out)));
+  });
+});
+
+describe('a styled name in Visio', () => {
+  it('goes with its face, size, weight, slant and colour, and an unstyled one with none', () => {
+    const styled = device('a', 0, 0, { label: 'CORE-1', labelStyle: { font: 'serif', size: 20, bold: true, italic: true, color: '#112233', background: '#ffffff' } });
+    const plain = device('b', 300, 0, { label: 'CORE-2' });
+    const shapes = visioExport('Lab', [pageOf([styled, plain], [])]).pages[0]!.shapes;
+    expect(shapes.find((x) => x.id === 'a')!.font).toEqual({ face: 'Times New Roman', size: 20, bold: true, italic: true, color: '#112233' });
+    expect(shapes.find((x) => x.id === 'b')!.font).toBeUndefined();
+  });
+
+  it('sends a note in its face', () => {
+    const memo = { id: 'n', type: 'note', position: { x: 0, y: 0 }, width: 200, height: 80, data: { body: 'Window', variant: 'plain', fontSize: 16, font: 'mono', textColor: '#aa0000', locked: false } } as TopoNode;
+    expect(visioExport('Lab', [pageOf([memo], [])]).pages[0]!.notes![0]!.font).toEqual({ face: 'Consolas', size: 16, color: '#aa0000' });
   });
 });

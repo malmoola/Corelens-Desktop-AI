@@ -1,4 +1,5 @@
 import { moveSession, nudgeSession } from '../lib/sshOrder';
+import { planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
 import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
@@ -696,6 +697,21 @@ interface Store {
   pasteInPlace: () => number;
   /** Whether there is anything to paste. */
   canPaste: () => boolean;
+  /** Resizes several shapes at once about their centres, as one undo step.
+   *  Locked shapes are left as they are and counted. */
+  resizeNodes: (ids: string[], op: ResizeOp) => { changed: number; skipped: number };
+  /** One text change — face, size, colour, bold, italic, alignment,
+   *  background — to several shapes, as one undo step. Returns how many
+   *  changed. */
+  styleNodesText: (ids: string[], patch: TextPatch) => number;
+  /** How a shape looks, taken by Copy style; kept until the next copy and
+   *  never saved. */
+  copiedStyle: StyleSample | null;
+  /** Takes the look of one shape. Returns whether there was one to take. */
+  copyStyle: (id: string) => boolean;
+  /** Puts the copied look on several shapes, its size too when asked, as
+   *  one undo step. Locked shapes keep their size and are counted. */
+  pasteStyle: (ids: string[], withSize: boolean) => { changed: number; skipped: number };
   selectAll: (only?: ReadonlySet<string>) => void;
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
@@ -1798,6 +1814,20 @@ function dropPendingSamples(): void {
   pendingSamples = [];
   if (sampleTimer) clearTimeout(sampleTimer);
   sampleTimer = null;
+}
+
+/** Shapes put back on the open page in place of those with their ids, as
+ *  one step to undo. Every other shape keeps the object it was, so the
+ *  canvas draws again only what changed. Nothing changed is no step. */
+function replaceNodesAsOneStep(changed: TopoNode[], label: string): void {
+  if (changed.length === 0) return;
+  const st = useStore.getState();
+  st.commit(label);
+  const byId = new Map(changed.map((n) => [n.id, n]));
+  useStore.setState((s) => ({
+    doc: withPage(s.doc, { nodes: activePage(s.doc).nodes.map((n) => byId.get(n.id) ?? n) }),
+    dirty: true,
+  }));
 }
 
 export const useStore = create<Store>((set, get) => ({
@@ -4519,6 +4549,43 @@ export const useStore = create<Store>((set, get) => ({
     clipboard = copySelection(nodes, edges);
     copiedAt = clipboard;
     return clipboard.nodes.length;
+  },
+
+  copiedStyle: null,
+
+  resizeNodes(ids, op) {
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const mode = page.canvas.nodeStyle ?? 'glyph';
+    const { changed, skipped } = planResize(page.nodes.filter((n) => wanted.has(n.id)), op, mode);
+    replaceNodesAsOneStep(changed, 'Resize');
+    return { changed: changed.length, skipped };
+  },
+
+  styleNodesText(ids, patch) {
+    const wanted = new Set(ids);
+    const changed = planText(activePage(get().doc).nodes.filter((n) => wanted.has(n.id)), patch);
+    replaceNodesAsOneStep(changed, 'Text style');
+    return changed.length;
+  },
+
+  copyStyle(id) {
+    const node = activePage(get().doc).nodes.find((n) => n.id === id);
+    const sample = node ? sampleStyle(node) : null;
+    if (!sample) return false;
+    set({ copiedStyle: sample });
+    return true;
+  },
+
+  pasteStyle(ids, withSize) {
+    const sample = get().copiedStyle;
+    if (!sample) return { changed: 0, skipped: 0 };
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const mode = page.canvas.nodeStyle ?? 'glyph';
+    const { changed, skipped } = planPasteStyle(page.nodes.filter((n) => wanted.has(n.id)), sample, withSize, mode);
+    replaceNodesAsOneStep(changed, 'Paste style');
+    return { changed: changed.length, skipped };
   },
 
   canPaste() {

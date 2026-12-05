@@ -711,6 +711,29 @@ describe('styled labels in the export', () => {
     }
   });
 
+  it('writes a chosen face, once, on a name, a port label and a note, and keeps the size a shape was given', () => {
+    const styled = { ...device('n1', 0, 0, { labelStyle: { font: 'serif', size: 20 } }), width: 240, height: 120 } as TopoNode;
+    const plain = device('n2', 400, 0);
+    const edge = { ...link, data: { ...link.data, portLabelStyle: { font: 'sans' } } } as TopoEdge;
+    const memo = { id: 'm', type: 'note', position: { x: 0, y: 300 }, width: 300, height: 120, data: { title: 'Window', body: 'Saturday', variant: 'plain', fontSize: 16, font: 'mono', locked: false } } as TopoNode;
+    for (const style of ['glyph', 'card'] as const) {
+      const svg = render([styled, plain, memo], [edge], 'healthy', style);
+      expect(svg, style).toMatch(/<text[^>]*font-size="20"[^>]*font-family="'Times New Roman', 'Liberation Serif', Times, serif"[^>]*>Device n1<\/text>/);
+      // A port label in a chosen face is not also given the monospace one.
+      const port = svg.match(/<text[^>]*>Gi1\/0\/1<\/text>/)![0];
+      expect(port.match(/font-family=/g), port).toHaveLength(1);
+      expect(port).toContain("font-family=\"Arial, 'Liberation Sans', Helvetica, sans-serif\"");
+      expect(svg, style).toMatch(/<text[^>]*font-size="16" font-family="Consolas, 'Liberation Mono', 'Courier New', monospace"[^>]*>Saturday<\/text>/);
+      expect(svg, style).toContain('<rect x="0" y="300" width="300" height="120"');
+      // The device without a face keeps the drawing's own.
+      const n2 = svg.match(/<text[^>]*>Device n2<\/text>/)![0];
+      expect(n2, style).toContain('font-size="12" font-weight="600"');
+      expect(n2, style).not.toContain('font-family');
+    }
+    const card = render([styled], [], 'healthy', 'card');
+    expect(card).toMatch(/<rect x="0" y="0" width="240" height="120"/);
+  });
+
   it('left-aligns a styled name in the glyph export against the edge of its text box', () => {
     const svg = render([device('n1', 0, 0, { labelStyle: { align: 'left' } })], [], 'healthy', 'glyph');
     expect(svg).toMatch(/<text[^>]*text-anchor="start"[^>]*>Device n1<\/text>/);

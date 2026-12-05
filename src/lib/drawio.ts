@@ -9,6 +9,7 @@
  * their bends kept, and ports written the way the draw.io and Visio readers
  * both split them back out: `Gi0/1 <> Gi0/2`.
  */
+import { visioFace } from './textStyle';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData } from '../types/domain';
 import { noteBlocks, plainLine } from './noteMarkdown';
@@ -78,6 +79,7 @@ function styleFor(d: DeviceNodeData): string {
     label?.bold || label?.italic ? `fontStyle=${(label.bold ? 1 : 0) + (label.italic ? 2 : 0)};` : '',
     label?.size ? `fontSize=${Math.round(label.size)};` : '',
     label?.color && /^#[0-9a-f]{3,8}$/i.test(label.color) ? `fontColor=${label.color};` : '',
+    visioFace(label?.font) ? `fontFamily=${visioFace(label?.font)};` : '',
   ].join('');
   return stencil ? `${STENCIL_STYLE}shape=mxgraph.networks.${stencil};${font}` : `rounded=1;whiteSpace=wrap;html=1;${font}`;
 }
