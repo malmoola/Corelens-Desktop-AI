@@ -902,13 +902,7 @@ pub fn customer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
         String::from("## Timeline\n\nEvery command sent to a device during the investigation, oldest first. Each was read-only unless it is listed under Changes.\n\n| Time | Device | Command | Outcome |\n|---|---|---|---|\n")
     };
     for s in &i.timeline {
-        let outcome = match (s.kind.as_str(), s.outcome.as_str()) {
-            ("event", _) => String::new(),
-            ("diagnosis", "answered") | ("show", "ok") => "answered".into(),
-            ("show", "withheld") => "answered (withheld: it looked as if it held a secret)".into(),
-            _ => "no answer".into(),
-        };
-        t.push_str(&format!("| {} | {} | {} | {} |\n", when(s.at_ms), cell(&s.device), cell(&s.command), outcome));
+        t.push_str(&format!("| {} | {} | {} | {} |\n", when(s.at_ms), cell(&s.device), cell(&s.command), customer_outcome(s)));
     }
     sections.push(("Timeline".into(), t));
 
@@ -961,6 +955,18 @@ pub fn customer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
     assemble(&filtered, secrets)
 }
 
+/// A step's outcome as the customer's version says it. Why a command got
+/// no answer is the engineer's: it can name the device's management host
+/// and how the engineer reaches it.
+fn customer_outcome(s: &Step) -> &'static str {
+    match (s.kind.as_str(), s.outcome.as_str()) {
+        ("event", _) => "",
+        ("diagnosis", "answered") | ("show", "ok") => "answered",
+        ("show", "withheld") => "answered (withheld: it looked as if it held a secret)",
+        _ => "no answer",
+    }
+}
+
 // ---- A model's summary ----
 
 /// The facts a model's summary of an incident may be written from, each
@@ -970,7 +976,8 @@ pub fn customer_markdown(i: &Incident, secrets: &redact::Secrets, summary: Optio
 pub fn summary_facts(i: &Incident) -> Vec<(String, String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for s in i.timeline.iter().filter(|s| s.kind != "event") {
-        out.push((format!("At {} {} was sent `{}`; outcome: {}.", when(s.at_ms), s.device, s.command, s.outcome), cite_text(&s.device, &s.command, s.at_ms)));
+        // As the customer's version says it: a summary goes into both.
+        out.push((format!("At {} {} was sent `{}`; outcome: {}.", when(s.at_ms), s.device, s.command, customer_outcome(s)), cite_text(&s.device, &s.command, s.at_ms)));
     }
     for c in &i.causes {
         let cite = c.evidence.iter().flat_map(|e| &e.cites).next().map(|x| cite_text(&x.device, &x.command, x.at_ms)).unwrap_or_default();
@@ -1038,12 +1045,31 @@ fn checked(i: &Incident, s: &Summary) -> Result<Vec<(String, Vec<String>)>, Stri
     let mut out = Vec::new();
     for sentence in &s.sentences {
         let (kept, dropped) = crate::ai::grounded::keep_grounded(sentence, &supplied, &names);
-        if dropped > 0 || kept.is_empty() {
+        // A host name the facts it cites do not hold: the grounding check
+        // looks at devices, addresses, interfaces and numbers, not names
+        // such as a management host's.
+        let unheld = kept.iter().any(|k| {
+            let cited: String = k.handles.iter().filter_map(|h| supplied.get(h)).cloned().collect::<Vec<_>>().join("\n").to_ascii_lowercase();
+            host_names(&k.text).into_iter().any(|n| !cited.contains(&n) && !names.iter().any(|d| d.eq_ignore_ascii_case(&n)))
+        });
+        if dropped > 0 || kept.is_empty() || unheld {
             return Err("The summary no longer holds to this investigation's facts, so the report was not made. Ask for it again, or leave it out.".into());
         }
         out.extend(kept.into_iter().map(|k| (k.text, k.handles)));
     }
     Ok(out)
+}
+
+/// The dotted host names in `text`, lower case (`sw2.mgmt.example.net`):
+/// two labels or more, one with a letter, and not an abbreviation such as
+/// `e.g`.
+fn host_names(text: &str) -> Vec<String> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\b[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+\b").expect("the host name pattern"));
+    re.find_iter(text)
+        .map(|m| m.as_str().to_ascii_lowercase())
+        .filter(|n| n.chars().any(|c| c.is_ascii_alphabetic()) && n.split('.').any(|l| l.len() > 1) && !handle_re().is_match(n))
+        .collect()
 }
 
 /// The summary as a report prints it: under its label, each handle given
@@ -1327,6 +1353,40 @@ mod tests {
         assert!(md.contains("  - SW2: not reached\n") && md.contains("  - SW3: not asked yet\n") && md.contains("- SW2: not sent; outcome failed\n"), "{md}");
         let eng = markdown(&i, Audience::Engineer, &redact::Secrets::default(), None).unwrap();
         assert!(eng.contains(why), "{eng}");
+    }
+
+    /// A diagnosis's command that got no answer is kept with why, which
+    /// names the device's management host and how the engineer reaches
+    /// it. A model's summary is written from facts that hold only what the
+    /// customer's version says of it, so no sentence of it can carry that
+    /// into the customer's version.
+    #[test]
+    fn a_summary_cannot_carry_the_management_host_into_the_customer_s_version() {
+        let mut i = incident();
+        let why = "sw2.mgmt.acme.internal stopped answering while running `show vlan`. The VPN may have dropped; reconnect it and ask again.";
+        i.timeline.push(Step { at_ms: 1_756_000_002_000, kind: "diagnosis".into(), device: "SW1".into(), command: "show vlan".into(), outcome: why.into(), diagnosis: "d0000001".into(), reply: String::new() });
+        let facts = summary_facts(&i);
+        for (_, fact, _) in &facts {
+            for never in ["acme.internal", "VPN", "reconnect"] {
+                assert!(!fact.contains(never), "{never} in a fact: {fact}");
+            }
+        }
+        let (h, fact, _) = facts.iter().find(|(_, f, _)| f.contains("`show vlan`")).unwrap().clone();
+        assert!(fact.contains("no answer"), "{fact}");
+        let s = Summary { investigation_id: "inv-1".into(), model: "Ollama m".into(), sentences: vec![format!("SW1 stopped answering: sw2.mgmt.acme.internal, and the VPN may have dropped [{h}].")], dropped: 0, withheld_facts: 0 };
+        let secrets = redact::Secrets::default();
+        // A sentence that names a host its fact does not hold is refused.
+        assert!(markdown(&i, Audience::Customer, &secrets, Some((&s, true))).unwrap_err().contains("no longer holds"));
+        // One that says what the fact says goes in, and holds neither.
+        let held = Summary { sentences: vec![format!("SW1 was sent show vlan and gave no answer [{h}].")], ..s };
+        let md = markdown(&i, Audience::Customer, &secrets, Some((&held, true))).unwrap();
+        assert!(md.contains("SW1 was sent show vlan and gave no answer (SW1, `show vlan`, "), "{md}");
+        for never in ["acme.internal", "VPN"] {
+            assert!(!md.contains(never), "{never}:\n{md}");
+        }
+        // The engineer's own timeline still says why.
+        let eng = markdown(&i, Audience::Engineer, &secrets, None).unwrap();
+        assert!(eng.contains("sw2.mgmt.acme.internal"), "{eng}");
     }
 
     /// The AI audit record removes old rows under its retention and its
