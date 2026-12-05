@@ -11,13 +11,17 @@
 // campuses of 50, 300 and 1,000 devices, from the click to the page moved.
 //
 //     npm run dev            # in another terminal
-//     OUT=/some/folder node e2e/elkshots.mjs
+//     OUT=/some/folder node e2e/elkshots.mjs   # by default, corelens-elk-shots
+//                                              # in the system temporary folder
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
-const OUT = process.env.OUT ?? "elk-shots";
+// Outside the repository unless told otherwise, so the pictures are never
+// swept into a commit.
+const OUT = process.env.OUT ?? join(tmpdir(), "corelens-elk-shots");
 mkdirSync(OUT, { recursive: true });
 const NOW = 1756000000000;
 
