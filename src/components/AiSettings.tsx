@@ -7,7 +7,7 @@ import { saveExport, slug } from '../lib/exports';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canPlanRollback } from '../lib/changes';
 import { modelChoices } from '../lib/aiModels';
-import { UNASSIGNED, workspaceOf, workspacePrivacy, type WorkspaceKey, type WorkspaceSettings } from '../lib/workspaces';
+import { onPrivacyChanged, UNASSIGNED, workspaceOf, workspacePrivacy, type Workspace, type WorkspaceKey, type WorkspaceSettings } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { LiveSessionSetup } from './Investigations';
 
@@ -44,6 +44,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />
       <DocumentsNote />
       <McpSection localOnly={!!shared.settings?.localOnly} />
+      <EveryWorkspacePrivacy appOn={!!(shared.settings?.localOnlyApp ?? shared.settings?.localOnly)} />
       <RetentionSection />
     </section>
   );
@@ -187,6 +188,83 @@ function WorkspacePrivacySection() {
         {t('aiSettings.ws.allow')}
       </label>
       <p className="cv-help" data-hint="ws-mcp-allowed-note">{t(allowNote)}</p>
+      {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+    </div>
+  );
+}
+
+/**
+ * Every workspace's two privacy switches, on the start screen: the same
+ * values, written through the same commands, as a project's own Settings
+ * shows for its workspace. No project is open here, so each workspace's
+ * switches can be written. This computer's local-only switch holds in every
+ * workspace and holds these controls while it is on.
+ */
+function EveryWorkspacePrivacy({ appOn }: { appOn: boolean }) {
+  const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
+  const [values, setValues] = useState<Record<string, WorkspaceSettings>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const tree = await ipc.listWorkspaces();
+    const read = await Promise.all(tree.workspaces.map(async (w) => [w.id, await ipc.getWorkspaceSettings(w.id)] as const));
+    setWorkspaces(tree.workspaces);
+    setValues(Object.fromEntries(read));
+  }, []);
+  useEffect(() => {
+    let live = true;
+    const reload = () => void load().catch((e: unknown) => live && setProblem(String(e)));
+    reload();
+    const off = onPrivacyChanged(reload);
+    return () => { live = false; off(); };
+  }, [load]);
+
+  const change = async (workspaceId: string, key: WorkspaceKey, on: boolean) => {
+    setBusy(workspaceId);
+    setProblem(null);
+    try {
+      const now = await ipc.setWorkspaceSetting(workspaceId, key, on ? '1' : null);
+      setValues((v) => ({ ...v, [workspaceId]: now }));
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="cv-ai-part" data-region="ai-every-workspace">
+      <h3>{t('aiSettings.wsAll.title')}</h3>
+      <p className="cv-help">{t('aiSettings.wsAll.intro')}</p>
+      {appOn && <p className="cv-help" data-hint="ws-all-held">{t('aiSettings.wsAll.held')}</p>}
+      {workspaces && (
+        <table className="cv-table cv-ws-privacy">
+          <thead>
+            <tr><th>{t('aiSettings.wsAll.workspace')}</th><th>{t('aiSettings.wsAll.localOnly')}</th><th>{t('aiSettings.wsAll.allow')}</th></tr>
+          </thead>
+          <tbody>
+            {workspaces.map((w) => {
+              const own = values[w.id] ?? {};
+              const eff = workspacePrivacy(appOn, own);
+              const held = appOn || busy === w.id;
+              return (
+                <tr key={w.id} data-workspace={w.id} data-unassigned={w.id === UNASSIGNED ? '1' : '0'} data-state={eff.localOnly ? 'localOnly' : eff.assistantsIn ? 'assistantsAllowed' : 'assistantsOut'}>
+                  <td>{w.id === UNASSIGNED ? t('aiSettings.wsAll.unassigned') : w.name}</td>
+                  <td>
+                    <input type="checkbox" data-field="ws-local-only" aria-label={t('aiSettings.wsAll.localOnlyFor', { name: w.name })}
+                      disabled={held} checked={eff.localOnly} onChange={(e) => void change(w.id, 'aiLocalOnly', e.target.checked)} />
+                  </td>
+                  <td>
+                    <input type="checkbox" data-field="ws-mcp-allowed" aria-label={t('aiSettings.wsAll.allowFor', { name: w.name })}
+                      disabled={held} checked={own.mcpAllowed === '1'} onChange={(e) => void change(w.id, 'mcpAllowed', e.target.checked)} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
     </div>
   );
