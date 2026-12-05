@@ -1,5 +1,5 @@
 name: edge-and-rack
-description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device; it has no answer key.
+description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device; it has no answer key.
 # Each platform's console is written from its vendor's documentation (see
 # crates/corelens-sim/src/platform/). The replies are written by hand in the
 # layouts those documents and ntc-templates' captures show. Invented names
@@ -13,12 +13,17 @@ description: A branch's edge on routers that speak their own shells - MikroTik R
 #   mt-br2  RouterOS 7, the second router: ether2 10.63.0.2/30,
 #           bridge1 10.63.20.1/24, ether5 management 10.255.63.2/24.
 #   er-edge1  EdgeOS 2.0 on an EdgeRouter 4, a second site: eth2
-#           10.64.0.2/30 to vyos-edge1 (not simulated yet), eth3 LAN
+#           10.64.0.2/30 to vyos-edge1, eth3 LAN
 #           10.64.10.1/24 masqueraded, eth0 management 10.255.63.12/24;
 #           OSPF and LLDP on eth2.
+#   vyos-edge1  VyOS 1.4, the internet edge: eth1 198.51.100.1/30 to
+#           mt-br1, eth2 10.64.0.1/30 to er-edge1 (OSPF), eth3 203.0.113.2/31
+#           to an upstream not simulated (BGP, AS 64511 to 64500), eth0
+#           management 10.255.63.11/24.
 source: authored
 login: {username: sim, password: not-a-real-password}
 devices:
   - {name: mt-br1, address: 127.63.1.1, mgmt: 10.255.63.1, platform: mikrotik_routeros, banner: "\n\n  MikroTik RouterOS 7.14 (simulated)\n\n  Press F1 for help\n\n"}
   - {name: mt-br2, address: 127.63.1.2, mgmt: 10.255.63.2, platform: mikrotik_routeros, banner: "\n\n  MikroTik RouterOS 7.14 (simulated)\n\n  Press F1 for help\n\n"}
   - {name: er-edge1, address: 127.63.1.12, mgmt: 10.255.63.12, platform: ubiquiti_edgeos}
+  - {name: vyos-edge1, address: 127.63.1.11, mgmt: 10.255.63.11, platform: vyos}

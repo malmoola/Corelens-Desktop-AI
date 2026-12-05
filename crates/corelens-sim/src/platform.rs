@@ -28,6 +28,8 @@ pub enum Platform {
     /// Ubiquiti EdgeOS, Vyatta's shell, from its documentation
     /// (`platform/vyatta.rs`).
     UbiquitiEdgeos,
+    /// VyOS, Vyatta's shell, from its documentation (`platform/vyatta.rs`).
+    Vyos,
 }
 
 /// Where in the CLI a session is.
@@ -54,7 +56,7 @@ impl Platform {
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
             (MikrotikRouteros, _) => routeros::prompt(host, user),
-            (UbiquitiEdgeos, mode) => vyatta::prompt(host, user, matches!(mode, Mode::Config(_))),
+            (UbiquitiEdgeos | Vyos, mode) => vyatta::prompt(host, user, matches!(mode, Mode::Config(_))),
         }
     }
 
@@ -70,7 +72,7 @@ impl Platform {
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
             MikrotikRouteros => routeros::unknown(command),
-            UbiquitiEdgeos => vyatta::unknown(command),
+            UbiquitiEdgeos | Vyos => vyatta::unknown(command),
         }
     }
 
@@ -89,6 +91,7 @@ impl Platform {
             Junos => starts("set cli"),
             MikrotikRouteros => false,
             UbiquitiEdgeos => vyatta::is_session_command(vyatta::Shell::Edgeos, command),
+            Vyos => vyatta::is_session_command(vyatta::Shell::Vyos, command),
         }
     }
 
@@ -108,7 +111,7 @@ impl Platform {
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
             Platform::MikrotikRouteros => false,
-            Platform::UbiquitiEdgeos => vyatta::enters_config(c),
+            Platform::UbiquitiEdgeos | Platform::Vyos => vyatta::enters_config(c),
         }
     }
 
@@ -140,6 +143,7 @@ impl Platform {
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
             (UbiquitiEdgeos, w) => vyatta::sets_paging(vyatta::Shell::Edgeos, w),
+            (Vyos, w) => vyatta::sets_paging(vyatta::Shell::Vyos, w),
             _ => None,
         }
     }
@@ -160,7 +164,7 @@ impl Platform {
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
             MikrotikRouteros => routeros::MORE.into(),
-            UbiquitiEdgeos => vyatta::MORE.into(),
+            UbiquitiEdgeos | Vyos => vyatta::MORE.into(),
         }
     }
 
@@ -175,7 +179,7 @@ impl Platform {
             CiscoNxos | Panos => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
             MikrotikRouteros => format!("\r{}\r", " ".repeat(width)),
-            UbiquitiEdgeos => vyatta::WIPE.into(),
+            UbiquitiEdgeos | Vyos => vyatta::WIPE.into(),
         }
     }
 

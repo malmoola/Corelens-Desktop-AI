@@ -1,0 +1,17 @@
+Version:          VyOS 1.4.0 (simulated)
+Release train:    sagitta
+
+Built by:         Simulated Builds
+Built on:         Mon 15 Jan 2024 10:00 UTC
+Build UUID:       00000000-0000-4000-8000-000000000063
+Build commit ID:  0000000000063
+Architecture:     x86_64
+Boot via:         installed image
+System:           KVM guest
+
+Hardware vendor:  Simulated
+Hardware model:   Simulated router
+Hardware S/N:     SIM-VYOS-0001
+Hardware UUID:    00000000-0000-4000-8000-000000000064
+
+Copyright:        VyOS maintainers and contributors

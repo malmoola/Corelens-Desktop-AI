@@ -23,6 +23,7 @@
 #[derive(Clone, Copy)]
 pub enum Shell {
     Edgeos,
+    Vyos,
 }
 
 pub fn prompt(host: &str, user: &str, configuring: bool) -> String {
@@ -48,7 +49,7 @@ pub fn unknown(command: &str) -> String {
 /// The words that set the terminal's length, for each shell.
 pub fn sets_paging(shell: Shell, words: &[&str]) -> Option<Option<usize>> {
     let n = match (shell, words) {
-        (Shell::Edgeos, ["terminal", "length", n]) => n,
+        (Shell::Edgeos, ["terminal", "length", n]) | (Shell::Vyos, ["set", "terminal", "length", n]) => n,
         _ => return None,
     };
     n.parse::<usize>().ok().map(|n| (n > 0).then_some(n))
@@ -60,6 +61,7 @@ pub fn is_session_command(shell: Shell, command: &str) -> bool {
     starts("stty cols ")
         || match shell {
             Shell::Edgeos => starts("terminal length ") || starts("terminal width "),
+            Shell::Vyos => starts("set terminal length ") || starts("set terminal width "),
         }
 }
 
@@ -86,6 +88,8 @@ mod tests {
     #[test]
     fn each_shell_turns_its_pager_off_with_its_own_words() {
         assert_eq!(sets_paging(Shell::Edgeos, &["set", "terminal", "length", "0"]), None);
+        assert_eq!(sets_paging(Shell::Vyos, &["set", "terminal", "length", "0"]), Some(None));
+        assert_eq!(sets_paging(Shell::Vyos, &["terminal", "length", "0"]), None);
         assert_eq!(sets_paging(Shell::Edgeos, &["terminal", "length", "0"]), Some(None));
         assert_eq!(sets_paging(Shell::Edgeos, &["terminal", "length", "40"]), Some(Some(40)));
     }

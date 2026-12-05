@@ -85,12 +85,12 @@ READ_ONLY_ON_OPEN = {
 }
 
 # A scrapli platform whose own on_open leaves the pager on: scrapli_community's
-# vyos_vyos driver, which EdgeOS's Vyatta shell is opened with, sends only
+# vyos_vyos driver (VyOS, and EdgeOS's Vyatta shell) sends only
 # `stty cols 100000`, so a reply longer than the terminal stops at less's
 # prompt. These open with the privilege level and then the catalog's own
 # paging steps, through the session vocabulary, as the Rust session engine
 # opens them.
-CATALOG_PAGING_ON_OPEN = {"ubiquiti_edgeos"}
+CATALOG_PAGING_ON_OPEN = {"vyos", "ubiquiti_edgeos"}
 
 PLATFORMS = {
     "cisco_ios": "cisco_iosxe",

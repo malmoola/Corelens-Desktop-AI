@@ -67,6 +67,7 @@ impl Campus {
             Platform::Junos => "juniper_junos",
             Platform::MikrotikRouteros => "mikrotik_routeros",
             Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
+            Platform::Vyos => "vyos",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

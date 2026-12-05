@@ -24,6 +24,7 @@ use serde_json::Value;
 const DOCUMENTED: &[(Platform, &str, &str)] = &[
     (Platform::MikrotikRouteros, "mikrotik_routeros", "edge-and-rack"),
     (Platform::UbiquitiEdgeos, "ubiquiti_edgeos", "edge-and-rack"),
+    (Platform::Vyos, "vyos", "edge-and-rack"),
 ];
 
 fn repo() -> PathBuf {

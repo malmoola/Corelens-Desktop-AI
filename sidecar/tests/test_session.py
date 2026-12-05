@@ -143,7 +143,7 @@ def test_vyatta_shells_open_with_their_catalog_s_paging_steps():
     # stops at less's prompt and is never read whole. The session opens
     # with the catalog's own paging steps instead, through the session
     # vocabulary, as the Rust session engine does.
-    for os_name, steps in (("ubiquiti_edgeos", ["terminal length 0"]),):
+    for os_name, steps in (("ubiquiti_edgeos", ["terminal length 0"]), ("vyos", ["set terminal length 0", "set terminal width 512"])):
         spec = {"paging": {"off": steps}}
         s = Session("t", "192.0.2.1", 22, os_name, AUTH, spec, TIMEOUTS, lambda *a, **k: None)
         conn = _Recorder()

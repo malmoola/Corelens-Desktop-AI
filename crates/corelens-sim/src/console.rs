@@ -1230,4 +1230,16 @@ mod tests {
         said(&mut c, "terminal length 0\n");
         assert!(said(&mut c, "show configuration commands\n").ends_with("eth29 disable\r\nu@edge-sim:~$ "));
     }
+
+    /// VyOS's pager is the same `less`, turned off with `set terminal
+    /// length 0`, which EdgeOS's words do not reach.
+    #[test]
+    fn vyos_pages_until_set_terminal_length_0() {
+        let mut c = vyatta(Platform::Vyos);
+        assert!(said(&mut c, "terminal length 0\n").contains("Invalid command: [terminal]"));
+        assert!(said(&mut c, "show configuration commands\n").ends_with("\r\n:"));
+        said(&mut c, "q");
+        said(&mut c, "set terminal length 0\n");
+        assert!(said(&mut c, "show configuration commands\n").ends_with("eth29 disable\r\nu@edge-sim:~$ "));
+    }
 }
