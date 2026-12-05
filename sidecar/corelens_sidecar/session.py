@@ -25,6 +25,8 @@ from scrapli.exceptions import ScrapliAuthenticationFailed, ScrapliConnectionErr
 from paramiko import Transport as _ParamikoTransport
 import scrapli.transport.plugins.paramiko.transport as _scrapli_paramiko
 
+from scrapli_community.cisco.asa.sync_driver import read_only_sync_on_open as _asa_read_only_on_open
+
 from .allowlist import verdict
 
 
@@ -73,6 +75,15 @@ _ParamikoChannel._wait_for_event = _bounded_wait_for_event
 _scrapli_paramiko._ParamikoTransport = _PatientTransport
 
 # Corelens catalog os → scrapli platform. None: GenericDriver with the catalog's prompt.
+# A scrapli platform's own on_open replaced where it would change the
+# device: scrapli_community's ASA driver sends `terminal width 511` through
+# `send_config` (`configure terminal`, the width written to the running
+# configuration, `end`). Its read-only variant takes the privilege level and
+# turns the pager off, nothing more.
+READ_ONLY_ON_OPEN = {
+    "cisco_asa": _asa_read_only_on_open,
+}
+
 PLATFORMS = {
     "cisco_ios": "cisco_iosxe",
     "cisco_nxos": "cisco_nxos",
@@ -83,8 +94,10 @@ PLATFORMS = {
     # turns paging off with `config system console` / `set output standard`,
     # a saved configuration change a reading session must not make.
     "fortios": None,
-    # FortiSwitchOS shares FortiOS's shell.
-    "fortiswitch": "fortinet_fortios",
+    # FortiSwitchOS shares FortiOS's shell, and so the generic driver with
+    # the catalog's prompt: scrapli's FortiOS driver would change the
+    # console's configuration on it too.
+    "fortiswitch": None,
     "panos": "paloalto_panos",
     "aoscx": "aruba_aoscx",
     "aoss": None,
@@ -264,6 +277,8 @@ class Session:
             self.conn = GenericDriver(comms_prompt_pattern=prompt, **common)
             self.generic = True
         else:
+            if os_name in READ_ONLY_ON_OPEN:
+                common["on_open"] = READ_ONLY_ON_OPEN[os_name]
             try:
                 self.conn = Scrapli(platform=platform, **common)
             except TypeError as e:

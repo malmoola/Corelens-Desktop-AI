@@ -86,3 +86,52 @@ def test_a_banner_question_is_answered_before_anything_else_is_typed():
     s.open()
     assert typed[0] == "a", typed
     assert "<get_prompt>" in typed and typed.index("<get_prompt>") > 0, typed
+
+
+class _Recorder:
+    """A scrapli connection that records what an on_open would send."""
+
+    default_desired_privilege_level = "privilege_exec"
+
+    def __init__(self):
+        self.sent = []
+
+    def acquire_priv(self, desired_priv):
+        self.sent.append(("acquire_priv", desired_priv))
+
+    def send_command(self, command, **kw):
+        self.sent.append(("command", command))
+
+    def send_config(self, config, **kw):
+        self.sent.append(("config", config))
+
+    def send_configs(self, configs, **kw):
+        self.sent.append(("config", configs))
+
+
+def test_an_asa_is_never_put_in_configuration_mode_when_its_session_opens():
+    # scrapli_community's ASA driver opens with `terminal width 511` sent
+    # through `send_config`: `configure terminal`, the width in the running
+    # configuration, `end`. A reading session sends nothing that changes the
+    # device, and nothing outside the session vocabulary.
+    s = Session("t", "192.0.2.1", 22, "cisco_asa", AUTH, {}, TIMEOUTS, lambda *a, **k: None)
+    conn = _Recorder()
+    s.conn.on_open(conn)
+    assert not [x for x in conn.sent if x[0] == "config"], conn.sent
+    assert ("command", "terminal pager 0") in conn.sent, conn.sent
+
+
+def test_a_fortiswitch_runs_on_the_generic_driver_with_the_catalog_s_prompt():
+    # scrapli's FortiOS driver, which FortiSwitchOS's shell would take, turns
+    # paging off with `config system console` / `set output standard`: a
+    # saved configuration change. FortiSwitchOS runs as FortiOS does, on the
+    # generic driver, its pager answered.
+    import pathlib
+
+    import yaml
+
+    catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / "resources/catalog/fortiswitch.yaml").read_text())
+    s = Session("t", "192.0.2.1", 22, "fortiswitch", AUTH, catalog["session"], TIMEOUTS, lambda *a, **k: None)
+    assert s.generic
+    assert s.conn.comms_prompt_pattern == catalog["session"]["prompt_pattern"]
+    assert s._answers_more()
