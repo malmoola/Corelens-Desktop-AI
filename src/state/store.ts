@@ -714,9 +714,12 @@ interface Store {
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
   /** Lights `ids` and dims the rest, for `owner` (a filter where none is
-   *  named). Another owner taking it hides a diagnosis on the map; null
-   *  clears it only where `owner` holds it. */
-  setCanvasHighlight: (ids: Set<string> | null, owner?: HighlightOwner) => void;
+   *  named). Another owner taking it hides a diagnosis on the map, and a
+   *  traced path's arrows go with the path's highlight; null clears it only
+   *  where `owner` holds it. With `refresh`, what `owner` lit is brought up
+   *  to date and nothing is taken: it lights only where `owner` holds the
+   *  highlight or nobody does. */
+  setCanvasHighlight: (ids: Set<string> | null, owner?: HighlightOwner, opts?: { refresh?: boolean }) => void;
   /** Draws a diagnosis on the map, on the page that holds its break (or
    *  most of it), and asks the canvas to fit it. */
   showDiagnosis: (report: DiagnoseReport) => void;
@@ -4585,13 +4588,16 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ fitRequest: s.fitRequest + 1 }));
   },
 
-  setCanvasHighlight(ids, owner = 'filter') {
+  setCanvasHighlight(ids, owner = 'filter', opts) {
     set((s) => {
       if (ids === null) return s.highlightOwner === null || s.highlightOwner === owner ? { canvasHighlight: null, highlightOwner: null } : s;
+      if (opts?.refresh && s.highlightOwner !== null && s.highlightOwner !== owner) return s;
       // Another tool lighting the canvas takes it from a diagnosis, which
-      // goes off the map rather than being drawn over what it lit.
+      // goes off the map rather than being drawn over what it lit, and from
+      // a traced path, whose arrows go with it.
       const taken = owner !== 'diagnosis' && s.diagnosis ? { diagnosis: null } : {};
-      return { canvasHighlight: ids, highlightOwner: owner, ...taken };
+      const arrows = owner !== 'path' && s.canvasPath ? { canvasPath: null } : {};
+      return { canvasHighlight: ids, highlightOwner: owner, ...taken, ...arrows };
     });
   },
 
@@ -4600,7 +4606,8 @@ export const useStore = create<Store>((set, get) => ({
     const { legs, firstBreak } = reportLegs(report);
     const where = pagesFor(s.doc, legs, firstBreak);
     if (where.pageId && where.pageId !== s.doc.activePageId) s.setActivePage(where.pageId);
-    set((st) => ({ diagnosis: { report, fit: (st.diagnosis?.fit ?? 0) + 1, hover: null }, highlightOwner: 'diagnosis', canvasHighlight: st.highlightOwner === 'diagnosis' ? st.canvasHighlight : null }));
+    // It takes the highlight, and a traced path's arrows go with it.
+    set((st) => ({ diagnosis: { report, fit: (st.diagnosis?.fit ?? 0) + 1, hover: null }, highlightOwner: 'diagnosis', canvasHighlight: st.highlightOwner === 'diagnosis' ? st.canvasHighlight : null, canvasPath: null }));
   },
 
   clearDiagnosis(runId) {

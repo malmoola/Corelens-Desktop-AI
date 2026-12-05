@@ -649,6 +649,34 @@ await mstore((s) => s.getState().setCanvasHighlight(null, "path"));
 await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
 await mp.waitForTimeout(400);
 check("Show on map draws it again", (await overlay.count()) === 1);
+
+// ------------------------------------------------- the dock's filter holds words
+{
+  const filterBox = mp.locator('input[aria-label="Filter the list"]');
+  await mpanel.locator('[data-field="diagnose-show-on-map"]').uncheck();
+  await mp.waitForTimeout(300);
+  await mstore((s) => { const d = s.getState().doc; if (d.activePageId !== "pm1") s.getState().setActivePage("pm1"); });
+  await mp.waitForTimeout(300);
+  await filterBox.fill("sw");
+  await mp.waitForTimeout(300);
+  check("words in the dock's filter light the canvas", (await mstore((s) => s.getState().highlightOwner)) === "filter");
+  // Showing the diagnosis switches to the page of its break.
+  await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
+  await mp.waitForTimeout(500);
+  check("with words in the dock's filter, Show on map keeps the map through its own page switch",
+    (await activeName()) === "Edge" && (await overlay.count()) === 1 && (await mstore((s) => s.getState().highlightOwner)) === "diagnosis" && (await mpanel.locator('[data-field="diagnose-show-on-map"]').isChecked()));
+  await mstore((s) => s.getState().updateNodeData("sw3", { label: "SW3 renamed" }));
+  await mp.waitForTimeout(400);
+  check("…and through an edit to the diagram", (await overlay.count()) === 1 && (await mstore((s) => s.getState().highlightOwner)) === "diagnosis");
+  await mstore((s) => s.getState().updateNodeData("sw3", { label: "SW3" }));
+  await filterBox.fill("fw");
+  await mp.waitForTimeout(300);
+  check("new words in the filter take the highlight, and the diagnosis off the map", (await overlay.count()) === 0 && (await mstore((s) => s.getState().highlightOwner)) === "filter");
+  await filterBox.fill("");
+  await mp.waitForTimeout(200);
+  await mpanel.locator('[data-field="diagnose-show-on-map"]').check();
+  await mp.waitForTimeout(400);
+}
 await mpanel.locator('[data-action="diagnose-new"]').click();
 await mp.waitForTimeout(300);
 check("closing the report takes the overlay off and every one of its dot streams", (await overlay.count()) === 0 && (await diagStreams()).length === 0 && (await mstore((s) => s.getState().canvasHighlight)) === null);

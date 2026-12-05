@@ -29,7 +29,7 @@ const report = (id: string, over: Record<string, unknown> = {}) =>
     ...over,
   }) as never;
 
-afterEach(() => useStore.setState({ diagnosis: null, canvasHighlight: null, highlightOwner: null, drawer: null }));
+afterEach(() => useStore.setState({ diagnosis: null, canvasHighlight: null, highlightOwner: null, drawer: null, canvasPath: null }));
 
 describe('the diagnosis on the map and the highlight', () => {
   it('a traced path taking the highlight takes the diagnosis off the map', () => {
@@ -85,5 +85,50 @@ describe('the diagnosis on the map and the highlight', () => {
     const fit = useStore.getState().diagnosis!.fit;
     useStore.getState().showDiagnosis(r);
     expect(useStore.getState().diagnosis!.fit).toBe(fit + 1);
+  });
+
+  it("a filter brought up to date after an edit does not take a diagnosis's highlight", () => {
+    const s = useStore.getState();
+    s.setCanvasHighlight(new Set(['n1']), 'filter');
+    s.showDiagnosis(report('d1'));
+    s.setCanvasHighlight(new Set(['n2']), 'diagnosis');
+    // The dock's filter re-runs on a page switch or a moved device, its
+    // words unchanged: it lets go of its own and lights its matches again.
+    s.setCanvasHighlight(null, 'filter');
+    s.setCanvasHighlight(new Set(['n1']), 'filter', { refresh: true });
+    expect(useStore.getState().diagnosis?.report.id).toBe('d1');
+    expect(useStore.getState().highlightOwner).toBe('diagnosis');
+    expect([...useStore.getState().canvasHighlight!]).toEqual(['n2']);
+    // Brought up to date with nothing else lit, or over its own, it lights.
+    s.clearDiagnosis();
+    s.setCanvasHighlight(new Set(['n1']), 'filter', { refresh: true });
+    expect(useStore.getState().highlightOwner).toBe('filter');
+    s.setCanvasHighlight(new Set(['n3']), 'filter', { refresh: true });
+    expect([...useStore.getState().canvasHighlight!]).toEqual(['n3']);
+    // New words typed take it, from a diagnosis too.
+    s.showDiagnosis(report('d2'));
+    s.setCanvasHighlight(new Set(['n4']), 'filter');
+    expect(useStore.getState().diagnosis).toBeNull();
+    expect(useStore.getState().highlightOwner).toBe('filter');
+  });
+
+  it("a traced path's arrows go with its highlight when a diagnosis or a filter takes it", () => {
+    const s = useStore.getState();
+    s.setCanvasHighlight(new Set(['a', 'b']), 'path');
+    s.setCanvasPath(['a', 'b']);
+    s.showDiagnosis(report('d1'));
+    expect(useStore.getState().canvasPath).toBeNull();
+    s.clearDiagnosis();
+    expect(useStore.getState().canvasPath).toBeNull();
+
+    s.setCanvasHighlight(new Set(['a', 'b']), 'path');
+    s.setCanvasPath(['a', 'b']);
+    s.setCanvasHighlight(new Set(['a']), 'filter');
+    expect(useStore.getState().canvasPath).toBeNull();
+    // The path lighting itself again keeps its arrows.
+    s.setCanvasHighlight(new Set(['a', 'b']), 'path');
+    s.setCanvasPath(['a', 'b']);
+    s.setCanvasHighlight(new Set(['a', 'b', 'c']), 'path');
+    expect(useStore.getState().canvasPath).toEqual(['a', 'b']);
   });
 });
