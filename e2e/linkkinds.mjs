@@ -130,6 +130,7 @@ const st = (fn, arg) => page.evaluate(fn, arg);
 }
 
 // --- a crowded device ---------------------------------------------------
+const zoomNow = () => page.evaluate(() => Number(/scale\(([^)]+)\)/.exec(document.querySelector(".react-flow__viewport").style.transform)?.[1] ?? 1));
 const chip = (text) => page.locator(".cv-edge-port", { hasText: text }).first();
 const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyle(el).visibility)) === "visible";
 {
@@ -160,6 +161,27 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
   check("zoomed in past 120 % the canvas says so", (await page.locator(".cv-canvas.is-close").count()) === 1);
   check("and every chip shows", await shown("Te1/1/4"));
   check("and the count is gone", !(await page.locator('[data-id="hub"] [data-region="node-links"]').isVisible()));
+  await page.keyboard.press("f");
+  await page.waitForTimeout(500);
+  // The same by the wheel: the canvas follows once the wheel has stopped,
+  // and what it shows then is what the keys gave.
+  check("fitted again, the chips wait again", !(await shown("Te1/1/4")) && (await page.locator(".cv-canvas.is-close").count()) === 0);
+  const hub2 = await page.locator('[data-id="hub"]').boundingBox();
+  await page.mouse.move(hub2.x + hub2.width / 2, hub2.y + hub2.height / 2);
+  for (let i = 0; i < 30 && (await zoomNow()) <= 1.3; i += 1) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(40);
+  }
+  await page.waitForTimeout(600);
+  check("zoomed in past 120 % by the wheel, the canvas says so once it stops", (await zoomNow()) > 1.2 && (await page.locator(".cv-canvas.is-close").count()) === 1, String(await zoomNow()));
+  check("and every chip shows", await shown("Te1/1/4"));
+  check("and the count is gone", !(await page.locator('[data-id="hub"] [data-region="node-links"]').isVisible()));
+  for (let i = 0; i < 30 && (await zoomNow()) >= 1.1; i += 1) {
+    await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(40);
+  }
+  await page.waitForTimeout(600);
+  check("and back out below it by the wheel, the chips wait again", (await page.locator(".cv-canvas.is-close").count()) === 0 && !(await shown("Te1/1/4")), String(await zoomNow()));
   await page.keyboard.press("f");
   await page.waitForTimeout(500);
 }
