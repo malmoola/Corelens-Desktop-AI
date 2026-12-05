@@ -93,10 +93,27 @@ describe('what the builds are told', () => {
     expect(read('vite.config.ts')).toMatch(/sourcemap:\s*false/);
   });
 
-  it('strips the program and builds it without debug information', () => {
+  // Line tables are built only to be split into a symbol file of their own
+  // (a PDB, a dSYM, a .dwp) that stays on the build machine; the program
+  // that ships is stripped of everything, and full debug information is
+  // never built.
+  it('strips the program and ships it without debug information', () => {
     const release = read('Cargo.toml').split('[profile.release]')[1]?.split(/^\[/m)[0] ?? '';
     expect(release).toMatch(/^strip = true$/m);
-    expect(release).toMatch(/^debug = false$/m);
+    const debug = release.match(/^debug = (.*)$/m)?.[1];
+    expect(['false', '"line-tables-only"']).toContain(debug);
+    if (debug !== 'false') expect(release).toMatch(/^split-debuginfo = "packed"$/m);
+  });
+
+  // Cargo splits RUSTFLAGS on whitespace, so a user folder such as
+  // C:\Users\Jane Doe would cut a remap in two and stop the build. The
+  // local Windows build hands the flags over one by one instead, keeping
+  // any the person had set.
+  it('hands the Windows build its path remaps whole, so a folder with a space stays one flag', () => {
+    const ps1 = read('scripts/build-windows-local.ps1');
+    expect(ps1).not.toMatch(/^\s*\$env:RUSTFLAGS\s*=/m);
+    expect(ps1).toMatch(/\$env:CARGO_ENCODED_RUSTFLAGS\s*=\s*\(.*\$remap.*\)\s*-join\s*\$sep/);
+    expect(ps1).toMatch(/\$sep\s*=\s*\[char\]0x1f/);
   });
 
   it('ships no developer tools in the window', () => {

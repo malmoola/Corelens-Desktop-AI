@@ -41,14 +41,36 @@ const runDiff = {
   ],
 };
 
+const cite = (device, command, at) => ({ run: "col-1", deviceId: device, command, seq: 3, at });
+const mk = (id, startedMs, over = {}) => ({ id, startedMs, finishedMs: startedMs + 9000, status: "finished", source: "live", planOnly: false, devices: 2, mark: null, changes: null, ...over });
+const tl = {
+  runs: [
+    mk("col-1", NOW, { changes: { previous: "col-0", counts: [{ kind: "link", new: 0, lost: 1, changed: 0 }], facts: { changed: 2 } } }),
+    mk("col-0", NOW - 86400000, { mark: { knownGood: true, pinned: false, note: "", markedAt: NOW } }),
+    mk("col-x", NOW - 2 * 86400000),
+  ],
+  pinned: 0, maxPinned: 20, keptRuns: 10,
+};
+const sourced = {
+  before: { id: "col-0", source: "live", atKind: "reply" }, after: { id: "col-1", source: "live", atKind: "reply" }, citedTo: "command",
+  changes: [], counts: [], notVisited: [{ device: "SW-C", run: "col-1", side: "after", address: "192.0.2.12", reason: "not reached" }], coverage: [], withheld: [],
+  facts: [{ device: "SW-A", table: "trunk", key: "Po13", change: "changed", columns: [{ column: "allowed_vlans", before: "10,20,30,99", after: "10,20,99" }],
+    beforeCite: [cite("SW-A", "show interfaces trunk", NOW - 86400000)], afterCite: [cite("SW-A", "show interfaces trunk", NOW)] }],
+};
+
+// The chat as the backend reports it: off to begin with (not agreed to),
+// switched by the test through window.__ai.
+const aiReady = { chatEnabled: true, provider: "ollama", models: { anthropic: "", openai: "", ollama: "qwen3", snowflake: "" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 10, toolOutputChars: 8000, chatRetentionDays: 30, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: {}, agreed: true };
+
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const advanced = async () => {
   const d = page.locator("details.cv-discover-advanced");
   if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
 };
-await page.addInitScript(({ p, r, d, rd }) => {
+await page.addInitScript(({ p, r, d, rd, tl, sd, ai }) => {
   const callbacks = {};
+  window.__ai = { ...ai, agreed: false };
   let next = 1;
   window.__calls = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -64,11 +86,15 @@ await page.addInitScript(({ p, r, d, rd }) => {
       if (cmd === "list_collection_runs") return Promise.resolve(r);
       if (cmd === "collection_run") return Promise.resolve(d);
       if (cmd === "collection_diff") return Promise.resolve(rd);
+      if (cmd === "run_timeline") return Promise.resolve(tl);
+      if (cmd === "run_diff") return Promise.resolve(sd);
+      if (cmd === "run_mark_set") return Promise.resolve(null);
+      if (cmd === "ai_settings") return Promise.resolve(window.__ai);
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t-diff", path: `/tmp/${args.filename}` });
       return Promise.resolve([]);
     },
   };
-}, { p: project, r: runs, d: detail, rd: runDiff });
+}, { p: project, r: runs, d: detail, rd: runDiff, tl, sd: sourced, ai: aiReady });
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
@@ -117,6 +143,72 @@ check("the Markdown export carries the facts by device, with table, key and colu
 const csv = await exported("Export CSV");
 check("the CSV export carries device, table, key and column",
   csv.startsWith("What,Change,First,Second,Device,Table,Key,Column") && csv.includes('SW-A trunk Po13,trunk fact changed,"10,20,30,99","10,20,99",SW-A,trunk,Po13,allowed_vlans'), csv.slice(0, 400));
+
+// The run timeline: marks, change counts, since-it-worked with cite chips,
+// the picker contract (onSelect) and the hand-off to the assistant.
+const tlr = page.locator('[data-region="run-timeline"]');
+await tlr.waitFor();
+check("the timeline lists the runs newest first", (await tlr.locator("li[data-run]").evaluateAll((l) => l.map((e) => e.getAttribute("data-run")))).join() === "col-1,col-0,col-x");
+check("a run marked working shows its mark", (await tlr.locator('li[data-run="col-0"] [data-tag="known-good"]').count()) === 1);
+check("a run's change counts are shown", ((await tlr.locator('li[data-run="col-1"] [data-field="changes"]').textContent()) ?? "").includes("1 changes, 2 table facts"));
+await tlr.locator('li[data-run="col-0"] .cv-timeline-run').click();
+check("choosing a row selects that run for the rest of the tab", (await region.locator('[data-region="collect-runs"] select').inputValue()) === "col-0");
+await tlr.locator('li[data-run="col-x"] .cv-timeline-run').click();
+await tlr.locator('li[data-run="col-x"] [data-action="mark-good"]').click();
+await page.waitForTimeout(150);
+check("marking sends the run and leaves pinned alone", await page.evaluate(() => window.__calls.some((c) => c.cmd === "run_mark_set" && c.args.runId === "col-x" && c.args.knownGood === true && c.args.pinned === false)));
+await tlr.locator("[data-action=since-worked]").click();
+await page.waitForTimeout(150);
+check("with no earlier run marked, it says so and compares nothing", ((await tlr.locator('[data-region="run-timeline-refusal"]').textContent()) ?? "").includes("No earlier run is marked as working"));
+await tlr.locator('li[data-run="col-1"] .cv-timeline-run').click();
+await tlr.locator("[data-action=since-worked]").click();
+await tlr.locator('[data-region="run-timeline-diff"]').waitFor();
+check("since it last worked compares the known-good run with this run", await page.evaluate(() => window.__calls.some((c) => c.cmd === "run_diff" && c.args.before === "col-0" && c.args.after === "col-1")));
+const chips = await tlr.locator("[data-cite]").allTextContents();
+check("each fact carries a cite chip per side, with device and command", chips.length === 2 && chips.every((c) => c.includes("SW-A · show interfaces trunk")), JSON.stringify(chips));
+check("a device a run did not visit is named, not counted as lost", ((await tlr.locator('[data-region="run-timeline-notvisited"]').textContent()) ?? "").includes("SW-C"));
+await tlr.locator('li[data-run="col-1"] input[type=checkbox]').check();
+await tlr.locator('li[data-run="col-x"] input[type=checkbox]').check();
+await tlr.locator("[data-action=compare-picked]").click();
+await page.waitForTimeout(150);
+check("two ticked runs compare earlier against later", await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").at(-1)?.args.before === "col-x"));
+// "Ask AI about this" holds what "Write it in English" holds: offered only
+// with the chat on, a provider ready and the person agreed, never for a
+// remote provider while local only is on.
+const compareAgain = async () => {
+  await tlr.locator("[data-action=compare-picked]").click();
+  await page.waitForTimeout(200);
+};
+check("Ask AI is not offered while the person has not agreed", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = { ...ai, chatEnabled: false }; }, aiReady);
+await compareAgain();
+check("Ask AI is not offered while the chat is off", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = { ...ai, provider: "anthropic", keys: { anthropic: true }, localOnly: true, localOnlyWorkspace: true }; }, aiReady);
+await compareAgain();
+check("Ask AI is not offered for a remote provider in a local-only workspace", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = { ...ai, localOnly: true, localOnlyWorkspace: true, ollamaBaseUrl: "http://192.0.2.7:11434" }; }, aiReady);
+await compareAgain();
+check("Ask AI is not offered for an Ollama elsewhere in a local-only workspace", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
+await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
+await compareAgain();
+await tlr.locator("[data-action=ask-ai]").waitFor({ timeout: 3000 }).catch(() => {});
+check("Ask AI is offered with the chat on, a provider ready and agreed", (await tlr.locator("[data-action=ask-ai]").count()) === 1);
+// Settings changed after the button was drawn: the click reads them again
+// and hands nothing over.
+await page.evaluate((ai) => { window.__ai = { ...ai, agreed: false }; }, aiReady);
+await tlr.locator("[data-action=ask-ai]").click();
+await page.waitForTimeout(200);
+const handed = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft, open: s.aiChatOpen }; });
+check("Ask AI hands nothing over once the agreement is gone", handed.ctx === null && handed.draft === null && handed.open === false, JSON.stringify(handed).slice(0, 200));
+await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
+await compareAgain();
+await tlr.locator("[data-action=ask-ai]").click();
+await page.waitForTimeout(200);
+const asked = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft ?? document.querySelector("[data-region=ai-chat] textarea")?.value ?? null }; });
+// As a question the person sends, whole: the chat's redaction reads every
+// word of a question, where a context is cut to its first 500 characters
+// before it is read.
+check("Ask AI writes the facts, with their commands, as a question for the person to send", asked.ctx === null && typeof asked.draft === "string" && asked.draft.includes("SW-A trunk Po13") && asked.draft.includes("show interfaces trunk"), JSON.stringify(asked).slice(0, 300));
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

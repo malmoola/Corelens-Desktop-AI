@@ -39,7 +39,7 @@ on:
     tags: ['v*']
   pull_request:
   # Nightly, the Linux checks with every Diagnose score test, whatever
-  # changed that day.
+  # changed that day, and the ignored simulator tests (nightly-sim).
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -420,6 +420,51 @@ jobs:
           path: harness-logs/
           retention-days: 7
 
+  # The simulator tests too long for every push, such as the evidence test
+  # that resolves every row of the simulated campus (about 142 s; the
+  # sampled one beside it runs in the test job). They are marked #[ignore]
+  # and run here only: nightly when main has changed, on the build box's
+  # self-hosted runners, never on a push or a pull request.
+  nightly-sim:
+    needs: plan
+    if: ${{ github.event_name == 'schedule' && needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' }}
+    runs-on: [self-hosted, linux, x64, corelens-ci, buildbox]
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Self-hosted build folder
+        shell: bash
+        run: |
+          # One per runner, as in the test job.
+          dir="$HOME/ci-target-${RUNNER_NAME}"
+          if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Linux build dependencies, already on the self-hosted runner
+        run: |
+          for p in webkit2gtk-4.1 libsoup-3.0 openssl dbus-1 ayatana-appindicator3-0.1 librsvg-2.0; do
+            pkg-config --exists "$p" || { echo "::error::$p is not installed on the self-hosted runner; see its setup"; exit 1; }
+          done
+
+      - run: npm ci
+
+      # generate_context! needs the web build.
+      - name: Build frontend
+        run: npm run build
+
+      - name: The ignored simulator tests
+        run: cargo test -p corelens-desktop-ai -- --ignored sim_tests
+
   # The canvas speed gate on the self-hosted runner, on a run by hand with
   # `bench` ticked and nothing else:
   #   gh workflow run build.yml --ref <branch> -f bench=true
@@ -682,6 +727,13 @@ jobs:
           }
           # The job log needs admin rights to read; a failure's last lines go
           # into an annotation, which does not.
+          # A tag build remaps the build machine's paths out of the binary.
+          # RUSTFLAGS is set here, in this step only, so the test jobs' cache
+          # keys do not change.
+          if ("${{ startsWith(github.ref, 'refs/tags/v') }}" -eq "true") {
+            $reg = Join-Path ($env:CARGO_HOME ?? (Join-Path $env:USERPROFILE ".cargo")) "registry\src"
+            $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=/build/home --remap-path-prefix=$reg=/build/registry --remap-path-prefix=${{ github.workspace }}=/build/src"
+          }
           npm run tauri build -- --bundles ${{ matrix.bundles }} @extra 2>&1 | Tee-Object -FilePath build-output.txt
           if ($LASTEXITCODE -ne 0) {
             $tail = (Get-Content build-output.txt -Tail 25 | Where-Object { $_.Trim() }) -join " | "
@@ -758,6 +810,10 @@ jobs:
           path: ${{ matrix.paths }}
           if-no-files-found: error
           retention-days: 7
+
+      # The symbol file is not uploaded: release symbols stay on the build
+      # machine (scripts/build-windows-local.ps1 keeps them in
+      # target\release\symbols\) and never leave it.
 
   # The offline installer.
   #

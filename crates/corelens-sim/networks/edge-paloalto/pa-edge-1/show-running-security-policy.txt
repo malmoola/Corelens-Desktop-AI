@@ -151,7 +151,24 @@
         terminal yes;
 }
 
-"deny-all; index: 10" {
+"it-to-dmz-mgmt; index: 10" {
+        from trust;
+        source IT-NET;
+        source-region none;
+        to dmz;
+        destination DMZ-SERVERS;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  SVC-DMZ-MGMT;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"deny-all; index: 11" {
         from any;
         source any;
         source-region none;
