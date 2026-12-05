@@ -32,6 +32,7 @@ members = [
     "crates/corelens-query",
     "crates/corelens-intent",
     "crates/corelens-licence",
+    "crates/corelens-machine",
     # Run by the publisher to issue licences; no installer builds or carries it.
     "crates/corelens-licence-issuer",
     "src-tauri",

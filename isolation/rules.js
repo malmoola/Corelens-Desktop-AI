@@ -20,6 +20,7 @@
     app_info: [],
     licence_status: [],
     licence_load: [],
+    licence_save_request: ["label"],
     close_dock_windows: [],
     log_client_error: ["error"],
     check_for_update: [],

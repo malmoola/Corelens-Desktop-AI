@@ -96,6 +96,7 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-intent/Cargo.toml',
       'crates/corelens-licence/Cargo.toml',
       'crates/corelens-licence-issuer/Cargo.toml',
+      'crates/corelens-machine/Cargo.toml',
     ]) {
       // Where the releases are is an address, not a statement of who made
       // the app: the account in it is left out of the search.
