@@ -10,8 +10,9 @@ pub trait MachineSource: Send + Sync {
     fn os_id(&self) -> Result<String, String>;
 }
 
-/// This computer: Windows's `MachineGuid`, a Mac's `IOPlatformUUID`, or
-/// Linux's `machine-id` (`corelens-machine`).
+/// This computer: Windows's `MachineGuid` with the firmware's system UUID,
+/// a Mac's `IOPlatformUUID` (its hardware UUID), or Linux's `machine-id`
+/// (`corelens-machine`).
 pub struct ThisComputer;
 
 impl MachineSource for ThisComputer {
@@ -24,6 +25,9 @@ impl MachineSource for ThisComputer {
 /// Nothing stands in for an identifier that cannot be read.
 pub fn binding(source: &dyn MachineSource) -> Result<MachineCode, String> {
     source.os_id().map(|id| MachineCode::from_os_id(&id)).map_err(|why| {
-        format!("Corelens could not read this computer's identifier, so it cannot make a request code or check a licence against this computer ({why}).")
+        // The reason is its own sentence: on Linux it goes on to say how an
+        // identifier is made.
+        let why = why.trim().trim_end_matches('.');
+        format!("Corelens could not read this computer's identifier, so it cannot make a request code or check a licence against this computer. {why}.")
     })
 }

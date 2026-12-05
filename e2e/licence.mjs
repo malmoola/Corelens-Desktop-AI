@@ -38,7 +38,7 @@ const VIEWS = {
   expired: { ...blank, state: "expired", readOnly: true, daysLeft: 0, customer: "Example Co", licenceId: "LIC-EXAMPLE-3", expiry: "2026-11-30", seats: 2, features: [] },
   store: { ...blank, state: "notRequired", edition: "store", requestCode: null },
   elsewhere: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", problem: ELSEWHERE, problemKind: "otherComputer" },
-  noMachine: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", requestCode: null, machineProblem: "Corelens could not read this computer's identifier, so it cannot make a request code or check a licence against this computer (/etc/machine-id is empty)." },
+  noMachine: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", requestCode: null, machineProblem: "Corelens could not read this computer's identifier, so it cannot make a request code or check a licence against this computer. /etc/machine-id is empty. Running systemd-machine-id-setup as root, or dbus-uuidgen --ensure where there is no systemd, writes one." },
 };
 
 const browser = await chromium.launch();
@@ -170,7 +170,9 @@ const openSettings = async (page) => {
   check("without the computer's identifier no request code is shown", await page.locator('[data-field="licence-request-code"]').count() === 0);
   check("nor anything to copy or save", await page.locator('[data-action="licence-request-copy"], [data-action="licence-request-save"]').count() === 0);
   const said = await page.locator('[data-field="licence-request-problem"]').textContent();
-  check("and it says why, plainly", /This computer has no request code/.test(said ?? "") && /\/etc\/machine-id is empty/.test(said ?? ""), said);
+  check("and it says why, plainly", /cannot make a request code/.test(said ?? "") && /\/etc\/machine-id is empty/.test(said ?? ""), said);
+  check("once, not twice over", (said ?? "").match(/request code/g)?.length === 1, said);
+  check("and what to do: how the system makes one, or the supplier", /systemd-machine-id-setup/.test(said ?? "") && /contact your supplier/.test(said ?? ""), said);
   check("while the trial goes on", (await page.locator('[data-field="licence-state"]').getAttribute("data-state")) === "trial");
   await page.close();
 }

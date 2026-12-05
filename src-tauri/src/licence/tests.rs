@@ -955,6 +955,9 @@ fn without_this_computers_identifier_there_is_no_request_and_no_licence() {
     assert_eq!(v.request_code, None);
     let why = v.machine_problem.clone().unwrap();
     assert!(why.contains("could not read this computer's identifier") && why.contains("/etc/machine-id"), "{why}");
+    // The reason is a sentence of its own, so one that says how to make an
+    // identifier reads as advice and not as an aside.
+    assert!(why.ends_with("against this computer. /etc/machine-id cannot be read (No such file or directory)."), "{why}");
     assert_eq!(v.problem_kind, Some("noMachine"));
     // No request can be made, and the reason says why in plain words.
     let r = l.request_text("2.24.0", Some("Ali's laptop")).unwrap_err();
