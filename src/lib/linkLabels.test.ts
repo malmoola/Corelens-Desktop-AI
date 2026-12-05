@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { centreLines, labelSize, labelSpots, placeLabels, sceneOf, settleLabels, type LabelSpot, type SpotCache } from './linkLabels';
 import { canvasShapeOf, layoutLinks, sameLayout, type LinkLayout } from './linkLayout';
 
+/** Processor time this process has used, in milliseconds. */
+const cpuMs = () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
+
 describe('a link label\'s lines', () => {
   it('are the breaks that were typed, trimmed, with no empty line', () => {
     expect(centreLines({ label: 'To the core\n 10 the site prefixes \r\n\n 30 the rest' })).toEqual(['To the core', '10 the site prefixes', '30 the rest']);
@@ -65,10 +71,13 @@ describe('labels that would lie on one another', () => {
   it('are found among thousands without trying each against each', () => {
     // Two labels at each of 3,000 places down the page.
     const many = Array.from({ length: 6000 }, (_, i) => spot(`l${i}`, 100, Math.floor(i / 2) * 60));
-    const began = performance.now();
+    // Processor time, not time on the clock: a busy machine stretches the
+    // clock, not the work. Trying each against each costs more than this
+    // bound in processor time alone.
+    const began = cpuMs();
     const shifts = settleLabels(many);
     expect(shifts.size).toBe(3000);
-    expect(performance.now() - began).toBeLessThan(400);
+    expect(cpuMs() - began).toBeLessThan(400);
   });
 });
 
@@ -110,22 +119,33 @@ describe('a page of five thousand labelled links', () => {
       return { id: `e${i}`, source: `n${pair}`, target: `n${pair + 1}`, data: { pathType: 'smoothstep', label: `Uplink ${i}\nVLAN ${i % 4000}` } };
     });
     const layout = layoutLinks(nodes as never, edges as never, { shapeOf: canvasShapeOf('glyph'), obstacles: () => [] });
+    // Once, unmeasured and with a cache of its own: what is measured below is
+    // the work, not the first compiling of this code, which the canvas has
+    // long done by the time a page this size is on it.
+    settleLabels(labelSpots(edges, layout, () => null, new WeakMap()));
     const cache: SpotCache = new WeakMap();
-    let began = performance.now();
-    const first = settleLabels(labelSpots(edges, layout, () => null, cache));
-    const cold = performance.now() - began;
+    // Processor time, not time on the clock: a busy machine stretches the
+    // clock, not the work.
+    let began = cpuMs();
+    const spots = labelSpots(edges, layout, () => null, cache);
+    const first = settleLabels(spots);
+    const cold = cpuMs() - began;
     // One link's layout is a new one, as when its device is dragged.
     layout.set('e10', { ...layout.get('e10')! });
-    began = performance.now();
-    const second = settleLabels(labelSpots(edges, layout, () => null, cache));
-    const warm = performance.now() - began;
+    began = cpuMs();
+    const again = labelSpots(edges, layout, () => null, cache);
+    const second = settleLabels(again);
+    const warm = cpuMs() - began;
     // The second of each pair's two labels is the one that moves.
     expect(first.size).toBe(2500);
     expect(second.size).toBe(2500);
+    // Only the moved link's spot is worked out again; every other is the
+    // one worked out the first time.
+    expect(again.filter((s, n) => s !== spots[n]).map((s) => s.id)).toEqual(['e10']);
     expect(cold).toBeLessThan(600);
     expect(warm).toBeLessThan(120);
-    console.log(`labels of 5,000 links: ${cold.toFixed(1)} ms the first time, ${warm.toFixed(1)} ms after a move`);
-  });
+    console.log(`labels of 5,000 links: ${cold.toFixed(1)} ms the first time, ${warm.toFixed(1)} ms after a move (processor time)`);
+  }, 60_000); // Lays out 5,000 links before anything is measured: seconds on a busy machine. A guard against a hang only.
 });
 
 describe('labels kept off devices, names, other labels and lines', () => {
