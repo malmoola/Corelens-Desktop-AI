@@ -17,6 +17,7 @@ import hosts from '../../resources/hosts.json';
 const LABELLED = [
   'What Corelens needs',
   'Quick start',
+  'Workspaces',
   'AI chat: turning it on, and what a question sends',
   'Investigations: how the chat or an assistant reaches a device',
   'AI providers, models and what an answer costs',
@@ -160,8 +161,18 @@ describe('the security overview', () => {
   it('names only what the window shows in bold', () => {
     const missing = [...security.matchAll(/\*\*([^*]+)\*\*/g)]
       .map((m) => m[1]!.replace(/\s+/g, ' ').trim())
-      .filter((b) => !/[.:]$/.test(b) && !shown.has(b) && !/^\d\. /.test(b) && !/^(The limits|A key change after a discard is a declared break|Crash reports and problem reports are not sent|The publisher.s copy carries a read-only download pass|The platform has diagnostics of its own|Redaction|The vault and the keychain|Local only)$/.test(b));
+      .filter((b) => !/[.:]$/.test(b) && !shown.has(b) && !/^\d\. /.test(b) && !/^(The limits|A key change after a discard is a declared break|Crash reports and problem reports are not sent|A copy that updates itself carries a read-only download pass|The platform has diagnostics of its own|Redaction|The vault and the keychain|Local only)$/.test(b));
     expect(missing).toEqual([]);
+  });
+
+  // The licence covers the whole application: no copy is set apart as the
+  // publisher's, and the check is said to stay on this computer.
+  it('describes the licence as the application checks it', () => {
+    const text = security.replace(/\s+/g, ' ');
+    expect(text).not.toMatch(/publisher.s copy/i);
+    expect(text).toMatch(/with no network call/);
+    expect(text).toMatch(/14-day trial/);
+    expect(text).toMatch(/Corelens is read-only/);
   });
 
   it('names no price, tier or internal reference', () => {
