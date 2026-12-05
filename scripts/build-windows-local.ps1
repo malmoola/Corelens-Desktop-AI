@@ -17,8 +17,9 @@
 #      there: TAURI_SIGNING_PRIVATE_KEY, or %USERPROFILE%\.tauri\corelens-desktop-ai.key
 #      CARGO_ENCODED_RUSTFLAGS carries --remap-path-prefix for the user profile and the cargo
 #      registry for this step only, so the executable holds no build path and
-#      the test builds' sccache keys stay as they were. The PDB is copied to
-#      target\release\bundle\nsis\symbols\ and is never part of the installer.
+#      the test builds' sccache keys stay as they were. The PDB and the
+#      executable it belongs to are copied to target\release\symbols\ and
+#      are never part of the installer.
 #   5. the file names a download URL can carry (scripts/asset-names.mjs)
 #   6. the SBOM and audit of what shipped: cargo audit of the exe (reported,
 #      not failed), cargo cyclonedx, pip-audit of the sidecar (fails on an
@@ -204,6 +205,11 @@ New-Item -ItemType Directory -Force -Path $symbols | Out-Null
 $pdb = Join-Path $root "target\release\corelens_desktop_ai.pdb"
 if (-not (Test-Path $pdb)) { Fail "no PDB at $pdb; the release profile should produce one" }
 Copy-Item -Force $pdb $symbols
+# The executable too: llvm-symbolizer reads a PDB only through the program
+# whose debug directory names it (scripts/symbolise.sh looks beside the PDB).
+$exe = Join-Path $root "target\release\corelens-desktop-ai.exe"
+if (-not (Test-Path $exe)) { Fail "no executable at $exe" }
+Copy-Item -Force $exe $symbols
 Write-Host "Symbols kept in $symbols (never shipped)."
 if ($Offline) {
   foreach ($f in Get-ChildItem (Join-Path $nsis "*-setup.exe")) {
