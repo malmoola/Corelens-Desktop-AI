@@ -74,8 +74,21 @@ impl Mapped {
 /// The objects `commands` touch on `device`, whose running configuration
 /// is `running`, one entry per object per line that changes it.
 pub fn map(platform: Platform, device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
+    map_in(platform, device, running, commands, false)
+}
+
+/// As [`map`], but each line of an interface's block that changes the port
+/// is its own entry, with the change that line makes, where [`map`] folds
+/// them into one entry for the port at its worst. What a change does to the
+/// model is said line by line, so a line it cannot model is never hidden
+/// behind a shutdown typed in the same block.
+pub fn map_lines(platform: Platform, device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
+    map_in(platform, device, running, commands, true)
+}
+
+fn map_in(platform: Platform, device: &str, running: &str, commands: &[String], each_line: bool) -> Vec<Mapped> {
     match platform {
-        Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => cisco(device, running, commands),
+        Platform::CiscoIos | Platform::CiscoNxOs | Platform::ArubaOsCx => cisco(device, running, commands, each_line),
         Platform::CiscoAsa => asa(device, running, commands),
         Platform::Junos | Platform::FortiOs | Platform::PanOs | Platform::AristaEos | Platform::CiscoIosXr => commands
             .iter()
@@ -132,11 +145,11 @@ fn entries(diff: &[DiffLine]) -> Vec<Entry> {
     out
 }
 
-fn cisco(device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
+fn cisco(device: &str, running: &str, commands: &[String], each_line: bool) -> Vec<Mapped> {
     let before = diff::parse(running);
     let after = diff::apply(&before, commands);
     let nested = typed_sub_blocks(commands);
-    let mut m = Mapper { device: device.to_string(), before: &before, after: &after, out: Vec::new() };
+    let mut m = Mapper { device: device.to_string(), before: &before, after: &after, out: Vec::new(), each_line };
     for e in entries(&diff::tree_diff(&before, &after)) {
         if diff::opens_block(&e.text) {
             m.block(&e, nested.iter().any(|b| b.eq_ignore_ascii_case(&e.text)));
@@ -229,6 +242,8 @@ struct Mapper<'a> {
     before: &'a Tree,
     after: &'a Tree,
     out: Vec<Mapped>,
+    /// Each line that changes a port is its own entry, not merged.
+    each_line: bool,
 }
 
 fn change_of(mark: &str) -> Change {
@@ -322,13 +337,9 @@ impl Mapper<'_> {
             self.push(None, header, object, Change::Removed, None);
             return;
         }
-        let mut port_change: Option<(String, Change)> = if e.mark == "+" && e.children.is_empty() { Some((header.to_string(), Change::Changed)) } else { None };
-        let mut set = |c: Change, line: &str| {
-            port_change = Some(match port_change.take() {
-                Some((l, prev)) => (l, merged(prev, c)),
-                None => (line.to_string(), c),
-            });
-        };
+        // The lines that change the port itself, with what each does.
+        let mut port_lines: Vec<(String, Change)> = if e.mark == "+" && e.children.is_empty() { vec![(header.to_string(), Change::Changed)] } else { Vec::new() };
+        let mut set = |c: Change, line: &str| port_lines.push((line.to_string(), c));
         let mut trunk_seen = false;
         for c in &e.children {
             let l = c.text.trim().to_ascii_lowercase();
@@ -357,7 +368,12 @@ impl Mapper<'_> {
                 set(Change::Changed, &c.text);
             }
         }
-        if let Some((line, change)) = port_change {
+        if self.each_line {
+            for (line, change) in port_lines {
+                self.push(Some(header), &line, object.clone(), change, None);
+            }
+        } else if let Some((line, first)) = port_lines.first().cloned() {
+            let change = port_lines.iter().skip(1).fold(first, |a, (_, c)| merged(a, *c));
             self.push(Some(header), &line, object, change, None);
         }
     }
@@ -673,6 +689,24 @@ end
     fn an_object_touched_twice_is_kept_once_at_its_worst() {
         let got = objects(Platform::CiscoIos, &["interface Twe1/1/1", " description to core", " shutdown"]);
         assert_eq!(got, vec![(iface("TwentyFiveGigE1/1/1"), Change::Down)]);
+    }
+
+    #[test]
+    fn line_by_line_a_shutdown_is_its_own_line_beside_the_others() {
+        let commands = lines(&["interface Twe1/1/1", " ip ospf cost 5", " ip address 10.0.9.2 255.255.255.254", " shutdown"]);
+        let got: Vec<(String, Change)> = map_lines(Platform::CiscoIos, "SW-TEST", RUNNING, &commands)
+            .into_iter()
+            .filter_map(|m| match m {
+                Mapped::Touched { line, touched, .. } if touched.object == iface("TwentyFiveGigE1/1/1") => Some((line, touched.change)),
+                _ => None,
+            })
+            .collect();
+        assert!(got.contains(&("shutdown".to_string(), Change::Down)), "{got:?}");
+        for line in ["ip ospf cost 5", "ip address 10.0.9.2 255.255.255.254", "ip address 10.0.1.2 255.255.255.254"] {
+            assert!(got.contains(&(line.to_string(), Change::Changed)), "{line}: {got:?}");
+        }
+        // Merged, the port is touched once, at its worst, as before.
+        assert_eq!(objects(Platform::CiscoIos, &commands.iter().map(String::as_str).collect::<Vec<_>>()), vec![(iface("TwentyFiveGigE1/1/1"), Change::Down)]);
     }
 
     #[test]

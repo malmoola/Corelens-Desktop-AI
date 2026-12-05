@@ -287,7 +287,7 @@ await region.locator('[data-region="collect-runs"] select').selectOption("col-1"
 await page.waitForSelector('[data-region="collect-log"]');
 
 // Starting a preview sends exactly the declared input, with the saved login and no typed one.
-await region.locator("textarea").fill("192.0.2.10\n192.0.2.11");
+await region.locator('textarea[data-field="collect-targets"]').fill("192.0.2.10\n192.0.2.11");
 await region.locator("select", { has: page.locator('option[value="cred-ssh"]') }).first().selectOption("cred-ssh");
 // An API login and the FMC that manages the FTDs.
 const apiSelect = region.locator('select[aria-label="API login"]');

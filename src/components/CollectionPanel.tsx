@@ -16,6 +16,8 @@ import { useStore } from '../state/store';
 import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
 import { IntentPanel } from './IntentPanel';
+import { WhatIfPanel } from './WhatIfPanel';
+import { MigrateSection } from './MigrateDialog';
 import { RunTimeline } from './RunTimeline';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
@@ -194,7 +196,7 @@ export function CollectionPanel() {
       <div className="cv-discover-form">
         <label className="cv-field">
           <span>{t('collect.targets')}</span>
-          <textarea className="cv-input cv-mono" rows={3} value={targets} spellCheck={false} placeholder={'192.0.2.10\n192.0.2.11'} onChange={(e) => setTargets(e.target.value)} />
+          <textarea className="cv-input cv-mono" data-field="collect-targets" rows={3} value={targets} spellCheck={false} placeholder={'192.0.2.10\n192.0.2.11'} onChange={(e) => setTargets(e.target.value)} />
           <span className="cv-field-hint">{t('collect.targetsHint')}</span>
         </label>
         <label className="cv-field cv-field-narrow">
@@ -288,6 +290,8 @@ export function CollectionPanel() {
         )}
       </section>
       <IntentPanel runs={runs} />
+      <WhatIfPanel runs={runs} />
+      <MigrateSection runs={runs} />
       {detail && (
         <>
           <section data-region="collect-devices">

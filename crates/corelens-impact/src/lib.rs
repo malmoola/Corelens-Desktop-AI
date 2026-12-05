@@ -24,9 +24,15 @@
 //! device would hold with no way left, and the named flows re-traced and
 //! judged, always with the limits of what it can say.
 //!
+//! `edits` applies a proposed change's lines to the run's rows — an
+//! interface shut, a VLAN on a trunk, a static route — builds the model
+//! again, and re-traces the flows of interest over both, saying how many
+//! lines it could model and never that nothing breaks while one was not.
+//!
 //! Pure: no SQLite, no Tauri, no network. Nothing here contacts a device.
 
 pub mod dependents;
+pub mod edits;
 pub mod model;
 pub mod paths;
 pub mod sweep;

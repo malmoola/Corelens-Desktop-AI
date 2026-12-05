@@ -409,6 +409,15 @@ impl Licensing {
         l
     }
 
+    /// A state whose trial has ended: read-only, for tests of what stays
+    /// open and what is refused.
+    #[cfg(test)]
+    pub fn trial_over() -> Licensing {
+        let l = Licensing::new(false, std::env::temp_dir(), corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), None);
+        *l.view.write().unwrap_or_else(|p| p.into_inner()) = View::blank(Standing::TrialOver);
+        l
+    }
+
     pub fn view(&self) -> View {
         self.view.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
