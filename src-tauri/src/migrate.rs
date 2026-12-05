@@ -203,6 +203,13 @@ fn map_of(asked: &BTreeMap<String, String>, zones: &[String], target: Target) ->
             let what = if target.by_zone() { "a zone name" } else { "an interface name" };
             return Err(format!("\"{to}\" is not {what}: up to 48 letters, digits and . _ / : -"));
         }
+        // A word the target reads as every zone or interface, or keeps for
+        // its own, would widen each rule written for it.
+        let lower = to.to_ascii_lowercase();
+        if matches!(lower.as_str(), "any" | "all" | "multicast") || lower.starts_with("junos-") {
+            let what = if target.by_zone() { "a zone" } else { "an interface" };
+            return Err(format!("\"{to}\" is a word {} keeps for itself, not {what} of its own; name {what} for {known}.", target.label()));
+        }
         pairs.insert(known.clone(), to.to_string());
     }
     Ok(Map { interfaces: pairs })
@@ -702,6 +709,20 @@ mod tests {
         assert!(ask("FW-1", "fortios", big).unwrap_err().contains("at most 64"));
         let e = translate(&state, None, None, "p1", &Ask { run_id: Some("col-elsewhere".into()), device: "FW-1".into(), target: "fortios".into(), map: asa_map() }).unwrap_err();
         assert!(e.contains("not a collection run of the open project"), "{e}");
+    }
+
+    /// A target zone or interface named by a word the target reads as every
+    /// zone or keeps for its own is refused, from the dialog or the tool
+    /// alike: `from any` would match every zone's traffic.
+    #[test]
+    fn a_reserved_word_is_no_zone_or_interface() {
+        let (state, _) = with_run("site-asa");
+        let ask = |target: &str, to: &str| translate(&state, None, None, "p1", &Ask { run_id: None, device: "FW-1".into(), target: target.into(), map: [("inside".to_string(), to.to_string()), ("outside".to_string(), "untrust".to_string())].into() });
+        for (target, word) in [("panos", "any"), ("panos", "ANY"), ("panos", "multicast"), ("srx", "any"), ("srx", "junos-host"), ("fortios", "any"), ("fortios", "all")] {
+            let e = ask(target, word).unwrap_err();
+            assert!(e.contains(&format!("\"{word}\"")) && e.contains("keeps for itself") && e.contains("inside"), "{target} {word}: {e}");
+        }
+        assert!(ask("panos", "trust").is_ok());
     }
 
     /// The tool, as an assistant calls it: the report is written into the
