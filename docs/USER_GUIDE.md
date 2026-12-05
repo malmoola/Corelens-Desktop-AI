@@ -1965,6 +1965,20 @@ start screen, or **Import… ▸ From a project** inside a project to add its pa
 to that one. Diagram, metadata, probes and health rules come across. Event
 history does not — it stays with the machine that recorded it.
 
+**Its workspace goes with it by name.** A package, a folder export and the
+shared folder's copy say which workspace the project was in, whether local
+only held there and whether assistants could use it — and nothing else of
+the workspace: no setting, folder, key or login. Where it is brought in, a
+project joins no workspace until you have chosen one. The workspace of the
+same name is proposed (a new one of that name, if there is none); you can
+pick any other. Joining never makes a project less private than it was: if
+it was local only, the workspace it joins becomes local only, and if
+assistants were kept out, they are kept out of that workspace too. Both are
+said before you confirm, because they hold for every project in that
+workspace. A package from before workspaces says nothing, and goes where
+you put it. Adding a file's pages to an open project makes the same change
+to the open project's workspace, and says so first.
+
 ## Share projects through a company folder
 
 A team keeps its projects in one folder every engineer's machine can see —
@@ -1980,9 +1994,10 @@ checkout — and each machine opens the same projects from it.
   in a folder named after it, after every save. **Stop keeping** leaves the
   files where they are.
 - **Open one from another machine**: the start screen lists every project
-  in the folder. **Open from the shared folder** brings one onto this
-  machine under its own id and opens it; from then on it is kept there
-  from this machine too.
+  in the folder. **Open from the shared folder** first asks which
+  workspace it joins, proposing the one of the name its copy carries, then
+  brings it onto this machine under its own id and opens it; from then on
+  it is kept there from this machine too.
 - **Whoever saved last is what everyone opens.** Opening a kept project
   reads the shared copy first; if a colleague has saved since this machine
   last did, theirs opens and replaces this machine's copy, and the status

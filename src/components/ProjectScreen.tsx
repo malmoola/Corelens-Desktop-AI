@@ -5,7 +5,7 @@ import { SAMPLES } from '../lib/samples';
 import { readSummary } from '../lib/projectSummary';
 import { STATUS_COLOR } from './edges/LiveEdge';
 import { TEMPLATES, templateById } from '../lib/templates';
-import { ipc, isDesktop } from '../lib/ipc';
+import { ipc, isDesktop, type ImportTarget } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { SharedProjectsSection } from './SharedProjects';
 import { AppSettingsView } from './SettingsView';
@@ -24,11 +24,12 @@ import {
 
 import { ChromeIcon } from './chromeIcons';
 import { groupByWorkspace, isSeed, matchesSearch, sampleThumb, workspaceCounts } from '../lib/startScreen';
-import { UNASSIGNED, workspaceOf, type Workspace } from '../lib/workspaces';
+import { UNASSIGNED, readStamp, workspaceOf, type Workspace } from '../lib/workspaces';
 import {
   choiceOf,
   choiceReady,
   DeleteWorkspaceDialog,
+  ImportWorkspaceDialog,
   MoveToWorkspaceDialog,
   NewWorkspaceDialog,
   WorkspacePicker,
@@ -55,7 +56,12 @@ export function ProjectScreen() {
     meta: ProjectMeta;
     document: ProjectDocument;
     vault?: unknown;
+    /** The workspace chosen for it. */
+    workspaceId?: string | null;
   } | null>(null);
+  // A project from a file, waiting for the person to choose the
+  // workspace it joins: nothing joins one before that.
+  const [placing, setPlacing] = useState<ProjectPackageFile | null>(null);
   const [vaultPassphrase, setVaultPassphrase] = useState('');
   const [vaultNote, setVaultNote] = useState<string | null>(null);
 
@@ -179,10 +185,11 @@ export function ProjectScreen() {
       s.build(),
     );
 
-  const openImported = (pkg: Package) =>
+  const openImported = (pkg: Package & { workspaceId?: string | null }) =>
     useStore.getState().createProject(
       { ...pkg.meta, name: `${pkg.meta.name} (imported)` },
       pkg.document as ProjectDocument,
+      { workspaceId: pkg.workspaceId ?? null },
     );
 
   const readPackage = async (text: string) => {
@@ -190,6 +197,34 @@ export function ProjectScreen() {
   };
 
   const takePackage = async (pkg: Package) => {
+    // The workspace it joins is asked first, on the desktop, where there
+    // are workspaces; the browser build has only Unassigned.
+    if (isDesktop) {
+      setPlacing(pkg);
+      return;
+    }
+    await continueImport(pkg);
+  };
+
+  /** The workspace chosen, made ready by the backend: the import goes on. */
+  const bringInto = async (pkg: Package, target: ImportTarget) => {
+    const stamp = readStamp(pkg.workspace);
+    const placed = await ipc.placeImportedProject(target, stamp);
+    await useStore.getState().refreshProjects();
+    setPlacing(null);
+    const joined = useStore.getState().workspaceTree.workspaces.find((w) => w.id === placed.workspaceId);
+    const to = joined ? workspaceLabel(joined) : 'newName' in target ? target.newName : '';
+    try {
+      await continueImport({ ...pkg, workspaceId: placed.workspaceId });
+    } catch (e) {
+      failedImport(e);
+      return;
+    }
+    if (placed.madeLocalOnly) useStore.getState().setStatusMessage(t('workspaces.import.madeLocalOnly', { to, name: pkg.meta.name }));
+    else if (placed.keptAssistantsOut) useStore.getState().setStatusMessage(t('workspaces.import.keptAssistantsOut', { to, name: pkg.meta.name }));
+  };
+
+  const continueImport = async (pkg: Package & { workspaceId?: string | null }) => {
     // A package carrying credentials asks about them here, before the project
     // opens — creating it first would navigate away from this screen and the
     // question would never be seen. Either answer still opens the project, so
@@ -434,6 +469,11 @@ export function ProjectScreen() {
         )}
 
         {error && <p className="cv-error">{error}</p>}
+
+        {placing != null && (
+          <ImportWorkspaceDialog projectName={placing.meta.name} stamp={readStamp(placing.workspace)}
+            onCancel={() => setPlacing(null)} bring={(target) => bringInto(placing, target)} />
+        )}
 
         {pending != null && (
           <section className="cv-welcome-section cv-import-vault">

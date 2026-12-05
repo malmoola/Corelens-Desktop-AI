@@ -4,13 +4,13 @@ import { useEffect, useState } from 'react';
 import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
-import { EMPTY_WORKSPACES, type WorkspaceTree } from '../lib/workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, type WorkspaceTree } from '../lib/workspaces';
 import { create } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type Change as ConfigChange, type DiagnoseArgs, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -207,7 +207,14 @@ export interface SshTab {
 
 /** A `.corelens` file as exported: the project's details, its document,
  *  and its sealed credentials when it was exported with them. */
-export type ProjectPackageFile = { meta: ProjectMeta; document: ProjectDocument; vault?: unknown };
+export type ProjectPackageFile = {
+  meta: ProjectMeta;
+  document: ProjectDocument;
+  vault?: unknown;
+  /** The workspace it was exported from, as `readStamp` reads it; absent
+   *  in a file from before workspaces. */
+  workspace?: unknown;
+};
 
 /** Reads a `.corelens` file's text, refusing what is not a project. */
 export function parseProjectPackage(text: string): ProjectPackageFile {
@@ -618,7 +625,9 @@ interface Store {
   stopKeepingShared: () => Promise<void>;
   /** Opens a project from the shared folder, bringing it onto this
    *  machine first when it is not here yet. */
-  openSharedProject: (entry: SharedEntry) => Promise<void>;
+  /** Opens a project listed in the shared folder; one not on this machine
+   *  yet is brought in, into the workspace the person chose. */
+  openSharedProject: (entry: SharedEntry, target?: ImportTarget) => Promise<void>;
   openProject: (id: string) => Promise<void>;
   closeProject: () => Promise<void>;
   /** `over`: the stamp of a stored copy this save may replace, when that
@@ -2444,17 +2453,21 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => ({ settings: { ...s.settings, projectFolder: null }, sharedNotice: null }));
   },
 
-  async openSharedProject(entry) {
+  async openSharedProject(entry, target) {
     if (get().projects.some((p) => p.id === entry.id)) {
       await get().openProject(entry.id);
       return;
     }
-    // Not on this machine yet: the shared copy is saved here under its
-    // own id, and the folder remembered as the project's, before it opens.
-    const text = await ipc.adoptSharedProject(entry.folder);
+    // Not on this machine yet: it joins no workspace until the person
+    // has chosen one.
+    if (!target) throw new Error('Choose the workspace this project joins first.');
+    // The shared copy is saved here under its own id, in the workspace
+    // chosen, and the folder remembered as the project's, before it opens.
+    const { text, placed } = await ipc.adoptSharedProject(entry.folder, target);
+    privacyChanged();
     const pkg = JSON.parse(text) as Partial<ProjectPackage>;
     if (!pkg?.meta?.id || !pkg.meta.name || !pkg.document) throw new Error(`${entry.folder} does not hold a Corelens project.`);
-    await ipc.saveProject({ meta: pkg.meta, documentVersion: pkg.documentVersion ?? 1, document: pkg.document });
+    await ipc.saveProject({ meta: pkg.meta, documentVersion: pkg.documentVersion ?? 1, document: pkg.document }, null, placed.workspaceId);
     await get().refreshProjects();
     await get().openProject(pkg.meta.id);
   },

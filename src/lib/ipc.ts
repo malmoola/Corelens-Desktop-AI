@@ -7,7 +7,7 @@
  * produce probe results, and the UI says so.
  */
 import { EMPTY_TREE, readTree, type FolderTree } from './projectFolders';
-import { EMPTY_WORKSPACES, privacyChanged, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceTree } from './workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, readStamp, readWorkspaceSettings, readWorkspaces, type Workspace, type WorkspaceKey, type WorkspaceSettings, type WorkspaceStamp, type WorkspaceTree } from './workspaces';
 import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { attachmentPayload, type Suggestion, type TerminalAttachment } from './copilot';
@@ -68,7 +68,29 @@ export interface SharedEntry {
   engineer: string;
   updatedAt: number;
   lock: LockView | null;
+  /** What the copy says of the workspace it was kept from; null for a
+   *  copy written before workspaces. */
+  workspace?: WorkspaceStamp | null;
 }
+
+/** Where a project brought in goes: a workspace that exists, or one to make. */
+export type ImportTarget = { workspaceId: string } | { newName: string };
+
+/** What making a workspace ready for a project brought in did. */
+export interface Placed {
+  workspaceId: string;
+  /** The workspace was made for it. */
+  made: boolean;
+  /** Local only was turned on for it, as it held where the project came from. */
+  madeLocalOnly: boolean;
+  /** Assistants were kept out of it, as they were where the project came from. */
+  keptAssistantsOut: boolean;
+}
+
+const targetArgs = (target: ImportTarget) => ({
+  workspaceId: 'workspaceId' in target ? target.workspaceId : null,
+  newName: 'newName' in target ? target.newName : null,
+});
 
 /** The shared copy of a kept project, as it stands. */
 export interface KeptStatus {
@@ -2498,9 +2520,28 @@ export const ipc = {
     await invoke('unlink_project_folder', { projectId });
   },
   /** The shared copy's text, and the folder remembered as that project's. */
-  async adoptSharedProject(folder: string): Promise<string> {
+  /** A shared copy brought onto this machine into the workspace the
+   *  person chose, which is made at least as strict as the one the copy
+   *  says it was kept from. */
+  async adoptSharedProject(folder: string, target: ImportTarget): Promise<{ text: string; placed: Placed }> {
     if (!isDesktop) throw new BackendUnavailable('Opening a shared project');
-    return invoke<string>('adopt_shared_project', { folder });
+    return camel<{ text: string; placed: Placed }>(await invoke('adopt_shared_project', { folder, ...targetArgs(target) }));
+  },
+  /** What a stored project's export says of its workspace; null in the
+   *  browser build, which has no workspaces. */
+  async projectWorkspaceStamp(projectId: string): Promise<WorkspaceStamp | null> {
+    if (!isDesktop) return null;
+    return readStamp(await invoke('project_workspace_stamp', { projectId }));
+  },
+  /** Makes ready the workspace a project from a file joins, as the person
+   *  chose it, at least as strict as the file's stamp says it came from. */
+  async placeImportedProject(target: ImportTarget, from: WorkspaceStamp | null): Promise<Placed> {
+    if (!isDesktop) throw new BackendUnavailable('Workspaces');
+    const out = camel<Placed>(
+      await invoke('place_imported_project', { ...targetArgs(target), fromLocalOnly: from ? from.localOnly : null, fromAssistants: from ? from.assistants : null }),
+    );
+    privacyChanged();
+    return out;
   },
   async keptProjectStatus(projectId: string): Promise<KeptStatus | null> {
     if (!isDesktop) return null;
