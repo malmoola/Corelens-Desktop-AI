@@ -1282,6 +1282,8 @@ export const en = {
   'workspaces.import.cancel': 'Not now',
   'workspaces.import.madeLocalOnly': '{to} is now local only, as the workspace “{name}” came from was.',
   'workspaces.import.keptAssistantsOut': 'Assistants are now kept out of {to}, as they were where “{name}” came from.',
+  'shared.copy.madeLocalOnly': 'The shared copy was local only where it was kept from, so {to} is now local only, for every project in it.',
+  'shared.copy.keptAssistantsOut': 'Assistants were kept out where the shared copy was kept from, so they are now kept out of {to}, for every project in it.',
   'importProject.stricter': 'This file comes from a workspace that kept more to itself than {to}. Adding its pages changes {to}, for every project in it:',
   'workspaces.deleteDialog': 'Confirm workspace deletion',
   'workspaces.deleteTitle': 'Delete the workspace “{name}”?',

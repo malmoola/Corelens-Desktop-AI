@@ -34,6 +34,7 @@ import {
   type CustomFieldDraft,
 } from '../lib/ipamMeta';
 import { tidyLayout as evenOutSpacing } from '../lib/tidyLayout';
+import { t } from '../i18n';
 import { readDockPlacements } from '../lib/dockPlacement';
 import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
@@ -1519,12 +1520,25 @@ function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullabl
   });
 }
 
-/** The shared copy of a kept project, read as this project and no other. */
-async function readSharedCopy(id: string): Promise<ProjectPackage> {
-  const shared = JSON.parse(await ipc.readKeptProject(id)) as Partial<ProjectPackage>;
+/**
+ * The shared copy of a kept project, read as this project and no other,
+ * and what reading it made stricter in the project's workspace here, to
+ * be said: the copy's content lands in that workspace whichever copy is
+ * kept as the project, so the backend first makes it at least as strict
+ * as the one the copy was kept from.
+ */
+async function readSharedCopy(get: () => Store, id: string): Promise<{ pkg: ProjectPackage; stricter: string | null }> {
+  const { text, placed } = await ipc.readKeptProject(id);
+  const to = get().workspaceTree.workspaces.find((w) => w.id === placed.workspaceId)?.name ?? placed.workspaceId;
+  const said = [placed.madeLocalOnly ? t('shared.copy.madeLocalOnly', { to }) : null, placed.keptAssistantsOut ? t('shared.copy.keptAssistantsOut', { to }) : null].filter(Boolean);
+  const stricter = said.length ? said.join(' ') : null;
+  const shared = JSON.parse(text) as Partial<ProjectPackage>;
   if (shared?.meta?.id !== id || !shared.document) throw new Error('it is not this project');
-  return { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document };
+  return { pkg: { meta: shared.meta, documentVersion: shared.documentVersion ?? 1, document: shared.document }, stricter };
 }
+
+/** Two notices as one status line. */
+const andThen = (first: string | null, then: string | null): string | null => (first && then ? `${first} ${then}` : (first ?? then));
 
 /**
  * Keeps a copy that is not going to be the open one as a project of its
@@ -2058,9 +2072,12 @@ export const useStore = create<Store>((set, get) => ({
       let notice = choice.notice;
       const theirsAt = status?.updatedAt ?? null;
       let shared: ProjectPackage | null = null;
+      // What reading the shared copy made stricter here, said whichever
+      // copy opens.
+      let stricter: string | null = null;
       if (choice.use !== 'local') {
         try {
-          shared = await readSharedCopy(id);
+          ({ pkg: shared, stricter } = await readSharedCopy(get, id));
         } catch (err) {
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
@@ -2095,6 +2112,7 @@ export const useStore = create<Store>((set, get) => ({
           notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
         }
       }
+      notice = andThen(notice, stricter);
       if (notice) set({ statusMessage: notice });
     }
     storedAt = { id, at: pkg.meta.updatedAt };
@@ -2409,8 +2427,9 @@ export const useStore = create<Store>((set, get) => ({
         keptSeenAt = status.updatedAt;
       } else {
         let shared: ProjectPackage;
+        let stricter: string | null;
         try {
-          shared = await readSharedCopy(meta.id);
+          ({ pkg: shared, stricter } = await readSharedCopy(get, meta.id));
         } catch (err) {
           await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
@@ -2427,12 +2446,12 @@ export const useStore = create<Store>((set, get) => ({
           clearRecovery(meta.id);
           set({ dirty: false });
           await get().openProject(meta.id);
-          set({ statusMessage: `Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.` });
+          set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, stricter) });
           return dir;
         }
         const aside = await keepAside(get, shared, 'shared');
         keptSeenAt = status.updatedAt;
-        set({ statusMessage: `Kept in the shared folder. The copy that was there is now the project “${aside}”.` });
+        set({ statusMessage: andThen(`Kept in the shared folder. The copy that was there is now the project “${aside}”.`, stricter) });
       }
     }
     // Written now, whether or not anything has changed, so the folder

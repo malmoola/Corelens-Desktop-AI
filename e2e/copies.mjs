@@ -88,7 +88,7 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
         return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, seen_at: seen[args.projectId] ?? null, lock: f.endsWith("core-upgrade") ? lock : null });
       }
       if (cmd === "note_kept_seen") { seen[args.projectId] = args.updatedAt; return Promise.resolve(); }
-      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve(JSON.stringify(p)) : Promise.reject("missing"); }
+      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: "unassigned", made: false, madeLocalOnly: false, keptAssistantsOut: false } }) : Promise.reject("missing"); }
       if (cmd === "keep_project") {
         const f = folderOf(args.projectId);
         if (!f) return Promise.reject("This project is not kept in a shared folder.");

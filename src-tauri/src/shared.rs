@@ -515,14 +515,49 @@ pub fn note_kept_seen(state: State<'_, AppState>, project_id: String, updated_at
     note_seen(&conn, &project_id, Some(updated_at))
 }
 
-/// The shared copy's text, for a project kept in a folder.
+/// The shared copy of a kept project, as the page reads it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptCopy {
+    /// The shared copy's text.
+    pub text: String,
+    /// What reading it did to the project's workspace here, so the page
+    /// can say it.
+    pub placed: crate::workspace_transfer::Placed,
+}
+
+/// The shared copy of a project kept in a folder.
+///
+/// Whatever the page then does with it, the copy's content is now on this
+/// machine, in this project's workspace: as this project, or kept aside
+/// beside it. So the workspace is first made at least as strict as the one
+/// the copy says it was kept from, read here from the copy itself, as on
+/// the way in from the shared folder; it is never opened up.
 #[tauri::command(async)]
-pub fn read_kept_project(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
-    let dir = {
-        let conn = state.db.lock().map_err(db_err)?;
-        project_folder(&conn, &project_id)?
-    };
-    read_kept(&dir.ok_or("This project is not kept in a shared folder.")?)
+pub fn read_kept_project(app: tauri::AppHandle, state: State<'_, AppState>, project_id: String) -> Result<KeptCopy, String> {
+    let _switching = crate::mcp::local_only_switching();
+    let before = crate::mcp::Scope::now(&state);
+    let read = read_kept_in(&state, &project_id);
+    let after = crate::mcp::Scope::now(&state);
+    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
+    read
+}
+
+/// [`read_kept_project`], without following local only.
+pub(crate) fn read_kept_in(state: &AppState, project_id: &str) -> Result<KeptCopy, String> {
+    let conn = state.db.lock().map_err(db_err)?;
+    let dir = project_folder(&conn, project_id)?.ok_or("This project is not kept in a shared folder.")?;
+    let text = read_kept(&dir)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
+    let from = crate::workspace_transfer::read_stamp(&value);
+    // A kept project is stored here; its workspace is the one the copy
+    // lands in, Unassigned where none is recorded.
+    let workspace = crate::workspaces::workspace_of(&conn, project_id).map_err(db_err)?.unwrap_or_else(|| crate::workspaces::UNASSIGNED.to_string());
+    let placed = crate::workspace_transfer::place(&conn, &crate::workspace_transfer::Target::Existing(workspace), from.as_ref())?;
+    if placed.made_local_only || placed.kept_assistants_out {
+        crate::applog::info("workspaces", "a shared copy made its project's workspace stricter");
+    }
+    Ok(KeptCopy { text, placed })
 }
 
 /// Writes the shared copy of a kept project — into the folder stored
@@ -853,6 +888,51 @@ mod tests {
         drop(conn);
         // Profile A's own workspace was not changed by any of it.
         assert!(is_on(&a.db.lock().unwrap(), &a_ws.id, LOCAL_ONLY).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A project already on this machine takes a newer shared copy kept
+    /// from a stricter workspace elsewhere: reading that copy makes the
+    /// project's workspace here at least as strict as the copy says, so
+    /// work that was local only there never lands where assistants or a
+    /// remote provider can read it.
+    #[test]
+    fn a_newer_copy_of_a_project_already_here_tightens_its_workspace() {
+        use crate::workspace_settings::{is_on, LOCAL_ONLY, MCP_ALLOWED};
+        let root = scratch("newer-copy");
+        let a = profile();
+        let b = profile();
+        let dir = {
+            let conn = b.db.lock().unwrap();
+            let ws = crate::workspaces::create(&conn, "Example Customer").unwrap();
+            crate::workspace_settings::set(&conn, &ws.id, MCP_ALLOWED, Some("1")).unwrap();
+            db::save_project_into(&conn, &stored("p-x", 7), None, Some(&ws.id)).unwrap();
+            let dir = link_folder(&root, "kept", "p-x").unwrap();
+            db::set_project_setting(&conn, "p-x", PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).unwrap();
+            dir
+        };
+        let b_ws = crate::workspaces::workspace_of(&b.db.lock().unwrap(), "p-x").unwrap().unwrap();
+        keep_in(&b, "p-x", project("p-x", "Kept", 7), "a: 1\n", None).unwrap();
+        {
+            let conn = a.db.lock().unwrap();
+            let ws = crate::workspaces::create(&conn, "Example Customer").unwrap();
+            crate::workspace_settings::set(&conn, &ws.id, LOCAL_ONLY, Some("1")).unwrap();
+            db::save_project_into(&conn, &stored("p-x", 7), None, Some(&ws.id)).unwrap();
+            db::set_project_setting(&conn, "p-x", PROJECT_FOLDER_KEY, Some(&dir.display().to_string())).unwrap();
+        }
+        keep_in(&a, "p-x", project("p-x", "Kept", 9), "a: 2\n", Some(7)).unwrap();
+
+        let read = read_kept_in(&b, "p-x").unwrap();
+        assert!(read.text.contains("\"updatedAt\": 9"), "the newer copy is read");
+        assert_eq!(read.placed.workspace_id, b_ws);
+        assert!(read.placed.made_local_only && read.placed.kept_assistants_out, "the page is told, so it can say so");
+        let conn = b.db.lock().unwrap();
+        assert!(is_on(&conn, &b_ws, LOCAL_ONLY).unwrap(), "the copy was local only, so its workspace here is now");
+        assert!(!is_on(&conn, &b_ws, MCP_ALLOWED).unwrap(), "assistants were kept out there, so they are here");
+        drop(conn);
+        // Read again, nothing more changes.
+        let again = read_kept_in(&b, "p-x").unwrap();
+        assert!(!again.placed.made_local_only && !again.placed.kept_assistants_out);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

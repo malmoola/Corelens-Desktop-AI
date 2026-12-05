@@ -2002,7 +2002,10 @@ checkout — and each machine opens the same projects from it.
   reads the shared copy first; if a colleague has saved since this machine
   last did, theirs opens and replaces this machine's copy, and the status
   line says who saved it and when. If the shared copy is missing, this
-  machine's copy opens and the line says so.
+  machine's copy opens and the line says so. A shared copy saved from a
+  workspace that was local only, or kept assistants out, makes this
+  project's workspace here do the same before it is read, whichever copy
+  you keep, and the status line says so.
 - **A lock file says who has a project open.** Opening one a colleague
   has open shows a banner naming them and the rule: if you both save, the
   later save wins. It tells you; it does not stop you. A save that replaces

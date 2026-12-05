@@ -2553,9 +2553,14 @@ export const ipc = {
     if (!isDesktop) return;
     await invoke('note_kept_seen', { projectId, updatedAt });
   },
-  async readKeptProject(projectId: string): Promise<string> {
+  /** The shared copy of a kept project. Reading it first makes the
+   *  project's workspace here at least as strict as the copy says the
+   *  workspace it was kept from was; `placed` says what that changed. */
+  async readKeptProject(projectId: string): Promise<{ text: string; placed: Placed }> {
     if (!isDesktop) throw new BackendUnavailable('Reading a shared project');
-    return invoke<string>('read_kept_project', { projectId });
+    const out = camel<{ text: string; placed: Placed }>(await invoke('read_kept_project', { projectId }));
+    if (out.placed.madeLocalOnly || out.placed.keptAssistantsOut) privacyChanged();
+    return out;
   },
   async keepProject(projectId: string, json: string, yaml: string, knownUpdatedAt: number | null): Promise<KeptWritten> {
     if (!isDesktop) return { folder: '', overwrote: null, lock: null };

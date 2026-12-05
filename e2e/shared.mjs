@@ -84,7 +84,7 @@ await page.addInitScript(({ local, shared, lock, ROOT }) => {
       if (cmd === "get_workspace_settings") return Promise.resolve({});
       if (cmd === "ai_settings") return Promise.resolve({ localOnlyApp: false });
       if (cmd === "kept_project_status") { const f = folderOf(args.projectId); if (!f) return Promise.resolve(null); const p = shared[f]; return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, lock: lockFor(f) }); }
-      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve(JSON.stringify(p)) : Promise.reject("missing"); }
+      if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: "unassigned", made: false, madeLocalOnly: false, keptAssistantsOut: false } }) : Promise.reject("missing"); }
       if (cmd === "keep_project") { const f = folderOf(args.projectId); if (!f) return Promise.reject("This project is not kept in a shared folder."); shared[f] = JSON.parse(args.json); return Promise.resolve({ folder: f, overwrote: null, lock: { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false } }); }
       if (cmd === "keep_project_lock") { const f = folderOf(args.projectId); return Promise.resolve(f ? (lockFor(f) ?? { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false }) : null); }
       if (cmd === "release_project_lock" || cmd === "unlink_project_folder") { if (cmd === "unlink_project_folder") delete perProject[args.projectId]?.projectFolder; return Promise.resolve(); }
