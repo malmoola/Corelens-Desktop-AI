@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { centreLines, labelSize, labelSpots, placeLabels, sceneOf, settleLabels, type LabelSpot, type SpotCache } from './linkLabels';
 import { canvasShapeOf, layoutLinks, sameLayout, type LinkLayout } from './linkLayout';
 
-/** Processor time this process has used, in milliseconds. */
+/** Processor time the thread running the test has used, in milliseconds:
+ *  the work the test does, without what the engine's own helper threads
+ *  (collecting garbage, compiling) spend beside it at the same time. */
 const cpuMs = () => {
-  const { user, system } = process.cpuUsage();
+  const { user, system } = process.threadCpuUsage();
   return (user + system) / 1000;
 };
 
@@ -119,13 +121,10 @@ describe('a page of five thousand labelled links', () => {
       return { id: `e${i}`, source: `n${pair}`, target: `n${pair + 1}`, data: { pathType: 'smoothstep', label: `Uplink ${i}\nVLAN ${i % 4000}` } };
     });
     const layout = layoutLinks(nodes as never, edges as never, { shapeOf: canvasShapeOf('glyph'), obstacles: () => [] });
-    // Once, unmeasured and with a cache of its own: what is measured below is
-    // the work, not the first compiling of this code, which the canvas has
-    // long done by the time a page this size is on it.
-    settleLabels(labelSpots(edges, layout, () => null, new WeakMap()));
     const cache: SpotCache = new WeakMap();
     // Processor time, not time on the clock: a busy machine stretches the
-    // clock, not the work.
+    // clock, not the work. The first placement is measured as the canvas
+    // meets it, first-call costs and all.
     let began = cpuMs();
     const spots = labelSpots(edges, layout, () => null, cache);
     const first = settleLabels(spots);
