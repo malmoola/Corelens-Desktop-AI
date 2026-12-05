@@ -17,7 +17,7 @@ import { mkdirSync } from "node:fs";
 const OUT = process.argv[2] || "/tmp/corelens-shots";
 mkdirSync(OUT, { recursive: true });
 
-const URL = "http://localhost:5173/";
+const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const shot = async (page, name) => {
   await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: false });
   console.log(`  shot: ${name}.png`);
