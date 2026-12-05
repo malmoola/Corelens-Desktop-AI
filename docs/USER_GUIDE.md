@@ -145,8 +145,11 @@ computer's switch so that the stricter holds:
   workspaces' switches are held until it is turned off.
 - An assistant can use a project only where its workspace lets assistants
   in, the AI bridge itself is on, and local only is off for that workspace.
-  Otherwise every call but the status call is refused, saying why, and
-  written down.
+  Where the workspace keeps assistants out, or no project is open, only
+  the status call is answered; every other call is refused, saying why,
+  and written down. While local only holds, the AI bridge stops
+  listening, and any call that still reaches it, the status call too, is
+  refused and written down; with the bridge off nothing answers at all.
 - The documents folder has no setting for the whole computer: each
   workspace has its own, chosen under the project's **Settings** →
   **AI in this project**, and only that workspace's projects search it (see
@@ -202,7 +205,9 @@ logins are not in it. A line says which login (by its name), what it was
 used for, on which device, when it was last used and how many times; uses
 for the same thing on the same device within an hour are one line. It never
 holds a password, community or key. It is kept on this computer, up to
-20,000 lines for each project and for each workspace, and **Clear the log**,
+20,000 lines for each project, plus 20,000 for each workspace of uses made
+while none of its projects was open, so a workspace's log can hold more
+than 20,000 lines in all; **Clear the log**,
 **Export CSV…** and **Export JSON…** apply to the log shown. A project moved
 to another workspace takes its lines with it. Deleting the workspace erases
 every line of its logins' uses, from whichever project they were used in.
