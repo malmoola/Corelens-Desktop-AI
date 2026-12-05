@@ -4590,7 +4590,8 @@ export const useStore = create<Store>((set, get) => ({
 
   setCanvasHighlight(ids, owner = 'filter', opts) {
     set((s) => {
-      if (ids === null) return s.highlightOwner === null || s.highlightOwner === owner ? { canvasHighlight: null, highlightOwner: null } : s;
+      // Clearing what is already clear changes nothing, and tells nobody.
+      if (ids === null) return (s.highlightOwner === null && s.canvasHighlight === null) || (s.highlightOwner !== null && s.highlightOwner !== owner) ? s : { canvasHighlight: null, highlightOwner: null };
       if (opts?.refresh && s.highlightOwner !== null && s.highlightOwner !== owner) return s;
       // Another tool lighting the canvas takes it from a diagnosis, which
       // goes off the map rather than being drawn over what it lit, and from

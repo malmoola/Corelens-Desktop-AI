@@ -179,6 +179,11 @@ const DOCK_GROUPS: { key: 'monitor' | 'discover' | 'paths' | 'ops'; tabs: DockTa
   { key: 'ops', tabs: ['backup', 'ssh', 'console'] },
 ];
 
+/** No query, nothing lit: one array, so a page that changes under an empty
+ *  filter (every edit, every monitoring result) does not touch the canvas's
+ *  highlight. */
+const NOTHING_LIT: string[] = [];
+
 function missedNote(live: ProbeRuntime | undefined): string | null {
   if (!live || live.consecutiveFailures < 1) return null;
   // Only while the count still means something. Past the threshold the device
@@ -422,7 +427,7 @@ export function StatusPanel() {
   // device on the page, as they always did; a field or an exclusion
   // (`status:down`, `-tag:lab`) means the devices the table kept.
   const lit = useMemo(() => {
-    if (!query.trim()) return [];
+    if (!query.trim()) return NOTHING_LIT;
     const plain = terms.every((term) => term.field === null && !term.negated);
     if (plain) return findNodes(docNodes, plainText(terms), 200).map((h) => h.id);
     const onPage = new Set(docNodes.map((n) => n.id));

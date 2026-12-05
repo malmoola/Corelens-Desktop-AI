@@ -112,6 +112,29 @@ describe('the diagnosis on the map and the highlight', () => {
     expect(useStore.getState().highlightOwner).toBe('filter');
   });
 
+  it('letting go of a highlight that nobody holds tells nobody', () => {
+    // The dock's filter lets go of the highlight whenever its matches are
+    // worked out again with no words in it: after every edit and every
+    // monitoring result. Nothing is lit then, and every subscriber on the
+    // canvas being woken for it is work for nothing.
+    let told = 0;
+    const off = useStore.subscribe(() => {
+      told += 1;
+    });
+    try {
+      useStore.getState().setCanvasHighlight(null);
+      useStore.getState().setCanvasHighlight(null, 'path');
+      expect(told).toBe(0);
+      useStore.getState().setCanvasHighlight(new Set(['n1']));
+      useStore.getState().setCanvasHighlight(null);
+      expect(told).toBe(2);
+      expect(useStore.getState().canvasHighlight).toBeNull();
+      expect(useStore.getState().highlightOwner).toBeNull();
+    } finally {
+      off();
+    }
+  });
+
   it("a traced path's arrows go with its highlight when a diagnosis or a filter takes it", () => {
     const s = useStore.getState();
     s.setCanvasHighlight(new Set(['a', 'b']), 'path');
