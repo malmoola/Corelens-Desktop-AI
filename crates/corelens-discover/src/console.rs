@@ -351,6 +351,10 @@ pub struct Console {
     to_port: std::sync::mpsc::Sender<ToPort>,
     from_device: mpsc::Receiver<Result<Vec<u8>, String>>,
     stop: Arc<AtomicBool>,
+    /// For tests: how many reads the port's thread has begun, and how many
+    /// it had begun when it last wrote what was typed.
+    #[cfg(test)]
+    reads: Arc<(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize)>,
 }
 
 impl Console {
@@ -403,6 +407,10 @@ impl Console {
         let (to_port, asks) = std::sync::mpsc::channel::<ToPort>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        #[cfg(test)]
+        let reads = Arc::new((std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0)));
+        #[cfg(test)]
+        let counted = Arc::clone(&reads);
         // A thread, not a task: a serial port blocks, and the wait is short
         // so that what is typed goes out at once and closing is noticed.
         std::thread::Builder::new()
@@ -414,6 +422,9 @@ impl Console {
                     while let Ok(ask) = asks.try_recv() {
                         match ask {
                             ToPort::Bytes(bytes) => {
+                                // Noted before the write, so it is there by the time the bytes are.
+                                #[cfg(test)]
+                                counted.1.store(counted.0.load(Ordering::SeqCst), Ordering::SeqCst);
                                 if let Err(e) = port.write_all(&bytes).and_then(|()| port.flush()) {
                                     let _ = tx.blocking_send(Err(e.to_string()));
                                     return;
@@ -428,6 +439,8 @@ impl Console {
                             }
                         }
                     }
+                    #[cfg(test)]
+                    counted.0.fetch_add(1, Ordering::SeqCst);
                     match port.read(&mut buffer) {
                         // Nothing was said in this wait. Not the end of
                         // anything: a console is silent for hours. Rested on,
@@ -463,6 +476,8 @@ impl Console {
             to_port,
             from_device,
             stop,
+            #[cfg(test)]
+            reads,
         })
     }
 
@@ -742,25 +757,28 @@ mod tests {
 
         /// Each keystroke reaches the device at once, while the console is
         /// waiting on the device: never behind a read that has to time out.
+        ///
+        /// Counted in the port thread's own reads rather than timed, so a
+        /// busy machine cannot fail it: a key typed while a read is under
+        /// way is written when that read ends, or, typed just as the next
+        /// one began, when that one ends. So at most one read begins between
+        /// a key being typed and it being written; and a read waits only
+        /// `READ_WAIT`, which is short.
         #[tokio::test(flavor = "multi_thread")]
         async fn every_keystroke_reaches_the_device_at_once() {
+            assert!(READ_WAIT < Duration::from_millis(60), "a read's wait is what a keystroke can wait: {READ_WAIT:?}");
             let (mut console, mut device) = pair();
-            let mut took = Vec::new();
+            // Only so that a key never written fails rather than hangs.
+            serialport::SerialPort::set_timeout(&mut device, Duration::from_secs(60)).expect("a timeout on the device's end");
             for key in b"show version" {
-                let sent = std::time::Instant::now();
+                let before = console.reads.0.load(Ordering::SeqCst);
                 console.send(&[*key]).expect("typed");
                 let mut one = [0u8; 1];
                 device.read_exact(&mut one).expect("the device hears it");
                 assert_eq!(one[0], *key);
-                took.push(sent.elapsed());
+                let written = console.reads.1.load(Ordering::SeqCst);
+                assert!(written <= before + 1, "{:?} waited behind {} reads", *key as char, written - before);
             }
-            // A key held behind a read waits on every keystroke, so the
-            // typical one shows it; a single slow one is the machine being
-            // busy, and even that stays far short of a read's wait.
-            took.sort();
-            let typical = took[took.len() / 2];
-            assert!(typical < Duration::from_millis(60), "the typical keystroke took {typical:?}: {took:?}");
-            assert!(took.iter().all(|t| *t < BREAK), "a keystroke took as long as a break: {took:?}");
         }
 
         #[tokio::test(flavor = "multi_thread")]

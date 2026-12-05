@@ -37,6 +37,8 @@ serialport = { version = "4.10.1", default-features = false }
 rand = "0.10"
 # Properties every parser keeps, on any input.
 proptest = "1"
+# The runtime's clock held still, for tests that measure waits on it.
+tokio = { version = "1", features = ["test-util"] }
 # Somewhere harmless to write a debug log while testing it. Already a
 # dev-dependency of src-tauri, so no new crate reaches an installer.
 tempfile = "3"
