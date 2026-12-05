@@ -84,6 +84,25 @@ describe('the Visio export sends what the screen draws', () => {
     expect(sent.route).toBe('step');
   });
 
+  it('glues a link to the edge of the box Visio draws a drawn shape as', () => {
+    // Visio draws every page shape as its box, a diamond and a circle too, so
+    // a link's ends are on that box, not on the outline the canvas has.
+    const onEdge = (p: [number, number], b: { x: number; y: number; w: number; h: number }) =>
+      p[0] >= b.x - 0.01 && p[0] <= b.x + b.w + 0.01 && p[1] >= b.y - 0.01 && p[1] <= b.y + b.h + 0.01 &&
+      Math.min(Math.abs(p[0] - b.x), Math.abs(p[0] - b.x - b.w), Math.abs(p[1] - b.y), Math.abs(p[1] - b.y - b.h)) <= 0.01;
+    const shape = (id: string, deviceType: string, x: number, y: number) =>
+      ({ ...device(id, x, y, { deviceType }), width: 168, height: 92 }) as TopoNode;
+    const diamond = shape('d', 'diamond', 0, 0);
+    const box = shape('r', 'rectangle', 0, 300);
+    const down = visioExport('Lab', [pageOf([diamond, box], [link('dr', 'd', 'r', { pathType: 'straight' })])]).pages[0]!.links[0]!;
+    expect(onEdge(down.sourcePoint!, { x: 0, y: 0, w: 168, h: 92 })).toBe(true);
+    expect(onEdge(down.targetPoint!, { x: 0, y: 300, w: 168, h: 92 })).toBe(true);
+    const circle = shape('c', 'circle', 0, 0);
+    const far = shape('f', 'rectangle', 400, 400);
+    const slant = visioExport('Lab', [pageOf([circle, far], [link('cf', 'c', 'f', { pathType: 'straight' })])]).pages[0]!.links[0]!;
+    expect(onEdge(slant.sourcePoint!, { x: 0, y: 0, w: 168, h: 92 })).toBe(true);
+  });
+
   it('sends every run along the path the drawing export draws', () => {
     const a = device('a', 0, 0);
     const b = device('b', 500, 320);

@@ -1435,6 +1435,23 @@ await dismissRecovery();
     renders === null
       ? "no React hook to count with"
       : `Canvas ${renders.Canvas}, CanvasFlow ${renders.CanvasFlow} over 20 moves; the canvas with: ${renders.with.Canvas.join(" | ") || "-"}`);
+  // Autosave keeps its own clock and can land in the middle of a drag. The
+  // save gives the project new details (its time), which is nothing the
+  // interface around the flow draws, so neither it nor the canvas renders.
+  const rendersSaving = await countRenders(["App", "Canvas"]);
+  const savedMidDrag = await page.evaluate(async () => {
+    const st = window.__cvStore.getState();
+    const was = st.meta;
+    await st.saveProject({ auto: true });
+    return window.__cvStore.getState().meta !== was;
+  });
+  await page.waitForTimeout(150);
+  const savingRenders = await rendersSaving();
+  check("a save landing during a drag renders neither the window nor the canvas",
+    savedMidDrag && savingRenders !== null && savingRenders.App === 0 && savingRenders.Canvas === 0,
+    savingRenders === null
+      ? "no React hook to count with"
+      : `saved ${savedMidDrag}; App ${savingRenders.App}, Canvas ${savingRenders.Canvas}; with: ${[...savingRenders.with.App, ...savingRenders.with.Canvas].join(" | ") || "-"}`);
   pointer = { x: anchor.x + 3, y: pointer.y };
   for (let i = 0; i < 4; i++) {
     await page.waitForTimeout(120);

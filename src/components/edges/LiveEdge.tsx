@@ -26,7 +26,7 @@ import { withJumps } from '../../lib/lineJumps';
 import { cableTag, centreLabel } from '../../lib/cables';
 import { cssOf } from '../../lib/textStyle';
 import { CORNER_RADIUS } from '../../lib/avoidRoute';
-import { type LinkLayout, RING_GAP, canvasShapeOf, orthoPoints, outlineAnchor, projectToOutline, ringSnap, sideAt } from '../../lib/linkLayout';
+import { type LinkLayout, RING_GAP, anchorOnOutline, canvasShapeOf, endAt, orthoPoints, outlineAnchor, projectToOutline, ringSnap, sideAt } from '../../lib/linkLayout';
 import { linkPath } from '../../lib/linkPath';
 import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction, pointAtLength } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
@@ -38,8 +38,6 @@ import { isZone } from '../../lib/zones';
 import { fillAmong, labelInkVars } from '../../lib/backdrop';
 import { bezierPath, type Side as BezierSide } from '../../lib/bezierPath';
 import {
-  anchorPoint,
-  nearestAnchorOnBox,
   SIDE_TO_POSITION,
   snapToConnection,
 } from '../../lib/floatingAnchor';
@@ -365,8 +363,10 @@ function LiveEdgeInner(props: EdgeProps) {
     which: 'source' | 'target';
     x: number;
     y: number;
-    /** The side of the device the end is on, when it is on one. */
+    /** The side of the device the end is on, when it is on one, and the
+     *  outline's normal there when a curve leaves along it. */
     side?: Side;
+    n?: { x: number; y: number };
     /** The device and connection point the end has snapped to. */
     snapTo?: string;
     anchor?: { x: number; y: number };
@@ -380,7 +380,7 @@ function LiveEdgeInner(props: EdgeProps) {
     if (!laid) return null;
     if (!anchorDrag) return laid;
     const was = anchorDrag.which === 'source' ? laid.s : laid.t;
-    const end = { x: anchorDrag.x, y: anchorDrag.y, side: anchorDrag.side ?? was.side };
+    const end = { x: anchorDrag.x, y: anchorDrag.y, side: anchorDrag.side ?? was.side, ...(anchorDrag.n ? { n: anchorDrag.n } : {}) };
     const s = anchorDrag.which === 'source' ? end : laid.s;
     const t = anchorDrag.which === 'target' ? end : laid.t;
     return { ...laid, s, t, points: laid.points ? orthoPoints(s, t) : null };
@@ -645,7 +645,7 @@ function LiveEdgeInner(props: EdgeProps) {
         if (p) {
           const shape = shapeOf(n);
           const at = projectToOutline(shape, p.at);
-          return { nodeId: n.id, anchor: p.anchor, at, side: sideAt(shape, at), port: { k: p.k, name: p.name } };
+          return { nodeId: n.id, anchor: p.anchor, at, end: endAt(shape, at, sideAt(shape, at)), port: { k: p.k, name: p.name } };
         }
       }
       for (const n of ordered) {
@@ -660,12 +660,14 @@ function LiveEdgeInner(props: EdgeProps) {
           const far = n.id === ownId ? r + 60 / Math.max(0.1, rf.getZoom()) : r + tolerance;
           if (Math.hypot(f.x - c.x, f.y - c.y) > far) continue;
           const at = ringSnap(shape, f);
-          return { nodeId: n.id, anchor: outlineAnchor(shape, at), at, side: sideAt(shape, at) };
+          return { nodeId: n.id, anchor: outlineAnchor(shape, at), at, end: endAt(shape, at, sideAt(shape, at)) };
         }
-        const a = snapToConnection(shape, f, tolerance);
+        // A drawn shape's connection points sit on its outline.
+        const placeOf = (a: { x: number; y: number }) => anchorOnOutline(shape, shape, a);
+        const a = snapToConnection(shape, f, tolerance, placeOf);
         if (a) {
-          const at = anchorPoint(shape, a);
-          return { nodeId: n.id, anchor: a, at, side: sideAt(shape, at) };
+          const at = placeOf(a);
+          return { nodeId: n.id, anchor: a, at, end: endAt(shape, at, sideAt(shape, at)) };
         }
       }
       return null;
@@ -685,7 +687,7 @@ function LiveEdgeInner(props: EdgeProps) {
       const snap = connectionUnder(f);
       const near = portedUnder(f);
       setAnchorDrag(
-        snap ? { which, x: snap.at.x, y: snap.at.y, side: snap.side, snapTo: snap.nodeId, anchor: snap.anchor, port: snap.port, near } : { which, x: f.x, y: f.y, near },
+        snap ? { which, x: snap.at.x, y: snap.at.y, side: snap.end.side, n: snap.end.n, snapTo: snap.nodeId, anchor: snap.anchor, port: snap.port, near } : { which, x: f.x, y: f.y, near },
       );
     };
     const up = () => {
@@ -735,13 +737,12 @@ function LiveEdgeInner(props: EdgeProps) {
       if (!n) return;
       const shape = shapeOf(n);
       // Released away from the device, the end goes to the point of its ring
-      // (or its box's edge) nearest where it was let go.
+      // on the bearing it was let go at (or its box's edge nearest there),
+      // saved as the point of the box's edge on that bearing.
       const a =
         final.snapTo === nodeId && final.anchor
           ? final.anchor
-          : shape.round
-            ? outlineAnchor(shape, { x: final.x, y: final.y })
-            : nearestAnchorOnBox(shape, { x: final.x, y: final.y });
+          : outlineAnchor(shape, { x: final.x, y: final.y });
       const store = useStore.getState();
       store.commit();
       // Slid onto one of its own ports, the end takes that name too.

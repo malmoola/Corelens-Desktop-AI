@@ -49,7 +49,9 @@ import { installRowKeys } from './lib/rowKeys';
 const CONTRAST_SCALE_FLOOR = 1.15;
 
 export default function App() {
-  const meta = useStore((s) => s.meta);
+  // Only whether a project is open: its details change on every save,
+  // autosave included, which can land mid-drag, and nothing here draws them.
+  const projectOpen = useStore((s) => s.meta !== null);
   const highContrast = useStore((s) => s.settings.highContrast);
   const reduceMotion = useStore((s) => s.settings.reduceMotion);
   const uiScale = useStore((s) => s.settings.uiScale);
@@ -232,7 +234,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  if (!meta) {
+  if (!projectOpen) {
     return (
       <div className={`cv-app ${highContrast ? 'is-contrast' : ''} ${ground === 'light' ? 'is-light' : ''} ${reduceMotion ? 'is-reduce-motion' : ''}`}>
         {!isDesktop && (
