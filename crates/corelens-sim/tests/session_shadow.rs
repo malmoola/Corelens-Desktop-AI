@@ -164,7 +164,7 @@ async fn every_simulated_network_shadows_with_zero_mismatches() {
             let cancel = CancellationToken::new();
             let mut logins_before: BTreeMap<String, usize> = BTreeMap::new();
             for d in &net.devices {
-                let t = target(&d.spec.address, sim.port());
+                let t = Target { os_hint: d.spec.os_hint.clone(), ..target(&d.spec.address, sim.port()) };
                 let auth = auth_of(d);
                 let run = slot.collect(&catalogs, &t, &auth, &options(), &Quiet, &cancel).await.expect("not cancelled");
                 let where_ = format!("{} {} (first {first})", net.spec.name, d.spec.name);

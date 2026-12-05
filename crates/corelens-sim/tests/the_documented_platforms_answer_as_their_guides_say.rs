@@ -167,3 +167,34 @@ fn viptela_pages_until_paginate_false_and_refuses_with_a_caret() {
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1# "));
     assert!(said(&mut c, "config\n").ends_with("SW-1(config)# "));
 }
+
+/// AireOS asks for the user (echoed) and the password (not) in the shell,
+/// asks again where either is wrong, and `config paging disable` stops its
+/// `--More-- or (q)uit`.
+#[test]
+fn aireos_logs_in_in_the_shell_and_pages_until_paging_is_disabled() {
+    let (mut c, _) = console(device("cisco_wlc_aireos", true, &[("show-long", "line 1\nline 2\nline 3\nline 4\nline 5")]));
+    let hello = String::from_utf8_lossy(&c.greeting()).into_owned();
+    assert!(hello.ends_with("(Cisco Controller)\r\nUser: "), "{hello:?}");
+    assert_eq!(said(&mut c, "sim\n"), "sim\r\nPassword:");
+    assert_eq!(said(&mut c, "wrong\n"), "\r\nUser: ", "a wrong password asks again");
+    said(&mut c, "sim\n");
+    assert_eq!(said(&mut c, "not-a-real-password\n"), "\r\n(SW-1) >");
+    assert!(said(&mut c, "show nothing\n").contains("Incorrect Usage. Use the '?' or <TAB> key to list commands."));
+    assert!(said(&mut c, "config paging disable\n").ends_with("(SW-1) >"));
+    assert!(said(&mut c, "show long\n").ends_with("line 5\r\n(SW-1) >"));
+    said(&mut c, "logout\n");
+    assert!(c.is_closed(), "nothing unsaved: logout ends the session");
+
+    let (mut c, _) = console(device("cisco_wlc_aireos", true, &[]));
+    c.greeting();
+    said(&mut c, "sim\n");
+    said(&mut c, "not-a-real-password\n");
+    assert!(said(&mut c, "config\n").ends_with("(SW-1) config>"));
+    said(&mut c, "sysname WLC-2\n");
+    said(&mut c, "exit\n");
+    assert!(said(&mut c, "logout\n").ends_with("Would you like to save them now? (y/N) "));
+    assert!(!c.is_closed());
+    said(&mut c, "n\n");
+    assert!(c.is_closed());
+}

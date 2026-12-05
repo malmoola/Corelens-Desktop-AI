@@ -1,0 +1,56 @@
+
+Manufacturer's Name.............................. Cisco Systems Inc.
+Product Name..................................... Cisco Controller
+Product Version.................................. 8.10.185.0
+RTOS Version..................................... 8.10.185.0
+Bootloader Version............................... 8.5.103.0
+Emergency Image Version.......................... 8.5.103.0
+
+OUI File Last Update Time........................ Sun Sep 07 10:44:07 UTC 2014
+r_mobility Version............................... 8.10.185.0
+
+Build Type....................................... DATA + WPS
+
+System Name...................................... WLC-1
+System Location.................................. Office, comms room
+System Contact................................... netops@example.net
+System ObjectID.................................. 1.3.6.1.4.1.9.1.2427
+Redundancy Mode.................................. Disabled
+IP Address....................................... 10.61.0.6
+IPv6 Address..................................... ::
+Last Reset....................................... Software reset
+System Up Time................................... 41 days 2 hrs 11 mins 3 secs
+System Timezone Location.........................
+System Stats Realtime Interval................... 5
+System Stats Normal Interval..................... 180
+
+Configured Country............................... GB  - United Kingdom
+Operating Environment............................ Commercial (10 to 35 C)
+Internal Temp Alarm Limits....................... 0 to 65 C
+Internal Temperature............................. +36 C
+Fan Status....................................... OK
+
+RAID Volume Status
+Drive 0.......................................... Good
+Drive 1.......................................... Good
+
+State of 802.11b Network......................... Enabled
+State of 802.11a Network......................... Enabled
+Number of WLANs.................................. 2
+Number of Active Clients......................... 14
+
+OUI Classification Failure Count................. 0
+
+Memory Current Usage............................. 41
+Memory Average Usage............................. 41
+CPU Current Usage................................ 2
+CPU Average Usage................................ 2
+
+Flash Type....................................... Compact Flash Card
+Flash Size....................................... 1073741824
+
+Burned-in MAC Address............................ 02:AA:61:00:06:01
+Maximum number of APs supported.................. 150
+System Nas-Id....................................
+WLC MIC Certificate Types........................ SHA1/SHA2
+Licensing Type................................... RTU

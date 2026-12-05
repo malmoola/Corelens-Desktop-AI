@@ -68,7 +68,7 @@ async fn collect_all<S: CollectorSession>(mut engine: S, catalogs: &[Catalog], n
     let sim = Simulator::start(net, None, 0).await.unwrap();
     let mut runs = BTreeMap::new();
     for d in &net.devices {
-        let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+        let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: d.spec.os_hint.clone(), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
         let auth = Auth { username: d.login.username.clone(), password: d.login.password.clone(), enable: d.login.enable.clone(), private_key: None };
         runs.insert(d.spec.name.clone(), collect_device(&mut engine, catalogs, &target, &auth, &RunOptions::default(), &Quiet).await);
     }
@@ -118,7 +118,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss, Platform::CiscoIosxr, Platform::CiscoS300, Platform::CiscoViptela];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss, Platform::CiscoIosxr, Platform::CiscoS300, Platform::CiscoViptela, Platform::CiscoWlcAireos];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -173,7 +173,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "Fortios", "Junos", "Panos"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "Fortios", "Junos", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -193,6 +193,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             "CiscoIosxr" => "cisco_iosxr",
             "CiscoS300" => "cisco_s300",
             "CiscoViptela" => "cisco_viptela",
+            "CiscoWlcAireos" => "cisco_wlc_aireos",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
@@ -221,6 +222,13 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             }
         }
 
+        if net.devices[0].spec.os_hint.is_some() {
+            // Its shell asks for the user again before any prompt: the
+            // recognising pass never reaches one, and a collection is told
+            // its OS.
+            eprintln!("{platform:10} {name:10} {} steps alike; collected with its OS named", run.results.len());
+            continue;
+        }
         let probe = match net.devices[0].spec.platform {
             Platform::Fortios => "get system status",
             Platform::Panos => "show system info",

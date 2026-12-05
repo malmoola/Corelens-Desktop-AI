@@ -94,6 +94,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "cisco_iosxr" => Platform::CiscoIosxr,
         "cisco_s300" => Platform::CiscoS300,
         "cisco_viptela" => Platform::CiscoViptela,
+        "cisco_wlc_aireos" => Platform::CiscoWlcAireos,
         _ => return None,
     })
 }
@@ -113,6 +114,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::CiscoIosxr => "cisco_iosxr",
         Platform::CiscoS300 => "cisco_s300",
         Platform::CiscoViptela => "cisco_viptela",
+        Platform::CiscoWlcAireos => "cisco_wlc_aireos",
     }
 }
 
@@ -600,7 +602,7 @@ async fn collect_network<S: CollectorSession>(mut engine: S, catalogs: &[Catalog
     let sim = Simulator::start(net, scenario, 0).await.unwrap();
     let mut runs = BTreeMap::new();
     for d in net.devices.iter().filter(|d| only.is_none_or(|o| o.contains(&d.spec.name))) {
-        let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+        let target = Target { host: d.spec.address.clone(), port: sim.port(), os_hint: d.spec.os_hint.clone(), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
         let auth = Auth { username: d.login.username.clone(), password: d.login.password.clone(), enable: d.login.enable.clone(), private_key: None };
         runs.insert(d.spec.name.clone(), collect_device(&mut engine, catalogs, &target, &auth, &options(), &Quiet).await);
     }

@@ -13,12 +13,14 @@ use crate::Journal;
 
 // The quirks of platforms built from vendor documentation: logins asked in
 // the shell, keys that answer a question, one module each.
+mod aireos;
 mod aoss;
 
 /// A documented platform's question that the next key or line answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Quirk {
     Aoss(aoss::Waiting),
+    Aireos(aireos::Waiting),
 }
 
 /// What a session sent and when: the simulator's record of every command,
@@ -232,6 +234,7 @@ impl Console {
     fn documented_greeting(&mut self) -> Option<Vec<u8>> {
         match self.platform() {
             Platform::Aoss => Some(self.aoss_greeting()),
+            Platform::CiscoWlcAireos => Some(self.aireos_greeting()),
             _ => None,
         }
     }
@@ -241,6 +244,7 @@ impl Console {
     fn documented_key(&mut self, b: u8) -> Option<Vec<u8>> {
         match self.quirk.clone()? {
             Quirk::Aoss(waiting) => Some(self.aoss_key(waiting, b)),
+            Quirk::Aireos(waiting) => Some(self.aireos_key(waiting, b)),
         }
     }
 
@@ -249,6 +253,7 @@ impl Console {
     fn documented_answer(&mut self, command: &str) -> Option<String> {
         match self.platform() {
             Platform::Aoss => self.aoss_answer(command),
+            Platform::CiscoWlcAireos => self.aireos_answer(command),
             _ => None,
         }
     }
@@ -851,6 +856,7 @@ mod tests {
                 login: None,
                 banner: None,
                 prompt_user: None,
+                os_hint: None,
                 aliases,
                 refuse: Vec::new(),
                 page_lines: None,

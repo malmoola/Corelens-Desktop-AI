@@ -14,6 +14,7 @@ pub(crate) mod aoss;
 mod iosxr;
 mod s300;
 mod viptela;
+pub(crate) mod aireos;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +39,8 @@ pub enum Platform {
     CiscoS300,
     /// Viptela OS, the vEdge routers of Cisco SD-WAN (`platform/viptela.rs`).
     CiscoViptela,
+    /// AireOS, the Cisco wireless LAN controllers (`platform/aireos.rs`).
+    CiscoWlcAireos,
 }
 
 /// Where in the CLI a session is.
@@ -68,6 +71,7 @@ impl Platform {
             (CiscoIosxr, mode) => iosxr::prompt(host, mode),
             (CiscoS300, mode) => s300::prompt(host, mode),
             (CiscoViptela, mode) => viptela::prompt(host, mode),
+            (CiscoWlcAireos, mode) => aireos::prompt(host, mode),
         }
     }
 
@@ -87,6 +91,7 @@ impl Platform {
             CiscoIosxr => iosxr::unknown(),
             CiscoS300 => s300::unknown(),
             CiscoViptela => viptela::unknown(command),
+            CiscoWlcAireos => aireos::unknown(),
         }
     }
 
@@ -108,6 +113,7 @@ impl Platform {
             CiscoIosxr => iosxr::is_session_command(&c),
             CiscoS300 => s300::is_session_command(&c),
             CiscoViptela => viptela::is_session_command(&c),
+            CiscoWlcAireos => aireos::is_session_command(&c),
         }
     }
 
@@ -134,6 +140,7 @@ impl Platform {
             Platform::CiscoIosxr => iosxr::enters_config(c),
             Platform::CiscoS300 => s300::enters_config(c),
             Platform::CiscoViptela => viptela::enters_config(c),
+            Platform::CiscoWlcAireos => aireos::enters_config(c),
         }
     }
 
@@ -166,6 +173,7 @@ impl Platform {
             (CiscoIosxr, words) => iosxr::sets_paging(words),
             (CiscoS300, words) => s300::sets_paging(words, self.page_length()),
             (CiscoViptela, words) => viptela::sets_paging(words, self.page_length()),
+            (CiscoWlcAireos, words) => aireos::sets_paging(words, self.page_length()),
             _ => None,
         }
     }
@@ -190,6 +198,7 @@ impl Platform {
             CiscoIosxr => iosxr::MORE.into(),
             CiscoS300 => s300::MORE.into(),
             CiscoViptela => viptela::MORE.into(),
+            CiscoWlcAireos => aireos::MORE.into(),
         }
     }
 
@@ -202,7 +211,7 @@ impl Platform {
         match self {
             CiscoIos | AristaEos | CiscoIosxr => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela => format!("\r{}\r", " ".repeat(width)),
+            CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela | CiscoWlcAireos => format!("\r{}\r", " ".repeat(width)),
             Aoscx => aoscx::WIPE.into(),
             Aoss => aoss::WIPE.into(),
         }

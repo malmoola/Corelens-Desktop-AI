@@ -50,6 +50,7 @@ fn catalog_of(platform: Platform) -> &'static str {
         Platform::CiscoIosxr => "cisco_iosxr",
         Platform::CiscoS300 => "cisco_s300",
         Platform::CiscoViptela => "cisco_viptela",
+        Platform::CiscoWlcAireos => "cisco_wlc_aireos",
     }
 }
 
