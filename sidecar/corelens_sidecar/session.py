@@ -151,6 +151,18 @@ def _unwipe(m: re.Match) -> str:
     # Spaces past the wipe's width are the next line's own indent.
     return spaces[width:] if len(spaces) >= width else spaces
 
+def _line_pattern(pattern: str) -> str:
+    """A catalog pattern as scrapli takes an expected response: anything
+    not wrapped in ^...$ it waits for as literal text, so the pattern is
+    made to match the line it is found in. scrapli matches ignoring case,
+    so a leading (?i) is dropped."""
+    if pattern.startswith("^") and pattern.endswith("$"):
+        return pattern
+    if pattern.startswith("(?i)"):
+        pattern = pattern[4:]
+    return f"^.*(?:{pattern}).*$"
+
+
 # The only shapes a session step may take. A catalog is data Rust controls,
 # but a step outside this vocabulary is still refused here and reported.
 SESSION_STEP = re.compile(
@@ -484,7 +496,7 @@ class Session:
             prompt = self._prompt()
             if not re.search(lvl["pattern"], prompt):
                 self.conn.send_interactive(
-                    [(lvl["escalate"], lvl.get("escalate_prompt") or "assword", False), (self.enable_secret, "", True)] if lvl.get("escalate_auth") else [(lvl["escalate"], "", False)],
+                    [(lvl["escalate"], _line_pattern(lvl.get("escalate_prompt") or "assword"), False), (self.enable_secret, "", True)] if lvl.get("escalate_auth") else [(lvl["escalate"], "", False)],
                     timeout_ops=15,
                 )
         for step in (self.spec.get("paging") or {}).get("off") or self.spec.get("on_open") or []:

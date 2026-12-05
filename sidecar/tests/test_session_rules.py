@@ -165,6 +165,24 @@ def test_an_escalate_step_outside_the_vocabulary_is_refused():
     assert "configure terminal" not in " ".join(conn.sent)
 
 
+def test_an_escalate_prompt_is_waited_for_as_the_pattern_it_is():
+    # scrapli takes an expected response that is not wrapped in ^...$ as a
+    # literal string, so a catalog's `(?i)password` would never be seen and
+    # the session would time out at the device's "Password:" (ArubaOS,
+    # ProCurve, the Small Business switches on the generic driver).
+    from scrapli.channel.base_channel import BaseChannel
+
+    for escalate_prompt, asked in (("(?i)password", "Password: "), ("(username|login|user name|password)", "Username: "), ("^[pP]assword:\\s?$", "Password:")):
+        spec = {"privilege_levels": {"exec": {"pattern": ">\\s*$"}, "privilege_exec": {"pattern": "#\\s*$", "escalate": "enable", "escalate_auth": True, "escalate_prompt": escalate_prompt}}, "default_privilege": "privilege_exec"}
+        conn = FakeConn(prompt="(MC-1) >")
+        s = session(spec, conn=conn)
+        s.open()
+        (steps,) = conn.interactive
+        expected = BaseChannel._get_prompt_pattern("unused", steps[0][1])
+        assert expected.search(("\n" + asked).encode()), (escalate_prompt, expected.pattern)
+        assert not expected.search(b"\n(MC-1) >"), escalate_prompt
+
+
 def test_a_paging_fortigate_is_read_page_by_page_and_its_console_is_never_changed():
     # FortiOS stops paging only by a configuration change; the session answers --More-- instead.
     spec = {
