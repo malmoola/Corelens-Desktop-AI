@@ -378,3 +378,112 @@ async fn a_fortigate_banner_to_accept_is_answered_alike_by_both_engines() {
         }
     }
 }
+
+fn ftd() -> Network {
+    let mut net = Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks/site-ftd-eos")).unwrap().paging_on();
+    net.devices.retain(|d| d.spec.name == "FTD-1");
+    net
+}
+
+/// An FTD collected from a known OS, the ASA catalog's (as a box a
+/// collection recorded is asked again) or the FTD's own name, with no
+/// fingerprint pass to say which form it is: both engines learn its form
+/// and open it with the FTD session, at its bare `>` prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ftd_collected_from_a_known_os_is_opened_as_an_ftd_by_both_engines() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let net = ftd();
+    let d = net.devices[0].clone();
+    let rust = RustStart::new(templates());
+    for hint in ["cisco_asa", "cisco_ftd"] {
+        let target = |port| Target { host: d.spec.address.clone(), port, os_hint: Some(hint.into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+        let sim = Simulator::start(&net, None, 0).await.unwrap();
+        let mut engine = rust.start().await.unwrap();
+        let run = collect_device(&mut engine, &catalogs, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &Quiet).await;
+        engine.quit().await;
+        assert_eq!(run.failure, None, "{hint}: {:?}", run.log);
+        assert_eq!(run.os.as_deref(), Some("cisco_asa"), "{hint}: stored under its catalog's OS");
+        assert_eq!(run.prompt, ">", "{hint}: opened at another prompt: {:?}", run.log);
+        assert!(run.log.iter().any(|l| l.contains("opened as cisco_ftd")), "{hint}: not opened as an FTD: {:?}", run.log);
+        assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{hint}: no rows: {:?}", run.log);
+        if let Some(location) = dev_sidecar() {
+            let sim = Simulator::start(&net, None, 0).await.unwrap();
+            let mut engine = Sidecar::spawn(&location).await.expect("the sidecar starts");
+            let other = collect_device(&mut engine, &catalogs, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &Quiet).await;
+            engine.quit().await;
+            assert_eq!(shape(&run), shape(&other), "{hint}: the engines differ\nrust: {:?}\nsidecar: {:?}", run.log, other.log);
+        }
+    }
+}
+
+/// A path's device asked again live, an FTD the collection stored under
+/// the ASA catalog: both engines open it as an FTD and ask its commands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ftd_asked_live_is_opened_as_an_ftd_by_both_engines() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let asa = catalogs.iter().find(|c| c.os == "cisco_asa").unwrap();
+    let net = ftd();
+    let d = net.devices[0].clone();
+    let vars: BTreeMap<String, String> = [("dst", "10.50.10.5"), ("src", "192.0.2.10"), ("vrf", "default")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let target = |port| Target { host: d.spec.address.clone(), port, os_hint: Some("cisco_asa".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
+    let rust = RustStart::new(templates());
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let mut engine = rust.start().await.unwrap();
+    let run = corelens_collect::live::ask(&mut engine, asa, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &vars, None).await;
+    engine.quit().await;
+    assert_eq!(run.failure, None, "through the Rust session: {:?}", run.log);
+    assert!(run.answers.iter().any(|a| a.status != "skipped"), "nothing asked: {:?}", run.log);
+    assert!(run.host_key.is_some() && run.host_key_first_seen, "the host key it met is reported as new");
+    if let Some(location) = dev_sidecar() {
+        let sim = Simulator::start(&net, None, 0).await.unwrap();
+        let mut engine = Sidecar::spawn(&location).await.expect("the sidecar starts");
+        let other = corelens_collect::live::ask(&mut engine, asa, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &vars, None).await;
+        engine.quit().await;
+        assert_eq!(other.failure, None, "through the sidecar: {:?}", other.log);
+        let answers = |r: &corelens_collect::live::LiveRun| r.answers.iter().map(|a| (a.command.clone(), a.status.clone(), a.raw.clone())).collect::<Vec<_>>();
+        assert_eq!(answers(&run), answers(&other), "the engines asked or read differently");
+    }
+}
+
+/// A command the FTD does not have is refused, as the same command is on
+/// an ASA: `unsupported` through both engines, never an answer. Its FTD
+/// commands (`show network`, `show managers`, planned for the `ftd` role)
+/// have no reply in the simulated FTD, which refuses them as an FTD does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_an_ftd_refuses_is_unsupported_through_both_engines() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let net = ftd();
+    let d = net.devices[0].clone();
+    let target = |port| Target { host: d.spec.address.clone(), port, os_hint: None, role_override: Some("ftd".into()), known_host_key: None, transport: Default::default(), via: Vec::new() };
+    let check = |engine: &str, run: &DeviceRun| {
+        assert_eq!(run.failure, None, "{engine}: {:?}", run.log);
+        for cmd in ["show network", "show managers"] {
+            let r = run.results.iter().find(|r| r.step.cmd == cmd).unwrap_or_else(|| panic!("{engine}: `{cmd}` not asked: {:?}", run.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()));
+            assert_eq!(r.outcome.status, "unsupported", "{engine}: `{cmd}`: {:?}", r.outcome.raw);
+        }
+    };
+    let rust = RustStart::new(templates());
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let mut engine = rust.start().await.unwrap();
+    let run = collect_device(&mut engine, &catalogs, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &Quiet).await;
+    engine.quit().await;
+    check("rust", &run);
+    if let Some(location) = dev_sidecar() {
+        let sim = Simulator::start(&net, None, 0).await.unwrap();
+        let mut engine = Sidecar::spawn(&location).await.expect("the sidecar starts");
+        let other = collect_device(&mut engine, &catalogs, &target(sim.port()), &auth_of(&d), &RunOptions::default(), &Quiet).await;
+        engine.quit().await;
+        check("sidecar", &other);
+    }
+}
+
+/// A recorded FTD reply that refuses its command reads as a refusal, as
+/// it does when the device is asked.
+#[test]
+fn a_recorded_ftd_refusal_reads_as_unsupported() {
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let asa = catalogs.iter().find(|c| c.os == "cisco_asa").unwrap();
+    assert!(corelens_collect::reply::refused(asa, "Invalid command: show bgp summary\n"));
+    assert!(corelens_collect::reply::refused(asa, "ERROR: % Invalid input detected at '^' marker.\n"));
+    assert!(corelens_collect::reply::refused(asa, "Syntax error: Illegal parameter\n"));
+}

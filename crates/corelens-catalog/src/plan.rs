@@ -248,6 +248,10 @@ commands:
         assert_eq!(spec["default_privilege"], "privilege_exec");
         assert!(spec.get("variants").is_none());
         assert_eq!(asa.session_spec_for("").0, "cisco_asa");
+        // A run from a hint names the form itself.
+        assert!(asa.answers_to("cisco_ftd") && asa.answers_to("cisco_asa") && !asa.answers_to("fortios"));
+        assert_eq!(asa.session_spec_as("cisco_ftd").1["prompt_pattern"], r"^>\s?$");
+        assert_eq!(asa.session_spec_as("cisco_asa").1["default_privilege"], "privilege_exec");
         assert!(crate::load::problems(asa, None).is_empty(), "{:?}", crate::load::problems(asa, None));
     }
 

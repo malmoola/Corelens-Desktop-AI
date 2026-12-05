@@ -110,10 +110,33 @@ impl Catalog {
         (self.os.as_str(), &self.session)
     }
 
+    /// Whether `os` is this catalog's OS or one of its session variants'.
+    pub fn answers_to(&self, os: &str) -> bool {
+        self.os == os || self.session.variants.iter().any(|v| v.os == os)
+    }
+
     /// [`Catalog::session_for`] as the session engines are given it: the
     /// OS, and the session block as JSON without its variants.
     pub fn session_spec_for(&self, version_text: &str) -> (String, serde_json::Value) {
         let (os, session) = self.session_for(version_text);
+        Self::spec_of(os, session)
+    }
+
+    /// The session named `os` (the catalog's own or a variant's) as the
+    /// engines are given it; the catalog's own for an OS it does not hold.
+    pub fn session_spec_as(&self, os: &str) -> (String, serde_json::Value) {
+        match self.session.variants.iter().find(|v| v.os == os) {
+            Some(v) => Self::spec_of(&v.os, &v.session),
+            None => Self::spec_of(&self.os, &self.session),
+        }
+    }
+
+    /// Every refusal marker of the catalog's session and of its variants'.
+    pub fn refusal_markers(&self) -> impl Iterator<Item = &str> {
+        self.session.failed_when_contains.iter().chain(self.session.variants.iter().flat_map(|v| v.session.failed_when_contains.iter())).map(String::as_str).filter(|m| !m.is_empty())
+    }
+
+    fn spec_of(os: &str, session: &Session) -> (String, serde_json::Value) {
         let mut spec = serde_json::to_value(session).unwrap_or(serde_json::Value::Null);
         if let Some(o) = spec.as_object_mut() {
             o.remove("variants");

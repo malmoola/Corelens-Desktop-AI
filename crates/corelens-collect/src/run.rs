@@ -456,7 +456,8 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
 
     // 1. Which catalog.
     let identified = match &target.os_hint {
-        Some(os) => catalogs.iter().find(|c| &c.os == os).map(|c| Identified { os: c.os.clone(), probe: String::new(), answer: String::new() }),
+        // A hint may name a form of a catalog's OS (an FTD under the ASA catalog).
+        Some(os) => catalogs.iter().find(|c| c.answers_to(os)).map(|c| Identified { os: c.os.clone(), probe: String::new(), answer: String::new() }),
         None => match fingerprint(conn, catalogs, target, auth, options, &mut run).await {
             Ok(found) => found,
             Err(failure) => {
@@ -476,13 +477,30 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
     run.version_text = identified.answer.clone();
     let catalog = catalogs.iter().find(|c| c.os == identified.os).expect("identified from these catalogs");
 
+    // A catalog whose OS comes in forms with sessions of their own (an FTD
+    // under the ASA catalog) needs the device's answer to its fingerprint
+    // probe to open the right one; a run from a hint has not read it yet.
+    if run.version_text.is_empty() && !catalog.session.variants.is_empty() {
+        match fingerprint(conn, std::slice::from_ref(catalog), target, auth, options, &mut run).await {
+            Ok(found) => run.version_text = found.map(|f| f.answer).unwrap_or_default(),
+            Err(failure) => {
+                run.failure = Some(failure);
+                return run;
+            }
+        }
+    }
+
     // 2. Open the real session.
     // The key the fingerprint pass learned counts as known for the real session.
     let known = target.known_host_key.clone().or_else(|| run.host_key.clone());
-    // The session of the form the device answered as (an FTD under the ASA catalog).
-    let (session_os, spec) = catalog.session_spec_for(&run.version_text);
+    // The session of the form the device answered as (an FTD under the ASA
+    // catalog), or, with no answer, the form the hint names.
+    let (session_os, spec) = match (run.version_text.is_empty(), &target.os_hint) {
+        (true, Some(hint)) => catalog.session_spec_as(hint),
+        _ => catalog.session_spec_for(&run.version_text),
+    };
     if session_os != catalog.os {
-        run.log.push(format!("opened as {session_os}, which the answer to the fingerprint probe names"));
+        run.log.push(format!("opened as {session_os}, the form of {} the device is", catalog.os));
     }
     let opened = match open_by_policy(conn, &session, target, &session_os, auth, &spec, options, known.as_deref(), &mut run).await {
         Ok(r) => r,
@@ -643,7 +661,7 @@ fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
 
-async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
+pub(crate) async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
     let opened = open_by_policy(conn, &session, target, "generic", auth, &Value::Object(Default::default()), options, target.known_host_key.as_deref(), run)
         .await

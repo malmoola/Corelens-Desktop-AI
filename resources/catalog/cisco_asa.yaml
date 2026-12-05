@@ -75,8 +75,15 @@ session:
       source: scrapli_community cisco_ftd (the exec prompt, failed_when_contains, logout); netmiko cisco_ftd_ssh.py session_preparation (no paging command)
       session:
         prompt_pattern: ^>\s?$
+        # CLISH refuses a command it does not have with `Invalid command:`
+        # or `Syntax error:`; a LINA command it passes on refuses as the
+        # ASA's does.
         failed_when_contains:
           - "Syntax error:"
+          - "Invalid command:"
+          - "% Invalid input detected"
+          - "% Ambiguous command"
+          - "% Incomplete command"
         on_close:
           - logout
         paging:
