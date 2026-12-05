@@ -21,6 +21,8 @@ mod ipc_contract;
 mod file_properties;
 #[cfg(test)]
 mod test_wait;
+#[cfg(test)]
+mod source_scan;
 mod commands;
 mod discovery;
 mod collection;

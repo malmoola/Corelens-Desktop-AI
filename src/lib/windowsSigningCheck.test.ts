@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
  * is written down here and not left to the next edit.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const workflow = readFileSync(join(root, '.github/workflows/windows-signing-check.yml'), 'utf8');
+// LF line ends however the checkout wrote them, so the scans below match.
+const workflow = readFileSync(join(root, '.github/workflows/windows-signing-check.yml'), 'utf8').replace(/\r\n/g, '\n');
 
 /** The workflow without its comments. */
 const code = workflow
