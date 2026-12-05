@@ -3,9 +3,11 @@
 //! from the same catalog `session:` block.
 //!
 //! **Off by default.** The sidecar stays the engine a collection uses; this
-//! one is chosen only by `CORELENS_SESSION_ENGINE=rust` (see
-//! [`crate::engine`]) until it reads every captured reply exactly as the
-//! sidecar does.
+//! one carries an OS's sessions only where a person chose it for that OS in
+//! Settings, its catalog says `session_engine: rust` (none does as shipped),
+//! or `CORELENS_SESSION_ENGINE=rust` puts every OS on it (see
+//! [`crate::engine`]); and, on a run that compares the two engines, it
+//! repeats each device's commands after the sidecar (`crate::shadow`).
 //!
 //! What it does, in the sidecar's order and with the sidecar's reading of
 //! each reply (`text`):

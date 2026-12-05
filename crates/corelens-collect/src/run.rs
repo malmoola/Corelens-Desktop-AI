@@ -105,7 +105,7 @@ fn telnet_port(target: &Target) -> u16 {
 /// it when SSH did not answer; or telnet alone. The reply is the last
 /// attempt's; `run.log` says what was tried.
 #[allow(clippy::too_many_arguments)] // one open, every part of it
-async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target: &Target, os: &str, auth: &Auth, spec: &Value, options: &RunOptions, known: Option<&str>, run: &mut DeviceRun) -> Result<Reply, SidecarError> {
+pub(crate) async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target: &Target, os: &str, auth: &Auth, spec: &Value, options: &RunOptions, known: Option<&str>, run: &mut DeviceRun) -> Result<Reply, SidecarError> {
     if !target.via.is_empty() && target.transport != Transport::Telnet {
         let path = target.via.iter().map(|v| v.host.as_str()).collect::<Vec<_>>().join(" → ");
         run.log.push(format!("reaching {} through {path}", target.host));

@@ -1117,6 +1117,7 @@ dependencies = [
  "corelens-discover",
  "fancy-regex 0.19.2",
  "futures-util",
+ "hmac 0.12.1",
  "rand 0.10.2",
  "rcgen",
  "regex",

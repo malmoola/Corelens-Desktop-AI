@@ -16,6 +16,10 @@ os: sonic
 name: SONiC
 ntc_platform: linux
 phase: 1
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: show version
   match_regex: 'SONiC Software Version'

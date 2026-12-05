@@ -83,3 +83,57 @@ impl<L: StartSession> SessionSlot<L> {
         }
     }
 }
+
+impl SessionSlot<crate::engine::EngineLocation> {
+    /// The engine a device of catalog `os` is collected through on this run.
+    pub fn engine_for(&self, os: &str) -> crate::engine::Kind {
+        self.location.choice().for_os(os)
+    }
+
+    /// A session shadow of one device this slot has just collected: its
+    /// commands sent again, in one more session, through the engine that
+    /// did not collect it, and each reply compared (`shadow::replay`). Only
+    /// after the first session has closed, so the device never has two at
+    /// once; with the login `auth` it accepted. `None` when the run was
+    /// cancelled meanwhile.
+    #[allow(clippy::too_many_arguments)] // the device, how it was reached, and the key
+    pub async fn shadow(&mut self, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, primary: &DeviceRun, key: &crate::shadow::ShadowKey, cancel: &CancellationToken) -> Option<crate::shadow::DeviceShadow> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let first = self.engine_for(primary.os.as_deref().unwrap_or("generic"));
+        let second = first.other();
+        if self.engine.is_none() {
+            match self.location.start().await {
+                Ok(s) => self.engine = Some(s),
+                Err(_) => {
+                    return Some(crate::shadow::DeviceShadow { host: target.host.clone(), os: primary.os.clone().unwrap_or_default(), primary: first.name().into(), shadow: second.name().into(), failure: Some("engine".into()), ..Default::default() });
+                }
+            }
+        }
+        let engine = self.engine.as_mut().expect("started above");
+        let found = {
+            let mut pinned = engine.pinned(second);
+            tokio::select! {
+                found = crate::shadow::replay(&mut pinned, catalogs, target, auth, options, primary, key) => Some(found),
+                _ = cancel.cancelled() => None,
+            }
+        };
+        match found {
+            None => {
+                self.engine = None;
+                None
+            }
+            Some(mut found) => {
+                // An engine that stopped answering may still be busy; the
+                // next device gets fresh ones.
+                if found.failure.as_deref() == Some("engine") {
+                    self.engine = None;
+                }
+                found.primary = first.name().into();
+                found.shadow = second.name().into();
+                Some(found)
+            }
+        }
+    }
+}

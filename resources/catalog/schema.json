@@ -15,6 +15,8 @@
     "note": { "type": "string" },
     "structured_output": { "enum": ["json_pipe", "xml_pipe", "xml_api", "api"] },
     "parser_engine": { "enum": ["sidecar", "rust"], "description": "who parses textfsm: commands; rust once shadow mode shows zero mismatches" },
+    "session_engine": { "enum": ["sidecar", "rust"], "description": "which session engine carries this OS's sessions by default; sidecar until the Rust engine has been compared with it on this OS" },
+    "session_verified": { "enum": ["unverified", "lab"], "description": "whether the Rust session engine has met a real device of this OS; unverified until a support capture, apart from the commands' verified:" },
     "fingerprint": {
       "type": ["object", "null"],
       "required": ["probe", "match_regex"],

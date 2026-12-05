@@ -24,6 +24,7 @@ pub mod run;
 pub mod rust_session;
 pub mod scrub;
 pub mod session;
+pub mod shadow;
 pub mod sidecar;
 pub mod tables;
 

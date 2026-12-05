@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The session conformance suite: every fixture a session engine can be run
 # against, through the Python sidecar and through the Rust session engine,
-# compared exactly (crates/corelens-sim/tests/session_conformance.rs).
+# compared exactly (crates/corelens-sim/tests/session_conformance.rs); and
+# every simulated network collected by one engine and shadowed by the other,
+# with zero mismatches (crates/corelens-sim/tests/session_shadow.rs).
 #
 #   scripts/session-conformance.sh [cargo test args after --]
 #
@@ -16,4 +18,4 @@ if [ -z "${CORELENS_SIDECAR_PYTHON:-}" ] && [ ! -x sidecar/.venv/bin/python ]; t
   echo "session conformance needs the development sidecar: create sidecar/.venv (sidecar/README.md) or set CORELENS_SIDECAR_PYTHON" >&2
   exit 2
 fi
-exec cargo test -p corelens-sim --test session_conformance -- --include-ignored --test-threads=1 "$@"
+exec cargo test -p corelens-sim --test session_conformance --test session_shadow -- --include-ignored --test-threads=1 "$@"

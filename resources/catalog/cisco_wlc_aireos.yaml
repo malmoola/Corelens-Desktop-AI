@@ -17,6 +17,10 @@ name: AireOS WLC
 ntc_platform: cisco_wlc_ssh
 phase: 1
 parser_engine: rust
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: show sysinfo
   match_regex: Cisco Controller|Product Name

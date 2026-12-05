@@ -25,6 +25,19 @@ pub struct Catalog {
     /// Rust engine (zero shadow mismatches); absent means the sidecar parses.
     #[serde(default)]
     pub parser_engine: Option<String>,
+    /// Which session engine carries this OS's sessions: `sidecar` (the
+    /// Python sidecar) or `rust` (the Rust session engine). Absent, or any
+    /// other word, is the sidecar. A person may choose the other per OS in
+    /// Settings; this is the default the app ships.
+    #[serde(default)]
+    pub session_engine: Option<String>,
+    /// Whether the Rust session engine's session for this OS has met
+    /// hardware: `unverified` until a support capture from a real device
+    /// has been collected through it, then `lab`. Kept apart from the
+    /// commands' `verified:`, which says whether a reply's parser has met a
+    /// capture, not whether this engine has logged in to such a device.
+    #[serde(default)]
+    pub session_verified: Option<String>,
     #[serde(default)]
     pub fingerprint: Option<Fingerprint>,
     pub session: Session,
@@ -97,6 +110,22 @@ pub struct SessionVariant {
 }
 
 impl Catalog {
+    /// The engine this OS's sessions go through by default: `rust` only
+    /// when the catalog says exactly that, `sidecar` otherwise.
+    pub fn session_engine(&self) -> &'static str {
+        if self.session_engine.as_deref() == Some("rust") {
+            "rust"
+        } else {
+            "sidecar"
+        }
+    }
+
+    /// Whether the Rust session engine has met a real device of this OS:
+    /// only `session_verified: lab` says so.
+    pub fn rust_session_met_hardware(&self) -> bool {
+        self.session_verified.as_deref() == Some("lab")
+    }
+
     /// The OS and the session to open on a device that answered the
     /// fingerprint probe with `version_text`: the first variant whose
     /// `when` matches it, otherwise the catalog's own. An empty answer (a
