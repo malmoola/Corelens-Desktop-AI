@@ -4,8 +4,9 @@
 about the project open in Corelens. It reads the project and the devices
 with the same tools Claude Code and Claude Desktop use through MCP
 (`docs/MCP.md`), under the same checks: only this project's devices,
-read-only commands only, every result redacted, and a change only ever
-proposed, for you to approve in the Corelens window. It runs on the provider
+read-only commands only and only inside an investigation you approved,
+every result redacted, and a change only ever proposed, for you to approve
+in the Corelens window. It runs on the provider
 you choose: Anthropic, OpenAI (or an OpenAI-compatible server), Ollama, or
 Snowflake Cortex.
 
@@ -79,7 +80,40 @@ The conversation belongs to the project and is still there when the project
 is opened again; *Settings → AI → Retention and logging* keeps it 90 days
 unless you choose 30 or 365, and clears it.
 
-## 2a. Your own plans, on Snowflake
+## 2a. Investigations: the only way the chat reaches a device
+
+Reading the project needs no approval. Contacting a device does: the chat
+runs a show command (`run_show_command`) or a diagnosis (`run_diagnostic`)
+only inside an **investigation** you approved, as an assistant over the AI
+bridge does.
+
+1. The model calls `propose_investigation` with the complaint, the exact
+   devices it wants to contact and a command budget (at most 300 devices
+   and 2000 commands).
+2. *Let an assistant investigate?* opens in the Corelens window: who is
+   asking, the complaint, the devices and the budget. Approve or deny; not
+   deciding in time counts as denied, and *Stop* in the chat withdraws the
+   proposal.
+3. Every command and diagnosis the model then asks for names the
+   investigation, is held to its devices and counts against its budget. A
+   device outside it, or a command past its budget, is refused and nothing
+   is sent; neither can grow except by a new proposal.
+4. It ends when it is closed (the model's `close_investigation`, or
+   *Close* in the list), or after 30 minutes unused.
+
+A project's *Settings → AI in this project* lists its investigations
+under **Investigations**: their state, the commands used of the budget, and
+the chat's tokens and their cost per investigation where the provider's
+price is known. There, too, a **Live session** lets investigations start
+without the dialog for a set time (1 to 480 minutes, 60 by default) when
+every device they name is among the ones you ticked; any other still asks.
+It is off until you start it, ends when the time runs out or you stop it,
+and the investigations it started end with it.
+
+Your own work in the window — a show command you run, the Diagnose button,
+a diagnosis's fix plan — needs no investigation.
+
+## 2b. Your own plans, on Snowflake
 
 With Snowflake Cortex as the provider, the chat can search a library of
 your own cutover plans, runbooks and MOPs and write new ones in the same
@@ -131,7 +165,7 @@ passes the same redaction as any tool result before it is sent. A service
 built with other column names still works; the document names are then
 not shown.
 
-## 2b. Your own documents, on this computer
+## 2c. Your own documents, on this computer
 
 The chat on **any** provider can search your own documents first: designs
 (HLD, LLD), IP plans, MOPs, runbooks, standards and vendor guides, in Word,
@@ -185,7 +219,8 @@ Part B*, *do the prechecks*. The chat then works one step at a time, in
 order:
 
 - **check** steps (read-only commands): it runs them on the device the
-  step names and compares the output with the step's Expect lines.
+  step names, inside an investigation you approved (section 2a), and
+  compares the output with the step's Expect lines.
 - **config** steps: it proposes the block exactly as written, as a change
   for you to approve, with the step quoted. "X, then Y" is proposed as a
   batch in that order. It never changes, adds to or fills in a value. A
@@ -203,7 +238,7 @@ that is not in the project is said to be missing, and the chat asks which
 device it is.
 
 A Part with many steps can need more tool calls than one answer may make
-(15 unless *Settings → AI* says otherwise). The chat then stops at the end
+(15). The chat then stops at the end
 of a step and says where it is, and **Continue** carries on from the next
 step not done. A runbook written with Parts and numbered steps, commands
 in a fixed-width font, and one device line above each block of commands is
@@ -222,9 +257,10 @@ Markdown or CSV. Saving the configuration is always a separate proposal.
 
 ## 4. What it costs and what is sent
 
-- Each answer can call at most 15 tools (*Settings*); past that it is told
-  to answer with what it has.
-- A tool's output longer than 12 000 characters is cut, the beginning and
+- Each answer can call at most 15 tools; past that it is told to answer
+  with what it has, and the chat says it stopped there. The limit is fixed:
+  no setting in Corelens changes it.
+- A tool's output longer than 12 000 characters (also fixed) is cut, the beginning and
   the end kept and the cut said, before it is sent.
 - The header shows the tokens of the last answer and of the whole
   conversation, as the provider counted them.
@@ -253,8 +289,11 @@ The error says what is wrong, in words:
 ## 6. Diagnose
 
 Ask "check this network, what's going on", "run a full diag", or about a
-site, a device or a path, and the model runs `run_diagnostic` — Corelens's
-own read-only sweep — before it says anything. It then explains from the
+site, a device or a path, and the model proposes an investigation of the
+devices concerned (section 2a) and, once you approve it, runs
+`run_diagnostic` — Corelens's own read-only sweep — inside it before it
+says anything. The diagnosis covers the investigation's devices and counts
+its commands against the budget. It then explains from the
 report, citing its evidence, may run a few more show commands to confirm
 what the report leaves open, and says when there is not enough data. The
 fix plan arrives as proposals in the approval dialog, one per step, as it

@@ -43,6 +43,31 @@ describe('the user guide, read for the app', () => {
     ]);
   });
 
+  it('joins a bullet or a numbered step wrapped over several lines', () => {
+    const [section] = helpSections(
+      '## A\n\n- a bullet that is\n  wrapped over\n  three lines\n- the next bullet\n\n1. a step that\n   wraps\n2. the next step\n\nafter the list\n',
+    );
+    expect(section!.blocks).toEqual([
+      { kind: 'bullet', text: 'a bullet that is wrapped over three lines' },
+      { kind: 'bullet', text: 'the next bullet' },
+      { kind: 'number', n: 1, text: 'a step that wraps' },
+      { kind: 'number', n: 2, text: 'the next step' },
+      { kind: 'paragraph', text: 'after the list' },
+    ]);
+  });
+
+  it('leaves no wrapped bullet of the shipped guide in pieces', () => {
+    const lines = guide.split('\n');
+    const wrapped = lines.findIndex((l, i) => /^\s*[-*] /.test(l) && /^\s+\S/.test(lines[i + 1] ?? '') && !/^\s*([-*]|\d{1,3}[.)]) /.test(lines[i + 1]!));
+    expect(wrapped, 'the guide has a wrapped bullet to read').toBeGreaterThanOrEqual(0);
+    const start = lines[wrapped]!.replace(/^\s*[-*] /, '').trim();
+    const next = lines[wrapped + 1]!.trim();
+    const bullet = helpSections(guide)
+      .flatMap((s) => s.blocks)
+      .find((b) => b.kind === 'bullet' && b.text.startsWith(start));
+    expect(bullet && 'text' in bullet ? bullet.text : '').toContain(`${start} ${next}`);
+  });
+
   it('reads bullets, numbers, quotes and rules', () => {
     const [section] = helpSections('## A\n\n- one\n* two\n\n1. first\n2) second\n\n> quoted\n\n---\n');
     expect(section!.blocks).toEqual([

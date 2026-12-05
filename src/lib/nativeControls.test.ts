@@ -1,6 +1,6 @@
-import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * The controls the browser draws itself.
@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
  * at once. `color-scheme: dark` on `:root` is the whole fix and it is one
  * line, which is exactly the kind of line that gets deleted by accident.
  */
-const css = readFileSync(fileURLToPath(new URL('../styles.css', import.meta.url)), 'utf8')
+const css = readText(fileURLToPath(new URL('../styles.css', import.meta.url)))
   // The word appears in the prose explaining it, above the rule itself.
   .replace(/\/\*[\s\S]*?\*\//g, '');
 

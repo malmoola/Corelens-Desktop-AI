@@ -131,10 +131,12 @@ export function helpSections(markdown: string): HelpSection[] {
 
     if (!line.trim()) continue;
 
-    // A paragraph is joined across the lines it is wrapped over, because the
-    // guide is wrapped for reading in a terminal and a screen re-wraps it.
+    // A paragraph, a bullet or a numbered step is joined across the lines it
+    // is wrapped over, because the guide is wrapped for reading in a terminal
+    // and a screen re-wraps it.
     const last = current?.blocks[current.blocks.length - 1];
-    if (last?.kind === 'paragraph' && lines[i - 1]?.trim()) last.text += ` ${line.trim()}`;
+    const wraps = last?.kind === 'paragraph' || last?.kind === 'bullet' || last?.kind === 'number';
+    if (wraps && lines[i - 1]?.trim()) last.text += ` ${line.trim()}`;
     else push({ kind: 'paragraph', text: line.trim() });
   }
 

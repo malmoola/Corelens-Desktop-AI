@@ -82,6 +82,10 @@ pub const DELETED_KIND: &str = "project_deleted";
 /// Why a deleted project's bodies were erased.
 pub const DELETED_REASON: &str = "the project was deleted";
 
+/// Why the bodies of a deleted workspace's records on the application's
+/// chain were erased.
+pub const WORKSPACE_DELETED_REASON: &str = "the workspace was deleted";
+
 /// The chain that holds one project's records.
 pub fn project_chain(project_id: &str) -> String {
     format!("project:{project_id}")
@@ -472,6 +476,48 @@ pub fn forget_project(conn: &Connection, project_id: &str, at_ms: i64) -> rusqli
                 "head": { "seq": head_seq, "hash": head_hash },
                 "osAccount": os_account(),
             }),
+        };
+        append_now(conn, APP_CHAIN, &record).map(Some)
+    })
+}
+
+/// Erases the bodies of the application chain's records that name a
+/// workspace (a workspace's login used where none of its projects was
+/// open), as the workspace is deleted: the device and the login's label do
+/// not outlive the customer's workspace. Their numbers and hashes stay,
+/// with one `erased` record naming them and the reason, so the chain still
+/// verifies. Returns that record, or `None` when no body named it.
+pub fn forget_workspace(conn: &Connection, workspace_id: &str, at_ms: i64) -> rusqlite::Result<Option<Appended>> {
+    in_transaction(conn, || {
+        const ERASABLE: &str = "chain = ?1 AND erased IS NULL
+             AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.chain = ledger_body.chain AND l.seq = ledger_body.seq AND l.kind IN ('erased', 'pruned'))";
+        let seqs: Vec<i64> = {
+            let mut q = conn.prepare(&format!("SELECT seq, body FROM ledger_body WHERE {ERASABLE} ORDER BY seq"))?;
+            let rows = q.query_map(params![APP_CHAIN], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut seqs = Vec::new();
+            for row in rows {
+                let (seq, body) = row?;
+                let named = serde_json::from_str::<Value>(&body).ok().is_some_and(|b| b.get("workspace").and_then(Value::as_str) == Some(workspace_id));
+                if named {
+                    seqs.push(seq);
+                }
+            }
+            seqs
+        };
+        let (Some(&first), Some(&last)) = (seqs.first(), seqs.last()) else { return Ok(None) };
+        under_permit(conn, APP_CHAIN, first, last, Permit::Erase, at_ms, || {
+            let mut q = conn.prepare(&format!("UPDATE ledger_body SET body = '', erased = ?3 WHERE {ERASABLE} AND seq = ?2"))?;
+            for seq in &seqs {
+                q.execute(params![APP_CHAIN, seq, WORKSPACE_DELETED_REASON])?;
+            }
+            Ok(())
+        })?;
+        let record = Record {
+            at_ms,
+            kind: ERASED_KIND.to_string(),
+            project_id: None,
+            actor: ENGINEER.to_string(),
+            body: serde_json::json!({ "seqs": seqs, "reason": WORKSPACE_DELETED_REASON }),
         };
         append_now(conn, APP_CHAIN, &record).map(Some)
     })

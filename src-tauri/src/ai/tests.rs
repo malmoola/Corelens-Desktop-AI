@@ -447,6 +447,20 @@ fn nothing_is_built_while_the_chat_is_off() {
     assert_eq!(s.max_tool_calls, 15);
 }
 
+/// The tool limits are the code's and no setting's: the page cannot set
+/// them, and a value stored some other way is not read.
+#[test]
+fn the_tool_limits_are_fixed() {
+    let s = super::settings_from(&kept(&[("aiMaxToolCalls", "3"), ("aiToolOutputChars", "24000")]), Default::default());
+    assert_eq!(s.max_tool_calls, chat::DEFAULT_MAX_TOOL_CALLS);
+    assert_eq!(s.tool_output_chars, chat::DEFAULT_TOOL_OUTPUT_CHARS);
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    for key in ["aiMaxToolCalls", "aiToolOutputChars"] {
+        let refused = super::set_setting(&state, key.into(), Some("3".into())).unwrap_err();
+        assert!(refused.contains("is not an AI setting"), "{refused}");
+    }
+}
+
 /// The settings as the database would hold them after these were set.
 fn kept(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

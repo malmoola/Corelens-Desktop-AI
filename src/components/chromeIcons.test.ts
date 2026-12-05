@@ -5,12 +5,13 @@
  * button came to look different on every desktop. This fails on the next
  * one, the way typeScale.test.ts fails on the next literal font size.
  */
-import { readdirSync, readFileSync, statSync } from 'fs';
+import { readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 import { CHROME_ICON_NAMES } from './chromeIcons';
+import { readText } from '../lib/sourceText.fixture';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const SYMBOLS = /[←-⇿⌀-⏿■-◿☀-➿⬀-⯿\u{1f300}-\u{1faff}]/u;
@@ -37,7 +38,7 @@ describe('the chrome icon set', () => {
     for (const path of files(root)) {
       if (path.endsWith('chromeIcons.tsx')) continue;
       // JSX text and string literals, with comments stripped.
-      const source = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      const source = readText(path).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
       for (const [i, line] of source.split('\n').entries()) {
         const m = SYMBOLS.exec(line);
         if (m && !ALLOWED.has(m[0])) offenders.push(`${path.slice(root.length)}:${i + 1} ${m[0]}`);

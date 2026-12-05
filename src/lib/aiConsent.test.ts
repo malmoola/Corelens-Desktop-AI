@@ -1,9 +1,9 @@
-import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 import { agreementFor, isThisComputer, sendsTo } from './aiConsent';
 import type { AiProviderId } from './ipc';
+import { readText } from './sourceText.fixture';
 
 const settings = { openaiBaseUrl: 'https://api.openai.com/v1', ollamaBaseUrl: 'http://localhost:11434', snowflakeAccount: '' };
 
@@ -40,7 +40,7 @@ describe('what counts as this computer', () => {
     // The cases Rust's test reads too: a request to an address the page
     // calls this computer is the one Rust keeps from every proxy.
     const file = fileURLToPath(new URL('../../src-tauri/fixtures/this-computer-cases.json', import.meta.url));
-    const { here, away } = JSON.parse(readFileSync(file, 'utf8')) as { here: string[]; away: string[] };
+    const { here, away } = JSON.parse(readText(file)) as { here: string[]; away: string[] };
     expect(here.length).toBeGreaterThanOrEqual(5);
     expect(away.length).toBeGreaterThanOrEqual(5);
     for (const address of here) expect(isThisComputer(address), address).toBe(true);
@@ -52,7 +52,7 @@ describe('what the page tells Rust its question named', () => {
   // The cases Rust's own test reads: what is sent here for a question has
   // to be the very text Rust keeps for the same settings.
   const file = fileURLToPath(new URL('../../src-tauri/fixtures/ai-agreement-cases.json', import.meta.url));
-  const { cases } = JSON.parse(readFileSync(file, 'utf8')) as {
+  const { cases } = JSON.parse(readText(file)) as {
     cases: { provider: AiProviderId; openaiBaseUrl: string; ollamaBaseUrl: string; snowflakeAccount: string; kept: string }[];
   };
 

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
@@ -6,9 +5,10 @@ import { asTraceResult, collectionRunOf, devicesIn, endingText, linksIn, toCsv, 
 import { applicationNarrative, buildApplicationPage } from './appPath';
 import type { PathOutcome } from './ipc';
 import { devicesOnPath } from './pathTrace';
+import { readText } from './sourceText.fixture';
 
 /** Written by the builder itself (`the_pages_fixture_is_what_the_builder_writes`). */
-const load = (name: string) => JSON.parse(readFileSync(new URL(`../../crates/corelens-path/fixtures/${name}.json`, import.meta.url), 'utf8')) as PathOutcome;
+const load = (name: string) => JSON.parse(readText(new URL(`../../crates/corelens-path/fixtures/${name}.json`, import.meta.url))) as PathOutcome;
 const core = load('path-outcome');
 const firewall = load('path-outcome-firewall');
 

@@ -1,6 +1,6 @@
-import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * The type scale is tokens, not numbers.
@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  * This fails on the next literal, the way `groundTokens.test.ts` fails on the
  * next chrome rule that reads a ground token.
  */
-const css = readFileSync(fileURLToPath(new URL('../styles.css', import.meta.url)), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const css = readText(fileURLToPath(new URL('../styles.css', import.meta.url))).replace(/\/\*[\s\S]*?\*\//g, '');
 
 const root = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
 const SCALE = /(?<![\w-])--text-(?:2xs|xs|sm|md|lg|xl|2xl|3xl|4xl|display)\b/g;
