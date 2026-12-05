@@ -366,8 +366,32 @@ impl Cites {
         out
     }
 
+    /// Each hop with its replies; the first, where FHRP chose it, with
+    /// the FHRP rows it was chosen by.
     fn paths(&self, net: &Net, t: &Trace) -> Vec<CitedPath> {
-        t.paths.iter().map(|p| CitedPath { hops: p.hops.iter().map(|h| CitedHop { hop: h.clone(), cites: self.hop(net, h) }).collect(), ending: p.ending.clone() }).collect()
+        let fhrp: Vec<Cite> = t.source.iter().flat_map(|s| &s.fhrp_read).filter_map(|(device, step)| self.command(device, step)).collect();
+        t.paths
+            .iter()
+            .map(|p| {
+                let hops = p
+                    .hops
+                    .iter()
+                    .enumerate()
+                    .map(|(n, h)| {
+                        let mut cites = self.hop(net, h);
+                        if n == 0 {
+                            for c in &fhrp {
+                                if !cites.contains(c) {
+                                    cites.push(c.clone());
+                                }
+                            }
+                        }
+                        CitedHop { hop: h.clone(), cites }
+                    })
+                    .collect();
+                CitedPath { hops, ending: p.ending.clone() }
+            })
+            .collect()
     }
 }
 
