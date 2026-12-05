@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod forward;
 pub mod investigation_cost;
 pub mod investigations;
 pub mod ledger;

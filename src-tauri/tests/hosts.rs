@@ -275,3 +275,23 @@ fn a_cr_lf_checkout_is_scanned_the_same() {
     assert_eq!(relative(root, &root.join(r"src-tauri\src\updater.rs")), "src-tauri/src/updater.rs");
     assert_eq!(relative(root, &root.join("src-tauri/src/updater.rs")), "src-tauri/src/updater.rs");
 }
+
+/// The syslog server a project's ledger is forwarded to is a host the
+/// person names, not one written into the application: it is described
+/// among the hosts built at run time, by the file that contacts it.
+#[test]
+fn the_syslog_server_is_a_host_the_person_names() {
+    let list = list();
+    let entry = entries(&list, "runtime")
+        .iter()
+        .find(|e| e["what"].as_str().is_some_and(|w| w.contains("syslog")))
+        .expect("a runtime entry describes the syslog server ledger records are forwarded to");
+    assert!(hosts(entry).is_empty(), "the person names it; no host is listed: {entry}");
+    assert!(entry["when"].as_str().unwrap().contains("off by default"), "{entry}");
+    let files = entry["files"].as_array().expect("the entry names the file that contacts it");
+    for f in files {
+        let text = read(&root().join(f.as_str().unwrap())).expect("the file is there");
+        assert!(text.contains("RFC 5424") && text.contains("Off by default"), "{f}");
+    }
+    assert!(entries(&list, "fixed").iter().all(|e| !e["what"].as_str().unwrap_or("").contains("syslog")), "no syslog server is written into the application");
+}

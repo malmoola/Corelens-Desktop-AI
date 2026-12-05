@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -596,6 +596,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::ai::transcript::grounding_column(conn)?;
     crate::mcp::changes::record::tables(conn)?;
     credential_use_per_workspace(conn)?;
+    crate::mcp::forward::table(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -613,7 +614,7 @@ type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 /// Every migration ever written, oldest first. Adding a column is a new entry
 /// here and a bump of `SCHEMA_VERSION`, never an edit to an old one — a
 /// database in the field may be at any version in this list.
-const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables), (33, credential_use_per_workspace)];
+const MIGRATIONS: &[Migration] = &[(2, split_settings_per_project), (3, crawl_runs_written_as_they_go), (4, projects_in_folders), (5, credentials_have_owners), (6, crate::collection_db::discovery_tables), (7, crate::collection_db::shadow_columns), (8, crate::collection_db::topology_tables), (9, crate::mcp::audit::tables), (10, schema_10), (11, schema_11), (12, logins_and_host_keys_per_project), (13, crate::library::tables), (14, crate::folder_access::table), (15, crate::ai::transcript::cost_columns), (16, crate::diagnose::store::pattern_tables), (17, crate::mcp::investigations::tables), (18, crate::mcp::investigation_cost::tables), (19, install_markers), (20, crate::workspaces::schema_20), (21, crate::collection_db::run_marks_table), (22, crate::mcp::ledger::tables), (23, crate::mcp::ledger_sign::tables), (24, crate::licence::marker::table), (25, crate::workspace_settings::schema_25), (26, logins_of_a_workspace), (27, crate::mcp::audit::investigation_column), (28, crate::workspace_settings::schema_28), (29, keys_per_workspace), (30, crate::folder_access::schema_30), (31, crate::ai::transcript::grounding_column), (32, crate::mcp::changes::record::tables), (33, credential_use_per_workspace), (34, crate::mcp::forward::table)];
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -1159,6 +1160,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         conn.execute("DELETE FROM credentials WHERE project_id = ?1", params![id])?;
         conn.execute("DELETE FROM host_keys WHERE project_id = ?1", params![id])?;
         conn.execute("DELETE FROM credential_use WHERE project_id = ?1", params![id])?;
+        crate::mcp::forward::forget(conn, id)?;
     }
     Ok(())
 }
@@ -1198,6 +1200,7 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     // table under them, and its settings.
     removed += tx.execute("DELETE FROM collection_runs WHERE project_id NOT IN (SELECT id FROM projects)", [])?;
     removed += tx.execute("DELETE FROM project_settings WHERE project_id NOT IN (SELECT id FROM projects)", [])?;
+    removed += crate::mcp::forward::purge_orphans(&tx)?;
     removed += crate::workspaces::purge_orphans(&tx)?;
     tx.commit()?;
     Ok(removed)
@@ -4310,7 +4313,33 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 33);
+        assert_eq!(SCHEMA_VERSION, 34);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+    }
+
+    /// A database at schema 32 gains, through 33, the workspace of each use
+    /// log line and then the table of ledger forwarding, once, with
+    /// forwarding off for every project.
+    #[test]
+    fn a_schema_32_database_gains_the_forwarding_table() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "DROP TABLE syslog_forward; DROP INDEX idx_credential_use_workspace; ALTER TABLE credential_use DROP COLUMN workspace_id;
+             UPDATE schema_info SET version = 32;",
+        )
+        .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'";
+        let use_column = "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'";
+        assert_eq!(n(&c, has), 0);
+        assert_eq!(n(&c, use_column), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, use_column), 1, "33 ran on the way to 34");
+        assert_eq!(n(&c, "SELECT count(*) FROM syslog_forward"), 0, "nothing is forwarded until a person turns it on");
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -4327,7 +4356,7 @@ mod upgrading_from_the_version_before {
         save_credential_of(&c, &LoginOwner::Workspace(w.clone()), &login("shared"), 1).unwrap();
         save_credential_of(&c, &LoginOwner::Project("p1".into()), &login("own"), 1).unwrap();
         c.execute_batch(
-            "DROP INDEX idx_credential_use_workspace; ALTER TABLE credential_use DROP COLUMN workspace_id; UPDATE schema_info SET version = 32;
+            "DROP TABLE syslog_forward; DROP INDEX idx_credential_use_workspace; ALTER TABLE credential_use DROP COLUMN workspace_id; UPDATE schema_info SET version = 32;
              INSERT INTO credential_use (credential_id, purpose, target, first_ms, last_ms, project_id) VALUES ('shared', 'Crawl', '192.0.2.1', 1, 1, 'p1');
              INSERT INTO credential_use (credential_id, purpose, target, first_ms, last_ms, project_id) VALUES ('own', 'Crawl', '192.0.2.2', 1, 1, 'p1');",
         )
@@ -4340,6 +4369,41 @@ mod upgrading_from_the_version_before {
         assert_eq!(list_credential_use(&c, "p1", None, 10).unwrap().len(), 2, "both stay in the project's log");
         migrate(&c).unwrap();
         assert_eq!(n(&c, "SELECT count(*) FROM credential_use WHERE workspace_id <> ''"), 1, "opened again: nothing changes");
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1, "and 34 ran after 33");
+    }
+
+    /// A database at schema 33 gains only the table of ledger forwarding;
+    /// the workspace of each use it already had is kept.
+    #[test]
+    fn a_schema_33_database_gains_only_the_forwarding_table() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch(
+            "DROP TABLE syslog_forward; UPDATE schema_info SET version = 33;
+             INSERT INTO credential_use (credential_id, purpose, target, first_ms, last_ms, project_id, workspace_id) VALUES ('shared', 'Crawl', '192.0.2.1', 1, 1, 'p1', 'w1');",
+        )
+        .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1);
+        assert_eq!(n(&c, "SELECT count(*) FROM credential_use WHERE workspace_id = 'w1'"), 1, "the use line keeps its workspace");
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 34);
+    }
+
+    /// A fresh database is made at 34 with both 33's and 34's shapes, and
+    /// the migrations are listed in order with 33 before 34.
+    #[test]
+    fn a_fresh_database_is_at_34_with_the_use_workspace_and_forwarding() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 34);
+        assert_eq!(n(&c, "SELECT count(*) FROM pragma_table_info('credential_use') WHERE name = 'workspace_id'"), 1);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'syslog_forward'"), 1);
+        let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
+        assert!(versions.windows(2).all(|w| w[0] < w[1]), "in order: {versions:?}");
+        assert_eq!(&versions[versions.len() - 2..], &[33, 34]);
+        assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
 
     /// A database at schema 22 gains the table of signed checkpoints and

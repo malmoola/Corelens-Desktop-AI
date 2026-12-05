@@ -84,6 +84,12 @@ regex = "1"
 # feature to turn on: the App Store edition is built without that plugin,
 # and an AI provider behind the Mac's proxy would then not be reached.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
+# Forwarding the ledger to the person's syslog server over TLS: the same
+# rustls and aws-lc-rs the rest of the workspace uses, and the system's
+# trusted certificates through the verifier reqwest already resolves.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+rustls-pki-types = "1"
 # A provider's API key is read from the clipboard here, in Rust, and the
 # clipboard cleared — so the key never passes through the page. Text only.
 arboard = { version = "3", default-features = false }
@@ -125,8 +131,9 @@ corelens-policy = { path = "../crates/corelens-policy" }
 # The fake device the AI tools are tested against.
 russh = "0.65"
 rand = "0.10"
-# For the test that the app's TLS stack has exactly one crypto provider.
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+# A local syslog server over TLS, with throwaway certificates made at test
+# time, so no private key is ever committed.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Arbitrary input for the IPC contract tests.
 proptest = "1"
 # Already resolved transitively through usvg (pdf.rs); pinned as a direct

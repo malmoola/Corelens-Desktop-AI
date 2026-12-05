@@ -399,6 +399,9 @@ fn main() {
             fit_to_screen(app);
             mcp::on_startup(app.handle());
             licence::watch(app.handle().clone());
+            // Off for every project until a person turns it on; the worker
+            // only looks.
+            mcp::forward::start(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -487,6 +490,8 @@ fn main() {
             mcp::audit_export_workspace,
             mcp::audit_records,
             mcp::audit_records_csv,
+            mcp::forward::forward_status,
+            mcp::forward::forward_set,
             applog::app_log_info,
             ai::ai_settings,
             ai::ai_setting_set,

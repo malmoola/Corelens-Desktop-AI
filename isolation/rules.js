@@ -37,6 +37,8 @@
     audit_export_workspace: ["workspaceId"],
     audit_records: ["scope", "id", "kind", "device", "fromMs", "toMs", "limit"],
     audit_records_csv: ["scope", "id", "kind", "device", "fromMs", "toMs"],
+    forward_status: [],
+    forward_set: ["enabled", "host", "port", "transport", "caPem"],
     app_log_info: [],
     ai_settings: [],
     ai_setting_set: ["key", "value"],
