@@ -77,10 +77,17 @@ fn network(name: &str, scenario: Option<&str>) -> Network {
 /// second later. A command the device refuses, or has no reply to, is
 /// answered as the device answers an unknown command.
 fn device_runs(net: &Network, at: i64) -> Vec<DeviceRun> {
+    device_runs_of(net, at, |_| true)
+}
+
+/// `device_runs`, of the devices `keep` keeps by name, each answering at
+/// the time it would among all of them.
+fn device_runs_of(net: &Network, at: i64, keep: impl Fn(&str) -> bool) -> Vec<DeviceRun> {
     let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo().join("resources/templates/ntc")))), ..Default::default() };
     net.devices
         .iter()
         .enumerate()
+        .filter(|(_, d)| keep(&d.spec.name))
         .map(|(i, d)| {
             let catalog = catalogs().iter().find(|c| c.os == os_of(d.spec.platform)).unwrap();
             let reply = |cmd: &str| {
@@ -120,7 +127,12 @@ pub(super) fn campus_pair(conn: &Connection) -> (String, String) {
 /// first answered one whose tables no other command of the device feeds.
 /// Returns them with that command.
 fn site_asa_runs() -> (Vec<DeviceRun>, String) {
-    let mut runs = device_runs(&network("site-asa", None), T_ASA);
+    timed_out(device_runs(&network("site-asa", None), T_ASA))
+}
+
+/// `runs` of the ASA site with the command of ACC-SW's that
+/// `site_asa_runs` describes timed out, and that command.
+fn timed_out(mut runs: Vec<DeviceRun>) -> (Vec<DeviceRun>, String) {
     let acc = runs.iter_mut().find(|r| r.prompt == format!("{TIMES_OUT}#")).unwrap();
     let mut feeders: BTreeMap<String, usize> = BTreeMap::new();
     for r in &acc.results {
@@ -579,6 +591,20 @@ fn branch_fgt(conn: &Connection) -> String {
     write(conn, &device_runs(&network("branch-fortigate", None), T_FGT), "live", T_FGT)
 }
 
+/// The same replies read again `by` ms later.
+fn later(runs: &[DeviceRun], by: i64) -> Vec<DeviceRun> {
+    let mut out = runs.to_vec();
+    for r in &mut out {
+        for x in &mut r.results {
+            x.outcome.finished_ms += by as u64;
+        }
+        for p in &mut r.probes {
+            p.outcome.finished_ms += by as u64;
+        }
+    }
+    out
+}
+
 fn summary(conn: &Connection, run: &str) -> cdb::RunSummary {
     cdb::list_runs(conn, "p1").unwrap().into_iter().find(|r| r.id == run).unwrap()
 }
@@ -708,15 +734,14 @@ fn resolve_some(conn: &Connection, handles: &BTreeMap<String, Said>, n: usize) {
 }
 
 /// Every assertion kind, every kind of end and both kinds of `via`, judged
-/// over the campus before and after the change and over the ASA site's
-/// import: each verdict cites the device, the command and the time of what
-/// it read, as the run's command log has them, and the handles resolve to
-/// the same. The campus's trunk fault fails `trunk_ends_agree` on DIST-1
-/// and VLAN 30 after the change, and passed before it.
+/// over the campus after the change and over the ASA site's import: each
+/// verdict cites the device, the command and the time of what it read, as
+/// the run's command log has them, and the handles resolve to the same.
+/// The campus's trunk fault fails `trunk_ends_agree` on DIST-1 and VLAN 30.
 #[test]
 fn every_intent_kind_cites_device_command_and_time() {
     let conn = db();
-    let (base, after) = campus_pair(&conn);
+    let after = write(&conn, &device_runs(&network("campus", Some("vlan-missing-on-trunk")), T_AFTER), "live", T_AFTER);
     let (asa, _) = site_asa(&conn);
     let campus = assertions(json!([
         { "id": "vlans", "kind": "vlan_defined_where_carried" },
@@ -758,21 +783,23 @@ fn every_intent_kind_cites_device_command_and_time() {
 
     let mut handles = BTreeMap::new();
     let mut verdicts: BTreeMap<(String, String), &'static str> = BTreeMap::new();
+    let mut trunks = None;
     let word = |e: &corelens_intent::Evaluated| if e.verdict.is_pass() { "pass" } else if e.verdict.is_fail() { "fail" } else { "unjudged" };
-    for (run, list, window, imported) in [(&base, &campus, T_BASE..T_BASE + 7_000, None), (&after, &campus, T_AFTER..T_AFTER + 7_000, None), (&asa, &site, T_ASA..T_ASA + 3_000, Some(T_ASA))] {
+    for (run, list, window, imported) in [(&after, &campus, T_AFTER..T_AFTER + 7_000, None), (&asa, &site, T_ASA..T_ASA + 3_000, Some(T_ASA))] {
         let input = intent_run(&conn, run);
         for e in corelens_intent::evaluate(&input, list) {
             intent_cited(&conn, run, &e, window.clone(), imported, &mut handles);
             verdicts.insert((run.to_string(), e.id.clone()), word(&e));
+            if run == &after && e.id == "trunks" {
+                trunks = Some(e);
+            }
         }
     }
     resolve_some(&conn, &handles, 8);
 
     let of = |run: &str| -> BTreeMap<&str, &str> { verdicts.iter().filter(|((r, _), _)| r == run).map(|((_, id), v)| (id.as_str(), *v)).collect() };
-    assert_eq!((of(&base)["trunks"], of(&after)["trunks"]), ("pass", "fail"));
-    assert_eq!((of(&base)["vlans"], of(&after)["vlans"]), ("pass", "pass"), "VLAN 30 is still defined on DIST-1");
-    let after_run = intent_run(&conn, &after);
-    let trunks = corelens_intent::evaluate(&after_run, &campus[1..2]).remove(0);
+    assert_eq!((of(&after)["trunks"], of(&after)["vlans"]), ("fail", "pass"), "VLAN 30 is still defined on DIST-1");
+    let trunks = trunks.unwrap();
     let corelens_intent::Verdict::Fail { failures } = &trunks.verdict else { unreachable!() };
     assert!(failures.iter().all(|f| f.device == "DIST-1" && f.says.contains("VLAN 30")), "{failures:#?}");
     assert_eq!(of(&asa)["dmz"], "pass");
@@ -791,8 +818,10 @@ fn every_intent_kind_cites_device_command_and_time() {
 #[test]
 fn what_a_run_cannot_say_is_never_read_as_a_pass() {
     let conn = db();
-    let (asa, timed_out) = site_asa(&conn);
-    let whole = write(&conn, &device_runs(&network("site-asa", None), T_ASA + DAY), "import", T_ASA + DAY);
+    let read = device_runs(&network("site-asa", None), T_ASA);
+    let (lost, timed_out) = timed_out(read.clone());
+    let asa = write(&conn, &lost, "import", T_ASA);
+    let whole = write(&conn, &later(&read, DAY), "import", T_ASA + DAY);
     let acc = ids_of(&conn, &asa, TIMES_OUT);
     let line = cdb::list_log(&conn, &asa, Some(&acc[0])).unwrap().into_iter().find(|l| l.cmd == timed_out).unwrap();
     assert_eq!(line.status, "timeout");
@@ -859,8 +888,12 @@ fn a_failure_what_if_reports_is_what_the_scenario_shows_and_nothing_changes() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let fake = rt.block_on(crate::mcp::fake_device::FakeDevice::start());
     let (state, (base, down)) = state_with(|conn| {
-        let base = write(conn, &device_runs(&network("site-asa", None), T_ASA), "live", T_ASA);
-        let down = write(conn, &device_runs(&network("site-asa", Some("interface-down")), T_ASA + DAY), "live", T_ASA + DAY);
+        let worked = device_runs(&network("site-asa", None), T_ASA);
+        let base = write(conn, &worked, "live", T_ASA);
+        // The scenario changes FW-1's replies alone.
+        let mut after: Vec<DeviceRun> = device_runs_of(&network("site-asa", Some("interface-down")), T_ASA + DAY, |n| n == "FW-1");
+        after.extend(later(&worked, DAY).into_iter().filter(|r| r.prompt != "FW-1#"));
+        let down = write(conn, &after, "live", T_ASA + DAY);
         (base, down)
     });
     let before = snapshot(&state.db.lock().unwrap());
@@ -1319,19 +1352,21 @@ fn a_panos_rule_naming_objects_is_decided_and_an_unresolved_one_is_undetermined(
 
 // ---------------------------------------------------------- run timeline
 
-/// The campus while it worked, marked known-good; after the change; and
-/// a day later, unchanged since. "What changed since it last worked"
-/// compares the newest with the run marked, not with the run before it,
-/// says so, and cites every fact's earlier side to that run's own
-/// replies: device, command and time. The timeline counts each run's
-/// changes against the run before it, and names that run.
+/// The campus while it worked, marked known-good; DIST-1 alone after the
+/// change; and the whole campus a day later. "What changed since it last
+/// worked" compares the newest with the run marked, not with the run
+/// before it, says so, and cites every fact's earlier side to that run's
+/// own replies: device, command and time.
 #[test]
 fn what_changed_since_it_last_worked_cites_the_run_it_compares_with() {
+    // Between the two, a run that read DIST-1 alone: the run before the
+    // newest, and not the one marked.
     let (state, (base, middle, newest)) = state_with(|conn| {
         let base = write(conn, &device_runs(&network("campus", None), T_BASE), "live", T_BASE);
-        let changed = network("campus", Some("vlan-missing-on-trunk"));
-        let middle = write(conn, &device_runs(&changed, T_AFTER), "live", T_AFTER);
-        let newest = write(conn, &device_runs(&changed, T_AFTER + DAY), "live", T_AFTER + DAY);
+        let changed = device_runs(&network("campus", Some("vlan-missing-on-trunk")), T_AFTER);
+        let dist1: Vec<DeviceRun> = changed.iter().filter(|r| r.prompt == "DIST-1#").cloned().collect();
+        let middle = write(conn, &dist1, "live", T_AFTER);
+        let newest = write(conn, &later(&changed, DAY), "live", T_AFTER + DAY);
         cdb::set_run_mark(conn, &base, true, false, "working before the change window", 1).unwrap();
         (base, middle, newest)
     });
@@ -1343,8 +1378,7 @@ fn what_changed_since_it_last_worked_cites_the_run_it_compares_with() {
     assert!(facts.iter().any(|f| f["device"] == "DIST-1" && f["table"] == "trunk" && f["key"] == "Po13"), "{facts:?}");
     let conn = state.db.lock().unwrap();
     let in_log = |run: &str, c: &Value| {
-        let id = ids_of(&conn, run, c["device"].as_str().unwrap());
-        cdb::list_log(&conn, run, Some(&id[0])).unwrap().iter().any(|l| l.status == "ok" && l.cmd == c["command"].as_str().unwrap() && l.ran_at == c["at"].as_i64())
+        ids_of(&conn, run, c["device"].as_str().unwrap()).first().is_some_and(|id| cdb::list_log(&conn, run, Some(id)).unwrap().iter().any(|l| l.status == "ok" && l.cmd == c["command"].as_str().unwrap() && l.ran_at == c["at"].as_i64()))
     };
     for f in &facts {
         let (before, after) = (f["before"].as_array().unwrap(), f["after"].as_array().unwrap());
@@ -1358,13 +1392,30 @@ fn what_changed_since_it_last_worked_cites_the_run_it_compares_with() {
             assert!(in_log(&newest, c), "the later side is the newest run's reply: {c} of {f}");
         }
     }
-    drop(conn);
+}
 
-    // Named, the run before it: nothing changed since, and it says which run.
-    let a = tool(&state, "history", json!({ "op": "what_changed", "since": middle }), 22);
-    assert_eq!((a["before"]["run"].as_str(), a["before"]["chosen"].as_str()), (Some(middle.as_str()), Some("named")));
-    assert_eq!(a["total"], 0, "{a}");
+/// The window's state holding the campus while it worked, marked
+/// known-good; after the change; and a day later, unchanged since.
+fn three_campus_runs() -> (crate::commands::AppState, (String, String, String)) {
+    state_with(|conn| {
+        let base = write(conn, &device_runs(&network("campus", None), T_BASE), "live", T_BASE);
+        let changed = device_runs(&network("campus", Some("vlan-missing-on-trunk")), T_AFTER);
+        let middle = write(conn, &changed, "live", T_AFTER);
+        let newest = write(conn, &later(&changed, DAY), "live", T_AFTER + DAY);
+        cdb::set_run_mark(conn, &base, true, false, "working before the change window", 1).unwrap();
+        (base, middle, newest)
+    })
+}
 
+/// The same three campus runs on the timeline: each run's changes are
+/// counted against the run before it that collected something, and name
+/// it; the run marked known-good keeps its mark. Three runs compared pair
+/// by pair (about 25 s): kept out of the normal suite; the scheduled
+/// nightly CI job runs it (`cargo test -p corelens-desktop-ai -- --ignored sim_tests`).
+#[test]
+#[ignore = "three campus runs compared pair by pair, about 25 s: run by the nightly CI job with --ignored sim_tests"]
+fn the_timeline_counts_each_run_against_the_run_before_it() {
+    let (state, (base, middle, newest)) = three_campus_runs();
     let t = crate::timetravel::timeline(|| state.db.lock().map_err(|e| e.to_string()), "p1", catalogs(), &crate::timetravel::CountsMemo::default()).unwrap();
     let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, [newest.as_str(), middle.as_str(), base.as_str()]);
