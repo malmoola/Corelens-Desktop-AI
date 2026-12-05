@@ -1532,6 +1532,49 @@ async fn an_as_built_summary_keeps_only_what_the_run_holds_and_is_labelled() {
     assert!(asbuilt::markdown(&a, "Example project", &secrets, Some((&other, true))).unwrap_err().contains("col-2"));
 }
 
+/// A summary of an investigation's incident is written from its facts by
+/// their handles; an invented handle, and an address its fact does not
+/// hold, are left out; and each version prints what is kept under the
+/// model's label, the customer's with device, command and time in place of
+/// the handle.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_incident_summary_keeps_only_what_the_investigation_holds_and_is_labelled() {
+    use crate::incident::{self, Audience};
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let secrets = crate::mcp::vault_secrets(&state);
+    let i = {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::investigations::seed_approved(&conn, "p1");
+        let row = crate::mcp::audit::Entry { at_ms: 1_756_000_000_000, project_id: Some("p1".into()), tool: "run_show_command".into(), device: "SW1".into(), command: "show vlan brief".into(), outcome: "ok".into(), result: "20   voice   active".into(), investigation_id: Some(crate::mcp::investigations::TEST_ID.into()), ..Default::default() };
+        crate::mcp::audit::record(&conn, &row).unwrap();
+        incident::build(&conn, "p1", crate::mcp::investigations::TEST_ID, &secrets, 1_756_000_100_000).unwrap()
+    };
+    let facts = incident::summary_facts(&i);
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    let h = &facts[0].0;
+    let kept = format!("SW1 was sent show vlan brief and answered [{h}].");
+    let answer = format!("{kept} SW1 answered from 10.9.9.9 [{h}]. The core is healthy [ev:incident/9/ffffffffffff].");
+    let fake = fake_provider("application/x-ndjson", vec![ollama_says(&answer)]).await;
+    on_local_ollama(&state, &fake.base);
+    let summary = incident::summarise(&state, "p1", &i).await.unwrap();
+    assert_eq!(summary.model, "Ollama qwen3");
+    assert_eq!(summary.sentences, std::slice::from_ref(&kept));
+    assert_eq!(summary.dropped, 2, "an invented handle, and an address its fact does not hold");
+    let row = model_calls(&state).pop().unwrap();
+    assert_eq!((row.arguments.as_str(), row.outcome.as_str()), ("incident_summary", "ok"));
+
+    let md = incident::markdown(&i, Audience::Customer, &secrets, Some((&summary, true))).unwrap();
+    let section = md.split("## Summary\n\n").nth(1).unwrap().split("\n## ").next().unwrap();
+    assert!(section.starts_with("*Written by Ollama qwen3; every sentence cites evidence; read before sending.*"), "{section}");
+    assert!(section.contains("- SW1 was sent show vlan brief and answered (SW1, `show vlan brief`, 2025-08-24 01:46:40 UTC)."), "{section}");
+    assert!(!md.contains("ev:") && !md.contains("10.9.9.9") && md.contains("A model wrote the Summary, and nothing else"), "{md}");
+    let eng = incident::markdown(&i, Audience::Engineer, &secrets, Some((&summary, true))).unwrap();
+    assert!(eng.contains(h.as_str()) && eng.contains("Written by Ollama qwen3"), "{eng}");
+    assert!(incident::markdown(&i, Audience::Customer, &secrets, Some((&summary, false))).is_err(), "unread, it goes nowhere");
+    let plain = incident::markdown(&i, Audience::Customer, &secrets, None).unwrap();
+    assert!(!plain.contains("## Summary") && plain.contains("No model wrote any of it."), "{plain}");
+}
+
 /// A summary of a run's as-built knows the run's own device names, drawn
 /// or not: a sentence that puts one device's fact under another device's
 /// name is left out, though the fact it cites holds its version.

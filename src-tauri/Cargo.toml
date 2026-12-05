@@ -23,6 +23,8 @@ corelens-topology = { path = "../crates/corelens-topology" }
 corelens-path = { path = "../crates/corelens-path" }
 corelens-intent = { path = "../crates/corelens-intent" }
 corelens-impact = { path = "../crates/corelens-impact" }
+# A firewall's policy translated for another vendor, for review only.
+corelens-policy = { path = "../crates/corelens-policy" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
 corelens-query = { path = "../crates/corelens-query" }
@@ -120,8 +122,6 @@ tempfile = "3"
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.
 corelens-sim = { path = "../crates/corelens-sim" }
-# A firewall's policy written for another vendor, held to the gate.
-corelens-policy = { path = "../crates/corelens-policy" }
 # The fake device the AI tools are tested against.
 russh = "0.65"
 rand = "0.10"

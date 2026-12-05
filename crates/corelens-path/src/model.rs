@@ -258,6 +258,9 @@ pub struct NatRule {
     pub in_zone_if: Option<String>,
     pub out_zone_if: Option<String>,
     pub service: Option<String>,
+    /// The section an ASA reads the rule in (1 manual, 2 object, 3 after
+    /// the object rules); each numbers its rules from 1.
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -269,6 +272,9 @@ pub struct FwPolicy {
     pub src_addr: Vec<String>,
     pub dst_addr: Vec<String>,
     pub services: Vec<String>,
+    /// The rule's own source ports, apart from its services (an FMC
+    /// rule's `sourcePorts`): empty is any.
+    pub src_services: Vec<String>,
     pub action: String,
     pub enabled: bool,
     /// Read from an FMC rather than the device.
@@ -359,11 +365,48 @@ pub struct Box_ {
     /// Where the firewall policy came from, when not the device's
     /// own CLI — `fmc` for an FTD whose rules its FMC gave.
     pub policy_from: Option<String>,
-    /// Object and group names → what they stand for, each item a
-    /// literal (`192.0.2.0/24`, `tcp/443`) or another object's name.
-    pub objects: BTreeMap<String, Vec<String>>,
-    /// Object name → the step whose reply defined it.
-    pub object_from: BTreeMap<String, String>,
+    /// Objects and groups, by what they stand for and name → what they
+    /// stand for, each item a literal (`192.0.2.0/24`, `tcp/443`) or
+    /// another object's name. An address and a service may share a name.
+    pub objects: BTreeMap<(ObjectClass, String), Vec<String>>,
+    /// Object → the step whose reply defined it.
+    pub object_from: BTreeMap<(ObjectClass, String), String>,
+}
+
+/// What a firewall object stands for. Vendors keep addresses and
+/// services in namespaces of their own, so one name may be both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectClass {
+    Address,
+    Service,
+}
+
+impl Box_ {
+    /// What the object of this class and name stands for, if defined.
+    pub fn object(&self, class: ObjectClass, name: &str) -> Option<&Vec<String>> {
+        self.objects.get(&(class, name.to_string()))
+    }
+}
+
+/// Whether an object row is an address or a service: by its `kind`
+/// (`service` or `service-group`, against `address` or `address-group`)
+/// where the reader gave one; else by the step that listed it (an ASA's
+/// `object service`, a FortiOS `service custom`); else by its columns, a
+/// row with a port or a protocol and no address being a service.
+pub fn object_class(r: &Row) -> ObjectClass {
+    if let Some(k) = opt(r, "kind") {
+        return if k.to_ascii_lowercase().starts_with("service") { ObjectClass::Service } else { ObjectClass::Address };
+    }
+    if r.command.contains("service") {
+        return ObjectClass::Service;
+    }
+    let address = ["host", "network", "range_start", "fqdn"].iter().any(|c| r.get(c).is_some());
+    let service = ["port_op", "port_start", "protocol"].iter().any(|c| r.get(c).is_some());
+    if service && !address {
+        ObjectClass::Service
+    } else {
+        ObjectClass::Address
+    }
 }
 
 /// Where a policy applies: inbound or outbound on an interface, or globally.
@@ -853,6 +896,7 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             in_zone_if: opt(r, "in_zone_if"),
             out_zone_if: opt(r, "out_zone_if"),
             service: opt(r, "service"),
+            section: r.extra.get("nat_section_number").and_then(|v| v.as_str()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
         });
     }
     for r in d.rows("fw_policy") {
@@ -864,6 +908,7 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
             src_addr: internet_service(r, "internet_service_src").unwrap_or_else(|| items(r, "src_addr")),
             dst_addr: internet_service(r, "internet_service").unwrap_or_else(|| items(r, "dst_addr")),
             services: items(r, "services"),
+            src_services: r.extra.get("source_ports").and_then(|v| v.as_str()).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
             action: opt(r, "action").unwrap_or_default(),
             enabled: enabled(r.get("enabled")),
             from_fmc: r.command.starts_with("fmc_"),
@@ -979,27 +1024,52 @@ fn read_route_table(d: &DeviceIn, table: &str, into: &mut Vec<RouteEntry>) {
 }
 
 
+/// A service row's protocol and destination port in the `proto/port` form.
+fn object_service(r: &Row) -> String {
+    let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
+    let (op, a, z) = (opt(r, "port_op"), opt(r, "port_start"), opt(r, "port_end"));
+    match (op.as_deref(), a, z) {
+        (Some("eq"), Some(a), _) | (None, Some(a), None) => format!("{proto}/{a}"),
+        (Some("range"), Some(a), Some(z)) => format!("{proto}/{a}-{z}"),
+        (Some("lt"), Some(a), _) => format!("{proto}/lt {a}"),
+        (Some("gt"), Some(a), _) => format!("{proto}/gt {a}"),
+        (None, None, None) => proto,
+        (op, a, _) => format!("{proto} {} {}", op.unwrap_or(""), a.unwrap_or_default()),
+    }
+}
+
+/// A service row's source-port condition, as the firewall matcher reads
+/// it after ` source `: an ASA template's operator and ports (`eq 514`,
+/// `range 1024 65535`), or PAN-OS's ports as written (`514`, `80,443`).
+fn object_source(r: &Row) -> Option<String> {
+    let extra = |k: &str| r.extra.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    if let (Some(op), Some(a)) = (extra("src_operator"), extra("src_port_start")) {
+        return Some(match extra("src_port_end") {
+            Some(z) => format!("{op} {a} {z}"),
+            None => format!("{op} {a}"),
+        });
+    }
+    extra("source_port").filter(|p| !p.eq_ignore_ascii_case("any"))
+}
+
 /// One object row as the literal it stands for: a host, a prefix, a range,
-/// a service in the `proto/port` form, or a member object's name.
+/// a service in the `proto/port` form (with ` source <ports>` after it
+/// where it names a source port), or a member object's name.
 fn object_item(r: &Row, service: bool) -> Option<String> {
     if let Some(m) = opt(r, "member") {
         return Some(m);
     }
     if service {
-        let (op, a, z) = (opt(r, "port_op"), opt(r, "port_start"), opt(r, "port_end"));
         // A service row that names neither a protocol nor a port says
-        // nothing it matches: never read as every service.
-        if opt(r, "protocol").is_none() && op.is_none() && a.is_none() {
+        // nothing it matches: never read as every service, whatever
+        // source port it names.
+        if opt(r, "protocol").is_none() && opt(r, "port_op").is_none() && opt(r, "port_start").is_none() {
             return None;
         }
-        let proto = opt(r, "protocol").unwrap_or_else(|| "ip".into()).to_ascii_lowercase();
-        return Some(match (op.as_deref(), a, z) {
-            (Some("eq"), Some(a), _) | (None, Some(a), None) => format!("{proto}/{a}"),
-            (Some("range"), Some(a), Some(z)) => format!("{proto}/{a}-{z}"),
-            (Some("lt"), Some(a), _) => format!("{proto}/lt {a}"),
-            (Some("gt"), Some(a), _) => format!("{proto}/gt {a}"),
-            (None, None, None) => proto,
-            (op, a, _) => format!("{proto} {} {}", op.unwrap_or(""), a.unwrap_or_default()),
+        let item = object_service(r);
+        return Some(match object_source(r) {
+            Some(src) => format!("{item} source {src}"),
+            None => item,
         });
     }
     if let Some(h) = opt(r, "host") {
@@ -1018,47 +1088,68 @@ fn object_item(r: &Row, service: bool) -> Option<String> {
     None
 }
 
-/// Object and group definitions, by name. A service object is told
-/// apart by its `kind` (`service` or `service-group`, against `address`
-/// or `address-group`) where the reader gave one, and otherwise by the
-/// command that listed it.
+/// Object and group definitions, by class (`object_class`) and name.
+///
+/// PAN-OS defines objects in `shared` and in each virtual system, and a
+/// virtual system's object of a name overrides the shared one for that
+/// system's rules alone. The rows say where each object was defined
+/// (`scope`) but not which virtual system a rule is in, so a name defined
+/// differently in two scopes is held with no definition: it stays as
+/// written and decides nothing, never the union of both.
 fn read_objects(d: &DeviceIn, b: &mut Box_) {
+    let mut scoped: BTreeMap<(ObjectClass, String), BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for r in d.rows("fw_object") {
         let Some(name) = opt(r, "name") else { continue };
-        b.object_from.entry(name.clone()).or_insert_with(|| r.command.clone());
+        let class = object_class(r);
+        let key = (class, name);
+        let scope = opt(r, "scope").or_else(|| r.extra.get("scope").and_then(|v| v.as_str()).map(|v| v.trim().to_string())).unwrap_or_default();
+        b.object_from.entry(key.clone()).or_insert_with(|| r.command.clone());
+        let items = scoped.entry(key).or_default().entry(scope).or_default();
         // A FortiOS or PAN-OS group lists its members in one row.
-        let members = items(r, "member");
-        if members.len() > 1 {
-            b.objects.entry(name).or_default().extend(members);
-            continue;
+        if let Some(m) = items_of_row(r) {
+            items.extend(m);
         }
-        let service = match opt(r, "kind").map(|k| k.to_ascii_lowercase()) {
-            Some(k) => k.starts_with("service"),
-            None => r.command.contains("service"),
-        };
-        if let Some(item) = object_item(r, service) {
-            b.objects.entry(name).or_default().push(item);
-        } else {
-            b.objects.entry(name).or_default();
+    }
+    let set = |v: &Vec<String>| v.iter().cloned().collect::<BTreeSet<String>>();
+    for (key, scopes) in scoped {
+        let mut defs = scopes.into_values();
+        let first = defs.next().unwrap_or_default();
+        let one = defs.all(|d| set(&d) == set(&first));
+        let items = b.objects.entry(key).or_default();
+        if one {
+            items.extend(first);
         }
     }
 }
 
-/// A list with every object name it can resolve replaced by what it stands
-/// for; a name it cannot resolve is left as written, and decided downstream
-/// as unknown.
-fn expand(items: &[String], objects: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-    expand_noting(items, objects, &mut BTreeSet::new())
+/// What one object row holds: a group's members, or the one address or
+/// service it is; `None` where it holds neither.
+fn items_of_row(r: &Row) -> Option<Vec<String>> {
+    let members = items(r, "member");
+    if members.len() > 1 {
+        return Some(members);
+    }
+    object_item(r, object_class(r) == ObjectClass::Service).map(|i| vec![i])
 }
 
-/// `expand`, noting in `used` each object name it resolved.
-fn expand_noting(items: &[String], objects: &BTreeMap<String, Vec<String>>, used: &mut BTreeSet<String>) -> Vec<String> {
-    fn go(item: &str, objects: &BTreeMap<String, Vec<String>>, depth: usize, out: &mut Vec<String>, used: &mut BTreeSet<String>) {
-        match objects.get(item) {
+type Objects = BTreeMap<(ObjectClass, String), Vec<String>>;
+
+/// A list with every object name of `class` it can resolve replaced by
+/// what it stands for (a group's members are of its class); a name it
+/// cannot resolve is left as written, and decided downstream as unknown.
+fn expand(items: &[String], class: ObjectClass, objects: &Objects) -> Vec<String> {
+    expand_noting(items, class, objects, &mut BTreeSet::new())
+}
+
+/// `expand`, noting in `used` each object it resolved.
+fn expand_noting(items: &[String], class: ObjectClass, objects: &Objects, used: &mut BTreeSet<(ObjectClass, String)>) -> Vec<String> {
+    fn go(item: &str, class: ObjectClass, objects: &Objects, depth: usize, out: &mut Vec<String>, used: &mut BTreeSet<(ObjectClass, String)>) {
+        let key = (class, item.to_string());
+        match objects.get(&key) {
             Some(members) if depth < 8 && !members.is_empty() => {
-                used.insert(item.to_string());
+                used.insert(key);
                 for m in members {
-                    go(m, objects, depth + 1, out, used);
+                    go(m, class, objects, depth + 1, out, used);
                 }
             }
             _ => {
@@ -1070,7 +1161,25 @@ fn expand_noting(items: &[String], objects: &BTreeMap<String, Vec<String>>, used
     }
     let mut out = Vec::new();
     for i in items {
-        go(i, objects, 0, &mut out, used);
+        // An ASA line's own source port (`WEB-PORTS source eq 5000`) is
+        // kept apart from the name, and goes with each item it stands for.
+        let (name, source) = match class {
+            ObjectClass::Service => crate::firewall::split_source(i),
+            _ => (i.as_str(), None),
+        };
+        match source {
+            Some(src) => {
+                let mut each = Vec::new();
+                go(name, class, objects, 0, &mut each, used);
+                for e in each {
+                    let item = format!("{e} source {src}");
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+            }
+            None => go(i, class, objects, 0, &mut out, used),
+        }
     }
     out
 }
@@ -1082,11 +1191,12 @@ fn expand_policies(b: &mut Box_) {
     let objects = b.objects.clone();
     for p in &mut b.fw {
         let mut used = BTreeSet::new();
-        p.src_addr = expand_noting(&p.src_addr, &objects, &mut used);
-        p.dst_addr = expand_noting(&p.dst_addr, &objects, &mut used);
-        p.services = expand_noting(&p.services, &objects, &mut used);
-        for name in &used {
-            if let Some(c) = b.object_from.get(name).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
+        p.src_addr = expand_noting(&p.src_addr, ObjectClass::Address, &objects, &mut used);
+        p.dst_addr = expand_noting(&p.dst_addr, ObjectClass::Address, &objects, &mut used);
+        p.services = expand_noting(&p.services, ObjectClass::Service, &objects, &mut used);
+        p.src_services = expand_noting(&p.src_services, ObjectClass::Service, &objects, &mut used);
+        for key in &used {
+            if let Some(c) = b.object_from.get(key).filter(|c| *c != &p.command && !p.object_commands.contains(c)) {
                 p.object_commands.push(c.clone());
             }
         }
@@ -1094,7 +1204,7 @@ fn expand_policies(b: &mut Box_) {
     for n in &mut b.nat {
         for f in [&mut n.orig_src, &mut n.orig_dst, &mut n.trans_src, &mut n.trans_dst] {
             if let Some(v) = f.clone() {
-                let e = expand(std::slice::from_ref(&v), &objects);
+                let e = expand(std::slice::from_ref(&v), ObjectClass::Address, &objects);
                 if e.len() == 1 {
                     *f = Some(e[0].clone());
                 }
@@ -1157,6 +1267,113 @@ mod tests {
         read_routes(&d, &mut b);
         assert_eq!(b.routes[0].net.to_string(), "0.0.0.0/0");
         assert_eq!(b.routes[1].next_hops, vec![NextHop { ip: None, iface: Some("Ethernet0".into()), vrf: None }]);
+    }
+
+    /// An address and a service may share a name: PAN-OS and FortiOS
+    /// keep them apart, and so must the model. Told apart by `kind` where
+    /// the reader gave one, else by the step that listed the object.
+    #[test]
+    fn an_address_and_a_service_of_one_name_stay_apart() {
+        let row = |command: &str, cols: &[(&str, &str)]| Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
+        let device = |objects: Vec<Row>, name: &str| DeviceIn {
+            device_id: "fw".into(),
+            tables: [
+                ("fw_policy".to_string(), vec![row("policy", &[("name", "r1"), ("src_addr", "any"), ("dst_addr", name), ("services", name), ("action", "allow")])]),
+                ("fw_object".to_string(), objects),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        // With the kind the reader gave.
+        let b = Box_::of_device(&device(
+            vec![
+                row("show_config_running", &[("name", "WEB"), ("kind", "address"), ("host", "192.0.2.10")]),
+                row("show_config_running", &[("name", "WEB"), ("kind", "service"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8080")]),
+            ],
+            "WEB",
+        ));
+        assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.10".to_string()], vec!["tcp/8080".to_string()]));
+        assert_eq!(b.fw[0].object_commands, vec!["show_config_running".to_string()]);
+        // Without one, by the step: an ASA lists its network and service objects apart.
+        let b = Box_::of_device(&device(
+            vec![
+                row("show_running_config_object_network", &[("name", "APP"), ("host", "192.0.2.20")]),
+                row("show_running_config_object_service", &[("name", "APP"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8443")]),
+            ],
+            "APP",
+        ));
+        assert_eq!((b.fw[0].dst_addr.clone(), b.fw[0].services.clone()), (vec!["192.0.2.20".to_string()], vec!["tcp/8443".to_string()]));
+        assert_eq!(b.fw[0].object_commands, vec!["show_running_config_object_network".to_string(), "show_running_config_object_service".to_string()]);
+    }
+
+    /// PAN-OS keeps an object of one name in `shared` and in each virtual
+    /// system apart: the virtual system's overrides the shared one for its
+    /// own rules. The rows do not say which virtual system a rule is in,
+    /// so a name defined differently in two places is not resolved to the
+    /// union of both: it is left as written, which decides nothing.
+    #[test]
+    fn a_pan_os_object_of_one_name_in_two_scopes_is_not_merged() {
+        let row = |cols: &[(&str, &str)], scope: &str| Row {
+            command: "show_config_running".into(),
+            columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            extra: [("scope".to_string(), serde_json::Value::String(scope.to_string()))].into_iter().collect(),
+            at: None,
+        };
+        let device = |objects: Vec<Row>| DeviceIn {
+            device_id: "pa".into(),
+            tables: [
+                ("fw_policy".to_string(), vec![Row { command: "policy".into(), columns: [("name", "r1"), ("src_addr", "any"), ("dst_addr", "WEB"), ("services", "tcp/443"), ("action", "allow")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None }]),
+                ("fw_object".to_string(), objects),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let shared = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.1.10")], "shared");
+        let vsys1 = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.9.9")], "vsys1");
+        let vsys2 = row(&[("name", "WEB"), ("kind", "address"), ("host", "10.0.8.8")], "vsys2");
+        for objects in [vec![shared.clone(), vsys1.clone()], vec![vsys1.clone(), vsys2]] {
+            let b = Box_::of_device(&device(objects.clone()));
+            assert!(!b.fw[0].dst_addr.iter().any(|a| a == "10.0.1.10" || a == "10.0.8.8"), "{:?} from {objects:#?}", b.fw[0].dst_addr);
+            assert_eq!(b.fw[0].dst_addr, vec!["WEB".to_string()]);
+        }
+        // Defined once, or the same in every scope: resolved.
+        let b = Box_::of_device(&device(vec![vsys1.clone()]));
+        assert_eq!(b.fw[0].dst_addr, vec!["10.0.9.9".to_string()]);
+        let mut again = vsys1.clone();
+        again.extra.insert("scope".into(), serde_json::Value::String("shared".into()));
+        let b = Box_::of_device(&device(vec![again, vsys1]));
+        assert_eq!(b.fw[0].dst_addr, vec!["10.0.9.9".to_string()]);
+    }
+
+    /// A service object's source port is part of what it stands for:
+    /// PAN-OS writes it beside the destination port, an ASA's template as
+    /// its own operator and ports.
+    #[test]
+    fn a_service_object_keeps_its_source_port() {
+        let row = |command: &str, cols: &[(&str, &str)], extra: &[(&str, &str)]| Row {
+            command: command.into(),
+            columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            extra: extra.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect(),
+            at: None,
+        };
+        let d = DeviceIn {
+            device_id: "fw".into(),
+            tables: [
+                ("fw_policy".to_string(), vec![row("policy", &[("name", "r1"), ("services", "SYSLOG-TLS, NTP-PINNED, HIGH-TO-WEB"), ("action", "allow")], &[])]),
+                (
+                    "fw_object".to_string(),
+                    vec![
+                        row("show_config_running", &[("name", "SYSLOG-TLS"), ("kind", "service"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "6514")], &[("source_port", "514")]),
+                        row("show_running_config_object_service", &[("name", "NTP-PINNED"), ("protocol", "udp"), ("port_op", "eq"), ("port_start", "123")], &[("src_operator", "eq"), ("src_port_start", "123")]),
+                        row("show_running_config_object_service", &[("name", "HIGH-TO-WEB"), ("protocol", "tcp")], &[("src_operator", "range"), ("src_port_start", "1024"), ("src_port_end", "65535")]),
+                    ],
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let b = Box_::of_device(&d);
+        assert_eq!(b.fw[0].services, vec!["tcp/6514 source 514".to_string(), "udp/123 source eq 123".to_string(), "tcp source range 1024 65535".to_string()]);
     }
 
     #[test]

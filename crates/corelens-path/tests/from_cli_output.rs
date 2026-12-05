@@ -254,6 +254,181 @@ fn an_ftd_is_decided_by_its_fmc_rules_not_its_compiled_list() {
     assert!(matches!(&f.paths[0].ending, Ending::Denied { policy: Some(p), .. } if p == "default action (2)"), "{:?}", f.paths[0].ending);
 }
 
+/// The ASA of `asa()` as an FTD whose FMC gave its rules, zones and
+/// objects, its own compiled list bound globally beside them.
+fn ftd_with(rules: &[serde_json::Value], objects: Vec<serde_json::Value>) -> Vec<DeviceIn> {
+    use corelens_collect::api::fmc;
+    use serde_json::json;
+    let mut devices = asa();
+    let t = &mut devices[0].tables;
+    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", "access-list CSM_FW_ACL_ extended permit ip any any\n"));
+    t.insert("fw_binding".into(), asa_rows("show_running_config_access_group", "reader:asa_access_group", "fw_binding", "access-group CSM_FW_ACL_ global\n"));
+    let fmc_rows = |id: &str, table: &str, rows: Vec<serde_json::Value>| -> Vec<Row> {
+        normalise_all(&[table.to_string()], &rows).into_iter().map(|n| Row { command: id.into(), columns: n.columns, extra: n.extra, at: None }).collect()
+    };
+    let mut policy = t.remove("fw_policy").unwrap();
+    policy.extend(fmc_rows("fmc_access_rules", "fw_policy", fmc::policy_rows(rules, Some("BLOCK"))));
+    t.insert("fw_policy".into(), policy);
+    t.get_mut("fw_zone").unwrap().extend(fmc_rows("fmc_interfaces", "fw_zone", fmc::zone_rows(&[
+        json!({"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}}),
+        json!({"name": "GigabitEthernet0/1", "ifname": "inside", "securityZone": {"name": "INSIDE"}}),
+    ])));
+    // The FMC's objects take the place of the CLI's.
+    t.insert("fw_object".into(), fmc_rows("fmc_objects", "fw_object", objects));
+    devices
+}
+
+/// An FMC port object is a service: a rule naming a group of them allows
+/// a port inside one's range and leaves the rest to the default action.
+/// Read as an address, the range was nothing and the rule could not be
+/// matched at all. FMC shapes from Cisco's API documentation.
+#[test]
+fn an_ftd_s_port_objects_are_services_with_their_ranges() {
+    use corelens_collect::api::fmc;
+    use corelens_path::firewall::Verdict;
+    use serde_json::json;
+    let rule = json!({"name": "web-in", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 1},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]}, "destinationPorts": {"objects": [{"name": "WEB-PORTS", "type": "PortObjectGroup"}]}});
+    let objects = fmc::object_rows(
+        &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
+        &[],
+        &[json!({"name": "TLS-443", "protocol": "6", "port": "443"}), json!({"name": "WEB-ALT", "protocol": "6", "port": "8443-8445"})],
+        &[json!({"name": "WEB-PORTS", "objects": [{"name": "TLS-443"}, {"name": "WEB-ALT"}]})],
+    );
+    let devices = ftd_with(&[rule], objects);
+    let decide = |port: u16| corelens_path::trace_run(&devices, &tcp("203.0.113.99", "203.0.113.20", port)).forward.paths[0].hops[0].firewall.clone().unwrap();
+    for port in [443, 8443, 8444, 8445] {
+        let fw = decide(port);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Allow, Some("web-in (1)")), "tcp/{port}: {}", fw.reason);
+    }
+    for port in [8442, 8446, 22] {
+        let fw = decide(port);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (Verdict::Deny, Some("default action (2)")), "tcp/{port}: {}", fw.reason);
+    }
+}
+
+/// A flow with its source port.
+fn from_port(protocol: &str, from: &str, to: &str, source_port: Option<u16>, port: u16) -> Request {
+    Request { from: from.into(), to: to.into(), protocol: Some(protocol.into()), port: Some(port), source_port, ..Default::default() }
+}
+
+/// A service's source port is matched where the rule has one: an ASA's
+/// service object and its access list's own `source eq`, and an FMC
+/// rule's source ports. A flow from another source port does not match
+/// and goes on to the next rule; a flow whose source port was not given
+/// cannot be decided by such a rule.
+#[test]
+fn a_rule_s_source_port_is_matched() {
+    use corelens_collect::api::fmc;
+    use corelens_path::firewall::Verdict;
+    use serde_json::json;
+    let mut devices = asa();
+    let acl = "access-list outside_in extended permit object SYSLOG-FROM-514 any object WEB-01
+access-list outside_in extended permit tcp any eq 5000 object WEB-01 eq 9000
+access-list outside_in extended deny ip any any
+";
+    let t = &mut devices[0].tables;
+    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
+    t.get_mut("fw_object").unwrap().extend(asa_rows("show_running_config_object_service", "textfsm:cisco_asa_show_running-config_object_service", "fw_object", "object service SYSLOG-FROM-514\n service udp source eq 514 destination eq 514\n"));
+    let decide = |devices: &[DeviceIn], r: Request| corelens_path::trace_run(devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let cases = [
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514), Verdict::Allow, "outside_in (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514), Verdict::Deny, "outside_in (3)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 514), Verdict::Undetermined, "outside_in (1)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000), Verdict::Allow, "outside_in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000), Verdict::Deny, "outside_in (3)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(&devices, r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "{what}: {}", fw.reason);
+    }
+
+    // An FTD: the FMC rule's source ports, a literal and a port object.
+    let rule = json!({"name": "syslog-in", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 1},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
+        "sourcePorts": {"objects": [{"name": "SYSLOG-ALT"}], "literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]},
+        "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "514", "protocol": "17"}]}});
+    let objects = fmc::object_rows(&[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})], &[], &[json!({"name": "SYSLOG-ALT", "protocol": "17", "port": "1514"})], &[]);
+    let devices = ftd_with(&[rule], objects);
+    let cases = [
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(514), 514), Verdict::Allow, "syslog-in (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(1514), 514), Verdict::Allow, "syslog-in (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(40000), 514), Verdict::Deny, "default action (2)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 514), Verdict::Undetermined, "syslog-in (1)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(&devices, r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "FTD {what}: {}", fw.reason);
+    }
+}
+
+/// An FMC rule's source ports name their protocol: a flow of another
+/// protocol cannot match them, whether or not its source port was given,
+/// and goes on to the next rule. A flow of their protocol whose source
+/// port was not given still cannot be decided by them.
+#[test]
+fn an_ftd_rule_s_source_ports_of_another_protocol_do_not_stop_a_flow() {
+    use corelens_collect::api::fmc;
+    use corelens_path::firewall::Verdict;
+    use serde_json::json;
+    let dns = json!({"name": "dns-replies", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 1},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "sourcePorts": {"literals": [{"type": "PortLiteral", "port": "53", "protocol": "17"}]}});
+    let web = json!({"name": "web-in", "action": "ALLOW", "enabled": true, "metadata": {"ruleIndex": 2},
+        "sourceZones": {"objects": [{"name": "OUTSIDE"}]}, "destinationZones": {"objects": [{"name": "INSIDE"}]},
+        "destinationNetworks": {"objects": [{"name": "WEB-01"}]},
+        "destinationPorts": {"literals": [{"type": "PortLiteral", "port": "443", "protocol": "6"}]}});
+    let objects = fmc::object_rows(&[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})], &[], &[], &[]);
+    let devices = ftd_with(&[dns, web], objects);
+    let decide = |r: Request| corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let cases = [
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", None, 443), Verdict::Allow, "web-in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 443), Verdict::Allow, "web-in (2)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", Some(53), 5353), Verdict::Allow, "dns-replies (1)"),
+        (from_port("udp", "203.0.113.99", "203.0.113.20", None, 5353), Verdict::Undetermined, "dns-replies (1)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "FTD {what}: {}", fw.reason);
+        if fw.verdict == Verdict::Undetermined {
+            assert!(fw.reason.contains("source port was not given"), "{}", fw.reason);
+        }
+    }
+}
+
+/// An ASA access-list line with a source port and a destination port
+/// group: the group is read from the collected tables and the source port
+/// matched beside it.
+#[test]
+fn an_asa_line_s_source_port_beside_a_port_group_is_matched() {
+    use corelens_path::firewall::Verdict;
+    let mut devices = asa();
+    let acl = "access-list outside_in extended permit tcp any eq 5000 any object-group APP-PORTS
+access-list outside_in extended deny ip any any
+";
+    let t = &mut devices[0].tables;
+    t.insert("fw_policy".into(), asa_rows("show_running_config_access_list", "reader:asa_access_list", "fw_policy", acl));
+    t.get_mut("fw_object").unwrap().extend(asa_rows("show_running_config_object_group_service", "textfsm:cisco_asa_show_running-config_object-group_service", "fw_object", "object-group service APP-PORTS tcp\n port-object eq 9000\n"));
+    let decide = |r: Request| corelens_path::trace_run(&devices, &r).forward.paths[0].hops[0].firewall.clone().unwrap();
+    let cases = [
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9000), Verdict::Allow, "outside_in (1)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(40000), 9000), Verdict::Deny, "outside_in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", Some(5000), 9001), Verdict::Deny, "outside_in (2)"),
+        (from_port("tcp", "203.0.113.99", "203.0.113.20", None, 9000), Verdict::Undetermined, "outside_in (1)"),
+    ];
+    for (r, verdict, policy) in cases {
+        let what = format!("{:?}/{:?}->{:?}", r.protocol, r.source_port, r.port);
+        let fw = decide(r);
+        assert_eq!((fw.verdict, fw.policy.as_deref()), (verdict, Some(policy)), "{what}: {}", fw.reason);
+        assert!(!fw.reason.contains("not in the collected tables"), "{what}: {}", fw.reason);
+    }
+}
+
 // ------------------------------------------------------------------ IPv6
 
 const V6_CODES: &str = "Codes: C - Connected, L - Local, S - Static, U - Per-user Static route
