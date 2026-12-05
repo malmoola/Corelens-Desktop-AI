@@ -35,12 +35,13 @@ impl Map {
         Map { interfaces: pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
     }
 
-    fn get(&self, zone: &str) -> Option<&String> {
+    /// The target interface a source zone or interface becomes.
+    pub fn get(&self, zone: &str) -> Option<&String> {
         self.interfaces.get(zone).or_else(|| self.interfaces.iter().find(|(k, _)| k.eq_ignore_ascii_case(zone)).map(|(_, v)| v))
     }
 
     /// The target interfaces, once each, in the map's order.
-    fn targets(&self) -> Vec<String> {
+    pub fn targets(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for v in self.interfaces.values() {
             if !out.contains(v) {

@@ -23,9 +23,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The vendors whose policy is read. PAN-OS rules are read now; their
-/// address and service objects arrive with the PAN-OS object reader, and
-/// until then a rule naming one lists it as unresolved.
+/// The vendors whose policy is read. A PAN-OS run that did not read the
+/// running configuration has no address or service objects, and a rule
+/// naming one then lists it as unresolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Vendor {
@@ -70,7 +70,7 @@ impl Vendor {
 /// command as sent and its line in the command log, when its reply
 /// arrived, and the row's hash. With the run's id these make the row's
 /// evidence handle ([`Cite::handle`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cite {
     /// The device's id in the run.
@@ -926,6 +926,9 @@ impl PolicySet {
                 NatKind::Other(ty.clone())
             };
             let addr = |v: Option<String>| v.map(|v| self.addr_ref(&v, b));
+            // Translated to the egress interface's address: the interface's
+            // name, which no address object defines.
+            let trans_src = if kind == NatKind::Interface { None } else { trans_src };
             let name = extra_word(r, "name").or_else(|| col(r, "seq"));
             let (real_if, mapped_if) = match kind {
                 // A VIP's interface is where the mapped address arrives.
@@ -1036,6 +1039,17 @@ impl PolicySet {
 /// An ASA NAT rule's section, number, and real and mapped interfaces.
 type AsaNatKey = (Option<String>, Option<String>, Option<String>, Option<String>);
 
+/// Whether an object row defines a service or an address: by its `kind`
+/// (`service` or `service-group`, against `address` or `address-group`)
+/// where the reader gave one, as the PAN-OS reader does for every object
+/// of its one `show config running`; otherwise by the command that listed
+/// it, as the ASA's and FortiOS's object commands name what they list.
+/// The path model decides it, so both read an object as the same kind.
+#[cfg(test)]
+fn object_kind(r: &Row) -> ObjectKind {
+    ObjectKind::of(object_class(r))
+}
+
 /// FortiOS internet-service entries used in place of addresses.
 fn internet_service(r: &Row, field: &str) -> Option<Vec<String>> {
     let on = r.extra.get(field).and_then(Value::as_str).map(|v| v.trim().eq_ignore_ascii_case("enable")).unwrap_or(false);
@@ -1132,6 +1146,22 @@ mod tests {
         assert_eq!(literal_svc("ip"), Some(Svc::Any));
         assert!(matches!(literal_svc("443"), Some(Svc::Other { .. })));
         assert_eq!(dotted("10.50.0.0/16"), Some(("10.50.0.0".into(), "255.255.0.0".into())));
+    }
+
+    /// A PAN-OS object row comes from `show config running`, whose name
+    /// says nothing of services: its `kind` says which it is.
+    #[test]
+    fn an_object_s_kind_decides_before_its_command() {
+        let pan = |kind: &str| row("show_config_running", &[("name", "X"), ("kind", kind)], Value::Null);
+        assert_eq!(object_kind(&pan("service")), ObjectKind::Service);
+        assert_eq!(object_kind(&pan("service-group")), ObjectKind::Service);
+        assert_eq!(object_kind(&pan("address")), ObjectKind::Address);
+        assert_eq!(object_kind(&pan("address-group")), ObjectKind::Address);
+        // A row with no kind: the command that listed it.
+        assert_eq!(object_kind(&row("show_running_config_object_service", &[("name", "X")], Value::Null)), ObjectKind::Service);
+        assert_eq!(object_kind(&row("show_running_config_object_network", &[("name", "X")], Value::Null)), ObjectKind::Address);
+        // A kind wins over a command that happens to say service.
+        assert_eq!(object_kind(&row("show_service_objects", &[("name", "X"), ("kind", "address")], Value::Null)), ObjectKind::Address);
     }
 
     /// A group whose member the tables do not define: the rest resolves,

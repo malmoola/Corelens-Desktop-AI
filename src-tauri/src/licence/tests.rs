@@ -720,6 +720,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("intent.rs", include_str!("../intent.rs")),
         ("whatif.rs", include_str!("../whatif.rs")),
         ("incident.rs", include_str!("../incident.rs")),
+        ("migrate.rs", include_str!("../migrate.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -840,6 +841,11 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         // An investigation's incident report is written from what is kept.
         ("incident.rs", "pub fn incident_report("),
         ("incident.rs", "pub(crate) fn report_tool("),
+        // A translation reads what a run already holds, and writes only
+        // text for the engineer to review: nothing is sent to a device.
+        ("migrate.rs", "pub fn migrate_sources("),
+        ("migrate.rs", "pub fn migrate_translate("),
+        ("migrate.rs", "pub(crate) fn report_tool("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else { panic!("{file}: {head} not found") };

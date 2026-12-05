@@ -231,6 +231,8 @@
     run_timeline: ["projectId"],
     whatif_failure: ["projectId", "runId", "downDevices", "downLinks", "flows"],
     whatif_change: ["projectId", "runId", "device", "lines", "flows"],
+    migrate_sources: ["projectId", "runId"],
+    migrate_translate: ["projectId", "runId", "device", "target", "map"],
     asbuilt_data: ["runId"],
     intent_evaluate: ["projectId", "runId", "assertions", "against"],
     intent_drafts: ["projectId"],

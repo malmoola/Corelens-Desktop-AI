@@ -17,6 +17,7 @@ import { watchCollectionRuns } from '../lib/collectionRun';
 import { CollectionRunDiff } from './CollectionRunDiff';
 import { IntentPanel } from './IntentPanel';
 import { WhatIfPanel } from './WhatIfPanel';
+import { MigrateSection } from './MigrateDialog';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
 import { SavedCredentialSelect } from './CredentialPicker';
@@ -288,6 +289,7 @@ export function CollectionPanel() {
       </section>
       <IntentPanel runs={runs} />
       <WhatIfPanel runs={runs} />
+      <MigrateSection runs={runs} />
       {detail && (
         <>
           <section data-region="collect-devices">

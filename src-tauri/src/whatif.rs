@@ -451,7 +451,7 @@ fn put_strings(v: &mut Value, it: &mut impl Iterator<Item = String>) {
 
 /// The part's strings made safe together, or the line that says it was
 /// withheld, naming it by `label` made safe or else by `fallback`.
-fn clean(parts: &mut [Value], label: &str, fallback: &str, secrets: &redact::Secrets) -> Option<String> {
+pub(crate) fn clean(parts: &mut [Value], label: &str, fallback: &str, secrets: &redact::Secrets) -> Option<String> {
     let mut texts = Vec::new();
     for p in parts.iter() {
         strings_of(p, &mut texts);

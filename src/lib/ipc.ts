@@ -1734,6 +1734,85 @@ export type WhatIfHop = {
   firewall?: { verdict: 'allow' | 'deny' | 'undetermined'; policy: string | null; action: string | null; reason: string };
   cites: WhatIfCite[];
 };
+/** A firewall of a run whose policy can be translated. */
+export interface MigrateSource {
+  device: string;
+  name: string;
+  vendor: string;
+  os: string | null;
+  /** The zones (or interfaces) its rules and NAT name. */
+  zones: string[];
+  rules: number;
+  /** `asa`, `fortios`. */
+  targets: string[];
+}
+/** A row a migration item rests on, by its evidence handle. */
+export interface MigrationCite {
+  handle: string;
+  device: string;
+  table: string;
+  command: string;
+  at: number | null;
+  when: string | null;
+}
+export interface MigrationGap {
+  subject: string;
+  code: string;
+  reason: string;
+  cites: MigrationCite[];
+}
+export interface MigrationFlow {
+  from: string;
+  to: string;
+  src: string;
+  dst: string;
+  protocol: number;
+  port: number | null;
+}
+export interface MigrationDecision {
+  verdict: 'allow' | 'deny' | 'undetermined';
+  rule: string | null;
+  reason: string;
+}
+/** The comparison of a translation with its source, in Corelens's model only. */
+export interface MigrationEquivalence {
+  statement: string;
+  cap: number;
+  compared: number;
+  capped: boolean;
+  notAllCompared: string[];
+  notSampled: string[];
+  equal: number;
+  differences: { flow: MigrationFlow; source: MigrationDecision; target: MigrationDecision; sourceRule: string | null; cites: MigrationCite[] }[];
+  byRule: { rule: string | null; flows: MigrationFlow[]; cites: MigrationCite[] }[];
+  undetermined: number;
+  unjudged: { flow: MigrationFlow; source: MigrationDecision; target: MigrationDecision }[];
+  shadowed: { rule: string; kind: 'shadowed' | 'redundant'; by: string[]; reason: string; cites: MigrationCite[] }[];
+  nat: { subject: string; outcome: 'carried' | 'model_only' | 'not_carried' | 'differs'; detail: string; cites: MigrationCite[] }[];
+  unread: string[];
+  limits: string[];
+}
+/** A firewall's policy translated for another vendor: text for review, never sent anywhere. */
+export interface Migration {
+  run: { id: string; source: string; times: string };
+  device: string;
+  name: string;
+  vendor: string;
+  target: string;
+  targetLabel: string;
+  map: Record<string, string>;
+  /** Untested on a device; said wherever the text is shown. */
+  untested: string;
+  statement: string;
+  /** Empty when withheld. */
+  text: string;
+  notMapped: MigrationGap[];
+  assumptions: { text: string; cites: MigrationCite[] }[];
+  /** `null` when withheld. */
+  equivalence: MigrationEquivalence | null;
+  withheld: string[];
+  markdown: string;
+}
 export type WhatIfResult =
   | { kind: 'no_path_in_collected_routes' | 'rerouted' | 'ecmp_narrowed' | 'verdict_changed' | 'nat_changed' | 'unchanged' }
   | { kind: 'unjudged'; reason: string };
@@ -3377,6 +3456,14 @@ export const ipc = {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
     return listen('corelens://intent-drafts', (e) => handler(e.payload as { projectId: string; id: string }));
+  },
+  /** The firewalls of a run of the open project (the newest when none is named) whose policy can be translated. */
+  migrateSources(runId?: string | null) {
+    return invoke<MigrateSource[]>('migrate_sources', { projectId: forProject(), runId: runId ?? null });
+  },
+  /** A firewall's policy translated for another vendor under the engineer's map, for review: never sent anywhere. */
+  migrateTranslate(runId: string | null, device: string, target: string, map: Record<string, string>) {
+    return invoke<Migration>('migrate_translate', { projectId: forProject(), runId, device, target, map });
   },
   /** Devices and links taken down over a run of the open project (the newest when none is named): what loses its way, and the flows of interest re-traced. */
   whatIfFailure(downDevices: string[], downLinks: { device: string; interface: string }[], runId?: string, flows?: WhatIfFlowArg[]) {
