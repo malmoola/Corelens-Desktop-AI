@@ -366,6 +366,28 @@ pub fn network_device_algorithms() -> Preferred {
     }
 }
 
+/// What [`Device::next_bytes`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Received {
+    /// Bytes the device sent, as they came.
+    Data(Vec<u8>),
+    /// Nothing arrived in the time given.
+    Quiet,
+    /// The device closed the channel.
+    Closed,
+}
+
+/// What a connection is opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Login {
+    /// A capture: the prompt read and paging turned off.
+    Capture,
+    /// A person at a keyboard: as a capture, never closed for being quiet.
+    Person,
+    /// Logged in with a terminal, and nothing read or typed.
+    Bare,
+}
+
 /// An open session on a device.
 pub struct Device {
     host: String,
@@ -407,13 +429,27 @@ impl Device {
         store: Arc<std::sync::Mutex<HostKeyStore>>,
         progress: Option<mpsc::Sender<SshProgress>>,
     ) -> Result<Self, SshError> {
-        Self::connect_as(host, credentials, options, store, progress, false).await
+        Self::connect_as(host, credentials, options, store, progress, Login::Capture).await
     }
 
-    /// `connect`, for a capture or for a person. A session that is going to
-    /// be handed to somebody at a keyboard (`for_person`) is not closed for
-    /// being quiet — a person leaves a session open while they think — and
-    /// asks for the terminal type a terminal emulator draws, as
+    /// Connects, checks the host key against `store` before any credential
+    /// is sent, authenticates and takes a terminal, and then stops: nothing
+    /// is read and nothing is typed. The prompt, paging and privilege are
+    /// the caller's, through [`Device::send_bytes`] and
+    /// [`Device::next_bytes`]. `prompt` stays empty.
+    pub async fn connect_bare(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+    ) -> Result<Self, SshError> {
+        Self::connect_as(host, credentials, options, store, None, Login::Bare).await
+    }
+
+    /// `connect`, for a capture, for a person or bare. A session that is
+    /// going to be handed to somebody at a keyboard (`Login::Person`) is not
+    /// closed for being quiet — a person leaves a session open while they
+    /// think — and asks for the terminal type a terminal emulator draws, as
     /// [`Shell::open`] does.
     async fn connect_as(
         host: &str,
@@ -421,8 +457,9 @@ impl Device {
         options: SshOptions,
         store: Arc<std::sync::Mutex<HostKeyStore>>,
         progress: Option<mpsc::Sender<SshProgress>>,
-        for_person: bool,
+        login: Login,
     ) -> Result<Self, SshError> {
+        let for_person = login == Login::Person;
         let say = |p: SshProgress| {
             if let Some(tx) = &progress {
                 let _ = tx.try_send(p);
@@ -554,6 +591,10 @@ impl Device {
             sent_at_login: Vec::new(),
         };
 
+        if login == Login::Bare {
+            crate::say!(crate::debuglog::Area::Ssh, "{host}: shell open on a {PTY_COLS}x{PTY_ROWS} vt100");
+            return Ok(device);
+        }
         crate::say!(
             crate::debuglog::Area::Ssh,
             "{host}: shell open on a {PTY_COLS}x{PTY_ROWS} vt100, waiting for a prompt",
@@ -608,6 +649,28 @@ impl Device {
     /// caller that keeps a record of every command a session sends.
     pub fn sent_at_login(&self) -> &[(String, Result<String, String>)] {
         &self.sent_at_login
+    }
+
+    /// Writes `bytes` to the shell as they are, for a caller that drives
+    /// the conversation itself (a session opened with
+    /// [`Device::connect_bare`]). Nothing is logged: the bytes may be a
+    /// secret.
+    pub async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        self.channel.data(bytes).await.map_err(|e| SshError::Protocol { host: self.host.clone(), source: e })
+    }
+
+    /// The next bytes the device sends, waiting at most `wait` for them.
+    /// Nothing is logged and nothing is answered: what arrives is the
+    /// caller's to read.
+    pub async fn next_bytes(&mut self, wait: Duration) -> Received {
+        loop {
+            match timeout(wait, self.channel.wait()).await {
+                Err(_) => return Received::Quiet,
+                Ok(None) | Ok(Some(ChannelMsg::Eof | ChannelMsg::Close)) => return Received::Closed,
+                Ok(Some(ChannelMsg::Data { ref data } | ChannelMsg::ExtendedData { ref data, .. })) => return Received::Data(data.to_vec()),
+                Ok(Some(_)) => continue,
+            }
+        }
     }
 
     /// Runs one command and returns its output, with the echo and the trailing
@@ -1676,7 +1739,7 @@ pub async fn open_shell_through(
     let mut rejected = None;
     let mut found = None;
     for (taken, login) in logins.iter().enumerate() {
-        match Device::connect_as(via, login, options.clone(), Arc::clone(&store), progress.clone(), true).await {
+        match Device::connect_as(via, login, options.clone(), Arc::clone(&store), progress.clone(), Login::Person).await {
             Ok(device) => {
                 found = Some((device, login, taken));
                 break;

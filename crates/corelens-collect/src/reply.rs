@@ -75,7 +75,7 @@ pub fn refused(catalog: &Catalog, raw: &str) -> bool {
 /// NaN, Infinity, a number past a double, an unpaired surrogate escape or
 /// nesting past `JSON_MAX_DEPTH` a parse error), XML carried whole under
 /// `xml`, and nothing for a parser that reads no rows.
-fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
     match parser {
         "json" => {
             if raw.trim_matches(python_space).is_empty() {

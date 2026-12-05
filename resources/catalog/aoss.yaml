@@ -46,9 +46,11 @@ session:
     steps:
       - logout
     confirm:
-      prompt: Do you want
-      answer: y
-    source: netmiko hp_procurve.py cleanup
+      - prompt: Do you want to save
+        answer: n
+      - prompt: Do you want to log out
+        answer: y
+    source: netmiko hp_procurve.py cleanup (unsaved configuration is never saved)
   ansi:
     strip: true
     source: netmiko hp_procurve.py ansi_escape_codes = True
