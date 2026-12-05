@@ -830,6 +830,27 @@ mod tests {
         assert!(a["withheld"].as_array().unwrap().is_empty());
     }
 
+    /// The host whose active FHRP router is DIST-1 starts at DIST-2, the
+    /// standby, and both the warning and the first hop cite the FHRP
+    /// replies that choice rests on, by device, command and time.
+    #[test]
+    fn the_fhrp_takeover_is_warned_and_cited_by_its_replies() {
+        let (state, _) = with_run();
+        let a = answer(&call(&state, json!({ "op": "failure", "down_devices": ["DIST-1"] })));
+        let started = a["flows"][0]["after"][0]["hops"][0]["cites"][0]["at"].as_i64().unwrap();
+        let host = a["flows"].as_array().unwrap().iter().find(|f| f["from"] == "10.10.0.101").unwrap_or_else(|| panic!("{}", a["flows"]));
+        let warning = host["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("taken to become active")).unwrap_or_else(|| panic!("{}", host["warnings"]));
+        for d in ["DIST-1", "DIST-2"] {
+            assert!(warning.contains(&format!("{d} `show standby brief` at ")) && warning.contains(" UTC"), "{warning}");
+        }
+        let first = &host["after"][0]["hops"][0];
+        assert_eq!(first["device"], "DIST-2");
+        let cites = first["cites"].as_array().unwrap();
+        for d in ["DIST-1", "DIST-2"] {
+            assert!(cites.iter().any(|c| c["device"] == d && c["command"] == "show standby brief" && c["at"].as_i64() == Some(started)), "{cites:?}");
+        }
+    }
+
     /// Over a live run, a cite's time is Corelens's clock when that
     /// device's reply arrived.
     #[test]

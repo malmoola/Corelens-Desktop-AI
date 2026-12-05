@@ -6,7 +6,7 @@ import os
 import pytest
 
 from corelens_sidecar.__main__ import Sidecar
-from corelens_sidecar.protocol import BadRequest, Response, parse_request, redact
+from corelens_sidecar.protocol import BadRequest, Event, Response, parse_request, redact
 
 TEMPLATES = os.path.join(os.path.dirname(__file__), "..", "..", "resources", "templates", "ntc")
 
@@ -86,3 +86,50 @@ def test_a_refused_command_never_reaches_a_session():
     # The verdict comes before the session lookup, so this is the
     # allowlist's answer and not "no such session".
     assert by[2]["status"] == "refused", by[2]
+
+
+def strict(line):
+    """A line as the collector reads it: standard JSON only, valid UTF-8, nested at most 127 deep."""
+    line.encode("utf-8")
+
+    def refuse(name):
+        raise ValueError(f"{name} is not standard JSON")
+
+    body = json.loads(line, parse_constant=refuse)
+
+    def depth(v):
+        if isinstance(v, dict):
+            return 1 + max(map(depth, v.values()), default=0)
+        if isinstance(v, list):
+            return 1 + max(map(depth, v), default=0)
+        return 0
+
+    assert depth(body) <= 127, depth(body)
+    return body
+
+
+@pytest.mark.parametrize("rows", [
+    [{"json": float("nan")}],
+    [{"b": float("inf")}, {"c": float("-inf")}],
+    [{"s": "\ud800"}],
+    [{"\udc00": 1}],
+    [{"json": eval("[" * 200 + "]" * 200)}],
+], ids=["nan", "infinity", "surrogate", "surrogate-key", "deep"])
+def test_a_response_the_collector_could_not_read_becomes_an_error_it_can(rows):
+    body = strict(Response(9, "ok", cmd="show x", rows=rows, raw="r").line())
+    assert body["id"] == 9 and body["status"] == "error" and body["rows"] == [] and body["error"]
+
+
+@pytest.mark.parametrize("raw", ["NaN", '[{"a":1},{"b":Infinity}]', '{"x": 1e400}', "[" * 200 + "]" * 200, '{"s": "\\ud800"}'], ids=["nan", "infinity", "out-of-range", "deep", "surrogate"])
+def test_a_json_reply_the_collector_cannot_carry_is_answered_as_a_parse_error(raw):
+    out = io.StringIO()
+    Sidecar(out).serve(io.StringIO(json.dumps({"op": "parse", "id": 1, "parser": "json", "raw": raw}) + "\n"))
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 1
+    body = strict(lines[0])
+    assert body["id"] == 1 and body["status"] == "parse_error" and body["error"].startswith("json: ")
+
+
+def test_an_event_the_collector_could_not_read_becomes_a_log_line_it_can():
+    body = strict(Event("log", "s1", {"level": "info", "msg": "bad \ud800 text"}).line())
+    assert body["event"] == "log" and body["session"] == "s1" and body["level"] == "error"

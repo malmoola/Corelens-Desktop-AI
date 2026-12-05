@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from functools import lru_cache
 from typing import Optional
@@ -94,6 +95,56 @@ def _extend(header: list[str], rows: list[dict], keys: list[str], other_header: 
                 break
 
 
+# JSON is read as the collector reads it, and only what it can carry back
+# is rows: no NaN or Infinity, every number within a double, every string
+# valid Unicode, nesting no deeper than this (the reply line adds three
+# levels and the collector reads a line to 127).
+JSON_MAX_DEPTH = 100
+
+
+def _no_constant(name: str):
+    raise ParseError(f"json: {name} is not a JSON value")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ParseError(f"json: number {text[:40]} is out of range")
+    return value
+
+
+def _finite_int(text: str) -> int:
+    # Checked as a double first: a number past a double's range is refused
+    # before Python is asked to build it.
+    if not math.isfinite(float(text)):
+        raise ParseError(f"json: number {text[:40]} is out of range")
+    return int(text)
+
+
+def _valid_text(s: str) -> None:
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ParseError("json: a string holds an unpaired surrogate escape") from None
+
+
+def _carriable(value, depth: int) -> None:
+    if isinstance(value, str):
+        _valid_text(value)
+        return
+    if not isinstance(value, (dict, list)):
+        return
+    if depth + 1 > JSON_MAX_DEPTH:
+        raise ParseError(f"json: nested deeper than {JSON_MAX_DEPTH} levels")
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _valid_text(k)
+            _carriable(v, depth + 1)
+    else:
+        for v in value:
+            _carriable(v, depth + 1)
+
+
 def parse(parser: str, raw: str, also: Optional[list[str]] = None) -> list[dict]:
     """Rows for `raw` under `parser` (and `also` templates); ParseError when it cannot be read."""
     if parser in ("raw", "none", "regex", "api"):
@@ -103,9 +154,12 @@ def parse(parser: str, raw: str, also: Optional[list[str]] = None) -> list[dict]
             # NX-OS prints nothing for an empty table asked as JSON.
             return []
         try:
-            value = json.loads(raw)
+            value = json.loads(raw, parse_constant=_no_constant, parse_float=_finite_float, parse_int=_finite_int)
         except json.JSONDecodeError as e:
             raise ParseError(f"json: {e.msg} at line {e.lineno}") from None
+        except RecursionError:
+            raise ParseError(f"json: nested deeper than {JSON_MAX_DEPTH} levels") from None
+        _carriable(value, 0)
         return value if isinstance(value, list) and all(isinstance(v, dict) for v in value) else [{"json": value}]
     if parser == "xml":
         return [{"xml": raw}]

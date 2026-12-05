@@ -10,7 +10,7 @@ import os
 import pytest
 import yaml
 
-from corelens_sidecar.parse import parse, set_templates_dir
+from corelens_sidecar.parse import ParseError, parse, set_templates_dir
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 NTC = os.path.join(ROOT, "resources", "templates", "ntc")
@@ -71,3 +71,43 @@ def test_an_empty_json_reply_is_no_rows_not_a_parse_error():
     # (no port-channels, no trunks); that is a table with no rows.
     assert parse("json", "") == []
     assert parse("json", "  \r\n") == []
+
+
+# Replies Python's json module would read but the collector cannot carry:
+# the non-standard constants, numbers beyond a double, an unpaired
+# surrogate escape, and nesting past the limit the collector reads to.
+# Each is a parse error, as the Rust reader makes it, never rows that
+# cannot be sent back as JSON.
+UNREADABLE_JSON = [
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    '[{"a": 1}, {"b": Infinity}]',
+    '{"x": NaN}',
+    '{"x": 1e400}',
+    "-1e400",
+    "[1.8e308]",
+    "1" * 400,
+    "-" + "1" * 5000,
+    '{"s": "\\ud800"}',
+    '{"\\udc00": 1}',
+    '["a\\ud83d"]',
+    "[" * 101 + "]" * 101,
+    '{"a": ' + "[" * 100 + "]" * 100 + "}",
+    "[" * 200 + "]" * 200,
+    "[" * 5000 + "]" * 5000,
+]
+
+
+@pytest.mark.parametrize("raw", UNREADABLE_JSON, ids=range(len(UNREADABLE_JSON)))
+def test_json_the_collector_cannot_carry_is_a_parse_error(raw):
+    with pytest.raises(ParseError, match="^json: "):
+        parse("json", raw)
+
+
+def test_json_at_the_edges_of_what_the_collector_carries_is_read():
+    assert parse("json", "[" * 100 + "]" * 100) == [{"json": eval("[" * 100 + "]" * 100)}]
+    assert parse("json", '[{"a": ' + "[" * 98 + "]" * 98 + "}]")[0]["a"] == eval("[" * 98 + "]" * 98)
+    assert parse("json", "[1.7976931348623157e308, 5e-324, 1e-400]") == [{"json": [1.7976931348623157e308, 5e-324, 0.0]}]
+    assert parse("json", "1" * 300) == [{"json": int("1" * 300)}]
+    assert parse("json", '{"k": "\\ud83d\\ude00"}') == [{"json": {"k": "\U0001F600"}}]
