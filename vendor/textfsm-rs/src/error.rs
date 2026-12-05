@@ -17,6 +17,10 @@ pub enum TextFsmError {
     /// Errors related to invalid states or state transitions.
     #[error("State error: {0}")]
     StateError(String),
+    /// An `Error` action in the template stopped the parse; worded as
+    /// Python TextFSM words it (CORELENS PATCH 4).
+    #[error("{0}")]
+    ErrorAction(String),
     /// Unrecoverable internal library errors.
     #[error("Internal error: {0}")]
     InternalError(String),
