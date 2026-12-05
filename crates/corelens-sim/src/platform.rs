@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 // Platforms added one operating system at a time, each in a module of its own.
 mod onyx;
+mod dell_os10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +28,8 @@ pub enum Platform {
     // documentation, in a module of its own under `platform/`.
     /// NVIDIA Onyx (MLNX-OS Ethernet): `platform/onyx.rs`.
     Onyx,
+    /// Dell SmartFabric OS10: `platform/dell_os10.rs`.
+    DellOs10,
 }
 
 /// Where in the CLI a session is.
@@ -53,6 +56,7 @@ impl Platform {
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
             (Onyx, m) => onyx::prompt(host, m),
+            (DellOs10, m) => dell_os10::prompt(host, m),
         }
     }
 
@@ -68,6 +72,7 @@ impl Platform {
             Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
             Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
             Onyx => onyx::unknown(command),
+            DellOs10 => dell_os10::unknown(),
         }
     }
 
@@ -85,6 +90,7 @@ impl Platform {
             Panos => starts("set cli"),
             Junos => starts("set cli"),
             Onyx => onyx::is_session_command(&starts),
+            DellOs10 => dell_os10::is_session_command(&starts),
         }
     }
 
@@ -116,6 +122,7 @@ impl Platform {
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
             Platform::Onyx => onyx::enters_config(c),
+            Platform::DellOs10 => dell_os10::enters_config(c),
         }
     }
 
@@ -144,6 +151,7 @@ impl Platform {
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
             (Onyx, w) => onyx::sets_paging(w),
+            (DellOs10, w) => dell_os10::sets_paging(w),
             _ => None,
         }
     }
@@ -164,6 +172,7 @@ impl Platform {
             Panos => format!("lines {from}-{to} "),
             Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
             Onyx => onyx::more(from, to),
+            DellOs10 => dell_os10::MORE.into(),
         }
     }
 
@@ -176,7 +185,7 @@ impl Platform {
         match self {
             CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
             CiscoNxos | Panos | Onyx => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
+            CiscoAsa | CiscoFtd | Fortios | Junos | DellOs10 => format!("\r{}\r", " ".repeat(width)),
         }
     }
 

@@ -169,7 +169,7 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             chosen.insert(key, one);
         }
     }
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Onyx", "Panos"];
+    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "DellOs10", "Fortios", "Junos", "Onyx", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform with a pager");
     for (platform, net) in &chosen {
         let probe = match net.devices[0].spec.platform {
@@ -184,8 +184,13 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
         locked.devices[0].spec.page_lines = Some(4);
         locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off"].map(String::from));
         let (paged, sim) = recognise(&location, &locked, probe).await;
-        assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
-        assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");
+        if net.devices[0].spec.platform.has_pager() {
+            assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
+            assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");
+        } else {
+            // A shell prints a reply whole whatever length it is given.
+            assert!(sim.paged().is_empty(), "{platform} {name}: a shell paged `{probe}`");
+        }
         assert_eq!(paged, plain, "{platform} {name}: the pager or its wipe was left in `{probe}`");
         eprintln!("{platform:10} {name:10} `{probe}` read past its pager");
     }

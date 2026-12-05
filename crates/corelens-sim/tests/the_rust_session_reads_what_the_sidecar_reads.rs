@@ -63,6 +63,12 @@ fn shape(run: &DeviceRun) -> (Option<String>, Option<String>, Option<String>, Ve
     (run.failure.clone(), run.os.clone(), run.identified_by.clone(), steps)
 }
 
+/// Whether the catalog a run recognised has no commands and no probes
+/// yet, so that its session can give no rows.
+fn commandless(catalogs: &[Catalog], run: &DeviceRun) -> bool {
+    catalogs.iter().find(|c| Some(&c.os) == run.os.as_ref()).is_some_and(|c| c.commands.is_empty() && c.live_path.is_empty() && c.caps_probe.is_empty())
+}
+
 async fn collect_all<S: CollectorSession>(mut engine: S, catalogs: &[Catalog], net: &Network) -> (BTreeMap<String, DeviceRun>, Simulator) {
     let sim = Simulator::start(net, None, 0).await.unwrap();
     let mut runs = BTreeMap::new();
@@ -92,7 +98,13 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         let (by_rust, rust_sim) = collect_all(rust.start().await.unwrap(), &catalogs, &net).await;
         for (name, run) in &by_rust {
             assert_eq!(run.failure, None, "{}/{name} failed through the Rust session: {:?}", net.spec.name, run.log);
-            assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{}/{name}: no rows through the Rust session: {:?}", net.spec.name, run.log);
+            // A catalog with no commands yet (Dell OS10's) is recognised and
+            // its session opened and closed; it has no step to give rows.
+            if commandless(&catalogs, run) {
+                assert!(run.results.is_empty(), "{}/{name}: steps with no catalog command: {:?}", net.spec.name, run.log);
+            } else {
+                assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{}/{name}: no rows through the Rust session: {:?}", net.spec.name, run.log);
+            }
             contexts += run.results.iter().filter(|r| r.step.context.is_some()).count();
         }
         platforms.extend(net.devices.iter().map(|d| format!("{:?}", d.spec.platform)));
@@ -117,7 +129,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Onyx];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Onyx, Platform::DellOs10];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -172,7 +184,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let chosen = one_per_platform();
-    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "Fortios", "Junos", "Onyx", "Panos"];
+    let want = ["AristaEos", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoNxos", "DellOs10", "Fortios", "Junos", "Onyx", "Panos"];
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();
@@ -188,12 +200,17 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
             "Junos" => "juniper_junos",
             "Panos" => "panos",
             "Onyx" => "onyx",
+            "DellOs10" => "dell_os10",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
         assert_eq!(run.failure, None, "{platform} {name}: failed through the Rust session: {:?}", run.log);
-        assert!(!run.results.is_empty(), "{platform} {name}: no step ran through the Rust session: {:?}", run.log);
-        assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{platform} {name}: no rows through the Rust session: {:?}", run.log);
+        if commandless(&catalogs, run) {
+            assert!(run.results.is_empty(), "{platform} {name}: steps with no catalog command: {:?}", run.log);
+        } else {
+            assert!(!run.results.is_empty(), "{platform} {name}: no step ran through the Rust session: {:?}", run.log);
+            assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{platform} {name}: no rows through the Rust session: {:?}", run.log);
+        }
         match platform.as_str() {
             "CiscoFtd" => {
                 assert_eq!(run.prompt, ">", "{platform} {name}: opened at another prompt");
@@ -226,7 +243,7 @@ async fn each_of_the_eight_platforms_reads_alike_through_both_engines_with_its_p
         locked.devices[0].spec.page_lines = Some(4);
         locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off"].map(String::from));
         let (paged, sim) = recognise(rust.start().await.unwrap(), &locked, probe).await;
-        if plain.lines().count() > 4 {
+        if plain.lines().count() > 4 && net.devices[0].spec.platform.has_pager() {
             assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
         }
         assert_eq!(paged, plain, "{platform} {name}: the pager or its wipe was left in `{probe}`");

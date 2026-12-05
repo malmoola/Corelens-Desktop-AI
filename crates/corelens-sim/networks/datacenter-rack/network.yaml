@@ -9,7 +9,12 @@ description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with th
 #   ONYX-1   SN2010, Onyx 3.10; Eth1/1-1/4 servers (VLAN 30 SERVERS),
 #            Eth1/21-1/22 Po1 uplink (LACP, trunk 30,99); mgmt0 10.255.84.11/24.
 #            Logs in at Standard mode (`>`), `enable` to `#`.
+#   OS10-1   S5248F-ON, OS10 10.5.5, the spine ONYX-1's Po1 goes to;
+#            mgmt 10.255.84.12. Its catalog has no session block and no
+#            commands yet: it is recognised and its session opened and
+#            closed, nothing more.
 source: authored
 login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
 devices:
   - {name: ONYX-1, address: 127.84.1.1, mgmt: 10.255.84.11, platform: onyx, privileged: false}
+  - {name: OS10-1, address: 127.84.1.2, mgmt: 10.255.84.12, platform: dell_os10}
