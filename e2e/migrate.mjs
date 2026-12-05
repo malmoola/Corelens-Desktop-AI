@@ -82,8 +82,8 @@ await page.addInitScript(({ p, runs }) => {
       if (cmd === "migrate_sources") {
         if (args.runId === "col-1") return Promise.resolve([]);
         return Promise.resolve([
-          { device: "dev-fw-1", name: "FW-1", vendor: "cisco_asa", os: "cisco_asa", zones: ["dmz", "inside", "outside"], rules: 14, targets: ["fortios"] },
-          { device: "dev-pa-1", name: "PA-1", vendor: "paloalto_panos", os: "paloalto_panos", zones: ["trust", "untrust"], rules: 11, targets: ["asa", "fortios"] },
+          { device: "dev-fw-1", name: "FW-1", vendor: "cisco_asa", os: "cisco_asa", zones: ["dmz", "inside", "outside"], rules: 14, targets: ["fortios", "panos", "srx"] },
+          { device: "dev-pa-1", name: "PA-1", vendor: "paloalto_panos", os: "paloalto_panos", zones: ["trust", "untrust"], rules: 11, targets: ["asa", "fortios", "srx"] },
         ]);
       }
       if (cmd === "migrate_translate") return Promise.resolve(migration(args));
@@ -112,7 +112,9 @@ check("only runs that collected are offered, newest first", JSON.stringify(offer
 await dialog.locator('[data-field="migrate-source"]').waitFor();
 const sources = await dialog.locator('[data-field="migrate-source"] option').allInnerTexts();
 check("the run's firewalls are offered with vendor and rule count", sources.length === 2 && sources[0].includes("FW-1") && sources[0].includes("14 rules"), JSON.stringify(sources));
-check("an ASA is offered only as FortiOS", JSON.stringify(await dialog.locator('[data-field="migrate-target"] option').evaluateAll((os) => os.map((o) => o.value))) === '["fortios"]');
+const targets = await dialog.locator('[data-field="migrate-target"] option').evaluateAll((os) => os.map((o) => `${o.value}:${o.textContent}`));
+check("an ASA is offered as FortiOS, PAN-OS and Juniper SRX, never as itself", JSON.stringify(targets) === '["fortios:FortiOS","panos:PAN-OS","srx:Juniper SRX"]', JSON.stringify(targets));
+check("for FortiOS the map gives each zone an interface", (await dialog.locator('[data-region="migrate-map"] th').nth(1).innerText()) === "Target interface");
 const zones = await dialog.locator('[data-field="migrate-map"]').evaluateAll((is) => is.map((i) => i.dataset.zone));
 check("the zone map lists the source's zones", JSON.stringify(zones) === '["dmz","inside","outside"]', JSON.stringify(zones));
 check("nothing is translated with an empty map", await dialog.locator('[data-action="migrate-translate"]').isDisabled());
@@ -163,6 +165,18 @@ check("the report exports as Markdown with its citations and the untested label"
 await dialog.locator('[data-action="migrate-export-text"]').click();
 await page.waitForTimeout(300);
 check("the text exports on its own", (await calls("pick_export_target")).map((c) => c.args.filename)[1] === "fw-1-to-fortios.txt");
+
+// A zone-based target: the map gives zones, and the translation is asked for it.
+await dialog.locator('[data-field="migrate-target"]').selectOption("srx");
+check("choosing an SRX clears the result", (await dialog.locator('[data-region="migrate-result"]').count()) === 0);
+check("for an SRX the map gives each zone a target zone", (await dialog.locator('[data-region="migrate-map"] th').nth(1).innerText()) === "Target zone" && (await dialog.locator('[data-region="migrate-map"] .cv-help').innerText()).startsWith("The zone each source zone becomes"));
+check("and its fields are named for zones", (await dialog.locator('[data-field="migrate-map"][data-zone="inside"]').getAttribute("aria-label")) === "Target zone: inside");
+await dialog.locator('[data-field="migrate-map"][data-zone="inside"]').fill("trust");
+await dialog.locator('[data-action="migrate-translate"]').click();
+await dialog.locator('[data-region="migrate-result"]').waitFor();
+const srx = (await calls("migrate_translate")).at(-1)?.args;
+check("the SRX translation is asked with its target and zones", srx?.target === "srx" && JSON.stringify(srx.map) === '{"inside":"trust","outside":"port1"}', JSON.stringify(srx));
+check("nothing offers to propose, apply or send the SRX text", !(await dialog.locator("button").allInnerTexts()).map((b) => b.toLowerCase()).some((b) => /propose|apply|push|send|deploy/.test(b)));
 
 // A run with no firewall.
 await dialog.locator('[data-field="migrate-run"]').selectOption("col-1");

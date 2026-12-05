@@ -402,9 +402,9 @@ fn report() -> Value {
         "type": "object",
         "properties": {
             "kind": { "type": "string", "enum": ["asbuilt", "migration"] },
-            "run": { "type": "string", "minLength": 1, "description": "A run id; the newest if omitted." },
+            "run": { "type": "string", "minLength": 1, "description": "A run id; newest if omitted." },
             "firewall": { "type": "string" },
-            "to": { "type": "string", "enum": ["asa", "fortios"] },
+            "to": { "type": "string", "enum": ["asa", "fortios", "panos", "srx"] },
             "map": { "type": "object", "additionalProperties": { "type": "string" } }
         },
         "required": ["kind"],
@@ -688,7 +688,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "write_report",
         title: "Write a report into the project",
-        description: "Writes a Markdown report into the open project's reports folder, under a name Corelens chooses, and returns where and a summary. asbuilt: a run's inventory, addresses, routes, VLANs, policies. migration: firewall's policy for to under map (zone: interface), what did not map, and differences in Corelens's model; untested on a device, never sent to one. Every row cites its evidence handles, a table a device holds nothing in says why, and a section that still looks as if it holds a secret is withheld. Built from collected facts only: no device is asked and no model writes it.",
+        description: "Writes a Markdown report, named by Corelens, to the open project's reports folder; returns where and a summary. asbuilt: a run's inventory, addresses, routes, VLANs, policies. migration: firewall's policy for to under map (zone: interface), what did not map, and differences in Corelens's model; untested on a device, never sent to one. Every row cites its evidence handles, a table a device holds nothing in says why, and a section that still looks as if it holds a secret is withheld. Built from collected facts only: no device is asked and no model writes it.",
         open_world: false,
         changes: false,
         long_running: false,

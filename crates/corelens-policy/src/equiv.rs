@@ -3,9 +3,14 @@
 //! The translated text is read back the way a collection reads a
 //! firewall's replies: an ASA's access lists through the ASA access-list
 //! reader and its objects through the catalog's templates, FortiOS blocks
-//! through the FortiOS CLI reader. Both the source's rows and the text's
-//! are then asked the same questions through the path model's firewall
-//! verdicts, one per flow class.
+//! through the FortiOS CLI reader, PAN-OS objects through the PAN-OS
+//! configuration reader. A PAN-OS rulebase's `set` lines and an SRX's
+//! `set` lines are read by no catalog command (a collection reads a
+//! PAN-OS's rules from its policy listing, and an SRX's from XML), so they
+//! are read here into the rows those commands give, from the vendors'
+//! documented syntax. Both the source's rows and the text's are then asked
+//! the same questions through the path model's firewall verdicts, one per
+//! flow class.
 //!
 //! Flow classes come from both rule sets' boundaries: each pair of the
 //! map's zones (one to another), each stretch of addresses and of ports
@@ -202,12 +207,13 @@ pub struct Equivalence {
 /// The text as the rows a collection of a firewall answering with it
 /// would store, and the lines no reader takes.
 pub fn read_back(text: &str, target: Target, reading: &Reading) -> (DeviceIn, Vec<String>) {
-    let (parts, mut unread) = match target {
-        Target::Asa => asa_parts(text),
-        Target::Fortios => fortios_parts(text),
+    let (parts, mut unread, mut extra_rows) = match target {
+        Target::Asa => with_none(asa_parts(text)),
+        Target::Fortios => with_none(fortios_parts(text)),
+        Target::Panos => panos_parts(text),
+        Target::Srx => srx_rows(text),
     };
     let mut stored: Vec<((String, String, i64), corelens_collect::tables::Normalised)> = Vec::new();
-    let mut extra_rows: Vec<(String, Row)> = Vec::new();
     for (seq, (cmd, raw)) in parts.into_iter().enumerate() {
         let seq = seq as i64 + 1;
         if cmd == FORTI_SERVICES {
@@ -242,11 +248,288 @@ pub fn read_back(text: &str, target: Target, reading: &Reading) -> (DeviceIn, Ve
     for (t, r) in extra_rows {
         tables.entry(t).or_default().push(r);
     }
-    let os = match target {
-        Target::Asa => "cisco_asa",
-        Target::Fortios => "fortios",
-    };
-    (DeviceIn { device_id: "translation".into(), os: Some(os.into()), tables, ..Default::default() }, unread)
+    (DeviceIn { device_id: "translation".into(), os: Some(target.os().into()), tables, ..Default::default() }, unread)
+}
+
+/// Rows read here rather than by a catalog command: (table, row).
+type Shaped = Vec<(String, Row)>;
+
+fn with_none((parts, unread): (Vec<(String, String)>, Vec<String>)) -> (Vec<(String, String)>, Vec<String>, Shaped) {
+    (parts, unread, Vec::new())
+}
+
+/// A row as a collection stores it: the step's id, the command as sent and its log line.
+fn shaped_row(step: &str, cmd: &str, seq: i64, cols: Vec<(&str, String)>) -> Row {
+    let mut columns: BTreeMap<String, String> = cols.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v)).collect();
+    columns.insert("_cmd".into(), cmd.into());
+    let mut extra = serde_json::Map::new();
+    extra.insert("_seq".into(), seq.into());
+    Row { command: step.into(), columns, extra, at: None }
+}
+
+/// A `set` line's words, a `[ a b ]` list as one word `a, b`.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut list: Option<Vec<String>> = None;
+    for w in line.split_whitespace() {
+        match (w, list.as_mut()) {
+            ("[", None) => list = Some(Vec::new()),
+            ("]", Some(_)) => out.push(list.take().unwrap_or_default().join(", ")),
+            (w, Some(l)) => l.push(w.to_string()),
+            (w, None) => out.push(w.to_string()),
+        }
+    }
+    if let Some(l) = list {
+        out.push(l.join(", "));
+    }
+    out
+}
+
+/// The `show running security-policy` command a PAN-OS rule's rows come from.
+const PAN_RULES: (&str, &str) = ("show_running_security_policy", "show running security-policy");
+
+/// The text's PAN-OS `set` lines: objects as the reply to `show config
+/// running` (in its `set` form, which the PAN-OS configuration reader
+/// reads), and each security rule as the row its policy listing gives:
+/// name, position, zones, addresses, services, applications, action and
+/// whether it is enabled.
+fn panos_parts(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
+    let mut config = String::new();
+    let mut unread = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut rules: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let w = words(t);
+        let at = |i: usize| w.get(i).map(String::as_str);
+        match (at(0), at(1), at(2), at(3)) {
+            (Some("set"), Some("address" | "address-group" | "service" | "service-group" | "zone"), _, _) => {
+                config.push_str(t);
+                config.push('\n');
+            }
+            (Some("set"), Some("rulebase"), Some("security"), Some("rules")) if w.len() >= 5 => {
+                let name = w[4].clone();
+                if !order.contains(&name) {
+                    order.push(name.clone());
+                }
+                let r = rules.entry(name).or_default();
+                for pair in w[5..].chunks(2) {
+                    if let [k, v] = pair {
+                        r.insert(k.clone(), v.clone());
+                    } else {
+                        unread.push(format!("{t} (a setting with no value)"));
+                    }
+                }
+            }
+            _ => unread.push(t.to_string()),
+        }
+    }
+    let mut shaped = Vec::new();
+    for (i, name) in order.iter().enumerate() {
+        let r = &rules[name];
+        let get = |k: &str| r.get(k).cloned().unwrap_or_default();
+        let apps = get("application");
+        let mut row = shaped_row(
+            PAN_RULES.0,
+            PAN_RULES.1,
+            2,
+            vec![
+                ("name", name.clone()),
+                ("seq", (i + 1).to_string()),
+                ("src_zones", get("from")),
+                ("dst_zones", get("to")),
+                ("src_addr", get("source")),
+                ("dst_addr", get("destination")),
+                ("services", get("service")),
+                ("action", get("action")),
+                ("enabled", if get("disabled") == "yes" { "no".into() } else { String::new() }),
+            ],
+        );
+        if !apps.is_empty() && apps != "any" {
+            row.extra.insert("applications".into(), Value::String(apps));
+        }
+        shaped.push(("fw_policy".to_string(), row));
+    }
+    let parts = if config.is_empty() { Vec::new() } else { vec![("show config running".to_string(), config)] };
+    (parts, unread, shaped)
+}
+
+/// The commands an SRX's rows are named for: the configuration in `set`
+/// form, as an engineer reads it with `show configuration | display set`.
+const SRX_CONFIG: (&str, &str) = ("show_configuration_display_set", "show configuration | display set");
+
+/// The text's SRX `set` lines as the rows a collection keeps of an SRX:
+/// zones, the global address book's addresses and sets, applications and
+/// sets, policies in each zone pair's order, and NAT rules.
+fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
+    let mut unread = Vec::new();
+    let mut zones: Vec<String> = Vec::new();
+    let mut objects: Vec<SrxObject> = Vec::new();
+    let mut policies: Vec<SrxPolicy> = Vec::new();
+    // NAT rule sets: name → (kind, from zones, to zones); rules: (set, rule) → settings.
+    let mut sets: BTreeMap<String, (String, Vec<String>, Vec<String>)> = BTreeMap::new();
+    let mut nat: Vec<SrxNat> = Vec::new();
+    let mut default = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let w: Vec<&str> = t.split_whitespace().collect();
+        let deactivate = w.first() == Some(&"deactivate");
+        match w.as_slice() {
+            ["set", "security", "zones", "security-zone", z] => {
+                if !zones.iter().any(|x| x == z) {
+                    zones.push(z.to_string());
+                }
+            }
+            ["set", "security", "address-book", "global", "address", name, rest @ ..] => {
+                let cols = match rest {
+                    ["range-address", a, "to", z] => vec![("range_start", a.to_string()), ("range_end", z.to_string())],
+                    ["dns-name", f] => vec![("fqdn", f.to_string())],
+                    [p] => match p.split_once('/') {
+                        Some((ip, len)) if (len == "32" && !ip.contains(':')) || len == "128" => vec![("host", ip.to_string())],
+                        Some((ip, len)) => vec![("network", ip.to_string()), ("mask", len.to_string())],
+                        None => vec![("host", p.to_string())],
+                    },
+                    _ => {
+                        unread.push(t.to_string());
+                        continue;
+                    }
+                };
+                objects.push(SrxObject { kind: "address".into(), name: name.to_string(), cols, members: Vec::new() });
+            }
+            ["set", "security", "address-book", "global", "address-set", name, "address" | "address-set", m] => member(&mut objects, "address-group", name, m),
+            ["set", "applications", "application", name, "protocol", p, rest @ ..] => {
+                let mut cols = vec![("protocol", p.to_string())];
+                match rest {
+                    [] => {}
+                    ["destination-port", ports] => match ports.split_once('-') {
+                        Some((a, z)) => cols.extend([("port_op", "range".to_string()), ("port_start", a.to_string()), ("port_end", z.to_string())]),
+                        None => cols.extend([("port_op", "eq".to_string()), ("port_start", ports.to_string()), ("port_end", ports.to_string())]),
+                    },
+                    _ => {
+                        unread.push(t.to_string());
+                        continue;
+                    }
+                }
+                objects.push(SrxObject { kind: "service".into(), name: name.to_string(), cols, members: Vec::new() });
+            }
+            ["set", "applications", "application-set", name, "application" | "application-set", m] => member(&mut objects, "service-group", name, m),
+            ["set" | "deactivate", "security", "policies", "from-zone", f, "to-zone", to, "policy", name, rest @ ..] => {
+                let key = (f.to_string(), to.to_string(), name.to_string());
+                let at = match policies.iter().position(|p| p.key == key) {
+                    Some(i) => i,
+                    None => {
+                        policies.push(SrxPolicy { key, matches: BTreeMap::new(), action: String::new(), enabled: true });
+                        policies.len() - 1
+                    }
+                };
+                let p = &mut policies[at];
+                match rest {
+                    [] if deactivate => p.enabled = false,
+                    ["match", k, v] => p.matches.entry(k.to_string()).or_default().push(v.to_string()),
+                    ["then", "log", ..] => {}
+                    ["then", a] => p.action = a.to_string(),
+                    _ => unread.push(t.to_string()),
+                }
+            }
+            ["set", "security", "policies", "default-policy", d] => default = Some(d.to_string()),
+            ["set", "security", "nat", kind @ ("static" | "source"), "rule-set", rs, rest @ ..] => {
+                let s = sets.entry(rs.to_string()).or_insert_with(|| (kind.to_string(), Vec::new(), Vec::new()));
+                match rest {
+                    ["from", "zone", z] => s.1.push(z.to_string()),
+                    ["to", "zone", z] => s.2.push(z.to_string()),
+                    ["rule", r, setting @ ..] if setting.len() >= 2 => {
+                        let key = (rs.to_string(), r.to_string());
+                        let at = match nat.iter().position(|n| n.0 == key) {
+                            Some(i) => i,
+                            None => {
+                                nat.push((key, BTreeMap::new()));
+                                nat.len() - 1
+                            }
+                        };
+                        let k = setting[..setting.len() - 1].join(" ");
+                        nat[at].1.entry(k).or_default().push(setting[setting.len() - 1].to_string());
+                    }
+                    _ => unread.push(t.to_string()),
+                }
+            }
+            _ => unread.push(t.to_string()),
+        }
+    }
+    let (step, cmd) = SRX_CONFIG;
+    let mut out: Shaped = Vec::new();
+    for z in &zones {
+        out.push(("fw_zone".into(), shaped_row(step, cmd, 1, vec![("name", z.clone())])));
+    }
+    for SrxObject { kind, name, cols, members } in objects {
+        let mut c = vec![("name", name), ("kind", kind)];
+        c.extend(cols);
+        if !members.is_empty() {
+            c.push(("member", members.join(", ")));
+        }
+        out.push(("fw_object".into(), shaped_row(step, cmd, 1, c)));
+    }
+    let join = |m: &BTreeMap<String, Vec<String>>, k: &str| m.get(k).map(|v| v.join(", ")).unwrap_or_default();
+    for (i, SrxPolicy { key: (f, to, name), matches: m, action, enabled }) in policies.into_iter().enumerate() {
+        let cols = vec![
+            ("name", name),
+            ("seq", (i + 1).to_string()),
+            ("src_zones", f),
+            ("dst_zones", to),
+            ("src_addr", join(&m, "source-address")),
+            ("dst_addr", join(&m, "destination-address")),
+            ("services", join(&m, "application")),
+            ("action", action),
+            ("enabled", if enabled { String::new() } else { "no".into() }),
+        ];
+        out.push(("fw_policy".into(), shaped_row(step, cmd, 1, cols)));
+    }
+    if let Some(d) = default.filter(|d| d != "deny-all") {
+        unread.push(format!("set security policies default-policy {d} (a default other than deny-all is not compared)"));
+    }
+    for ((rs, r), m) in nat {
+        let (kind, from, to) = sets.get(&rs).cloned().unwrap_or_default();
+        let strip = |v: String| v.trim_end_matches("/32").to_string();
+        let cols = match kind.as_str() {
+            "static" => vec![("seq", r), ("type", "static".to_string()), ("orig_dst", strip(join(&m, "match destination-address"))), ("trans_dst", strip(join(&m, "then static-nat prefix"))), ("in_zone_if", from.join(", "))],
+            _ => vec![("seq", r), ("type", "source-interface".to_string()), ("orig_src", join(&m, "match source-address")), ("orig_dst", join(&m, "match destination-address")), ("in_zone_if", from.join(", ")), ("out_zone_if", to.join(", "))],
+        };
+        out.push(("nat_rule".into(), shaped_row(step, cmd, 1, cols)));
+    }
+    (Vec::new(), unread, out)
+}
+
+/// An SRX address, application or set, as its `set` lines define it.
+struct SrxObject {
+    /// `address`, `address-group`, `service` or `service-group`, as the object rows name them.
+    kind: String,
+    name: String,
+    cols: Vec<(&'static str, String)>,
+    members: Vec<String>,
+}
+
+/// An SRX policy: its zone pair and name, what it matches, its action, and whether it is active.
+struct SrxPolicy {
+    key: (String, String, String),
+    matches: BTreeMap<String, Vec<String>>,
+    action: String,
+    enabled: bool,
+}
+
+/// An SRX NAT rule: its rule set and name, and its settings.
+type SrxNat = ((String, String), BTreeMap<String, Vec<String>>);
+
+/// A member added to a set, the set made where it is first named.
+fn member(objects: &mut Vec<SrxObject>, kind: &str, name: &str, m: &str) {
+    match objects.iter_mut().find(|o| o.name == name && o.kind == kind) {
+        Some(o) => o.members.push(m.to_string()),
+        None => objects.push(SrxObject { kind: kind.to_string(), name: name.to_string(), cols: Vec::new(), members: vec![m.to_string()] }),
+    }
 }
 
 /// The text's ASA lines, each kind as the reply to the command that
@@ -879,6 +1162,9 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
         "A class comes in by the zone the source's collected routes send its source address out of, and leaves by its destination's; where no route says, it is tried between every two zones of the map.".to_string(),
         "NAT is compared on the policy sets only: an ASA's NAT is read from the running device's own output, not from configuration text.".to_string(),
     ];
+    if target.by_zone() {
+        limits.push(format!("The text's {} are read back by Corelens's own reading of the vendor's documented `set` syntax, since no collection command reads them; neither the text nor that reading has met a device.", if target == Target::Srx { "lines" } else { "rule lines" }));
+    }
     if map.interfaces.len() < 2 {
         limits.push("The map names fewer than two zones, so there is no traffic between zones to compare.".into());
     }
@@ -899,7 +1185,7 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
         undetermined,
         unjudged,
         shadowed: shadowed(set),
-        nat: nat_checks(set, report, &text_set, target),
+        nat: nat_checks(set, report, &text_set, target, map),
         unread,
         limits,
     }
@@ -980,7 +1266,7 @@ fn host_of(a: &Option<AddrRef>) -> Option<String> {
 
 /// Each source NAT rule, and each policy's own NAT, against the text, on
 /// the policy sets.
-fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target) -> Vec<NatCheck> {
+fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target, map: &Map) -> Vec<NatCheck> {
     let listed = |subject: &str| report.not_mapped.iter().find(|n| n.subject == subject);
     let mut out = Vec::new();
     for n in &set.nat {
@@ -988,12 +1274,13 @@ fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target
             Err(e) => ("not_carried", e.reason),
             Ok(_) if listed(&n.label()).is_some_and(|x| x.code == "zone") => ("not_carried", listed(&n.label()).map(|x| x.reason.clone()).unwrap_or_default()),
             Ok(NatForm::Publish { real, mapped, .. }) => match target {
-                Target::Fortios => {
-                    let back = text.nat.iter().any(|v| v.kind == NatKind::Vip && host_of(&v.orig_dst).as_deref() == Some(mapped.as_str()) && host_of(&v.trans_dst).as_deref() == Some(real.as_str()));
+                Target::Fortios | Target::Panos | Target::Srx => {
+                    let what = if target == Target::Fortios { "virtual IP" } else { "static NAT rule" };
+                    let back = text.nat.iter().any(|v| (target != Target::Fortios || v.kind == NatKind::Vip) && host_of(&v.orig_dst).as_deref() == Some(mapped.as_str()) && host_of(&v.trans_dst).as_deref() == Some(real.as_str()));
                     if back {
-                        ("carried", format!("Publishes {real} as {mapped}; the text's virtual IP, read back, does the same."))
+                        ("carried", format!("Publishes {real} as {mapped}; the text's {what}, read back, does the same."))
                     } else {
-                        ("differs", format!("Publishes {real} as {mapped}; no virtual IP read back from the text does."))
+                        ("differs", format!("Publishes {real} as {mapped}; no {what} read back from the text does."))
                     }
                 }
                 Target::Asa => ("model_only", format!("Publishes {real} as {mapped}, written as an object static NAT; an ASA's NAT is read from `show nat` on the device, so this is compared in the model only.")),
@@ -1005,7 +1292,16 @@ fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target
         let (outcome, detail) = match listed(&r.label()) {
             Some(x) => ("not_carried", x.reason.clone()),
             None if target == Target::Asa => ("model_only", "Its NAT to the leaving interface's address is written as a manual NAT rule; an ASA's NAT is read from `show nat` on the device, so this is compared in the model only.".to_string()),
-            None => ("carried", "The policy's NAT is set on the policy written for it.".to_string()),
+            None if target == Target::Fortios => ("carried", "The policy's NAT is set on the policy written for it.".to_string()),
+            None => {
+                let from: Vec<String> = r.from.zones.iter().filter_map(|z| map.get(z).cloned()).collect();
+                let back = text.nat.iter().any(|n| matches!(&n.kind, NatKind::Other(t) if t == "source-interface") && n.real_if.as_deref().is_some_and(|z| z.split(", ").any(|x| from.iter().any(|f| f == x))));
+                if back {
+                    ("carried", "Its NAT to the leaving interface's address is a source NAT rule set from its zones, read back from the text.".to_string())
+                } else {
+                    ("differs", "Its NAT to the leaving interface's address was written, and no source NAT rule set read back from the text translates its zones.".to_string())
+                }
+            }
         };
         out.push(NatCheck { subject: r.label(), outcome: outcome.into(), detail, cites: vec![r.cite.clone()] });
     }
@@ -1020,6 +1316,73 @@ mod tests {
     fn atoms_split_at_every_boundary_and_cover_everything() {
         let bounds: BTreeSet<u64> = [10, 20, 21].into_iter().collect();
         assert_eq!(atoms_of(&bounds, 100), vec![(0, 9), (10, 19), (20, 20), (21, 100)]);
+    }
+
+    #[test]
+    fn a_pan_os_rule_s_set_line_is_its_listing_row_and_its_objects_the_configuration() {
+        assert_eq!(words("set x from [ a b ] to c"), vec!["set", "x", "from", "a, b", "to", "c"]);
+        let text = "# x\nset address A ip-netmask 192.0.2.0/24\nset service-group G members [ S T ]\nset rulebase security rules R1 from [ trust dmz ] to untrust source A destination any application any service G action allow\nset rulebase security rules R1 disabled yes\nset rulebase security rules R2 from any to any source any destination any application any service any action deny\nset deviceconfig system hostname X\n";
+        let (parts, unread, shaped) = panos_parts(text);
+        assert_eq!(parts, vec![("show config running".to_string(), "set address A ip-netmask 192.0.2.0/24\nset service-group G members [ S T ]\n".to_string())]);
+        assert_eq!(unread, vec!["set deviceconfig system hostname X".to_string()]);
+        let rows: Vec<&Row> = shaped.iter().map(|(t, r)| {
+            assert_eq!(t, "fw_policy");
+            r
+        }).collect();
+        assert_eq!(rows.len(), 2);
+        let r = rows[0];
+        let col = |k: &str| r.columns.get(k).map(String::as_str);
+        assert_eq!((col("name"), col("seq"), col("src_zones"), col("dst_zones"), col("src_addr"), col("services"), col("action"), col("enabled")), (Some("R1"), Some("1"), Some("trust, dmz"), Some("untrust"), Some("A"), Some("G"), Some("allow"), Some("no")));
+        assert_eq!(col("_cmd"), Some("show running security-policy"));
+        assert_eq!(rows[1].columns.get("enabled"), None);
+    }
+
+    #[test]
+    fn an_srx_s_set_lines_are_its_zones_objects_policies_and_nat() {
+        let text = "\
+set security zones security-zone trust
+set security address-book global address A 192.0.2.0/24
+set security address-book global address H 192.0.2.9/32
+set security address-book global address R range-address 192.0.2.1 to 192.0.2.5
+set security address-book global address-set S address A
+set security address-book global address-set S address H
+set applications application T protocol tcp destination-port 8000-8080
+set applications application I protocol icmp
+set applications application-set AS application T
+set security policies from-zone trust to-zone untrust policy P match source-address S
+set security policies from-zone trust to-zone untrust policy P match destination-address any
+set security policies from-zone trust to-zone untrust policy P match application AS
+set security policies from-zone trust to-zone untrust policy P then permit
+set security policies from-zone trust to-zone untrust policy P then log session-close
+deactivate security policies from-zone trust to-zone untrust policy P
+set security policies default-policy permit-all
+set security nat static rule-set N from zone untrust
+set security nat static rule-set N rule W match destination-address 198.51.100.1/32
+set security nat static rule-set N rule W then static-nat prefix 192.0.2.9/32
+set system host-name X
+";
+        let (parts, unread, rows) = srx_rows(text);
+        assert!(parts.is_empty());
+        assert_eq!(unread.len(), 2, "{unread:?}");
+        assert!(unread[0] == "set system host-name X" && unread[1].contains("permit-all"), "{unread:?}");
+        let of = |table: &str| rows.iter().filter(|(t, _)| t == table).map(|(_, r)| r).collect::<Vec<_>>();
+        assert_eq!(of("fw_zone").len(), 1);
+        let objects = of("fw_object");
+        let get = |name: &str, c: &str| objects.iter().find(|r| r.columns.get("name").map(String::as_str) == Some(name)).and_then(|r| r.columns.get(c).cloned());
+        assert_eq!((get("A", "network"), get("A", "mask"), get("H", "host")), (Some("192.0.2.0".into()), Some("24".into()), Some("192.0.2.9".into())));
+        assert_eq!((get("R", "range_start"), get("R", "range_end")), (Some("192.0.2.1".into()), Some("192.0.2.5".into())));
+        assert_eq!((get("S", "kind"), get("S", "member")), (Some("address-group".into()), Some("A, H".into())));
+        assert_eq!((get("T", "protocol"), get("T", "port_op"), get("T", "port_start"), get("T", "port_end")), (Some("tcp".into()), Some("range".into()), Some("8000".into()), Some("8080".into())));
+        assert_eq!((get("I", "protocol"), get("I", "port_op")), (Some("icmp".into()), None));
+        assert_eq!((get("AS", "kind"), get("AS", "member")), (Some("service-group".into()), Some("T".into())));
+        let p = of("fw_policy");
+        assert_eq!(p.len(), 1);
+        let col = |k: &str| p[0].columns.get(k).map(String::as_str);
+        assert_eq!((col("src_zones"), col("dst_zones"), col("src_addr"), col("dst_addr"), col("services"), col("action"), col("enabled")), (Some("trust"), Some("untrust"), Some("S"), Some("any"), Some("AS"), Some("permit"), Some("no")));
+        let n = of("nat_rule");
+        assert_eq!(n.len(), 1);
+        let col = |k: &str| n[0].columns.get(k).map(String::as_str);
+        assert_eq!((col("seq"), col("orig_dst"), col("trans_dst"), col("in_zone_if")), (Some("W"), Some("198.51.100.1"), Some("192.0.2.9"), Some("untrust")));
     }
 
     #[test]
