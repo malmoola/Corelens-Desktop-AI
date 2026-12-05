@@ -725,7 +725,8 @@ export function layoutLinks(
     const anchorBox = opts.anchorBoxOf?.(self) ?? shape;
 
     // A link whose port label names a port the device has lands on that
-    // port. Ports are laid along the drawing, which is the shape's own box,
+    // port. Ports are laid along the drawing, which is the shape's own box
+    // (the glyph's extent inside it, or all of it for an imported icon),
     // and the link leaves by the edge of the drawing that port is on: the last
     // port of a row along the top is round at the ring's shoulder, and still
     // a port on the top. An end dropped on a port saves the port's own point,
@@ -736,8 +737,10 @@ export function layoutLinks(
     // where it was put, label or not.
     const d = self.data as DeviceNodeData | undefined;
     const pinnedOnly = p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor;
-    const atPortPoint = anchor ? insideBox(anchor) : !pinnedOnly;
-    if (shape.round && d && self.type === 'device' && !d.imageDataUrl && atPortPoint) {
+    // An imported icon's ports lie on the edge of its square, so there a
+    // coordinate on the edge is the one that may be a port's own point.
+    const atPortPoint = anchor ? (d?.imageDataUrl ? !insideBox(anchor) : insideBox(anchor)) : !pinnedOnly;
+    if (shape.round && d && self.type === 'device' && atPortPoint) {
       const ported = portedOf(d);
       const k = portFromLabel(ported, which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel);
       if (k !== null) {

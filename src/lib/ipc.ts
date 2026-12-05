@@ -2341,6 +2341,9 @@ export type StoredSettings = Partial<{
   backupFolder: string;
   exportFolder: string;
   iconLibraryDir: string;
+  /** What each imported icon stands for: a device class per icon id, as
+   *  one JSON object. */
+  iconClasses: string;
   addressPreference: string;
   // How the last discovery run was set up, so it can be repeated
   // without retyping. None of these is a secret — the passwords behind

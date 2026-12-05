@@ -75,8 +75,10 @@ import {
   linkStatus as computeLinkStatus,
   nodeStatus as computeNodeStatus,
 } from '../health/evaluate';
+import { iconArtwork, parseIconClasses } from '../lib/paletteDrop';
 import type {
   DeviceNodeData,
+  DeviceType,
   EventRow,
   HealthStatus,
   LinkData,
@@ -558,6 +560,10 @@ interface Store {
   iconLibrary: IconLibEntry[];
   iconLibraryDir: string | null;
   iconLibraryError: string | null;
+  /** What each imported icon stands for, by icon id: a device class the
+   *  person chose in the library. Kept in this computer's settings, never
+   *  written into the icon folder. */
+  iconClasses: Record<string, DeviceType>;
   /** The shapes that ship inside the installer — always there,
    *  untouched by loading or clearing the user's own folder. */
   bundledIcons: IconLibEntry[];
@@ -1158,6 +1164,11 @@ interface Store {
   chooseFolder: (which: 'backupFolder' | 'exportFolder') => Promise<string | null>;
   clearFolder: (which: 'backupFolder' | 'exportFolder') => Promise<void>;
   loadIconLibrary: (dir: string) => Promise<void>;
+  /** Says what an imported icon stands for, or forgets it with null. */
+  setIconClass: (iconId: string, cls: DeviceType | null) => void;
+  /** Draws every device of `type` on the page with the icon, as one undo
+   *  step. Returns how many devices changed. */
+  applyIconToType: (iconId: string, type: DeviceType, label: string) => number;
   ensureNodeCheck: (id: string) => void;
   clearIconLibrary: () => Promise<void>;
   /** Permanent — restored only by reinstalling the app. Refreshes
@@ -1905,6 +1916,7 @@ export const useStore = create<Store>((set, get) => ({
   iconLibrary: [],
   iconLibraryDir: null,
   iconLibraryError: null,
+  iconClasses: {},
   bundledIcons: [],
   stencilPacks: [],
   settings: {
@@ -5450,6 +5462,7 @@ export const useStore = create<Store>((set, get) => ({
         updateCheckOnStart: stored.updateCheckOnStart === '1',
       },
       iconLibraryDir: stored.iconLibraryDir ?? s.iconLibraryDir,
+      iconClasses: parseIconClasses(stored.iconClasses),
     }));
     if (stored.iconLibraryDir) {
       // Re-index the folder rather than trusting a remembered list: the icons
@@ -5578,6 +5591,32 @@ export const useStore = create<Store>((set, get) => ({
     } catch (e) {
       set({ iconLibrary: [], iconLibraryError: String(e) });
     }
+  },
+
+  setIconClass(iconId, cls) {
+    const next = { ...get().iconClasses };
+    if (cls) next[iconId] = cls;
+    else delete next[iconId];
+    set({ iconClasses: next });
+    void ipc.setSetting('iconClasses', Object.keys(next).length ? JSON.stringify(next) : null).catch(() => {
+      /* chosen for this session even where remembering it failed */
+    });
+  },
+
+  applyIconToType(iconId, type, label) {
+    const s = get();
+    const icon = [...s.iconLibrary, ...s.bundledIcons, ...(s.doc.customShapes ?? [])].find((i) => i.id === iconId);
+    if (!icon) return 0;
+    const art = iconArtwork(icon);
+    const ids = activePage(s.doc)
+      .nodes.filter((n) => {
+        if (n.type !== 'device') return false;
+        const d = n.data as DeviceNodeData;
+        return d.deviceType === type && d.imageDataUrl !== art.imageDataUrl;
+      })
+      .map((n) => n.id);
+    s.updateManyNodeData(ids, art, label);
+    return ids.length;
   },
 
   /** Forget the library folder: empty the palette section and clear the

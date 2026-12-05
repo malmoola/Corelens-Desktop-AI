@@ -866,6 +866,22 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
   color: var(--text-dim); font-size: var(--text-sm); line-height: 1; padding: 1px 0.30769231rem; cursor: pointer;
 }
 .cv-palette-item-remove:hover { color: var(--down); border-color: var(--down); }
+/* An imported icon's setup, beside its tile and in the same corner a
+   captured shape keeps its remove button. */
+.cv-palette-item-set {
+  position: absolute; top: 0.23076923rem; right: 0.23076923rem; z-index: 1;
+  display: inline-flex; align-items: center;
+  background: none; border: 1px solid transparent; border-radius: 3px;
+  color: var(--text-faint); padding: 0.23076923rem; cursor: pointer;
+}
+.cv-palette-item-set:hover, .cv-palette-item-set[aria-expanded="true"] { color: var(--text); border-color: var(--line); background: var(--panel-2); }
+.cv-icon-setup {
+  display: flex; flex-direction: column; gap: 0.46153846rem;
+  margin: 0.23076923rem 0 0.61538462rem; padding: 0.61538462rem;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2);
+}
+.cv-icon-setup-row { display: flex; flex-direction: column; gap: 0.23076923rem; font-size: var(--text-sm); color: var(--text-dim); }
+.cv-icon-setup-hint { font-size: var(--text-xs); margin: 0; }
 
 /* ---------------------------------------------------------------- canvas */
 

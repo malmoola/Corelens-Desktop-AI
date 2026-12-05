@@ -525,6 +525,8 @@ export function Canvas() {
         // icon; the bundled set backs it, then whatever this
         // project has captured from its own canvas.
         iconLibrary: [...iconLibrary, ...bundledIcons, ...(doc.customShapes ?? [])],
+        // What the person said each imported icon stands for.
+        iconClasses: useStore.getState().iconClasses,
       });
       if (node) useStore.getState().addNode(node);
     },
