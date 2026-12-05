@@ -17,7 +17,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint src",
+    "lint": "eslint src --max-warnings 0",
     "tauri": "tauri",
     "rust:test": "cargo test --manifest-path crates/corelens-probe/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml",
     "e2e:interact": "node e2e/interact.mjs",

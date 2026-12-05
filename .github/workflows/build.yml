@@ -257,6 +257,12 @@ jobs:
       - name: TypeScript
         run: npx tsc --noEmit
 
+      # The lint rules stay at error and fail on a warning as well; once is
+      # enough, so on the Linux leg only.
+      - name: Lint
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run lint
+
       - name: Frontend tests
         run: npm test
 
