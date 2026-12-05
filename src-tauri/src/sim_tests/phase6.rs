@@ -1100,20 +1100,33 @@ impl Fgt {
 }
 
 /// ASA configuration text read back as Corelens reads an ASA's: the
-/// access lists, their bindings and the objects, each by the command and
-/// parser its catalog gives them, into a run and from it a policy set.
+/// access lists, their bindings and the objects, each answered as an ASA
+/// answers `show running-config <what>` (the statements of that kind,
+/// each with its indented lines) and read by the parser its catalog
+/// gives the command, into a run and from it a policy set.
 fn asa_read_back(text: &str) -> PolicySet {
-    const READ: [&str; 6] = [
-        "show running-config access-list",
-        "show running-config access-group",
-        "show running-config object network",
-        "show running-config object-group network",
-        "show running-config object service",
-        "show running-config object-group service",
+    const READ: [(&str, &str); 6] = [
+        ("show running-config access-list", "access-list "),
+        ("show running-config access-group", "access-group "),
+        ("show running-config object network", "object network "),
+        ("show running-config object-group network", "object-group network "),
+        ("show running-config object service", "object service "),
+        ("show running-config object-group service", "object-group service "),
     ];
+    let mut statements: Vec<String> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('!')) {
+        match statements.last_mut() {
+            Some(last) if line.starts_with(' ') => {
+                last.push_str(line);
+                last.push('\n');
+            }
+            _ => statements.push(format!("{line}\n")),
+        }
+    }
+    let reply = |cmd: &str| READ.iter().find(|(c, _)| *c == cmd.trim()).map(|(_, kind)| statements.iter().filter(|s| s.starts_with(kind)).cloned().collect::<String>());
     let catalog = catalogs().iter().find(|c| c.os == "cisco_asa").unwrap();
     let options = RunOptions { engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(repo().join("resources/templates/ntc")))), ..Default::default() };
-    let run = corelens_collect::reply::device_run_from_replies(catalog, "192.0.2.1", "FW-NEW#", |cmd| READ.contains(&cmd.trim()).then(|| text.to_string()), &options, T_FGT as u64);
+    let run = corelens_collect::reply::device_run_from_replies(catalog, "192.0.2.1", "FW-NEW#", reply, &options, T_FGT as u64);
     let conn = db();
     let id = write(&conn, &[run], "import", T_FGT);
     PolicySet::read(&cdb::query_input(&conn, &id).unwrap()[0])
