@@ -1740,6 +1740,30 @@ export type TimelineRun = {
 /** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
 export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
+/** One side of a "what changed" answer: the run, what its times are, and, for the baseline, how it was chosen. */
+export type HistorySide = { run: string; source: string; started: string; times: string; chosen?: 'named' | 'knownGood'; note?: string };
+/** Where one side of a fact was read: the device, the command and when. */
+export type HistoryCite = { device: string; command: string; at: number | null; when: string | null };
+export type HistoryFact = { device: string; table: string; key: string; change: SourcedFact['change']; columns: { column: string; before: string; after: string }[]; before: HistoryCite[]; after: HistoryCite[] };
+/** Facts and changes of one relevance, labelled. */
+export type HistoryGroup = { rank: string; label: string; devices: string[]; facts: HistoryFact[]; changes: SourcedDiff['changes'] };
+/** What changed in a run since the run it is compared with, which is named in `before` and never guessed. */
+export type WhatChanged = {
+  op: string;
+  before: HistorySide;
+  after: HistorySide;
+  scope: string;
+  citedTo: 'command';
+  counts: SourcedDiff['counts'];
+  groups: HistoryGroup[];
+  notVisited: SourcedDiff['notVisited'];
+  coverage: SourcedDiff['coverage'];
+  withheld: string[];
+  shown: number;
+  total: number;
+  more?: string;
+};
+
 /** Where a what-if's claim was read: the device, the command as sent, and the time (see the run's `times`).
  *  A row a proposed change adds is `proposed`: its command is the proposed line, with no time. */
 export type WhatIfCite = { device: string; command: string; at: number | null; when: string; proposed?: true };
@@ -3460,6 +3484,10 @@ export const ipc = {
   /** The open project's runs with their marks and what changed in each. */
   runTimeline(projectId: string) {
     return invoke<RunTimeline>('run_timeline', { projectId });
+  },
+  /** What changed in a run of the open project since the newest earlier run marked working (or `since`); refused when none is marked. */
+  whatChanged(projectId: string, runId: string, since?: string | null) {
+    return invoke<WhatChanged>('what_changed', { projectId, runId, since: since ?? null });
   },
   /** The page's assertions judged over a run of the open project; with `against`, what changed since that earlier run. */
   intentEvaluate(projectId: string, runId: string, assertions: AssertionSet, against?: string | null) {

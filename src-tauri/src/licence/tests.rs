@@ -854,6 +854,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("timetravel.rs", "pub fn run_timeline("),
         ("timetravel.rs", "pub fn run_diff("),
         ("timetravel.rs", "pub fn run_mark_set("),
+        ("timetravel.rs", "pub fn what_changed("),
         ("collection.rs", "pub fn collection_path("),
         ("cite.rs", "pub fn cite_resolve("),
         ("cite.rs", "pub fn cite_coverage("),

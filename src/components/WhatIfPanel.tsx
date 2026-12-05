@@ -6,50 +6,35 @@
  * that is short or empty is never worded as "nothing breaks" while a line
  * was not modelled. Every prefix and hop cites device, command and time.
  *
- * The run is chosen from a plain picker for now; `renderRunPicker` is the
- * seam a run timeline can fill later.
+ * The run is the one in focus on the Collect tab's run timeline, shared
+ * with the intent checks; a run there that holds nothing to model is named
+ * with why, and nothing is modelled. "What changed since it last worked"
+ * compares the run with the newest earlier run marked as working.
  *
  * "Ask the assistant" only fills the chat's input with a request to run the
  * same what-if through its own tool, and only where a provider is ready and
  * agreed to; the engineer reads and sends it, and nothing from the answer
  * leaves from here.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { saveExport } from '../lib/exports';
 import { ipc, type CollectionRunSummary, type WhatIfAnswer } from '../lib/ipc';
 import { changeLines, citeText, flowEndings, parseFlows, parseLinks, resultLabel, routeCite, splitNames, whatIfAskRequest, whatIfMarkdown } from '../lib/whatif';
+import { runForCheck } from '../lib/runChoice';
 import { useStore } from '../state/store';
+import { ChosenRun } from './ChosenRun';
+import { WhatChangedSince } from './WhatChangedSince';
 
 type Mode = 'failure' | 'change';
 
-/** What a run picker is given and what it reports back. */
-export type RunPickerProps = { runs: CollectionRunSummary[]; value: string; onChange: (runId: string) => void };
-
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The runs a what-if can be made over, newest first. */
-export function modellableRuns(runs: CollectionRunSummary[]): CollectionRunSummary[] {
-  return runs.filter((r) => !r.planOnly && r.devices > 0 && r.status !== 'running').sort((a, b) => b.startedMs - a.startedMs);
-}
-
-function PlainRunPicker({ runs, value, onChange }: RunPickerProps) {
-  return (
-    <label className="cv-field cv-field-narrow">
-      <span>{t('whatif.runField')}</span>
-      <select className="cv-input" data-field="whatif-run" value={value} onChange={(e) => onChange(e.target.value)}>
-        {runs.length === 0 && <option value="">{t('whatif.runNone')}</option>}
-        {runs.map((r) => <option key={r.id} value={r.id}>{t('whatif.runLabel', { id: r.id, when: new Date(r.startedMs).toLocaleString(), source: t(r.source === 'import' ? 'whatif.source.import' : 'whatif.source.live') })}</option>)}
-      </select>
-    </label>
-  );
-}
-
-export function WhatIfPanel({ runs, renderRunPicker }: { runs: CollectionRunSummary[]; renderRunPicker?: (p: RunPickerProps) => ReactNode }) {
+/** `selected`: the run in focus on the run timeline; the newest that can be modelled when none. */
+export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; selected: string | null }) {
   const meta = useStore((s) => s.meta);
-  const choices = useMemo(() => modellableRuns(runs), [runs]);
-  const [run, setRun] = useState('');
+  const choice = useMemo(() => runForCheck(runs, selected), [runs, selected]);
   const [mode, setMode] = useState<Mode>('failure');
   const [devices, setDevices] = useState('');
   const [links, setLinks] = useState('');
@@ -63,7 +48,7 @@ export function WhatIfPanel({ runs, renderRunPicker }: { runs: CollectionRunSumm
   const [note, setNote] = useState<string | null>(null);
   const [aiReady, setAiReady] = useState(false);
   const projectId = meta?.id ?? '';
-  const chosen = run && choices.some((r) => r.id === run) ? run : (choices[0]?.id ?? '');
+  const chosen = choice.run?.id ?? '';
 
   useEffect(() => {
     void ipc
@@ -127,14 +112,13 @@ export function WhatIfPanel({ runs, renderRunPicker }: { runs: CollectionRunSumm
 
   const change = answer?.change;
   const partial = !!change && change.modelled < change.lines;
-  const picker = (renderRunPicker ?? ((p: RunPickerProps) => <PlainRunPicker {...p} />))({ runs: choices, value: chosen, onChange: setRun });
 
   return (
     <section data-region="whatif">
       <h3>{t('whatif.heading')}</h3>
       <p className="cv-help">{t('whatif.help')}</p>
       <div className="cv-discover-form" data-region="whatif-form">
-        {picker}
+        <ChosenRun choice={choice} />
         <label className="cv-field cv-field-narrow">
           <select className="cv-input" data-field="whatif-mode" value={mode} onChange={(e) => { setMode(e.target.value as Mode); setAnswer(null); setProblem(null); }}>
             <option value="failure">{t('whatif.mode.failure')}</option>
@@ -158,6 +142,7 @@ export function WhatIfPanel({ runs, renderRunPicker }: { runs: CollectionRunSumm
       {mode === 'change' && <p className="cv-help" data-hint="whatif-firewall">{t('whatif.firewallNotModelled')}</p>}
       {problem && <p className="cv-problem" data-hint="whatif-problem">{problem}</p>}
       {note && <p className="cv-help" data-hint="whatif-note">{note}</p>}
+      <WhatChangedSince projectId={projectId} runId={chosen || null} />
 
       {answer && (
         <div data-region="whatif-answer" data-op={answer.op}>

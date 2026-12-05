@@ -6,17 +6,20 @@
  * cites the device, command and time of the rows it rests on. A table the
  * run did not fill is "not judged" with why, never a pass.
  *
- * The run is chosen from a plain list for now; a timeline of runs can take
- * its place. When a collection or an import finishes, the new run is
- * checked against the one before it and what passed there and fails now is
- * said at the top.
+ * The run is the one in focus on the Collect tab's run timeline, shared
+ * with the what-if; a run there that holds nothing to judge is named with
+ * why, and nothing is checked. When a collection or an import finishes, the
+ * new run is brought into focus and checked against the one before it, and
+ * what passed there and fails now is said at the top. "What changed since
+ * it last worked" compares the run with the newest earlier run marked as
+ * working.
  *
  * "Write it in English" hands the engineer's words to the chat, which can
  * only offer a draft inside an investigation the engineer approved. A draft
  * is shown as Corelens renders the typed assertion, never in the
  * assistant's words, and joins the document only when Add is pressed.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { chatReady } from '../lib/aiSettings';
@@ -44,7 +47,10 @@ import {
 } from '../lib/assertions';
 import { citeLabel, coverageLabel, handleChip, resolvedLabel } from '../lib/cite';
 import { ipc, type CiteResolved, type CollectionRunSummary } from '../lib/ipc';
+import { checkableBefore, runForCheck } from '../lib/runChoice';
 import { useStore } from '../state/store';
+import { ChosenRun } from './ChosenRun';
+import { WhatChangedSince } from './WhatChangedSince';
 
 type EndKind = 'device' | 'address' | 'prefix' | 'vlan';
 const END_KINDS: EndKind[] = ['device', 'address', 'prefix', 'vlan'];
@@ -52,11 +58,6 @@ const MATCHES: Match[] = ['eq', 'ne', 'contains', 'present', 'absent'];
 const COMPARES: Compare[] = ['eq', 'ne', 'lt', 'le', 'gt', 'ge'];
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** The runs a check can be made over, newest first. */
-export function judgeableRuns(runs: CollectionRunSummary[]): CollectionRunSummary[] {
-  return runs.filter((r) => !r.planOnly && r.devices > 0 && r.status !== 'running').sort((a, b) => b.startedMs - a.startedMs);
-}
 
 function endpoint(kind: EndKind, text: string): Endpoint | null {
   const v = text.trim();
@@ -180,14 +181,23 @@ function Verdict({ e, projectId }: { e: Evaluated; projectId: string }) {
   );
 }
 
-export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
+export interface IntentPanelProps {
+  runs: CollectionRunSummary[];
+  /** The run in focus on the run timeline; the newest that can be checked when none. */
+  selected: string | null;
+  /** Brings a run into focus on the timeline: a run that just finished. */
+  onSelect: (runId: string) => void;
+}
+
+export function IntentPanel({ runs, selected, onSelect }: IntentPanelProps) {
   const meta = useStore((s) => s.meta);
   const stored = useStore((s) => s.doc.assertions);
   const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
-  const choices = useMemo(() => judgeableRuns(runs), [runs]);
-  const [run, setRun] = useState('');
+  const choice = useMemo(() => runForCheck(runs, selected), [runs, selected]);
+  const select = useRef(onSelect);
+  select.current = onSelect;
   const [fields, setFields] = useState<Fields>(START);
-  const [judged, setJudged] = useState<Judged | null>(null);
+  const [lastJudged, setJudged] = useState<Judged | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -195,7 +205,9 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
   const [english, setEnglish] = useState('');
   const [aiReady, setAiReady] = useState(false);
   const projectId = meta?.id ?? '';
-  const chosen = run || choices[0]?.id || '';
+  const chosen = choice.run?.id ?? '';
+  // A verdict is shown with the run it is about, and with no other.
+  const judged = lastJudged && lastJudged.run === chosen ? lastJudged : null;
   const field = <K extends keyof Fields>(k: K, v: Fields[K]) => setFields((f) => ({ ...f, [k]: v }));
 
   const check = useCallback(
@@ -228,7 +240,7 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
     void ipc
       .onIntentsRun((e) => {
         if (e.projectId !== projectId) return;
-        setRun(e.runId);
+        select.current(e.runId);
         setNote(e.previous ? t('intents.newRun', { run: e.runId, before: e.previous }) : t('intents.newRunFirst', { run: e.runId }));
         if ((useStore.getState().doc.assertions ? readSet(useStore.getState().doc.assertions).assertions.length : 0) > 0) void check(e.runId, e.previous);
       })
@@ -255,10 +267,7 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
     useStore.getState().setAssertions(withAssertion(set, draftCheck));
     setFields({ ...START, kind: fields.kind });
   };
-  const previousOf = (id: string) => {
-    const at = choices.findIndex((r) => r.id === id);
-    return at >= 0 ? (choices[at + 1]?.id ?? null) : null;
-  };
+  const previousOf = (id: string) => checkableBefore(runs, id)?.id ?? null;
   const resultOf = (id: string) => judged?.results.find((r) => r.id === id);
   const failing = newlyFailing(judged?.transitions);
   const nameOf = (id: string) => {
@@ -300,13 +309,7 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
       )}
 
       <div className="cv-discover-form" data-region="intent-run">
-        <label className="cv-field cv-field-narrow">
-          <span>{t('intents.run')}</span>
-          <select className="cv-input" value={chosen} onChange={(e) => { setRun(e.target.value); setJudged(null); }}>
-            {choices.length === 0 && <option value="">{t('intents.runNone')}</option>}
-            {choices.map((r) => <option key={r.id} value={r.id}>{t('intents.runLabel', { id: r.id, when: new Date(r.startedMs).toLocaleString(), source: t(r.source === 'import' ? 'intents.source.import' : 'intents.source.live') })}</option>)}
-          </select>
-        </label>
+        <ChosenRun choice={choice} />
         <button type="button" className="cv-btn" data-action="intent-check" disabled={!chosen || busy || set.assertions.length === 0} onClick={() => void check(chosen, previousOf(chosen))}>{busy ? t('intents.checking') : t('intents.check')}</button>
       </div>
       {judged && (
@@ -315,6 +318,7 @@ export function IntentPanel({ runs }: { runs: CollectionRunSummary[] }) {
         </p>
       )}
       {problem && <p className="cv-problem">{problem}</p>}
+      <WhatChangedSince projectId={projectId} runId={chosen || null} />
 
       <div className="cv-intent-builder" data-region="intent-builder">
         <h4>{t('intents.add')}</h4>
