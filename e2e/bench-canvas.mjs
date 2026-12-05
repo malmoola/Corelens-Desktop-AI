@@ -37,6 +37,8 @@
 // - SIZES, LINKS, PATH_TYPE=smoothstep|bezier|auto, LABELS=0|1, ART=0|1
 //   (an invented 20 KB drawing on every device), MONITOR=0|1, ZOOM=fit|1|0.6
 //   and STEPS override the row. BROWSER=webkit runs Playwright's WebKit.
+// - DIAG=1 draws a twelve-hop diagnosed path over the row's devices before
+//   anything is measured, so the row is measured with the overlay on.
 // - RUNS=n opens the project n times and reports the median of each metric.
 // - CHECK=1 judges the medians against the budget and prints PASS or FAIL per
 //   line (bench-lib.mjs, `judge`): open 2.0 s; pan and zoom mean 20 ms, p95
@@ -75,7 +77,7 @@ const ROWS = {
   G2: { sizes: [500], links: 2000, pathType: "bezier", labels: true, art: false, monitor: true, zoom: "1", steps: 150, drag2: "0.6" },
 };
 
-const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK"];
+const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK", "DIAG"];
 const legacy = NEW.every((k) => !env[k]);
 const flag = (v, d) => (v === undefined || v === "" ? d : v === "1" || v === "true");
 const row = env.ROW ? ROWS[env.ROW] : null;
@@ -98,6 +100,7 @@ const cfg = {
   browser: env.BROWSER || "chromium",
   check: env.CHECK === "1",
   monitorRate: Number(env.MONITOR_RATE ?? 60),
+  diag: env.DIAG === "1",
 };
 /** A scenario stops after this long and reports how many steps it managed —
  *  at 10k devices a slow build would otherwise take hours to say it is slow. */
@@ -149,6 +152,11 @@ async function benchRow(browser, engine, n, runNo) {
     await page.goto(URL, { waitUntil: "networkidle" });
     const open = await openProject(page, { nodes: n, edges });
     await quiet(page, 500);
+    let diagnosis = null;
+    if (cfg.diag) {
+      diagnosis = await showDiagnosis(page, p);
+      await quiet(page, 500);
+    }
     const centre = await paneCentre(page);
     const fit = await viewOf(page);
 
@@ -207,12 +215,59 @@ async function benchRow(browser, engine, n, runNo) {
     if (cfg.monitor) await stopSamples(page);
     return {
       run: runNo, size: n, links: edges, linkSum: sum, linkSumKnown: known ? known === sum : null,
-      engine, open, view: { fit, row: view }, census, monitoring,
+      engine, open, view: { fit, row: view }, census, monitoring, diagnosis,
       scenarios: Object.fromEntries(Object.entries(scenarios).map(([k, v]) => [k, strip(v)])),
     };
   } finally {
     await context.close();
   }
+}
+
+/** A diagnosed path of twelve hops along the bench's own links, drawn on
+ *  the map (DIAG=1): it breaks at the ninth, the fourth has port errors.
+ *  The view is fitted to the page again afterwards, so the row measures
+ *  from where it always does, with the overlay on. */
+async function showDiagnosis(page, p) {
+  const label = new Map(p.document.nodes.map((nd) => [nd.id, nd.data.label]));
+  const out = new Map();
+  for (const e of p.document.edges) {
+    if (!out.has(e.source)) out.set(e.source, []);
+    out.get(e.source).push(e);
+  }
+  const hops = [];
+  let at = p.document.nodes[0].id;
+  let inPort = "";
+  const seen = new Set();
+  while (hops.length < 12 && at && !seen.has(at)) {
+    seen.add(at);
+    const next = (out.get(at) ?? []).find((e) => !seen.has(e.target));
+    hops.push({
+      device: label.get(at), inPort, outPort: next?.data.sourcePortLabel ?? "",
+      checks: hops.length === 3 ? [{ what: "errors", ok: true, warn: true, detail: "CRC" }] : hops.length === 8 ? [{ what: "up", ok: false, detail: "down" }] : [],
+    });
+    inPort = next?.data.targetPortLabel ?? "";
+    at = next?.target;
+  }
+  const shown = await page.evaluate((path) => {
+    const st = window.__cvStore;
+    if (!st) return null;
+    st.getState().showDiagnosis({
+      id: "bench", scope: { kind: "path", src: path[0].device, dst: path.at(-1).device }, depth: "quick", symptom: null, startedMs: 0, finishedMs: 0, cancelled: false,
+      summary: [], devices: [], causes: [], findings: [], passed: [], notChecked: [], plan: [], diff: null, playbooks: [],
+      path: { src: path[0].device, dst: path.at(-1).device, hops: path, firstBreak: Math.min(8, path.length - 1), probe: [], note: "" },
+    });
+    return true;
+  }, hops);
+  if (!shown) return { error: "the store is not reachable: build with VITE_BENCH=1 or use the dev server" };
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.__cvStore.getState().requestFit());
+  await page.waitForTimeout(800);
+  const drawn = await page.evaluate(() => ({
+    overlay: document.querySelectorAll('[data-region="diagnosis-overlay"]').length,
+    steps: document.querySelectorAll(".cv-diag-step").length,
+    badges: document.querySelectorAll(".cv-diag-badge").length,
+  }));
+  return { hops: hops.length, ...drawn };
 }
 
 const fmt = (v) => (v === null || v === undefined ? "-" : String(v));
@@ -258,6 +313,9 @@ if (legacy) {
       const c = r.census;
       console.log(`  dom       ${c.all} elements, ${c.flow} in the flow (${c.boxedInFlow} with a layout box); ` +
         `${c.perDevice} per device, ${c.perLink} per link (${c.perLinkOwn} in the link's own element)`);
+      if (r.diagnosis) {
+        console.log(`  diagnosis ${r.diagnosis.error ?? `${r.diagnosis.hops} hops, ${r.diagnosis.steps} links and ${r.diagnosis.badges} badges drawn`}`);
+      }
       if (r.monitoring) {
         console.log(`  monitor   ${r.monitoring.error ?? `${r.monitoring.answered}/${r.monitoring.probes} probes answered, ${r.monitoring.perSecond} results a second`}`);
       }

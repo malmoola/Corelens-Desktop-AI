@@ -117,6 +117,23 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   check("the other end, which nobody touched, still faces its device", after.endOff < 1.5, JSON.stringify(after.end));
   if (out) await page.locator(".react-flow").screenshot({ path: `${out}/end-moved.png` });
 
+  // The saved end is a bearing from Core 1's centre: switched to cards it
+  // meets the card's edge on that bearing, and back to glyphs the ring.
+  const bearing = (p) => (Math.atan2(p[1] - centre.y, p[0] - centre.x) * 180) / Math.PI;
+  const style = async (nodeStyle) => {
+    await page.evaluate((nodeStyle) => window.__cvStore.getState().setCanvas({ nodeStyle }), nodeStyle);
+    await page.waitForTimeout(300);
+    return one("cc");
+  };
+  const asCard = await style("card");
+  const asCardEdge = Math.max(Math.abs(asCard.start[0] - centre.x), Math.abs(asCard.start[1] - centre.y));
+  check("switched to cards, the placed end keeps its bearing", Math.abs(bearing(asCard.start) - bearing(after.start)) < 1, `${bearing(asCard.start).toFixed(2)} vs ${bearing(after.start).toFixed(2)}`);
+  check("…on the card's edge, not off it", Math.abs(asCardEdge - 38) < 1, JSON.stringify(asCard.start));
+  const asGlyph = await style("glyph");
+  check("back to glyphs, it keeps its bearing", Math.abs(bearing(asGlyph.start) - bearing(after.start)) < 1, `${bearing(asGlyph.start).toFixed(2)} vs ${bearing(after.start).toFixed(2)}`);
+  check("…and is on the ring again", asGlyph.startOff < 1.5, JSON.stringify(asGlyph.start));
+  check("…and the document's anchor was not rewritten", JSON.stringify(asGlyph.anchors[0]) === JSON.stringify(after.anchors[0]), JSON.stringify([asGlyph.anchors[0], after.anchors[0]]));
+
   // Undo puts it back.
   await page.keyboard.press("Control+z");
   await page.waitForTimeout(300);

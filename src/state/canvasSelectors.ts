@@ -154,6 +154,10 @@ export function deviceViewOf(s: State, id: string) {
   // The probe whose result the hover card shows: the primary one, or the
   // first that is on.
   const primary = probes.find((p) => p.isPrimary && p.enabled) ?? probes.find((p) => p.enabled);
+  // A diagnosis's rings, badges and path are not printed, so neither is
+  // the fading of what it does not mark: on paper it would only look as if
+  // the drawing were broken.
+  const lit = s.printing && s.highlightOwner === 'diagnosis' ? null : s.canvasHighlight;
   return {
     status: s.nodeStatus(id),
     running: s.session.state === 'running',
@@ -161,8 +165,8 @@ export function deviceViewOf(s: State, id: string) {
     glyphVariant: page.canvas.glyphVariant ?? 'outline',
     ground: s.settings.ground,
     editingNow: s.editingNodeId === id,
-    hit: s.canvasHighlight?.has(id) ?? false,
-    dimmed: s.canvasHighlight ? !s.canvasHighlight.has(id) : false,
+    hit: lit ? lit.has(id) : false,
+    dimmed: lit ? !lit.has(id) : false,
     colourBy: page.canvas.colourBy ?? 'health',
     links: linkCountsOf(page.edges).get(id) ?? 0,
     live: primary ? s.runtime.get(primary.id) : undefined,

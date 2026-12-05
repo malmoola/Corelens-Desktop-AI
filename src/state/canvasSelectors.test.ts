@@ -195,3 +195,19 @@ describe('statuses worked out once per state', () => {
     expect(useStore.getState().linkStatus('e1')).toBe('unknown');
   });
 });
+
+describe('what a diagnosis lights, on paper', () => {
+  afterEach(() => useStore.setState({ canvasHighlight: null, highlightOwner: null, printing: false }));
+
+  it('prints nothing faded for a diagnosis, whose marks are not printed', () => {
+    page([dev('a', 0), dev('b', 200)], []);
+    useStore.setState({ canvasHighlight: new Set(['b']), highlightOwner: 'diagnosis' });
+    expect(deviceViewOf(useStore.getState(), 'a').dimmed).toBe(true);
+    useStore.setState({ printing: true });
+    expect(deviceViewOf(useStore.getState(), 'a').dimmed).toBe(false);
+    expect(deviceViewOf(useStore.getState(), 'b').hit).toBe(false);
+    // A filter's highlight is the drawing's own, and prints as it is.
+    useStore.setState({ highlightOwner: 'filter' });
+    expect(deviceViewOf(useStore.getState(), 'a').dimmed).toBe(true);
+  });
+});

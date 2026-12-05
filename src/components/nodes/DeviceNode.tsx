@@ -14,6 +14,7 @@ import { openThreads } from '../../lib/comments';
 import { timeAgo } from '../../lib/timeAgo';
 import { ipc } from '../../lib/ipc';
 import { CROWDED_LINKS } from '../../lib/linkCounts';
+import { CLOUD_PATH } from '../../lib/linkLayout';
 import type { DeviceNodeData, HealthStatus, ProbeRuntime } from '../../types/domain';
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../../types/domain';
 import { t } from '../../i18n';
@@ -66,11 +67,9 @@ function LiveCard({ label, status, ink, live }: {
  *  canvas. These get a stretched outline drawn behind them instead. */
 const OUTLINES: Partial<Record<string, string>> = {
   // Drawn in a 200x100 box and stretched to whatever the node is, so a wide
-  // cloud looks like a wide cloud rather than a small one in a big box.
-  cloud:
-    'M46,88 C22,88 8,74 10,58 C12,44 26,36 38,39 C43,17 63,6 84,11 ' +
-    'C99,15 109,26 112,39 C126,29 148,32 157,47 C176,46 192,58 189,73 ' +
-    'C187,84 174,88 160,88 Z',
+  // cloud looks like a wide cloud rather than a small one in a big box. The
+  // links meet the same path.
+  cloud: CLOUD_PATH,
 };
 
 /**
