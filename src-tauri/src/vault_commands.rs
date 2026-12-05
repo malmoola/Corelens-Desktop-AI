@@ -1581,6 +1581,12 @@ mod lock_order_tests {
             ("diagnose/mod.rs", include_str!("diagnose/mod.rs")),
             ("mcp/mod.rs", include_str!("mcp/mod.rs")),
             ("mcp/changes/mod.rs", include_str!("mcp/changes/mod.rs")),
+            ("mcp/changes/decide.rs", include_str!("mcp/changes/decide.rs")),
+            ("mcp/changes/model.rs", include_str!("mcp/changes/model.rs")),
+            ("mcp/changes/propose.rs", include_str!("mcp/changes/propose.rs")),
+            ("mcp/changes/run.rs", include_str!("mcp/changes/run.rs")),
+            ("mcp/changes/save.rs", include_str!("mcp/changes/save.rs")),
+            ("mcp/changes/rollback.rs", include_str!("mcp/changes/rollback.rs")),
             ("mcp/ledger_sign.rs", include_str!("mcp/ledger_sign.rs")),
         ];
         let mut wrong = Vec::new();

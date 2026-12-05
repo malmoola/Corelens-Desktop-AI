@@ -30,6 +30,8 @@ mod iosxr;
 mod asa;
 mod state;
 mod tests;
+mod cisco;
+mod junos;
 
 pub use asa::{AAA_KEY as ASA_AAA_KEY, PSK as ASA_PSK};
 
@@ -41,23 +43,15 @@ use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, ChannelId};
 
 use super::changes::diff;
+use cisco::{archive_differences, ios_running, render_cisco, IOS_VERSION, NXOS_CHECKPOINT_LIMIT, NXOS_VERSION};
+use junos::{junos_commit_log, junos_compare, junos_running, JUNOS_VERSION};
 
 pub const PASSWORD: &str = "correct-horse-fixture";
 pub const ENABLE_SECRET: &str = "fixture-enable-secret-0001";
 pub const COMMUNITY: &str = "fixture-community-0002";
 
-const IOS_VERSION: &str = "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(4)E7, RELEASE SOFTWARE (fc2)\r\nSW1 uptime is 3 weeks\r\ncisco WS-C2960X-24TS-L (APM86XXX) processor (revision A0) with 524288K bytes of memory.\r\nProcessor board ID FAKE0000001\r\n";
-const NXOS_VERSION: &str = "Cisco Nexus Operating System (NX-OS) Software\r\nTAC support: http://www.cisco.com/tac\r\nSoftware\r\n  NXOS: version 9.3(8)\r\nHardware\r\n  cisco Nexus9000 C93180YC-EX chassis\r\n";
 const AOSCX_VERSION: &str = "-----------------------------------------------------------------------------\r\nArubaOS-CX\r\n(c) Copyright Hewlett Packard Enterprise Development LP\r\n-----------------------------------------------------------------------------\r\nVersion      : FL.10.10.1000\r\n";
-const JUNOS_VERSION: &str = "Hostname: SW1\r\nModel: ex2300-24t\r\nJunos: 22.4R1.10\r\nJUNOS OS Kernel 64-bit  [20221220.0b7d1a1_builder_stable_12]\r\n";
 const INVALID: &str = "% Invalid input detected at '^' marker.\r\n";
-
-/// The user checkpoints NX-OS keeps at once. Cisco's NX-API reference for
-/// the Nexus 3000 and 9000 ("Configuring Checkpoints and Rollback") gives
-/// ten, and says a command to create another is ignored; how a device
-/// prints that has not been captured, so this fake prints nothing and
-/// makes none.
-const NXOS_CHECKPOINT_LIMIT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FakeKind {
@@ -84,71 +78,6 @@ pub enum FakeKind {
     OpenWrt,
     /// A Cisco ASA in single-context mode, failover off.
     Asa,
-}
-
-fn ios_running(archive: bool) -> Vec<String> {
-    let mut lines: Vec<String> = [
-        "hostname SW1".to_string(),
-        "enable secret 9 $9$fixturefixturefixture".into(),
-        format!("username reader privilege 15 password 0 {PASSWORD}"),
-        format!("snmp-server community {COMMUNITY} RO"),
-        "interface GigabitEthernet1/0/1".into(),
-        " description uplink to RTR1".into(),
-        " switchport mode trunk".into(),
-        "interface GigabitEthernet1/0/24".into(),
-        " description spare".into(),
-        " shutdown".into(),
-        "interface Vlan10".into(),
-        " ip address 192.0.2.10 255.255.255.0".into(),
-        format!(" description uplink, the old password was {ENABLE_SECRET}"),
-        "ip default-gateway 192.0.2.1".into(),
-        "line vty 0 4".into(),
-        " login local".into(),
-        " transport input ssh".into(),
-    ]
-    .into();
-    if archive {
-        lines.push("archive".into());
-        lines.push(" path flash:archive".into());
-    }
-    lines
-}
-
-/// `show system commit`, newest first, each entry's time a minute after
-/// the one before it. An entry made with `commit confirmed` keeps that
-/// note after it has been confirmed or rolled back, as the device's own
-/// history does: only the newest entry says whether a timer is waiting.
-/// While a confirm is waiting, the newest entry gives the minutes it has
-/// left, rounded up; every other entry the minutes it was given.
-fn junos_commit_log(commits: &[Commit], left: Option<Duration>) -> String {
-    let mut out = String::new();
-    let newest = commits.len().checked_sub(1);
-    for (n, e) in commits.iter().enumerate().rev() {
-        let at = format!("2026-12-03 14:{:02}:00 UTC", 30 + n);
-        let minutes = match left {
-            Some(left) if Some(n) == newest => left.as_secs().div_ceil(60),
-            _ => e.minutes,
-        };
-        let note = if e.confirmed { format!(" commit confirmed, rollback in {minutes}mins") } else { String::new() };
-        out.push_str(&format!("{}   {at} by {} via {}{note}\r\n", commits.len() - 1 - n, e.user, e.via));
-        if let Some(comment) = &e.comment {
-            out.push_str(&format!("    {comment}\r\n"));
-        }
-    }
-    out
-}
-
-fn junos_running() -> Vec<String> {
-    [
-        "set system host-name SW1",
-        "set interfaces ge-0/0/1 description uplink",
-        "set interfaces ge-0/0/5 description spare",
-        "set interfaces irb unit 10 family inet address 192.0.2.10/24",
-        "set routing-options static route 0.0.0.0/0 next-hop 192.0.2.1",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
 }
 
 /// What every session to the device shares.
@@ -287,64 +216,6 @@ impl Drop for Gone {
             }
         }
     }
-}
-
-fn render_cisco(kind: FakeKind, lines: &[String]) -> String {
-    let body: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
-    match kind {
-        FakeKind::NxOs => format!("!Command: show running-config\r\n!Time: Mon Oct 20 10:00:00 2026\r\n\r\nversion 9.3(8)\r\n{body}"),
-        FakeKind::AosCx => format!("Current configuration:\r\n!\r\n!Version ArubaOS-CX FL.10.10.1000\r\n{body}"),
-        _ => format!("Building configuration...\r\n\r\nCurrent configuration : {} bytes\r\n!\r\n{body}end\r\n", body.len()),
-    }
-}
-
-/// What IOS's `show archive config differences <first> <second>` prints:
-/// under "Contextual Config Diffs:", each line only the second holds with
-/// `+` and each only the first holds with `-`, a changed block's line
-/// above its own lines as context and the mark set in after the indent,
-/// as Cisco's examples show it.
-fn archive_differences(first: &[String], second: &[String]) -> String {
-    let diff = diff::tree_diff(&diff::parse(&first.join("\n")), &diff::parse(&second.join("\n")));
-    let mut out = String::from("Contextual Config Diffs:\r\n");
-    for d in diff {
-        let line = match (d.mark.as_str(), d.text.strip_prefix(' ')) {
-            (" ", _) => d.text.clone(),
-            (mark, Some(child)) => format!(" {mark}{child}"),
-            (mark, None) => format!("{mark}{}", d.text),
-        };
-        out.push_str(&format!("{line}\r\n"));
-    }
-    out
-}
-
-/// What Junos's `show | compare` prints for a candidate against the active
-/// configuration: each statement that differs under the `[edit …]` line of
-/// the hierarchy it is in, `-` for what the candidate takes out and `+` for
-/// what it puts in, as Juniper's examples show it. The fake keeps its
-/// configuration as `set` lines, so a statement is its last two words and
-/// the hierarchy the words before them.
-fn junos_compare(active: &[String], candidate: &[String]) -> String {
-    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    let removed = active.iter().filter(|l| !candidate.contains(l)).map(|l| ('-', l));
-    let added = candidate.iter().filter(|l| !active.contains(l)).map(|l| ('+', l));
-    for (mark, line) in removed.chain(added) {
-        let words: Vec<&str> = line.trim_start_matches("set ").split_whitespace().collect();
-        let cut = words.len().saturating_sub(2);
-        let path = words[..cut].join(" ");
-        let statement = format!("{mark}    {};", words[cut..].join(" "));
-        match groups.iter_mut().find(|(p, _)| *p == path) {
-            Some((_, lines)) => lines.push(statement),
-            None => groups.push((path, vec![statement])),
-        }
-    }
-    let mut out = String::new();
-    for (path, lines) in groups {
-        out.push_str(&if path.is_empty() { "[edit]\r\n".to_string() } else { format!("[edit {path}]\r\n") });
-        for l in lines {
-            out.push_str(&format!("{l}\r\n"));
-        }
-    }
-    out
 }
 
 /// A configuration tree as the lines a device prints, children indented.
