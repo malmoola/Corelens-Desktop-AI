@@ -12,6 +12,7 @@ netmiko's drivers, each with its source named.
 
     <venv>/bin/python scripts/extract-sessions.py > resources/catalog/sessions.json
 """
+import ast
 import importlib
 import inspect
 import json
@@ -57,7 +58,8 @@ def sent_commands(fn):
         src = inspect.getsource(fn)
     except (OSError, TypeError):
         return []
-    return SEND.findall(src)
+    # Each literal as the driver writes it, its escapes (a `\n`) decoded.
+    return [ast.literal_eval(f'"{c}"') for c in SEND.findall(src)]
 
 
 def privs_of(privs):

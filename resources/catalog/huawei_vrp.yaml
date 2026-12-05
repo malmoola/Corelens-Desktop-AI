@@ -34,7 +34,7 @@ session:
     - "Error:"
   on_open:
     - screen-length 0 temporary
-    - screen-width 256\ny\n\n
+    - "screen-width 256\ny\n\n"
   on_close:
     - exit
   ntc_platform: huawei_vrp
