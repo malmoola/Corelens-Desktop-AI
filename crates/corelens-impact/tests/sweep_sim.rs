@@ -173,3 +173,77 @@ fn the_same_failure_over_the_same_run_says_the_same() {
     assert_eq!(once, again);
     assert!(once.contains("\"limits\""));
 }
+
+// ------------------------------------------------- the campus's FHRP groups
+
+fn dist_1_down() -> Down {
+    Down { devices: vec!["DIST-1".into()], ..Down::default() }
+}
+
+fn host_flow() -> [Flow; 1] {
+    [Flow::new("10.10.0.101", "10.100.0.20", Origin::DiagnoseScope)]
+}
+
+/// The campus with one device's reply to `cmd` rewritten.
+fn edited(campus: &mut Campus, device: &str, cmd: &str, edit: impl Fn(&str) -> String) {
+    let d = campus.net.devices.iter_mut().find(|d| d.spec.name == device).unwrap();
+    let key = corelens_sim::network::slug(cmd);
+    let was = d.replies.get(&key).cloned().unwrap_or_default();
+    d.replies.insert(key, edit(&was));
+}
+
+/// DIST-1 is VLAN 10's active HSRP router; down, DIST-2 takes over as the
+/// standby, and the first hop cites both members' `show standby brief`
+/// replies, as the warning names them.
+#[test]
+fn the_host_whose_active_router_is_down_cites_the_fhrp_replies_it_moved_by() {
+    let campus = Campus::new();
+    let (run, net) = read(&campus);
+    let s = sweep(&net, &run, &dist_1_down(), &host_flow());
+    let f = &s.flows[0].impact;
+    let first = &f.after[0].hops[0];
+    assert_eq!(first.hop.device, "DIST-2");
+    for d in ["DIST-1", "DIST-2"] {
+        let cite = corelens_impact::Cite { device: d.into(), command: "show standby brief".into(), ran_at: ran_at(&campus, d) };
+        assert!(first.cites.contains(&cite), "{:?}", first.cites);
+    }
+    let w = f.warnings.iter().find(|w| w.contains("taken to become active")).unwrap_or_else(|| panic!("{:?}", f.warnings));
+    assert!(w.contains("10.10.0.1 (HSRP group 10)") && w.contains("standby router") && w.contains("DIST-1 `") && w.contains("DIST-2 `"), "{w}");
+}
+
+/// DIST-2 out of VLAN 10's group in the run itself (Init): with DIST-1
+/// down no member is left, so the host's flow stops, and says why.
+#[test]
+fn with_no_member_of_the_group_left_the_hosts_flow_stops() {
+    let mut campus = Campus::new();
+    edited(&mut campus, "DIST-2", "show standby brief", |r| r.replace("Vl10        10   100 P Standby 10.10.0.2       local ", "Vl10        10   100 P Init    unknown         unknown"));
+    let (run, net) = read(&campus);
+    let s = sweep(&net, &run, &dist_1_down(), &host_flow());
+    let f = &s.flows[0];
+    assert!(f.impact.before.iter().any(|p| matches!(p.ending, Ending::Delivered { .. })), "{:#?}", f.impact.before);
+    assert_eq!(f.result, FlowVerdict::NoPathInCollectedRoutes, "{:#?}", f.impact.after);
+    assert!(f.impact.warnings.iter().any(|w| w.contains("no member of the group is left")), "{:?}", f.impact.warnings);
+}
+
+/// VLAN 10 by GLBP instead: both distribution switches forward for it,
+/// and with DIST-1 down DIST-2 takes over its forwarder.
+#[test]
+fn a_glbp_vlan_starts_at_every_forwarder_and_one_left_takes_the_other_over() {
+    let mut campus = Campus::new();
+    let header = "Interface   Grp  Fwd Pri State    Address         Active router   Standby router\n";
+    for (d, glbp) in [
+        ("DIST-1", "Vl10        10   -   110 Active   10.10.0.1       local           10.10.0.3\nVl10        10   1   -   Active   0007.b400.0a01  local           -\nVl10        10   2   -   Listen   0007.b400.0a02  10.10.0.3       -\n"),
+        ("DIST-2", "Vl10        10   -   100 Standby  10.10.0.1       10.10.0.2       local\nVl10        10   1   -   Listen   0007.b400.0a01  10.10.0.2       -\nVl10        10   2   -   Active   0007.b400.0a02  local           -\n"),
+    ] {
+        edited(&mut campus, d, "show standby brief", |r| r.lines().filter(|l| !l.starts_with("Vl10 ")).map(|l| format!("{l}\n")).collect());
+        edited(&mut campus, d, "show glbp brief", |_| format!("{header}{glbp}"));
+    }
+    let (run, net) = read(&campus);
+    let s = sweep(&net, &run, &dist_1_down(), &host_flow());
+    let f = &s.flows[0].impact;
+    let firsts = |ps: &[CitedPath]| ps.iter().filter_map(|p| p.hops.first()).map(|h| h.hop.device.clone()).collect::<BTreeSet<String>>();
+    assert_eq!(firsts(&f.before), BTreeSet::from(["DIST-1".to_string(), "DIST-2".to_string()]), "{:#?}", f.before);
+    assert_eq!(firsts(&f.after), BTreeSet::from(["DIST-2".to_string()]), "{:#?}", f.after);
+    assert!(f.after.iter().all(|p| matches!(p.ending, Ending::Delivered { .. })), "{:#?}", f.after);
+    assert!(f.warnings.iter().any(|w| w.contains("GLBP group 10") && w.contains("DIST-1")), "{:?}", f.warnings);
+}
