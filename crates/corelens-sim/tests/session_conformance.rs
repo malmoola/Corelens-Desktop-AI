@@ -91,6 +91,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "juniper_junos" => Platform::Junos,
         "aoscx" => Platform::Aoscx,
         "aoss" => Platform::Aoss,
+        "cisco_iosxr" => Platform::CiscoIosxr,
         _ => return None,
     })
 }
@@ -107,6 +108,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::Junos => "junos",
         Platform::Aoscx => "aoscx",
         Platform::Aoss => "aoss",
+        Platform::CiscoIosxr => "cisco_iosxr",
     }
 }
 

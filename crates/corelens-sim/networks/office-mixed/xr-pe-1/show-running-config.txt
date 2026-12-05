@@ -1,0 +1,53 @@
+Thu Dec  4 10:15:22.481 UTC
+Building configuration...
+!! IOS XR Configuration 7.9.2
+!! Last configuration change at Mon Sep  8 09:12:44 2025 by sim
+!
+hostname XR-PE-1
+logging console informational
+domain name office.example.net
+interface Loopback0
+ description router id
+ ipv4 address 10.61.255.1 255.255.255.255
+!
+interface MgmtEth0/RSP0/CPU0/0
+ description office management
+ ipv4 address 10.61.0.1 255.255.255.0
+!
+interface GigabitEthernet0/0/0/0
+ description to VEDGE-1 ge0/0
+ ipv4 address 10.61.10.1 255.255.255.252
+!
+interface GigabitEthernet0/0/0/1
+ description provider uplink
+ ipv4 address 198.51.100.2 255.255.255.252
+!
+interface GigabitEthernet0/0/0/2
+ shutdown
+!
+router static
+ address-family ipv4 unicast
+  0.0.0.0/0 198.51.100.1
+  10.61.0.0/16 10.61.10.2
+ !
+!
+router bgp 65061
+ bgp router-id 10.61.255.1
+ address-family ipv4 unicast
+  network 10.61.0.0/16
+ !
+ neighbor 198.51.100.1
+  remote-as 64496
+  address-family ipv4 unicast
+   route-policy PASS in
+   route-policy PASS out
+  !
+ !
+!
+route-policy PASS
+  pass
+end-policy
+!
+lldp
+!
+end

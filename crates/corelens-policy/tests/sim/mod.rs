@@ -33,6 +33,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Junos => "juniper_junos",
         Aoscx => "aoscx",
         Aoss => "aoss",
+        CiscoIosxr => "cisco_iosxr",
     }
 }
 

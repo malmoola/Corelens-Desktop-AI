@@ -1,0 +1,28 @@
+Thu Dec  4 10:15:22.481 UTC
+Capability codes:
+        (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device
+        (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other
+
+------------------------------------------------
+Local Interface: GigabitEthernet0/0/0/0
+Chassis id: 02aa.6100.0201
+Port id: ge0/0
+Port Description: ge0/0
+System Name: VEDGE-1
+
+System Description:
+Viptela vEdge 2000 20.6.4
+
+Time remaining: 101 seconds
+Hold Time: 120 seconds
+Age: 19 seconds
+System Capabilities: R
+Enabled Capabilities: R
+Management Addresses:
+  IPv4 address: 10.61.0.2
+
+Peer MAC Address: 02:aa:61:00:02:01
+
+
+Total entries displayed: 1
+

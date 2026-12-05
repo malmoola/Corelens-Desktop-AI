@@ -49,3 +49,8 @@ devices:
 
       Please register your products now at: https://example.net/register
 
+  - name: XR-PE-1
+    address: 127.61.1.1
+    mgmt: 10.61.0.1
+    platform: cisco_iosxr
+    aliases: {"show run": "show running-config"}

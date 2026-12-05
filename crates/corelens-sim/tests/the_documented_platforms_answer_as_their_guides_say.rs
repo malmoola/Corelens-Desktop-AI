@@ -112,3 +112,21 @@ fn aoss_asks_before_it_logs_out_and_pages_until_no_page() {
     assert!(said(&mut c, "exit\n").ends_with("SW-1> "));
     assert!(said(&mut c, "exit\n").ends_with("Do you want to log out [y/n]? "));
 }
+
+/// IOS XR: the prompt names the route processor, there is no `enable`,
+/// `terminal length 0` stops IOS's `--More--` (taken off with
+/// backspaces), and a length past 512 is refused.
+#[test]
+fn iosxr_names_its_route_processor_and_pages_as_ios_does() {
+    let mut c = paging("cisco_iosxr", 2);
+    assert_eq!(c.prompt(), "RP/0/RSP0/CPU0:SW-1#");
+    let first = said(&mut c, "show long\n");
+    assert!(first.ends_with("line 2\r\n --More-- "), "{first:?}");
+    let next = said(&mut c, " ");
+    assert!(next.starts_with(&format!("{0}{1}{0}line 3", "\x08".repeat(10), " ".repeat(10))), "{next:?}");
+    said(&mut c, "q");
+    assert!(said(&mut c, "terminal length 513\n").contains("% Invalid input detected at '^' marker."));
+    assert!(said(&mut c, "terminal length 0\n").ends_with("RP/0/RSP0/CPU0:SW-1#"));
+    assert!(said(&mut c, "show long\n").ends_with("line 5\r\nRP/0/RSP0/CPU0:SW-1#"));
+    assert!(said(&mut c, "configure\n").ends_with("RP/0/RSP0/CPU0:SW-1(config)#"));
+}

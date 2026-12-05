@@ -318,6 +318,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Junos => "juniper_junos",
         Aoscx => "aoscx",
         Aoss => "aoss",
+        CiscoIosxr => "cisco_iosxr",
     }
 }
 
@@ -336,6 +337,12 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
     // detail` adds; the AOS-S catalog reads both commands with them.
     ("SW-ACC-1", "aoss", "show version"),
     ("SW-ACC-1", "aoss", "show vlans ports all detail"),
+    // The IOS XR catalog reads its BGP summaries with ntc-templates'
+    // `show bgp` template, which reads the BGP table, not the summary's
+    // neighbours.
+    ("XR-PE-1", "cisco_iosxr", "show bgp summary"),
+    ("XR-PE-1", "cisco_iosxr", "show bgp vrf all summary"),
+    ("XR-PE-1", "cisco_iosxr", "show bgp vpnv4 unicast summary"),
 ];
 
 #[test]
@@ -629,7 +636,10 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-quiet", 6, 4, 4, 0, 1, 5),
         ("chain-quiet", 4, 3, 3, 0, 0, 4),
         ("campus-flood", 5, 1, 1, 0, 2, 0),
-        ("office-mixed", 1, 0, 0, 0, 0, 0),
+        // XR-PE-1 is named after its inventory's first module: IOS XR's
+        // `show version` has no hostname, and the inventory's NAME column
+        // is read as one.
+        ("office-mixed", 2, 1, 1, 0, 0, 0),
     ];
     let mut report = Vec::new();
     for n in ["campus", "fabric", "branch-fortigate", "site-asa", "edge-paloalto", "wireless-9800", "access-junos", "campus-quiet", "chain-quiet", "campus-flood", "office-mixed"] {
