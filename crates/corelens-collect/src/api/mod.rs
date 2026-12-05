@@ -419,7 +419,10 @@ async fn fqdn_addresses(client: &ApiClient, token: &str, path: &str) -> Result<A
 pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_catalog::Catalog], login: &ApiLogin, fmc_host: Option<&str>, known: impl Fn(&str, u16) -> Option<String>, sink: &dyn crate::run::RunSink) -> Option<FirstSight> {
     let os = run.os.clone()?;
     let catalog = catalogs.iter().find(|c| c.os == os)?;
-    let is_ftd = os == "cisco_asa" && run.version_text.contains("Firepower Threat Defense");
+    // An FTD is the form of the ASA catalog the device's version text names,
+    // as its SSH session was opened (`Cisco Firepower 1120 Threat Defense` on
+    // hardware, `Cisco Firepower Threat Defense for VMware` virtual).
+    let is_ftd = catalog.session_for(&run.version_text).0 == "cisco_ftd";
     // Whose API the device answers, and whether the login is for it.
     let wants: Option<ApiKind> = if is_ftd || matches!(os.as_str(), "fortios" | "aoscx") {
         Some(ApiKind::Rest)
