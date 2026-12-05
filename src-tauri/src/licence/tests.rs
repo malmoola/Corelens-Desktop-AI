@@ -670,10 +670,24 @@ fn approving_a_rollback_stays_open_while_read_only_and_a_keep_does_not() {
     assert!(keep.contains("read-only"), "{keep}");
 }
 
-fn body<'a>(text: &'a str, head: &str) -> &'a str {
+fn body(text: &str, head: &str) -> String {
+    let text = crate::source_scan::text(text);
     let from = text.find(head).unwrap_or_else(|| panic!("{head} not found"));
     let to = from + text[from..].find("\n}\n").expect("a function's end");
-    &text[from..to]
+    text[from..to].to_string()
+}
+
+/// A Windows checkout may end the source's lines with CR LF: a function's
+/// body is found there as it is on any other system.
+#[test]
+fn a_function_s_body_is_found_in_source_with_cr_lf_line_ends() {
+    let lf = "pub fn a() {\n    crate::licence::permit(x);\n}\n\npub fn b() {\n    other();\n}\n";
+    let crlf = lf.replace('\n', "\r\n");
+    for text in [lf.to_string(), crlf] {
+        let a = body(&text, "pub fn a(");
+        assert!(a.contains("permit(") && !a.contains("other()"), "{a:?}");
+        assert!(body(&text, "pub fn b(").contains("other()"));
+    }
 }
 
 /// Where each gated action starts in Rust, it asks the licence first; the

@@ -1,7 +1,7 @@
-import { readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 import { applyJob, jobCount, jobLine, jobName } from './jobs';
 import type { JobSnapshot } from './ipc';
+import { readText } from './sourceText.fixture';
 
 const snap = (over: Partial<JobSnapshot>): JobSnapshot => ({
   id: 1, kind: 'crawl', state: 'running', phase: 'Starting', done: 0, total: null, startedMs: 1_000, ...over,
@@ -42,7 +42,7 @@ describe('the running jobs', () => {
   it('names a collection, and every kind the backend runs', () => {
     const line = jobLine(snap({ kind: 'collect', phase: 'Collecting 192.0.2.1', done: 1, total: 6, startedMs: 0 }), 6_000);
     expect(line).toBe('Collection · Collecting 192.0.2.1 · 1 of 6 · 6 s');
-    const rust = readFileSync('src-tauri/src/jobs.rs', 'utf8');
+    const rust = readText('src-tauri/src/jobs.rs');
     const body = /pub enum Kind \{([\s\S]*?)\n\}/.exec(rust)?.[1] ?? '';
     const kinds = [...body.matchAll(/^\s{4}([A-Z]\w*),/gm)].map((m) => (m[1] ?? '').replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase());
     expect(kinds.length).toBeGreaterThan(5);

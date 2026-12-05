@@ -1670,7 +1670,7 @@ mod tests {
     /// travel in.
     #[test]
     fn what_a_listing_carries_has_no_secret_in_it() {
-        let source = include_str!("vault_commands.rs");
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
         let at = code.find("pub struct CredentialSummary").expect("the listing's shape");
         let shape = &code[at..at + code[at..].find("\n}").unwrap()];
@@ -1684,7 +1684,7 @@ mod tests {
     /// only from a project in that workspace now.
     #[test]
     fn every_login_command_is_scoped_to_the_open_project() {
-        let source = include_str!("vault_commands.rs");
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
         for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "export_workspace_vault", "import_workspace_vault", "list_credential_use", "clear_credential_use", "export_credential_use"] {
             let at = code.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("{name} is missing"));
@@ -2170,7 +2170,8 @@ mod tests {
         .unwrap();
         assert_eq!(super::login_count(&state, &w).unwrap(), 1);
         assert_eq!(super::login_count(&state, crate::workspaces::UNASSIGNED).unwrap(), 0);
-        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
+        let code = source.split("#[cfg(test)]").next().unwrap();
         let at = code.find("fn login_count(").unwrap();
         assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"));
         let at = code.find("pub fn workspace_login_count(").unwrap();
@@ -2181,7 +2182,8 @@ mod tests {
     /// kept on this computer and reach no device: neither asks the licence.
     #[test]
     fn a_workspaces_logins_move_while_the_app_is_read_only() {
-        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
+        let source = crate::source_scan::text(include_str!("vault_commands.rs"));
+        let code = source.split("#[cfg(test)]").next().unwrap();
         for f in ["fn export_workspace_vault(", "fn export_workspace(", "fn import_workspace_vault(", "fn import_workspace("] {
             let at = code.find(f).unwrap_or_else(|| panic!("{f} is missing"));
             assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"), "{f} asks the licence");

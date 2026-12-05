@@ -1,8 +1,9 @@
-import { readFileSync, writeFileSync } from 'fs';
+import { writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
 import { backupCheck, backupInput, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
+import { readText } from './sourceText.fixture';
 
 // Every field set, and one field the backend does not declare on each object,
 // which the builders must drop. Obviously fake secrets.
@@ -77,7 +78,7 @@ describe('what the backend is sent', () => {
       const json = `${JSON.stringify(payload, null, 2)}\n`;
       if (process.env.UPDATE_IPC_FIXTURES) writeFileSync(fixture(name), json);
       expect(json).not.toContain('injected');
-      expect(json).toBe(readFileSync(fixture(name), 'utf8'));
+      expect(json).toBe(readText(fixture(name)));
     });
   }
 

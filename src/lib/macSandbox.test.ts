@@ -1,7 +1,7 @@
-import { readFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * The Mac App Store's sandbox, as this repository asks for it. A store
@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
  * held here.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = (p: string) => readFileSync(join(root, p), 'utf8');
+const read = (p: string) => readText(join(root, p));
 
 /** The keys a plist sets to true, in order. */
 function trueKeys(plist: string): string[] {

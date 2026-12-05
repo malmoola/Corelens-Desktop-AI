@@ -2,9 +2,10 @@
  * The isolation frame's rules: the command table cannot fall
  * behind the backend, and what the rules let through and refuse.
  */
-import { readdirSync, readFileSync } from 'fs';
+import { readdirSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 interface Rules {
   COMMANDS: Record<string, string[]>;
@@ -14,7 +15,7 @@ interface Rules {
 }
 
 const root = new URL('../../', import.meta.url);
-const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
+const read = (path: string) => readText(new URL(path, root));
 
 const rules: Rules = (() => {
   const scope: { corelensIsolation?: Rules } = {};
@@ -30,7 +31,7 @@ function backendCommands(): Map<string, string[]> {
   // Modules in folders of their own (`mcp/`) register commands too.
   const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.rs'));
   for (const file of files) {
-    const src = readFileSync(new URL(file.replaceAll('\\', '/'), dir), 'utf8');
+    const src = readText(new URL(file.replaceAll('\\', '/'), dir));
     const re = /#\[tauri::command[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*pub (?:async )?fn (\w+)\s*(?:<[^>]*>)?\(([\s\S]*?)\)\s*(?:->|\{)/g;
     for (const m of src.matchAll(re)) {
       const params = m[2]!.replace(/\/\/[^\n]*/g, '').split(/,(?![^<]*>)/).map((p) => p.trim()).filter((p) => p.includes(':'));
@@ -64,7 +65,7 @@ describe('the isolation rules', () => {
   // `window.print` with this command. Refused here, Print did nothing.
   it('let the page print', () => {
     expect(rules.check({ cmd: 'plugin:webview|print', callback: 1, error: 2, payload: {} })).toBeNull();
-    const granted: string[] = JSON.parse(readFileSync(join(process.cwd(), 'src-tauri/capabilities/default.json'), 'utf8')).permissions;
+    const granted: string[] = JSON.parse(readText(join(process.cwd(), 'src-tauri/capabilities/default.json'))).permissions;
     expect(granted).toContain('core:webview:allow-print');
   });
 

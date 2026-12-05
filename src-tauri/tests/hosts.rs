@@ -254,3 +254,24 @@ fn the_list_explains_itself() {
     let text = read(&root().join("resources/hosts.json")).unwrap();
     assert!(!text.contains(PRIVATE_SOURCE), "the list names the private repository");
 }
+
+/// A Windows checkout may end lines with CR LF and writes paths with
+/// backslashes: the scan finds the same hosts on the same lines, and names
+/// the same file, as on any other system.
+#[test]
+fn a_cr_lf_checkout_is_scanned_the_same() {
+    let lf = "const A: &str = \"https://collector.newvendor.com/v1\";\nlet b = 1;\nlet c = \"other.example.org\";\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("crlf.rs");
+    std::fs::write(&file, &crlf).unwrap();
+    let read_back = read(&file).unwrap();
+    assert_eq!(read_back, lf);
+    let scanner = Scanner::new();
+    let want = vec![("collector.newvendor.com".to_string(), 1), ("other.example.org".to_string(), 3)];
+    assert_eq!(scanner.scan(&read_back, true), want);
+    assert_eq!(scanner.scan(&crlf, true), want);
+    let root = Path::new("/workspace");
+    assert_eq!(relative(root, &root.join(r"src-tauri\src\updater.rs")), "src-tauri/src/updater.rs");
+    assert_eq!(relative(root, &root.join("src-tauri/src/updater.rs")), "src-tauri/src/updater.rs");
+}

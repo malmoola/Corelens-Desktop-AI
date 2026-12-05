@@ -1,6 +1,6 @@
-import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * Every colour the chrome asks for is a colour the chrome has.
@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
  * This is the same trick `groundTokens.test.ts` uses: read the stylesheet and
  * fail on the next one.
  */
-const css = readFileSync(fileURLToPath(new URL('../styles.css', import.meta.url)), 'utf8')
+const css = readText(fileURLToPath(new URL('../styles.css', import.meta.url)))
   // Comments discuss token names in prose.
   .replace(/\/\*[\s\S]*?\*\//g, '');
 

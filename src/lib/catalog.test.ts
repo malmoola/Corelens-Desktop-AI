@@ -4,7 +4,7 @@
  * keeps the JavaScript allowlist, the reconciliation script and the
  * checked-in YAML in step with each other and with ntc-templates' index.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import Ajv2020 from 'ajv/dist/2020';
@@ -13,6 +13,7 @@ import YAML from 'yaml';
 
 import { allowlistVerdict } from '../../scripts/allowlist.mjs';
 import { expandIndexCommand, loadIndex, matchIndex } from '../../scripts/reconcile-ntc.mjs';
+import { readText } from './sourceText.fixture';
 
 const root = resolve(__dirname, '../..');
 const catalogDir = join(root, 'resources/catalog');
@@ -44,11 +45,11 @@ const catalogs = (): Catalog[] =>
   readdirSync(catalogDir)
     .filter((f) => f.endsWith('.yaml'))
     .sort()
-    .map((f) => YAML.parse(readFileSync(join(catalogDir, f), 'utf8')) as Catalog);
+    .map((f) => YAML.parse(readText(join(catalogDir, f))) as Catalog);
 
 describe('the read-only allowlist (JavaScript side)', () => {
   it('agrees with the shared fixture that Rust and Python also run', () => {
-    const cases = JSON.parse(readFileSync(join(catalogDir, 'allowlist-cases.json'), 'utf8')) as { command: string; verdict: string }[];
+    const cases = JSON.parse(readText(join(catalogDir, 'allowlist-cases.json'))) as { command: string; verdict: string }[];
     expect(cases.length).toBeGreaterThanOrEqual(20);
     for (const c of cases) expect(allowlistVerdict(c.command), c.command).toBe(c.verdict);
   });
@@ -76,7 +77,7 @@ describe('ntc-templates index matching, the way clitable does it', () => {
 });
 
 describe('every checked-in catalog', () => {
-  const schema = JSON.parse(readFileSync(join(catalogDir, 'schema.json'), 'utf8'));
+  const schema = JSON.parse(readText(join(catalogDir, 'schema.json')));
   const validate = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
   const index = loadIndex(ntcDir);
 
@@ -163,7 +164,7 @@ describe('every checked-in catalog', () => {
 
 describe('the reconciliation table', () => {
   it('is checked in and its capture list is what the catalogs mark unverified', () => {
-    const table = JSON.parse(readFileSync(join(root, 'docs/DISCOVERY-RECONCILIATION.json'), 'utf8')) as { os: string; command: string; kind: string; gate: string }[];
+    const table = JSON.parse(readText(join(root, 'docs/DISCOVERY-RECONCILIATION.json'))) as { os: string; command: string; kind: string; gate: string }[];
     const none = new Set(table.filter((r) => r.kind === 'none' && !r.gate.startsWith('live-path')).map((r) => `${r.os}\u0000${r.command}`));
     for (const c of catalogs()) {
       for (const cmd of c.commands) {

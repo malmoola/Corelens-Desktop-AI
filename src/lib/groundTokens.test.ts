@@ -1,6 +1,6 @@
-import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { readText } from './sourceText.fixture';
 
 /**
  * Chrome does not follow the ground.
@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
  * This reads the stylesheet and fails on the next one, which is cheaper than
  * finding it in a screenshot.
  */
-const css = readFileSync(fileURLToPath(new URL('../styles.css', import.meta.url)), 'utf8')
+const css = readText(fileURLToPath(new URL('../styles.css', import.meta.url)))
   // Comments carry the word `var(--page)` in prose and sit in front of the
   // selector they explain, so they have to go before anything is matched.
   .replace(/\/\*[\s\S]*?\*\//g, '');

@@ -1,9 +1,10 @@
-import { readdirSync, readFileSync } from 'fs';
+import { readdirSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 import { later, nextStop } from './keptKeyboard';
+import { readText } from './sourceText.fixture';
 
 /**
  * The keyboard kept inside a dialog. The walk itself is driven in a real
@@ -69,7 +70,7 @@ describe('every dialog drawn over the window', () => {
     // has a box, and each box keeps the keyboard.
     let found = 0;
     for (const f of files) {
-      const text = readFileSync(join(dir, f), 'utf8');
+      const text = readText(join(dir, f));
       const over = (text.match(/className="cv-modal-backdrop"/g) ?? []).length;
       if (over === 0) continue;
       found += over;
@@ -85,7 +86,7 @@ describe('every dialog drawn over the window', () => {
     // It lies under the chat, find and Diagnose, which can be clicked into
     // while it is open: it stops Tab in its own field and takes no focus
     // back from them.
-    const text = readFileSync(join(dir, 'CommandPalette.tsx'), 'utf8');
+    const text = readText(join(dir, 'CommandPalette.tsx'));
     expect(text).not.toContain('keepKeyboardIn');
     expect(text).toMatch(/e\.key === 'Tab'\) \{[\s\S]*?e\.preventDefault\(\);/);
   });
@@ -95,7 +96,7 @@ describe('every dialog drawn over the window', () => {
     // is used: find and the command palette still open over them, and must
     // be able to hold the focus.
     for (const f of ['ShortcutHelp.tsx', 'TraceroutePanel.tsx']) {
-      const text = readFileSync(join(dir, f), 'utf8');
+      const text = readText(join(dir, f));
       expect(text, f).toContain('className="cv-help-scrim"');
       expect(text, f).not.toContain('keepKeyboardIn');
     }
