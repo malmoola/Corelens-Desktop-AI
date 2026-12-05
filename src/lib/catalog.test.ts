@@ -41,11 +41,15 @@ interface Catalog {
   live_path: Command[];
 }
 
-const catalogs = (): Catalog[] =>
-  readdirSync(catalogDir)
+// Every catalog, parsed once for all the tests, which only read them: each
+// test parsing them again made a few of these tests take seconds on a busy
+// machine, past the default time for one test.
+let parsed: readonly Catalog[] | undefined;
+const catalogs = (): readonly Catalog[] =>
+  (parsed ??= readdirSync(catalogDir)
     .filter((f) => f.endsWith('.yaml'))
     .sort()
-    .map((f) => YAML.parse(readText(join(catalogDir, f))) as Catalog);
+    .map((f) => YAML.parse(readText(join(catalogDir, f))) as Catalog));
 
 describe('the read-only allowlist (JavaScript side)', () => {
   it('agrees with the shared fixture that Rust and Python also run', () => {
@@ -80,6 +84,8 @@ describe('every checked-in catalog', () => {
   const schema = JSON.parse(readText(join(catalogDir, 'schema.json')));
   const validate = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
   const index = loadIndex(ntcDir);
+  // Read while the tests are collected, as the schema and the index are.
+  catalogs();
 
   it('fits resources/catalog/schema.json', () => {
     for (const c of catalogs()) {
