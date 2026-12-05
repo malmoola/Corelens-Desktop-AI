@@ -147,6 +147,25 @@ fn every_coverage_state_reads_as_unjudged() {
     }
 }
 
+/// A count of trunk rows reads the trunk table itself: a switch whose
+/// trunk command timed out holds its ports' switchport settings, and is
+/// still a device the count could not read, never one counted as none.
+#[test]
+fn a_count_of_a_table_a_device_lacks_lists_it_whatever_else_it_holds() {
+    let mut run = campus();
+    let i = run.devices.iter().position(|d| d.device_id == "dev-acc-3").unwrap();
+    assert!(!run.devices[i].rows("interface").is_empty());
+    run.devices[i].tables.remove("trunk");
+    let failed = Coverage::Failed { command: "show interfaces trunk".into(), status: "timeout".into(), error: None };
+    run.coverage.insert(("dev-acc-3".into(), "trunk".into()), failed.clone());
+    let e = one(&run, Check::Fact { table: "trunk".into(), devices: vec!["ACC-3".into()], conditions: vec![], count: Count { op: Compare::Eq, n: 0 } });
+    let Verdict::Unjudged { gaps, .. } = &e.verdict else { panic!("{:?}", e.verdict) };
+    assert_eq!((gaps[0].name.as_str(), &gaps[0].coverage), ("ACC-3", &failed));
+    let e = one(&run, Check::Fact { table: "trunk".into(), devices: all(), conditions: vec![], count: Count { op: Compare::Ge, n: 1 } });
+    assert!(e.verdict.is_pass(), "{:?}", e.verdict);
+    assert!(e.not_judged.iter().any(|g| g.name == "ACC-3" && g.table == "trunk" && g.coverage == failed), "{:?}", e.not_judged);
+}
+
 #[test]
 fn a_fact_counts_matching_rows_and_cites_them() {
     let run = campus();
