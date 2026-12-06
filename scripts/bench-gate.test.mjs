@@ -18,17 +18,29 @@ import { afterEach, describe, expect, it } from 'vitest';
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 /** Runs a command to its end without blocking this process, so a server it
- *  talks to here can still answer. */
+ *  talks to here can still answer. One that has not ended after `timeoutMs`
+ *  is killed and the test fails saying so: a guard against a hang only, set
+ *  inside the tests' own time limit so that this message is the one seen. */
 function run(cmd, args, env, timeoutMs = 60_000) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd: root, env: { ...process.env, ...env } });
     let out = '';
+    let killed = false;
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out }); });
+    const timer = setTimeout(() => { killed = true; child.kill('SIGKILL'); }, timeoutMs);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (killed) reject(new Error(`${cmd} ${args.join(' ')} had not ended after ${timeoutMs / 1000} s and was killed; it had said:\n${out}`));
+      else resolve({ code, out });
+    });
   });
 }
+
+// Each test starts Node or a shell script as a process of its own: well
+// under a second on a quiet machine, several on a busy one, past the
+// default five. The limit is a guard against a hang only.
+const RUNS_A_PROCESS = { timeout: 90_000 };
 
 const temps = [];
 const tempDir = () => {
@@ -64,7 +76,7 @@ function writeRun(dir, row, side, i, { ms = 20, steps = 150, empty = false } = {
 
 const verdict = (dir, env = {}) => run('node', ['e2e/bench-verdict.mjs', dir], env);
 
-describe('the verdict', () => {
+describe('the verdict', RUNS_A_PROCESS, () => {
   it('passes a full set of runs that match', async () => {
     const dir = tempDir();
     writeFileSync(join(dir, 'plan.json'), JSON.stringify({ rows: ['G1', 'G2'], runs: 2 }));
@@ -133,7 +145,7 @@ const freePort = () => new Promise((resolve) => {
   s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 
-describe.skipIf(process.platform === 'win32')('the gate\'s servers', () => {
+describe.skipIf(process.platform === 'win32')('the gate\'s servers', RUNS_A_PROCESS, () => {
   it('refuses a port another server already answers on, rather than measuring that server', async () => {
     const other = createHttpServer((_, res) => res.end('<!doctype html><title>some other build</title>'));
     await new Promise((r) => other.listen(0, '127.0.0.1', r));
@@ -157,5 +169,5 @@ describe.skipIf(process.platform === 'win32')('the gate\'s servers', () => {
     } finally {
       other.close();
     }
-  }, 90_000);
+  });
 });
