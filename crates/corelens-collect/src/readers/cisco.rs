@@ -15,8 +15,15 @@ use super::text::{cells, starts};
 /// Hop column.
 pub fn iosxr_cef(raw: &str) -> Vec<Value> {
     let lines: Vec<&str> = raw.lines().collect();
-    let Some(h) = lines.iter().position(|l| l.starts_with("Prefix") && l.contains("Next Hop")) else { return Vec::new() };
-    let Some(st) = starts(lines[h], &["Prefix", "Next Hop", "Interface"]) else { return Vec::new() };
+    let Some(h) = lines
+        .iter()
+        .position(|l| l.starts_with("Prefix") && l.contains("Next Hop"))
+    else {
+        return Vec::new();
+    };
+    let Some(st) = starts(lines[h], &["Prefix", "Next Hop", "Interface"]) else {
+        return Vec::new();
+    };
     let mut out: Vec<Value> = Vec::new();
     for line in &lines[h + 1..] {
         let t = line.trim();
@@ -29,11 +36,19 @@ pub fn iosxr_cef(raw: &str) -> Vec<Value> {
             if let Some(last) = out.last_mut() {
                 if !c[1].is_empty() {
                     let nh = last["next_hop"].as_str().unwrap_or("").to_string();
-                    last["next_hop"] = json!(if nh.is_empty() { c[1].clone() } else { format!("{nh}, {}", c[1]) });
+                    last["next_hop"] = json!(if nh.is_empty() {
+                        c[1].clone()
+                    } else {
+                        format!("{nh}, {}", c[1])
+                    });
                 }
                 if !c[2].is_empty() {
                     let i = last["interface"].as_str().unwrap_or("").to_string();
-                    last["interface"] = json!(if i.is_empty() { c[2].clone() } else { format!("{i}, {}", c[2]) });
+                    last["interface"] = json!(if i.is_empty() {
+                        c[2].clone()
+                    } else {
+                        format!("{i}, {}", c[2])
+                    });
                 }
             }
             continue;
@@ -94,10 +109,19 @@ mod tests {
         let raw = "Prefix              Next Hop            Interface\n------------------- ------------------- ------------------\n0.0.0.0/0           192.0.2.1           GigabitEthernet0/0/0/0\n0.0.0.0/32          broadcast\n192.0.2.0/30        attached            GigabitEthernet0/0/0/0\n192.0.2.2/32        receive             GigabitEthernet0/0/0/0\n10.1.0.0/24         192.0.2.1           GigabitEthernet0/0/0/0\n                    192.0.2.5           GigabitEthernet0/0/0/1\n224.0.0.0/4         0.0.0.0/32\n";
         let rows = iosxr_cef(raw);
         assert_eq!(rows.len(), 6, "{rows:#?}");
-        assert_eq!(rows[0], json!({"prefix": "0.0.0.0/0", "next_hop": "192.0.2.1", "interface": "GigabitEthernet0/0/0/0"}));
-        assert_eq!(rows[1], json!({"prefix": "0.0.0.0/32", "next_hop": "broadcast"}));
+        assert_eq!(
+            rows[0],
+            json!({"prefix": "0.0.0.0/0", "next_hop": "192.0.2.1", "interface": "GigabitEthernet0/0/0/0"})
+        );
+        assert_eq!(
+            rows[1],
+            json!({"prefix": "0.0.0.0/32", "next_hop": "broadcast"})
+        );
         assert_eq!(rows[2]["next_hop"], "attached");
-        assert_eq!(rows[4], json!({"prefix": "10.1.0.0/24", "next_hop": "192.0.2.1, 192.0.2.5", "interface": "GigabitEthernet0/0/0/0, GigabitEthernet0/0/0/1"}));
+        assert_eq!(
+            rows[4],
+            json!({"prefix": "10.1.0.0/24", "next_hop": "192.0.2.1, 192.0.2.5", "interface": "GigabitEthernet0/0/0/0, GigabitEthernet0/0/0/1"})
+        );
     }
 
     #[test]
@@ -105,9 +129,18 @@ mod tests {
         let raw = "in   255.255.255.255 255.255.255.255 identity\nin   192.0.2.1       255.255.255.255 identity\nin   192.0.2.0       255.255.255.0   inside\nin   0.0.0.0         0.0.0.0         via 198.51.100.1, outside\nout  255.255.255.255 255.255.255.255 inside\nout  192.0.2.0       255.255.255.0   inside\nout  0.0.0.0         0.0.0.0         via 198.51.100.1, outside\n";
         let rows = asa_asp_routing(raw);
         assert_eq!(rows.len(), 4, "{rows:#?}");
-        assert_eq!(rows[1], json!({"prefix": "192.0.2.1", "mask": "255.255.255.255", "next_hop": "identity"}));
-        assert_eq!(rows[2], json!({"prefix": "192.0.2.0", "mask": "255.255.255.0", "next_hop": "attached", "interface": "inside"}));
-        assert_eq!(rows[3], json!({"prefix": "0.0.0.0", "mask": "0.0.0.0", "next_hop": "198.51.100.1", "interface": "outside"}));
+        assert_eq!(
+            rows[1],
+            json!({"prefix": "192.0.2.1", "mask": "255.255.255.255", "next_hop": "identity"})
+        );
+        assert_eq!(
+            rows[2],
+            json!({"prefix": "192.0.2.0", "mask": "255.255.255.0", "next_hop": "attached", "interface": "inside"})
+        );
+        assert_eq!(
+            rows[3],
+            json!({"prefix": "0.0.0.0", "mask": "0.0.0.0", "next_hop": "198.51.100.1", "interface": "outside"})
+        );
     }
 }
 
@@ -120,7 +153,8 @@ mod tests {
 /// neighbouring commands); no ntc template exists for it.
 pub fn ios_interfaces_trunk(raw: &str) -> Vec<Value> {
     let mut ports: Vec<String> = Vec::new();
-    let mut fields: std::collections::BTreeMap<String, serde_json::Map<String, Value>> = std::collections::BTreeMap::new();
+    let mut fields: std::collections::BTreeMap<String, serde_json::Map<String, Value>> =
+        std::collections::BTreeMap::new();
     let mut section: Option<&'static str> = None;
     let mut last: Option<String> = None;
     for line in raw.replace("\r\n", "\n").lines() {
@@ -154,14 +188,19 @@ pub fn ios_interfaces_trunk(raw: &str) -> Vec<Value> {
             continue;
         }
         let cols: Vec<&str> = t.split_whitespace().collect();
-        let Some(port) = cols.first().map(|p| p.to_string()) else { continue };
+        let Some(port) = cols.first().map(|p| p.to_string()) else {
+            continue;
+        };
         if !fields.contains_key(&port) {
             ports.push(port.clone());
         }
         let f = fields.entry(port.clone()).or_default();
         if sec == "head" {
             f.insert("interface".into(), json!(port));
-            for (i, key) in ["mode", "encapsulation", "status", "native_vlan"].iter().enumerate() {
+            for (i, key) in ["mode", "encapsulation", "status", "native_vlan"]
+                .iter()
+                .enumerate()
+            {
                 if let Some(v) = cols.get(i + 1) {
                     f.insert((*key).into(), json!(v));
                 }
@@ -172,7 +211,11 @@ pub fn ios_interfaces_trunk(raw: &str) -> Vec<Value> {
         }
         last = Some(port);
     }
-    ports.into_iter().filter_map(|p| fields.remove(&p)).map(Value::Object).collect()
+    ports
+        .into_iter()
+        .filter_map(|p| fields.remove(&p))
+        .map(Value::Object)
+        .collect()
 }
 
 #[cfg(test)]
@@ -219,8 +262,18 @@ Po1         none
 /// the state is read by words.
 pub fn iosxe_wireless_clients(raw: &str) -> Vec<Value> {
     let lines: Vec<&str> = raw.lines().collect();
-    let Some(h) = lines.iter().position(|l| l.starts_with("MAC Address") && l.contains("AP Name")) else { return Vec::new() };
-    let Some(st) = starts(lines[h], &["MAC Address", "AP Name", "Type", "ID", "State", "Protocol"]) else { return Vec::new() };
+    let Some(h) = lines
+        .iter()
+        .position(|l| l.starts_with("MAC Address") && l.contains("AP Name"))
+    else {
+        return Vec::new();
+    };
+    let Some(st) = starts(
+        lines[h],
+        &["MAC Address", "AP Name", "Type", "ID", "State", "Protocol"],
+    ) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for line in &lines[h + 1..] {
         let t = line.trim();
@@ -233,7 +286,11 @@ pub fn iosxe_wireless_clients(raw: &str) -> Vec<Value> {
             continue;
         }
         let state = line.get(st[4]..st[5].min(line.len())).unwrap_or("").trim();
-        let rest: Vec<&str> = line.get(st[5].min(line.len())..).unwrap_or("").split_whitespace().collect();
+        let rest: Vec<&str> = line
+            .get(st[5].min(line.len())..)
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
         let mut row = json!({"mac": mac, "ap_name": ap, "port": format!("{kind} {id}").trim(), "state": state, "seen_via": "wireless"});
         if let Some(p) = rest.first() {
             row["protocol"] = json!(p);
@@ -271,9 +328,15 @@ MAC Address    AP Name                                        Type ID   State   
         assert_eq!(rows[0]["method"], "Dot1x");
         assert_eq!(rows[1]["state"], "IP Learn", "a state of two words");
         let n = crate::tables::normalise("endpoint", &rows[1]);
-        assert_eq!(n.columns.get("switch").map(String::as_str), Some("AP-FL1-02"));
+        assert_eq!(
+            n.columns.get("switch").map(String::as_str),
+            Some("AP-FL1-02")
+        );
         assert_eq!(n.columns.get("port").map(String::as_str), Some("WLAN 2"));
-        assert_eq!(n.columns.get("seen_via").map(String::as_str), Some("wireless"));
+        assert_eq!(
+            n.columns.get("seen_via").map(String::as_str),
+            Some("wireless")
+        );
     }
 }
 
@@ -310,11 +373,20 @@ pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
         if let Some(rest) = after(t, "Bridge Identifier has priority ") {
             // `32768, sysid 10, address 0200.0c52.0040`: the identifier's
             // priority is the two added.
-            let mut prio: u32 = rest.split(',').next().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
-            if let Some(sys) = after(rest, "sysid ").and_then(|s| s.split(',').next()).and_then(|s| s.trim().parse::<u32>().ok()) {
+            let mut prio: u32 = rest
+                .split(',')
+                .next()
+                .and_then(|p| p.trim().parse().ok())
+                .unwrap_or(0);
+            if let Some(sys) = after(rest, "sysid ")
+                .and_then(|s| s.split(',').next())
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
                 prio += sys;
             }
-            let mac = after(rest, "address ").map(|m| m.trim().to_string()).unwrap_or_default();
+            let mac = after(rest, "address ")
+                .map(|m| m.trim().to_string())
+                .unwrap_or_default();
             bridge = (prio.to_string(), mac);
             continue;
         }
@@ -326,13 +398,25 @@ pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
             root = Some(bridge.1.clone());
             continue;
         }
-        if let Some(rest) = t.strip_prefix("Port ").filter(|r| r.starts_with(|c: char| c.is_ascii_digit())) {
+        if let Some(rest) = t
+            .strip_prefix("Port ")
+            .filter(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        {
             // `Port 1 (GigabitEthernet1/0/1) of VLAN0010 is designated forwarding`
-            let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else { continue };
-            let Some(tail) = after(&rest[close..], " of ") else { continue };
-            let Some((instance, state)) = tail.split_once(" is ") else { continue };
+            let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else {
+                continue;
+            };
+            let Some(tail) = after(&rest[close..], " of ") else {
+                continue;
+            };
+            let Some((instance, state)) = tail.split_once(" is ") else {
+                continue;
+            };
             flush(&mut port, &mut rows);
-            let words: Vec<&str> = state.split_whitespace().take_while(|w| !w.starts_with('(')).collect();
+            let words: Vec<&str> = state
+                .split_whitespace()
+                .take_while(|w| !w.starts_with('('))
+                .collect();
             let (role, state) = match words[..] {
                 [role, state, ..] => (role, state),
                 [state] => ("", state),
@@ -353,17 +437,26 @@ pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
         }
         let Some(p) = port.as_mut() else { continue };
         if let Some(rest) = after(t, "Port path cost ") {
-            p.insert("cost".into(), json!(rest.split(',').next().unwrap_or("").trim()));
+            p.insert(
+                "cost".into(),
+                json!(rest.split(',').next().unwrap_or("").trim()),
+            );
             if let Some(id) = after(rest, "Port Identifier ") {
                 p.insert("port_id".into(), json!(id.trim().trim_end_matches('.')));
             }
         } else if let Some(rest) = after(t, "Designated bridge has priority ") {
-            p.insert("designated_bridge_priority".into(), json!(rest.split(',').next().unwrap_or("").trim()));
+            p.insert(
+                "designated_bridge_priority".into(),
+                json!(rest.split(',').next().unwrap_or("").trim()),
+            );
             if let Some(m) = after(rest, "address ") {
                 p.insert("designated_bridge_mac".into(), json!(m.trim()));
             }
         } else if let Some(rest) = after(t, "Designated port id is ") {
-            p.insert("designated_port_id".into(), json!(rest.split(',').next().unwrap_or("").trim()));
+            p.insert(
+                "designated_port_id".into(),
+                json!(rest.split(',').next().unwrap_or("").trim()),
+            );
         }
     }
     flush(&mut port, &mut rows);
@@ -433,8 +526,18 @@ mod stp_detail_tests {
         assert_eq!(rows[1]["designated_port_id"], "128.10");
         assert_eq!(rows[1]["root_mac"], "0200.0c71.0040");
         assert_eq!(rows[0]["role"], "designated");
-        assert_eq!((rows[2]["instance"].as_str(), rows[2]["role"].as_str(), rows[2]["state"].as_str()), (Some("VLAN0001"), Some(""), Some("forwarding")));
-        assert_eq!(rows[2]["root_mac"], "0200.0c71.0040", "the root names itself");
+        assert_eq!(
+            (
+                rows[2]["instance"].as_str(),
+                rows[2]["role"].as_str(),
+                rows[2]["state"].as_str()
+            ),
+            (Some("VLAN0001"), Some(""), Some("forwarding"))
+        );
+        assert_eq!(
+            rows[2]["root_mac"], "0200.0c71.0040",
+            "the root names itself"
+        );
         let n = crate::tables::normalise("stp", &rows[1]);
         assert_eq!(n.columns["instance"], "VLAN0010");
         assert_eq!(n.columns["root_bridge"], "0200.0c71.0040");
@@ -452,7 +555,11 @@ mod stp_detail_tests {
 pub fn ios_lacp_neighbor(raw: &str) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::new();
     let mut group: Option<String> = None;
-    let is_port = |w: &str| w.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && w.chars().any(|c| c.is_ascii_digit()) && w.contains('/');
+    let is_port = |w: &str| {
+        w.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && w.chars().any(|c| c.is_ascii_digit())
+            && w.contains('/')
+    };
     let mut pending: Option<usize> = None;
     for line in raw.replace("\r\n", "\n").lines() {
         let t = line.trim();
@@ -513,7 +620,14 @@ pub fn ios_lacp_internal(raw: &str) -> Vec<Value> {
 /// IOS `show lacp sys-id`: `32765,0002.4b29.3a00`, the system ID its
 /// partners name it by. Same source.
 pub fn ios_lacp_sys_id(raw: &str) -> Vec<Value> {
-    raw.lines().map(str::trim).find_map(|t| t.split_once(',').filter(|(p, m)| p.chars().all(|c| c.is_ascii_digit()) && m.contains('.'))).map(|(p, m)| vec![json!({"lacp_priority": p, "lacp_system_id": m.trim()})]).unwrap_or_default()
+    raw.lines()
+        .map(str::trim)
+        .find_map(|t| {
+            t.split_once(',')
+                .filter(|(p, m)| p.chars().all(|c| c.is_ascii_digit()) && m.contains('.'))
+        })
+        .map(|(p, m)| vec![json!({"lacp_priority": p, "lacp_system_id": m.trim()})])
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -556,11 +670,25 @@ Gi2/0/2   32768,0007.eb49.5e80   0xD             15s    SP
         assert_eq!(rows[1]["partner_key"], "0x3");
         assert_eq!(rows[0]["group"], "3");
         let n = crate::tables::normalise("neighbor", &rows[0]);
-        assert_eq!((n.columns["local_if"].as_str(), n.columns["proto"].as_str(), n.columns["rem_chassis_id"].as_str(), n.columns["rem_port_id"].as_str()), ("Gi2/0/1", "lacp", "0007.eb49.5e80", "0xC"));
+        assert_eq!(
+            (
+                n.columns["local_if"].as_str(),
+                n.columns["proto"].as_str(),
+                n.columns["rem_chassis_id"].as_str(),
+                n.columns["rem_port_id"].as_str()
+            ),
+            ("Gi2/0/1", "lacp", "0007.eb49.5e80", "0xC")
+        );
         // The older one-line table.
         let old = "Channel group 1 neighbors\n\nPartner's information:\n\n                  LACP port                        Admin  Oper   Port    Port\nPort      Flags   Priority  Dev ID          Age    key    Key    Number  State\nGi0/1     SA      32768     0011.2233.4455  11s    0x0    0x1    0x118   0x3D\n";
         let rows = ios_lacp_neighbor(old);
-        assert_eq!((rows[0]["remote_chassis_id"].as_str(), rows[0]["remote_port_id"].as_str()), (Some("0011.2233.4455"), Some("0x118")));
+        assert_eq!(
+            (
+                rows[0]["remote_chassis_id"].as_str(),
+                rows[0]["remote_port_id"].as_str()
+            ),
+            (Some("0011.2233.4455"), Some("0x118"))
+        );
     }
 
     #[test]
@@ -577,11 +705,23 @@ Gi2/0/2    SA      bndl     32768         0x3     0x3       0x5    0x3D
 ";
         let rows = ios_lacp_internal(raw);
         assert_eq!(rows.len(), 2);
-        assert_eq!((rows[1]["interface"].as_str(), rows[1]["lacp_port_number"].as_str()), (Some("Gi2/0/2"), Some("0x5")));
+        assert_eq!(
+            (
+                rows[1]["interface"].as_str(),
+                rows[1]["lacp_port_number"].as_str()
+            ),
+            (Some("Gi2/0/2"), Some("0x5"))
+        );
         let n = crate::tables::normalise("interface", &rows[0]);
         assert_eq!(n.columns["name"], "Gi2/0/1");
-        assert!(!n.columns.contains_key("oper"), "bndl is LACP's state, not the port's: {n:?}");
-        assert_eq!(ios_lacp_sys_id("32765,0002.4b29.3a00\n")[0]["lacp_system_id"], "0002.4b29.3a00");
+        assert!(
+            !n.columns.contains_key("oper"),
+            "bndl is LACP's state, not the port's: {n:?}"
+        );
+        assert_eq!(
+            ios_lacp_sys_id("32765,0002.4b29.3a00\n")[0]["lacp_system_id"],
+            "0002.4b29.3a00"
+        );
     }
 }
 
@@ -598,10 +738,26 @@ pub fn ios_aaa_servers(raw: &str) -> Vec<Value> {
     for line in raw.replace("\r\n", "\n").lines() {
         let t = line.trim();
         // `RADIUS: id 1, priority 1, host 10.100.0.11, auth-port 1812, acct-port 1813, hostname RADIUS-1`
-        if let Some((proto, rest)) = t.split_once(": id ").filter(|(p, _)| matches!(*p, "RADIUS" | "TACACS+")) {
+        if let Some((proto, rest)) = t
+            .split_once(": id ")
+            .filter(|(p, _)| matches!(*p, "RADIUS" | "TACACS+"))
+        {
             let mut m = serde_json::Map::new();
-            m.insert("proto".into(), json!(if proto == "RADIUS" { "radius" } else { "tacacs+" }));
-            for (k, col) in [("host ", "address"), ("auth-port ", "auth_port"), ("acct-port ", "acct_port"), ("hostname ", "name"), ("priority ", "priority")] {
+            m.insert(
+                "proto".into(),
+                json!(if proto == "RADIUS" {
+                    "radius"
+                } else {
+                    "tacacs+"
+                }),
+            );
+            for (k, col) in [
+                ("host ", "address"),
+                ("auth-port ", "auth_port"),
+                ("acct-port ", "acct_port"),
+                ("hostname ", "name"),
+                ("priority ", "priority"),
+            ] {
                 if let Some(v) = field(rest, k) {
                     m.insert(col.into(), json!(v));
                 }
@@ -611,13 +767,24 @@ pub fn ios_aaa_servers(raw: &str) -> Vec<Value> {
         }
         let Some(m) = rows.last_mut() else { continue };
         if let Some(rest) = t.strip_prefix("State: current ") {
-            m.insert("state".into(), json!(rest.split(',').next().unwrap_or("").trim().to_ascii_lowercase()));
+            m.insert(
+                "state".into(),
+                json!(rest
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()),
+            );
         } else if let Some(rest) = t.strip_prefix("Dead: ") {
             if let Some(n) = field(rest, "count ") {
                 m.insert("dead_count".into(), json!(n));
             }
         } else if let Some(rest) = t.strip_prefix("Authen: ") {
-            for (k, col) in [("request ", "auth_requests"), ("timeouts ", "auth_timeouts")] {
+            for (k, col) in [
+                ("request ", "auth_requests"),
+                ("timeouts ", "auth_timeouts"),
+            ] {
                 if let Some(v) = field(rest, k) {
                     m.insert(col.into(), json!(v));
                 }
@@ -652,8 +819,15 @@ pub fn ios_ipv6_access_lists(raw: &str) -> Vec<Value> {
         if action != "permit" && action != "deny" {
             continue;
         }
-        let Some(seq_at) = w.iter().rposition(|x| *x == "sequence") else { continue };
-        let Some(seq) = w.get(seq_at + 1).filter(|s| s.chars().all(|c| c.is_ascii_digit())) else { continue };
+        let Some(seq_at) = w.iter().rposition(|x| *x == "sequence") else {
+            continue;
+        };
+        let Some(seq) = w
+            .get(seq_at + 1)
+            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
+        else {
+            continue;
+        };
         let body = &w[..seq_at];
         let mut row = serde_json::Map::new();
         row.insert("acl_name".into(), json!(name));
@@ -708,8 +882,12 @@ pub fn ios_ipv6_access_lists(raw: &str) -> Vec<Value> {
             };
             Some((addr, port))
         };
-        let Some((src, src_port)) = end(&mut i) else { continue };
-        let Some((dst, dst_port)) = end(&mut i) else { continue };
+        let Some((src, src_port)) = end(&mut i) else {
+            continue;
+        };
+        let Some((dst, dst_port)) = end(&mut i) else {
+            continue;
+        };
         row.insert("src".into(), json!(src));
         row.insert("dst".into(), json!(dst));
         if let Some(p) = src_port {
@@ -741,12 +919,60 @@ IPv6 access list tcptraffic (reflexive) (per-user)
 ";
         let rows = ios_ipv6_access_lists(raw);
         assert_eq!(rows.len(), 4, "{rows:#?}");
-        let n: Vec<crate::tables::Normalised> = rows.iter().map(|r| crate::tables::normalise("acl", r)).collect();
+        let n: Vec<crate::tables::Normalised> = rows
+            .iter()
+            .map(|r| crate::tables::normalise("acl", r))
+            .collect();
         let c = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
-        assert_eq!((c(0, "name"), c(0, "type"), c(0, "seq"), c(0, "src"), c(0, "dst"), c(0, "dst_port"), c(0, "hits")), ("inbound".into(), "ipv6".into(), "10".into(), "any".into(), "any".into(), "eq bgp".into(), "8".into()));
-        assert_eq!((c(1, "src"), c(1, "src_port"), c(1, "dst"), c(1, "dst_port"), c(1, "hits")), ("2001:db8:1::32/128".into(), "eq telnet".into(), "2001:db8:2::/48".into(), "range 11000 11010".into(), "15".into()));
-        assert_eq!((c(2, "action"), c(2, "proto"), c(2, "hits")), ("deny".into(), "ipv6".into(), String::new()));
-        assert_eq!((c(3, "name"), c(3, "seq"), c(3, "dst"), c(3, "dst_port")), ("tcptraffic".into(), "1".into(), "2001:db8:2::32/128".into(), "eq 11000".into()));
+        assert_eq!(
+            (
+                c(0, "name"),
+                c(0, "type"),
+                c(0, "seq"),
+                c(0, "src"),
+                c(0, "dst"),
+                c(0, "dst_port"),
+                c(0, "hits")
+            ),
+            (
+                "inbound".into(),
+                "ipv6".into(),
+                "10".into(),
+                "any".into(),
+                "any".into(),
+                "eq bgp".into(),
+                "8".into()
+            )
+        );
+        assert_eq!(
+            (
+                c(1, "src"),
+                c(1, "src_port"),
+                c(1, "dst"),
+                c(1, "dst_port"),
+                c(1, "hits")
+            ),
+            (
+                "2001:db8:1::32/128".into(),
+                "eq telnet".into(),
+                "2001:db8:2::/48".into(),
+                "range 11000 11010".into(),
+                "15".into()
+            )
+        );
+        assert_eq!(
+            (c(2, "action"), c(2, "proto"), c(2, "hits")),
+            ("deny".into(), "ipv6".into(), String::new())
+        );
+        assert_eq!(
+            (c(3, "name"), c(3, "seq"), c(3, "dst"), c(3, "dst_port")),
+            (
+                "tcptraffic".into(),
+                "1".into(),
+                "2001:db8:2::32/128".into(),
+                "eq 11000".into()
+            )
+        );
     }
 }
 
@@ -760,11 +986,15 @@ IPv6 access list tcptraffic (reflexive) (per-user)
 /// ntc template reads it.
 pub fn ios_glbp_brief(raw: &str) -> Vec<Value> {
     let mut groups: Vec<serde_json::Map<String, Value>> = Vec::new();
-    let other = |r: &str| (r != "local" && r != "-" && r.parse::<std::net::IpAddr>().is_ok()).then(|| r.to_string());
+    let other = |r: &str| {
+        (r != "local" && r != "-" && r.parse::<std::net::IpAddr>().is_ok()).then(|| r.to_string())
+    };
     for line in raw.replace("\r\n", "\n").lines() {
         let w: Vec<&str> = line.split_whitespace().collect();
         // `Gi1/0/1  10  -  110 Active  10.21.8.10  local  10.21.8.31`
-        let [iface, grp, fwd, pri, state, address, active, standby] = w[..] else { continue };
+        let [iface, grp, fwd, pri, state, address, active, standby] = w[..] else {
+            continue;
+        };
         if !grp.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
@@ -787,7 +1017,13 @@ pub fn ios_glbp_brief(raw: &str) -> Vec<Value> {
             }
             groups.push(m);
         } else if fwd.chars().all(|c| c.is_ascii_digit()) {
-            let Some(g) = groups.iter_mut().rev().find(|g| g["interface"] == iface && g["group"] == grp) else { continue };
+            let Some(g) = groups
+                .iter_mut()
+                .rev()
+                .find(|g| g["interface"] == iface && g["group"] == grp)
+            else {
+                continue;
+            };
             let f = format!("{fwd} {} {address} {active}", state.to_ascii_lowercase());
             match g.get_mut("forwarders") {
                 Some(Value::String(s)) => {
@@ -832,7 +1068,10 @@ pub fn ios_stackwise_virtual(raw: &str) -> Vec<Value> {
         }
         let w: Vec<&str> = t.split_whitespace().collect();
         match w[..] {
-            [switch, link, port] if switch.chars().all(|c| c.is_ascii_digit()) && link.chars().all(|c| c.is_ascii_digit()) => {
+            [switch, link, port]
+                if switch.chars().all(|c| c.is_ascii_digit())
+                    && link.chars().all(|c| c.is_ascii_digit()) =>
+            {
                 let mut m = serde_json::Map::new();
                 m.insert("kind".into(), json!("stackwise-virtual"));
                 m.insert("switch".into(), json!(switch));
@@ -842,7 +1081,8 @@ pub fn ios_stackwise_virtual(raw: &str) -> Vec<Value> {
             }
             // A further port of the same switch's link, alone on its line.
             [port] => {
-                if let Some(Value::String(s)) = rows.last_mut().and_then(|m| m.get_mut("peer_link")) {
+                if let Some(Value::String(s)) = rows.last_mut().and_then(|m| m.get_mut("peer_link"))
+                {
                     s.push_str(", ");
                     s.push_str(port);
                 }
@@ -880,11 +1120,39 @@ Vl20        20   2   -   Active   0007.b400.1402  local           -
 ";
         let rows = ios_glbp_brief(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        let n: Vec<_> = rows.iter().map(|r| crate::tables::normalise("fhrp", r)).collect();
+        let n: Vec<_> = rows
+            .iter()
+            .map(|r| crate::tables::normalise("fhrp", r))
+            .collect();
         let c = |i: usize, k: &str| n[i].columns.get(k).cloned().unwrap_or_default();
-        assert_eq!((c(0, "proto"), c(0, "interface"), c(0, "group"), c(0, "vip"), c(0, "prio"), c(0, "state"), c(0, "peer_ip")), ("glbp".into(), "Vl10".into(), "10".into(), "10.10.0.1".into(), "110".into(), "active".into(), "10.10.0.3".into()));
-        assert_eq!((c(1, "state"), c(1, "peer_ip")), ("standby".into(), "10.20.0.3".into()));
-        assert_eq!(rows[0]["forwarders"], "1 active 0007.b400.0a01 local, 2 listen 0007.b400.0a02 10.10.0.3");
+        assert_eq!(
+            (
+                c(0, "proto"),
+                c(0, "interface"),
+                c(0, "group"),
+                c(0, "vip"),
+                c(0, "prio"),
+                c(0, "state"),
+                c(0, "peer_ip")
+            ),
+            (
+                "glbp".into(),
+                "Vl10".into(),
+                "10".into(),
+                "10.10.0.1".into(),
+                "110".into(),
+                "active".into(),
+                "10.10.0.3".into()
+            )
+        );
+        assert_eq!(
+            (c(1, "state"), c(1, "peer_ip")),
+            ("standby".into(), "10.20.0.3".into())
+        );
+        assert_eq!(
+            rows[0]["forwarders"],
+            "1 active 0007.b400.0a01 local, 2 listen 0007.b400.0a02 10.10.0.3"
+        );
         assert!(ios_glbp_brief("").is_empty());
     }
 }
@@ -912,7 +1180,18 @@ Switch  Stackwise Virtual Link  Ports
         let rows = ios_stackwise_virtual(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
         let n = crate::tables::normalise("ha_pair", &rows[1]);
-        assert_eq!((n.columns["kind"].as_str(), n.columns["member"].as_str(), n.columns["peer_link"].as_str()), ("stackwise-virtual", "2", "TenGigabitEthernet2/0/47, TenGigabitEthernet2/0/48"));
+        assert_eq!(
+            (
+                n.columns["kind"].as_str(),
+                n.columns["member"].as_str(),
+                n.columns["peer_link"].as_str()
+            ),
+            (
+                "stackwise-virtual",
+                "2",
+                "TenGigabitEthernet2/0/47, TenGigabitEthernet2/0/48"
+            )
+        );
         assert_eq!(rows[0]["domain"], "10");
         assert!(ios_stackwise_virtual("Stackwise Virtual Configuration:\n--------------------------------\nStackwise Virtual : Disabled\n").is_empty());
     }
@@ -938,12 +1217,43 @@ TACACS+: id 3, priority 1, host 192.0.2.40, auth-port 49, acct-port 49, hostname
 ";
         let rows = ios_aaa_servers(raw);
         assert_eq!(rows.len(), 3, "{rows:#?}");
-        assert_eq!((rows[0]["proto"].as_str(), rows[0]["address"].as_str(), rows[0]["state"].as_str(), rows[0]["dead_count"].as_str(), rows[0]["auth_timeouts"].as_str()), (Some("radius"), Some("10.100.0.11"), Some("dead"), Some("18"), Some("412")));
-        assert_eq!((rows[1]["name"].as_str(), rows[1]["state"].as_str()), (Some("RADIUS-2"), Some("up")));
-        assert_eq!((rows[2]["proto"].as_str(), rows[2]["auth_port"].as_str()), (Some("tacacs+"), Some("49")));
+        assert_eq!(
+            (
+                rows[0]["proto"].as_str(),
+                rows[0]["address"].as_str(),
+                rows[0]["state"].as_str(),
+                rows[0]["dead_count"].as_str(),
+                rows[0]["auth_timeouts"].as_str()
+            ),
+            (
+                Some("radius"),
+                Some("10.100.0.11"),
+                Some("dead"),
+                Some("18"),
+                Some("412")
+            )
+        );
+        assert_eq!(
+            (rows[1]["name"].as_str(), rows[1]["state"].as_str()),
+            (Some("RADIUS-2"), Some("up"))
+        );
+        assert_eq!(
+            (rows[2]["proto"].as_str(), rows[2]["auth_port"].as_str()),
+            (Some("tacacs+"), Some("49"))
+        );
         let n = crate::tables::normalise("aaa_server", &rows[0]);
-        assert_eq!((n.columns["proto"].as_str(), n.columns["address"].as_str(), n.columns["state"].as_str()), ("radius", "10.100.0.11", "dead"));
-        assert!(!n.columns.contains_key("auth_requests"), "counters are not facts that change run to run");
+        assert_eq!(
+            (
+                n.columns["proto"].as_str(),
+                n.columns["address"].as_str(),
+                n.columns["state"].as_str()
+            ),
+            ("radius", "10.100.0.11", "dead")
+        );
+        assert!(
+            !n.columns.contains_key("auth_requests"),
+            "counters are not facts that change run to run"
+        );
     }
 }
 
@@ -957,8 +1267,13 @@ pub fn ios_device_tracking(raw: &str) -> Vec<Value> {
     for line in raw.replace("\r\n", "\n").lines() {
         let w: Vec<&str> = line.split_whitespace().collect();
         // `DH4 10.10.0.101  0210.0101.0001  Gi1/0/1  10  0024  181s  REACHABLE  141 s(79665 s)`
-        let [source, ip, mac, port, vlan, _prlvl, age, state, ..] = w[..] else { continue };
-        if !SOURCES.contains(&source) || ip.parse::<std::net::IpAddr>().is_err() || !vlan.chars().all(|c| c.is_ascii_digit()) {
+        let [source, ip, mac, port, vlan, _prlvl, age, state, ..] = w[..] else {
+            continue;
+        };
+        if !SOURCES.contains(&source)
+            || ip.parse::<std::net::IpAddr>().is_err()
+            || !vlan.chars().all(|c| c.is_ascii_digit())
+        {
             continue;
         }
         rows.push(json!({"ip": ip, "mac": mac, "interface": port, "vlan": vlan, "age": age, "state": state.to_ascii_lowercase(), "learned_by": source, "seen_via": "device-tracking"}));
@@ -983,7 +1298,9 @@ pub fn iosxe_ap_lldp_neighbors(raw: &str) -> Vec<Value> {
             continue;
         }
         let w: Vec<&str> = t.split_whitespace().collect();
-        let [ap, ap_ip, switch, switch_ip, port] = w[..] else { continue };
+        let [ap, ap_ip, switch, switch_ip, port] = w[..] else {
+            continue;
+        };
         rows.push(json!({"ap_name": ap, "ap_ip": ap_ip, "nbr_switch": switch, "nbr_ip": switch_ip, "nbr_port": port}));
     }
     rows
@@ -998,10 +1315,31 @@ mod tracking_tests {
         let raw = "Binding Table has 2 entries, 2 dynamic (limit 200000)\nCodes: L - Local, S - Static, ND - Neighbor Discovery, ARP - Address Resolution Protocol, DH4 - IPv4 DHCP\n\n    Network Layer Address                    Link Layer Address Interface  vlan prlvl  age    state     Time left        \n    DH4 10.10.0.101                              0210.0101.0001     Gi1/0/1    10   0024   181s     REACHABLE  141 s(79665 s)\n    ARP 10.20.0.7                                0220.0101.0009     Gi1/0/9    20   0005   12s      STALE      try 0 1200 s\n";
         let rows = ios_device_tracking(raw);
         assert_eq!(rows.len(), 2);
-        assert_eq!((rows[0]["ip"].as_str(), rows[0]["mac"].as_str(), rows[0]["interface"].as_str(), rows[0]["vlan"].as_str()), (Some("10.10.0.101"), Some("0210.0101.0001"), Some("Gi1/0/1"), Some("10")));
+        assert_eq!(
+            (
+                rows[0]["ip"].as_str(),
+                rows[0]["mac"].as_str(),
+                rows[0]["interface"].as_str(),
+                rows[0]["vlan"].as_str()
+            ),
+            (
+                Some("10.10.0.101"),
+                Some("0210.0101.0001"),
+                Some("Gi1/0/1"),
+                Some("10")
+            )
+        );
         assert_eq!(rows[1]["state"], "stale");
         let e = crate::tables::normalise("endpoint", &rows[0]);
-        assert_eq!((e.columns["mac"].as_str(), e.columns["ip"].as_str(), e.columns["port"].as_str(), e.columns["vlan"].as_str()), ("0210.0101.0001", "10.10.0.101", "Gi1/0/1", "10"));
+        assert_eq!(
+            (
+                e.columns["mac"].as_str(),
+                e.columns["ip"].as_str(),
+                e.columns["port"].as_str(),
+                e.columns["vlan"].as_str()
+            ),
+            ("0210.0101.0001", "10.10.0.101", "Gi1/0/1", "10")
+        );
     }
 
     #[test]
@@ -1010,6 +1348,14 @@ mod tracking_tests {
         let rows = iosxe_ap_lldp_neighbors(raw);
         assert_eq!(rows.len(), 1);
         let n = crate::tables::normalise("ap", &rows[0]);
-        assert_eq!((n.columns["ap_name"].as_str(), n.columns["nbr_switch"].as_str(), n.columns["nbr_port"].as_str(), n.columns["nbr_ip"].as_str()), ("AP-FL1-01", "ACC-SW", "Tw1/0/1", "10.255.70.2"));
+        assert_eq!(
+            (
+                n.columns["ap_name"].as_str(),
+                n.columns["nbr_switch"].as_str(),
+                n.columns["nbr_port"].as_str(),
+                n.columns["nbr_ip"].as_str()
+            ),
+            ("AP-FL1-01", "ACC-SW", "Tw1/0/1", "10.255.70.2")
+        );
     }
 }

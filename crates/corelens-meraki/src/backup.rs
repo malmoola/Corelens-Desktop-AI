@@ -36,11 +36,17 @@ pub struct Section<T> {
 
 impl<T> Section<T> {
     pub fn read(value: T) -> Section<T> {
-        Section { value: Some(value), unavailable: None }
+        Section {
+            value: Some(value),
+            unavailable: None,
+        }
     }
 
     pub fn missing(why: impl Into<String>) -> Section<T> {
-        Section { value: None, unavailable: Some(why.into()) }
+        Section {
+            value: None,
+            unavailable: Some(why.into()),
+        }
     }
 
     pub fn was_read(&self) -> bool {
@@ -135,10 +141,18 @@ impl Client {
         // An appliance network has VLANs; one without answers 404, which is an
         // answer about this network, not a fault.
         let vlan_settings = self
-            .section(&format!("/networks/{id}/appliance/vlans/settings"), network.has("appliance"), "no appliance in this network")
+            .section(
+                &format!("/networks/{id}/appliance/vlans/settings"),
+                network.has("appliance"),
+                "no appliance in this network",
+            )
             .await;
         let vlans = self
-            .section(&format!("/networks/{id}/appliance/vlans"), network.has("appliance"), "no appliance in this network")
+            .section(
+                &format!("/networks/{id}/appliance/vlans"),
+                network.has("appliance"),
+                "no appliance in this network",
+            )
             .await;
         let l3_firewall_rules = self
             .section(
@@ -148,7 +162,11 @@ impl Client {
             )
             .await;
         let ssids = self
-            .section(&format!("/networks/{id}/wireless/ssids"), network.has("wireless"), "no wireless in this network")
+            .section(
+                &format!("/networks/{id}/wireless/ssids"),
+                network.has("wireless"),
+                "no wireless in this network",
+            )
             .await;
 
         let mut switches = Vec::new();
@@ -163,15 +181,29 @@ impl Client {
                     serial: serial.clone(),
                     name: device.name.clone(),
                     model: device.model.clone(),
-                    ports: self.section(&format!("/devices/{serial}/switch/ports"), true, "").await,
+                    ports: self
+                        .section(&format!("/devices/{serial}/switch/ports"), true, "")
+                        .await,
                     routing_interfaces: self
-                        .section(&format!("/devices/{serial}/switch/routing/interfaces"), true, "")
+                        .section(
+                            &format!("/devices/{serial}/switch/routing/interfaces"),
+                            true,
+                            "",
+                        )
                         .await,
                 });
             }
         }
 
-        NetworkBackup { network: network.clone(), devices, vlan_settings, vlans, l3_firewall_rules, ssids, switches }
+        NetworkBackup {
+            network: network.clone(),
+            devices,
+            vlan_settings,
+            vlans,
+            l3_firewall_rules,
+            ssids,
+            switches,
+        }
     }
 
     /// One section, asked for only when the network could have it.
@@ -179,7 +211,12 @@ impl Client {
     /// `applicable` is not an optimisation. Asking a wireless-free network for
     /// its SSIDs earns a 404, and a backup full of 404s reads as broken when
     /// it is merely complete.
-    async fn section(&self, path: &str, applicable: bool, why_not: &str) -> Section<serde_json::Value> {
+    async fn section(
+        &self,
+        path: &str,
+        applicable: bool,
+        why_not: &str,
+    ) -> Section<serde_json::Value> {
         if !applicable {
             return Section::missing(why_not);
         }
@@ -236,7 +273,10 @@ mod tests {
         let none: Section<Vec<u8>> = Section::missing("no appliance in this network");
         assert!(!none.was_read());
         assert_eq!(none.value, None);
-        assert_eq!(none.unavailable.as_deref(), Some("no appliance in this network"));
+        assert_eq!(
+            none.unavailable.as_deref(),
+            Some("no appliance in this network")
+        );
     }
 
     #[test]
@@ -265,11 +305,18 @@ mod tests {
         let backup = Backup {
             taken_at: "2026-09-23T00:00:00Z".into(),
             taken_by: "Corelens".into(),
-            organization: Organization { id: "1".into(), name: "Example".into(), url: None },
+            organization: Organization {
+                id: "1".into(),
+                name: "Example".into(),
+                url: None,
+            },
             networks: Vec::new(),
             api_key: None,
         };
         let json = serde_json::to_string(&backup).expect("serialises");
-        assert!(!json.contains("apiKey"), "the field must not even appear: {json}");
+        assert!(
+            !json.contains("apiKey"),
+            "the field must not even appear: {json}"
+        );
     }
 }

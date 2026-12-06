@@ -28,10 +28,15 @@ use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::ssh::{Credentials, Device, Secret, SshError, SshOptions};
 
 fn sshd_path() -> Option<PathBuf> {
-    ["/usr/sbin/sshd", "/usr/bin/sshd", "/usr/local/sbin/sshd", "/opt/homebrew/sbin/sshd"]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.exists())
+    [
+        "/usr/sbin/sshd",
+        "/usr/bin/sshd",
+        "/usr/local/sbin/sshd",
+        "/opt/homebrew/sbin/sshd",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
 }
 
 struct Server {
@@ -51,7 +56,11 @@ impl Drop for Server {
 /// An sshd on a loopback port with a throwaway host key, offering the given
 /// ciphers and MACs and nothing else. `None` when it cannot be started here.
 fn start(sshd: &Path, ciphers: &str, macs: &str) -> Option<Server> {
-    let dir = std::env::temp_dir().join(format!("corelens-sshd-{}-{}", std::process::id(), macs.replace(['@', '.', ','], "-")));
+    let dir = std::env::temp_dir().join(format!(
+        "corelens-sshd-{}-{}",
+        std::process::id(),
+        macs.replace(['@', '.', ','], "-")
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).ok()?;
     let key = dir.join("host_key");
@@ -82,12 +91,23 @@ fn start(sshd: &Path, ciphers: &str, macs: &str) -> Option<Server> {
     };
     let config = dir.join("sshd_config");
     write_config(1).ok()?;
-    let valid = Command::new(sshd).arg("-t").arg("-f").arg(&config).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
+    let valid = Command::new(sshd)
+        .arg("-t")
+        .arg("-f")
+        .arg(&config)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
     if !valid.success() {
         return None;
     }
     for _ in 0..20 {
-        let port = TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .ok()?
+            .local_addr()
+            .ok()?
+            .port();
         write_config(port).ok()?;
         let pid_file = dir.join("pid");
         let _ = std::fs::remove_file(&pid_file);
@@ -112,7 +132,10 @@ fn start(sshd: &Path, ciphers: &str, macs: &str) -> Option<Server> {
             if pid_file.exists() && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 return Some(Server { child, dir, port });
             }
-            assert!(std::time::Instant::now() < deadline, "sshd neither listened nor exited in two minutes");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "sshd neither listened nor exited in two minutes"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = child.kill();
@@ -141,7 +164,9 @@ async fn connect(port: u16) -> Result<(), SshError> {
         enable_password: None,
     };
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    Device::connect("127.0.0.1", &credentials, options(port), store, None).await.map(|_| ())
+    Device::connect("127.0.0.1", &credentials, options(port), store, None)
+        .await
+        .map(|_| ())
 }
 
 #[tokio::test]
@@ -174,5 +199,8 @@ async fn the_same_server_with_a_mac_already_known_is_spoken_to() {
         eprintln!("skipped: sshd would not start");
         return;
     };
-    assert!(matches!(connect(server.port).await, Err(SshError::AuthFailed { .. })));
+    assert!(matches!(
+        connect(server.port).await,
+        Err(SshError::AuthFailed { .. })
+    ));
 }

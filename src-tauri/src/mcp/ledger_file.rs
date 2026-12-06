@@ -47,7 +47,8 @@ pub const VERSION: i64 = 1;
 /// shown redacted; the newest this reads.
 pub const SHAPED_VERSION: i64 = 2;
 
-const NOT_AN_EXPORT: &str = "This is not an export of Corelens's ledger: its first line does not say it is one.";
+const NOT_AN_EXPORT: &str =
+    "This is not an export of Corelens's ledger: its first line does not say it is one.";
 
 /// One chain, as checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,7 +83,11 @@ fn is_zero(n: &i64) -> bool {
 
 /// What the signed first line of an export shows is wrong with a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum ExportProblem {
     /// The first line is not signed: records cut off the file's end, or
     /// added to it, cannot be seen.
@@ -93,7 +98,10 @@ pub enum ExportProblem {
     UnpinnedKey { fingerprint: String },
     /// The chain does not end where the first line says it did: records
     /// were cut off the end, or added after it.
-    Extent { signed_head_seq: i64, chain_ends_at: i64 },
+    Extent {
+        signed_head_seq: i64,
+        chain_ends_at: i64,
+    },
     /// The chain's last record is not the one the first line signed.
     Rewritten { seq: i64 },
     /// The chain is in the file but not among those the first line signed.
@@ -139,7 +147,11 @@ impl AuditCheck {
 /// A fingerprint as typed: hex, with spaces and colons left out, in lower
 /// case. `None` when what is left is not 64 hex digits.
 pub fn fingerprint_typed(text: &str) -> Option<String> {
-    let hex: String = text.chars().filter(|c| !c.is_whitespace() && *c != ':').collect::<String>().to_ascii_lowercase();
+    let hex: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':')
+        .collect::<String>()
+        .to_ascii_lowercase();
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
@@ -149,7 +161,11 @@ pub fn fingerprint_typed(text: &str) -> Option<String> {
 pub fn fingerprints_typed(text: &str) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for part in text.split([',', ';']) {
-        let hex: String = part.chars().filter(|c| !c.is_whitespace() && *c != ':').collect::<String>().to_ascii_lowercase();
+        let hex: String = part
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != ':')
+            .collect::<String>()
+            .to_ascii_lowercase();
         if hex.is_empty() {
             continue;
         }
@@ -167,24 +183,59 @@ pub fn fingerprints_typed(text: &str) -> Option<Vec<String>> {
 }
 
 /// Checks one chain of `conn` against `pinned`.
-pub fn check_chain(conn: &Connection, chain: &str, pinned: &[String]) -> rusqlite::Result<ChainCheck> {
-    let records: i64 = conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1", params![chain], |r| r.get(0))?;
+pub fn check_chain(
+    conn: &Connection,
+    chain: &str,
+    pinned: &[String],
+) -> rusqlite::Result<ChainCheck> {
+    let records: i64 = conn.query_row(
+        "SELECT count(*) FROM ledger WHERE chain = ?1",
+        params![chain],
+        |r| r.get(0),
+    )?;
     let found = ledger_sign::verify(conn, chain, pinned)?;
-    Ok(ChainCheck { name: chain.to_string(), records, ok: found.ok(), found, export: None, withheld: 0, redacted: Vec::new() })
+    Ok(ChainCheck {
+        name: chain.to_string(),
+        records,
+        ok: found.ok(),
+        found,
+        export: None,
+        withheld: 0,
+        redacted: Vec::new(),
+    })
 }
 
 /// Checks the chains named, in that order, against the fingerprints typed
 /// (one or several), or, where none is, against the key this computer
 /// signs with now.
-pub fn check(conn: &Connection, chains: &[String], typed: Option<&str>) -> Result<AuditCheck, String> {
+pub fn check(
+    conn: &Connection,
+    chains: &[String],
+    typed: Option<&str>,
+) -> Result<AuditCheck, String> {
     let current_key = ledger_sign::current_fingerprint(conn).map_err(|e| e.to_string())?;
     let typed = typed.map(str::trim).filter(|t| !t.is_empty());
     let (pinned, pinned_is_current) = match typed {
-        Some(t) => (fingerprints_typed(t).ok_or("A key's fingerprint is 64 hexadecimal digits; separate several with commas.")?, false),
+        Some(t) => (
+            fingerprints_typed(t).ok_or(
+                "A key's fingerprint is 64 hexadecimal digits; separate several with commas.",
+            )?,
+            false,
+        ),
         None => (current_key.iter().cloned().collect(), current_key.is_some()),
     };
-    let chains = chains.iter().map(|c| check_chain(conn, c, &pinned)).collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?;
-    Ok(AuditCheck { pinned, pinned_is_current, current_key, chains, workspace: None })
+    let chains = chains
+        .iter()
+        .map(|c| check_chain(conn, c, &pinned))
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|e| e.to_string())?;
+    Ok(AuditCheck {
+        pinned,
+        pinned_is_current,
+        current_key,
+        chains,
+        workspace: None,
+    })
 }
 
 /// The chains named, each signed first where it can be, as JSON lines with
@@ -195,15 +246,25 @@ pub fn export_signed(state: &AppState, chains: &[String], at_ms: i64) -> Result<
         ledger_sign::checkpoint_logged(state, chain, "export");
     }
     let key = ledger_sign::signing_key(state);
-    let conn = state.db.lock().map_err(|_| "the database could not be read".to_string())?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be read".to_string())?;
     export(&conn, chains, at_ms, key.as_ref().map_err(|e| e.because())).map_err(|e| e.to_string())
 }
 
 /// The chains named, as JSON lines: a header, then each chain's records and
 /// its checkpoints. The header names each chain's last record and is
 /// signed with `key`; where there is none, it says why it is not signed.
-pub fn export(conn: &Connection, chains: &[String], at_ms: i64, key: Result<&SigningKey, String>) -> rusqlite::Result<String> {
-    export_shaped(conn, chains, at_ms, key, json!({}), &|_, _, _, _| Shown::Whole)
+pub fn export(
+    conn: &Connection,
+    chains: &[String],
+    at_ms: i64,
+    key: Result<&SigningKey, String>,
+) -> rusqlite::Result<String> {
+    export_shaped(conn, chains, at_ms, key, json!({}), &|_, _, _, _| {
+        Shown::Whole
+    })
 }
 
 /// How one record's body goes into a file.
@@ -239,7 +300,11 @@ pub(super) fn export_shaped(
     let mut heads = Vec::new();
     for chain in chains {
         let (seq, hash): (i64, String) = conn
-            .query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+                params![chain],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
             .unwrap_or((0, String::new()));
         let mut head = json!({ "chain": chain, "headSeq": seq, "headHash": hash });
@@ -277,7 +342,9 @@ pub(super) fn export_shaped(
                 line["erased"] = json!(erased);
             } else if has_body {
                 let text = body.unwrap_or_default();
-                let parsed = serde_json::from_str::<Value>(&text).ok().filter(|v| ledger::canonical(v) == text);
+                let parsed = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .filter(|v| ledger::canonical(v) == text);
                 match (shape(chain, seq, &kind, parsed.as_ref()), parsed) {
                     (Shown::Withheld, _) => {
                         line["withheld"] = json!(true);
@@ -359,7 +426,9 @@ fn ranges(seqs: &[i64]) -> Vec<[i64; 2]> {
 
 /// Whether `seq` is in one of the runs a header lists.
 fn in_ranges(runs: &Value, seq: i64) -> bool {
-    runs.as_array().into_iter().flatten().any(|r| matches!((r[0].as_i64(), r[1].as_i64()), (Some(a), Some(b)) if a <= seq && seq <= b))
+    runs.as_array().into_iter().flatten().any(
+        |r| matches!((r[0].as_i64(), r[1].as_i64()), (Some(a), Some(b)) if a <= seq && seq <= b),
+    )
 }
 
 /// What a header's signature covers: the header, its fingerprint included,
@@ -375,7 +444,13 @@ fn statement(header: &Value) -> String {
 
 /// What the header says about one chain, for each chain checked: `None`
 /// where they agree, or where nothing is pinned, which is reported anyway.
-fn export_problems(conn: &Connection, header: &Value, chains: &[String], pinned: &[String], marks: &HashMap<String, Vec<(i64, Mark)>>) -> rusqlite::Result<Vec<Option<ExportProblem>>> {
+fn export_problems(
+    conn: &Connection,
+    header: &Value,
+    chains: &[String],
+    pinned: &[String],
+    marks: &HashMap<String, Vec<(i64, Mark)>>,
+) -> rusqlite::Result<Vec<Option<ExportProblem>>> {
     if pinned.is_empty() {
         return Ok(vec![None; chains.len()]);
     }
@@ -385,14 +460,22 @@ fn export_problems(conn: &Connection, header: &Value, chains: &[String], pinned:
             if !ledger_sign::export_verifies(public, fp, sig, &statement(header)) {
                 Some(ExportProblem::BadSignature)
             } else if !pinned.iter().any(|p| p == fp) {
-                Some(ExportProblem::UnpinnedKey { fingerprint: fp.to_string() })
+                Some(ExportProblem::UnpinnedKey {
+                    fingerprint: fp.to_string(),
+                })
             } else {
                 None
             }
         }
-        _ => Some(ExportProblem::Unsigned { because: text("unsigned").map(str::to_string) }),
+        _ => Some(ExportProblem::Unsigned {
+            because: text("unsigned").map(str::to_string),
+        }),
     };
-    let heads = header.get("heads").and_then(Value::as_array).cloned().unwrap_or_default();
+    let heads = header
+        .get("heads")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut out = Vec::new();
     for chain in chains {
         if let Some(p) = &whole {
@@ -406,23 +489,40 @@ fn export_problems(conn: &Connection, header: &Value, chains: &[String], pinned:
         let signed_seq = head["headSeq"].as_i64().unwrap_or(-1);
         let signed_hash = head["headHash"].as_str().unwrap_or_default();
         let (end, hash): (i64, String) = conn
-            .query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+                params![chain],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
             .unwrap_or((0, String::new()));
         out.push(if end != signed_seq {
-            Some(ExportProblem::Extent { signed_head_seq: signed_seq, chain_ends_at: end })
+            Some(ExportProblem::Extent {
+                signed_head_seq: signed_seq,
+                chain_ends_at: end,
+            })
         } else if hash != signed_hash {
             Some(ExportProblem::Rewritten { seq: end })
         } else {
             // Each body left out or redacted must be one the header says
             // was, and a redacted one the content it signed.
-            marks.get(chain).into_iter().flatten().find_map(|(seq, mark)| match mark {
-                Mark::Withheld if !in_ranges(&head["withheld"], *seq) => Some(ExportProblem::Withheld { seq: *seq }),
-                Mark::Redacted(sha) if !head["redacted"].as_array().into_iter().flatten().any(|r| r["seq"].as_i64() == Some(*seq) && r["sha256"].as_str() == Some(sha)) => {
-                    Some(ExportProblem::Redaction { seq: *seq })
-                }
-                _ => None,
-            })
+            marks
+                .get(chain)
+                .into_iter()
+                .flatten()
+                .find_map(|(seq, mark)| match mark {
+                    Mark::Withheld if !in_ranges(&head["withheld"], *seq) => {
+                        Some(ExportProblem::Withheld { seq: *seq })
+                    }
+                    Mark::Redacted(sha)
+                        if !head["redacted"].as_array().into_iter().flatten().any(|r| {
+                            r["seq"].as_i64() == Some(*seq) && r["sha256"].as_str() == Some(sha)
+                        }) =>
+                    {
+                        Some(ExportProblem::Redaction { seq: *seq })
+                    }
+                    _ => None,
+                })
         });
     }
     Ok(out)
@@ -458,7 +558,8 @@ fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connectio
     ledger_sign::tables(&conn).map_err(|e| e.to_string())?;
     // The file is put back as it is, erased bodies included; whether it
     // holds is what the checks then say.
-    conn.execute_batch("DROP TRIGGER ledger_body_insert_new;").map_err(|e| e.to_string())?;
+    conn.execute_batch("DROP TRIGGER ledger_body_insert_new;")
+        .map_err(|e| e.to_string())?;
     ledger::withheld_table(&conn).map_err(|e| e.to_string())?;
     let mut marks: HashMap<String, Vec<(i64, Mark)>> = HashMap::new();
     let mut chains: Vec<String> = Vec::new();
@@ -475,12 +576,22 @@ fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connectio
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line).map_err(|e| format!("line {n} is not JSON: {e}"))?;
+        let v: Value =
+            serde_json::from_str(line).map_err(|e| format!("line {n} is not JSON: {e}"))?;
         if !header_seen && v.get("type").and_then(Value::as_str) != Some("header") {
             return Err(NOT_AN_EXPORT.into());
         }
-        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("line {n} has no {k}"));
-        let int = |k: &str| v.get(k).and_then(Value::as_i64).ok_or_else(|| format!("line {n} has no {k}"));
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("line {n} has no {k}"))
+        };
+        let int = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_i64)
+                .ok_or_else(|| format!("line {n} has no {k}"))
+        };
         match v.get("type").and_then(Value::as_str) {
             Some("header") if !header_seen => {
                 header_seen = true;
@@ -488,9 +599,17 @@ fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connectio
                     return Err("This is not an export of Corelens's ledger.".into());
                 }
                 if v["version"].as_i64().is_none_or(|ver| ver > SHAPED_VERSION) {
-                    return Err("This export was written by a newer Corelens; check it with that version.".into());
+                    return Err(
+                        "This export was written by a newer Corelens; check it with that version."
+                            .into(),
+                    );
                 }
-                for c in v["chains"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                for c in v["chains"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
                     add(&mut chains, c);
                 }
                 current_key = v["currentKey"].as_str().map(str::to_string);
@@ -512,11 +631,17 @@ fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connectio
                 let mark = match (v.get("erased"), v.get("withheld"), v.get("redactedBody")) {
                     (Some(Value::String(_)), _, _) => None,
                     (_, Some(Value::Bool(true)), _) => Some(Mark::Withheld),
-                    (_, _, Some(shown)) => Some(Mark::Redacted(ledger::sha256_hex(ledger::canonical(shown).as_bytes()))),
+                    (_, _, Some(shown)) => Some(Mark::Redacted(ledger::sha256_hex(
+                        ledger::canonical(shown).as_bytes(),
+                    ))),
                     _ => None,
                 };
                 if let Some(mark) = mark {
-                    conn.execute("INSERT INTO temp.ledger_withheld (chain, seq) VALUES (?1, ?2)", params![chain, seq]).map_err(|e| format!("line {n}: {e}"))?;
+                    conn.execute(
+                        "INSERT INTO temp.ledger_withheld (chain, seq) VALUES (?1, ?2)",
+                        params![chain, seq],
+                    )
+                    .map_err(|e| format!("line {n}: {e}"))?;
                     marks.entry(chain.clone()).or_default().push((seq, mark));
                     add(&mut chains, &chain);
                     continue;
@@ -541,27 +666,57 @@ fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connectio
                 .map_err(|e| format!("line {n}: {e}"))?;
                 add(&mut chains, &chain);
             }
-            _ => return Err(format!("line {n} is neither a record nor a checkpoint of the ledger")),
+            _ => {
+                return Err(format!(
+                    "line {n} is neither a record nor a checkpoint of the ledger"
+                ))
+            }
         }
     }
     if !header_seen {
         return Err(NOT_AN_EXPORT.into());
     }
-    let mut checked = chains.iter().map(|c| check_chain(&conn, c, pinned)).collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
-    let problems = export_problems(&conn, &header, &chains, pinned, &marks).map_err(|e| e.to_string())?;
+    let mut checked = chains
+        .iter()
+        .map(|c| check_chain(&conn, c, pinned))
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    let problems =
+        export_problems(&conn, &header, &chains, pinned, &marks).map_err(|e| e.to_string())?;
     for (c, p) in checked.iter_mut().zip(problems) {
         c.ok = c.ok && p.is_none();
         c.export = p;
         let marked = marks.get(&c.name).map(Vec::as_slice).unwrap_or_default();
         c.withheld = marked.iter().filter(|(_, m)| *m == Mark::Withheld).count() as i64;
-        c.redacted = marked.iter().filter(|(_, m)| matches!(m, Mark::Redacted(_))).map(|(s, _)| *s).collect();
+        c.redacted = marked
+            .iter()
+            .filter(|(_, m)| matches!(m, Mark::Redacted(_)))
+            .map(|(s, _)| *s)
+            .collect();
     }
-    let workspace = header.get("workspace").filter(|w| w.is_object()).map(|w| Bundle {
-        name: w["name"].as_str().unwrap_or_default().to_string(),
-        projects: header["projects"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().map(str::to_string)).collect(),
-        contains_device_output: header["containsDeviceOutput"] == json!(true),
-    });
-    Ok((AuditCheck { pinned: pinned.to_vec(), pinned_is_current: false, current_key, chains: checked, workspace }, conn))
+    let workspace = header
+        .get("workspace")
+        .filter(|w| w.is_object())
+        .map(|w| Bundle {
+            name: w["name"].as_str().unwrap_or_default().to_string(),
+            projects: header["projects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p["name"].as_str().map(str::to_string))
+                .collect(),
+            contains_device_output: header["containsDeviceOutput"] == json!(true),
+        });
+    Ok((
+        AuditCheck {
+            pinned: pinned.to_vec(),
+            pinned_is_current: false,
+            current_key,
+            chains: checked,
+            workspace,
+        },
+        conn,
+    ))
 }
 
 /// The kind of record an export of a change record leaves on its project's
@@ -602,26 +757,52 @@ impl RecordFileCheck {
 /// Looks for `bytes` among the change-record exports the ledger of `conn`
 /// recorded, each marked with whether its chain holds in `check`. A record
 /// without its body (erased, or another workspace's) cannot be matched.
-fn find_record_export(conn: &Connection, check: &AuditCheck, bytes: &[u8]) -> rusqlite::Result<RecordFileCheck> {
+fn find_record_export(
+    conn: &Connection,
+    check: &AuditCheck,
+    bytes: &[u8],
+) -> rusqlite::Result<RecordFileCheck> {
     let sha256 = ledger::sha256_hex(bytes);
     let length = bytes.len();
     let mut q = conn.prepare(
         "SELECT l.chain, l.seq, l.at_ms, b.body FROM ledger l JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq \
          WHERE l.kind = ?1 AND b.erased IS NULL ORDER BY l.chain, l.seq",
     )?;
-    let rows = q.query_map(params![RECORD_EXPORTED], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?;
+    let rows = q.query_map(params![RECORD_EXPORTED], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
     let mut found = Vec::new();
     for row in rows {
         let (chain, seq, at_ms, body) = row?;
-        let Ok(b) = serde_json::from_str::<Value>(&body) else { continue };
-        if b["sha256"].as_str() != Some(sha256.as_str()) || b["length"].as_u64() != Some(length as u64) {
+        let Ok(b) = serde_json::from_str::<Value>(&body) else {
+            continue;
+        };
+        if b["sha256"].as_str() != Some(sha256.as_str())
+            || b["length"].as_u64() != Some(length as u64)
+        {
             continue;
         }
         let chain_ok = check.chains.iter().any(|c| c.name == chain && c.ok);
         let text = |k: &str| b[k].as_str().unwrap_or_default().to_string();
-        found.push(ExportRecord { chain, seq, at_ms, change: text("change"), format: text("format"), chain_ok });
+        found.push(ExportRecord {
+            chain,
+            seq,
+            at_ms,
+            change: text("change"),
+            format: text("format"),
+            chain_ok,
+        });
     }
-    Ok(RecordFileCheck { sha256, length, found })
+    Ok(RecordFileCheck {
+        sha256,
+        length,
+        found,
+    })
 }
 
 /// What the ledger says of an exported change-record file, in words.
@@ -672,7 +853,10 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
     if check.pinned.is_empty() {
         out.push_str("Key not pinned: no signature can be trusted. Give the fingerprint you noted with --key.\n");
     } else {
-        out.push_str(&format!("Checked against key {}\n", check.pinned.join(", ")));
+        out.push_str(&format!(
+            "Checked against key {}\n",
+            check.pinned.join(", ")
+        ));
     }
     for c in &check.chains {
         let v = &c.found;
@@ -683,7 +867,18 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
         } else if let Some(p) = &c.export {
             format!("NOT INTACT: {}", export_words(p))
         } else {
-            let last = v.last_signed.as_ref().map(|l| format!(", last signed checkpoint at {} (record {}), key {}", when(l.at_ms), l.head_seq, l.fingerprint)).unwrap_or_default();
+            let last = v
+                .last_signed
+                .as_ref()
+                .map(|l| {
+                    format!(
+                        ", last signed checkpoint at {} (record {}), key {}",
+                        when(l.at_ms),
+                        l.head_seq,
+                        l.fingerprint
+                    )
+                })
+                .unwrap_or_default();
             format!("Intact: {} records{last}", c.records)
         };
         out.push_str(&format!("{}: {head}\n", c.name));
@@ -692,14 +887,24 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
                 out.push_str(&format!("  and: {}\n", problem_words(p, holds_app_chain)));
             }
         }
-        if let Some(p) = c.export.as_ref().filter(|_| v.chain.broken.is_some() || v.problem.is_some()) {
+        if let Some(p) = c
+            .export
+            .as_ref()
+            .filter(|_| v.chain.broken.is_some() || v.problem.is_some())
+        {
             out.push_str(&format!("  and: {}\n", export_words(p)));
         }
         if v.unsigned_after > 0 && v.last_signed.is_some() {
-            out.push_str(&format!("  {} record(s) after the last signed checkpoint are not signed yet\n", v.unsigned_after));
+            out.push_str(&format!(
+                "  {} record(s) after the last signed checkpoint are not signed yet\n",
+                v.unsigned_after
+            ));
         }
         if !v.owed.is_empty() {
-            out.push_str(&format!("  a checkpoint was owed while the vault was locked, at record(s) {}\n", join(&v.owed)));
+            out.push_str(&format!(
+                "  a checkpoint was owed while the vault was locked, at record(s) {}\n",
+                join(&v.owed)
+            ));
         }
         if let Some(g) = &v.chain.pruned {
             out.push_str(&format!(
@@ -714,10 +919,22 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
             out.push_str(&format!("  {} record(s) of other workspaces are in this file without their content, their hashes kept\n", c.withheld));
         }
         if !c.redacted.is_empty() {
-            out.push_str(&format!("  record(s) {}: the name of another workspace or of its project is replaced\n", join(&c.redacted)));
+            out.push_str(&format!(
+                "  record(s) {}: the name of another workspace or of its project is replaced\n",
+                join(&c.redacted)
+            ));
         }
         if !v.chain.erased.is_empty() {
-            out.push_str(&format!("  {} body(ies) erased, the hashes kept: {}\n", v.chain.erased.len(), v.chain.erased.iter().map(|e| format!("{} ({})", e.seq, e.reason)).collect::<Vec<_>>().join(", ")));
+            out.push_str(&format!(
+                "  {} body(ies) erased, the hashes kept: {}\n",
+                v.chain.erased.len(),
+                v.chain
+                    .erased
+                    .iter()
+                    .map(|e| format!("{} ({})", e.seq, e.reason))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
     out.push_str("A database put back whole to an earlier state agrees with itself; only an earlier copy of this export shows that.\n");
@@ -725,7 +942,10 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
 }
 
 fn join(seqs: &[i64]) -> String {
-    seqs.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
+    seqs.iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn break_words(b: &ledger::Break) -> &'static str {
@@ -795,17 +1015,29 @@ pub fn run_cli(args: &[String]) -> (i32, String) {
             "--verify-audit" => file = it.next().cloned(),
             "--change-record" => match it.next() {
                 Some(f) => records.push(f.clone()),
-                None => return (2, "--change-record needs the exported change record's file\n".into()),
+                None => {
+                    return (
+                        2,
+                        "--change-record needs the exported change record's file\n".into(),
+                    )
+                }
             },
             "--key" => match it.next().map(|k| (k, fingerprint_typed(k))) {
                 Some((_, Some(fp))) => keys.push(fp),
-                Some((k, None)) => return (2, format!("--key {k}: a key's fingerprint is 64 hexadecimal digits\n")),
+                Some((k, None)) => {
+                    return (
+                        2,
+                        format!("--key {k}: a key's fingerprint is 64 hexadecimal digits\n"),
+                    )
+                }
                 None => return (2, "--key needs a fingerprint\n".into()),
             },
             _ => {}
         }
     }
-    let Some(file) = file else { return (2, "usage: corelens-desktop-ai --verify-audit <export.jsonl> --key <fingerprint> [--change-record <file>]\n".into()) };
+    let Some(file) = file else {
+        return (2, "usage: corelens-desktop-ai --verify-audit <export.jsonl> --key <fingerprint> [--change-record <file>]\n".into());
+    };
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) => return (2, format!("{file} could not be read: {e}\n")),
@@ -857,7 +1089,15 @@ mod tests {
     }
 
     fn note(state: &AppState, n: i64) {
-        ledger::note(state, &super::super::redact::Secrets::default(), Some("p1"), "note", "test", json!({ "n": n, "text": format!("record {n}") })).unwrap();
+        ledger::note(
+            state,
+            &super::super::redact::Secrets::default(),
+            Some("p1"),
+            "note",
+            "test",
+            json!({ "n": n, "text": format!("record {n}") }),
+        )
+        .unwrap();
     }
 
     /// A project chain of five records, signed, beside the application's
@@ -871,7 +1111,9 @@ mod tests {
         // The key was made by that first checkpoint, onto the application's
         // chain, which is signed now as well.
         ledger_sign::checkpoint(&state, APP_CHAIN, "test").unwrap();
-        let fp = ledger_sign::current_fingerprint(&state.db.lock().unwrap()).unwrap().expect("a key was made");
+        let fp = ledger_sign::current_fingerprint(&state.db.lock().unwrap())
+            .unwrap()
+            .expect("a key was made");
         (state, fp)
     }
 
@@ -906,16 +1148,41 @@ mod tests {
         let text = exported(&state);
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
         assert!(check.ok(), "{check:?}");
-        assert_eq!(check.chains.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec![chain().as_str(), APP_CHAIN]);
+        assert_eq!(
+            check
+                .chains
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![chain().as_str(), APP_CHAIN]
+        );
         assert_eq!(check.chains[0].records, 5);
-        assert_eq!(check.chains[0].found.last_signed.as_ref().map(|l| l.head_seq), Some(5));
+        assert_eq!(
+            check.chains[0]
+                .found
+                .last_signed
+                .as_ref()
+                .map(|l| l.head_seq),
+            Some(5)
+        );
         assert_eq!(check.current_key.as_deref(), Some(fp.as_str()));
         // The same answer the application gives on its own ledger.
-        let live = check_chain(&state.db.lock().unwrap(), &chain(), std::slice::from_ref(&fp)).unwrap();
+        let live = check_chain(
+            &state.db.lock().unwrap(),
+            &chain(),
+            std::slice::from_ref(&fp),
+        )
+        .unwrap();
         assert_eq!(live, check.chains[0]);
         let (code, words) = run_with(&text, &["--key", &fp.to_uppercase()]);
         assert_eq!(code, 0, "{words}");
-        assert!(words.contains(&format!("{}: Intact: 5 records, last signed checkpoint at", chain())), "{words}");
+        assert!(
+            words.contains(&format!(
+                "{}: Intact: 5 records, last signed checkpoint at",
+                chain()
+            )),
+            "{words}"
+        );
         assert!(words.contains(&format!("key {fp}")), "{words}");
     }
 
@@ -935,10 +1202,22 @@ mod tests {
         let check = verify_text(&exported(&state), std::slice::from_ref(&other)).unwrap();
         assert!(!check.ok());
         assert!(check.chains.iter().all(|c| !c.ok), "{check:?}");
-        assert!(matches!(check.chains[0].found.problem, Some(Problem::UnpinnedKey { declared: false, .. })), "{check:?}");
+        assert!(
+            matches!(
+                check.chains[0].found.problem,
+                Some(Problem::UnpinnedKey {
+                    declared: false,
+                    ..
+                })
+            ),
+            "{check:?}"
+        );
         let (code, words) = run_with(&exported(&state), &["--key", &other]);
         assert_eq!(code, 1);
-        assert!(words.contains("NOT INTACT") && words.contains("not pinned"), "{words}");
+        assert!(
+            words.contains("NOT INTACT") && words.contains("not pinned"),
+            "{words}"
+        );
     }
 
     #[test]
@@ -955,7 +1234,10 @@ mod tests {
         assert_eq!((broken.seq, broken.reason), (3, ledger::Break::BodyAltered));
         let (code, words) = run_with(&text, &["--key", &fp]);
         assert_eq!(code, 1);
-        assert!(words.contains(&format!("{}: BROKEN at record 3", chain())), "{words}");
+        assert!(
+            words.contains(&format!("{}: BROKEN at record 3", chain())),
+            "{words}"
+        );
     }
 
     #[test]
@@ -963,9 +1245,15 @@ mod tests {
         let (state, fp) = signed();
         // Every hash from record 4 on made again, as someone with the file
         // could: the chain alone holds, the signed checkpoint does not.
-        let mut lines: Vec<Value> = exported(&state).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let mut lines: Vec<Value> = exported(&state)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         let mut prev = String::new();
-        for v in lines.iter_mut().filter(|v| v["type"] == "record" && v["chain"] == chain()) {
+        for v in lines
+            .iter_mut()
+            .filter(|v| v["type"] == "record" && v["chain"] == chain())
+        {
             let seq = v["seq"].as_i64().unwrap();
             if seq == 4 {
                 v["kind"] = json!("rewritten");
@@ -977,10 +1265,20 @@ mod tests {
             }
             prev = v["hash"].as_str().unwrap().to_string();
         }
-        let text = lines.iter().map(ledger::canonical).collect::<Vec<_>>().join("\n");
+        let text = lines
+            .iter()
+            .map(ledger::canonical)
+            .collect::<Vec<_>>()
+            .join("\n");
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
         assert!(check.chains[0].found.chain.ok(), "the chain alone holds");
-        assert!(matches!(check.chains[0].found.problem, Some(Problem::Rewritten { seq: 5, .. })), "{check:?}");
+        assert!(
+            matches!(
+                check.chains[0].found.problem,
+                Some(Problem::Rewritten { seq: 5, .. })
+            ),
+            "{check:?}"
+        );
         assert!(!check.ok());
     }
 
@@ -994,14 +1292,40 @@ mod tests {
             }
         });
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
-        assert!(matches!(check.chains[0].found.problem, Some(Problem::BadSignature { head_seq: 4, .. })), "{check:?}");
-        let cut: String = exported(&state).lines().filter(|l| !l.contains("\"seq\":5,") || !l.contains(&chain())).map(|l| format!("{l}\n")).collect();
+        assert!(
+            matches!(
+                check.chains[0].found.problem,
+                Some(Problem::BadSignature { head_seq: 4, .. })
+            ),
+            "{check:?}"
+        );
+        let cut: String = exported(&state)
+            .lines()
+            .filter(|l| !l.contains("\"seq\":5,") || !l.contains(&chain()))
+            .map(|l| format!("{l}\n"))
+            .collect();
         let check = verify_text(&cut, std::slice::from_ref(&fp)).unwrap();
-        assert!(matches!(check.chains[0].found.problem, Some(Problem::Truncated { signed_head_seq: 5, chain_ends_at: 4, .. })), "{check:?}");
+        assert!(
+            matches!(
+                check.chains[0].found.problem,
+                Some(Problem::Truncated {
+                    signed_head_seq: 5,
+                    chain_ends_at: 4,
+                    ..
+                })
+            ),
+            "{check:?}"
+        );
         // As the page reads it.
         let page = serde_json::to_value(&check).unwrap();
         assert_eq!(page["chains"][0]["problem"]["kind"], "truncated");
-        assert_eq!((page["chains"][0]["problem"]["signedHeadSeq"].clone(), page["chains"][0]["problem"]["chainEndsAt"].clone()), (json!(5), json!(4)));
+        assert_eq!(
+            (
+                page["chains"][0]["problem"]["signedHeadSeq"].clone(),
+                page["chains"][0]["problem"]["chainEndsAt"].clone()
+            ),
+            (json!(5), json!(4))
+        );
         assert_eq!(page["chains"][0]["lastSigned"]["headSeq"], 5);
         assert_eq!(page["chains"][0]["chain"]["broken"], Value::Null);
     }
@@ -1009,26 +1333,57 @@ mod tests {
     #[test]
     fn an_erased_body_is_exported_as_erased_and_still_verifies() {
         let (state, fp) = signed();
-        ledger::erase(&state.db.lock().unwrap(), &chain(), 2, 2, "held a secret", 7_000, "test").unwrap().expect("erased");
+        ledger::erase(
+            &state.db.lock().unwrap(),
+            &chain(),
+            2,
+            2,
+            "held a secret",
+            7_000,
+            "test",
+        )
+        .unwrap()
+        .expect("erased");
         ledger_sign::checkpoint_all(&state, "test");
         let text = exported(&state);
-        let line: Value = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|v| is_record(v, 2)).unwrap();
-        assert_eq!((line["body"].clone(), line["erased"].clone()), (Value::Null, json!("held a secret")));
+        let line: Value = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|v| is_record(v, 2))
+            .unwrap();
+        assert_eq!(
+            (line["body"].clone(), line["erased"].clone()),
+            (Value::Null, json!("held a secret"))
+        );
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
         assert!(check.ok(), "{check:?}");
-        assert_eq!(check.chains[0].found.chain.erased, vec![ledger::ErasedBody { seq: 2, reason: "held a secret".into() }]);
+        assert_eq!(
+            check.chains[0].found.chain.erased,
+            vec![ledger::ErasedBody {
+                seq: 2,
+                reason: "held a secret".into()
+            }]
+        );
         let (_, words) = run_with(&text, &["--key", &fp]);
-        assert!(words.contains("1 body(ies) erased, the hashes kept: 2 (held a secret)"), "{words}");
+        assert!(
+            words.contains("1 body(ies) erased, the hashes kept: 2 (held a secret)"),
+            "{words}"
+        );
     }
 
     #[test]
     fn a_file_that_is_not_an_export_is_refused_naming_the_line() {
-        assert!(verify_text("{\"type\":\"record\"}\n", &[]).unwrap_err().contains("not an export"));
+        assert!(verify_text("{\"type\":\"record\"}\n", &[])
+            .unwrap_err()
+            .contains("not an export"));
         let (state, fp) = signed();
         let mut text = exported(&state);
         text.push_str("not json\n");
         let err = verify_text(&text, &[fp]).unwrap_err();
-        assert!(err.starts_with(&format!("line {}", text.lines().count())), "{err}");
+        assert!(
+            err.starts_with(&format!("line {}", text.lines().count())),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1039,7 +1394,12 @@ mod tests {
         let mine = check(&conn, &chains, None).unwrap();
         assert!(mine.ok() && mine.pinned_is_current, "{mine:?}");
         assert_eq!(mine.pinned, vec![fp.clone()]);
-        let spaced = fp.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap().to_uppercase()).collect::<Vec<_>>().join(" ");
+        let spaced = fp
+            .as_bytes()
+            .chunks(4)
+            .map(|c| std::str::from_utf8(c).unwrap().to_uppercase())
+            .collect::<Vec<_>>()
+            .join(" ");
         let typed = check(&conn, &chains, Some(&spaced)).unwrap();
         assert!(typed.ok() && !typed.pinned_is_current, "{typed:?}");
         let other = check(&conn, &chains, Some(&ledger::sha256_hex(b"another key"))).unwrap();
@@ -1059,11 +1419,16 @@ mod tests {
     }
 
     fn lines_of(text: &str) -> Vec<Value> {
-        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     }
 
     fn text_of(lines: &[Value]) -> String {
-        lines.iter().map(|v| format!("{}\n", ledger::canonical(v))).collect()
+        lines
+            .iter()
+            .map(|v| format!("{}\n", ledger::canonical(v)))
+            .collect()
     }
 
     /// A record line made the way the application makes one, hashes and
@@ -1084,12 +1449,19 @@ mod tests {
     fn a_tail_cut_off_with_its_checkpoints_is_reported() {
         let (state, fp) = signed_twice();
         let text = exported(&state);
-        assert!(verify_text(&text, std::slice::from_ref(&fp)).unwrap().ok(), "the export as written holds");
+        assert!(
+            verify_text(&text, std::slice::from_ref(&fp)).unwrap().ok(),
+            "the export as written holds"
+        );
         // Records 6 to 9 gone, and the checkpoint that signed 9 with them:
         // what is left is a chain signed at 5.
         let cut: Vec<Value> = lines_of(&text)
             .into_iter()
-            .filter(|v| v["chain"] != chain() || !((v["type"] == "record" && v["seq"].as_i64() > Some(5)) || (v["type"] == "checkpoint" && v["headSeq"] == 9)))
+            .filter(|v| {
+                v["chain"] != chain()
+                    || !((v["type"] == "record" && v["seq"].as_i64() > Some(5))
+                        || (v["type"] == "checkpoint" && v["headSeq"] == 9))
+            })
             .collect();
         let cut = text_of(&cut);
         let check = verify_text(&cut, std::slice::from_ref(&fp)).unwrap();
@@ -1099,22 +1471,34 @@ mod tests {
         assert_eq!(code, 1, "{words}");
         assert!(!words.contains(&format!("{}: Intact", chain())), "{words}");
         // A whole chain left out is reported too.
-        let without: Vec<Value> = lines_of(&text).into_iter().filter(|v| v["chain"] != chain()).collect();
+        let without: Vec<Value> = lines_of(&text)
+            .into_iter()
+            .filter(|v| v["chain"] != chain())
+            .collect();
         let (code, words) = run_with(&text_of(&without), &["--key", &fp]);
         assert_eq!(code, 1, "{words}");
-        assert!(words.contains(&format!("{}: NOT INTACT", chain())), "{words}");
+        assert!(
+            words.contains(&format!("{}: NOT INTACT", chain())),
+            "{words}"
+        );
     }
 
     #[test]
     fn a_record_added_to_an_export_is_reported() {
         let (state, fp) = signed();
         let mut lines = lines_of(&exported(&state));
-        let last = lines.iter().rposition(|v| v["type"] == "record" && v["chain"] == chain()).unwrap();
+        let last = lines
+            .iter()
+            .rposition(|v| v["type"] == "record" && v["chain"] == chain())
+            .unwrap();
         let approval = forged(&lines[last], "decision", json!({ "decision": "approved" }));
         lines.insert(last + 1, approval);
         let text = text_of(&lines);
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
-        assert!(check.chains[0].found.chain.ok(), "the chain alone holds: {check:?}");
+        assert!(
+            check.chains[0].found.chain.ok(),
+            "the chain alone holds: {check:?}"
+        );
         assert!(!check.ok(), "{check:?}");
         let (code, words) = run_with(&text, &["--key", &fp]);
         assert_eq!(code, 1, "{words}");
@@ -1125,8 +1509,15 @@ mod tests {
         let third = lines.iter().position(|v| is_record(v, 3)).unwrap();
         lines[third]["body"] = Value::Null;
         lines[third]["erased"] = json!("x");
-        let last = lines.iter().rposition(|v| v["type"] == "record" && v["chain"] == chain()).unwrap();
-        let erasure = forged(&lines[last], "erased", json!({ "seqs": [3], "reason": "x" }));
+        let last = lines
+            .iter()
+            .rposition(|v| v["type"] == "record" && v["chain"] == chain())
+            .unwrap();
+        let erasure = forged(
+            &lines[last],
+            "erased",
+            json!({ "seqs": [3], "reason": "x" }),
+        );
         lines.insert(last + 1, erasure);
         let (code, words) = run_with(&text_of(&lines), &["--key", &fp]);
         assert_eq!(code, 1, "{words}");
@@ -1141,15 +1532,24 @@ mod tests {
         lines[0]["heads"][0]["headSeq"] = json!(4);
         let (code, words) = run_with(&text_of(&lines), &["--key", &fp]);
         assert_eq!(code, 1, "{words}");
-        assert!(words.contains("the signature of the file's first line does not verify"), "{words}");
+        assert!(
+            words.contains("the signature of the file's first line does not verify"),
+            "{words}"
+        );
         // Saved with the vault locked: nothing can sign the file.
         state.vault_key.lock().unwrap().take();
         let text = exported(&state);
         let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        assert_eq!((header["signature"].clone(), header["unsigned"].clone()), (Value::Null, json!("the vault is locked")));
+        assert_eq!(
+            (header["signature"].clone(), header["unsigned"].clone()),
+            (Value::Null, json!("the vault is locked"))
+        );
         let (code, words) = run_with(&text, &["--key", &fp]);
         assert_eq!(code, 1, "{words}");
-        assert!(words.contains("first line is not signed (the vault is locked)"), "{words}");
+        assert!(
+            words.contains("first line is not signed (the vault is locked)"),
+            "{words}"
+        );
     }
 
     #[test]
@@ -1157,8 +1557,13 @@ mod tests {
         let (state, fp) = signed();
         // Every record is older than the retention by then.
         let later = crate::db::now_ms() + 200 * 86_400_000;
-        let ledger_sign::Pruning::Done(done) = ledger_sign::prune(&state, later).unwrap() else { panic!("the vault is open") };
-        assert!(done.iter().any(|(c, seq)| *c == chain() && *seq == 6), "{done:?}");
+        let ledger_sign::Pruning::Done(done) = ledger_sign::prune(&state, later).unwrap() else {
+            panic!("the vault is open")
+        };
+        assert!(
+            done.iter().any(|(c, seq)| *c == chain() && *seq == 6),
+            "{done:?}"
+        );
         let text = exported(&state);
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
         assert!(check.ok(), "{check:?}");
@@ -1171,21 +1576,34 @@ mod tests {
         assert!(report.contains("project:p1: Intact: 1 records") && report.contains("records below 6 were removed, being older than the retention, the latest of them at ") && report.contains("record 6 says so"), "{report}");
         // The anchor dropped from the file: the chain no longer starts
         // where anything says.
-        let cut: String = text.lines().filter(|l| !(l.contains("\"type\":\"record\"") && l.contains(&chain()))).map(|l| format!("{l}\n")).collect();
+        let cut: String = text
+            .lines()
+            .filter(|l| !(l.contains("\"type\":\"record\"") && l.contains(&chain())))
+            .map(|l| format!("{l}\n"))
+            .collect();
         assert!(!verify_text(&cut, std::slice::from_ref(&fp)).unwrap().ok());
     }
 
     #[test]
     fn a_deleted_projects_chain_verifies_offline_with_its_erasures() {
         let (state, fp) = signed();
-        ledger::forget_project(&state.db.lock().unwrap(), "p1", crate::db::now_ms()).unwrap().expect("a tombstone");
+        ledger::forget_project(&state.db.lock().unwrap(), "p1", crate::db::now_ms())
+            .unwrap()
+            .expect("a tombstone");
         ledger_sign::checkpoint_all(&state, "project deleted");
         let text = exported(&state);
-        assert!(!text.contains("record 3"), "no body of the deleted project is exported");
+        assert!(
+            !text.contains("record 3"),
+            "no body of the deleted project is exported"
+        );
         let check = verify_text(&text, std::slice::from_ref(&fp)).unwrap();
         assert!(check.ok(), "{check:?}");
         assert_eq!(check.chains[0].found.chain.erased.len(), 5);
-        assert!(text.lines().any(|l| l.contains(ledger::DELETED_KIND) && l.contains("\"chain\":\"app\"")), "the tombstone is on the application's chain");
+        assert!(
+            text.lines()
+                .any(|l| l.contains(ledger::DELETED_KIND) && l.contains("\"chain\":\"app\"")),
+            "the tombstone is on the application's chain"
+        );
     }
 
     #[test]
@@ -1194,7 +1612,11 @@ mod tests {
         let conn = state.db.lock().unwrap();
         let chains = [chain(), APP_CHAIN.to_string()];
         let other = ledger::sha256_hex(b"another key");
-        for typed in [format!("{other}, {fp}"), format!("{other} {fp}"), format!("{other}\n{}", fp.to_uppercase())] {
+        for typed in [
+            format!("{other}, {fp}"),
+            format!("{other} {fp}"),
+            format!("{other}\n{}", fp.to_uppercase()),
+        ] {
             let both = check(&conn, &chains, Some(&typed)).unwrap();
             assert_eq!(both.pinned, vec![other.clone(), fp.clone()], "{typed}");
             assert!(both.ok(), "{both:?}");
@@ -1207,7 +1629,15 @@ mod tests {
         let (state, fp) = signed();
         let bytes = b"change record bytes".to_vec();
         let body = json!({ "change": "c1", "format": "json", "sha256": ledger::sha256_hex(&bytes), "length": bytes.len() });
-        ledger::note(&state, &super::super::redact::Secrets::default(), Some("p1"), RECORD_EXPORTED, "test", body).unwrap();
+        ledger::note(
+            &state,
+            &super::super::redact::Secrets::default(),
+            Some("p1"),
+            RECORD_EXPORTED,
+            "test",
+            body,
+        )
+        .unwrap();
         let text = exported(&state);
         let scratch = tempfile::tempdir().unwrap();
         let file = scratch.path().join("record");
@@ -1215,14 +1645,25 @@ mod tests {
         let path = file.display().to_string();
         let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains(&format!("{path}: matches the export of change c1 as json, record 6 of project:p1 at ")), "{out}");
+        assert!(
+            out.contains(&format!(
+                "{path}: matches the export of change c1 as json, record 6 of project:p1 at "
+            )),
+            "{out}"
+        );
         std::fs::write(&file, b"change record bytez").unwrap();
         let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
         assert_eq!(code, 1, "{out}");
-        assert!(out.contains("NOT CONFIRMED: matches no change-record export"), "{out}");
+        assert!(
+            out.contains("NOT CONFIRMED: matches no change-record export"),
+            "{out}"
+        );
         let _ = std::fs::remove_file(&file);
         let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
-        assert_eq!(code, 2, "a file that cannot be read is not reported as matching nothing: {out}");
+        assert_eq!(
+            code, 2,
+            "a file that cannot be read is not reported as matching nothing: {out}"
+        );
         let (code, _) = run_with(&text, &["--key", &fp, "--change-record"]);
         assert_eq!(code, 2);
     }
@@ -1231,7 +1672,11 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let file = scratch.path().join("ledger.jsonl");
         std::fs::write(&file, text).unwrap();
-        let mut args = vec!["corelens-desktop-ai".to_string(), "--verify-audit".to_string(), file.display().to_string()];
+        let mut args = vec![
+            "corelens-desktop-ai".to_string(),
+            "--verify-audit".to_string(),
+            file.display().to_string(),
+        ];
         args.extend(extra.iter().map(|s| s.to_string()));
         assert!(requested(&args));
         run_cli(&args)

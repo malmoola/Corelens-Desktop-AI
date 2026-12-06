@@ -84,18 +84,30 @@ pub fn parse_show_otv(out: &str) -> Vec<Overlay> {
     for line in out.lines() {
         let t = line.trim();
         if let Some(name) = t.strip_prefix("Overlay interface ") {
-            overlays.push(Overlay { name: name.trim().to_string(), extended_vlans: Vec::new(), join_interface: None, join_address: None });
+            overlays.push(Overlay {
+                name: name.trim().to_string(),
+                extended_vlans: Vec::new(),
+                join_interface: None,
+                join_address: None,
+            });
             continue;
         }
-        let Some(cur) = overlays.last_mut() else { continue };
-        let Some((k, v)) = t.split_once(':') else { continue };
+        let Some(cur) = overlays.last_mut() else {
+            continue;
+        };
+        let Some((k, v)) = t.split_once(':') else {
+            continue;
+        };
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
         if k == "extended vlans" {
             cur.extended_vlans = expand_vlans(v.split('(').next().unwrap_or(""));
         } else if k.starts_with("join interface") {
             let mut words = v.split_whitespace();
             cur.join_interface = words.next().map(str::to_string);
-            cur.join_address = words.next().map(|w| w.trim_matches(['(', ')']).to_string()).filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok());
+            cur.join_address = words
+                .next()
+                .map(|w| w.trim_matches(['(', ')']).to_string())
+                .filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok());
         }
     }
     overlays
@@ -128,7 +140,10 @@ pub fn parse_adjacency(out: &str) -> Vec<Adjacency> {
         found.push(Adjacency {
             overlay: overlay.clone(),
             hostname: f[0].to_string(),
-            address: f.get(2).filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok()).map(|a| a.to_string()),
+            address: f
+                .get(2)
+                .filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+                .map(|a| a.to_string()),
             state: f.last().filter(|_| f.len() >= 5).map(|s| s.to_string()),
         });
     }
@@ -151,8 +166,15 @@ pub fn parse_route(out: &str) -> Vec<OtvRoute> {
         if f.len() < 6 {
             continue;
         }
-        let (Ok(vlan), Some(mac)) = (f[0].parse::<u16>(), crate::arp::normalise_mac(f[1])) else { continue };
-        found.push(OtvRoute { vlan, mac, owner: f[4].to_ascii_lowercase(), next_hop: f[5].to_string() });
+        let (Ok(vlan), Some(mac)) = (f[0].parse::<u16>(), crate::arp::normalise_mac(f[1])) else {
+            continue;
+        };
+        found.push(OtvRoute {
+            vlan,
+            mac,
+            owner: f[4].to_ascii_lowercase(),
+            next_hop: f[5].to_string(),
+        });
     }
     found
 }
@@ -170,14 +192,44 @@ mod tests {
     fn the_three_tables_are_read() {
         let o = parse_show_otv(SHOW);
         assert_eq!(o.len(), 1);
-        assert_eq!((o[0].name.as_str(), o[0].extended_vlans.len(), o[0].extended_vlans[0], o[0].join_interface.as_deref(), o[0].join_address.as_deref()), ("Overlay1", 11, 100, Some("Eth2/1"), Some("10.1.1.1")));
+        assert_eq!(
+            (
+                o[0].name.as_str(),
+                o[0].extended_vlans.len(),
+                o[0].extended_vlans[0],
+                o[0].join_interface.as_deref(),
+                o[0].join_address.as_deref()
+            ),
+            ("Overlay1", 11, 100, Some("Eth2/1"), Some("10.1.1.1"))
+        );
         let a = parse_adjacency(ADJ);
-        assert_eq!(a, [Adjacency { overlay: "Overlay1".into(), hostname: "dc2-otv-edge-1".into(), address: Some("10.1.1.2".into()), state: Some("UP".into()) }]);
+        assert_eq!(
+            a,
+            [Adjacency {
+                overlay: "Overlay1".into(),
+                hostname: "dc2-otv-edge-1".into(),
+                address: Some("10.1.1.2".into()),
+                state: Some("UP".into())
+            }]
+        );
         let r = parse_route(ROUTE);
-        assert_eq!(r, [
-            OtvRoute { vlan: 100, mac: "005056aabbcc".into(), owner: "overlay".into(), next_hop: "dc2-otv-edge-1".into() },
-            OtvRoute { vlan: 100, mac: "00005e005301".into(), owner: "site".into(), next_hop: "Ethernet2/2".into() },
-        ]);
+        assert_eq!(
+            r,
+            [
+                OtvRoute {
+                    vlan: 100,
+                    mac: "005056aabbcc".into(),
+                    owner: "overlay".into(),
+                    next_hop: "dc2-otv-edge-1".into()
+                },
+                OtvRoute {
+                    vlan: 100,
+                    mac: "00005e005301".into(),
+                    owner: "site".into(),
+                    next_hop: "Ethernet2/2".into()
+                },
+            ]
+        );
         assert_eq!(expand_vlans("100-102,200"), [100, 101, 102, 200]);
         assert!(!verified_against_hardware());
     }

@@ -44,18 +44,35 @@ impl Identities {
         if node.kind != NodeKind::Collected {
             chassis.extend(node.macs.iter().cloned());
         }
-        self.ips_of.entry(node.id.clone()).or_default().extend(node.addresses.iter().map(|(ip, _, _, _)| ip.clone()).chain(node.mgmt_ip.clone()));
-        for m in node.macs.iter().filter(|m| !self.shared_macs.contains(*m) && !never_identifies(m)) {
-            self.by_mac.entry(m.clone()).or_insert_with(|| node.id.clone());
+        self.ips_of.entry(node.id.clone()).or_default().extend(
+            node.addresses
+                .iter()
+                .map(|(ip, _, _, _)| ip.clone())
+                .chain(node.mgmt_ip.clone()),
+        );
+        for m in node
+            .macs
+            .iter()
+            .filter(|m| !self.shared_macs.contains(*m) && !never_identifies(m))
+        {
+            self.by_mac
+                .entry(m.clone())
+                .or_insert_with(|| node.id.clone());
         }
         for s in &node.serials {
-            self.by_serial.entry(s.to_ascii_uppercase()).or_insert_with(|| node.id.clone());
+            self.by_serial
+                .entry(s.to_ascii_uppercase())
+                .or_insert_with(|| node.id.clone());
         }
         for (ip, _, _, _) in &node.addresses {
-            self.by_ip.entry(ip.clone()).or_insert_with(|| node.id.clone());
+            self.by_ip
+                .entry(ip.clone())
+                .or_insert_with(|| node.id.clone());
         }
         if let Some(ip) = &node.mgmt_ip {
-            self.by_ip.entry(ip.clone()).or_insert_with(|| node.id.clone());
+            self.by_ip
+                .entry(ip.clone())
+                .or_insert_with(|| node.id.clone());
         }
         let n = name_key(&node.name);
         if !n.is_empty() {
@@ -84,12 +101,21 @@ impl Identities {
 
     /// A collected box's own chassis MACs (its base MAC).
     pub fn note_chassis(&mut self, id: &str, macs: &BTreeSet<String>) {
-        self.macs_of.entry(id.to_string()).or_default().extend(macs.iter().cloned());
+        self.macs_of
+            .entry(id.to_string())
+            .or_default()
+            .extend(macs.iter().cloned());
     }
 
     /// The node a neighbour row points at: chassis id, then management
     /// address, then system name (domain stripped, case folded).
-    pub fn find(&self, chassis: Option<&str>, ip: Option<&str>, name: Option<&str>, serial: Option<&str>) -> Option<String> {
+    pub fn find(
+        &self,
+        chassis: Option<&str>,
+        ip: Option<&str>,
+        name: Option<&str>,
+        serial: Option<&str>,
+    ) -> Option<String> {
         if let Some(m) = chassis.and_then(mac) {
             if let Some(id) = self.by_mac.get(&m) {
                 return Some(id.clone());
@@ -109,8 +135,16 @@ impl Identities {
             if let Some(id) = self.by_name(n) {
                 // A name match is the weakest; a chassis or address the
                 // row gives that this node does not have says it is another box.
-                let other_mac = chassis.and_then(mac).is_some_and(|m| self.macs_of.get(id).is_some_and(|ms| !ms.is_empty() && !ms.contains(&m)));
-                let other_ip = ip.map(str::trim).is_some_and(|a| self.ips_of.get(id).is_some_and(|is| !is.is_empty() && !is.contains(a)));
+                let other_mac = chassis.and_then(mac).is_some_and(|m| {
+                    self.macs_of
+                        .get(id)
+                        .is_some_and(|ms| !ms.is_empty() && !ms.contains(&m))
+                });
+                let other_ip = ip.map(str::trim).is_some_and(|a| {
+                    self.ips_of
+                        .get(id)
+                        .is_some_and(|is| !is.is_empty() && !is.contains(a))
+                });
                 if !other_mac && !other_ip {
                     return Some(id.clone());
                 }
@@ -152,22 +186,33 @@ pub fn site_in_name(name: &str) -> Option<String> {
     if n.parse::<std::net::IpAddr>().is_ok() {
         return None;
     }
-    n.split_once('.').map(|(_, d)| d.to_string()).filter(|d| !d.is_empty())
+    n.split_once('.')
+        .map(|(_, d)| d.to_string())
+        .filter(|d| !d.is_empty())
 }
 
 /// A MAC shared by design, which never says which box carries it: a
 /// virtual router's (HSRP, VRRP, GLBP), a cluster's virtual MAC, or a vPC
 /// domain's system MAC (`00:23:04:ee:be:xx`, Cisco's NX-OS vPC guide).
 pub fn never_identifies(m: &str) -> bool {
-    crate::filters::is_virtual_router_mac(m) || crate::filters::is_cluster_mac(m) || mac(m).is_some_and(|m| m.starts_with("002304eebe"))
+    crate::filters::is_virtual_router_mac(m)
+        || crate::filters::is_cluster_mac(m)
+        || mac(m).is_some_and(|m| m.starts_with("002304eebe"))
 }
 
 /// A model's family: what it is called before its first digit, so a
 /// `WS-C2960X-24TS-L` and a `FortiGate-100F` are two families and two
 /// readings of one model are one.
 fn model_family(model: &str) -> Option<String> {
-    let f: String = model.trim().to_ascii_lowercase().chars().take_while(|c| !c.is_ascii_digit()).collect();
-    let f = f.trim_matches(|c: char| c == '-' || c == ' ' || c == '_').to_string();
+    let f: String = model
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .take_while(|c| !c.is_ascii_digit())
+        .collect();
+    let f = f
+        .trim_matches(|c: char| c == '-' || c == ' ' || c == '_')
+        .to_string();
     (!f.is_empty()).then_some(f)
 }
 
@@ -186,7 +231,11 @@ fn first<'a>(rows: &'a [Row], col: &str) -> Option<&'a str> {
 fn prompt_name(prompt: &str) -> Option<String> {
     let p = prompt.trim().trim_end_matches(['#', '>', '$', ' ']);
     let p = p.rsplit('@').next().unwrap_or(p);
-    let p = p.split([':', '(', ' ']).next().unwrap_or("").trim_matches(['[', ']', '<', '>']);
+    let p = p
+        .split([':', '(', ' '])
+        .next()
+        .unwrap_or("")
+        .trim_matches(['[', ']', '<', '>']);
     (!p.is_empty()).then(|| p.to_string())
 }
 
@@ -209,7 +258,10 @@ struct Reading {
 fn reading(d: &DeviceIn) -> Reading {
     let dev = d.rows("device");
     let named = first(dev, "hostname").is_some();
-    let name = first(dev, "hostname").map(str::to_string).or_else(|| prompt_name(&d.prompt)).unwrap_or_else(|| d.host.clone());
+    let name = first(dev, "hostname")
+        .map(str::to_string)
+        .or_else(|| prompt_name(&d.prompt))
+        .unwrap_or_else(|| d.host.clone());
     let mut serials: BTreeSet<String> = BTreeSet::new();
     for r in dev {
         for s in r.list("serial") {
@@ -218,7 +270,11 @@ fn reading(d: &DeviceIn) -> Reading {
     }
     // A stack's members are one switch, so their serials are its
     // identity; an HA pair's are two boxes, each collected on its own.
-    for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
+    for r in d
+        .rows("ha_pair")
+        .iter()
+        .filter(|r| stack_kind_of(&r.command).is_some())
+    {
         if let Some(s) = r.get("serial") {
             serials.insert(s.to_ascii_uppercase());
         }
@@ -232,7 +288,11 @@ fn reading(d: &DeviceIn) -> Reading {
     }
     // A stack member's own MAC is the stack's: a neighbour naming it
     // names this box.
-    for r in d.rows("ha_pair").iter().filter(|r| stack_kind_of(&r.command).is_some()) {
+    for r in d
+        .rows("ha_pair")
+        .iter()
+        .filter(|r| stack_kind_of(&r.command).is_some())
+    {
         if let Some(m) = r.get("mac").and_then(mac) {
             macs.insert(m);
         }
@@ -253,13 +313,46 @@ fn reading(d: &DeviceIn) -> Reading {
         // IOS's brief table and NX-OS's JSON carry no length; the
         // connected route over the address says it.
         let plen = plen.or_else(|| connected_len(d, &ip));
-        addresses.push((ip.clone(), r.get("interface").map(str::to_string), plen, ip == d.host));
+        addresses.push((
+            ip.clone(),
+            r.get("interface").map(str::to_string),
+            plen,
+            ip == d.host,
+        ));
     }
-    let virtual_ips: BTreeSet<String> = d.rows("fhrp").iter().filter_map(|r| r.get("vip")).map(|v| v.trim().to_string()).collect();
-    let owned = addresses.iter().map(|(ip, _, _, _)| ip.clone()).filter(|ip| !virtual_ips.contains(ip)).collect();
-    let site = dev.iter().find_map(|r| r.extra.get("site").and_then(|v| v.as_str()).map(str::to_ascii_lowercase)).or_else(|| site_in_name(&name));
+    let virtual_ips: BTreeSet<String> = d
+        .rows("fhrp")
+        .iter()
+        .filter_map(|r| r.get("vip"))
+        .map(|v| v.trim().to_string())
+        .collect();
+    let owned = addresses
+        .iter()
+        .map(|(ip, _, _, _)| ip.clone())
+        .filter(|ip| !virtual_ips.contains(ip))
+        .collect();
+    let site = dev
+        .iter()
+        .find_map(|r| {
+            r.extra
+                .get("site")
+                .and_then(|v| v.as_str())
+                .map(str::to_ascii_lowercase)
+        })
+        .or_else(|| site_in_name(&name));
     let family = first(dev, "model").and_then(model_family);
-    Reading { name, named, site, os: d.os.as_deref().and_then(os_family), family, serials, base_macs, macs, addresses, owned }
+    Reading {
+        name,
+        named,
+        site,
+        os: d.os.as_deref().and_then(os_family),
+        family,
+        serials,
+        base_macs,
+        macs,
+        addresses,
+        owned,
+    }
 }
 
 /// The operating system a collection says which kind of box it is by. A
@@ -304,8 +397,14 @@ impl Sets {
 
     /// Two sets that say they are different boxes.
     fn apart(&self, a: usize, b: usize) -> bool {
-        let differ = |x: &Option<String>, y: &Option<String>| matches!((x, y), (Some(x), Some(y)) if x != y);
-        (!self.serials[a].is_empty() && !self.serials[b].is_empty() && self.serials[a].is_disjoint(&self.serials[b])) || differ(&self.os[a], &self.os[b]) || differ(&self.family[a], &self.family[b]) || differ(&self.site[a], &self.site[b])
+        let differ =
+            |x: &Option<String>, y: &Option<String>| matches!((x, y), (Some(x), Some(y)) if x != y);
+        (!self.serials[a].is_empty()
+            && !self.serials[b].is_empty()
+            && self.serials[a].is_disjoint(&self.serials[b]))
+            || differ(&self.os[a], &self.os[b])
+            || differ(&self.family[a], &self.family[b])
+            || differ(&self.site[a], &self.site[b])
     }
 
     /// Joins the sets of `a` and `b` unless an anti-key keeps them apart.
@@ -411,7 +510,14 @@ pub fn collected_nodes(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identi
             kind: NodeKind::Collected,
             os: d.os.clone(),
             role: d.role.clone(),
-            model: first(dev, "model").map(|m| m.trim_matches(['[', ']', '"', '\'']).split(',').next().unwrap_or(m).trim().to_string()),
+            model: first(dev, "model").map(|m| {
+                m.trim_matches(['[', ']', '"', '\''])
+                    .split(',')
+                    .next()
+                    .unwrap_or(m)
+                    .trim()
+                    .to_string()
+            }),
             version: first(dev, "os_version").map(str::to_string),
             serials: r.serials,
             macs: r.macs,
@@ -448,12 +554,18 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
     for d in devices {
         let seen_by = ids.of_device.get(&d.device_id);
         for r in d.rows("arp") {
-            let (Some(ip), Some(m)) = (r.get("ip"), r.get("mac").and_then(mac)) else { continue };
+            let (Some(ip), Some(m)) = (r.get("ip"), r.get("mac").and_then(mac)) else {
+                continue;
+            };
             if crate::filters::is_virtual_router_mac(&m) {
                 continue;
             }
-            let Some(owners) = claims.get(ip.trim()) else { continue };
-            let [owner] = owners.iter().collect::<Vec<_>>()[..] else { continue };
+            let Some(owners) = claims.get(ip.trim()) else {
+                continue;
+            };
+            let [owner] = owners.iter().collect::<Vec<_>>()[..] else {
+                continue;
+            };
             if Some(&owner.to_string()) == seen_by || ids.by_mac(&m).is_some() {
                 continue;
             }
@@ -461,7 +573,13 @@ pub fn macs_from_arp(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
         }
     }
     for (id, macs) in found {
-        let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id && n.kind == NodeKind::Collected && n.macs.is_empty()) else { continue };
+        let Some(n) = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == id && n.kind == NodeKind::Collected && n.macs.is_empty())
+        else {
+            continue;
+        };
         n.macs = macs;
         let clone = n.clone();
         ids.index(&clone);
@@ -474,13 +592,25 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
     for r in d.rows("route") {
         let Some(p) = r.get("prefix") else { continue };
         // Iproute2 and esxcli write the default route as `default`.
-        let p = if p.eq_ignore_ascii_case("default") { if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) { "::/0" } else { "0.0.0.0/0" } } else { p };
+        let p = if p.eq_ignore_ascii_case("default") {
+            if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) {
+                "::/0"
+            } else {
+                "0.0.0.0/0"
+            }
+        } else {
+            p
+        };
         let (net, plen) = split_prefix(p, r.get("mask"));
         let prefix = match plen {
             Some(l) => format!("{net}/{l}"),
             None if p.contains('/') => p.to_string(),
             // The kernel's route to one host, printed without its length.
-            None if r.command.starts_with("ip_j_route") && net.parse::<std::net::IpAddr>().is_ok_and(|a| !a.is_unspecified()) => {
+            None if r.command.starts_with("ip_j_route")
+                && net
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|a| !a.is_unspecified()) =>
+            {
                 format!("{net}/{}", if net.contains(':') { 128 } else { 32 })
             }
             None => continue,
@@ -490,7 +620,15 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
             vrf: r.get("vrf").map(str::to_string).filter(|v| v != "default"),
             prefix,
             proto: r.get("proto").unwrap_or("").to_string(),
-            next_hops: r.list("next_hop").into_iter().filter(|h| h.parse::<std::net::IpAddr>().map(|a| !a.is_unspecified()).unwrap_or(false)).collect(),
+            next_hops: r
+                .list("next_hop")
+                .into_iter()
+                .filter(|h| {
+                    h.parse::<std::net::IpAddr>()
+                        .map(|a| !a.is_unspecified())
+                        .unwrap_or(false)
+                })
+                .collect(),
             interface: r.list("interface").into_iter().next(),
             ad: num("ad"),
             metric: num("metric"),
@@ -507,15 +645,24 @@ fn connected_len(d: &DeviceIn, ip: &str) -> Option<u8> {
     let addr: std::net::Ipv4Addr = ip.parse().ok()?;
     let is_connected = |p: &str| {
         let p = p.trim().to_ascii_lowercase();
-        p == "c" || p == "connected" || p == "direct" || p == "attached" || p.starts_with("connected") || p.starts_with("direct")
+        p == "c"
+            || p == "connected"
+            || p == "direct"
+            || p == "attached"
+            || p.starts_with("connected")
+            || p.starts_with("direct")
     };
-    d.rows("route").iter().chain(d.rows("fib")).filter(|r| r.get("proto").is_some_and(is_connected)).find_map(|r| {
-        let (net, len) = split_prefix(r.get("prefix")?, r.get("mask"));
-        let len = len.filter(|l| *l < 32)?;
-        let net: std::net::Ipv4Addr = net.parse().ok()?;
-        let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
-        (u32::from(net) & mask == u32::from(addr) & mask).then_some(len)
-    })
+    d.rows("route")
+        .iter()
+        .chain(d.rows("fib"))
+        .filter(|r| r.get("proto").is_some_and(is_connected))
+        .find_map(|r| {
+            let (net, len) = split_prefix(r.get("prefix")?, r.get("mask"));
+            let len = len.filter(|l| *l < 32)?;
+            let net: std::net::Ipv4Addr = net.parse().ok()?;
+            let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+            (u32::from(net) & mask == u32::from(addr) & mask).then_some(len)
+        })
 }
 
 pub fn split_prefix(ip: &str, len: Option<&str>) -> (String, Option<u8>) {
@@ -555,7 +702,9 @@ fn stack_kind_of(command: &str) -> Option<&'static str> {
 
 pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     for d in devices {
-        let Some(node_id) = ids.of_device.get(&d.device_id) else { continue };
+        let Some(node_id) = ids.of_device.get(&d.device_id) else {
+            continue;
+        };
         let rows = d.rows("ha_pair");
         let mut members = Vec::new();
         let mut stack_kind = None;
@@ -603,7 +752,10 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
             if let Some(p) = pk {
                 pair_kind = Some(p.to_string());
                 if peer_name.is_none() {
-                    peer_name = ["peer", "peer_address", "peer_ip", "peer_link", "keepalive"].iter().find_map(|k| r.extra.get(*k).and_then(|v| v.as_str()).map(str::to_string)).or_else(|| r.get("peer_link").map(str::to_string));
+                    peer_name = ["peer", "peer_address", "peer_ip", "peer_link", "keepalive"]
+                        .iter()
+                        .find_map(|k| r.extra.get(*k).and_then(|v| v.as_str()).map(str::to_string))
+                        .or_else(|| r.get("peer_link").map(str::to_string));
                 }
             }
         }
@@ -623,9 +775,19 @@ pub fn stacks_and_pairs(devices: &[DeviceIn], graph: &mut Graph, ids: &Identitie
         }
     }
     // A pair's peer, where it was collected too: resolve the note to its node.
-    let snapshot: Vec<(String, String, String)> = graph.nodes.iter().filter_map(|n| n.pair.as_ref().map(|(k, p)| (n.id.clone(), k.clone(), p.clone()))).collect();
+    let snapshot: Vec<(String, String, String)> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            n.pair
+                .as_ref()
+                .map(|(k, p)| (n.id.clone(), k.clone(), p.clone()))
+        })
+        .collect();
     for (id, kind, peer) in snapshot {
-        let resolved = ids.find(None, Some(&peer), Some(&peer), None).filter(|p| p != &id);
+        let resolved = ids
+            .find(None, Some(&peer), Some(&peer), None)
+            .filter(|p| p != &id);
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
             n.pair = Some((kind, resolved.unwrap_or(peer)));
         }
@@ -640,7 +802,12 @@ fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     let mut out: Vec<Group> = Vec::new();
     for n in &graph.nodes {
         if n.members.len() > 1 {
-            out.push(Group { kind: GroupKind::Stack, name: n.stack_kind.clone(), nodes: vec![n.id.clone()], members: n.members.iter().map(|m| m.id.clone()).collect() });
+            out.push(Group {
+                kind: GroupKind::Stack,
+                name: n.stack_kind.clone(),
+                nodes: vec![n.id.clone()],
+                members: n.members.iter().map(|m| m.id.clone()).collect(),
+            });
         }
         if let Some((kind, peer)) = &n.pair {
             let mut nodes = vec![n.id.clone()];
@@ -648,7 +815,10 @@ fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
                 nodes.push(peer.clone());
             }
             nodes.sort();
-            match out.iter_mut().find(|g| g.kind == GroupKind::Mlag && g.nodes.iter().any(|x| nodes.contains(x))) {
+            match out
+                .iter_mut()
+                .find(|g| g.kind == GroupKind::Mlag && g.nodes.iter().any(|x| nodes.contains(x)))
+            {
                 Some(g) => {
                     for x in nodes {
                         if !g.nodes.contains(&x) {
@@ -657,7 +827,12 @@ fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
                     }
                     g.nodes.sort();
                 }
-                None => out.push(Group { kind: GroupKind::Mlag, name: Some(kind.clone()), nodes, members: vec![peer.clone()] }),
+                None => out.push(Group {
+                    kind: GroupKind::Mlag,
+                    name: Some(kind.clone()),
+                    nodes,
+                    members: vec![peer.clone()],
+                }),
             }
         }
     }
@@ -670,20 +845,41 @@ fn groups(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
         let rows: Vec<&Row> = d
             .rows("ha_pair")
             .iter()
-            .filter(|r| stack_kind_of(&r.command).is_none() && !["vpc", "mlag", "vsx"].iter().any(|k| r.command.contains(k)) && r.get("kind") != Some("heartbeat"))
+            .filter(|r| {
+                stack_kind_of(&r.command).is_none()
+                    && !["vpc", "mlag", "vsx"].iter().any(|k| r.command.contains(k))
+                    && r.get("kind") != Some("heartbeat")
+            })
             .collect();
-        let serials: BTreeSet<String> = rows.iter().filter_map(|r| r.get("serial")).map(str::to_ascii_uppercase).collect();
+        let serials: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|r| r.get("serial"))
+            .map(str::to_ascii_uppercase)
+            .collect();
         if serials.len() < 2 {
             continue;
         }
-        let mut nodes: Vec<String> = graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected && !n.serials.is_disjoint(&serials)).map(|n| n.id.clone()).collect();
+        let mut nodes: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Collected && !n.serials.is_disjoint(&serials))
+            .map(|n| n.id.clone())
+            .collect();
         nodes.sort();
         let members: Vec<String> = serials.into_iter().collect();
-        if out.iter().any(|g| g.kind == GroupKind::HaCluster && g.members == members) {
+        if out
+            .iter()
+            .any(|g| g.kind == GroupKind::HaCluster && g.members == members)
+        {
             continue;
         }
         let name = rows.iter().find_map(|r| r.get("kind")).map(str::to_string);
-        out.push(Group { kind: GroupKind::HaCluster, name, nodes, members });
+        out.push(Group {
+            kind: GroupKind::HaCluster,
+            name,
+            nodes,
+            members,
+        });
     }
     graph.groups = out;
 }
@@ -697,16 +893,31 @@ mod tests {
         assert_eq!(name_key("SW2.lab.example.net"), "sw2");
         assert_eq!(name_key("N9K-1(FDO12345678)"), "n9k-1");
         assert_eq!(name_key("192.0.2.1"), "192.0.2.1");
-        assert_eq!(serial_in_name("N9K-1(FDO12345678)").as_deref(), Some("FDO12345678"));
+        assert_eq!(
+            serial_in_name("N9K-1(FDO12345678)").as_deref(),
+            Some("FDO12345678")
+        );
         assert_eq!(serial_in_name("SW1"), None);
     }
 
     #[test]
     fn prefixes_come_as_slash_length_or_mask() {
-        assert_eq!(split_prefix("192.0.2.1/24", None), ("192.0.2.1".into(), Some(24)));
-        assert_eq!(split_prefix("192.0.2.1", Some("255.255.255.0")), ("192.0.2.1".into(), Some(24)));
-        assert_eq!(split_prefix("192.0.2.1", Some("30")), ("192.0.2.1".into(), Some(30)));
-        assert_eq!(split_prefix("192.0.2.1", Some("255.0.255.0")), ("192.0.2.1".into(), None));
+        assert_eq!(
+            split_prefix("192.0.2.1/24", None),
+            ("192.0.2.1".into(), Some(24))
+        );
+        assert_eq!(
+            split_prefix("192.0.2.1", Some("255.255.255.0")),
+            ("192.0.2.1".into(), Some(24))
+        );
+        assert_eq!(
+            split_prefix("192.0.2.1", Some("30")),
+            ("192.0.2.1".into(), Some(30))
+        );
+        assert_eq!(
+            split_prefix("192.0.2.1", Some("255.0.255.0")),
+            ("192.0.2.1".into(), None)
+        );
     }
 
     #[test]
@@ -714,6 +925,9 @@ mod tests {
         assert_eq!(prompt_name("SW1#").as_deref(), Some("SW1"));
         assert_eq!(prompt_name("admin@fw1>").as_deref(), Some("fw1"));
         assert_eq!(prompt_name("FGT60F (root) #").as_deref(), Some("FGT60F"));
-        assert_eq!(prompt_name("cumulus@leaf1:mgmt:~$").as_deref(), Some("leaf1"));
+        assert_eq!(
+            prompt_name("cumulus@leaf1:mgmt:~$").as_deref(),
+            Some("leaf1")
+        );
     }
 }

@@ -74,7 +74,9 @@ impl Run {
     /// The device known by `name`, case and domain aside.
     pub fn device(&self, name: &str) -> Option<&DeviceRows> {
         let key = corelens_topology::identity::name_key(name);
-        self.devices.iter().find(|d| corelens_topology::identity::name_key(&d.name) == key)
+        self.devices
+            .iter()
+            .find(|d| corelens_topology::identity::name_key(&d.name) == key)
     }
 }
 
@@ -94,21 +96,50 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Object {
-    Interface { name: String },
-    InterfaceRange { names: Vec<String> },
-    Vlan { vlan: u16 },
+    Interface {
+        name: String,
+    },
+    InterfaceRange {
+        names: Vec<String>,
+    },
+    Vlan {
+        vlan: u16,
+    },
     /// One VLAN on one trunk's allowed list.
-    TrunkVlan { interface: String, vlan: u16 },
+    TrunkVlan {
+        interface: String,
+        vlan: u16,
+    },
     /// `vrf` is empty for the global table.
-    Route { vrf: String, prefix: String, mask: u8 },
+    Route {
+        vrf: String,
+        prefix: String,
+        mask: u8,
+    },
     /// `ospf`, `bgp`, `eigrp`, … and the process or AS number when one is given.
-    RoutingProcess { proto: String, id: Option<String> },
-    Acl { name: String },
-    Policy { name: String },
-    NatRule { seq: String },
-    FhrpGroup { interface: String, group: String },
-    Lag { name: String },
-    Vrf { name: String },
+    RoutingProcess {
+        proto: String,
+        id: Option<String>,
+    },
+    Acl {
+        name: String,
+    },
+    Policy {
+        name: String,
+    },
+    NatRule {
+        seq: String,
+    },
+    FhrpGroup {
+        interface: String,
+        group: String,
+    },
+    Lag {
+        name: String,
+    },
+    Vrf {
+        name: String,
+    },
 }
 
 /// One object of one device that a change touches, and how.
@@ -221,23 +252,44 @@ pub struct FactRef {
 /// Facts that reconverge: compared by what must still hold rather than
 /// key by key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "class", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "class",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum Class {
     /// A prefix connected on a port that goes down leaves every routing
     /// table that learned it. The route may go, or change.
-    PrefixWithdrawn { vrf: String, prefix: String, mask: String, devices: BTreeSet<String> },
+    PrefixWithdrawn {
+        vrf: String,
+        prefix: String,
+        mask: String,
+        devices: BTreeSet<String>,
+    },
     /// The routing protocol reconverges in this VRF on these devices: a
     /// route's next hops, interfaces and metric may change, and the
     /// prefix is still reachable.
-    RoutesReconverge { vrf: String, devices: BTreeSet<String> },
+    RoutesReconverge {
+        vrf: String,
+        devices: BTreeSet<String>,
+    },
     /// The spanning tree of the VLAN may move port roles, states and costs
     /// on these devices; the root is unchanged.
-    SpanningTree { vlan: u16, devices: BTreeSet<String> },
+    SpanningTree {
+        vlan: u16,
+        devices: BTreeSet<String>,
+    },
     /// MAC addresses in the VLAN may be learned on other ports, or age out.
-    MacRelearn { vlan: u16, devices: BTreeSet<String> },
+    MacRelearn {
+        vlan: u16,
+        devices: BTreeSet<String>,
+    },
     /// A trunk's forwarding VLANs may differ by these VLANs and no other.
     /// Its allowed list is configuration, which no reconvergence moves.
-    TrunkVlans { vlans: BTreeSet<u16>, devices: BTreeSet<String> },
+    TrunkVlans {
+        vlans: BTreeSet<u16>,
+        devices: BTreeSet<String>,
+    },
     /// Any fact named by the port may move, appear or go: a port that goes
     /// down, or leaves a bundle, is listed and keyed anew.
     Port { device: String, port: String },
@@ -263,7 +315,11 @@ const VLAN_LISTS: &[&str] = &["forwarding_vlans"];
 
 impl Expected {
     pub fn fact(&mut self, device: &str, table: &str, key: String) {
-        self.facts.insert(FactRef { device: device.to_string(), table: table.to_string(), key });
+        self.facts.insert(FactRef {
+            device: device.to_string(),
+            table: table.to_string(),
+            key,
+        });
     }
 
     pub fn class(&mut self, class: Class) {
@@ -281,7 +337,11 @@ impl Expected {
 
     /// Whether a fact that moved is one this change was expected to move.
     pub fn covers(&self, f: &FactChange) -> bool {
-        if self.facts.contains(&FactRef { device: f.device.clone(), table: f.table.clone(), key: f.key.clone() }) {
+        if self.facts.contains(&FactRef {
+            device: f.device.clone(),
+            table: f.table.clone(),
+            key: f.key.clone(),
+        }) {
             return true;
         }
         self.classes.iter().any(|c| class_covers(c, f))
@@ -300,7 +360,9 @@ pub(crate) fn route_key(key: &str) -> Option<(String, String, String)> {
 
 /// The VLAN a spanning-tree instance or MAC table names: `30`, `VLAN0030`.
 pub(crate) fn vlan_of(text: &str) -> Option<u16> {
-    let digits = text.trim().trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let digits = text
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_alphabetic());
     if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -333,15 +395,43 @@ pub(crate) fn vlan_list(text: &str) -> Option<BTreeSet<u16>> {
 
 fn class_covers(c: &Class, f: &FactChange) -> bool {
     match c {
-        Class::PrefixWithdrawn { vrf, prefix, mask, devices } => f.table == "route" && devices.contains(&f.device) && route_key(&f.key).is_some_and(|k| k == (vrf.clone(), prefix.clone(), mask.clone())),
+        Class::PrefixWithdrawn {
+            vrf,
+            prefix,
+            mask,
+            devices,
+        } => {
+            f.table == "route"
+                && devices.contains(&f.device)
+                && route_key(&f.key)
+                    .is_some_and(|k| k == (vrf.clone(), prefix.clone(), mask.clone()))
+        }
         Class::RoutesReconverge { vrf, devices } => {
-            f.table == "route" && f.change == "changed" && devices.contains(&f.device) && route_key(&f.key).is_some_and(|k| &k.0 == vrf) && f.columns.iter().all(|c| RECONVERGING.contains(&c.column.as_str()))
+            f.table == "route"
+                && f.change == "changed"
+                && devices.contains(&f.device)
+                && route_key(&f.key).is_some_and(|k| &k.0 == vrf)
+                && f.columns
+                    .iter()
+                    .all(|c| RECONVERGING.contains(&c.column.as_str()))
         }
         Class::SpanningTree { vlan, devices } => {
-            f.table == "stp" && devices.contains(&f.device) && f.key.split(' ').next().and_then(vlan_of) == Some(*vlan) && f.change == "changed" && f.columns.iter().all(|c| c.column != "root_bridge")
+            f.table == "stp"
+                && devices.contains(&f.device)
+                && f.key.split(' ').next().and_then(vlan_of) == Some(*vlan)
+                && f.change == "changed"
+                && f.columns.iter().all(|c| c.column != "root_bridge")
         }
-        Class::Port { device, port } => &f.device == device && PORT_KEYED.contains(&f.table.as_str()) && f.key.split(' ').any(|k| port_key(k) == port_key(port)),
-        Class::MacRelearn { vlan, devices } => f.table == "mac_table" && devices.contains(&f.device) && f.key.split(' ').next().and_then(vlan_of) == Some(*vlan),
+        Class::Port { device, port } => {
+            &f.device == device
+                && PORT_KEYED.contains(&f.table.as_str())
+                && f.key.split(' ').any(|k| port_key(k) == port_key(port))
+        }
+        Class::MacRelearn { vlan, devices } => {
+            f.table == "mac_table"
+                && devices.contains(&f.device)
+                && f.key.split(' ').next().and_then(vlan_of) == Some(*vlan)
+        }
         Class::TrunkVlans { vlans, devices } => {
             f.table == "trunk"
                 && f.change == "changed"
@@ -349,7 +439,9 @@ fn class_covers(c: &Class, f: &FactChange) -> bool {
                 && f.columns.iter().all(|c| {
                     VLAN_LISTS.contains(&c.column.as_str())
                         && match (vlan_list(&c.before), vlan_list(&c.after)) {
-                            (Some(b), Some(a)) => b.symmetric_difference(&a).all(|v| vlans.contains(v)),
+                            (Some(b), Some(a)) => {
+                                b.symmetric_difference(&a).all(|v| vlans.contains(v))
+                            }
                             _ => false,
                         }
                 })
@@ -388,14 +480,23 @@ mod tests {
         assert_eq!(vlan_of("30"), Some(30));
         assert_eq!(vlan_of("MST0"), Some(0));
         assert_eq!(vlan_of("10.0.0.1"), None);
-        assert_eq!(vlan_list("10,20,30-32"), Some([10, 20, 30, 31, 32].into_iter().collect()));
+        assert_eq!(
+            vlan_list("10,20,30-32"),
+            Some([10, 20, 30, 31, 32].into_iter().collect())
+        );
         assert_eq!(vlan_list("none"), Some(BTreeSet::new()));
         assert_eq!(vlan_list("ten"), None);
     }
 
     #[test]
     fn a_route_key_has_its_vrf_only_when_it_has_one() {
-        assert_eq!(route_key("10.0.1.2 31"), Some((String::new(), "10.0.1.2".into(), "31".into())));
-        assert_eq!(route_key("A 10.0.0.0 8"), Some(("A".into(), "10.0.0.0".into(), "8".into())));
+        assert_eq!(
+            route_key("10.0.1.2 31"),
+            Some((String::new(), "10.0.1.2".into(), "31".into()))
+        );
+        assert_eq!(
+            route_key("A 10.0.0.0 8"),
+            Some(("A".into(), "10.0.0.0".into(), "8".into()))
+        );
     }
 }

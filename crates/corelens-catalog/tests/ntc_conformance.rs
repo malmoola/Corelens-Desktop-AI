@@ -16,7 +16,11 @@ fn repo() -> PathBuf {
 
 #[test]
 fn every_vendored_ntc_fixture_parses_exactly() {
-    run(&repo().join("resources/templates/ntc"), &repo().join("resources/templates/tests"), 519);
+    run(
+        &repo().join("resources/templates/ntc"),
+        &repo().join("resources/templates/tests"),
+        519,
+    );
 }
 
 /// Set the bar at ntc-templates' *whole* test suite; only the
@@ -29,7 +33,11 @@ fn the_whole_upstream_suite_when_a_checkout_is_named() {
         return;
     };
     let root = PathBuf::from(checkout);
-    run(&root.join("ntc_templates/templates"), &root.join("tests"), 1);
+    run(
+        &root.join("ntc_templates/templates"),
+        &root.join("tests"),
+        1,
+    );
 }
 
 fn run(ntc: &std::path::Path, tests: &std::path::Path, at_least: usize) {
@@ -49,33 +57,62 @@ fn run(ntc: &std::path::Path, tests: &std::path::Path, at_least: usize) {
             let command_text = command.file_name().to_string_lossy().replace('_', " ");
             for f in std::fs::read_dir(command.path()).unwrap().flatten() {
                 let p = f.path();
-                if p.extension().and_then(|x| x.to_str()) == Some("raw") && p.with_extension("yml").exists() {
+                if p.extension().and_then(|x| x.to_str()) == Some("raw")
+                    && p.with_extension("yml").exists()
+                {
                     pairs.push(((platform_name.clone(), command_text.clone()), p));
                 }
             }
         }
     }
     pairs.sort();
-    assert!(pairs.len() >= at_least, "only {} fixture pairs", pairs.len());
+    assert!(
+        pairs.len() >= at_least,
+        "only {} fixture pairs",
+        pairs.len()
+    );
     let mut failures = Vec::new();
     for ((platform, command), raw_path) in &pairs {
         let raw = std::fs::read_to_string(raw_path).unwrap();
-        let yml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(raw_path.with_extension("yml")).unwrap()).unwrap();
+        let yml: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            &std::fs::read_to_string(raw_path.with_extension("yml")).unwrap(),
+        )
+        .unwrap();
         let expected: Value = serde_json::to_value(&yml["parsed_sample"]).unwrap();
         let Some(templates) = index.lookup(platform, command) else {
-            failures.push(format!("{}: the index has no row for {platform} / {command}", raw_path.strip_prefix(&tests).unwrap().display()));
+            failures.push(format!(
+                "{}: the index has no row for {platform} / {command}",
+                raw_path.strip_prefix(&tests).unwrap().display()
+            ));
             continue;
         };
         match engine.parse(&templates[0], &templates[1..], &raw) {
             Ok(rows) => {
                 let got = Value::Array(rows.into_iter().map(Value::Object).collect());
                 if got != expected {
-                    failures.push(format!("{}: rows differ", raw_path.strip_prefix(&tests).unwrap().display()));
+                    failures.push(format!(
+                        "{}: rows differ",
+                        raw_path.strip_prefix(&tests).unwrap().display()
+                    ));
                 }
             }
-            Err(e) => failures.push(format!("{}: {e}", raw_path.strip_prefix(&tests).unwrap().display())),
+            Err(e) => failures.push(format!(
+                "{}: {e}",
+                raw_path.strip_prefix(&tests).unwrap().display()
+            )),
         }
     }
-    println!("{} of {} ntc fixtures pass ({})", pairs.len() - failures.len(), pairs.len(), tests.display());
-    assert!(failures.is_empty(), "{} of {} failed:\n{}", failures.len(), pairs.len(), failures.join("\n"));
+    println!(
+        "{} of {} ntc fixtures pass ({})",
+        pairs.len() - failures.len(),
+        pairs.len(),
+        tests.display()
+    );
+    assert!(
+        failures.is_empty(),
+        "{} of {} failed:\n{}",
+        failures.len(),
+        pairs.len(),
+        failures.join("\n")
+    );
 }

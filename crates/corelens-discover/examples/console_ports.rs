@@ -21,7 +21,9 @@ fn main() {
             }
             match corelens_discover::console::chosen(&ports) {
                 Some(p) => println!("\nConsole would open {} without asking.", p.name),
-                None => println!("\nConsole would ask: there is not exactly one USB serial adapter."),
+                None => {
+                    println!("\nConsole would ask: there is not exactly one USB serial adapter.")
+                }
             }
         }
     }

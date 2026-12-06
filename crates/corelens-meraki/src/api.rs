@@ -121,7 +121,8 @@ impl Client {
 
     /// Every device in one network.
     pub async fn devices(&self, network_id: &str) -> Result<Vec<Device>> {
-        self.get(&format!("/networks/{network_id}/devices"), &[]).await
+        self.get(&format!("/networks/{network_id}/devices"), &[])
+            .await
     }
 }
 
@@ -160,7 +161,11 @@ mod tests {
         assert_eq!(of("Z3"), DeviceKind::Appliance);
         assert_eq!(of("MS225-48LP"), DeviceKind::Switch);
         assert_eq!(of("MR46"), DeviceKind::Wireless);
-        assert_eq!(of("CW9164"), DeviceKind::Wireless, "the Wi-Fi 6E line is still an AP");
+        assert_eq!(
+            of("CW9164"),
+            DeviceKind::Wireless,
+            "the Wi-Fi 6E line is still an AP"
+        );
         assert_eq!(of("MV12"), DeviceKind::Camera);
         assert_eq!(of("MT10"), DeviceKind::Sensor);
         assert_eq!(of("MG21"), DeviceKind::Cellular);

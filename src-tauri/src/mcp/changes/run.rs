@@ -5,15 +5,29 @@ use super::*;
 /// they are installed. Without them a templated reply cannot be compared,
 /// and the change is held.
 pub(super) fn check_options(host: &Host<'_>) -> corelens_collect::run::RunOptions {
-    let engine = host.templates.as_ref().map(|dir| Arc::new(corelens_catalog::textfsm::Engine::new(dir.clone())));
-    corelens_collect::run::RunOptions { engine, ..Default::default() }
+    let engine = host
+        .templates
+        .as_ref()
+        .map(|dir| Arc::new(corelens_catalog::textfsm::Engine::new(dir.clone())));
+    corelens_collect::run::RunOptions {
+        engine,
+        ..Default::default()
+    }
 }
 
 /// Each reading of a device's planned checks as a ledger record of `kind`,
 /// naming the device, the command and when the reply arrived. An error
 /// says which could not be appended: what a change is judged by is
 /// recorded, or the change goes no further.
-pub(super) fn note_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, planned: &checks::Planned, reads: &[checks::Read], secrets: &redact::Secrets) -> Result<(), String> {
+pub(super) fn note_readings(
+    host: &Host<'_>,
+    c: &Change,
+    i: usize,
+    kind: &str,
+    planned: &checks::Planned,
+    reads: &[checks::Read],
+    secrets: &redact::Secrets,
+) -> Result<(), String> {
     let t = &c.targets[i];
     for (p, r) in planned.plan.steps.iter().zip(reads) {
         let body = json!({ "seq": t.seq, "device": t.device, "address": t.address, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
@@ -24,7 +38,8 @@ pub(super) fn note_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, p
 
 /// What a login to a device a change reaches is for, as the credential-use
 /// log keeps it.
-pub(super) const NEIGHBOUR_USE: &str = "AI change: reading a device it reaches (approved in Corelens)";
+pub(super) const NEIGHBOUR_USE: &str =
+    "AI change: reading a device it reaches (approved in Corelens)";
 
 /// Reads each device a change reaches, in a login of its own: the
 /// diagram's device by id, at the address the proposal listed for it and
@@ -32,7 +47,16 @@ pub(super) const NEIGHBOUR_USE: &str = "AI change: reading a device it reaches (
 /// its planned read-only commands. One reading per planned command, each
 /// saying why where it could not be taken.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn read_neighbours(host: &Host<'_>, project_id: &str, change_id: &str, neighbours: &[impact_source::Neighbour], step: &'static str, under_timer: bool, options: &corelens_collect::run::RunOptions, secrets: &redact::Secrets) -> Vec<Vec<checks::Read>> {
+pub(super) async fn read_neighbours(
+    host: &Host<'_>,
+    project_id: &str,
+    change_id: &str,
+    neighbours: &[impact_source::Neighbour],
+    step: &'static str,
+    under_timer: bool,
+    options: &corelens_collect::run::RunOptions,
+    secrets: &redact::Secrets,
+) -> Vec<Vec<checks::Read>> {
     let mut out = Vec::new();
     for n in neighbours {
         let address = super::super::login_for(host.state, project_id, &n.id).map(|(_, a, _)| a);
@@ -49,7 +73,17 @@ pub(super) async fn read_neighbours(host: &Host<'_>, project_id: &str, change_id
         }
         // The login and the identification after it: under the device's
         // timer, all of it within the login's allowance.
-        let login = open_session_as(host, project_id, &n.id, NEIGHBOUR_USE, For { change: change_id, step, secrets });
+        let login = open_session_as(
+            host,
+            project_id,
+            &n.id,
+            NEIGHBOUR_USE,
+            For {
+                change: change_id,
+                step,
+                secrets,
+            },
+        );
         let opened = if under_timer {
             match tokio::time::timeout(allowance(safety::LOGIN_MS), login).await {
                 Ok(opened) => opened,
@@ -67,11 +101,29 @@ pub(super) async fn read_neighbours(host: &Host<'_>, project_id: &str, change_id
         };
         if session.address != n.address || session.platform != n.platform {
             session.wire.close().await;
-            out.push(checks::not_read(&n.planned, &format!("{} ({}) identifies as {}, not as {}, the platform its checks were planned for", n.label, session.address, session.platform.name(), n.platform.name()), secrets));
+            out.push(checks::not_read(
+                &n.planned,
+                &format!(
+                    "{} ({}) identifies as {}, not as {}, the platform its checks were planned for",
+                    n.label,
+                    session.address,
+                    session.platform.name(),
+                    n.platform.name()
+                ),
+                secrets,
+            ));
             continue;
         }
         let mut cli = Cli::new(&mut session.wire);
-        let reads = checks::read_neighbour(&mut cli, &n.planned, n.platform, under_timer, options, secrets).await;
+        let reads = checks::read_neighbour(
+            &mut cli,
+            &n.planned,
+            n.platform,
+            under_timer,
+            options,
+            secrets,
+        )
+        .await;
         session.wire.close().await;
         out.push(reads);
     }
@@ -81,7 +133,15 @@ pub(super) async fn read_neighbours(host: &Host<'_>, project_id: &str, change_id
 /// Each reading of a device the change reaches as a ledger record of
 /// `kind`, naming that device, the device the change is made on, the
 /// command and when the reply arrived.
-pub(super) fn note_neighbour_readings(host: &Host<'_>, c: &Change, i: usize, kind: &str, n: &impact_source::Neighbour, reads: &[checks::Read], secrets: &redact::Secrets) -> Result<(), String> {
+pub(super) fn note_neighbour_readings(
+    host: &Host<'_>,
+    c: &Change,
+    i: usize,
+    kind: &str,
+    n: &impact_source::Neighbour,
+    reads: &[checks::Read],
+    secrets: &redact::Secrets,
+) -> Result<(), String> {
     let t = &c.targets[i];
     for (p, r) in n.planned.plan.steps.iter().zip(reads) {
         let body = json!({ "seq": t.seq, "device": n.label, "address": n.address, "of": t.device, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
@@ -93,44 +153,97 @@ pub(super) fn note_neighbour_readings(host: &Host<'_>, c: &Change, i: usize, kin
 /// One planned check as the record's verification list says it.
 pub(super) fn check_said(r: &checks::CheckRow) -> String {
     match r.compared {
-        checks::Compared::Facts if r.moved.is_empty() => "Compared before and after: nothing moved.".into(),
+        checks::Compared::Facts if r.moved.is_empty() => {
+            "Compared before and after: nothing moved.".into()
+        }
         checks::Compared::Facts => {
             let regressed = r.regressions();
-            format!("Compared before and after: {} fact(s) moved, {} of them not expected.", r.moved.len(), regressed)
+            format!(
+                "Compared before and after: {} fact(s) moved, {} of them not expected.",
+                r.moved.len(),
+                regressed
+            )
         }
-        checks::Compared::Text => "Read before and after for you to compare; not compared by Corelens.".into(),
+        checks::Compared::Text => {
+            "Read before and after for you to compare; not compared by Corelens.".into()
+        }
         checks::Compared::NotCaptured => {
             let why = |x: &Option<checks::Reading>, when: &str| match x {
                 None => format!("not read {when}"),
                 Some(r) if r.status == "ok" => String::new(),
-                Some(r) => format!("{} {when}{}", r.status, r.why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()),
+                Some(r) => format!(
+                    "{} {when}{}",
+                    r.status,
+                    r.why
+                        .as_ref()
+                        .map(|w| format!(" ({w})"))
+                        .unwrap_or_default()
+                ),
             };
-            let said: Vec<String> = [why(&r.before, "before the change"), why(&r.after, "after it")].into_iter().filter(|w| !w.is_empty()).collect();
-            format!("Not compared: {}.", if said.is_empty() { "its replies could not be read".to_string() } else { said.join("; ") })
+            let said: Vec<String> = [
+                why(&r.before, "before the change"),
+                why(&r.after, "after it"),
+            ]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect();
+            format!(
+                "Not compared: {}.",
+                if said.is_empty() {
+                    "its replies could not be read".to_string()
+                } else {
+                    said.join("; ")
+                }
+            )
         }
     }
 }
 
 /// One approved device: snapshot, checkpoint, push, check, confirm.
 /// `false` stops the batch.
-pub(super) async fn run_target(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
+pub(super) async fn run_target(
+    host: &Host<'_>,
+    hub: &ChangeHub,
+    project_id: &str,
+    change: &mut Change,
+    i: usize,
+    lines: &Lines,
+    secrets: &redact::Secrets,
+) -> bool {
     let ok = run_target_logged(host, hub, project_id, change, i, lines, secrets).await;
     note_device(host, change, i, "change.device", secrets);
     // A device left changed after a failed check, or waiting on its timer,
     // is put back or kept only on a proposal the engineer approves.
-    if matches!(change.targets[i].status, TargetStatus::VerifyFailed | TargetStatus::DeviceRollingBack) && !change.targets[i].actual.is_empty() {
+    if matches!(
+        change.targets[i].status,
+        TargetStatus::VerifyFailed | TargetStatus::DeviceRollingBack
+    ) && !change.targets[i].actual.is_empty()
+    {
         rollback::raise_after_push(host, change, i);
     }
     ok
 }
 
-pub(super) async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
+pub(super) async fn run_target_logged(
+    host: &Host<'_>,
+    hub: &ChangeHub,
+    project_id: &str,
+    change: &mut Change,
+    i: usize,
+    lines: &Lines,
+    secrets: &redact::Secrets,
+) -> bool {
     let target = change.targets[i].device.clone();
     let lock = hub.device_lock(&change.targets[i].address).await;
     let _held = lock.lock().await;
     // Asked again under the device's lock: another change may have gone to
     // wait on this device's timer since this one was proposed.
-    if let Err(e) = not_held(host.state, &target, &change.targets[i].address, Some(&change.id)) {
+    if let Err(e) = not_held(
+        host.state,
+        &target,
+        &change.targets[i].address,
+        Some(&change.id),
+    ) {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
         t.message = format!("Nothing was changed: {e}");
@@ -140,7 +253,14 @@ pub(super) async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_
     // the ledger holds that its push started.
     let t = &change.targets[i];
     let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "platform": t.platform_name, "lines": t.commands.len() });
-    if let Err(e) = note(host, change, "change.push_started", ledger::CORELENS, started, secrets) {
+    if let Err(e) = note(
+        host,
+        change,
+        "change.push_started",
+        ledger::CORELENS,
+        started,
+        secrets,
+    ) {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
         t.message = format!("Nothing was changed: {e}, and nothing is written to a device before its push is recorded.");
@@ -149,7 +269,18 @@ pub(super) async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_
     change.targets[i].status = TargetStatus::Running;
     change.targets[i].message = "Logging in…".into();
     record(host, change);
-    let mut s = match open_session(host, project_id, &target, For { change: &change.id, step: "push", secrets }).await {
+    let mut s = match open_session(
+        host,
+        project_id,
+        &target,
+        For {
+            change: &change.id,
+            step: "push",
+            secrets,
+        },
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => {
             let t = &mut change.targets[i];
@@ -162,7 +293,14 @@ pub(super) async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_
     let result = run_on(host, project_id, &mut s, change, i, lines, secrets).await;
     say_unrecorded(&mut change.targets[i], s.wire.failures());
     if !s.wire.failures().is_empty() {
-        crate::applog::warn("change", &format!("change {id} on device {}: {} exchange(s) not recorded in the ledger", i + 1, s.wire.failures().len()));
+        crate::applog::warn(
+            "change",
+            &format!(
+                "change {id} on device {}: {} exchange(s) not recorded in the ledger",
+                i + 1,
+                s.wire.failures().len()
+            ),
+        );
     }
     s.wire.close().await;
     // Written before the device's lock is let go, so that whatever waits on
@@ -171,7 +309,15 @@ pub(super) async fn run_target_logged(host: &Host<'_>, hub: &ChangeHub, project_
     result
 }
 
-pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_>, change: &mut Change, i: usize, lines: &Lines, secrets: &redact::Secrets) -> bool {
+pub(super) async fn run_on(
+    host: &Host<'_>,
+    project_id: &str,
+    s: &mut Session<'_>,
+    change: &mut Change,
+    i: usize,
+    lines: &Lines,
+    secrets: &redact::Secrets,
+) -> bool {
     let before = match read_running(s).await {
         Ok(r) => r,
         Err(e) => {
@@ -206,7 +352,9 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     // of (another administrator's) would be confirmed by this change's
     // commit or confirm.
     let waiting = confirm_waiting(&mut cli, platform).await;
-    change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+    change.targets[i]
+        .push
+        .extend(gate_exchanges(cli.take(), secrets));
     if let Some(said) = waiting {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
@@ -224,9 +372,30 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     record(host, change);
     let options = check_options(host);
     let approved = change.targets[i].platform;
-    let aliases_before = verify::aliases(platform, before.lines().chain(commands.iter().map(String::as_str)));
-    let baseline = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases_before, false, &options, secrets).await;
-    if let Err(e) = note_readings(host, change, i, "change.baseline", &lines.checks, &baseline, secrets) {
+    let aliases_before = verify::aliases(
+        platform,
+        before.lines().chain(commands.iter().map(String::as_str)),
+    );
+    let baseline = checks::read(
+        &mut cli,
+        &lines.checks,
+        s.family,
+        approved,
+        &aliases_before,
+        false,
+        &options,
+        secrets,
+    )
+    .await;
+    if let Err(e) = note_readings(
+        host,
+        change,
+        i,
+        "change.baseline",
+        &lines.checks,
+        &baseline,
+        secrets,
+    ) {
         let t = &mut change.targets[i];
         t.status = TargetStatus::PushFailed;
         t.message = format!("Nothing was changed: {}, and a change is not pushed before the readings it is judged by are recorded.", gate(&e, secrets));
@@ -239,10 +408,22 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     } else {
         change.targets[i].message = "Reading the devices the change reaches before it…".into();
         record(host, change);
-        read_neighbours(host, project_id, &change.id, &lines.neighbours, "neighbour_baseline", false, &options, secrets).await
+        read_neighbours(
+            host,
+            project_id,
+            &change.id,
+            &lines.neighbours,
+            "neighbour_baseline",
+            false,
+            &options,
+            secrets,
+        )
+        .await
     };
     for (n, reads) in lines.neighbours.iter().zip(&neighbours_before) {
-        if let Err(e) = note_neighbour_readings(host, change, i, "change.baseline", n, reads, secrets) {
+        if let Err(e) =
+            note_neighbour_readings(host, change, i, "change.baseline", n, reads, secrets)
+        {
             let t = &mut change.targets[i];
             t.status = TargetStatus::PushFailed;
             t.message = format!("Nothing was changed: {}, and a change is not pushed before the readings it is judged by are recorded.", gate(&e, secrets));
@@ -254,7 +435,11 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     // and would be left on the device unconfirmed. It is not pushed.
     for (n, reads) in lines.neighbours.iter().zip(&neighbours_before) {
         if let Some(r) = reads.iter().find(|r| r.not_captured()) {
-            let why = r.reading.why.clone().unwrap_or_else(|| r.reading.status.clone());
+            let why = r
+                .reading
+                .why
+                .clone()
+                .unwrap_or_else(|| r.reading.status.clone());
             let t = &mut change.targets[i];
             t.status = TargetStatus::PushFailed;
             t.message = format!(
@@ -269,17 +454,28 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     }
     change.targets[i].message = "Saving a checkpoint…".into();
     record(host, change);
-    let (mut checkpoint, prep) = match platform::prepare(&mut cli, platform, &change.id, &before, &admin).await {
-        Ok(made) => made,
-        Err(failed) => {
-            let t = &mut change.targets[i];
-            t.push.extend(gate_exchanges(failed.transcript, secrets));
-            t.status = TargetStatus::PushFailed;
-            t.message = format!("Nothing was changed: {}", gate(&platform::checkpoint_failed(platform, &failed.why), secrets));
-            crate::applog::warn("change", &format!("change {} on device {}: no checkpoint, not pushed", change.id, i + 1));
-            return false;
-        }
-    };
+    let (mut checkpoint, prep) =
+        match platform::prepare(&mut cli, platform, &change.id, &before, &admin).await {
+            Ok(made) => made,
+            Err(failed) => {
+                let t = &mut change.targets[i];
+                t.push.extend(gate_exchanges(failed.transcript, secrets));
+                t.status = TargetStatus::PushFailed;
+                t.message = format!(
+                    "Nothing was changed: {}",
+                    gate(&platform::checkpoint_failed(platform, &failed.why), secrets)
+                );
+                crate::applog::warn(
+                    "change",
+                    &format!(
+                        "change {} on device {}: no checkpoint, not pushed",
+                        change.id,
+                        i + 1
+                    ),
+                );
+                return false;
+            }
+        };
     change.targets[i].push.extend(gate_exchanges(prep, secrets));
     change.targets[i].checkpoint = Some(checkpoint.clone());
     change.targets[i].message = "Pushing…".into();
@@ -288,7 +484,17 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     // line that starts its timer, so never later than the device's own.
     let minutes = change.targets[i].timer.as_ref().map(|t| t.minutes);
     let deadline = minutes.map(|m| now_ms() + deadline_after_ms(host.state, m));
-    let pushed = platform::push(&mut cli, platform, &mut checkpoint, &change.id, &commands, minutes, &admin, &before).await;
+    let pushed = platform::push(
+        &mut cli,
+        platform,
+        &mut checkpoint,
+        &change.id,
+        &commands,
+        minutes,
+        &admin,
+        &before,
+    )
+    .await;
     match pushed {
         // A timer someone else started while the checks were read: nothing
         // of this change was typed, and nothing is confirmed, which would
@@ -298,27 +504,53 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
             t.push.extend(gate_exchanges(failed.transcript, secrets));
             t.status = TargetStatus::PushFailed;
             t.message = format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so nothing of this change was typed; it is left for whoever made it to confirm or let roll back.", gate(&failed.why, secrets));
-            crate::applog::warn("change", &format!("change {} on device {}: a confirm timer waits from elsewhere, not pushed", change.id, i + 1));
+            crate::applog::warn(
+                "change",
+                &format!(
+                    "change {} on device {}: a confirm timer waits from elsewhere, not pushed",
+                    change.id,
+                    i + 1
+                ),
+            );
             return false;
         }
         // Nothing of this change was typed: the lock was not taken, or
         // whose changes are pending said no line may be.
-        Err(failed) if platform == Platform::PanOs && !failed.transcript.iter().any(|e| commands.iter().any(|c| c.trim() == e.command)) => {
+        Err(failed)
+            if platform == Platform::PanOs
+                && !failed
+                    .transcript
+                    .iter()
+                    .any(|e| commands.iter().any(|c| c.trim() == e.command)) =>
+        {
             let t = &mut change.targets[i];
             t.push.extend(gate_exchanges(failed.transcript, secrets));
             t.status = TargetStatus::PushFailed;
             t.message = format!("Nothing was changed: {}.", gate(&failed.why, secrets));
-            crate::applog::warn("change", &format!("change {} on device {}: not pushed", change.id, i + 1));
+            crate::applog::warn(
+                "change",
+                &format!("change {} on device {}: not pushed", change.id, i + 1),
+            );
             return false;
         }
         // EOS: another session left open, or the sessions not read; no
         // session was opened.
-        Err(failed) if failed.why.starts_with(platform::eos::LEFT_OPEN) || failed.why.starts_with(platform::eos::UNREAD) => {
+        Err(failed)
+            if failed.why.starts_with(platform::eos::LEFT_OPEN)
+                || failed.why.starts_with(platform::eos::UNREAD) =>
+        {
             let t = &mut change.targets[i];
             t.push.extend(gate_exchanges(failed.transcript, secrets));
             t.status = TargetStatus::PushFailed;
             t.message = format!("Nothing was changed: {}.", gate(&failed.why, secrets));
-            crate::applog::warn("change", &format!("change {} on device {}: no configuration session opened, not pushed", change.id, i + 1));
+            crate::applog::warn(
+                "change",
+                &format!(
+                    "change {} on device {}: no configuration session opened, not pushed",
+                    change.id,
+                    i + 1
+                ),
+            );
             return false;
         }
         // The commit got no answer: it may still be running on the device
@@ -332,12 +564,35 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
                 "The lines were typed, and {}. Whether the change is now on the device is not known: it may be committed, and it was neither verified nor reverted. Check the device's commit jobs (`show jobs all`) and its configuration; if it was committed, Plan rollback on the change proposes a rollback for your approval.",
                 gate(&failed.why, secrets)
             );
-            crate::applog::warn("change", &format!("change {} on device {}: the commit got no answer", change.id, i + 1));
+            crate::applog::warn(
+                "change",
+                &format!(
+                    "change {} on device {}: the commit got no answer",
+                    change.id,
+                    i + 1
+                ),
+            );
             return false;
         }
         Err(failed) => {
-            refused_line(host, &mut cli, change, i, &before, &commands, &mut checkpoint, failed, deadline, &admin, secrets).await;
-            crate::applog::warn("change", &format!("change {} on device {}: push failed", change.id, i + 1));
+            refused_line(
+                host,
+                &mut cli,
+                change,
+                i,
+                &before,
+                &commands,
+                &mut checkpoint,
+                failed,
+                deadline,
+                &admin,
+                secrets,
+            )
+            .await;
+            crate::applog::warn(
+                "change",
+                &format!("change {} on device {}: push failed", change.id, i + 1),
+            );
             return false;
         }
         Ok(ex) => {
@@ -349,14 +604,32 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     // When the device says the revert timer this push started was started:
     // a keep or a revert later acts on that timer, and not on one started
     // after it by someone else, which the device shows the same way.
-    if let Checkpoint::Flash { revert_timer: true, armed, .. } = &mut checkpoint {
+    if let Checkpoint::Flash {
+        revert_timer: true,
+        armed,
+        ..
+    } = &mut checkpoint
+    {
         if let Some(command) = platform.timer_status_command() {
-            *armed = cli.run(command).await.ok().as_deref().and_then(platform::timer_armed);
-            change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+            *armed = cli
+                .run(command)
+                .await
+                .ok()
+                .as_deref()
+                .and_then(platform::timer_armed);
+            change.targets[i]
+                .push
+                .extend(gate_exchanges(cli.take(), secrets));
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
-    if let Checkpoint::JunosConfirm { .. } | Checkpoint::Flash { revert_timer: true, .. } | Checkpoint::EosSession { .. } | Checkpoint::XrCommit { .. } = checkpoint {
+    if let Checkpoint::JunosConfirm { .. }
+    | Checkpoint::Flash {
+        revert_timer: true, ..
+    }
+    | Checkpoint::EosSession { .. }
+    | Checkpoint::XrCommit { .. } = checkpoint
+    {
         change.targets[i].confirm_by_ms = deadline;
     }
     change.targets[i].message = "Verifying…".into();
@@ -364,54 +637,144 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     // Everything from here to the confirm runs under the device's timer
     // where it has one, each step within what the timer was sized with.
     let under_timer = change.targets[i].confirm_by_ms.is_some();
-    let after_raw = if under_timer { read_running_within(&mut cli, platform, safety::HEAVY_MS).await } else { read_running_cli(&mut cli, platform).await }.unwrap_or_default();
+    let after_raw = if under_timer {
+        read_running_within(&mut cli, platform, safety::HEAVY_MS).await
+    } else {
+        read_running_cli(&mut cli, platform).await
+    }
+    .unwrap_or_default();
     // What a rollback proposed later undoes from: kept whole in memory for
     // this run, and through the gate in the record.
     if let Some(hub) = host.changes {
-        hub.keep_before(&rollback::after_key(&change.id), change.targets[i].seq, after_raw.clone());
+        hub.keep_before(
+            &rollback::after_key(&change.id),
+            change.targets[i].seq,
+            after_raw.clone(),
+        );
     }
     change.targets[i].after = gate(&after_raw, secrets);
-    change.targets[i].actual = diff::line_diff(&change.targets[i].snapshot, &change.targets[i].after);
+    change.targets[i].actual =
+        diff::line_diff(&change.targets[i].snapshot, &change.targets[i].after);
     // A change to a secret alone shows nothing above, where the secrets are
     // taken out: said, so an empty diff is not read as "nothing changed".
     if change.targets[i].actual.is_empty() && !diff::line_diff(&before, &after_raw).is_empty() {
-        change.targets[i].actual.push(DiffLine { mark: " ".into(), text: "(what changed is a value this record does not keep: a password, key or community)".into() });
+        change.targets[i].actual.push(DiffLine {
+            mark: " ".into(),
+            text:
+                "(what changed is a value this record does not keep: a password, key or community)"
+                    .into(),
+        });
     }
     // Every line took effect, where the configuration can be read that way.
     let mut took = None;
     if platform.cisco_like() {
         let ran = now_ms();
-        took = Some(match diff::took_effect_in(platform.dialect(), &diff::parse(&before), &diff::parse(&after_raw), &commands) {
-            Ok(()) => {
-                // A value the ASA prints as `*****` is there, but what it
-                // was set to cannot be read back: said, not claimed.
-                let masked = if platform == Platform::CiscoAsa { commands.iter().filter(|l| sets_masked(&before, l)).count() } else { 0 };
-                let unread = if masked > 0 { format!(" {masked} of them set a value the ASA shows only as *****: the setting is there, but its value cannot be read back.") } else { String::new() };
-                (Check { command: "every line took effect".into(), ok: true, output: format!("All {} line(s) are in the running configuration.{unread}", commands.len()) }, ran)
-            }
-            Err(missing) => {
-                let missing: Vec<String> = missing.iter().map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets)).collect();
-                (Check { command: "every line took effect".into(), ok: false, output: format!("Not in the running configuration: {}", gate(&missing.join("; "), secrets)) }, ran)
-            }
-        });
+        took = Some(
+            match diff::took_effect_in(
+                platform.dialect(),
+                &diff::parse(&before),
+                &diff::parse(&after_raw),
+                &commands,
+            ) {
+                Ok(()) => {
+                    // A value the ASA prints as `*****` is there, but what it
+                    // was set to cannot be read back: said, not claimed.
+                    let masked = if platform == Platform::CiscoAsa {
+                        commands.iter().filter(|l| sets_masked(&before, l)).count()
+                    } else {
+                        0
+                    };
+                    let unread = if masked > 0 {
+                        format!(" {masked} of them set a value the ASA shows only as *****: the setting is there, but its value cannot be read back.")
+                    } else {
+                        String::new()
+                    };
+                    (
+                        Check {
+                            command: "every line took effect".into(),
+                            ok: true,
+                            output: format!(
+                                "All {} line(s) are in the running configuration.{unread}",
+                                commands.len()
+                            ),
+                        },
+                        ran,
+                    )
+                }
+                Err(missing) => {
+                    let missing: Vec<String> = missing
+                        .iter()
+                        .map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets))
+                        .collect();
+                    (
+                        Check {
+                            command: "every line took effect".into(),
+                            ok: false,
+                            output: format!(
+                                "Not in the running configuration: {}",
+                                gate(&missing.join("; "), secrets)
+                            ),
+                        },
+                        ran,
+                    )
+                }
+            },
+        );
     }
     // The post-checks, read inside the timer, each command held to the
     // platform's list again where it was a verify command, against the
     // aliases the device holds now as well as those read for the proposal
     // and those the change created.
-    let aliases = verify::aliases(platform, before.lines().chain(after_raw.lines()).chain(commands.iter().map(String::as_str)));
-    let post = checks::read(&mut cli, &lines.checks, s.family, approved, &aliases, under_timer, &options, secrets).await;
-    let (device, address) = (change.targets[i].device.clone(), change.targets[i].address.clone());
+    let aliases = verify::aliases(
+        platform,
+        before
+            .lines()
+            .chain(after_raw.lines())
+            .chain(commands.iter().map(String::as_str)),
+    );
+    let post = checks::read(
+        &mut cli,
+        &lines.checks,
+        s.family,
+        approved,
+        &aliases,
+        under_timer,
+        &options,
+        secrets,
+    )
+    .await;
+    let (device, address) = (
+        change.targets[i].device.clone(),
+        change.targets[i].address.clone(),
+    );
     let _ = cli.take();
     let neighbours_after = if lines.neighbours.is_empty() {
         Vec::new()
     } else {
         change.targets[i].message = "Reading the devices the change reaches after it…".into();
         record(host, change);
-        read_neighbours(host, project_id, &change.id, &lines.neighbours, "neighbour_post", under_timer, &options, secrets).await
+        read_neighbours(
+            host,
+            project_id,
+            &change.id,
+            &lines.neighbours,
+            "neighbour_post",
+            under_timer,
+            &options,
+            secrets,
+        )
+        .await
     };
-    let others: Vec<checks::Checks> = lines.neighbours.iter().zip(neighbours_before.iter().zip(&neighbours_after)).map(|(n, (b, a))| checks::compare(&n.planned, &n.label, &n.address, b, a, secrets)).collect();
-    let compared = checks::combine(checks::compare(&lines.checks, &device, &address, &baseline, &post, secrets), others);
+    let others: Vec<checks::Checks> = lines
+        .neighbours
+        .iter()
+        .zip(neighbours_before.iter().zip(&neighbours_after))
+        .map(|(n, (b, a))| checks::compare(&n.planned, &n.label, &n.address, b, a, secrets))
+        .collect();
+    let compared = checks::combine(
+        checks::compare(&lines.checks, &device, &address, &baseline, &post, secrets),
+        others,
+    );
     // Each check names its device, its command and when it ran; the time
     // is Corelens's own, and the record says so. The checks and the
     // verdict are recorded before any confirm, or nothing confirms the
@@ -424,7 +787,14 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     };
     if let Some((c, at)) = &took {
         let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
-        noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
+        noted(note(
+            host,
+            change,
+            "change.check",
+            ledger::CORELENS,
+            body,
+            secrets,
+        ));
     }
     for row in &compared.rows {
         let body = json!({
@@ -442,26 +812,55 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
             "output": row.after.as_ref().map(|r| r.output.clone()).unwrap_or_default(),
             "moved": row.moved,
         });
-        noted(note(host, change, "change.check", ledger::CORELENS, body, secrets));
+        noted(note(
+            host,
+            change,
+            "change.check",
+            ledger::CORELENS,
+            body,
+            secrets,
+        ));
     }
-    let in_time = change.targets[i].confirm_by_ms.is_none_or(|by| now_ms() < by - safety::MARGIN_MS);
+    let in_time = change.targets[i]
+        .confirm_by_ms
+        .is_none_or(|by| now_ms() < by - safety::MARGIN_MS);
     let lines_ok = took.as_ref().is_none_or(|(c, _)| c.ok);
     let verdict = json!({ "seq": change.targets[i].seq, "device": device, "verdict": compared.verdict, "regressions": compared.regressions, "notCompared": compared.not_compared, "linesTookEffect": lines_ok, "beforeDeadline": in_time });
-    noted(note(host, change, "change.compared", ledger::CORELENS, verdict, secrets));
+    noted(note(
+        host,
+        change,
+        "change.compared",
+        ledger::CORELENS,
+        verdict,
+        secrets,
+    ));
     let mut verification: Vec<Check> = took.map(|(c, _)| c).into_iter().collect();
     // Each planned check as the record's list shows it: what the comparison
     // found, then the reply after the change.
     verification.extend(compared.rows.iter().map(|r| {
         let said = check_said(r);
-        let output = match r.after.as_ref().map(|a| a.output.as_str()).filter(|o| !o.trim().is_empty()) {
+        let output = match r
+            .after
+            .as_ref()
+            .map(|a| a.output.as_str())
+            .filter(|o| !o.trim().is_empty())
+        {
             Some(after) => format!("{said}\n\n{after}"),
             None => said,
         };
-        Check { command: r.command.clone(), ok: r.compared == checks::Compared::Facts && r.regressions() == 0, output }
+        Check {
+            command: r.command.clone(),
+            ok: r.compared == checks::Compared::Facts && r.regressions() == 0,
+            output,
+        }
     }));
-    let passed = lines_ok && compared.verdict == checks::Verdict::Clean && in_time && unrecorded.is_none();
+    let passed =
+        lines_ok && compared.verdict == checks::Verdict::Clean && in_time && unrecorded.is_none();
     let why = if let Some(e) = &unrecorded {
-        format!("the record of its checks could not be written ({})", gate(e, secrets))
+        format!(
+            "the record of its checks could not be written ({})",
+            gate(e, secrets)
+        )
     } else if !lines_ok {
         "a line did not take effect".to_string()
     } else if !in_time {
@@ -481,7 +880,14 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
             t.status = TargetStatus::VerifyFailed;
             t.message = format!("Held: {why}. The change is still on the device, and stays there until you approve the rollback proposed for it.");
         }
-        crate::applog::warn("change", &format!("change {} on device {}: held by its checks", change.id, i + 1));
+        crate::applog::warn(
+            "change",
+            &format!(
+                "change {} on device {}: held by its checks",
+                change.id,
+                i + 1
+            ),
+        );
         return false;
     }
     // Where the device runs a timer, it is read first: a confirm is sent
@@ -491,19 +897,33 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
     // confirmed on it.
     if change.targets[i].confirm_by_ms.is_some() {
         let status = match platform.timer_status_command() {
-            Some(command) => cli.run_within(command, allowance(safety::LIGHT_MS)).await.ok(),
+            Some(command) => cli
+                .run_within(command, allowance(safety::LIGHT_MS))
+                .await
+                .ok(),
             None => None,
         };
-        change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
+        change.targets[i]
+            .push
+            .extend(gate_exchanges(cli.take(), secrets));
         // IOS XR's trial waits in this very session, which has not left
         // configuration mode: it waits as long as its commit is still the
         // newest, which is all the list can say.
         let pending = match platform {
-            Platform::CiscoIosXr => status.as_deref().and_then(|o| platform::xr_trial_newest(&checkpoint, o)),
-            _ => status.as_deref().and_then(|o| platform::timer_pending(platform, o)),
+            Platform::CiscoIosXr => status
+                .as_deref()
+                .and_then(|o| platform::xr_trial_newest(&checkpoint, o)),
+            _ => status
+                .as_deref()
+                .and_then(|o| platform::timer_pending(platform, o)),
         };
-        let ours = status.as_deref().filter(|_| pending == Some(true)).and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &change.id));
-        let in_time = change.targets[i].confirm_by_ms.is_some_and(|by| now_ms() < by - safety::MARGIN_MS);
+        let ours = status
+            .as_deref()
+            .filter(|_| pending == Some(true))
+            .and_then(|o| platform::timer_is_ours(platform, &checkpoint, o, &change.id));
+        let in_time = change.targets[i]
+            .confirm_by_ms
+            .is_some_and(|by| now_ms() < by - safety::MARGIN_MS);
         if !(pending == Some(true) && ours == Some(true) && in_time) {
             let first = match (pending, ours) {
                 (Some(true), Some(true)) => "Not confirmed: its checks passed, but too little time was left before the device's own deadline to confirm it.",
@@ -513,7 +933,14 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
                 (None, _) => "Not confirmed: its checks passed, but the device's confirm timer could not be read before confirming, and Corelens confirms only a timer it has read waiting.",
             };
             let said = json!({ "seq": change.targets[i].seq, "ok": false, "sent": false, "pending": pending, "ours": ours, "beforeDeadline": in_time });
-            note_logged(host, change, "change.confirm", ledger::CORELENS, said, secrets);
+            note_logged(
+                host,
+                change,
+                "change.confirm",
+                ledger::CORELENS,
+                said,
+                secrets,
+            );
             return unconfirmed(host, &mut cli, change, i, &before, status, first, secrets).await;
         }
     }
@@ -522,7 +949,14 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
         Ok(_) => json!({ "seq": change.targets[i].seq, "ok": true }),
         Err(f) => json!({ "seq": change.targets[i].seq, "ok": false, "why": f.why }),
     };
-    note_logged(host, change, "change.confirm", ledger::CORELENS, said, secrets);
+    note_logged(
+        host,
+        change,
+        "change.confirm",
+        ledger::CORELENS,
+        said,
+        secrets,
+    );
     match confirmed {
         Ok(ex) => {
             let t = &mut change.targets[i];
@@ -540,13 +974,20 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
         Err(f) => {
             // What the device holds after a confirm that failed is read,
             // not assumed: its timer may have run out already.
-            change.targets[i].push.extend(gate_exchanges(f.transcript, secrets));
+            change.targets[i]
+                .push
+                .extend(gate_exchanges(f.transcript, secrets));
             let status = match platform.timer_status_command() {
                 Some(command) => cli.run(command).await.ok(),
                 None => None,
             };
-            change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
-            let first = format!("Verified, but confirming failed ({}).", gate(&f.why, secrets));
+            change.targets[i]
+                .push
+                .extend(gate_exchanges(cli.take(), secrets));
+            let first = format!(
+                "Verified, but confirming failed ({}).",
+                gate(&f.why, secrets)
+            );
             unconfirmed(host, &mut cli, change, i, &before, status, &first, secrets).await
         }
     }
@@ -555,7 +996,11 @@ pub(super) async fn run_on(host: &Host<'_>, project_id: &str, s: &mut Session<'_
 /// The time a device waiting on its confirm timer has, as its record says
 /// it: the frozen deadline by Corelens's clock.
 pub(super) fn timer_runs(t: &Target, at: i64) -> String {
-    let minutes = t.timer.as_ref().map(|x| format!("{}-minute ", x.minutes)).unwrap_or_default();
+    let minutes = t
+        .timer
+        .as_ref()
+        .map(|x| format!("{}-minute ", x.minutes))
+        .unwrap_or_default();
     if t.platform == Platform::CiscoIosXr {
         return format!(
             "Corelens leaves the session that made the commit without confirming it, and the device puts the configuration from before the commit back by itself when that session ends, or at the latest when its {minutes}timer runs out, due at {} by Corelens's clock; Corelens reads it back then. On IOS XR a commit waiting to be confirmed belongs to the session that made it, so the change cannot be kept from another.",
@@ -572,7 +1017,16 @@ pub(super) fn timer_runs(t: &Target, at: i64) -> String {
 /// clock, for a timer of `minutes`. A test can make it short.
 pub(super) fn deadline_after_ms(state: &AppState, minutes: u32) -> i64 {
     #[cfg(test)]
-    if let Some(ms) = state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).and_then(|s| s.get("testDeviceDeadlineMs").and_then(|v| v.parse::<i64>().ok())) {
+    if let Some(ms) = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| db::all_settings(&c).ok())
+        .and_then(|s| {
+            s.get("testDeviceDeadlineMs")
+                .and_then(|v| v.parse::<i64>().ok())
+        })
+    {
         return ms;
     }
     let _ = state;
@@ -585,11 +1039,24 @@ pub(super) fn deadline_after_ms(state: &AppState, minutes: u32) -> i64 {
 /// which is read back when it is due. `first` says why it was not
 /// confirmed. Only reads are sent. Whether to go on with the batch.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn unconfirmed(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, status: Option<String>, first: &str, secrets: &redact::Secrets) -> bool {
+pub(super) async fn unconfirmed(
+    host: &Host<'_>,
+    cli: &mut Cli<'_, '_>,
+    change: &mut Change,
+    i: usize,
+    before: &str,
+    status: Option<String>,
+    first: &str,
+    secrets: &redact::Secrets,
+) -> bool {
     let platform = change.targets[i].platform;
     let now = read_running_cli(cli, platform).await;
-    change.targets[i].push.extend(gate_exchanges(cli.take(), secrets));
-    let pending = status.as_deref().and_then(|o| platform::timer_pending(platform, o));
+    change.targets[i]
+        .push
+        .extend(gate_exchanges(cli.take(), secrets));
+    let pending = status
+        .as_deref()
+        .and_then(|o| platform::timer_pending(platform, o));
     let said = status_said(platform, status.as_deref(), secrets);
     let t = &mut change.targets[i];
     let hold = |t: &mut Target, middle: String| {
@@ -601,7 +1068,13 @@ pub(super) async fn unconfirmed(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: 
     let now = match now {
         Ok(n) => n,
         Err(e) => {
-            hold(t, format!("{said}; the running configuration could not be read afterwards ({}).", gate(&e, secrets)));
+            hold(
+                t,
+                format!(
+                    "{said}; the running configuration could not be read afterwards ({}).",
+                    gate(&e, secrets)
+                ),
+            );
             return false;
         }
     };
@@ -630,11 +1103,27 @@ pub(super) async fn unconfirmed(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: 
 
 /// A timer status read as the record quotes it, the device's own times
 /// included, or that it could not be read.
-pub(super) fn status_said(platform: Platform, status: Option<&str>, secrets: &redact::Secrets) -> String {
+pub(super) fn status_said(
+    platform: Platform,
+    status: Option<&str>,
+    secrets: &redact::Secrets,
+) -> String {
     match (platform.timer_status_command(), status) {
         (Some(c), Some(o)) => {
-            let lines: Vec<String> = gate(o, secrets).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).take(4).collect();
-            format!("`{c}` (times as the device gives them) reads: {}", if lines.is_empty() { "nothing".to_string() } else { lines.join("; ") })
+            let lines: Vec<String> = gate(o, secrets)
+                .lines()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|l| !l.is_empty())
+                .take(4)
+                .collect();
+            format!(
+                "`{c}` (times as the device gives them) reads: {}",
+                if lines.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    lines.join("; ")
+                }
+            )
         }
         (Some(c), None) => format!("`{c}` could not be read"),
         (None, _) => "the platform has no read for its timer".to_string(),
@@ -644,7 +1133,11 @@ pub(super) fn status_said(platform: Platform, status: Option<&str>, secrets: &re
 /// What confirmed a change whose timer stopped waiting with the change
 /// still on the device, where the status read can say: on Junos the newest
 /// commit, any administrator's, confirms a waiting `commit confirmed`.
-pub(super) fn confirmed_by(platform: Platform, status: Option<&str>, secrets: &redact::Secrets) -> Option<String> {
+pub(super) fn confirmed_by(
+    platform: Platform,
+    status: Option<&str>,
+    secrets: &redact::Secrets,
+) -> Option<String> {
     match platform {
         Platform::Junos => {
             let lower = status?.to_ascii_lowercase();
@@ -668,22 +1161,40 @@ pub(super) fn confirmed_by(platform: Platform, status: Option<&str>, secrets: &r
 /// would also undo whatever else changed on the device since it was made.
 /// The approval dialog says so before the change is approved.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change: &mut Change, i: usize, before: &str, commands: &[String], checkpoint: &mut Checkpoint, failed: platform::Failed, deadline: Option<i64>, admin: &platform::Admin, secrets: &redact::Secrets) {
+pub(super) async fn refused_line(
+    host: &Host<'_>,
+    cli: &mut Cli<'_, '_>,
+    change: &mut Change,
+    i: usize,
+    before: &str,
+    commands: &[String],
+    checkpoint: &mut Checkpoint,
+    failed: platform::Failed,
+    deadline: Option<i64>,
+    admin: &platform::Admin,
+    secrets: &redact::Secrets,
+) {
     let platform = change.targets[i].platform;
     let entered = platform::entered_before_refusal(commands, &failed.transcript);
-    change.targets[i].push.extend(gate_exchanges(failed.transcript, secrets));
+    change.targets[i]
+        .push
+        .extend(gate_exchanges(failed.transcript, secrets));
     let why = gate(&failed.why, secrets);
     // A configuration that could not be read is not known: never taken for
     // the one from before the push, so nothing is confirmed on it and
     // nothing is typed from it.
     let now = read_running_cli(cli, platform).await;
-    let mut back = now.as_ref().is_ok_and(|now| diff::line_diff(before, now).is_empty());
+    let mut back = now
+        .as_ref()
+        .is_ok_and(|now| diff::line_diff(before, now).is_empty());
     // On PAN-OS nothing was committed, but a line left in the candidate
     // would be committed by whoever commits next: whose changes are pending
     // is read again.
     let left = if platform == Platform::PanOs {
         let read = platform::panos_pending_read(cli, false).await;
-        change.targets[i].rollback.extend(gate_exchanges(cli.take(), secrets));
+        change.targets[i]
+            .rollback
+            .extend(gate_exchanges(cli.take(), secrets));
         Some(read.map(|names| names.iter().any(|n| n == &admin.name)))
     } else {
         None
@@ -691,7 +1202,11 @@ pub(super) async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change:
     // A value ASA prints as `*****` reads the same whatever it was set to:
     // a line typed before the refusal that set one may have changed it, and
     // the configuration read cannot say whether it did.
-    let hidden: Vec<&String> = if platform == Platform::CiscoAsa { entered.iter().filter(|l| sets_masked(before, l)).collect() } else { Vec::new() };
+    let hidden: Vec<&String> = if platform == Platform::CiscoAsa {
+        entered.iter().filter(|l| sets_masked(before, l)).collect()
+    } else {
+        Vec::new()
+    };
     let t = &mut change.targets[i];
     if let Some(left) = left.filter(|l| !matches!(l, Ok(false))) {
         t.status = TargetStatus::RollbackFailed;
@@ -721,9 +1236,16 @@ pub(super) async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change:
     } else if platform.reverses_lines() {
         let parsed = diff::parse(before);
         let dialect = platform.dialect();
-        let reverse = diff::reverse_in(dialect, &parsed, &diff::apply_in(dialect, &parsed, &entered));
+        let reverse = diff::reverse_in(
+            dialect,
+            &parsed,
+            &diff::apply_in(dialect, &parsed, &entered),
+        );
         let reverse = match reverse {
-            Ok(r) if r.iter().any(|l| diff::masked(l)) => Err("its reverse holds a value the device shows only as *****, which is never typed".to_string()),
+            Ok(r) if r.iter().any(|l| diff::masked(l)) => Err(
+                "its reverse holds a value the device shows only as *****, which is never typed"
+                    .to_string(),
+            ),
             r => r,
         };
         if let Err(not) = &reverse {
@@ -763,14 +1285,24 @@ pub(super) async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change:
     // back as it was, it is confirmed, which keeps nothing of the change;
     // otherwise it is left to put the configuration from before the push
     // back, and the device waits on it.
-    if let Checkpoint::Flash { revert_timer: true, .. } = checkpoint {
+    if let Checkpoint::Flash {
+        revert_timer: true, ..
+    } = checkpoint
+    {
         let t = &mut change.targets[i];
-        let confirmed = if back { platform::confirm(cli, platform, checkpoint, &change.id).await.ok() } else { None };
+        let confirmed = if back {
+            platform::confirm(cli, platform, checkpoint, &change.id)
+                .await
+                .ok()
+        } else {
+            None
+        };
         match confirmed {
             Some(ex) => t.rollback.extend(gate_exchanges(ex, secrets)),
             None => {
                 let _ = cli.take();
-                let at = deadline.unwrap_or_else(|| now_ms() + i64::from(safety::LEGACY_MINUTES) * 60_000);
+                let at = deadline
+                    .unwrap_or_else(|| now_ms() + i64::from(safety::LEGACY_MINUTES) * 60_000);
                 t.confirm_by_ms = Some(at);
                 t.status = TargetStatus::DeviceRollingBack;
                 t.message = format!("{} The revert timer this push started still runs, and puts back the configuration from before the push when it runs out; Corelens reads the device then, and nothing else reaches it until that is settled.", t.message);
@@ -787,12 +1319,30 @@ pub(super) async fn refused_line(host: &Host<'_>, cli: &mut Cli<'_, '_>, change:
 pub(super) fn sets_masked(before: &str, line: &str) -> bool {
     let typed = line.trim().strip_prefix("no ").unwrap_or(line.trim());
     let words: Vec<&str> = typed.split_whitespace().collect();
-    let secret = |w: &str| ["pre-shared-key", "key", "password", "ldap-login-password", "secret"].contains(&w.to_ascii_lowercase().as_str());
+    let secret = |w: &str| {
+        [
+            "pre-shared-key",
+            "key",
+            "password",
+            "ldap-login-password",
+            "secret",
+        ]
+        .contains(&w.to_ascii_lowercase().as_str())
+    };
     diff::masked(typed)
         || words.iter().any(|w| secret(w))
         || before.lines().any(|l| {
             let held: Vec<&str> = l.split_whitespace().collect();
-            held.iter().position(|w| w.contains(diff::ASA_MASK)).is_some_and(|at| at > 0 && words.len() >= at && words[..at].iter().zip(&held[..at]).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+            held.iter()
+                .position(|w| w.contains(diff::ASA_MASK))
+                .is_some_and(|at| {
+                    at > 0
+                        && words.len() >= at
+                        && words[..at]
+                            .iter()
+                            .zip(&held[..at])
+                            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                })
         })
 }
 
@@ -802,13 +1352,22 @@ pub(super) fn allowance(ms: i64) -> Duration {
 }
 
 /// [`read_running_cli`] within `ms`, as a read under the device's timer is.
-pub(super) async fn read_running_within(cli: &mut Cli<'_, '_>, platform: Platform, ms: i64) -> Result<String, String> {
-    let out = cli.run_within(platform.running_command(), allowance(ms)).await?;
+pub(super) async fn read_running_within(
+    cli: &mut Cli<'_, '_>,
+    platform: Platform,
+    ms: i64,
+) -> Result<String, String> {
+    let out = cli
+        .run_within(platform.running_command(), allowance(ms))
+        .await?;
     let _ = cli.take();
     Ok(out.replace("\r\n", "\n"))
 }
 
-pub(super) async fn read_running_cli(cli: &mut Cli<'_, '_>, platform: Platform) -> Result<String, String> {
+pub(super) async fn read_running_cli(
+    cli: &mut Cli<'_, '_>,
+    platform: Platform,
+) -> Result<String, String> {
     let out = cli.run(platform.running_command()).await?;
     let _ = cli.take();
     Ok(out.replace("\r\n", "\n"))
@@ -837,7 +1396,16 @@ pub(super) fn schedule_expiry_check(host: &Host<'_>, id: String, t: &mut Target,
             let _ = app.emit(EVENT, c);
         };
         let noop = |_: &super::super::Activity| {};
-        let host = Host { state: state.inner(), templates: None, ssh_port: port, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::super::Source::Operator, app: Some(app.clone()) };
+        let host = Host {
+            state: state.inner(),
+            templates: None,
+            ssh_port: port,
+            emit: &noop,
+            changes: Some(hub.inner()),
+            emit_change: &emit,
+            source: super::super::Source::Operator,
+            app: Some(app.clone()),
+        };
         read_back_when_due(&host, &id, seq, at_ms, READ_BACK_GRACE_MS).await;
     });
 }

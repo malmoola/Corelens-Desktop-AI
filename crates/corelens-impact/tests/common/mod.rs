@@ -23,7 +23,14 @@ pub const RAN_AT: i64 = 1_767_225_600_000;
 
 /// When `device`'s replies came.
 pub fn ran_at(campus: &Campus, device: &str) -> i64 {
-    RAN_AT + campus.net.devices.iter().position(|d| d.spec.name == device).unwrap() as i64 * 1000
+    RAN_AT
+        + campus
+            .net
+            .devices
+            .iter()
+            .position(|d| d.spec.name == device)
+            .unwrap() as i64
+            * 1000
 }
 
 pub fn repo() -> PathBuf {
@@ -42,9 +49,23 @@ impl Campus {
     pub fn new() -> Campus {
         let net = Network::load(repo().join("crates/corelens-sim/networks/campus")).unwrap();
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-        let catalog = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap().clone();
-        let options = RunOptions { engine: Some(Arc::new(Engine::new(repo().join("resources/templates/ntc")))), ..RunOptions::default() };
-        Campus { net, catalog, options, catalogs }
+        let catalog = catalogs
+            .iter()
+            .find(|c| c.os == "cisco_ios")
+            .unwrap()
+            .clone();
+        let options = RunOptions {
+            engine: Some(Arc::new(Engine::new(
+                repo().join("resources/templates/ntc"),
+            ))),
+            ..RunOptions::default()
+        };
+        Campus {
+            net,
+            catalog,
+            options,
+            catalogs,
+        }
     }
 
     /// Another of the simulated networks, read the same way.
@@ -82,19 +103,46 @@ impl Campus {
         let mut inputs = Vec::new();
         for (i, d) in net.devices.iter().enumerate() {
             let catalog = self.catalog_of(d.spec.platform);
-            let feeds: BTreeSet<String> = catalog.commands.iter().flat_map(|c| c.feeds.iter().cloned()).collect();
+            let feeds: BTreeSet<String> = catalog
+                .commands
+                .iter()
+                .flat_map(|c| c.feeds.iter().cloned())
+                .collect();
             let at = RAN_AT + i as i64 * 1000;
             let reply = |cmd: &str| d.replies.get(&slug(cmd)).cloned();
-            let run = device_run_from_replies(catalog, &d.spec.address, &format!("{}#", d.spec.name), reply, &self.options, at as u64);
+            let run = device_run_from_replies(
+                catalog,
+                &d.spec.address,
+                &format!("{}#", d.spec.name),
+                reply,
+                &self.options,
+                at as u64,
+            );
             let mut stored = Vec::new();
             for r in run.results.iter().filter(|r| r.outcome.status == "ok") {
-                let cite = Cite { device: d.spec.name.clone(), command: r.step.cmd.clone(), ran_at: r.outcome.finished_ms as i64 };
-                stored.extend(rows_for_step(&r.step, &rows_of(&r.step.parser, &r.outcome)).into_iter().map(|n| ((r.step.id.clone(), cite.clone()), n)));
+                let cite = Cite {
+                    device: d.spec.name.clone(),
+                    command: r.step.cmd.clone(),
+                    ran_at: r.outcome.finished_ms as i64,
+                };
+                stored.extend(
+                    rows_for_step(&r.step, &rows_of(&r.step.parser, &r.outcome))
+                        .into_iter()
+                        .map(|n| ((r.step.id.clone(), cite.clone()), n)),
+                );
             }
             across_commands(&mut stored, |s| s.0.as_str());
             let mut tables: BTreeMap<String, Vec<CitedRow>> = BTreeMap::new();
             for ((step, cite), n) in stored {
-                tables.entry(n.table).or_default().push(CitedRow { row: Row { command: step, columns: n.columns, extra: n.extra, at: None }, cite });
+                tables.entry(n.table).or_default().push(CitedRow {
+                    row: Row {
+                        command: step,
+                        columns: n.columns,
+                        extra: n.extra,
+                        at: None,
+                    },
+                    cite,
+                });
             }
             inputs.push(DeviceIn {
                 device_id: d.spec.name.clone(),
@@ -103,27 +151,73 @@ impl Campus {
                 role: run.role.clone(),
                 prompt: run.prompt.clone(),
                 version_text: run.version_text.clone(),
-                tables: tables.iter().map(|(t, rows)| (t.clone(), rows.iter().map(|r| r.row.clone()).collect())).collect(),
+                tables: tables
+                    .iter()
+                    .map(|(t, rows)| (t.clone(), rows.iter().map(|r| r.row.clone()).collect()))
+                    .collect(),
             });
-            devices.push(DeviceRows { name: d.spec.name.clone(), os: run.os.clone(), feeds: feeds.clone(), incomplete: Default::default(), tables });
+            devices.push(DeviceRows {
+                name: d.spec.name.clone(),
+                os: run.os.clone(),
+                feeds: feeds.clone(),
+                incomplete: Default::default(),
+                tables,
+            });
         }
         let graph = corelens_topology::build(&inputs);
-        let name = |id: &str| graph.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_string());
-        let kind = |k: corelens_topology::LinkKind| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        let links = graph.links.iter().map(|l| Cable { a_dev: name(&l.a.node), a_if: l.a.port.clone(), b_dev: name(&l.b.node), b_if: l.b.port.clone(), kind: kind(l.kind) }).collect();
-        (Run { id: "campus".into(), devices, links }, inputs)
+        let name = |id: &str| {
+            graph
+                .node(id)
+                .map(|n| n.name.clone())
+                .unwrap_or_else(|| id.to_string())
+        };
+        let kind = |k: corelens_topology::LinkKind| {
+            serde_json::to_value(k)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        let links = graph
+            .links
+            .iter()
+            .map(|l| Cable {
+                a_dev: name(&l.a.node),
+                a_if: l.a.port.clone(),
+                b_dev: name(&l.b.node),
+                b_if: l.b.port.clone(),
+                kind: kind(l.kind),
+            })
+            .collect();
+        (
+            Run {
+                id: "campus".into(),
+                devices,
+                links,
+            },
+            inputs,
+        )
     }
 
     /// Every fact that moved between the campus and the campus under `scenario`.
     pub fn moved(&self, scenario: &str) -> Vec<FactChange> {
         let before = self.run(&self.net);
-        let after = self.run(&self.net.with(&self.net.scenario(scenario).unwrap()).unwrap());
+        let after = self.run(
+            &self
+                .net
+                .with(&self.net.scenario(scenario).unwrap())
+                .unwrap(),
+        );
         let mut out = Vec::new();
         for b in &before.devices {
             let a = after.device(&b.name).unwrap();
             let names: BTreeSet<&String> = b.tables.keys().chain(a.tables.keys()).collect();
             for table in names {
-                let rows = |d: &DeviceRows| d.rows(table).iter().map(|r| r.row.clone()).collect::<Vec<_>>();
+                let rows = |d: &DeviceRows| {
+                    d.rows(table)
+                        .iter()
+                        .map(|r| r.row.clone())
+                        .collect::<Vec<_>>()
+                };
                 out.extend(fact_diff(&b.name, table, &rows(b), &rows(a)));
             }
         }

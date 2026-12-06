@@ -32,7 +32,10 @@ impl Ollama {
     /// same address on loopback, to suggest in its place.
     fn listening_address_instead(&self) -> Option<String> {
         let mut url = reqwest::Url::parse(self.base()).ok()?;
-        let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']');
+        let host = url
+            .host_str()?
+            .trim_start_matches('[')
+            .trim_end_matches(']');
         let loopback = match host.parse::<std::net::IpAddr>().ok()? {
             std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1",
             std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]",
@@ -74,7 +77,9 @@ impl Provider for Ollama {
                 }
                 Message::Tools { results } => {
                     for r in results {
-                        messages.push(json!({ "role": "tool", "content": r.content, "tool_name": r.name }));
+                        messages.push(
+                            json!({ "role": "tool", "content": r.content, "tool_name": r.name }),
+                        );
                     }
                 }
             }
@@ -103,8 +108,14 @@ impl Provider for Ollama {
             return ProviderError::NoTools(format!("The Ollama model {} cannot call tools, which the chat needs to read your project. Pull a model that can — {TOOL_MODELS} — and choose it in Settings → AI.", self.model));
         }
         match status {
-            404 => ProviderError::ModelNotFound(format!("{} is not on this Ollama ({message}). Run `ollama pull {}` first.", self.model, self.model)),
-            429 => ProviderError::RateLimited { retry_after: None, message },
+            404 => ProviderError::ModelNotFound(format!(
+                "{} is not on this Ollama ({message}). Run `ollama pull {}` first.",
+                self.model, self.model
+            )),
+            429 => ProviderError::RateLimited {
+                retry_after: None,
+                message,
+            },
             500..=599 => ProviderError::Overloaded(message),
             _ => ProviderError::Other(format!("Ollama answered {status}: {message}")),
         }
@@ -139,22 +150,38 @@ impl StreamParser for Parser {
                 self.failed = Some(ProviderError::Other(redact::shapes_only(e)));
                 continue;
             }
-            if let Some(t) = line["message"]["content"].as_str().filter(|t| !t.is_empty()) {
+            if let Some(t) = line["message"]["content"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+            {
                 self.text.push_str(t);
                 out.push(Delta::Text(t.to_string()));
             }
-            for tc in line["message"]["tool_calls"].as_array().into_iter().flatten() {
+            for tc in line["message"]["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
                 let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
                 out.push(Delta::CallStarted(name.clone()));
                 let arguments = match &tc["function"]["arguments"] {
-                    Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({ "__invalid_json": true })),
+                    Value::String(s) => serde_json::from_str(s)
+                        .unwrap_or_else(|_| json!({ "__invalid_json": true })),
                     v => v.clone(),
                 };
                 let id = format!("call_{}", self.calls.len());
-                self.calls.push(ToolCall { id, name, arguments });
+                self.calls.push(ToolCall {
+                    id,
+                    name,
+                    arguments,
+                });
             }
             if line["done"] == true {
-                self.usage = Usage { input_tokens: line["prompt_eval_count"].as_u64().unwrap_or(0), output_tokens: line["eval_count"].as_u64().unwrap_or(0), ..Default::default() };
+                self.usage = Usage {
+                    input_tokens: line["prompt_eval_count"].as_u64().unwrap_or(0),
+                    output_tokens: line["eval_count"].as_u64().unwrap_or(0),
+                    ..Default::default()
+                };
                 self.done_reason = line["done_reason"].as_str().map(str::to_string);
             }
         }
@@ -170,18 +197,41 @@ impl StreamParser for Parser {
             _ if !self.calls.is_empty() => Stop::ToolUse,
             _ => Stop::EndTurn,
         };
-        Ok(TurnResult { text: self.text, calls: self.calls, native: None, usage: self.usage, stop })
+        Ok(TurnResult {
+            text: self.text,
+            calls: self.calls,
+            native: None,
+            usage: self.usage,
+            stop,
+        })
     }
 }
 
 /// The model names `/api/tags` lists.
 pub fn models_from(v: &Value) -> Vec<(String, String)> {
-    v["models"].as_array().map(|a| a.iter().filter_map(|m| Some((m["name"].as_str()?.to_string(), m["details"]["parameter_size"].as_str().unwrap_or("").to_string()))).collect()).unwrap_or_default()
+    v["models"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    Some((
+                        m["name"].as_str()?.to_string(),
+                        m["details"]["parameter_size"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `/api/show` says the model calls tools.
 pub fn calls_tools(show: &Value) -> Option<bool> {
-    show["capabilities"].as_array().map(|c| c.iter().any(|x| x == "tools"))
+    show["capabilities"]
+        .as_array()
+        .map(|c| c.iter().any(|x| x == "tools"))
 }
 
 #[cfg(test)]
@@ -190,22 +240,51 @@ mod tests {
 
     #[test]
     fn a_request_is_the_documented_shape() {
-        let p = Ollama { model: "qwen3".into(), base: "http://localhost:11434/".into() };
+        let p = Ollama {
+            model: "qwen3".into(),
+            base: "http://localhost:11434/".into(),
+        };
         let turn = Turn {
             system: "sys".into(),
             messages: vec![
                 Message::User { text: "hi".into() },
-                Message::Assistant { text: String::new(), calls: vec![ToolCall { id: "call_0".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }], native: None, provider: "ollama".into() },
-                Message::Tools { results: vec![ToolResult { id: "call_0".into(), name: "get_device".into(), content: "ok".into(), is_error: false }] },
+                Message::Assistant {
+                    text: String::new(),
+                    calls: vec![ToolCall {
+                        id: "call_0".into(),
+                        name: "get_device".into(),
+                        arguments: json!({ "target": "SW1" }),
+                    }],
+                    native: None,
+                    provider: "ollama".into(),
+                },
+                Message::Tools {
+                    results: vec![ToolResult {
+                        id: "call_0".into(),
+                        name: "get_device".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    }],
+                },
             ],
-            tools: vec![ToolDef { name: "get_device".into(), description: "d".into(), schema: json!({ "type": "object" }) }],
+            tools: vec![ToolDef {
+                name: "get_device".into(),
+                description: "d".into(),
+                schema: json!({ "type": "object" }),
+            }],
             max_tokens: 4000,
         };
         let r = p.request(&turn);
         assert_eq!(r.url, "http://localhost:11434/api/chat");
         assert!(r.headers.is_empty());
-        assert_eq!(r.body["messages"][2]["tool_calls"][0]["function"]["arguments"]["target"], "SW1");
-        assert_eq!(r.body["messages"][3], json!({ "role": "tool", "content": "ok", "tool_name": "get_device" }));
+        assert_eq!(
+            r.body["messages"][2]["tool_calls"][0]["function"]["arguments"]["target"],
+            "SW1"
+        );
+        assert_eq!(
+            r.body["messages"][3],
+            json!({ "role": "tool", "content": "ok", "tool_name": "get_device" })
+        );
     }
 
     #[test]
@@ -219,7 +298,14 @@ mod tests {
         assert_eq!(r.text, "Let me check.");
         assert_eq!(r.calls[0].arguments["target"], "SW1");
         assert_eq!(r.stop, Stop::ToolUse);
-        assert_eq!(r.usage, Usage { input_tokens: 169, output_tokens: 15, ..Default::default() });
+        assert_eq!(
+            r.usage,
+            Usage {
+                input_tokens: 169,
+                output_tokens: 15,
+                ..Default::default()
+            }
+        );
     }
 
     /// `0.0.0.0` is where an Ollama started with `OLLAMA_HOST=0.0.0.0`
@@ -227,21 +313,64 @@ mod tests {
     /// refuses to connect to it, so the failure says what to use instead.
     #[test]
     fn an_address_ollama_listens_on_is_said_to_be_one_to_listen_on_only() {
-        for (base, instead) in [("http://0.0.0.0:11434", "http://127.0.0.1:11434"), ("http://[::]:11434/", "http://[::1]:11434")] {
-            let p = Ollama { model: "llama2".into(), base: base.into() };
-            let said = p.unreachable("The requested address is not valid in its context.").to_string();
-            assert!(said.contains("Ollama is not answering") && said.contains(&format!("use {instead}")), "{said}");
+        for (base, instead) in [
+            ("http://0.0.0.0:11434", "http://127.0.0.1:11434"),
+            ("http://[::]:11434/", "http://[::1]:11434"),
+        ] {
+            let p = Ollama {
+                model: "llama2".into(),
+                base: base.into(),
+            };
+            let said = p
+                .unreachable("The requested address is not valid in its context.")
+                .to_string();
+            assert!(
+                said.contains("Ollama is not answering")
+                    && said.contains(&format!("use {instead}")),
+                "{said}"
+            );
         }
     }
 
     #[test]
     fn a_model_without_tools_and_one_not_pulled_are_said_plainly() {
-        let p = Ollama { model: "llama2".into(), base: DEFAULT_BASE.into() };
-        assert!(p.error(400, None, r#"{"error":"registry.ollama.ai/library/llama2:latest does not support tools"}"#).to_string().contains("cannot call tools"));
-        assert!(p.error(404, None, r#"{"error":"model \"llama2\" not found, try pulling it first"}"#).to_string().contains("ollama pull llama2"));
-        assert!(p.unreachable("connection refused").to_string().contains("Ollama is not answering"));
-        assert!(!p.unreachable("connection refused").to_string().contains("listens on"), "an address to reach is not questioned");
-        assert_eq!(calls_tools(&json!({ "capabilities": ["completion", "tools"] })), Some(true));
-        assert_eq!(calls_tools(&json!({ "capabilities": ["completion"] })), Some(false));
+        let p = Ollama {
+            model: "llama2".into(),
+            base: DEFAULT_BASE.into(),
+        };
+        assert!(p
+            .error(
+                400,
+                None,
+                r#"{"error":"registry.ollama.ai/library/llama2:latest does not support tools"}"#
+            )
+            .to_string()
+            .contains("cannot call tools"));
+        assert!(p
+            .error(
+                404,
+                None,
+                r#"{"error":"model \"llama2\" not found, try pulling it first"}"#
+            )
+            .to_string()
+            .contains("ollama pull llama2"));
+        assert!(p
+            .unreachable("connection refused")
+            .to_string()
+            .contains("Ollama is not answering"));
+        assert!(
+            !p.unreachable("connection refused")
+                .to_string()
+                .contains("listens on"),
+            "an address to reach is not questioned"
+        );
+        assert_eq!(
+            calls_tools(&json!({ "capabilities": ["completion", "tools"] })),
+            Some(true)
+        );
+        assert_eq!(
+            calls_tools(&json!({ "capabilities": ["completion"] })),
+            Some(false)
+        );
     }
 }

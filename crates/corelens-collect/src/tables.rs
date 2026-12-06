@@ -22,133 +22,932 @@ pub struct Normalised {
 fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
     match table {
         "device" => &[
-            ("hostname", &["hostname", "host_name", "name", "sysname", "system_name", "device_name", "host"]),
+            (
+                "hostname",
+                &[
+                    "hostname",
+                    "host_name",
+                    "name",
+                    "sysname",
+                    "system_name",
+                    "device_name",
+                    "host",
+                ],
+            ),
             ("vendor", &["vendor", "manufacturer"]),
-            ("os_version", &["version", "software_version", "sw_version", "os_version", "os", "software", "nxos_ver_str", "kickstart_ver_str", "kickstart", "product_version", "sys_ver_str", "release", "junos_version"]),
-            ("model", &["model", "hardware", "hardware_model", "platform", "chassis", "product_name", "product", "chassis_id", "pid", "device_model", "board_type", "sc_model", "device_type", "product_model", "hardware_model"]),
-            ("serial", &["serial", "serial_number", "serialnum", "sn", "chassis_sn", "proc_board_id", "serial_no", "chassis_serial", "system_serial"]),
+            (
+                "os_version",
+                &[
+                    "version",
+                    "software_version",
+                    "sw_version",
+                    "os_version",
+                    "os",
+                    "software",
+                    "nxos_ver_str",
+                    "kickstart_ver_str",
+                    "kickstart",
+                    "product_version",
+                    "sys_ver_str",
+                    "release",
+                    "junos_version",
+                ],
+            ),
+            (
+                "model",
+                &[
+                    "model",
+                    "hardware",
+                    "hardware_model",
+                    "platform",
+                    "chassis",
+                    "product_name",
+                    "product",
+                    "chassis_id",
+                    "pid",
+                    "device_model",
+                    "board_type",
+                    "sc_model",
+                    "device_type",
+                    "product_model",
+                    "hardware_model",
+                ],
+            ),
+            (
+                "serial",
+                &[
+                    "serial",
+                    "serial_number",
+                    "serialnum",
+                    "sn",
+                    "chassis_sn",
+                    "proc_board_id",
+                    "serial_no",
+                    "chassis_serial",
+                    "system_serial",
+                ],
+            ),
             ("mgmt_ip", &["mgmt_ip", "management_ip", "ip_address", "ip"]),
             ("uptime", &["uptime", "up_time", "kern_uptm_days"]),
-            ("base_mac", &["mac", "mac_address", "base_mac", "system_mac", "chassis_mac", "hw_mac_addr_start"]),
+            (
+                "base_mac",
+                &[
+                    "mac",
+                    "mac_address",
+                    "base_mac",
+                    "system_mac",
+                    "chassis_mac",
+                    "hw_mac_addr_start",
+                ],
+            ),
         ],
         "interface" => &[
-            ("name", &["interface", "intf", "port", "name", "interface_name", "local_interface", "intf_name", "phys_intf", "ifname"]),
-            ("admin", &["admin_state", "admin_status", "link_status", "status", "admin"]),
-            ("oper", &["oper_status", "protocol", "line_protocol", "link", "link_state", "linkstate", "oper", "state", "operational"]),
+            (
+                "name",
+                &[
+                    "interface",
+                    "intf",
+                    "port",
+                    "name",
+                    "interface_name",
+                    "local_interface",
+                    "intf_name",
+                    "phys_intf",
+                    "ifname",
+                ],
+            ),
+            (
+                "admin",
+                &[
+                    "admin_state",
+                    "admin_status",
+                    "link_status",
+                    "status",
+                    "admin",
+                ],
+            ),
+            (
+                "oper",
+                &[
+                    "oper_status",
+                    "protocol",
+                    "line_protocol",
+                    "link",
+                    "link_state",
+                    "linkstate",
+                    "oper",
+                    "state",
+                    "operational",
+                ],
+            ),
             ("speed", &["speed", "bandwidth", "eth_speed", "eth_bw"]),
             ("duplex", &["duplex", "eth_duplex"]),
-            ("mac", &["mac", "mac_address", "address", "hardware_address", "bia", "eth_hw_addr", "physical_address", "macaddress", "current_physical_address"]),
-            ("descr", &["description", "descr", "desc", "name_alias", "alias", "interface_description"]),
+            (
+                "mac",
+                &[
+                    "mac",
+                    "mac_address",
+                    "address",
+                    "hardware_address",
+                    "bia",
+                    "eth_hw_addr",
+                    "physical_address",
+                    "macaddress",
+                    "current_physical_address",
+                ],
+            ),
+            (
+                "descr",
+                &[
+                    "description",
+                    "descr",
+                    "desc",
+                    "name_alias",
+                    "alias",
+                    "interface_description",
+                ],
+            ),
             ("mtu", &["mtu", "eth_mtu"]),
-            ("vlan", &["vlan", "vlan_id", "access_vlan", "native_vlan", "vlan_tag"]),
-            ("mode", &["mode", "switchport_mode", "interface_mode", "admin_mode", "operational_mode", "switchport", "type"]),
-            ("lag_parent", &["lag", "port_channel", "channel_group", "bundle", "aggregate", "member_of", "lag_parent"]),
+            (
+                "vlan",
+                &["vlan", "vlan_id", "access_vlan", "native_vlan", "vlan_tag"],
+            ),
+            (
+                "mode",
+                &[
+                    "mode",
+                    "switchport_mode",
+                    "interface_mode",
+                    "admin_mode",
+                    "operational_mode",
+                    "switchport",
+                    "type",
+                ],
+            ),
+            (
+                "lag_parent",
+                &[
+                    "lag",
+                    "port_channel",
+                    "channel_group",
+                    "bundle",
+                    "aggregate",
+                    "member_of",
+                    "lag_parent",
+                ],
+            ),
         ],
         "ip_address" => &[
-            ("interface", &["interface", "intf", "name", "port", "intf_name", "ifname", "vlan_name", "interface_alias"]),
-            ("ip", &["ip", "ip_address", "ipaddr", "address", "ipv4", "primary_ip", "ip_addr", "prefix", "ip_address_prefix", "ipv6_address", "ipaddress", "ipv4_address"]),
-            ("prefixlen", &["prefix_length", "prefixlen", "mask", "netmask", "subnet", "masklen", "prefix_len", "ipv4_netmask"]),
-            ("vrf", &["vrf", "vrf_name", "routing_instance", "instance", "vpn_instance", "vrf_name_out", "vpn"]),
+            (
+                "interface",
+                &[
+                    "interface",
+                    "intf",
+                    "name",
+                    "port",
+                    "intf_name",
+                    "ifname",
+                    "vlan_name",
+                    "interface_alias",
+                ],
+            ),
+            (
+                "ip",
+                &[
+                    "ip",
+                    "ip_address",
+                    "ipaddr",
+                    "address",
+                    "ipv4",
+                    "primary_ip",
+                    "ip_addr",
+                    "prefix",
+                    "ip_address_prefix",
+                    "ipv6_address",
+                    "ipaddress",
+                    "ipv4_address",
+                ],
+            ),
+            (
+                "prefixlen",
+                &[
+                    "prefix_length",
+                    "prefixlen",
+                    "mask",
+                    "netmask",
+                    "subnet",
+                    "masklen",
+                    "prefix_len",
+                    "ipv4_netmask",
+                ],
+            ),
+            (
+                "vrf",
+                &[
+                    "vrf",
+                    "vrf_name",
+                    "routing_instance",
+                    "instance",
+                    "vpn_instance",
+                    "vrf_name_out",
+                    "vpn",
+                ],
+            ),
             ("kind", &["kind", "type", "address_type"]),
         ],
         "neighbor" => &[
-            ("local_if", &["local_interface", "local_port", "local_intf", "intf_id", "interface", "port", "intf", "local_port_id", "local_intf_name", "l_port_id", "port_id_local", "lldp_local_port_id", "lldp_local_interface"]),
-            ("rem_sysname", &["neighbor", "neighbor_name", "device_id", "system_name", "neighbor_sysname", "chassis_id_name", "hostname", "remote_system_name", "destination_host", "sys_name", "neighbor_hostname", "remote_device", "lldp_remote_system_name", "name"]),
-            ("rem_chassis_id", &["chassis_id", "neighbor_chassis_id", "remote_chassis_id", "device_mac", "chassis", "remote_chassis", "lldp_remote_chassis_id"]),
-            ("rem_port_id", &["neighbor_interface", "neighbor_port_id", "remote_port", "port_id", "neighbor_port", "remote_interface", "remote_port_id", "neighbor_portid", "remote_intf", "lldp_remote_port_id", "port"]),
-            ("rem_port_descr", &["neighbor_port_description", "neighbor_interface_description", "port_description", "remote_port_description", "port_desc", "remote_port_desc", "lldp_remote_port_description"]),
-            ("rem_mgmt_ip", &["management_ip", "mgmt_address", "neighbor_ip", "mgmt_ip", "management_address", "ip_address", "remote_ip", "mgmt_addr", "v4mgmtaddr", "lldp_remote_management_address", "address", "ip", "v4addr"]),
-            ("rem_platform", &["platform", "neighbor_platform", "system_description", "remote_platform", "model", "hardware", "sys_desc", "system_desc", "neighbor_model", "lldp_remote_system_description", "neighbor_description"]),
-            ("rem_caps", &["capabilities", "neighbor_capabilities", "capability", "system_capabilities", "sys_capability", "capabilities_supported"]),
+            (
+                "local_if",
+                &[
+                    "local_interface",
+                    "local_port",
+                    "local_intf",
+                    "intf_id",
+                    "interface",
+                    "port",
+                    "intf",
+                    "local_port_id",
+                    "local_intf_name",
+                    "l_port_id",
+                    "port_id_local",
+                    "lldp_local_port_id",
+                    "lldp_local_interface",
+                ],
+            ),
+            (
+                "rem_sysname",
+                &[
+                    "neighbor",
+                    "neighbor_name",
+                    "device_id",
+                    "system_name",
+                    "neighbor_sysname",
+                    "chassis_id_name",
+                    "hostname",
+                    "remote_system_name",
+                    "destination_host",
+                    "sys_name",
+                    "neighbor_hostname",
+                    "remote_device",
+                    "lldp_remote_system_name",
+                    "name",
+                ],
+            ),
+            (
+                "rem_chassis_id",
+                &[
+                    "chassis_id",
+                    "neighbor_chassis_id",
+                    "remote_chassis_id",
+                    "device_mac",
+                    "chassis",
+                    "remote_chassis",
+                    "lldp_remote_chassis_id",
+                ],
+            ),
+            (
+                "rem_port_id",
+                &[
+                    "neighbor_interface",
+                    "neighbor_port_id",
+                    "remote_port",
+                    "port_id",
+                    "neighbor_port",
+                    "remote_interface",
+                    "remote_port_id",
+                    "neighbor_portid",
+                    "remote_intf",
+                    "lldp_remote_port_id",
+                    "port",
+                ],
+            ),
+            (
+                "rem_port_descr",
+                &[
+                    "neighbor_port_description",
+                    "neighbor_interface_description",
+                    "port_description",
+                    "remote_port_description",
+                    "port_desc",
+                    "remote_port_desc",
+                    "lldp_remote_port_description",
+                ],
+            ),
+            (
+                "rem_mgmt_ip",
+                &[
+                    "management_ip",
+                    "mgmt_address",
+                    "neighbor_ip",
+                    "mgmt_ip",
+                    "management_address",
+                    "ip_address",
+                    "remote_ip",
+                    "mgmt_addr",
+                    "v4mgmtaddr",
+                    "lldp_remote_management_address",
+                    "address",
+                    "ip",
+                    "v4addr",
+                ],
+            ),
+            (
+                "rem_platform",
+                &[
+                    "platform",
+                    "neighbor_platform",
+                    "system_description",
+                    "remote_platform",
+                    "model",
+                    "hardware",
+                    "sys_desc",
+                    "system_desc",
+                    "neighbor_model",
+                    "lldp_remote_system_description",
+                    "neighbor_description",
+                ],
+            ),
+            (
+                "rem_caps",
+                &[
+                    "capabilities",
+                    "neighbor_capabilities",
+                    "capability",
+                    "system_capabilities",
+                    "sys_capability",
+                    "capabilities_supported",
+                ],
+            ),
             ("proto", &["proto", "protocol"]),
         ],
         "mac_table" => &[
-            ("vlan", &["vlan", "vlan_id", "vlanid", "vlan_name", "disp_vlan"]),
-            ("mac", &["mac", "mac_address", "destination_address", "mac_addr", "address", "macaddr", "disp_mac_addr"]),
-            ("interface", &["interface", "destination_port", "ports", "port", "interfaces", "intf", "port_name", "ifname", "dev", "disp_port"]),
-            ("type", &["type", "entry_type", "mac_type", "kind", "state", "disp_type"]),
+            (
+                "vlan",
+                &["vlan", "vlan_id", "vlanid", "vlan_name", "disp_vlan"],
+            ),
+            (
+                "mac",
+                &[
+                    "mac",
+                    "mac_address",
+                    "destination_address",
+                    "mac_addr",
+                    "address",
+                    "macaddr",
+                    "disp_mac_addr",
+                ],
+            ),
+            (
+                "interface",
+                &[
+                    "interface",
+                    "destination_port",
+                    "ports",
+                    "port",
+                    "interfaces",
+                    "intf",
+                    "port_name",
+                    "ifname",
+                    "dev",
+                    "disp_port",
+                ],
+            ),
+            (
+                "type",
+                &[
+                    "type",
+                    "entry_type",
+                    "mac_type",
+                    "kind",
+                    "state",
+                    "disp_type",
+                ],
+            ),
             ("age", &["age", "aging", "disp_age"]),
         ],
         "arp" => &[
-            ("ip", &["ip", "ip_address", "address", "ipaddr", "ip_addr", "ip_addr_out", "dst", "destination", "neighbor", "ipaddress"]),
-            ("mac", &["mac", "mac_address", "hardware_addr", "hw_address", "mac_addr", "hardware_address", "lladdr", "link_layer_address"]),
-            ("interface", &["interface", "intf", "port", "intf_out", "port_id", "dev", "vmknic", "interface_alias", "name"]),
+            (
+                "ip",
+                &[
+                    "ip",
+                    "ip_address",
+                    "address",
+                    "ipaddr",
+                    "ip_addr",
+                    "ip_addr_out",
+                    "dst",
+                    "destination",
+                    "neighbor",
+                    "ipaddress",
+                ],
+            ),
+            (
+                "mac",
+                &[
+                    "mac",
+                    "mac_address",
+                    "hardware_addr",
+                    "hw_address",
+                    "mac_addr",
+                    "hardware_address",
+                    "lladdr",
+                    "link_layer_address",
+                ],
+            ),
+            (
+                "interface",
+                &[
+                    "interface",
+                    "intf",
+                    "port",
+                    "intf_out",
+                    "port_id",
+                    "dev",
+                    "vmknic",
+                    "interface_alias",
+                    "name",
+                ],
+            ),
             ("age", &["age", "age_min", "age_sec", "time_stamp"]),
             ("vrf", &["vrf", "vrf_name", "vrf_name_out", "vr", "vpn"]),
         ],
         "vlan" => &[
-            ("vlan_id", &["vlan_id", "vlan", "id", "vlanid", "vlanshowbr_vlanid"]),
+            (
+                "vlan_id",
+                &["vlan_id", "vlan", "id", "vlanid", "vlanshowbr_vlanid"],
+            ),
             ("name", &["name", "vlan_name", "vlanshowbr_vlanname"]),
             ("state", &["status", "state", "vlanshowbr_vlanstate"]),
-            ("ports", &["interfaces", "ports", "member_ports", "port", "untagged", "tagged", "vlanshowplist_ifidx"]),
+            (
+                "ports",
+                &[
+                    "interfaces",
+                    "ports",
+                    "member_ports",
+                    "port",
+                    "untagged",
+                    "tagged",
+                    "vlanshowplist_ifidx",
+                ],
+            ),
         ],
         "lag" => &[
-            ("name", &["bundle_name", "bundle_iface", "group", "po_name", "name", "aggregate", "lag", "lag_name", "lagnameshort", "port_channel", "po", "trunk", "trunk_group", "interface", "aggregate_name", "port_channel_name", "config_master"]),
-            ("proto", &["protocol", "bundle_protocol", "mode", "proto", "type", "lagtype"]),
-            ("members", &["member_interface", "member_intf", "interfaces", "members", "member", "ports", "port", "member_interfaces", "member_ports", "local_port", "portlist", "agg_mbr"]),
-            ("state", &["bundle_status", "status", "state", "flags", "member_status"]),
+            (
+                "name",
+                &[
+                    "bundle_name",
+                    "bundle_iface",
+                    "group",
+                    "po_name",
+                    "name",
+                    "aggregate",
+                    "lag",
+                    "lag_name",
+                    "lagnameshort",
+                    "port_channel",
+                    "po",
+                    "trunk",
+                    "trunk_group",
+                    "interface",
+                    "aggregate_name",
+                    "port_channel_name",
+                    "config_master",
+                ],
+            ),
+            (
+                "proto",
+                &[
+                    "protocol",
+                    "bundle_protocol",
+                    "mode",
+                    "proto",
+                    "type",
+                    "lagtype",
+                ],
+            ),
+            (
+                "members",
+                &[
+                    "member_interface",
+                    "member_intf",
+                    "interfaces",
+                    "members",
+                    "member",
+                    "ports",
+                    "port",
+                    "member_interfaces",
+                    "member_ports",
+                    "local_port",
+                    "portlist",
+                    "agg_mbr",
+                ],
+            ),
+            (
+                "state",
+                &["bundle_status", "status", "state", "flags", "member_status"],
+            ),
         ],
         "stp" => &[
-            ("instance", &["vlan_id", "vlan", "instance", "mst_id", "msti"]),
-            ("root_bridge", &["root_mac", "root_bridge_mac", "root_id", "root_bridge", "root_address", "rootbridgeid"]),
+            (
+                "instance",
+                &["vlan_id", "vlan", "instance", "mst_id", "msti"],
+            ),
+            (
+                "root_bridge",
+                &[
+                    "root_mac",
+                    "root_bridge_mac",
+                    "root_id",
+                    "root_bridge",
+                    "root_address",
+                    "rootbridgeid",
+                ],
+            ),
             ("root_port", &["root_port", "rootport"]),
-            ("bridge_prio", &["bridge_priority", "priority", "root_priority", "bridge_prio", "priorityhex"]),
+            (
+                "bridge_prio",
+                &[
+                    "bridge_priority",
+                    "priority",
+                    "root_priority",
+                    "bridge_prio",
+                    "priorityhex",
+                ],
+            ),
             ("interface", &["interface", "port", "intf"]),
             ("role", &["role", "port_role"]),
             ("state", &["status", "state", "port_state"]),
             ("cost", &["cost", "path_cost"]),
         ],
         "vrf" => &[
-            ("name", &["name", "vrf", "vrf_name", "routing_instance", "instance", "vpn_instance", "vrf_name_out"]),
+            (
+                "name",
+                &[
+                    "name",
+                    "vrf",
+                    "vrf_name",
+                    "routing_instance",
+                    "instance",
+                    "vpn_instance",
+                    "vrf_name_out",
+                ],
+            ),
             ("rd", &["rd", "default_rd", "route_distinguisher", "vrf_rd"]),
             ("interfaces", &["interfaces", "interface", "intf", "ifaces"]),
             ("rt_import", &["import_rt", "rt_import", "import_targets"]),
             ("rt_export", &["export_rt", "rt_export", "export_targets"]),
         ],
         "route" => &[
-            ("vrf", &["vrf", "vrf_name", "routing_instance", "table", "vrf_name_out", "table_name", "vr", "virtual_router"]),
-            ("prefix", &["network", "prefix", "destination", "dest", "route", "network_prefix", "ipprefix", "ip_prefix", "ip_address", "dst", "destination_prefix", "ip_mask", "rt_destination"]),
-            ("mask", &["mask", "prefixlen", "prefix_length", "netmask", "subnet", "masklen", "prefix_len"]),
-            ("proto", &["protocol", "type", "source_proto", "route_source", "source", "clientname", "route_type", "status", "protocol_name", "code"]),
-            ("ad", &["distance", "admin_distance", "ad", "preference", "pref"]),
+            (
+                "vrf",
+                &[
+                    "vrf",
+                    "vrf_name",
+                    "routing_instance",
+                    "table",
+                    "vrf_name_out",
+                    "table_name",
+                    "vr",
+                    "virtual_router",
+                ],
+            ),
+            (
+                "prefix",
+                &[
+                    "network",
+                    "prefix",
+                    "destination",
+                    "dest",
+                    "route",
+                    "network_prefix",
+                    "ipprefix",
+                    "ip_prefix",
+                    "ip_address",
+                    "dst",
+                    "destination_prefix",
+                    "ip_mask",
+                    "rt_destination",
+                ],
+            ),
+            (
+                "mask",
+                &[
+                    "mask",
+                    "prefixlen",
+                    "prefix_length",
+                    "netmask",
+                    "subnet",
+                    "masklen",
+                    "prefix_len",
+                ],
+            ),
+            (
+                "proto",
+                &[
+                    "protocol",
+                    "type",
+                    "source_proto",
+                    "route_source",
+                    "source",
+                    "clientname",
+                    "route_type",
+                    "status",
+                    "protocol_name",
+                    "code",
+                ],
+            ),
+            (
+                "ad",
+                &["distance", "admin_distance", "ad", "preference", "pref"],
+            ),
             ("metric", &["metric", "cost", "route_metric"]),
-            ("next_hop", &["nexthop_ip", "next_hop", "nexthop", "gateway", "via", "next_hop_ip", "nh", "ipnexthop", "gw", "nexthopip", "nh_to", "nexthop_addr"]),
-            ("interface", &["nexthop_if", "interface", "outgoing_interface", "nexthop_interface", "out_interface", "exit_interface", "next_hop_interface", "ifname", "intf", "dev", "nexthopif", "vlan_name", "interface_alias", "nh_via"]),
+            (
+                "next_hop",
+                &[
+                    "nexthop_ip",
+                    "next_hop",
+                    "nexthop",
+                    "gateway",
+                    "via",
+                    "next_hop_ip",
+                    "nh",
+                    "ipnexthop",
+                    "gw",
+                    "nexthopip",
+                    "nh_to",
+                    "nexthop_addr",
+                ],
+            ),
+            (
+                "interface",
+                &[
+                    "nexthop_if",
+                    "interface",
+                    "outgoing_interface",
+                    "nexthop_interface",
+                    "out_interface",
+                    "exit_interface",
+                    "next_hop_interface",
+                    "ifname",
+                    "intf",
+                    "dev",
+                    "nexthopif",
+                    "vlan_name",
+                    "interface_alias",
+                    "nh_via",
+                ],
+            ),
             ("age", &["uptime", "age", "time"]),
         ],
         // The forwarding table — the RIB's columns, a label, and the
         // adjacency kind (`attached`, `receive`, `drop`; Junos's `ucst`,
         // `locl`, `rjct`), which `fib_fixups` turns into a protocol or Null0.
         "fib" => &[
-            ("vrf", &["vrf", "vrf_name", "routing_instance", "table", "vrf_name_out", "table_name", "vr", "virtual_router", "tab"]),
-            ("prefix", &["network", "prefix", "destination", "dest", "route", "network_prefix", "ipprefix", "ip_prefix", "ip_address", "dst", "destination_prefix", "ip_mask", "rt_destination"]),
-            ("mask", &["mask", "prefixlen", "prefix_length", "netmask", "subnet", "masklen", "prefix_len"]),
-            ("proto", &["protocol", "proto", "source_proto", "route_source", "source", "protocol_name"]),
-            ("ad", &["distance", "admin_distance", "ad", "preference", "pref"]),
+            (
+                "vrf",
+                &[
+                    "vrf",
+                    "vrf_name",
+                    "routing_instance",
+                    "table",
+                    "vrf_name_out",
+                    "table_name",
+                    "vr",
+                    "virtual_router",
+                    "tab",
+                ],
+            ),
+            (
+                "prefix",
+                &[
+                    "network",
+                    "prefix",
+                    "destination",
+                    "dest",
+                    "route",
+                    "network_prefix",
+                    "ipprefix",
+                    "ip_prefix",
+                    "ip_address",
+                    "dst",
+                    "destination_prefix",
+                    "ip_mask",
+                    "rt_destination",
+                ],
+            ),
+            (
+                "mask",
+                &[
+                    "mask",
+                    "prefixlen",
+                    "prefix_length",
+                    "netmask",
+                    "subnet",
+                    "masklen",
+                    "prefix_len",
+                ],
+            ),
+            (
+                "proto",
+                &[
+                    "protocol",
+                    "proto",
+                    "source_proto",
+                    "route_source",
+                    "source",
+                    "protocol_name",
+                ],
+            ),
+            (
+                "ad",
+                &["distance", "admin_distance", "ad", "preference", "pref"],
+            ),
             ("metric", &["metric", "cost", "route_metric"]),
-            ("next_hop", &["nexthop_ip", "next_hop", "nexthop", "gateway", "via", "next_hop_ip", "nh", "ipnexthop", "gw", "nexthopip", "nh_to", "nexthop_addr", "gwy"]),
-            ("interface", &["nexthop_if", "interface", "outgoing_interface", "nexthop_interface", "out_interface", "exit_interface", "next_hop_interface", "ifname", "intf", "dev", "nexthopif", "vlan_name", "interface_alias", "nh_via"]),
-            ("label", &["label", "labels", "out_label", "outgoing_label", "local_label", "mpls_label"]),
-            ("adjacency", &["adjacency", "adj", "rewrite", "nh_type", "nh_nh_type", "nexthop_type", "destination_type", "flags"]),
+            (
+                "next_hop",
+                &[
+                    "nexthop_ip",
+                    "next_hop",
+                    "nexthop",
+                    "gateway",
+                    "via",
+                    "next_hop_ip",
+                    "nh",
+                    "ipnexthop",
+                    "gw",
+                    "nexthopip",
+                    "nh_to",
+                    "nexthop_addr",
+                    "gwy",
+                ],
+            ),
+            (
+                "interface",
+                &[
+                    "nexthop_if",
+                    "interface",
+                    "outgoing_interface",
+                    "nexthop_interface",
+                    "out_interface",
+                    "exit_interface",
+                    "next_hop_interface",
+                    "ifname",
+                    "intf",
+                    "dev",
+                    "nexthopif",
+                    "vlan_name",
+                    "interface_alias",
+                    "nh_via",
+                ],
+            ),
+            (
+                "label",
+                &[
+                    "label",
+                    "labels",
+                    "out_label",
+                    "outgoing_label",
+                    "local_label",
+                    "mpls_label",
+                ],
+            ),
+            (
+                "adjacency",
+                &[
+                    "adjacency",
+                    "adj",
+                    "rewrite",
+                    "nh_type",
+                    "nh_nh_type",
+                    "nexthop_type",
+                    "destination_type",
+                    "flags",
+                ],
+            ),
         ],
         "routing_neighbor" => &[
             ("proto", &["proto", "protocol"]),
-            ("neighbor_id", &["neighbor_id", "router_id", "neighbor", "neighbor_address", "peer", "peer_id", "bgp_neigh", "remote_router_id", "system_id", "neighbor_system_id", "neighborid", "peer_address", "rid"]),
-            ("neighbor_ip", &["address", "ip_address", "neighbor_ip", "neighbor_address", "ip", "neighboraddr", "remote_address", "peer_ip", "addr"]),
-            ("local_if", &["interface", "intf", "local_interface", "port", "ifname"]),
-            ("state", &["state", "status", "state_pfxrcd", "session_state", "adjacency_state", "neighbor_state", "prefix_received"]),
-            ("area_or_as", &["area", "remote_as", "as", "neighbor_as", "peer_as", "circuit_id", "asn", "remote_asn", "neighboras"]),
+            (
+                "neighbor_id",
+                &[
+                    "neighbor_id",
+                    "router_id",
+                    "neighbor",
+                    "neighbor_address",
+                    "peer",
+                    "peer_id",
+                    "bgp_neigh",
+                    "remote_router_id",
+                    "system_id",
+                    "neighbor_system_id",
+                    "neighborid",
+                    "peer_address",
+                    "rid",
+                ],
+            ),
+            (
+                "neighbor_ip",
+                &[
+                    "address",
+                    "ip_address",
+                    "neighbor_ip",
+                    "neighbor_address",
+                    "ip",
+                    "neighboraddr",
+                    "remote_address",
+                    "peer_ip",
+                    "addr",
+                ],
+            ),
+            (
+                "local_if",
+                &["interface", "intf", "local_interface", "port", "ifname"],
+            ),
+            (
+                "state",
+                &[
+                    "state",
+                    "status",
+                    "state_pfxrcd",
+                    "session_state",
+                    "adjacency_state",
+                    "neighbor_state",
+                    "prefix_received",
+                ],
+            ),
+            (
+                "area_or_as",
+                &[
+                    "area",
+                    "remote_as",
+                    "as",
+                    "neighbor_as",
+                    "peer_as",
+                    "circuit_id",
+                    "asn",
+                    "remote_asn",
+                    "neighboras",
+                ],
+            ),
             ("vrf", &["vrf", "vrf_name", "vrf_name_out"]),
-            ("uptime", &["uptime", "up_down", "dead_time", "hold_time", "updown", "time"]),
+            (
+                "uptime",
+                &[
+                    "uptime",
+                    "up_down",
+                    "dead_time",
+                    "hold_time",
+                    "updown",
+                    "time",
+                ],
+            ),
         ],
         "fhrp" => &[
             ("proto", &["proto", "protocol"]),
-            ("group", &["group", "vr_id", "vrrp_id", "grp", "virtual_router", "vrid", "group_id", "sh_group_num"]),
-            ("interface", &["interface", "iface", "intf", "port", "sh_if_index"]),
-            ("vip", &["virtual_ip", "vip", "virtual_address", "virtual_ip_address", "address", "ip", "sh_vip"]),
+            (
+                "group",
+                &[
+                    "group",
+                    "vr_id",
+                    "vrrp_id",
+                    "grp",
+                    "virtual_router",
+                    "vrid",
+                    "group_id",
+                    "sh_group_num",
+                ],
+            ),
+            (
+                "interface",
+                &["interface", "iface", "intf", "port", "sh_if_index"],
+            ),
+            (
+                "vip",
+                &[
+                    "virtual_ip",
+                    "vip",
+                    "virtual_address",
+                    "virtual_ip_address",
+                    "address",
+                    "ip",
+                    "sh_vip",
+                ],
+            ),
             ("prio", &["priority", "prio", "sh_prio"]),
             ("state", &["state", "status", "sh_group_state"]),
-            ("peer_ip", &["standby_router", "active_router", "master_router", "peer", "standby_ip", "active_ip", "sh_standby_router_addr", "sh_active_router_addr"]),
+            (
+                "peer_ip",
+                &[
+                    "standby_router",
+                    "active_router",
+                    "master_router",
+                    "peer",
+                    "standby_ip",
+                    "active_ip",
+                    "sh_standby_router_addr",
+                    "sh_active_router_addr",
+                ],
+            ),
         ],
         // Access lists, a row per rule with its hit count. Source and
         // destination are put together from the template's parts by
@@ -169,7 +968,10 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
         "aaa_server" => &[
             ("proto", &["proto", "protocol", "type"]),
             ("name", &["name", "hostname", "server_name"]),
-            ("address", &["address", "host", "server", "ip", "server_address"]),
+            (
+                "address",
+                &["address", "host", "server", "ip", "server_address"],
+            ),
             ("auth_port", &["auth_port", "authentication_port"]),
             ("acct_port", &["acct_port", "accounting_port"]),
             ("state", &["state", "status"]),
@@ -180,15 +982,48 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("encapsulation", &["encapsulation", "encap"]),
             ("status", &["status", "trunk_status", "state"]),
             ("native_vlan", &["native_vlan", "native"]),
-            ("allowed_vlans", &["allowed_vlans", "vlans_allowed", "trunk_vlans"]),
+            (
+                "allowed_vlans",
+                &["allowed_vlans", "vlans_allowed", "trunk_vlans"],
+            ),
             ("active_vlans", &["active_vlans", "vlans_active"]),
-            ("forwarding_vlans", &["forwarding_vlans", "vlans_forwarding"]),
+            (
+                "forwarding_vlans",
+                &["forwarding_vlans", "vlans_forwarding"],
+            ),
         ],
         "tunnel" => &[
-            ("name", &["name", "tunnel", "interface", "peer", "tunnel_name", "vni", "nve", "system_ip"]),
+            (
+                "name",
+                &[
+                    "name",
+                    "tunnel",
+                    "interface",
+                    "peer",
+                    "tunnel_name",
+                    "vni",
+                    "nve",
+                    "system_ip",
+                ],
+            ),
             ("kind", &["kind", "type"]),
-            ("local_ip", &["local_ip", "local", "local_address", "source", "src"]),
-            ("remote_ip", &["remote_ip", "remote", "peer_ip", "peer_address", "destination", "dst", "peer_ip_address", "public_ip"]),
+            (
+                "local_ip",
+                &["local_ip", "local", "local_address", "source", "src"],
+            ),
+            (
+                "remote_ip",
+                &[
+                    "remote_ip",
+                    "remote",
+                    "peer_ip",
+                    "peer_address",
+                    "destination",
+                    "dst",
+                    "peer_ip_address",
+                    "public_ip",
+                ],
+            ),
             ("state", &["state", "status"]),
         ],
         // The ASA template's names last. Cisco writes twice NAT as
@@ -197,23 +1032,129 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
         // packet arrives with — `orig_dst` here — and `destination_mapped`
         // the one it leaves with.
         "nat_rule" => &[
-            ("seq", &["seq", "id", "index", "line", "line_number", "rule", "name"]),
+            (
+                "seq",
+                &["seq", "id", "index", "line", "line_number", "rule", "name"],
+            ),
             ("type", &["type", "kind", "nat_type", "source_type"]),
-            ("orig_src", &["orig_src", "source", "src", "real_src", "original_source", "srcaddr", "source_real"]),
-            ("orig_dst", &["orig_dst", "destination", "dst", "real_dst", "original_destination", "dstaddr", "extip", "destination_real"]),
-            ("trans_src", &["trans_src", "translated_source", "mapped_src", "snat", "translated_src", "poolname", "source_mapped", "startip"]),
-            ("trans_dst", &["trans_dst", "translated_destination", "mapped_dst", "dnat", "translated_dst", "mappedip", "destination_mapped"]),
-            ("in_zone_if", &["in_zone_if", "from", "source_zone", "real_ifc", "srcintf", "from_zone", "source_interface"]),
-            ("out_zone_if", &["out_zone_if", "to", "destination_zone", "mapped_ifc", "dstintf", "to_zone", "destination_interface"]),
+            (
+                "orig_src",
+                &[
+                    "orig_src",
+                    "source",
+                    "src",
+                    "real_src",
+                    "original_source",
+                    "srcaddr",
+                    "source_real",
+                ],
+            ),
+            (
+                "orig_dst",
+                &[
+                    "orig_dst",
+                    "destination",
+                    "dst",
+                    "real_dst",
+                    "original_destination",
+                    "dstaddr",
+                    "extip",
+                    "destination_real",
+                ],
+            ),
+            (
+                "trans_src",
+                &[
+                    "trans_src",
+                    "translated_source",
+                    "mapped_src",
+                    "snat",
+                    "translated_src",
+                    "poolname",
+                    "source_mapped",
+                    "startip",
+                ],
+            ),
+            (
+                "trans_dst",
+                &[
+                    "trans_dst",
+                    "translated_destination",
+                    "mapped_dst",
+                    "dnat",
+                    "translated_dst",
+                    "mappedip",
+                    "destination_mapped",
+                ],
+            ),
+            (
+                "in_zone_if",
+                &[
+                    "in_zone_if",
+                    "from",
+                    "source_zone",
+                    "real_ifc",
+                    "srcintf",
+                    "from_zone",
+                    "source_interface",
+                ],
+            ),
+            (
+                "out_zone_if",
+                &[
+                    "out_zone_if",
+                    "to",
+                    "destination_zone",
+                    "mapped_ifc",
+                    "dstintf",
+                    "to_zone",
+                    "destination_interface",
+                ],
+            ),
             ("service", &["service", "port", "protocol", "proto"]),
         ],
         "fw_policy" => &[
-            ("seq", &["seq", "id", "policyid", "index", "line", "rule_id"]),
+            (
+                "seq",
+                &["seq", "id", "policyid", "index", "line", "rule_id"],
+            ),
             ("name", &["name", "rule_name", "policy_name"]),
-            ("src_zones", &["src_zones", "from", "source_zone", "srcintf", "from_zone", "source_zones"]),
-            ("dst_zones", &["dst_zones", "to", "destination_zone", "dstintf", "to_zone", "destination_zones"]),
-            ("src_addr", &["src_addr", "source", "src", "srcaddr", "source_address"]),
-            ("dst_addr", &["dst_addr", "destination", "dst", "dstaddr", "destination_address"]),
+            (
+                "src_zones",
+                &[
+                    "src_zones",
+                    "from",
+                    "source_zone",
+                    "srcintf",
+                    "from_zone",
+                    "source_zones",
+                ],
+            ),
+            (
+                "dst_zones",
+                &[
+                    "dst_zones",
+                    "to",
+                    "destination_zone",
+                    "dstintf",
+                    "to_zone",
+                    "destination_zones",
+                ],
+            ),
+            (
+                "src_addr",
+                &["src_addr", "source", "src", "srcaddr", "source_address"],
+            ),
+            (
+                "dst_addr",
+                &[
+                    "dst_addr",
+                    "destination",
+                    "dst",
+                    "dstaddr",
+                    "destination_address",
+                ],
+            ),
             ("services", &["services", "service", "application", "port"]),
             ("action", &["action", "verdict"]),
             ("enabled", &["enabled", "status", "disabled", "state"]),
@@ -221,9 +1162,19 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("nat", &["nat"]),
             ("pool", &["pool", "poolname", "ippool_name"]),
         ],
-        "fw_zone" => &[("name", &["name", "zone", "zone_name"]), ("interfaces", &["interfaces", "interface", "members", "intf"])],
+        "fw_zone" => &[
+            ("name", &["name", "zone", "zone_name"]),
+            (
+                "interfaces",
+                &["interfaces", "interface", "members", "intf"],
+            ),
+        ],
         // Where a policy applies — ASA `access-group`.
-        "fw_binding" => &[("policy", &["access_list", "policy", "acl"]), ("interface", &["interface", "intf"]), ("direction", &["direction", "dir"])],
+        "fw_binding" => &[
+            ("policy", &["access_list", "policy", "acl"]),
+            ("interface", &["interface", "intf"]),
+            ("direction", &["direction", "dir"]),
+        ],
         // The address and service objects rules name.
         "fw_object" => &[
             ("name", &["name", "object_name"]),
@@ -236,7 +1187,16 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("mask", &["netmask", "prefix_length", "mask"]),
             ("range_start", &["start_ip", "range_start"]),
             ("range_end", &["end_ip", "range_end"]),
-            ("member", &["net_object", "grp_object", "svc_obj_name", "grp_obj_name", "member"]),
+            (
+                "member",
+                &[
+                    "net_object",
+                    "grp_object",
+                    "svc_obj_name",
+                    "grp_obj_name",
+                    "member",
+                ],
+            ),
             ("protocol", &["protocol", "svc_protocol", "grp_protocol"]),
             // `port_op` itself is what the FMC collector writes.
             ("port_op", &["port_op", "dst_operator", "port_operator"]),
@@ -245,43 +1205,181 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ("fqdn", &["fqdn"]),
         ],
         "policy_route" => &[
-            ("seq", &["seq", "id", "sequence", "index", "line", "rule", "name"]),
-            ("in_if", &["in_if", "interface", "input_device", "ingress", "from", "srcintf", "input"]),
-            ("src", &["src", "source", "srcaddr", "source_address", "match_source"]),
-            ("dst", &["dst", "destination", "dstaddr", "destination_address", "match_destination"]),
+            (
+                "seq",
+                &["seq", "id", "sequence", "index", "line", "rule", "name"],
+            ),
+            (
+                "in_if",
+                &[
+                    "in_if",
+                    "interface",
+                    "input_device",
+                    "ingress",
+                    "from",
+                    "srcintf",
+                    "input",
+                ],
+            ),
+            (
+                "src",
+                &["src", "source", "srcaddr", "source_address", "match_source"],
+            ),
+            (
+                "dst",
+                &[
+                    "dst",
+                    "destination",
+                    "dstaddr",
+                    "destination_address",
+                    "match_destination",
+                ],
+            ),
             ("proto", &["proto", "protocol"]),
             ("port", &["port", "dport", "destination_port", "service"]),
-            ("action_nh", &["action_nh", "next_hop", "nexthop", "gateway", "set_ip_next_hop", "ip_next_hop", "gw"]),
-            ("action_if", &["action_if", "output_device", "set_interface", "egress", "outdev", "output"]),
-            ("action_vrf", &["action_vrf", "set_vrf", "routing_instance", "set_global", "target_vrf"]),
+            (
+                "action_nh",
+                &[
+                    "action_nh",
+                    "next_hop",
+                    "nexthop",
+                    "gateway",
+                    "set_ip_next_hop",
+                    "ip_next_hop",
+                    "gw",
+                ],
+            ),
+            (
+                "action_if",
+                &[
+                    "action_if",
+                    "output_device",
+                    "set_interface",
+                    "egress",
+                    "outdev",
+                    "output",
+                ],
+            ),
+            (
+                "action_vrf",
+                &[
+                    "action_vrf",
+                    "set_vrf",
+                    "routing_instance",
+                    "set_global",
+                    "target_vrf",
+                ],
+            ),
             ("vrf", &["vrf", "vrf_name"]),
         ],
         "ha_pair" => &[
             ("kind", &["kind", "type", "mode"]),
-            ("member", &["member", "switch", "switch_id", "slot", "id", "unit", "module", "member_id", "vsx_role", "peer", "node"]),
-            ("role", &["role", "state", "status", "priority", "current_state", "ha_role"]),
+            (
+                "member",
+                &[
+                    "member",
+                    "switch",
+                    "switch_id",
+                    "slot",
+                    "id",
+                    "unit",
+                    "module",
+                    "member_id",
+                    "vsx_role",
+                    "peer",
+                    "node",
+                ],
+            ),
+            (
+                "role",
+                &[
+                    "role",
+                    "state",
+                    "status",
+                    "priority",
+                    "current_state",
+                    "ha_role",
+                ],
+            ),
             ("mac", &["mac", "mac_address", "system_mac"]),
             ("model", &["model", "hardware", "type"]),
             ("serial", &["serial", "serial_number", "sn"]),
-            ("peer_link", &["peer_link", "peer_link_status", "keepalive", "isl"]),
+            (
+                "peer_link",
+                &["peer_link", "peer_link_status", "keepalive", "isl"],
+            ),
         ],
         "ap" => &[
             ("ap_name", &["ap_name", "name", "ap", "hostname"]),
             ("ap_ip", &["ap_ip", "ip", "ip_address", "address"]),
-            ("ap_mac", &["ap_mac", "mac", "mac_address", "ethernet_mac", "radio_mac"]),
+            (
+                "ap_mac",
+                &["ap_mac", "mac", "mac_address", "ethernet_mac", "radio_mac"],
+            ),
             ("model", &["model", "ap_model", "type"]),
-            ("nbr_switch", &["nbr_switch", "neighbor", "neighbor_name", "device_id", "switch"]),
-            ("nbr_port", &["nbr_port", "neighbor_port", "port", "interface", "neighbor_interface"]),
+            (
+                "nbr_switch",
+                &[
+                    "nbr_switch",
+                    "neighbor",
+                    "neighbor_name",
+                    "device_id",
+                    "switch",
+                ],
+            ),
+            (
+                "nbr_port",
+                &[
+                    "nbr_port",
+                    "neighbor_port",
+                    "port",
+                    "interface",
+                    "neighbor_interface",
+                ],
+            ),
             // What the AP's own CDP/LLDP says of its switch — the
             // address and chassis find a switch whose hostname differs.
-            ("nbr_ip", &["nbr_ip", "neighbor_ip", "neighbor_address", "nbr_address", "neighbor_mgmt_ip"]),
-            ("nbr_chassis", &["nbr_chassis", "neighbor_chassis", "chassis_id", "neighbor_chassis_id", "neighbor_mac"]),
-            ("nbr_platform", &["nbr_platform", "neighbor_platform", "platform"]),
-            ("local_port", &["local_port", "local_interface", "ap_port", "ap_interface"]),
+            (
+                "nbr_ip",
+                &[
+                    "nbr_ip",
+                    "neighbor_ip",
+                    "neighbor_address",
+                    "nbr_address",
+                    "neighbor_mgmt_ip",
+                ],
+            ),
+            (
+                "nbr_chassis",
+                &[
+                    "nbr_chassis",
+                    "neighbor_chassis",
+                    "chassis_id",
+                    "neighbor_chassis_id",
+                    "neighbor_mac",
+                ],
+            ),
+            (
+                "nbr_platform",
+                &["nbr_platform", "neighbor_platform", "platform"],
+            ),
+            (
+                "local_port",
+                &["local_port", "local_interface", "ap_port", "ap_interface"],
+            ),
             ("state", &["state", "status", "operation_state"]),
         ],
         "endpoint" => &[
-            ("mac", &["mac", "mac_address", "client_mac", "hardware_addr", "macaddr"]),
+            (
+                "mac",
+                &[
+                    "mac",
+                    "mac_address",
+                    "client_mac",
+                    "hardware_addr",
+                    "macaddr",
+                ],
+            ),
             ("ip", &["ip", "ip_address", "client_ip", "address"]),
             ("vlan", &["vlan", "vlan_id"]),
             ("switch", &["switch", "device", "ap_name"]),
@@ -300,7 +1398,17 @@ fn scalar(v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         // FortiOS (and AOS-CX) lists are `[{"name": …, "q_origin_key": …}]`;
         // each such object stands for its name.
-        Value::Array(a) => a.iter().map(|x| x.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| scalar(x))).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| {
+                x.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| scalar(x))
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
         Value::Object(_) => v.to_string(),
     }
 }
@@ -343,14 +1451,24 @@ fn flipped(v: &str) -> String {
 /// `neighbor_description` is the neighbour's *system* description. Where it
 /// has no port id field (NX-OS, EOS), `neighbor_interface` is the port id.
 fn lldp_port_fixup(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
-    let field = |k: &str| canonical.get(k).map(|v| scalar(v)).filter(|s| !s.is_empty());
-    let (Some(port_id), Some(port_descr)) = (field("neighbor_port_id"), field("neighbor_interface")) else { return };
+    let field = |k: &str| {
+        canonical
+            .get(k)
+            .map(|v| scalar(v))
+            .filter(|s| !s.is_empty())
+    };
+    let (Some(port_id), Some(port_descr)) =
+        (field("neighbor_port_id"), field("neighbor_interface"))
+    else {
+        return;
+    };
     out.columns.insert("rem_port_id".into(), port_id);
     out.columns.insert("rem_port_descr".into(), port_descr);
     out.extra.remove("neighbor_port_id");
     out.extra.remove("neighbor_interface");
     if let Some(system) = canonical.get("neighbor_description") {
-        out.extra.insert("system_description".into(), (*system).clone());
+        out.extra
+            .insert("system_description".into(), (*system).clone());
     }
 }
 
@@ -359,7 +1477,11 @@ fn lldp_port_fixup(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
 /// err-disabled port is up by configuration and down by the switch's
 /// doing, so it is the operational state, with the reason beside it.
 fn err_disabled_fixup(out: &mut Normalised) {
-    if out.columns.get("admin").is_some_and(|s| s.eq_ignore_ascii_case("err-disabled")) {
+    if out
+        .columns
+        .get("admin")
+        .is_some_and(|s| s.eq_ignore_ascii_case("err-disabled"))
+    {
         let state = out.columns.remove("admin").unwrap_or_default();
         out.columns.insert("oper".into(), state);
     }
@@ -369,7 +1491,12 @@ fn err_disabled_fixup(out: &mut Normalised) {
 /// as `/32`, a network with a contiguous wildcard as its prefix, `any`, or
 /// an object group by name; and its port test (`eq 22`, `range 1 2`).
 fn acl_fixups(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
-    let field = |k: &str| canonical.get(k).map(|v| scalar(v)).filter(|s| !s.is_empty());
+    let field = |k: &str| {
+        canonical
+            .get(k)
+            .map(|v| scalar(v))
+            .filter(|s| !s.is_empty())
+    };
     for (side, col, port_col) in [("src", "src", "src_port"), ("dst", "dst", "dst_port")] {
         if !out.columns.contains_key(col) {
             let end = if let Some(h) = field(&format!("{side}_host")) {
@@ -383,7 +1510,8 @@ fn acl_fixups(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
                     None => format!("{net} {wild}"),
                 })
             } else {
-                field(&format!("{side}_network_object_group_name")).map(|g| format!("object-group {g}"))
+                field(&format!("{side}_network_object_group_name"))
+                    .map(|g| format!("object-group {g}"))
             };
             if let Some(e) = end {
                 out.columns.insert(col.into(), e);
@@ -391,9 +1519,17 @@ fn acl_fixups(out: &mut Normalised, canonical: &BTreeMap<String, &Value>) {
         }
         if !out.columns.contains_key(port_col) {
             if let Some(op) = field(&format!("{side}_port_match")) {
-                let spec = match (field(&format!("{side}_port_range_start")), field(&format!("{side}_port_range_end"))) {
+                let spec = match (
+                    field(&format!("{side}_port_range_start")),
+                    field(&format!("{side}_port_range_end")),
+                ) {
                     (Some(a), Some(b)) => format!("{op} {a} {b}"),
-                    _ => format!("{op} {}", field(&format!("{side}_port")).unwrap_or_default()).trim().to_string(),
+                    _ => format!(
+                        "{op} {}",
+                        field(&format!("{side}_port")).unwrap_or_default()
+                    )
+                    .trim()
+                    .to_string(),
                 };
                 out.columns.insert(port_col.into(), spec);
             }
@@ -417,8 +1553,12 @@ pub(crate) fn wildcard_len(w: &str) -> Option<u32> {
 /// vendor's. A row without the `; index:` form is left alone.
 fn panos_rule_fixups(table: &str, out: &mut Normalised) {
     let at = if table == "fw_policy" { "name" } else { "seq" };
-    let Some(raw) = out.columns.get(at).cloned() else { return };
-    let Some((name, index)) = raw.trim().trim_matches('"').rsplit_once("; index: ") else { return };
+    let Some(raw) = out.columns.get(at).cloned() else {
+        return;
+    };
+    let Some((name, index)) = raw.trim().trim_matches('"').rsplit_once("; index: ") else {
+        return;
+    };
     let (name, index) = (name.to_string(), index.trim().to_string());
     out.columns.insert("seq".into(), index);
     if table == "fw_policy" {
@@ -426,7 +1566,16 @@ fn panos_rule_fixups(table: &str, out: &mut Normalised) {
     } else {
         out.extra.insert("name".into(), Value::String(name));
     }
-    for c in ["src_zones", "dst_zones", "src_addr", "dst_addr", "orig_src", "orig_dst", "in_zone_if", "out_zone_if"] {
+    for c in [
+        "src_zones",
+        "dst_zones",
+        "src_addr",
+        "dst_addr",
+        "orig_src",
+        "orig_dst",
+        "in_zone_if",
+        "out_zone_if",
+    ] {
         if let Some(v) = out.columns.get(c) {
             let v = pan_list(v).join(", ");
             out.columns.insert(c.into(), v);
@@ -439,10 +1588,16 @@ fn panos_rule_fixups(table: &str, out: &mut Normalised) {
             services.dedup();
             // An application is the first of an entry's four parts; an
             // entry that is one name (a service object) names none.
-            let apps: Vec<&str> = entries.iter().filter(|e| e.split('/').count() == 4).filter_map(|e| e.split('/').next()).filter(|a| !a.is_empty() && *a != "any").collect();
+            let apps: Vec<&str> = entries
+                .iter()
+                .filter(|e| e.split('/').count() == 4)
+                .filter_map(|e| e.split('/').next())
+                .filter(|a| !a.is_empty() && *a != "any")
+                .collect();
             out.columns.insert("services".into(), services.join(", "));
             if !apps.is_empty() {
-                out.extra.insert("applications".into(), Value::String(apps.join(", ")));
+                out.extra
+                    .insert("applications".into(), Value::String(apps.join(", ")));
             }
         }
     } else {
@@ -465,7 +1620,12 @@ fn panos_rule_fixups(table: &str, out: &mut Normalised) {
 
 /// `[ a b ]` or `a` as its items.
 fn pan_list(v: &str) -> Vec<String> {
-    v.trim().trim_start_matches('[').trim_end_matches(']').split_whitespace().map(str::to_string).collect()
+    v.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
 }
 
 /// `ssl/tcp/any/443` → `tcp/443`; `0:tcp/any/443` → `tcp/443`;
@@ -499,7 +1659,11 @@ fn pan_service(s: &str, keep_source: bool) -> String {
 /// One parsed row into one table. Columns take the first synonym present
 /// and non-empty; every other key is kept in `extra`.
 pub fn normalise(table: &str, row: &Value) -> Normalised {
-    let mut out = Normalised { table: table.to_string(), columns: BTreeMap::new(), extra: Map::new() };
+    let mut out = Normalised {
+        table: table.to_string(),
+        columns: BTreeMap::new(),
+        extra: Map::new(),
+    };
     let Some(obj) = row.as_object() else {
         out.extra.insert("value".into(), row.clone());
         return out;
@@ -512,7 +1676,11 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
                 let s = scalar(v);
                 if !s.is_empty() {
                     // `disabled: yes` is a rule that is off.
-                    let s = if *column == "enabled" && *name == "disabled" { flipped(&s) } else { s };
+                    let s = if *column == "enabled" && *name == "disabled" {
+                        flipped(&s)
+                    } else {
+                        s
+                    };
                     out.columns.insert((*column).to_string(), s);
                     used.insert((*name).to_string());
                     break;
@@ -557,8 +1725,14 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
 fn route_fixups(c: &mut BTreeMap<String, String>) {
     if !c.contains_key("next_hop") {
         if let Some(list) = c.get("interface").cloned() {
-            let items: Vec<&str> = list.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
-            let (hops, names): (Vec<&str>, Vec<&str>) = items.iter().partition(|x| x.parse::<std::net::IpAddr>().is_ok());
+            let items: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            let (hops, names): (Vec<&str>, Vec<&str>) = items
+                .iter()
+                .partition(|x| x.parse::<std::net::IpAddr>().is_ok());
             if !hops.is_empty() {
                 c.insert("next_hop".into(), hops.join(", "));
                 if names.is_empty() {
@@ -570,7 +1744,11 @@ fn route_fixups(c: &mut BTreeMap<String, String>) {
         }
     }
     if let Some(p) = c.get("proto").cloned() {
-        let mut words: Vec<&str> = p.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+        let mut words: Vec<&str> = p
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect();
         words.dedup();
         if words.len() == 1 {
             c.insert("proto".into(), words[0].to_string());
@@ -579,7 +1757,11 @@ fn route_fixups(c: &mut BTreeMap<String, String>) {
     if !c.contains_key("ad") {
         if let Some(m) = c.get("metric").cloned() {
             let first = m.split(',').next().unwrap_or("").trim();
-            if let Some((a, z)) = first.strip_prefix('[').and_then(|x| x.strip_suffix(']')).and_then(|x| x.split_once('/')) {
+            if let Some((a, z)) = first
+                .strip_prefix('[')
+                .and_then(|x| x.strip_suffix(']'))
+                .and_then(|x| x.split_once('/'))
+            {
                 c.insert("ad".into(), a.trim().to_string());
                 c.insert("metric".into(), z.trim().to_string());
             }
@@ -609,7 +1791,10 @@ fn fib_fixups(c: &mut BTreeMap<String, String>) {
                         proto = "local".into();
                     }
                 }
-                "drop" | "discard" | "no route" | "noroute" | "null" | "null0" | "rjct" | "dscd" | "blackhole" | "unreachable" | "broadcast" | "bcst" | "mcst" | "mdsc" => null = true,
+                "drop" | "discard" | "no route" | "noroute" | "null" | "null0" | "rjct"
+                | "dscd" | "blackhole" | "unreachable" | "broadcast" | "bcst" | "mcst" | "mdsc" => {
+                    null = true
+                }
                 _ => hops.push(h.to_string()),
             }
         }
@@ -630,7 +1815,15 @@ fn fib_fixups(c: &mut BTreeMap<String, String>) {
             _ => {}
         }
     }
-    let hops: Vec<String> = hops.into_iter().filter(|h| h.parse::<std::net::IpAddr>().map(|a| !a.is_unspecified()).unwrap_or(false) || h.contains('%')).collect();
+    let hops: Vec<String> = hops
+        .into_iter()
+        .filter(|h| {
+            h.parse::<std::net::IpAddr>()
+                .map(|a| !a.is_unspecified())
+                .unwrap_or(false)
+                || h.contains('%')
+        })
+        .collect();
     if hops.is_empty() {
         c.remove("next_hop");
     } else {
@@ -655,7 +1848,12 @@ fn fib_fixups(c: &mut BTreeMap<String, String>) {
 /// the list, the route was stored with no next hop at all.
 fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Value>) {
     if let Some(hops) = extra.get("nexthops").and_then(Value::as_array) {
-        let said = |field: &str| hops.iter().filter_map(|h| h.get(field).and_then(Value::as_str)).collect::<Vec<_>>().join(", ");
+        let said = |field: &str| {
+            hops.iter()
+                .filter_map(|h| h.get(field).and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         for (column, field) in [("next_hop", "gateway"), ("interface", "dev")] {
             let joined = said(field);
             if !c.contains_key(column) && !joined.is_empty() {
@@ -663,7 +1861,13 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
             }
         }
     }
-    let word = |k: &str| extra.get(k).and_then(Value::as_str).map(|v| v.to_ascii_lowercase()).unwrap_or_default();
+    let word = |k: &str| {
+        extra
+            .get(k)
+            .and_then(Value::as_str)
+            .map(|v| v.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
     let proto = c.get("proto").cloned().unwrap_or_default();
     let plain = proto.is_empty() || matches!(proto.as_str(), "kernel" | "boot" | "static" | "dhcp");
     match word("type").as_str() {
@@ -673,7 +1877,8 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
             }
         }
         "unreachable" | "blackhole" | "prohibit" => {
-            c.entry("interface".into()).or_insert_with(|| "Null0".into());
+            c.entry("interface".into())
+                .or_insert_with(|| "Null0".into());
         }
         _ => {
             if word("scope") == "link" && !c.contains_key("next_hop") && plain {
@@ -689,8 +1894,14 @@ fn linux_route_fixups(c: &mut BTreeMap<String, String>, extra: &Map<String, Valu
 /// is none. A row that names no such list (an ASA `access-group`) is
 /// already one binding.
 fn interface_acl_bindings(row: &Value) -> Vec<Value> {
-    let Some(o) = row.as_object() else { return vec![row.clone()] };
-    let get = |k: &str| o.iter().find(|(key, _)| canon(key) == k).map(|(_, v)| scalar(v));
+    let Some(o) = row.as_object() else {
+        return vec![row.clone()];
+    };
+    let get = |k: &str| {
+        o.iter()
+            .find(|(key, _)| canon(key) == k)
+            .map(|(_, v)| scalar(v))
+    };
     if get("inbound_acl").is_none() && get("outgoing_acl").is_none() {
         return vec![row.clone()];
     }
@@ -759,8 +1970,15 @@ struct Counted {
 /// name in `inet` and `inet6` counting into one counter name is a counter
 /// those terms share, the other family's term named with its family.
 pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) -> &str) {
-    let is_counter = |n: &Normalised| n.table == "acl" && n.columns.get("type").map(String::as_str) == Some("counter");
-    let counter_of = |n: &Normalised| n.extra.get("counter").and_then(Value::as_str).map(str::to_string);
+    let is_counter = |n: &Normalised| {
+        n.table == "acl" && n.columns.get("type").map(String::as_str) == Some("counter")
+    };
+    let counter_of = |n: &Normalised| {
+        n.extra
+            .get("counter")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
     // Each term that counts: (filter, counter) → the rows' places.
     let mut terms: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (i, (_, n)) in rows.iter().enumerate() {
@@ -779,7 +1997,14 @@ pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) 
         if filters.contains(filter) {
             return Some((filter.to_string(), counter.to_string()));
         }
-        let base = filters.iter().filter(|f| filter.len() > f.len() + 3 && filter.starts_with(**f) && filter.as_bytes()[f.len()] == b'-').max_by_key(|f| f.len())?;
+        let base = filters
+            .iter()
+            .filter(|f| {
+                filter.len() > f.len() + 3
+                    && filter.starts_with(**f)
+                    && filter.as_bytes()[f.len()] == b'-'
+            })
+            .max_by_key(|f| f.len())?;
         let suffix = &filter[base.len()..];
         (suffix.ends_with("-i") || suffix.ends_with("-o")).then_some(())?;
         Some((base.to_string(), counter.strip_suffix(suffix)?.to_string()))
@@ -796,11 +2021,25 @@ pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) 
         if !is_counter(n) {
             continue;
         }
-        let (Some(f), Some(c)) = (n.columns.get("name"), counter_of(n)) else { continue };
-        let Some(key) = named(f, &c).filter(|k| terms.contains_key(k)) else { continue };
-        let e = counted.entry(key).or_insert_with(|| Counted { packets: None, bytes: None, from: step_of(s).to_string() });
-        add(&mut e.packets, num(n.columns.get("hits").map(String::as_str)));
-        add(&mut e.bytes, num(n.extra.get("bytes").and_then(Value::as_str)));
+        let (Some(f), Some(c)) = (n.columns.get("name"), counter_of(n)) else {
+            continue;
+        };
+        let Some(key) = named(f, &c).filter(|k| terms.contains_key(k)) else {
+            continue;
+        };
+        let e = counted.entry(key).or_insert_with(|| Counted {
+            packets: None,
+            bytes: None,
+            from: step_of(s).to_string(),
+        });
+        add(
+            &mut e.packets,
+            num(n.columns.get("hits").map(String::as_str)),
+        );
+        add(
+            &mut e.bytes,
+            num(n.extra.get("bytes").and_then(Value::as_str)),
+        );
         joined[i] = true;
     }
     for (key, c) in counted {
@@ -836,7 +2075,8 @@ pub fn across_commands<S>(rows: &mut Vec<(S, Normalised)>, step_of: impl Fn(&S) 
                 if let Some(b) = c.bytes {
                     n.extra.insert("counter_bytes".into(), json!(b.to_string()));
                 }
-                n.extra.insert("counter_shared_with".into(), json!(others.join(", ")));
+                n.extra
+                    .insert("counter_shared_with".into(), json!(others.join(", ")));
             }
             n.extra.insert("hits_from".into(), json!(c.from));
         }
@@ -867,8 +2107,19 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
         let rows: Vec<Normalised> = rows.iter().map(|row| normalise(table, row)).collect();
         // An access list's header line is a row of its own in the IOS
         // template; where the list has rules it says nothing they do not.
-        let with_rules: std::collections::BTreeSet<String> = rows.iter().filter(|n| n.table == "acl" && n.columns.contains_key("seq")).filter_map(|n| n.columns.get("name").cloned()).collect();
-        out.extend(rows.into_iter().filter(|n| n.table != "acl" || n.columns.contains_key("seq") || !n.columns.get("name").is_some_and(|name| with_rules.contains(name))));
+        let with_rules: std::collections::BTreeSet<String> = rows
+            .iter()
+            .filter(|n| n.table == "acl" && n.columns.contains_key("seq"))
+            .filter_map(|n| n.columns.get("name").cloned())
+            .collect();
+        out.extend(rows.into_iter().filter(|n| {
+            n.table != "acl"
+                || n.columns.contains_key("seq")
+                || !n
+                    .columns
+                    .get("name")
+                    .is_some_and(|name| with_rules.contains(name))
+        }));
     }
     out
 }
@@ -878,9 +2129,19 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
 /// here; everything else is rows already.
 pub fn rows_of(parser: &str, outcome: &crate::run::CommandOutcome) -> Vec<Value> {
     match parser {
-        "json" => outcome.rows.first().and_then(|r| r.get("json")).map(rows_from_json).unwrap_or_else(|| outcome.rows.clone()),
+        "json" => outcome
+            .rows
+            .first()
+            .and_then(|r| r.get("json"))
+            .map(rows_from_json)
+            .unwrap_or_else(|| outcome.rows.clone()),
         // A reply that is not XML (a CLI answering in text) is no facts.
-        "xml" => match outcome.rows.first().and_then(|r| r.get("xml")).and_then(Value::as_str) {
+        "xml" => match outcome
+            .rows
+            .first()
+            .and_then(|r| r.get("xml"))
+            .and_then(Value::as_str)
+        {
             Some(x) => rows_from_xml(x).unwrap_or_default(),
             None => outcome.rows.clone(),
         },
@@ -896,17 +2157,28 @@ pub fn tag_context(kind: &str, name: &str, n: &mut Normalised) {
     // A step asked about one AAA server: its rows are that server's.
     if let Some((_, proto)) = crate::run::SERVER_KINDS.iter().find(|(k, _)| *k == kind) {
         if n.table == "aaa_server" {
-            n.columns.entry("address".into()).or_insert_with(|| name.to_string());
-            n.columns.entry("proto".into()).or_insert_with(|| proto.to_string());
+            n.columns
+                .entry("address".into())
+                .or_insert_with(|| name.to_string());
+            n.columns
+                .entry("proto".into())
+                .or_insert_with(|| proto.to_string());
         }
         return;
     }
-    let routed = n.table == "route" || n.table == "fib" || n.table == "arp" || n.table == "routing_neighbor" || n.table == "ip_address";
+    let routed = n.table == "route"
+        || n.table == "fib"
+        || n.table == "arp"
+        || n.table == "routing_neighbor"
+        || n.table == "ip_address";
     if kind == "vrf" && !n.columns.contains_key("vrf") && routed {
         n.columns.insert("vrf".into(), name.to_string());
     }
     if kind != "vrf" && kind != "instance" {
-        n.extra.insert("_context".into(), serde_json::json!(format!("{kind}:{name}")));
+        n.extra.insert(
+            "_context".into(),
+            serde_json::json!(format!("{kind}:{name}")),
+        );
         if (kind == "vdom" || kind == "context") && !n.columns.contains_key("vrf") && routed {
             n.columns.insert("vrf".into(), name.to_string());
         }
@@ -924,13 +2196,30 @@ pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Norma
             tag_context(kind, name, &mut n);
         }
         if n.table == "neighbor" && !n.columns.contains_key("proto") {
-            let proto = if step.cmd.contains("cdp") { "cdp" } else if step.cmd.contains("lldp") { "lldp" } else { "api" };
+            let proto = if step.cmd.contains("cdp") {
+                "cdp"
+            } else if step.cmd.contains("lldp") {
+                "lldp"
+            } else {
+                "api"
+            };
             n.columns.insert("proto".into(), proto.into());
         }
-        if (n.table == "routing_neighbor" || n.table == "fhrp") && !n.columns.contains_key("proto") {
-            for p in ["ospf", "eigrp", "bgp", "isis", "rip", "standby", "hsrp", "vrrp", "glbp", "magp", "ldp", "omp"] {
+        if (n.table == "routing_neighbor" || n.table == "fhrp") && !n.columns.contains_key("proto")
+        {
+            for p in [
+                "ospf", "eigrp", "bgp", "isis", "rip", "standby", "hsrp", "vrrp", "glbp", "magp",
+                "ldp", "omp",
+            ] {
                 if step.cmd.contains(p) {
-                    n.columns.insert("proto".into(), if p == "standby" { "hsrp".into() } else { p.into() });
+                    n.columns.insert(
+                        "proto".into(),
+                        if p == "standby" {
+                            "hsrp".into()
+                        } else {
+                            p.into()
+                        },
+                    );
                     break;
                 }
             }
@@ -973,12 +2262,19 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
         }
         Value::Object(map) => {
             // NX-OS: descend TABLE_* → ROW_*.
-            let tables: Vec<(&String, &Value)> = map.iter().filter(|(k, _)| k.starts_with("TABLE_")).collect();
+            let tables: Vec<(&String, &Value)> = map
+                .iter()
+                .filter(|(k, _)| k.starts_with("TABLE_"))
+                .collect();
             if !tables.is_empty() {
                 // A document with facts of its own beside a table (`show
                 // version`: host name, version, serial beside the package
                 // list) is a row too, before the table's rows.
-                let own: Map<String, Value> = map.iter().filter(|(k, v)| !k.starts_with("TABLE_") && !v.is_object() && !v.is_array()).map(|(k, v)| (k.clone(), v.clone())).collect();
+                let own: Map<String, Value> = map
+                    .iter()
+                    .filter(|(k, v)| !k.starts_with("TABLE_") && !v.is_object() && !v.is_array())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 if own.len() >= 3 {
                     push_row(&Value::Object(own), key, out);
                 }
@@ -990,14 +2286,18 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
             // EOS writes a VRF as a key: `vrfs.<name>.…`. What each VRF
             // holds is the rows, each with the VRF's name; where no VRF
             // holds any (`show vrf`), the VRFs themselves are, below.
-            if let Some(Value::Object(vrfs)) = map.get("vrfs").filter(|v| v.as_object().is_some_and(|o| !o.is_empty() && o.values().all(Value::is_object))) {
+            if let Some(Value::Object(vrfs)) = map.get("vrfs").filter(|v| {
+                v.as_object()
+                    .is_some_and(|o| !o.is_empty() && o.values().all(Value::is_object))
+            }) {
                 let mut held = Vec::new();
                 for (name, body) in vrfs {
                     let mut rows = Vec::new();
                     eos_vrf_rows(body, &mut rows, depth + 1);
                     for mut row in rows {
                         if let Value::Object(o) = &mut row {
-                            o.entry("vrf").or_insert_with(|| Value::String(name.clone()));
+                            o.entry("vrf")
+                                .or_insert_with(|| Value::String(name.clone()));
                         }
                         held.push(row);
                     }
@@ -1020,7 +2320,10 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
                 }
                 return;
             }
-            if let Some(list) = map.values().find(|v| v.is_array() && v.as_array().unwrap().iter().all(Value::is_object)) {
+            if let Some(list) = map
+                .values()
+                .find(|v| v.is_array() && v.as_array().unwrap().iter().all(Value::is_object))
+            {
                 collect_json(list, key, out, depth + 1);
             }
         }
@@ -1034,10 +2337,26 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
 /// `scrub`; these never reach a row at all.
 fn is_secret_field(key: &str, value: &Value) -> bool {
     let k = canon(key);
-    if matches!(k.as_str(), "api_key" | "private_key" | "key_string" | "ipsec_key") {
+    if matches!(
+        k.as_str(),
+        "api_key" | "private_key" | "key_string" | "ipsec_key"
+    ) {
         return true;
     }
-    if k.split('_').any(|part| matches!(part, "password" | "passwd" | "secret" | "psk" | "psksecret" | "presharedkey" | "passphrase" | "community" | "token")) {
+    if k.split('_').any(|part| {
+        matches!(
+            part,
+            "password"
+                | "passwd"
+                | "secret"
+                | "psk"
+                | "psksecret"
+                | "presharedkey"
+                | "passphrase"
+                | "community"
+                | "token"
+        )
+    }) {
         return true;
     }
     value.as_str().is_some_and(|v| v.starts_with("ENC "))
@@ -1050,7 +2369,13 @@ fn is_secret_field(key: &str, value: &Value) -> bool {
 /// nested in one of them is a detail of it, left in it.
 // `TABLE_af` and `TABLE_saf` are BGP's address family and sub-family: a
 // summary's neighbours are listed inside them.
-const NXOS_SCOPES: &[&str] = &["TABLE_vrf", "TABLE_addrf", "TABLE_ctx", "TABLE_af", "TABLE_saf"];
+const NXOS_SCOPES: &[&str] = &[
+    "TABLE_vrf",
+    "TABLE_addrf",
+    "TABLE_ctx",
+    "TABLE_af",
+    "TABLE_saf",
+];
 
 /// The rows of one NX-OS table, with what the scopes above it said.
 ///
@@ -1058,9 +2383,19 @@ const NXOS_SCOPES: &[&str] = &["TABLE_vrf", "TABLE_addrf", "TABLE_ctx", "TABLE_a
 /// all | json` gave one row a VRF with its ARP table still inside it, and
 /// nothing unpacked that: a Nexus's ARP entries and its routes never
 /// reached their tables.
-fn nxos_table(name: &str, table: &Value, carried: &Map<String, Value>, out: &mut Vec<Value>, depth: usize) {
+fn nxos_table(
+    name: &str,
+    table: &Value,
+    carried: &Map<String, Value>,
+    out: &mut Vec<Value>,
+    depth: usize,
+) {
     let Value::Object(tm) = table else { return };
-    for rv in tm.iter().filter(|(k, _)| k.starts_with("ROW_")).map(|(_, v)| v) {
+    for rv in tm
+        .iter()
+        .filter(|(k, _)| k.starts_with("ROW_"))
+        .map(|(_, v)| v)
+    {
         let rows: Vec<&Value> = match rv {
             Value::Array(rows) => rows.iter().collect(),
             other => vec![other],
@@ -1070,10 +2405,16 @@ fn nxos_table(name: &str, table: &Value, carried: &Map<String, Value>, out: &mut
                 push_row(r, None, out);
                 continue;
             };
-            let nested: Vec<(&String, &Value)> = row.iter().filter(|(k, _)| k.starts_with("TABLE_")).collect();
+            let nested: Vec<(&String, &Value)> = row
+                .iter()
+                .filter(|(k, _)| k.starts_with("TABLE_"))
+                .collect();
             if NXOS_SCOPES.contains(&name) && !nested.is_empty() && depth < 6 {
                 let mut down = carried.clone();
-                for (k, v) in row.iter().filter(|(k, v)| !k.starts_with("TABLE_") && !v.is_object() && !v.is_array()) {
+                for (k, v) in row
+                    .iter()
+                    .filter(|(k, v)| !k.starts_with("TABLE_") && !v.is_object() && !v.is_array())
+                {
                     down.insert(k.clone(), v.clone());
                 }
                 for (inner, t) in nested {
@@ -1113,7 +2454,12 @@ fn fold_rows(rows: &[&Value], into: &mut Map<String, Value>) {
         }
     }
     for k in keys {
-        let said: Vec<Value> = rows.iter().filter_map(|r| r.get(k.as_str())).filter(|v| !v.is_null() && !v.is_object() && !v.is_array()).cloned().collect();
+        let said: Vec<Value> = rows
+            .iter()
+            .filter_map(|r| r.get(k.as_str()))
+            .filter(|v| !v.is_null() && !v.is_object() && !v.is_array())
+            .cloned()
+            .collect();
         match said.as_slice() {
             [] => {}
             [first, rest @ ..] if rest.iter().all(|v| v == first) => {
@@ -1133,12 +2479,16 @@ fn eos_vrf_rows(body: &Value, out: &mut Vec<Value>, depth: usize) {
     let Some(map) = body.as_object() else { return };
     if let Some(Value::Object(routes)) = map.get("routes") {
         for (prefix, route) in routes {
-            let Some(route) = route.as_object() else { continue };
+            let Some(route) = route.as_object() else {
+                continue;
+            };
             let mut row = Map::new();
             row.insert("prefix".into(), Value::String(prefix.clone()));
             for (k, v) in route {
                 match v {
-                    Value::Array(vias) if k == "vias" => fold_rows(&vias.iter().collect::<Vec<_>>(), &mut row),
+                    Value::Array(vias) if k == "vias" => {
+                        fold_rows(&vias.iter().collect::<Vec<_>>(), &mut row)
+                    }
                     _ => {
                         row.insert(k.clone(), v.clone());
                     }
@@ -1151,7 +2501,13 @@ fn eos_vrf_rows(body: &Value, out: &mut Vec<Value>, depth: usize) {
     let before = out.len();
     collect_json(body, None, out, depth);
     if out.len() == before {
-        let keyed: Vec<&Value> = map.values().filter(|v| v.as_object().is_some_and(|o| !o.is_empty() && o.values().all(Value::is_object))).collect();
+        let keyed: Vec<&Value> = map
+            .values()
+            .filter(|v| {
+                v.as_object()
+                    .is_some_and(|o| !o.is_empty() && o.values().all(Value::is_object))
+            })
+            .collect();
         if let [one] = keyed.as_slice() {
             collect_json(one, None, out, depth + 1);
         }
@@ -1178,7 +2534,11 @@ fn flatten_into(v: &Value, prefix: &str, out: &mut Map<String, Value>, depth: us
     match v {
         Value::Object(m) if depth < 4 => {
             for (k, val) in m {
-                let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}_{k}") };
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}_{k}")
+                };
                 // Nested TABLE_/ROW_ inside a row (NX-OS next hops) are kept as JSON, not exploded.
                 if k.starts_with("TABLE_") {
                     out.insert(key, val.clone());
@@ -1204,14 +2564,22 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
     // Junos's routing table nests twice — `route-table` per table,
     // `rt` per prefix, `rt-entry` per protocol — and the generic rule
     // flattened a whole table into one row.
-    if root.descendants().any(|n| n.is_element() && n.tag_name().name() == "route-table") {
+    if root
+        .descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "route-table")
+    {
         return Ok(junos_route_rows(root));
     }
     // Junos's hardware inventory is the chassis and every module in it,
     // each with a `name` of its own (`Chassis`, `FPC 0`, `Routing Engine
     // 0`): an item's name, never the device's. Its facts are the chassis's
     // serial and model, one row.
-    if let Some(chassis) = root.descendants().find(|n| n.is_element() && n.tag_name().name() == "chassis" && n.parent_element().is_some_and(|p| p.tag_name().name() == "chassis-inventory")) {
+    if let Some(chassis) = root.descendants().find(|n| {
+        n.is_element()
+            && n.tag_name().name() == "chassis"
+            && n.parent_element()
+                .is_some_and(|p| p.tag_name().name() == "chassis-inventory")
+    }) {
         return Ok(junos_chassis_row(chassis));
     }
     let mut node = root;
@@ -1231,7 +2599,11 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
     for k in &kids {
         *counts.entry(k.tag_name().name().to_string()).or_default() += 1;
     }
-    let repeated = counts.iter().filter(|(_, n)| **n > 1).map(|(k, _)| k.clone()).next();
+    let repeated = counts
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(k, _)| k.clone())
+        .next();
     let mut rows = Vec::new();
     match repeated {
         Some(tag) => {
@@ -1252,13 +2624,23 @@ pub fn rows_from_xml(text: &str) -> Result<Vec<Value>, String> {
 
 fn xml_elements<'a, 'i>(n: roxmltree::Node<'a, 'i>) -> Vec<roxmltree::Node<'a, 'i>> {
     let reply = n.tag_name().name() == "rpc-reply";
-    n.children().filter(|c| c.is_element() && !(reply && c.tag_name().name() == "cli")).collect()
+    n.children()
+        .filter(|c| c.is_element() && !(reply && c.tag_name().name() == "cli"))
+        .collect()
 }
 
 /// The chassis's own serial and model from `show chassis hardware | display
 /// xml`; the modules under it are left out.
 fn junos_chassis_row(chassis: roxmltree::Node) -> Vec<Value> {
-    let leaf = |tag: &str| chassis.children().find(|c| c.is_element() && c.tag_name().name() == tag).and_then(|c| c.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let leaf = |tag: &str| {
+        chassis
+            .children()
+            .find(|c| c.is_element() && c.tag_name().name() == tag)
+            .and_then(|c| c.text())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
     let mut m = Map::new();
     if let Some(s) = leaf("serial-number") {
         m.insert("serial_number".into(), Value::String(s));
@@ -1278,27 +2660,73 @@ fn junos_chassis_row(chassis: roxmltree::Node) -> Vec<Value> {
 /// `preference`, `nh_to`, `nh_via` — so an ECMP entry's hops are a list.
 fn junos_route_rows(root: roxmltree::Node) -> Vec<Value> {
     let mut rows = Vec::new();
-    for table in root.descendants().filter(|n| n.is_element() && n.tag_name().name() == "route-table") {
-        let name = table.children().find(|c| c.is_element() && c.tag_name().name() == "table-name").and_then(|c| c.text()).unwrap_or("").trim().to_string();
+    for table in root
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "route-table")
+    {
+        let name = table
+            .children()
+            .find(|c| c.is_element() && c.tag_name().name() == "table-name")
+            .and_then(|c| c.text())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         // `show route forwarding-table` has `rt-entry` straight under the
         // table, each carrying its own `rt-destination`; the RIB wraps them in `rt`.
-        for e in table.children().filter(|c| c.is_element() && c.tag_name().name() == "rt-entry") {
+        for e in table
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "rt-entry")
+        {
             let mut m = Map::new();
             flatten_xml(e, "", &mut m, 0);
             m.insert("table_name".into(), Value::String(name.clone()));
             // What the entry does: a next-hop type that decides on its own
             // (local, reject, discard), else the destination type (interface,
             // user, permanent).
-            let nh_type = m.get("nh_nh_type").and_then(Value::as_str).unwrap_or("").to_string();
-            let dest_type = m.get("destination_type").and_then(Value::as_str).unwrap_or("").to_string();
-            let adjacency = if matches!(nh_type.as_str(), "locl" | "rjct" | "dscd" | "bcst" | "mcst" | "mdsc") { nh_type } else { dest_type };
+            let nh_type = m
+                .get("nh_nh_type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let dest_type = m
+                .get("destination_type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let adjacency = if matches!(
+                nh_type.as_str(),
+                "locl" | "rjct" | "dscd" | "bcst" | "mcst" | "mdsc"
+            ) {
+                nh_type
+            } else {
+                dest_type
+            };
             m.insert("adjacency".into(), Value::String(adjacency));
             rows.push(Value::Object(m));
         }
-        for rt in table.children().filter(|c| c.is_element() && c.tag_name().name() == "rt") {
-            let dest = rt.children().find(|c| c.is_element() && c.tag_name().name() == "rt-destination").and_then(|c| c.text()).unwrap_or("").trim().to_string();
-            let entries: Vec<roxmltree::Node> = rt.children().filter(|c| c.is_element() && c.tag_name().name() == "rt-entry").collect();
-            let is_active = |e: &roxmltree::Node| e.children().any(|c| c.is_element() && (c.tag_name().name() == "current-active" || (c.tag_name().name() == "active-tag" && c.text().map(str::trim) == Some("*"))));
+        for rt in table
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "rt")
+        {
+            let dest = rt
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "rt-destination")
+                .and_then(|c| c.text())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let entries: Vec<roxmltree::Node> = rt
+                .children()
+                .filter(|c| c.is_element() && c.tag_name().name() == "rt-entry")
+                .collect();
+            let is_active = |e: &roxmltree::Node| {
+                e.children().any(|c| {
+                    c.is_element()
+                        && (c.tag_name().name() == "current-active"
+                            || (c.tag_name().name() == "active-tag"
+                                && c.text().map(str::trim) == Some("*")))
+                })
+            };
             let active: Vec<roxmltree::Node> = entries.iter().copied().filter(is_active).collect();
             for e in if active.is_empty() { entries } else { active } {
                 let mut m = Map::new();
@@ -1315,7 +2743,8 @@ fn junos_route_rows(root: roxmltree::Node) -> Vec<Value> {
 fn flatten_xml(node: roxmltree::Node, prefix: &str, out: &mut Map<String, Value>, depth: usize) {
     for attr in node.attributes() {
         if attr.name() == "name" {
-            out.entry("name".to_string()).or_insert_with(|| Value::String(attr.value().to_string()));
+            out.entry("name".to_string())
+                .or_insert_with(|| Value::String(attr.value().to_string()));
         }
     }
     let kids: Vec<roxmltree::Node> = node.children().filter(|n| n.is_element()).collect();
@@ -1340,7 +2769,11 @@ fn flatten_xml(node: roxmltree::Node, prefix: &str, out: &mut Map<String, Value>
     }
     for k in kids {
         let name = k.tag_name().name().replace('-', "_");
-        let key = if prefix.is_empty() { name } else { format!("{prefix}_{name}") };
+        let key = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}_{name}")
+        };
         flatten_xml(k, &key, out, depth + 1);
     }
 }
@@ -1358,13 +2791,25 @@ mod tests {
         ]});
         let rows = rows_from_json(&body["results"]);
         let text = serde_json::to_string(&rows).unwrap();
-        for leaked in ["ENC AAAA", "ENC BBBB", "plain-fixture-value", "\"api-key\":\"fixture\"", "\"token\":\"fixture\""] {
+        for leaked in [
+            "ENC AAAA",
+            "ENC BBBB",
+            "plain-fixture-value",
+            "\"api-key\":\"fixture\"",
+            "\"token\":\"fixture\"",
+        ] {
             assert!(!text.contains(leaked), "{leaked} in {text}");
         }
         assert_eq!(rows[0]["psksecret"], "<removed-by-corelens>");
         assert_eq!(rows[0]["remote-gw"], "203.0.113.9", "the rest is kept");
-        assert_eq!(rows[1]["username"], "isp-user", "a username is not a secret");
-        assert_eq!(rows[2]["q_origin_key"], "x", "`key` inside another word is not a secret");
+        assert_eq!(
+            rows[1]["username"], "isp-user",
+            "a username is not a secret"
+        );
+        assert_eq!(
+            rows[2]["q_origin_key"], "x",
+            "`key` inside another word is not a secret"
+        );
     }
 
     use super::*;
@@ -1374,21 +2819,42 @@ mod tests {
     /// fixture's second rule), must land in the NAT columns.
     #[test]
     fn a_list_of_named_objects_is_its_names() {
-        let n = normalise("fw_policy", &json!({"policyid": 25, "name": "Default", "srcintf": [{"name": "internal", "q_origin_key": "internal"}, {"name": "Printers", "q_origin_key": "Printers"}], "srcaddr": [{"name": "Printers address", "q_origin_key": "Printers address"}]}));
-        assert_eq!(n.columns.get("src_zones").map(String::as_str), Some("internal, Printers"));
-        assert_eq!(n.columns.get("src_addr").map(String::as_str), Some("Printers address"));
+        let n = normalise(
+            "fw_policy",
+            &json!({"policyid": 25, "name": "Default", "srcintf": [{"name": "internal", "q_origin_key": "internal"}, {"name": "Printers", "q_origin_key": "Printers"}], "srcaddr": [{"name": "Printers address", "q_origin_key": "Printers address"}]}),
+        );
+        assert_eq!(
+            n.columns.get("src_zones").map(String::as_str),
+            Some("internal, Printers")
+        );
+        assert_eq!(
+            n.columns.get("src_addr").map(String::as_str),
+            Some("Printers address")
+        );
     }
 
     #[test]
     fn an_asa_nat_row_lands_in_the_nat_columns() {
-        let n = normalise("nat_rule", &json!({"nat_section_number": "1", "line_number": "2", "source_interface": "any", "destination_interface": "outside", "source_type": "dynamic", "source_real": "test1", "source_mapped": "test2", "destination_real": "test3", "destination_mapped": "test4", "inactive": "inactive"}));
+        let n = normalise(
+            "nat_rule",
+            &json!({"nat_section_number": "1", "line_number": "2", "source_interface": "any", "destination_interface": "outside", "source_type": "dynamic", "source_real": "test1", "source_mapped": "test2", "destination_real": "test3", "destination_mapped": "test4", "inactive": "inactive"}),
+        );
         assert_eq!(n.columns.get("orig_src").map(String::as_str), Some("test1"));
-        assert_eq!(n.columns.get("trans_src").map(String::as_str), Some("test2"));
+        assert_eq!(
+            n.columns.get("trans_src").map(String::as_str),
+            Some("test2")
+        );
         // `destination static <mapped> <real>`: the template's first is what the packet arrives with.
         assert_eq!(n.columns.get("orig_dst").map(String::as_str), Some("test3"));
-        assert_eq!(n.columns.get("trans_dst").map(String::as_str), Some("test4"));
+        assert_eq!(
+            n.columns.get("trans_dst").map(String::as_str),
+            Some("test4")
+        );
         assert_eq!(n.columns.get("in_zone_if").map(String::as_str), Some("any"));
-        assert_eq!(n.columns.get("out_zone_if").map(String::as_str), Some("outside"));
+        assert_eq!(
+            n.columns.get("out_zone_if").map(String::as_str),
+            Some("outside")
+        );
         assert_eq!(n.columns.get("type").map(String::as_str), Some("dynamic"));
         assert_eq!(n.columns.get("seq").map(String::as_str), Some("2"));
     }
@@ -1396,42 +2862,100 @@ mod tests {
     /// `cisco_asa_show_route`'s own fixture row.
     #[test]
     fn an_asa_route_keeps_its_next_hop_and_interface() {
-        let n = normalise("route", &json!({"protocol": "S", "type": "", "network": "10.54.6.0", "netmask": "255.255.255.0", "distance": "1", "metric": "0", "nexthopip": "10.0.5.12", "nexthopif": "outside", "uptime": ""}));
-        assert_eq!(n.columns.get("next_hop").map(String::as_str), Some("10.0.5.12"));
-        assert_eq!(n.columns.get("interface").map(String::as_str), Some("outside"));
+        let n = normalise(
+            "route",
+            &json!({"protocol": "S", "type": "", "network": "10.54.6.0", "netmask": "255.255.255.0", "distance": "1", "metric": "0", "nexthopip": "10.0.5.12", "nexthopif": "outside", "uptime": ""}),
+        );
+        assert_eq!(
+            n.columns.get("next_hop").map(String::as_str),
+            Some("10.0.5.12")
+        );
+        assert_eq!(
+            n.columns.get("interface").map(String::as_str),
+            Some("outside")
+        );
     }
 
     /// `aruba_aoscx_show_ip_route_all-vrfs`'s own fixture rows.
     #[test]
     fn an_aoscx_route_has_its_prefix_next_hops_protocol_and_distance() {
-        let bgp = normalise("route", &json!({"interface": ["172.25.0.189", "172.25.0.185"], "ip_address": "0.0.0.0", "metric": ["[20/0]", "[20/0]"], "prefix_length": "0", "status": ["bgp", "bgp"], "vrf": "default"}));
-        assert_eq!(bgp.columns.get("prefix").map(String::as_str), Some("0.0.0.0"));
+        let bgp = normalise(
+            "route",
+            &json!({"interface": ["172.25.0.189", "172.25.0.185"], "ip_address": "0.0.0.0", "metric": ["[20/0]", "[20/0]"], "prefix_length": "0", "status": ["bgp", "bgp"], "vrf": "default"}),
+        );
+        assert_eq!(
+            bgp.columns.get("prefix").map(String::as_str),
+            Some("0.0.0.0")
+        );
         assert_eq!(bgp.columns.get("mask").map(String::as_str), Some("0"));
-        assert_eq!(bgp.columns.get("next_hop").map(String::as_str), Some("172.25.0.189, 172.25.0.185"));
-        assert_eq!(bgp.columns.get("interface"), None, "next hops are not interfaces");
+        assert_eq!(
+            bgp.columns.get("next_hop").map(String::as_str),
+            Some("172.25.0.189, 172.25.0.185")
+        );
+        assert_eq!(
+            bgp.columns.get("interface"),
+            None,
+            "next hops are not interfaces"
+        );
         assert_eq!(bgp.columns.get("proto").map(String::as_str), Some("bgp"));
-        assert_eq!((bgp.columns.get("ad").map(String::as_str), bgp.columns.get("metric").map(String::as_str)), (Some("20"), Some("0")));
-        let connected = normalise("route", &json!({"interface": ["vlan3564"], "ip_address": "10.252.22.128", "metric": ["[0/0]"], "prefix_length": "26", "status": ["connected"], "vrf": "default"}));
-        assert_eq!(connected.columns.get("interface").map(String::as_str), Some("vlan3564"));
+        assert_eq!(
+            (
+                bgp.columns.get("ad").map(String::as_str),
+                bgp.columns.get("metric").map(String::as_str)
+            ),
+            (Some("20"), Some("0"))
+        );
+        let connected = normalise(
+            "route",
+            &json!({"interface": ["vlan3564"], "ip_address": "10.252.22.128", "metric": ["[0/0]"], "prefix_length": "26", "status": ["connected"], "vrf": "default"}),
+        );
+        assert_eq!(
+            connected.columns.get("interface").map(String::as_str),
+            Some("vlan3564")
+        );
         assert_eq!(connected.columns.get("next_hop"), None);
-        assert_eq!(connected.columns.get("proto").map(String::as_str), Some("connected"));
+        assert_eq!(
+            connected.columns.get("proto").map(String::as_str),
+            Some("connected")
+        );
     }
 
     /// `aruba_aoscx_show_arp_all-vrfs` names the interface `port_id`.
     #[test]
     fn an_aoscx_arp_row_has_its_interface() {
-        let n = normalise("arp", &json!({"ip_address": "192.0.2.1", "mac_address": "00:00:00:00:00:01", "port_id": "vlan10", "physical_port": "1/1/1", "state": "reachable", "vrf": "default"}));
-        assert_eq!(n.columns.get("interface").map(String::as_str), Some("vlan10"));
+        let n = normalise(
+            "arp",
+            &json!({"ip_address": "192.0.2.1", "mac_address": "00:00:00:00:00:01", "port_id": "vlan10", "physical_port": "1/1/1", "state": "reachable", "vrf": "default"}),
+        );
+        assert_eq!(
+            n.columns.get("interface").map(String::as_str),
+            Some("vlan10")
+        );
     }
 
     /// AOS-S names the interface `vlan_name`, a trunk member `local_port`.
     #[test]
     fn aoss_addresses_routes_and_trunks_keep_their_ports() {
-        let ip = normalise("ip_address", &json!({"vlan_name": "DEFAULT_VLAN", "config": "Manual", "ip_address": "192.0.2.10", "subnet_mask": "255.255.255.0", "proxy": "No", "local": "No"}));
-        assert_eq!(ip.columns.get("interface").map(String::as_str), Some("DEFAULT_VLAN"));
-        let route = normalise("route", &json!({"destination": "192.0.2.0/24", "gateway": "DEFAULT_VLAN", "vlan_name": "1", "type": "connected", "subtype": "", "metric": "1", "distance": "0"}));
-        assert_eq!(route.columns.get("interface").map(String::as_str), Some("1"));
-        let trunk = normalise("lag", &json!({"local_port": "A1", "int_name": "", "int_type": "100/1000T", "trunk": "Trk1", "trunk_type": "LACP"}));
+        let ip = normalise(
+            "ip_address",
+            &json!({"vlan_name": "DEFAULT_VLAN", "config": "Manual", "ip_address": "192.0.2.10", "subnet_mask": "255.255.255.0", "proxy": "No", "local": "No"}),
+        );
+        assert_eq!(
+            ip.columns.get("interface").map(String::as_str),
+            Some("DEFAULT_VLAN")
+        );
+        let route = normalise(
+            "route",
+            &json!({"destination": "192.0.2.0/24", "gateway": "DEFAULT_VLAN", "vlan_name": "1", "type": "connected", "subtype": "", "metric": "1", "distance": "0"}),
+        );
+        assert_eq!(
+            route.columns.get("interface").map(String::as_str),
+            Some("1")
+        );
+        let trunk = normalise(
+            "lag",
+            &json!({"local_port": "A1", "int_name": "", "int_type": "100/1000T", "trunk": "Trk1", "trunk_type": "LACP"}),
+        );
         assert_eq!(trunk.columns.get("members").map(String::as_str), Some("A1"));
         assert_eq!(trunk.columns.get("name").map(String::as_str), Some("Trk1"));
     }
@@ -1441,33 +2965,118 @@ mod tests {
     /// not captured.
     #[test]
     fn host_json_lands_in_the_tables() {
-        let n = normalise("arp", &json!({"dst": "192.0.2.1", "dev": "eth0", "lladdr": "00:00:00:00:00:01", "state": ["REACHABLE"]}));
-        assert_eq!((n.columns["ip"].as_str(), n.columns["mac"].as_str(), n.columns["interface"].as_str()), ("192.0.2.1", "00:00:00:00:00:01", "eth0"));
-        let r = normalise("route", &json!({"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "protocol": "dhcp", "table": "main"}));
-        assert_eq!((r.columns["prefix"].as_str(), r.columns["next_hop"].as_str(), r.columns["interface"].as_str(), r.columns["vrf"].as_str()), ("default", "192.0.2.1", "eth0", "main"));
-        let f = normalise("mac_table", &json!({"mac": "00:00:00:00:00:02", "ifname": "tap100i0", "vlan": 10, "state": "reachable"}));
+        let n = normalise(
+            "arp",
+            &json!({"dst": "192.0.2.1", "dev": "eth0", "lladdr": "00:00:00:00:00:01", "state": ["REACHABLE"]}),
+        );
+        assert_eq!(
+            (
+                n.columns["ip"].as_str(),
+                n.columns["mac"].as_str(),
+                n.columns["interface"].as_str()
+            ),
+            ("192.0.2.1", "00:00:00:00:00:01", "eth0")
+        );
+        let r = normalise(
+            "route",
+            &json!({"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "protocol": "dhcp", "table": "main"}),
+        );
+        assert_eq!(
+            (
+                r.columns["prefix"].as_str(),
+                r.columns["next_hop"].as_str(),
+                r.columns["interface"].as_str(),
+                r.columns["vrf"].as_str()
+            ),
+            ("default", "192.0.2.1", "eth0", "main")
+        );
+        let f = normalise(
+            "mac_table",
+            &json!({"mac": "00:00:00:00:00:02", "ifname": "tap100i0", "vlan": 10, "state": "reachable"}),
+        );
         assert_eq!(f.columns["interface"], "tap100i0");
         // ESXi
-        let nic = normalise("interface", &json!({"Name": "vmnic0", "MACAddress": "00:00:00:00:00:03", "AdminStatus": "Up", "LinkStatus": "Up", "Speed": 1000, "Duplex": "Full", "MTU": 1500, "Description": "Fake NIC"}));
-        assert_eq!((nic.columns["name"].as_str(), nic.columns["mac"].as_str(), nic.columns["mtu"].as_str()), ("vmnic0", "00:00:00:00:00:03", "1500"));
-        let vmk = normalise("ip_address", &json!({"Name": "vmk0", "IPv4Address": "192.0.2.20", "IPv4Netmask": "255.255.255.0"}));
-        assert_eq!((vmk.columns["interface"].as_str(), vmk.columns["ip"].as_str(), vmk.columns["prefixlen"].as_str()), ("vmk0", "192.0.2.20", "255.255.255.0"));
-        let nb = normalise("arp", &json!({"Neighbor": "192.0.2.1", "MacAddress": "00:00:00:00:00:04", "Vmknic": "vmk0"}));
-        assert_eq!((nb.columns["ip"].as_str(), nb.columns["interface"].as_str()), ("192.0.2.1", "vmk0"));
+        let nic = normalise(
+            "interface",
+            &json!({"Name": "vmnic0", "MACAddress": "00:00:00:00:00:03", "AdminStatus": "Up", "LinkStatus": "Up", "Speed": 1000, "Duplex": "Full", "MTU": 1500, "Description": "Fake NIC"}),
+        );
+        assert_eq!(
+            (
+                nic.columns["name"].as_str(),
+                nic.columns["mac"].as_str(),
+                nic.columns["mtu"].as_str()
+            ),
+            ("vmnic0", "00:00:00:00:00:03", "1500")
+        );
+        let vmk = normalise(
+            "ip_address",
+            &json!({"Name": "vmk0", "IPv4Address": "192.0.2.20", "IPv4Netmask": "255.255.255.0"}),
+        );
+        assert_eq!(
+            (
+                vmk.columns["interface"].as_str(),
+                vmk.columns["ip"].as_str(),
+                vmk.columns["prefixlen"].as_str()
+            ),
+            ("vmk0", "192.0.2.20", "255.255.255.0")
+        );
+        let nb = normalise(
+            "arp",
+            &json!({"Neighbor": "192.0.2.1", "MacAddress": "00:00:00:00:00:04", "Vmknic": "vmk0"}),
+        );
+        assert_eq!(
+            (nb.columns["ip"].as_str(), nb.columns["interface"].as_str()),
+            ("192.0.2.1", "vmk0")
+        );
         // Windows
-        let ad = normalise("interface", &json!({"Name": "Ethernet0", "MacAddress": "00-00-00-00-00-05", "Status": "Up", "InterfaceDescription": "Fake Adapter"}));
-        assert_eq!((ad.columns["mac"].as_str(), ad.columns["descr"].as_str()), ("00-00-00-00-00-05", "Fake Adapter"));
-        let ip = normalise("ip_address", &json!({"IPAddress": "192.0.2.30", "InterfaceAlias": "Ethernet0", "PrefixLength": 24, "AddressFamily": 2}));
-        assert_eq!((ip.columns["ip"].as_str(), ip.columns["interface"].as_str(), ip.columns["prefixlen"].as_str()), ("192.0.2.30", "Ethernet0", "24"));
-        let rt = normalise("route", &json!({"DestinationPrefix": "0.0.0.0/0", "NextHop": "192.0.2.1", "InterfaceAlias": "Ethernet0", "RouteMetric": 0}));
-        assert_eq!((rt.columns["prefix"].as_str(), rt.columns["next_hop"].as_str(), rt.columns["interface"].as_str()), ("0.0.0.0/0", "192.0.2.1", "Ethernet0"));
-        let ne = normalise("arp", &json!({"IPAddress": "192.0.2.1", "LinkLayerAddress": "00-00-00-00-00-06", "InterfaceAlias": "Ethernet0", "State": 2}));
-        assert_eq!((ne.columns["ip"].as_str(), ne.columns["mac"].as_str()), ("192.0.2.1", "00-00-00-00-00-06"));
+        let ad = normalise(
+            "interface",
+            &json!({"Name": "Ethernet0", "MacAddress": "00-00-00-00-00-05", "Status": "Up", "InterfaceDescription": "Fake Adapter"}),
+        );
+        assert_eq!(
+            (ad.columns["mac"].as_str(), ad.columns["descr"].as_str()),
+            ("00-00-00-00-00-05", "Fake Adapter")
+        );
+        let ip = normalise(
+            "ip_address",
+            &json!({"IPAddress": "192.0.2.30", "InterfaceAlias": "Ethernet0", "PrefixLength": 24, "AddressFamily": 2}),
+        );
+        assert_eq!(
+            (
+                ip.columns["ip"].as_str(),
+                ip.columns["interface"].as_str(),
+                ip.columns["prefixlen"].as_str()
+            ),
+            ("192.0.2.30", "Ethernet0", "24")
+        );
+        let rt = normalise(
+            "route",
+            &json!({"DestinationPrefix": "0.0.0.0/0", "NextHop": "192.0.2.1", "InterfaceAlias": "Ethernet0", "RouteMetric": 0}),
+        );
+        assert_eq!(
+            (
+                rt.columns["prefix"].as_str(),
+                rt.columns["next_hop"].as_str(),
+                rt.columns["interface"].as_str()
+            ),
+            ("0.0.0.0/0", "192.0.2.1", "Ethernet0")
+        );
+        let ne = normalise(
+            "arp",
+            &json!({"IPAddress": "192.0.2.1", "LinkLayerAddress": "00-00-00-00-00-06", "InterfaceAlias": "Ethernet0", "State": 2}),
+        );
+        assert_eq!(
+            (ne.columns["ip"].as_str(), ne.columns["mac"].as_str()),
+            ("192.0.2.1", "00-00-00-00-00-06")
+        );
     }
 
     #[test]
     fn a_vdoms_routes_are_a_vrf_of_its_name_and_every_row_says_where_it_was_read() {
-        let mut route = normalise("route", &json!({"network": "0.0.0.0/0", "nexthop_ip": "192.0.2.254"}));
+        let mut route = normalise(
+            "route",
+            &json!({"network": "0.0.0.0/0", "nexthop_ip": "192.0.2.254"}),
+        );
         tag_context("vdom", "dmz", &mut route);
         assert_eq!(route.columns.get("vrf").map(String::as_str), Some("dmz"));
         assert_eq!(route.extra["_context"], "vdom:dmz");
@@ -1489,9 +3098,15 @@ mod tests {
     /// `enabled: yes`, the path builder would count a disabled rule.
     #[test]
     fn a_rule_that_says_disabled_is_stored_as_not_enabled() {
-        let off = normalise("fw_policy", &json!({"name": "rule-a", "disabled": "yes", "action": "allow"}));
+        let off = normalise(
+            "fw_policy",
+            &json!({"name": "rule-a", "disabled": "yes", "action": "allow"}),
+        );
         assert_eq!(off.columns["enabled"], "no");
-        let on = normalise("fw_policy", &json!({"name": "rule-b", "disabled": "no", "action": "allow"}));
+        let on = normalise(
+            "fw_policy",
+            &json!({"name": "rule-b", "disabled": "no", "action": "allow"}),
+        );
         assert_eq!(on.columns["enabled"], "yes");
         let fortios = normalise("fw_policy", &json!({"policyid": "3", "status": "enable"}));
         assert_eq!(fortios.columns["enabled"], "enable");
@@ -1499,7 +3114,10 @@ mod tests {
 
     #[test]
     fn an_ios_arp_row_lands_in_the_arp_table_with_its_extras_kept() {
-        let n = normalise("arp", &json!({"protocol": "Internet", "ip_address": "192.0.2.1", "age": "0", "mac_address": "0000.0000.0001", "type": "ARPA", "interface": "Vlan10"}));
+        let n = normalise(
+            "arp",
+            &json!({"protocol": "Internet", "ip_address": "192.0.2.1", "age": "0", "mac_address": "0000.0000.0001", "type": "ARPA", "interface": "Vlan10"}),
+        );
         assert_eq!(n.columns["ip"], "192.0.2.1");
         assert_eq!(n.columns["mac"], "0000.0000.0001");
         assert_eq!(n.columns["interface"], "Vlan10");
@@ -1510,11 +3128,20 @@ mod tests {
 
     #[test]
     fn a_route_with_list_next_hops_is_joined_and_a_neighbor_reads_lldp_names() {
-        let r = normalise("route", &json!({"vrf": "", "protocol": "S", "network": "0.0.0.0", "mask": "0", "distance": "1", "metric": "0", "nexthop_ip": ["192.0.2.1", "192.0.2.2"], "nexthop_if": [], "uptime": "1w2d"}));
+        let r = normalise(
+            "route",
+            &json!({"vrf": "", "protocol": "S", "network": "0.0.0.0", "mask": "0", "distance": "1", "metric": "0", "nexthop_ip": ["192.0.2.1", "192.0.2.2"], "nexthop_if": [], "uptime": "1w2d"}),
+        );
         assert_eq!(r.columns["next_hop"], "192.0.2.1, 192.0.2.2");
         assert_eq!(r.columns["prefix"], "0.0.0.0");
-        assert!(!r.columns.contains_key("vrf"), "an empty value is not a column");
-        let n = normalise("neighbor", &json!({"neighbor_name": "SW2", "local_interface": "Gi1/0/1", "neighbor_interface": "Gi1/0/24", "management_ip": "192.0.2.9", "platform": "cisco WS-C2960X", "capabilities": "Switch IGMP"}));
+        assert!(
+            !r.columns.contains_key("vrf"),
+            "an empty value is not a column"
+        );
+        let n = normalise(
+            "neighbor",
+            &json!({"neighbor_name": "SW2", "local_interface": "Gi1/0/1", "neighbor_interface": "Gi1/0/24", "management_ip": "192.0.2.9", "platform": "cisco WS-C2960X", "capabilities": "Switch IGMP"}),
+        );
         assert_eq!(n.columns["rem_sysname"], "SW2");
         assert_eq!(n.columns["local_if"], "Gi1/0/1");
         assert_eq!(n.columns["rem_port_id"], "Gi1/0/24");
@@ -1535,9 +3162,21 @@ mod tests {
         let rows = rows_from_json(&v);
         assert_eq!(rows.len(), 2, "{rows:?}");
         let n = normalise("arp", &rows[0]);
-        assert_eq!((n.columns["ip"].as_str(), n.columns["interface"].as_str(), n.columns["mac"].as_str(), n.columns["vrf"].as_str()), ("192.0.2.1", "Vlan10", "0000.0000.0001", "default"));
+        assert_eq!(
+            (
+                n.columns["ip"].as_str(),
+                n.columns["interface"].as_str(),
+                n.columns["mac"].as_str(),
+                n.columns["vrf"].as_str()
+            ),
+            ("192.0.2.1", "Vlan10", "0000.0000.0001", "default")
+        );
         let n = normalise("arp", &rows[1]);
-        assert_eq!((n.columns["ip"].as_str(), n.columns["vrf"].as_str()), ("198.51.100.9", "TENANT-A"), "a table with one row is written as that row alone");
+        assert_eq!(
+            (n.columns["ip"].as_str(), n.columns["vrf"].as_str()),
+            ("198.51.100.9", "TENANT-A"),
+            "a table with one row is written as that row alone"
+        );
 
         // The routing table: a VRF, an address family, the prefixes, and
         // under each prefix its paths, which are its next hops.
@@ -1554,9 +3193,23 @@ mod tests {
         assert_eq!(n.columns["prefix"], "10.2.2.0/24");
         assert_eq!(n.columns["next_hop"], "198.51.100.2, 198.51.100.6");
         assert_eq!(n.columns["interface"], "Eth1/49, Eth1/50");
-        assert_eq!((n.columns["proto"].as_str(), n.columns["vrf"].as_str(), n.columns["ad"].as_str()), ("ospf-1", "default", "110"));
+        assert_eq!(
+            (
+                n.columns["proto"].as_str(),
+                n.columns["vrf"].as_str(),
+                n.columns["ad"].as_str()
+            ),
+            ("ospf-1", "default", "110")
+        );
         let n = normalise("route", &rows[1]);
-        assert_eq!((n.columns["prefix"].as_str(), n.columns["next_hop"].as_str(), n.columns["proto"].as_str()), ("192.0.2.0/24", "192.0.2.1", "direct"));
+        assert_eq!(
+            (
+                n.columns["prefix"].as_str(),
+                n.columns["next_hop"].as_str(),
+                n.columns["proto"].as_str()
+            ),
+            ("192.0.2.0/24", "192.0.2.1", "direct")
+        );
 
         // A table that is not a table of VRFs is rows as it always was,
         // with what is nested in a row left in it: a port channel's members.
@@ -1580,12 +3233,31 @@ mod tests {
         }});
         let rows = rows_from_json(&v);
         assert_eq!(rows.len(), 3, "{rows:?}");
-        let route = |prefix: &str| rows.iter().map(|r| normalise("route", r)).find(|n| n.columns.get("prefix").map(String::as_str) == Some(prefix)).unwrap_or_else(|| panic!("{prefix} is a route: {rows:?}"));
+        let route = |prefix: &str| {
+            rows.iter()
+                .map(|r| normalise("route", r))
+                .find(|n| n.columns.get("prefix").map(String::as_str) == Some(prefix))
+                .unwrap_or_else(|| panic!("{prefix} is a route: {rows:?}"))
+        };
         let n = route("10.2.2.0/24");
-        assert_eq!((n.columns["next_hop"].as_str(), n.columns["interface"].as_str(), n.columns["vrf"].as_str()), ("198.51.100.2, 198.51.100.6", "Ethernet49/1, Ethernet50/1", "default"));
+        assert_eq!(
+            (
+                n.columns["next_hop"].as_str(),
+                n.columns["interface"].as_str(),
+                n.columns["vrf"].as_str()
+            ),
+            (
+                "198.51.100.2, 198.51.100.6",
+                "Ethernet49/1, Ethernet50/1",
+                "default"
+            )
+        );
         assert_eq!(n.columns["proto"], "eBGP");
         let n = route("192.0.2.0/24");
-        assert_eq!((n.columns["interface"].as_str(), n.columns.get("next_hop")), ("Vlan10", None));
+        assert_eq!(
+            (n.columns["interface"].as_str(), n.columns.get("next_hop")),
+            ("Vlan10", None)
+        );
         assert_eq!(route("0.0.0.0/0").columns["vrf"], "MGMT");
     }
 
@@ -1604,8 +3276,17 @@ mod tests {
             assert_eq!(n.columns["interface"], "swp51, swp52", "{table}");
         }
         // A route with one next hop says it as it always did.
-        let n = normalise("fib", &json!({"dst": "10.3.3.0/24", "gateway": "10.0.0.1", "dev": "swp51", "protocol": "bgp"}));
-        assert_eq!((n.columns["next_hop"].as_str(), n.columns["interface"].as_str()), ("10.0.0.1", "swp51"));
+        let n = normalise(
+            "fib",
+            &json!({"dst": "10.3.3.0/24", "gateway": "10.0.0.1", "dev": "swp51", "protocol": "bgp"}),
+        );
+        assert_eq!(
+            (
+                n.columns["next_hop"].as_str(),
+                n.columns["interface"].as_str()
+            ),
+            ("10.0.0.1", "swp51")
+        );
     }
 
     #[test]
@@ -1629,7 +3310,10 @@ mod tests {
         assert_eq!(n.columns["name"], "ge-0/0/0");
         assert_eq!(n.columns["admin"], "up");
         assert_eq!(n.columns["oper"], "up");
-        assert_eq!(n.columns["mac"], "00:00:00:00:00:01", "a Junos interface's current address is its MAC");
+        assert_eq!(
+            n.columns["mac"], "00:00:00:00:00:01",
+            "a Junos interface's current address is its MAC"
+        );
     }
 
     /// A Junos router's `show route | display xml` — two tables, a
@@ -1673,17 +3357,49 @@ mod tests {
         // IOS `show ip cef`: attached, receive, drop, an ECMP pair, a plain next hop.
         let cef = |nh: &[&str], ifs: &[&str]| json!({"ip_address": "10.0.0.0", "prefix_length": "24", "nexthop": nh, "interface": ifs});
         let n = normalise("fib", &cef(&["attached"], &["GigabitEthernet0/1"]));
-        assert_eq!((n.columns["proto"].as_str(), n.columns["interface"].as_str(), n.columns.get("next_hop")), ("connected", "GigabitEthernet0/1", None));
+        assert_eq!(
+            (
+                n.columns["proto"].as_str(),
+                n.columns["interface"].as_str(),
+                n.columns.get("next_hop")
+            ),
+            ("connected", "GigabitEthernet0/1", None)
+        );
         let n = normalise("fib", &cef(&["receive"], &["GigabitEthernet0/1"]));
         assert_eq!(n.columns["proto"], "local");
         let n = normalise("fib", &cef(&["drop"], &[]));
-        assert_eq!((n.columns["interface"].as_str(), n.columns.get("next_hop")), ("Null0", None));
+        assert_eq!(
+            (n.columns["interface"].as_str(), n.columns.get("next_hop")),
+            ("Null0", None)
+        );
         let n = normalise("fib", &cef(&["no route"], &[]));
         assert_eq!(n.columns["interface"], "Null0");
-        let n = normalise("fib", &cef(&["192.0.2.1", "192.0.2.5"], &["GigabitEthernet0/1", "GigabitEthernet0/2"]));
-        assert_eq!((n.columns["next_hop"].as_str(), n.columns["interface"].as_str(), n.columns["prefix"].as_str(), n.columns["mask"].as_str()), ("192.0.2.1, 192.0.2.5", "GigabitEthernet0/1, GigabitEthernet0/2", "10.0.0.0", "24"));
+        let n = normalise(
+            "fib",
+            &cef(
+                &["192.0.2.1", "192.0.2.5"],
+                &["GigabitEthernet0/1", "GigabitEthernet0/2"],
+            ),
+        );
+        assert_eq!(
+            (
+                n.columns["next_hop"].as_str(),
+                n.columns["interface"].as_str(),
+                n.columns["prefix"].as_str(),
+                n.columns["mask"].as_str()
+            ),
+            (
+                "192.0.2.1, 192.0.2.5",
+                "GigabitEthernet0/1, GigabitEthernet0/2",
+                "10.0.0.0",
+                "24"
+            )
+        );
         // NX-OS `show forwarding ipv4 route`.
-        let n = normalise("fib", &json!({"ip_address": "10.1.0.0", "prefix_length": "16", "nexthop": ["Attached"], "interface": ["Vlan10"]}));
+        let n = normalise(
+            "fib",
+            &json!({"ip_address": "10.1.0.0", "prefix_length": "16", "nexthop": ["Attached"], "interface": ["Vlan10"]}),
+        );
         assert_eq!(n.columns["proto"], "connected");
         // Junos `show route forwarding-table`: the nh-type decides.
         let xml = r#"<rpc-reply><forwarding-table-information><route-table><table-name>default.inet</table-name><address-family>Internet</address-family>
@@ -1695,9 +3411,29 @@ mod tests {
         let rows = rows_from_xml(xml).unwrap();
         let r: Vec<Normalised> = rows.iter().map(|r| normalise("fib", r)).collect();
         assert_eq!(r.len(), 4, "{rows:?}");
-        assert_eq!((r[0].columns["prefix"].as_str(), r[0].columns["interface"].as_str(), r[0].columns["vrf"].as_str()), ("default", "Null0", "default.inet"));
-        assert_eq!((r[1].columns["prefix"].as_str(), r[1].columns["next_hop"].as_str(), r[1].columns["interface"].as_str()), ("10.0.0.0/24", "192.0.2.1", "ge-0/0/0.0"));
-        assert_eq!((r[2].columns["proto"].as_str(), r[2].columns["interface"].as_str()), ("connected", "ge-0/0/0.0"));
+        assert_eq!(
+            (
+                r[0].columns["prefix"].as_str(),
+                r[0].columns["interface"].as_str(),
+                r[0].columns["vrf"].as_str()
+            ),
+            ("default", "Null0", "default.inet")
+        );
+        assert_eq!(
+            (
+                r[1].columns["prefix"].as_str(),
+                r[1].columns["next_hop"].as_str(),
+                r[1].columns["interface"].as_str()
+            ),
+            ("10.0.0.0/24", "192.0.2.1", "ge-0/0/0.0")
+        );
+        assert_eq!(
+            (
+                r[2].columns["proto"].as_str(),
+                r[2].columns["interface"].as_str()
+            ),
+            ("connected", "ge-0/0/0.0")
+        );
         assert_eq!(r[3].columns["proto"], "local");
     }
 
@@ -1705,14 +3441,37 @@ mod tests {
     #[test]
     fn iproute2_rows_say_connected_local_and_drop() {
         for table in ["route", "fib"] {
-            let n = normalise(table, &json!({"dst": "192.0.2.0/24", "dev": "eth0", "protocol": "kernel", "scope": "link", "prefsrc": "192.0.2.11"}));
-            assert_eq!((n.columns["proto"].as_str(), n.columns["interface"].as_str(), n.columns.get("next_hop")), ("connected", "eth0", None), "{table}");
-            let n = normalise(table, &json!({"type": "local", "dst": "192.0.2.11", "dev": "eth0", "table": "local", "protocol": "kernel", "scope": "host"}));
+            let n = normalise(
+                table,
+                &json!({"dst": "192.0.2.0/24", "dev": "eth0", "protocol": "kernel", "scope": "link", "prefsrc": "192.0.2.11"}),
+            );
+            assert_eq!(
+                (
+                    n.columns["proto"].as_str(),
+                    n.columns["interface"].as_str(),
+                    n.columns.get("next_hop")
+                ),
+                ("connected", "eth0", None),
+                "{table}"
+            );
+            let n = normalise(
+                table,
+                &json!({"type": "local", "dst": "192.0.2.11", "dev": "eth0", "table": "local", "protocol": "kernel", "scope": "host"}),
+            );
             assert_eq!(n.columns["proto"], "local");
-            let n = normalise(table, &json!({"type": "blackhole", "dst": "10.0.0.0/8", "protocol": "static"}));
+            let n = normalise(
+                table,
+                &json!({"type": "blackhole", "dst": "10.0.0.0/8", "protocol": "static"}),
+            );
             assert_eq!(n.columns["interface"], "Null0");
-            let n = normalise(table, &json!({"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "protocol": "dhcp", "metric": 100}));
-            assert_eq!((n.columns["proto"].as_str(), n.columns["next_hop"].as_str()), ("dhcp", "192.0.2.1"));
+            let n = normalise(
+                table,
+                &json!({"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "protocol": "dhcp", "metric": 100}),
+            );
+            assert_eq!(
+                (n.columns["proto"].as_str(), n.columns["next_hop"].as_str()),
+                ("dhcp", "192.0.2.1")
+            );
         }
     }
 
@@ -1720,11 +3479,30 @@ mod tests {
     /// `show interface summary` carry addresses their catalogs never fed.
     #[test]
     fn an_asa_and_an_aireos_interface_row_give_an_address() {
-        let asa = normalise("ip_address", &json!({"interface": "GigabitEthernet0/0", "interface_zone": "outside", "link_status": "up", "protocol_status": "up", "mac_address": "0000.0000.0a01", "mtu": "1500", "ip_address": "198.51.100.2", "netmask": "255.255.255.0"}));
-        assert_eq!((asa.columns["interface"].as_str(), asa.columns["ip"].as_str(), asa.columns["prefixlen"].as_str()), ("GigabitEthernet0/0", "198.51.100.2", "255.255.255.0"));
+        let asa = normalise(
+            "ip_address",
+            &json!({"interface": "GigabitEthernet0/0", "interface_zone": "outside", "link_status": "up", "protocol_status": "up", "mac_address": "0000.0000.0a01", "mtu": "1500", "ip_address": "198.51.100.2", "netmask": "255.255.255.0"}),
+        );
+        assert_eq!(
+            (
+                asa.columns["interface"].as_str(),
+                asa.columns["ip"].as_str(),
+                asa.columns["prefixlen"].as_str()
+            ),
+            ("GigabitEthernet0/0", "198.51.100.2", "255.255.255.0")
+        );
         assert_eq!(asa.extra["interface_zone"], "outside");
-        let wlc = normalise("ip_address", &json!({"int_count": "3", "name": "management", "port": "1", "vlan_id": "10", "ip_address": "192.0.2.5", "type": "Static", "ap_mgr": "Yes", "guest": "No"}));
-        assert_eq!((wlc.columns["interface"].as_str(), wlc.columns["ip"].as_str()), ("management", "192.0.2.5"));
+        let wlc = normalise(
+            "ip_address",
+            &json!({"int_count": "3", "name": "management", "port": "1", "vlan_id": "10", "ip_address": "192.0.2.5", "type": "Static", "ap_mgr": "Yes", "guest": "No"}),
+        );
+        assert_eq!(
+            (
+                wlc.columns["interface"].as_str(),
+                wlc.columns["ip"].as_str()
+            ),
+            ("management", "192.0.2.5")
+        );
     }
 
     /// A command read as XML that answered in text (PAN-OS's CLI over SSH,
@@ -1737,11 +3515,19 @@ mod tests {
         let cdp = json!({"neighbor_name": "ACC-C1", "local_interface": "TenGigabitEthernet1/1/1", "neighbor_interface": "TenGigabitEthernet1/1/1", "platform": "cisco C9200-48P", "neighbor_description": "Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.9.4a"});
         let n = normalise("neighbor", &cdp);
         assert_eq!(n.columns.get("rem_port_descr"), None, "{n:?}");
-        assert_eq!(n.columns.get("rem_platform").map(String::as_str), Some("cisco C9200-48P"));
+        assert_eq!(
+            n.columns.get("rem_platform").map(String::as_str),
+            Some("cisco C9200-48P")
+        );
         let eos = json!({"local_interface": "Ethernet1", "neighbor_interface": "Ethernet49/1", "neighbor_name": "SPINE-1", "neighbor_description": "Arista Networks EOS version 4.31.2F running on an Arista Networks DCS-7050SX3"});
         let n = normalise("neighbor", &eos);
         assert_eq!(n.columns.get("rem_port_descr"), None, "{n:?}");
-        assert!(n.columns.get("rem_platform").is_some_and(|p| p.starts_with("Arista Networks EOS")), "{n:?}");
+        assert!(
+            n.columns
+                .get("rem_platform")
+                .is_some_and(|p| p.starts_with("Arista Networks EOS")),
+            "{n:?}"
+        );
     }
 
     /// An IOS access list's rules, as ntc's template reads them, with one
@@ -1750,18 +3536,52 @@ mod tests {
     fn an_access_list_rule_has_one_source_and_one_destination() {
         let ext = json!({"acl_type": "Extended", "acl_name": "MGMT-SSH", "line_num": "10", "action": "permit", "protocol": "tcp", "src_network": "10.255.1.0", "src_wildcard": "0.0.0.255", "dst_any": "any", "dst_port_match": "eq", "dst_port": "22", "matches": "412"});
         let n = normalise("acl", &ext);
-        assert_eq!((n.columns["name"].as_str(), n.columns["seq"].as_str(), n.columns["src"].as_str(), n.columns["dst"].as_str(), n.columns["dst_port"].as_str(), n.columns["hits"].as_str()), ("MGMT-SSH", "10", "10.255.1.0/24", "any", "eq 22", "412"));
-        let host = normalise("acl", &json!({"acl_type": "Standard", "acl_name": "NTP", "line_num": "10", "action": "permit", "src_host": "10.100.0.10"}));
+        assert_eq!(
+            (
+                n.columns["name"].as_str(),
+                n.columns["seq"].as_str(),
+                n.columns["src"].as_str(),
+                n.columns["dst"].as_str(),
+                n.columns["dst_port"].as_str(),
+                n.columns["hits"].as_str()
+            ),
+            ("MGMT-SSH", "10", "10.255.1.0/24", "any", "eq 22", "412")
+        );
+        let host = normalise(
+            "acl",
+            &json!({"acl_type": "Standard", "acl_name": "NTP", "line_num": "10", "action": "permit", "src_host": "10.100.0.10"}),
+        );
         assert_eq!(host.columns["src"], "10.100.0.10/32");
-        let odd = normalise("acl", &json!({"acl_name": "X", "line_num": "5", "action": "deny", "protocol": "ip", "src_network": "10.0.0.0", "src_wildcard": "0.255.0.255", "dst_network_object_group_name": "SERVERS", "dst_port_match": "range", "dst_port_range_start": "1000", "dst_port_range_end": "2000"}));
-        assert_eq!((odd.columns["src"].as_str(), odd.columns["dst"].as_str(), odd.columns["dst_port"].as_str()), ("10.0.0.0 0.255.0.255", "object-group SERVERS", "range 1000 2000"));
+        let odd = normalise(
+            "acl",
+            &json!({"acl_name": "X", "line_num": "5", "action": "deny", "protocol": "ip", "src_network": "10.0.0.0", "src_wildcard": "0.255.0.255", "dst_network_object_group_name": "SERVERS", "dst_port_match": "range", "dst_port_range_start": "1000", "dst_port_range_end": "2000"}),
+        );
+        assert_eq!(
+            (
+                odd.columns["src"].as_str(),
+                odd.columns["dst"].as_str(),
+                odd.columns["dst_port"].as_str()
+            ),
+            (
+                "10.0.0.0 0.255.0.255",
+                "object-group SERVERS",
+                "range 1000 2000"
+            )
+        );
     }
 
     /// An err-disabled port's state is operational, its reason kept.
     #[test]
     fn an_err_disabled_port_is_down_by_the_switch_s_doing_with_its_reason() {
-        let n = normalise("interface", &json!({"interface": "Gi1/0/5", "name": "USER-PORT", "status": "err-disabled", "port_error": "bpduguard"}));
-        assert_eq!(n.columns.get("oper").map(String::as_str), Some("err-disabled"), "{n:?}");
+        let n = normalise(
+            "interface",
+            &json!({"interface": "Gi1/0/5", "name": "USER-PORT", "status": "err-disabled", "port_error": "bpduguard"}),
+        );
+        assert_eq!(
+            n.columns.get("oper").map(String::as_str),
+            Some("err-disabled"),
+            "{n:?}"
+        );
         assert_eq!(n.columns.get("admin"), None);
         assert_eq!(n.extra["port_error"], "bpduguard");
     }
@@ -1790,9 +3610,17 @@ mod tests {
 
     #[test]
     fn a_text_answer_to_an_xml_command_is_no_rows() {
-        let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "Name: eth1\nState: up\n"})], ..Default::default() };
+        let outcome = crate::run::CommandOutcome {
+            status: "ok".into(),
+            rows: vec![json!({"xml": "Name: eth1\nState: up\n"})],
+            ..Default::default()
+        };
         assert!(rows_of("xml", &outcome).is_empty());
-        let outcome = crate::run::CommandOutcome { status: "ok".into(), rows: vec![json!({"xml": "<r><a><n>1</n></a><a><n>2</n></a></r>"})], ..Default::default() };
+        let outcome = crate::run::CommandOutcome {
+            status: "ok".into(),
+            rows: vec![json!({"xml": "<r><a><n>1</n></a><a><n>2</n></a></r>"})],
+            ..Default::default()
+        };
         assert_eq!(rows_of("xml", &outcome).len(), 2);
     }
 
@@ -1804,9 +3632,31 @@ mod tests {
             json!({"INTERFACE": "GigabitEthernet0/0/0", "INBOUND_ACL": "WAN-IN", "OUTGOING_ACL": "101"}),
             json!({"INTERFACE": "GigabitEthernet0/0/1", "INBOUND_ACL": "", "OUTGOING_ACL": ""}),
         ];
-        let got: Vec<(String, String, String)> = normalise_all(&["fw_binding".to_string()], &rows).iter().map(|n| (n.columns["policy"].clone(), n.columns["interface"].clone(), n.columns["direction"].clone())).collect();
-        assert_eq!(got, vec![("WAN-IN".to_string(), "GigabitEthernet0/0/0".to_string(), "in".to_string()), ("101".into(), "GigabitEthernet0/0/0".into(), "out".into())]);
-        let asa = normalise_all(&["fw_binding".to_string()], &[json!({"access_list": "outside_in", "direction": "in", "interface": "outside"})]);
+        let got: Vec<(String, String, String)> = normalise_all(&["fw_binding".to_string()], &rows)
+            .iter()
+            .map(|n| {
+                (
+                    n.columns["policy"].clone(),
+                    n.columns["interface"].clone(),
+                    n.columns["direction"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "WAN-IN".to_string(),
+                    "GigabitEthernet0/0/0".to_string(),
+                    "in".to_string()
+                ),
+                ("101".into(), "GigabitEthernet0/0/0".into(), "out".into())
+            ]
+        );
+        let asa = normalise_all(
+            &["fw_binding".to_string()],
+            &[json!({"access_list": "outside_in", "direction": "in", "interface": "outside"})],
+        );
         assert_eq!(asa.len(), 1);
     }
 
@@ -1814,10 +3664,19 @@ mod tests {
     /// only there, and the name is not kept as one of its facts.
     #[test]
     fn a_row_that_names_its_table_goes_only_there() {
-        let rows = vec![json!({"_table": "acl", "acl_name": "MGMT-IN", "seq": "allow-ssh", "action": "permit"}), json!({"_table": "policy_route", "seq": "FBF to-isp-b", "action_vrf": "ISP-B"})];
+        let rows = vec![
+            json!({"_table": "acl", "acl_name": "MGMT-IN", "seq": "allow-ssh", "action": "permit"}),
+            json!({"_table": "policy_route", "seq": "FBF to-isp-b", "action_vrf": "ISP-B"}),
+        ];
         let n = normalise_all(&["acl".to_string(), "policy_route".to_string()], &rows);
-        let got: Vec<(&str, &str)> = n.iter().map(|n| (n.table.as_str(), n.columns["seq"].as_str())).collect();
-        assert_eq!(got, vec![("acl", "allow-ssh"), ("policy_route", "FBF to-isp-b")]);
+        let got: Vec<(&str, &str)> = n
+            .iter()
+            .map(|n| (n.table.as_str(), n.columns["seq"].as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("acl", "allow-ssh"), ("policy_route", "FBF to-isp-b")]
+        );
         assert!(n.iter().all(|n| !n.extra.contains_key("_table")), "{n:#?}");
     }
 
@@ -1860,10 +3719,27 @@ mod tests {
               </filter-information>
             </firewall-information></rpc-reply>"#,
         );
-        let mut rows: Vec<(&str, Normalised)> = normalise_all(&["acl".to_string()], &config).into_iter().map(|n| ("show_configuration_firewall", n)).collect();
-        rows.extend(normalise_all(&["acl".to_string()], &counters).into_iter().map(|n| ("show_firewall", n)));
+        let mut rows: Vec<(&str, Normalised)> = normalise_all(&["acl".to_string()], &config)
+            .into_iter()
+            .map(|n| ("show_configuration_firewall", n))
+            .collect();
+        rows.extend(
+            normalise_all(&["acl".to_string()], &counters)
+                .into_iter()
+                .map(|n| ("show_firewall", n)),
+        );
         across_commands(&mut rows, |s| s);
-        let got: Vec<[String; 4]> = rows.iter().map(|(s, n)| [s.to_string(), n.columns["name"].clone(), n.columns["seq"].clone(), n.columns.get("hits").cloned().unwrap_or_default()]).collect();
+        let got: Vec<[String; 4]> = rows
+            .iter()
+            .map(|(s, n)| {
+                [
+                    s.to_string(),
+                    n.columns["name"].clone(),
+                    n.columns["seq"].clone(),
+                    n.columns.get("hits").cloned().unwrap_or_default(),
+                ]
+            })
+            .collect();
         let want = [
             ["show_configuration_firewall", "MGMT-IN", "allow-ssh", ""],
             ["show_configuration_firewall", "MGMT-IN", "allow-snmp", ""],
@@ -1874,11 +3750,26 @@ mod tests {
         ];
         assert_eq!(got, want.map(|r| r.map(String::from)));
         let (deny, shared, bogons) = (&rows[3].1, &rows[0].1, &rows[4].1);
-        assert_eq!((deny.extra.get("bytes"), deny.extra.get("hits_from")), (Some(&json!("600")), Some(&json!("show_firewall"))));
-        assert_eq!((shared.extra.get("counter_hits"), shared.extra.get("counter_shared_with")), (Some(&json!("100")), Some(&json!("allow-snmp"))));
-        assert_eq!(rows[1].1.extra.get("counter_shared_with"), Some(&json!("allow-ssh")));
+        assert_eq!(
+            (deny.extra.get("bytes"), deny.extra.get("hits_from")),
+            (Some(&json!("600")), Some(&json!("show_firewall")))
+        );
+        assert_eq!(
+            (
+                shared.extra.get("counter_hits"),
+                shared.extra.get("counter_shared_with")
+            ),
+            (Some(&json!("100")), Some(&json!("allow-snmp")))
+        );
+        assert_eq!(
+            rows[1].1.extra.get("counter_shared_with"),
+            Some(&json!("allow-ssh"))
+        );
         assert_eq!(bogons.extra.get("bytes"), Some(&json!("640")));
-        assert!(rows[2].1.extra.get("hits_from").is_none(), "a term that counts nothing has no hits");
+        assert!(
+            rows[2].1.extra.get("hits_from").is_none(),
+            "a term that counts nothing has no hits"
+        );
     }
 
     /// One filter name in `family inet` and in `family inet6`, each with a
@@ -1902,14 +3793,36 @@ mod tests {
               <filter-information><filter-name>PROTECT-RE</filter-name><counter><counter-name>denied</counter-name><byte-count>400</byte-count><packet-count>5</packet-count></counter></filter-information>
             </firewall-information></rpc-reply>"#,
         );
-        let mut rows: Vec<(&str, Normalised)> = normalise_all(&["acl".to_string()], &config).into_iter().map(|n| ("show_configuration_firewall", n)).collect();
-        rows.extend(normalise_all(&["acl".to_string()], &counters).into_iter().map(|n| ("show_firewall", n)));
+        let mut rows: Vec<(&str, Normalised)> = normalise_all(&["acl".to_string()], &config)
+            .into_iter()
+            .map(|n| ("show_configuration_firewall", n))
+            .collect();
+        rows.extend(
+            normalise_all(&["acl".to_string()], &counters)
+                .into_iter()
+                .map(|n| ("show_firewall", n)),
+        );
         across_commands(&mut rows, |s| s);
         assert_eq!(rows.len(), 2, "{rows:#?}");
         let (v4, v6) = (&rows[0].1, &rows[1].1);
-        assert_eq!((v4.columns.get("hits"), v6.columns.get("hits")), (None, None));
-        assert_eq!((v4.extra.get("counter_hits"), v6.extra.get("counter_hits")), (Some(&json!("12")), Some(&json!("12"))));
-        assert_eq!((v4.extra.get("counter_shared_with"), v6.extra.get("counter_shared_with")), (Some(&json!("deny-rest (ipv6)")), Some(&json!("deny-rest (ipv4)"))));
+        assert_eq!(
+            (v4.columns.get("hits"), v6.columns.get("hits")),
+            (None, None)
+        );
+        assert_eq!(
+            (v4.extra.get("counter_hits"), v6.extra.get("counter_hits")),
+            (Some(&json!("12")), Some(&json!("12")))
+        );
+        assert_eq!(
+            (
+                v4.extra.get("counter_shared_with"),
+                v6.extra.get("counter_shared_with")
+            ),
+            (
+                Some(&json!("deny-rest (ipv6)")),
+                Some(&json!("deny-rest (ipv4)"))
+            )
+        );
     }
 
     /// A chassis with its modules, as `show chassis hardware | display xml`
@@ -1922,7 +3835,13 @@ mod tests {
         let rows = rows_from_xml(x).unwrap();
         assert_eq!(rows.len(), 1, "{rows:#?}");
         let n = normalise("device", &rows[0]);
-        assert_eq!((n.columns.get("serial").map(String::as_str), n.columns.get("model").map(String::as_str)), (Some("FAKEJN0001"), Some("MX204")));
+        assert_eq!(
+            (
+                n.columns.get("serial").map(String::as_str),
+                n.columns.get("model").map(String::as_str)
+            ),
+            (Some("FAKEJN0001"), Some("MX204"))
+        );
         assert!(!n.columns.contains_key("hostname"), "{n:#?}");
     }
 
@@ -1932,10 +3851,24 @@ mod tests {
     /// A NAT rule's entries are left as they were.
     #[test]
     fn a_panos_rule_keeps_a_service_s_source_port() {
-        let n = normalise("fw_policy", &json!({"name": "\"syslog-in; index: 3\"", "application_service": "[ any/udp/514/514 ssl/tcp/any/443 any/tcp/1024-65535/any ]"}));
-        assert_eq!(n.columns.get("services").map(String::as_str), Some("udp/514 source 514, tcp/443, tcp source 1024-65535"), "{n:#?}");
-        let n = normalise("nat_rule", &json!({"seq": "\"dnat-web; index: 1\"", "service": "0:tcp/any/443"}));
-        assert_eq!(n.columns.get("service").map(String::as_str), Some("tcp/443"), "{n:#?}");
+        let n = normalise(
+            "fw_policy",
+            &json!({"name": "\"syslog-in; index: 3\"", "application_service": "[ any/udp/514/514 ssl/tcp/any/443 any/tcp/1024-65535/any ]"}),
+        );
+        assert_eq!(
+            n.columns.get("services").map(String::as_str),
+            Some("udp/514 source 514, tcp/443, tcp source 1024-65535"),
+            "{n:#?}"
+        );
+        let n = normalise(
+            "nat_rule",
+            &json!({"seq": "\"dnat-web; index: 1\"", "service": "0:tcp/any/443"}),
+        );
+        assert_eq!(
+            n.columns.get("service").map(String::as_str),
+            Some("tcp/443"),
+            "{n:#?}"
+        );
     }
 
     #[test]
@@ -1949,7 +3882,12 @@ mod tests {
 
     #[test]
     fn every_feed_gets_every_row_and_the_raw_config_none() {
-        let all = normalise_all(&["interface".into(), "ip_address".into(), "raw_config".into()], &[json!({"interface": "Vlan10", "ip_address": "192.0.2.1", "status": "up", "proto": "up"})]);
+        let all = normalise_all(
+            &["interface".into(), "ip_address".into(), "raw_config".into()],
+            &[
+                json!({"interface": "Vlan10", "ip_address": "192.0.2.1", "status": "up", "proto": "up"}),
+            ],
+        );
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].table, "interface");
         assert_eq!(all[1].table, "ip_address");

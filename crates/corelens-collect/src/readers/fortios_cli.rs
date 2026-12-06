@@ -36,7 +36,10 @@ pub struct Block {
 /// A reply holding no `config` block, or one cut short before its `end`,
 /// is an error rather than an empty table.
 pub fn read(raw: &str) -> Result<Vec<Value>, String> {
-    Ok(blocks(raw)?.into_iter().flat_map(|b| rows_for(&b.path, &serde_json::json!({ "results": b.results }))).collect())
+    Ok(blocks(raw)?
+        .into_iter()
+        .flat_map(|b| rows_for(&b.path, &serde_json::json!({ "results": b.results })))
+        .collect())
 }
 
 /// Every top-level `config` block in `raw`, in order.
@@ -106,11 +109,18 @@ fn config(statements: &[Vec<String>], i: &mut usize, table: &str) -> Result<Valu
             _ => {}
         }
     }
-    Err(format!("the `config` block for {table} has no `end`: the reply was cut short"))
+    Err(format!(
+        "the `config` block for {table} has no `end`: the reply was cut short"
+    ))
 }
 
 /// One `edit <name>` entry up to its `next`.
-fn entry(statements: &[Vec<String>], i: &mut usize, table: &str, name: &str) -> Result<Map<String, Value>, String> {
+fn entry(
+    statements: &[Vec<String>],
+    i: &mut usize,
+    table: &str,
+    name: &str,
+) -> Result<Map<String, Value>, String> {
     let mut obj = Map::new();
     let key = if table.matches('/').count() > 1 {
         // An entry of a table inside an entry (a VIP's real servers): by
@@ -149,7 +159,9 @@ fn entry(statements: &[Vec<String>], i: &mut usize, table: &str, name: &str) -> 
             _ => {}
         }
     }
-    Err(format!("the entry {name:?} of {table} has no `next`: the reply was cut short"))
+    Err(format!(
+        "the entry {name:?} of {table} has no `next`: the reply was cut short"
+    ))
 }
 
 /// An entry's name as the REST reply writes it: a policy's number as a number.
@@ -173,7 +185,13 @@ fn set(obj: &mut Map<String, Value>, table: &str, words: &[String]) {
             values
                 .iter()
                 .map(|v| {
-                    let item = if k == "id" { v.parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(v.as_str())) } else { Value::from(v.as_str()) };
+                    let item = if k == "id" {
+                        v.parse::<u64>()
+                            .map(Value::from)
+                            .unwrap_or_else(|_| Value::from(v.as_str()))
+                    } else {
+                        Value::from(v.as_str())
+                    };
                     let mut e = Map::new();
                     e.insert(k.into(), item.clone());
                     e.insert("q_origin_key".into(), item);
@@ -201,13 +219,15 @@ fn defaults(table: &str, obj: &mut Map<String, Value>) {
         "firewall/address" => {
             put("type", "ipmask");
             if obj.get("type").and_then(Value::as_str) == Some("ipmask") {
-                obj.entry("subnet".to_string()).or_insert_with(|| Value::from("0.0.0.0 0.0.0.0"));
+                obj.entry("subnet".to_string())
+                    .or_insert_with(|| Value::from("0.0.0.0 0.0.0.0"));
             }
         }
         "firewall/vip" => {
             put("type", "static-nat");
             if obj.get("portforward").and_then(Value::as_str) == Some("enable") {
-                obj.entry("protocol".to_string()).or_insert_with(|| Value::from("tcp"));
+                obj.entry("protocol".to_string())
+                    .or_insert_with(|| Value::from("tcp"));
             }
         }
         "firewall/ippool" => put("type", "overload"),
@@ -295,7 +315,10 @@ mod tests {
         ]});
         same(cli, "/api/v2/cmdb/firewall/vip", rest);
         let rows = read(cli).unwrap();
-        assert_eq!(rows[0], json!({"seq": "WEB-IN", "type": "vip static-nat", "orig_dst": "203.0.113.10", "trans_dst": "192.0.2.10", "in_zone_if": "wan1", "service": "tcp/443"}));
+        assert_eq!(
+            rows[0],
+            json!({"seq": "WEB-IN", "type": "vip static-nat", "orig_dst": "203.0.113.10", "trans_dst": "192.0.2.10", "in_zone_if": "wan1", "service": "tcp/443"})
+        );
         assert_eq!(rows[1].get("in_zone_if"), None, "any interface is no limit");
     }
 
@@ -313,7 +336,10 @@ mod tests {
         ]});
         same(cli, "/api/v2/cmdb/firewall/address", rest);
         let rows = read(cli).unwrap();
-        assert_eq!(rows[3]["member"], "mac:00:00:5e:00:53:01", "a MAC object is decided by the source's MAC");
+        assert_eq!(
+            rows[3]["member"], "mac:00:00:5e:00:53:01",
+            "a MAC object is decided by the source's MAC"
+        );
     }
 
     /// A pool and a group; a policy whose action, state and NAT are the
@@ -343,7 +369,24 @@ mod tests {
         );
         let n = crate::tables::normalise("fw_policy", &read(cli).unwrap()[1]);
         let col = |c: &str| n.columns.get(c).map(String::as_str);
-        assert_eq!((col("seq"), col("action"), col("enabled"), col("services"), col("nat"), col("pool")), (Some("8"), Some("accept"), Some("disable"), Some("HTTPS, DNS"), Some("enable"), Some("POOL-1")));
+        assert_eq!(
+            (
+                col("seq"),
+                col("action"),
+                col("enabled"),
+                col("services"),
+                col("nat"),
+                col("pool")
+            ),
+            (
+                Some("8"),
+                Some("accept"),
+                Some("disable"),
+                Some("HTTPS, DNS"),
+                Some("enable"),
+                Some("POOL-1")
+            )
+        );
     }
 
     /// A VDOM's block with the command echoed before it; an empty table;
@@ -351,11 +394,20 @@ mod tests {
     /// rather than a table with nothing in it.
     #[test]
     fn an_empty_table_is_empty_and_a_reply_that_is_no_block_is_an_error() {
-        assert_eq!(read("FGT-1 (root) # show firewall vip\nconfig firewall vip\nend\n").unwrap(), Vec::<Value>::new());
+        assert_eq!(
+            read("FGT-1 (root) # show firewall vip\nconfig firewall vip\nend\n").unwrap(),
+            Vec::<Value>::new()
+        );
         assert!(read("").is_err());
         assert!(read("Command fail. Return code -61\n").is_err());
-        assert!(read("config firewall policy\n    edit 1\n        set name \"x\"\n").is_err(), "no next and no end");
-        assert!(read("config firewall policy\n    edit 1\n        set name \"x\n").is_err(), "a quote left open");
+        assert!(
+            read("config firewall policy\n    edit 1\n        set name \"x\"\n").is_err(),
+            "no next and no end"
+        );
+        assert!(
+            read("config firewall policy\n    edit 1\n        set name \"x\n").is_err(),
+            "a quote left open"
+        );
     }
 
     /// A VIP's real servers are a table inside the entry, kept as the REST
@@ -366,7 +418,10 @@ mod tests {
         let b = blocks(cli).unwrap();
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].path, "/api/v2/cmdb/firewall/vip");
-        assert_eq!(b[0].results[0]["realservers"], json!([{"id": 1, "q_origin_key": 1, "ip": "192.0.2.31", "port": "80"}]));
+        assert_eq!(
+            b[0].results[0]["realservers"],
+            json!([{"id": 1, "q_origin_key": 1, "ip": "192.0.2.31", "port": "80"}])
+        );
         assert_eq!(b[0].results[1]["name"], "NAT-2");
     }
 
@@ -375,8 +430,17 @@ mod tests {
     #[test]
     fn several_blocks_each_keep_their_table() {
         let b = blocks("config firewall address\n    edit \"A\"\n        set subnet 192.0.2.1 255.255.255.255\n    next\nend\nconfig firewall service custom\n    edit \"TCP-8443\"\n        set tcp-portrange 8443\n    next\nend\n").unwrap();
-        assert_eq!(b.iter().map(|b| b.path.as_str()).collect::<Vec<_>>(), ["/api/v2/cmdb/firewall/address", "/api/v2/cmdb/firewall.service/custom"]);
-        assert_eq!(b[1].results[0], json!({"name": "TCP-8443", "q_origin_key": "TCP-8443", "tcp-portrange": "8443"}));
+        assert_eq!(
+            b.iter().map(|b| b.path.as_str()).collect::<Vec<_>>(),
+            [
+                "/api/v2/cmdb/firewall/address",
+                "/api/v2/cmdb/firewall.service/custom"
+            ]
+        );
+        assert_eq!(
+            b[1].results[0],
+            json!({"name": "TCP-8443", "q_origin_key": "TCP-8443", "tcp-portrange": "8443"})
+        );
         assert!(!verified_against_hardware());
     }
 }

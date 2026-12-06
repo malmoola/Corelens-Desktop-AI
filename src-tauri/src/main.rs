@@ -1,64 +1,64 @@
 // Windows: no console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod icons;
-mod stencil_manifest;
-mod pdf;
-mod metafile;
-mod shapeconv;
-mod visio;
-mod spreadsheet;
-mod ratelimit;
-mod jobs;
-mod timeline;
-mod tabular;
-mod keychain;
 mod applog;
 mod crashreport;
 mod diagbundle;
 #[cfg(test)]
-mod ipc_contract;
-#[cfg(test)]
 mod file_properties;
+mod icons;
 #[cfg(test)]
-mod test_wait;
+mod ipc_contract;
+mod jobs;
+mod keychain;
+mod metafile;
+mod pdf;
+mod ratelimit;
+mod shapeconv;
 #[cfg(test)]
 mod source_scan;
+mod spreadsheet;
+mod stencil_manifest;
+mod tabular;
+#[cfg(test)]
+mod test_wait;
+mod timeline;
+mod visio;
 #[cfg(test)]
 mod sim_tests {
     mod phase6;
 }
-mod commands;
-mod discovery;
+mod ai;
+mod asbuilt;
+mod cite;
 mod collection;
 mod collection_db;
-mod cite;
-mod timetravel;
-mod intent;
-mod whatif;
-mod migrate;
-mod asbuilt;
-mod incident;
-mod query;
-mod terminal;
-mod vault_commands;
-mod meraki;
-mod updater;
-mod shared;
-mod mcp;
-mod ai;
-mod diagnose;
-mod library;
+mod commands;
 mod db;
-mod workspaces;
-mod workspace_settings;
-mod workspace_transfer;
 mod device_ledger;
+mod diagnose;
+mod discovery;
 mod edition;
-mod licence;
 mod folder_access;
+mod incident;
+mod intent;
+mod library;
+mod licence;
+mod mcp;
+mod meraki;
+mod migrate;
+mod query;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
+mod shared;
+mod terminal;
+mod timetravel;
+mod updater;
+mod vault_commands;
+mod whatif;
+mod workspace_settings;
+mod workspace_transfer;
+mod workspaces;
 
 use std::sync::{Arc, Mutex};
 
@@ -116,27 +116,36 @@ fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
             let ours = handle
                 .get_webview_window(MAIN_WINDOW)
                 .and_then(|main| main.url().ok())
-                .is_some_and(|main| main.scheme() == url.scheme() && main.host_str() == url.host_str() && main.port() == url.port());
+                .is_some_and(|main| {
+                    main.scheme() == url.scheme()
+                        && main.host_str() == url.host_str()
+                        && main.port() == url.port()
+                });
             if !ours || url.path() != format!("/{DOCK_PAGE}") {
                 return NewWindowResponse::Deny;
             }
             // One dock, one window: a second request while one is open is
             // answered with nothing.
-            if handle.webview_windows().keys().any(|label| label.starts_with("dock-")) {
+            if handle
+                .webview_windows()
+                .keys()
+                .any(|label| label.starts_with("dock-"))
+            {
                 return NewWindowResponse::Deny;
             }
             let label = format!("dock-{}", opened.fetch_add(1, Ordering::Relaxed));
-            let built = WebviewWindowBuilder::new(&handle, label, WebviewUrl::App(DOCK_PAGE.into()))
-                .inner_size(1040.0, 760.0)
-                .min_inner_size(480.0, 320.0)
-                .window_features(features)
-                .title("Corelens Desktop")
-                .theme(Some(tauri::Theme::Dark))
-                // The page names the window after the project.
-                .on_document_title_changed(|window, title| {
-                    let _ = window.set_title(&title);
-                })
-                .build();
+            let built =
+                WebviewWindowBuilder::new(&handle, label, WebviewUrl::App(DOCK_PAGE.into()))
+                    .inner_size(1040.0, 760.0)
+                    .min_inner_size(480.0, 320.0)
+                    .window_features(features)
+                    .title("Corelens Desktop")
+                    .theme(Some(tauri::Theme::Dark))
+                    // The page names the window after the project.
+                    .on_document_title_changed(|window, title| {
+                        let _ = window.set_title(&title);
+                    })
+                    .build();
             match built {
                 Ok(window) => NewWindowResponse::Create { window },
                 Err(e) => {
@@ -159,8 +168,12 @@ fn fit_to_screen(app: &tauri::App) {
     // Leaves room for a taskbar, dock or panel, which no API reliably reports.
     const OF_SCREEN: f64 = 0.9;
 
-    let Some(window) = app.get_webview_window("main") else { return };
-    let Ok(Some(monitor)) = window.current_monitor() else { return };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
 
     let scale = monitor.scale_factor();
     let size = monitor.size().to_logical::<f64>(scale);
@@ -193,17 +206,27 @@ fn register_snmp_uptime(handle: tauri::AppHandle) {
                 let state = handle.state::<AppState>();
                 // No credential to ask with is a check not made, not a
                 // device that did not answer.
-                let auth = vault_commands::snmp_credentials(&state, &id).map_err(corelens_probe::snmpcheck::UptimeError::NotRun)?;
-                vault_commands::note_use(&state, None, &id, vault_commands::SNMP_UPTIME_CHECK, &cfg.target);
+                let auth = vault_commands::snmp_credentials(&state, &id)
+                    .map_err(corelens_probe::snmpcheck::UptimeError::NotRun)?;
+                vault_commands::note_use(
+                    &state,
+                    None,
+                    &id,
+                    vault_commands::SNMP_UPTIME_CHECK,
+                    &cfg.target,
+                );
                 auth
             };
             let timeout = std::time::Duration::from_millis(cfg.timeout_ms.max(500));
             let found = corelens_discover::snmp::identify(&cfg.target, 161, &auth, timeout)
                 .await
                 .map_err(|e| corelens_probe::snmpcheck::UptimeError::NoAnswer(e.to_string()))?;
-            found
-                .uptime_ticks
-                .ok_or_else(|| corelens_probe::snmpcheck::UptimeError::NoAnswer(format!("{} answered SNMP but gave no uptime", cfg.target)))
+            found.uptime_ticks.ok_or_else(|| {
+                corelens_probe::snmpcheck::UptimeError::NoAnswer(format!(
+                    "{} answered SNMP but gave no uptime",
+                    cfg.target
+                ))
+            })
         })
     }));
 }
@@ -212,7 +235,9 @@ fn register_snmp_uptime(handle: tauri::AppHandle) {
 /// started the application again: shown if it was hidden, restored if it
 /// was minimised, and given the keyboard.
 fn bring_forward(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else { return };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
@@ -227,17 +252,31 @@ fn bring_forward(app: &tauri::AppHandle) {
 /// second start used to do this to the first copy's crawl while it was
 /// still running, and to the proposals it had open.
 fn after_the_last_process(conn: &rusqlite::Connection) {
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     let _ = mcp::audit::prune(conn, now_ms);
     let _ = ai::transcript::prune(conn, now_ms);
     match mcp::changes::store::close_interrupted(conn) {
         Ok(0) => {}
-        Ok(n) => applog::info("change", &format!("{n} change(s) open when the app last closed were marked interrupted")),
-        Err(e) => applog::warn("change", &format!("could not close interrupted changes: {e}")),
+        Ok(n) => applog::info(
+            "change",
+            &format!("{n} change(s) open when the app last closed were marked interrupted"),
+        ),
+        Err(e) => applog::warn(
+            "change",
+            &format!("could not close interrupted changes: {e}"),
+        ),
     }
     match db::mark_abandoned_runs(conn) {
         Ok(0) => {}
-        Ok(n) => applog::info("db", &format!("{n} crawl run(s) were still running when the app last closed; kept as aborted")),
+        Ok(n) => applog::info(
+            "db",
+            &format!(
+                "{n} crawl run(s) were still running when the app last closed; kept as aborted"
+            ),
+        ),
         Err(e) => applog::warn("db", &format!("could not mark abandoned crawl runs: {e}")),
     }
 }
@@ -306,7 +345,10 @@ fn main() {
     let db_path = data_dir.join(db::DB_FILE);
     let conn = db::open(&db_path).expect("could not open the local Corelens database");
     // Verbose AI logging, if it was on and has not yet run out.
-    if let Some(until) = db::all_settings(&conn).ok().and_then(|s| s.get(applog::VERBOSE_SETTING).and_then(|v| v.parse::<i64>().ok())) {
+    if let Some(until) = db::all_settings(&conn).ok().and_then(|s| {
+        s.get(applog::VERBOSE_SETTING)
+            .and_then(|v| v.parse::<i64>().ok())
+    }) {
         applog::set_verbose_until(until);
     }
     // Sweep up anything a project deleted before the cascade existed left
@@ -314,10 +356,16 @@ fn main() {
     // were checked at, which is exactly what deleting a project is for.
     match db::purge_orphans(&conn) {
         Ok(0) => {}
-        Ok(n) => applog::info("db", &format!("removed {n} rows belonging to projects that no longer exist")),
+        Ok(n) => applog::info(
+            "db",
+            &format!("removed {n} rows belonging to projects that no longer exist"),
+        ),
         // Not fatal: a start that refuses to happen is worse than one that
         // leaves the sweeping until next time.
-        Err(e) => applog::warn("db", &format!("could not sweep up after deleted projects: {e}")),
+        Err(e) => applog::warn(
+            "db",
+            &format!("could not sweep up after deleted projects: {e}"),
+        ),
     }
     // The Mac App Store's build: the folders picked before, opened again
     // for this run (the sandbox forgets them when the app quits).
@@ -325,7 +373,10 @@ fn main() {
     // network it is, and the log is something a person passes on.
     let unopened = folder_access::reopen_all(&conn, edition::STORE).len();
     if unopened > 0 {
-        applog::warn("folders", &format!("{unopened} kept folder(s) could not be opened again"));
+        applog::warn(
+            "folders",
+            &format!("{unopened} kept folder(s) could not be opened again"),
+        );
     }
     // The licence and the trial, worked out before the window opens; the
     // keychain's marker is read once it is up (see `licence::watch`).
@@ -340,7 +391,9 @@ fn main() {
         // First, so that a second start ends here: it brings the window
         // of the copy already running forward and goes no further. Two
         // copies on one database each saved whole projects over the other.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| bring_forward(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            bring_forward(app)
+        }))
         .plugin(tauri_plugin_dialog::init());
     // Asks the update address for a newer release only when told to; see updater.rs.
     // Not in the Mac App Store's build, which the store updates.
@@ -391,10 +444,12 @@ fn main() {
             // Every change to an investigation or the live session reaches
             // the window, whoever made it, and their clocks run here.
             let investigations_window = app.handle().clone();
-            app.state::<mcp::changes::ChangeHub>().investigations.report_to(move |c| {
-                use tauri::Emitter;
-                let _ = investigations_window.emit(mcp::investigations::EVENT, c);
-            });
+            app.state::<mcp::changes::ChangeHub>()
+                .investigations
+                .report_to(move |c| {
+                    use tauri::Emitter;
+                    let _ = investigations_window.emit(mcp::investigations::EVENT, c);
+                });
             mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
             register_snmp_uptime(app.handle().clone());

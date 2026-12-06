@@ -54,7 +54,12 @@ fn host_key(network: &str, device: &str) -> PrivateKey {
     let mut seed = [0u8; 32];
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for (i, chunk) in seed.chunks_mut(8).enumerate() {
-        for b in network.bytes().chain([0u8]).chain(device.bytes()).chain([i as u8]) {
+        for b in network
+            .bytes()
+            .chain([0u8])
+            .chain(device.bytes())
+            .chain([i as u8])
+        {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
@@ -96,28 +101,60 @@ impl server::Handler for Handler {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if !self.refuse && user == self.device.login.username && password == self.device.login.password {
+        if !self.refuse
+            && user == self.device.login.username
+            && password == self.device.login.password
+        {
             self.user = user.to_string();
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
         }
     }
 
-    async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
-        let console = Console::new(Arc::clone(&self.device), &self.user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects)).with_paged(Arc::clone(&self.paged));
-        self.consoles.insert(channel.id(), Arc::new(Mutex::new(console)));
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let console = Console::new(
+            Arc::clone(&self.device),
+            &self.user,
+            Arc::clone(&self.journal),
+        )
+        .with_effects(Arc::clone(&self.effects))
+        .with_paged(Arc::clone(&self.paged));
+        self.consoles
+            .insert(channel.id(), Arc::new(Mutex::new(console)));
         reply.accept().await;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn pty_request(&mut self, channel: ChannelId, _term: &str, _cw: u32, _rh: u32, _pw: u32, _ph: u32, _modes: &[(russh::Pty, u32)], session: &mut Session) -> Result<(), Self::Error> {
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _cw: u32,
+        _rh: u32,
+        _pw: u32,
+        _ph: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         Ok(())
     }
 
-    async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         if let Some(console) = self.console(channel) {
             let greeting = console.lock().map(|c| c.greeting()).unwrap_or_default();
@@ -127,19 +164,33 @@ impl server::Handler for Handler {
     }
 
     /// One command over an exec channel: its reply, then the channel closes.
-    async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
-        let Some(console) = self.console(channel) else { return Ok(()) };
+        let Some(console) = self.console(channel) else {
+            return Ok(());
+        };
         let reply = {
-            let Ok(mut c) = console.lock() else { return Ok(()) };
+            let Ok(mut c) = console.lock() else {
+                return Ok(());
+            };
             let mut line = data.to_vec();
             line.push(b'\n');
             let out = c.input(&line);
             // The echo and the prompt belong to a shell, not to exec.
             let text = String::from_utf8_lossy(&out).to_string();
-            let body = text.split_once("\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+            let body = text
+                .split_once("\r\n")
+                .map(|(_, b)| b.to_string())
+                .unwrap_or_default();
             let prompt = c.prompt();
-            body.strip_suffix(prompt.as_str()).unwrap_or(&body).to_string()
+            body.strip_suffix(prompt.as_str())
+                .unwrap_or(&body)
+                .to_string()
         };
         session.data(channel, reply.into_bytes())?;
         session.exit_status_request(channel, 0)?;
@@ -148,10 +199,19 @@ impl server::Handler for Handler {
         Ok(())
     }
 
-    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
-        let Some(console) = self.console(channel) else { return Ok(()) };
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(console) = self.console(channel) else {
+            return Ok(());
+        };
         let (out, closed) = {
-            let Ok(mut c) = console.lock() else { return Ok(()) };
+            let Ok(mut c) = console.lock() else {
+                return Ok(());
+            };
             let out = c.input(data);
             let closed = c.is_closed();
             if closed {
@@ -169,7 +229,11 @@ impl server::Handler for Handler {
         Ok(())
     }
 
-    async fn channel_close(&mut self, channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
         if let Some(console) = self.consoles.remove(&channel) {
             if let Ok(c) = console.lock() {
                 if !c.is_closed() {
@@ -220,18 +284,27 @@ impl From<LoadError> for StartError {
 /// binding the first and the rest after it. The listeners found are the
 /// ones the devices answer on, so the port is never let go between being
 /// found free and being listened on, where anything else could take it.
-async fn listen_on_all(addresses: &[&str], port: u16) -> Result<(u16, Vec<TcpListener>), StartError> {
+async fn listen_on_all(
+    addresses: &[&str],
+    port: u16,
+) -> Result<(u16, Vec<TcpListener>), StartError> {
     if port != 0 {
         let mut held = Vec::new();
         for a in addresses {
             let address = format!("{a}:{port}");
-            held.push(TcpListener::bind(&address).await.map_err(|e| StartError::Bind(address, e))?);
+            held.push(
+                TcpListener::bind(&address)
+                    .await
+                    .map_err(|e| StartError::Bind(address, e))?,
+            );
         }
         return Ok((port, held));
     }
     let any = |e| StartError::Bind("127.0.0.0/8".into(), e);
     'next: for _ in 0..50 {
-        let first = TcpListener::bind((addresses.first().copied().unwrap_or("127.0.0.1"), 0)).await.map_err(any)?;
+        let first = TcpListener::bind((addresses.first().copied().unwrap_or("127.0.0.1"), 0))
+            .await
+            .map_err(any)?;
         let port = first.local_addr().map_err(any)?.port();
         let mut held = vec![first];
         for a in addresses.iter().skip(1) {
@@ -249,7 +322,11 @@ impl Simulator {
     /// Serves every device of `network` (with `scenario` laid over it) on
     /// its own address at `port`; 0 picks a port free on all of them. The
     /// network's effects are laid over the replies as their lines are typed.
-    pub async fn start(network: &Network, scenario: Option<&Scenario>, port: u16) -> Result<Simulator, StartError> {
+    pub async fn start(
+        network: &Network,
+        scenario: Option<&Scenario>,
+        port: u16,
+    ) -> Result<Simulator, StartError> {
         let net = match scenario {
             Some(s) => network.with(s)?,
             None => network.clone(),
@@ -260,7 +337,11 @@ impl Simulator {
             Some(_) => Effects::under(network, &net, &network.effects()?)?,
             None => Effects::new(&net, &network.effects()?)?,
         });
-        let up: Vec<&Device> = net.devices.iter().filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name))).collect();
+        let up: Vec<&Device> = net
+            .devices
+            .iter()
+            .filter(|d| !scenario.is_some_and(|s| s.is_down(&d.spec.name)))
+            .collect();
         let addresses: Vec<&str> = up.iter().map(|d| d.spec.address.as_str()).collect();
         let (port, listeners) = listen_on_all(&addresses, port).await?;
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
@@ -270,7 +351,12 @@ impl Simulator {
         let mut listening = Vec::new();
         for (device, listener) in up.into_iter().zip(listeners) {
             let address = format!("{}:{port}", device.spec.address);
-            listening.push((device.spec.name.clone(), listener.local_addr().map_err(|e| StartError::Bind(address.clone(), e))?));
+            listening.push((
+                device.spec.name.clone(),
+                listener
+                    .local_addr()
+                    .map_err(|e| StartError::Bind(address.clone(), e))?,
+            ));
             let config = Arc::new(server::Config {
                 inactivity_timeout: Some(Duration::from_secs(600)),
                 auth_rejection_time: Duration::from_millis(1),
@@ -298,7 +384,15 @@ impl Simulator {
                 }
             }));
         }
-        Ok(Simulator { port, journal, paged, configured, effects, tasks, listening })
+        Ok(Simulator {
+            port,
+            journal,
+            paged,
+            configured,
+            effects,
+            tasks,
+            listening,
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -322,7 +416,10 @@ impl Simulator {
 
     /// The configuration lines each finished session typed, per device.
     pub fn configured(&self) -> Vec<(String, Vec<String>)> {
-        self.configured.lock().map(|c| c.clone()).unwrap_or_default()
+        self.configured
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default()
     }
 
     /// The effects in force, in the order their lines were typed.
@@ -356,9 +453,24 @@ mod tests {
 
     #[test]
     fn a_device_keeps_its_host_key_and_two_devices_differ() {
-        let a = host_key("campus", "CORE-1").public_key().to_openssh().unwrap();
-        assert_eq!(a, host_key("campus", "CORE-1").public_key().to_openssh().unwrap());
-        assert_ne!(a, host_key("campus", "CORE-2").public_key().to_openssh().unwrap());
+        let a = host_key("campus", "CORE-1")
+            .public_key()
+            .to_openssh()
+            .unwrap();
+        assert_eq!(
+            a,
+            host_key("campus", "CORE-1")
+                .public_key()
+                .to_openssh()
+                .unwrap()
+        );
+        assert_ne!(
+            a,
+            host_key("campus", "CORE-2")
+                .public_key()
+                .to_openssh()
+                .unwrap()
+        );
     }
 
     /// The port chosen for a network is held from the moment it is found
@@ -369,7 +481,10 @@ mod tests {
         let addresses = ["127.31.250.1", "127.31.250.2"];
         let (port, _held) = listen_on_all(&addresses, 0).await.unwrap();
         for a in addresses {
-            assert!(TcpListener::bind((a, port)).await.is_err(), "{a}:{port} was let go before a device listened on it");
+            assert!(
+                TcpListener::bind((a, port)).await.is_err(),
+                "{a}:{port} was let go before a device listened on it"
+            );
         }
     }
 }

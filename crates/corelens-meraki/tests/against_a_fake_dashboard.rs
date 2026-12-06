@@ -40,12 +40,15 @@ async fn dashboard(answers: impl FnOnce(&str) -> Vec<String>) -> (String, Asked)
             let read = socket.read(&mut buf).await.unwrap_or(0);
             let request = String::from_utf8_lossy(&buf[..read]).to_string();
             let first = request.lines().next().unwrap_or("").to_string();
-            let keyed = request
-                .lines()
-                .any(|l| l.to_ascii_lowercase().starts_with("x-cisco-meraki-api-key:"));
-            seen.lock()
-                .expect("asked")
-                .push(if keyed { format!("{first} +key") } else { first });
+            let keyed = request.lines().any(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("x-cisco-meraki-api-key:")
+            });
+            seen.lock().expect("asked").push(if keyed {
+                format!("{first} +key")
+            } else {
+                first
+            });
             let body = answers.next().unwrap_or_else(|| {
                 "HTTP/1.1 500 Server Error\r\nContent-Length: 0\r\n\r\n".to_string()
             });
@@ -80,7 +83,9 @@ fn page(json: &str, next: Option<&str>) -> String {
 #[tokio::test]
 async fn the_customer_list_comes_back() {
     let (base, asked) = dashboard(|_| {
-        vec![ok(r#"[{"id":"111","name":"Contoso Ltd"},{"id":"222","name":"Northwind"}]"#)]
+        vec![ok(
+            r#"[{"id":"111","name":"Contoso Ltd"},{"id":"222","name":"Northwind"}]"#,
+        )]
     })
     .await;
     let client = Client::for_testing(&base, "a-key").expect("client");
@@ -100,7 +105,10 @@ async fn a_long_list_is_followed_page_by_page() {
     let (base, asked) = dashboard(|base| {
         let next = format!("{base}/organizations/111/networks?startingAfter=N_1");
         vec![
-            page(r#"[{"id":"N_1","name":"HQ","productTypes":["appliance","switch"]}]"#, Some(&next)),
+            page(
+                r#"[{"id":"N_1","name":"HQ","productTypes":["appliance","switch"]}]"#,
+                Some(&next),
+            ),
             page(r#"[{"id":"N_2","name":"Branch"}]"#, None),
         ]
     })
@@ -113,14 +121,18 @@ async fn a_long_list_is_followed_page_by_page() {
 
     let lines = asked.lock().expect("asked").clone();
     assert_eq!(lines.len(), 2, "one request per page: {lines:?}");
-    assert!(lines[1].contains("startingAfter=N_1"), "the next link was followed: {lines:?}");
+    assert!(
+        lines[1].contains("startingAfter=N_1"),
+        "the next link was followed: {lines:?}"
+    );
 }
 
 #[tokio::test]
 async fn a_rate_limit_is_waited_out_rather_than_failed() {
     let (base, asked) = dashboard(|_| {
         vec![
-            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n".to_string(),
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n"
+                .to_string(),
             ok(r#"[{"id":"111","name":"Contoso Ltd"}]"#),
         ]
     })
@@ -134,10 +146,9 @@ async fn a_rate_limit_is_waited_out_rather_than_failed() {
 
 #[tokio::test]
 async fn a_refused_key_says_so_in_words_a_person_can_act_on() {
-    let (base, _) = dashboard(|_| {
-        vec!["HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_string()]
-    })
-    .await;
+    let (base, _) =
+        dashboard(|_| vec!["HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_string()])
+            .await;
     let client = Client::for_testing(&base, "wrong").expect("client");
     match client.organizations().await {
         Err(Error::Unauthorised) => {}
@@ -149,7 +160,10 @@ async fn a_refused_key_says_so_in_words_a_person_can_act_on() {
 async fn an_error_repeats_what_the_dashboard_actually_said() {
     let body = r#"{"errors":["Organization not found"]}"#;
     let (base, _) = dashboard(|_| {
-        vec![format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}", body.len())]
+        vec![format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )]
     })
     .await;
     let client = Client::for_testing(&base, "a-key").expect("client");
@@ -166,12 +180,14 @@ async fn an_error_repeats_what_the_dashboard_actually_said() {
 async fn an_endpoint_that_does_not_apply_ends_a_walk_rather_than_failing_it() {
     // A network with no appliance answers 404 for appliance endpoints. That is
     // an answer, not a fault, and a run that stopped there would never finish.
-    let (base, _) = dashboard(|_| {
-        vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()]
-    })
-    .await;
+    let (base, _) =
+        dashboard(|_| vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()])
+            .await;
     let client = Client::for_testing(&base, "a-key").expect("client");
-    let networks = client.networks("111").await.expect("an empty walk, not an error");
+    let networks = client
+        .networks("111")
+        .await
+        .expect("an empty walk, not an error");
     assert!(networks.is_empty());
 }
 
@@ -198,8 +214,14 @@ async fn a_regional_redirect_is_followed_and_the_key_goes_with_it() {
     assert_eq!(orgs.len(), 1);
     let lines = asked.lock().expect("asked").clone();
     assert_eq!(lines.len(), 2, "one request, then the redirect: {lines:?}");
-    assert!(lines[1].starts_with("GET /api/v1/organizations?shard=n1 "), "{lines:?}");
-    assert!(lines[1].ends_with("+key"), "the key was re-sent to the shard: {lines:?}");
+    assert!(
+        lines[1].starts_with("GET /api/v1/organizations?shard=n1 "),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].ends_with("+key"),
+        "the key was re-sent to the shard: {lines:?}"
+    );
 }
 
 /// The other half: a redirect is followed only to Meraki. For a test
@@ -219,7 +241,11 @@ async fn a_redirect_off_meraki_is_refused_and_nothing_is_sent_there() {
         Err(Error::Refused(why)) => assert!(why.contains("198.51.100.9"), "{why}"),
         other => panic!("expected a refusal naming the host, got {other:?}"),
     }
-    assert_eq!(asked.lock().expect("asked").len(), 1, "nothing was asked again");
+    assert_eq!(
+        asked.lock().expect("asked").len(),
+        1,
+        "nothing was asked again"
+    );
 }
 
 /// A `Link: rel=next` is a URL the Dashboard chose, and it is checked the
@@ -227,7 +253,10 @@ async fn a_redirect_off_meraki_is_refused_and_nothing_is_sent_there() {
 #[tokio::test]
 async fn a_next_page_off_meraki_is_refused() {
     let (base, _) = dashboard(|_| {
-        vec![page(r#"[{"id":"N_1","name":"HQ"}]"#, Some("http://198.51.100.9/api/v1/x"))]
+        vec![page(
+            r#"[{"id":"N_1","name":"HQ"}]"#,
+            Some("http://198.51.100.9/api/v1/x"),
+        )]
     })
     .await;
     let client = Client::for_testing(&base, "a-key").expect("client");
@@ -245,7 +274,10 @@ async fn a_key_never_travels_in_the_url() {
     let client = Client::for_testing(&base, "s3cret-key-value").expect("client");
     let _ = client.organizations().await.expect("organisations");
     let line = asked.lock().expect("asked")[0].clone();
-    assert!(!line.contains("s3cret-key-value"), "the key reached the request line: {line}");
+    assert!(
+        !line.contains("s3cret-key-value"),
+        "the key reached the request line: {line}"
+    );
 }
 
 /// A backup holds every switch. It read the first thirty of a network and
@@ -264,13 +296,19 @@ async fn a_backup_reads_every_switch_of_a_network() {
     .await;
     let client = Client::for_testing(&base, "a-key").expect("client");
     let network: corelens_meraki::Network =
-        serde_json::from_str(r#"{"id":"N_1","name":"Site","productTypes":["switch"]}"#).expect("a network");
+        serde_json::from_str(r#"{"id":"N_1","name":"Site","productTypes":["switch"]}"#)
+            .expect("a network");
 
     let backup = client.backup_network(&network).await;
     assert_eq!(backup.switches.len(), 31);
     assert_eq!(backup.switches[30].serial, "Q-0031");
     let asked = asked.lock().expect("asked");
-    assert!(asked.iter().any(|l| l.starts_with("GET /api/v1/devices/Q-0031/switch/ports ")), "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .any(|l| l.starts_with("GET /api/v1/devices/Q-0031/switch/ports ")),
+        "{asked:?}"
+    );
     assert!(asked.iter().all(|l| l.starts_with("GET ")), "{asked:?}");
 }
 
@@ -287,6 +325,13 @@ async fn an_identifier_that_is_not_one_line_is_refused_and_nothing_is_sent() {
         Err(Error::Refused(_)) => {}
         other => panic!("not refused: {other:?}"),
     }
-    assert!(matches!(client.networks("1 2").await, Err(Error::Refused(_))));
-    assert!(asked.lock().expect("asked").is_empty(), "{:?}", asked.lock().expect("asked"));
+    assert!(matches!(
+        client.networks("1 2").await,
+        Err(Error::Refused(_))
+    ));
+    assert!(
+        asked.lock().expect("asked").is_empty(),
+        "{:?}",
+        asked.lock().expect("asked")
+    );
 }

@@ -16,7 +16,12 @@ fn repo() -> PathBuf {
 }
 
 fn net(name: &str) -> Network {
-    Network::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks").join(name)).unwrap()
+    Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join(name),
+    )
+    .unwrap()
 }
 
 /// The playbook a simulated platform is diagnosed with.
@@ -37,12 +42,16 @@ fn read_all(net: &Network, t: &Templates) -> Vec<(String, String, Result<usize, 
     let lib = Library::load().unwrap();
     let mut out = Vec::new();
     for d in &net.devices {
-        let Some(pb) = playbook_of(d.spec.platform).and_then(|p| lib.playbook(p)) else { continue };
+        let Some(pb) = playbook_of(d.spec.platform).and_then(|p| lib.playbook(p)) else {
+            continue;
+        };
         for c in &pb.commands {
             if c.command.contains('{') || matches!(c.parser, Parser::Named(Named::Text)) {
                 continue;
             }
-            let Some(reply) = d.replies.get(&slug(&c.command)) else { continue };
+            let Some(reply) = d.replies.get(&slug(&c.command)) else {
+                continue;
+            };
             let got = rows(&c.parser, Some(t), &pb.platform, &c.command, reply).map(|r| r.len());
             out.push((d.spec.name.clone(), c.id.clone(), got));
         }
@@ -69,7 +78,15 @@ const STILL_FAILING: &[(&str, &str, &str)] = &[
 fn no_diagnose_step_fails_to_read_a_simulated_reply() {
     let t = templates();
     let mut failed = Vec::new();
-    for n in ["campus", "wireless-9800", "fabric", "branch-fortigate", "edge-paloalto", "site-asa", "access-junos"] {
+    for n in [
+        "campus",
+        "wireless-9800",
+        "fabric",
+        "branch-fortigate",
+        "edge-paloalto",
+        "site-asa",
+        "access-junos",
+    ] {
         for (d, id, got) in read_all(&net(n), &t) {
             if let Err(e) = got {
                 if !STILL_FAILING.contains(&(n, d.as_str(), id.as_str())) {
@@ -87,9 +104,24 @@ fn an_aaa_server_is_named_by_its_address_alone() {
     let pb = lib.playbook("cisco_ios").unwrap();
     let c = pb.command("aaa").unwrap();
     let net = net("wireless-9800");
-    let reply = net.device("WLC-1").unwrap().replies.get(&slug(&c.command)).unwrap();
-    let got = rows(&c.parser, Some(&templates()), "cisco_ios", &c.command, reply).unwrap();
-    let hosts: Vec<String> = got.iter().map(|r| corelens_diagnose::parse::text(r, "host")).collect();
+    let reply = net
+        .device("WLC-1")
+        .unwrap()
+        .replies
+        .get(&slug(&c.command))
+        .unwrap();
+    let got = rows(
+        &c.parser,
+        Some(&templates()),
+        "cisco_ios",
+        &c.command,
+        reply,
+    )
+    .unwrap();
+    let hosts: Vec<String> = got
+        .iter()
+        .map(|r| corelens_diagnose::parse::text(r, "host"))
+        .collect();
     assert_eq!(hosts, ["10.100.0.11", "10.100.0.12"]);
 }
 
@@ -99,8 +131,20 @@ fn a_palo_alto_s_session_count_is_its_allocated_sessions() {
     let pb = lib.playbook("paloalto_panos").unwrap();
     let c = pb.command("sessions").unwrap();
     let net = net("edge-paloalto");
-    let reply = net.device("PA-EDGE-1").unwrap().replies.get(&slug(&c.command)).unwrap();
-    let got = rows(&c.parser, Some(&templates()), "paloalto_panos", &c.command, reply).unwrap();
+    let reply = net
+        .device("PA-EDGE-1")
+        .unwrap()
+        .replies
+        .get(&slug(&c.command))
+        .unwrap();
+    let got = rows(
+        &c.parser,
+        Some(&templates()),
+        "paloalto_panos",
+        &c.command,
+        reply,
+    )
+    .unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(corelens_diagnose::parse::text(&got[0], "active"), "907");
     assert_eq!(corelens_diagnose::parse::text(&got[0], "max"), "1048574");

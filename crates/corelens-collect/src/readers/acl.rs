@@ -24,14 +24,58 @@ const PORT_OPS: &[&str] = &["eq", "neq", "lt", "gt"];
 /// until a name it does not know.
 const MODIFIERS: &[&str] = &[
     // What a rule logs, counts or tracks.
-    "log", "log-input", "tracked", "count", "counters",
+    "log",
+    "log-input",
+    "tracked",
+    "count",
+    "counters",
     // TCP flags and state.
-    "established", "ack", "fin", "psh", "rst", "syn", "urg", "match-all", "match-any", "tcp-flags-mask", "tcp-option-length",
+    "established",
+    "ack",
+    "fin",
+    "psh",
+    "rst",
+    "syn",
+    "urg",
+    "match-all",
+    "match-any",
+    "tcp-flags-mask",
+    "tcp-option-length",
     // Header fields after the ends, IPv6 extension headers among them.
-    "ttl", "hop-limit", "dscp", "precedence", "tos", "ecn", "fragments", "option", "packet-length", "vlan", "inner", "cos", "nexthop-group", "flow-label",
-    "routing", "dest-option", "hbh", "auth", "mobility", "undetermined-transport", "sequence", "nve",
+    "ttl",
+    "hop-limit",
+    "dscp",
+    "precedence",
+    "tos",
+    "ecn",
+    "fragments",
+    "option",
+    "packet-length",
+    "vlan",
+    "inner",
+    "cos",
+    "nexthop-group",
+    "flow-label",
+    "routing",
+    "dest-option",
+    "hbh",
+    "auth",
+    "mobility",
+    "undetermined-transport",
+    "sequence",
+    "nve",
     // What a rule does besides permitting or denying, and when.
-    "time-range", "reflect", "redirect", "set-erspan-dscp", "set-erspan-gre-proto", "capture", "udf", "http-method", "telemetry_queue", "telemetry_path", "loggable",
+    "time-range",
+    "reflect",
+    "redirect",
+    "set-erspan-dscp",
+    "set-erspan-gre-proto",
+    "capture",
+    "udf",
+    "http-method",
+    "telemetry_queue",
+    "telemetry_path",
+    "loggable",
 ];
 
 fn is_v4(s: &str) -> bool {
@@ -41,12 +85,18 @@ fn is_v4(s: &str) -> bool {
 /// `0200.0000.0001`, a MAC as Cisco and Arista write it.
 fn is_mac(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| p.len() == 4 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Whether a word starts one end of a rule rather than naming its protocol.
 fn starts_end(w: &str) -> bool {
-    matches!(w, "any" | "host" | "addrgroup" | "object-group") || w.contains('.') || w.contains('/') || w.contains(':')
+    matches!(w, "any" | "host" | "addrgroup" | "object-group")
+        || w.contains('.')
+        || w.contains('/')
+        || w.contains(':')
 }
 
 /// One end of a rule from `w[*i..]`: `any`, `host <a>`, `<a>/<len>`,
@@ -55,7 +105,13 @@ fn starts_end(w: &str) -> bool {
 /// as its prefix, a group as `object-group <name>`.
 fn end(w: &[&str], i: &mut usize) -> Option<String> {
     let t = *w.get(*i)?;
-    let host = |a: &str| if a.contains(':') { format!("{}/128", a.to_ascii_lowercase()) } else { format!("{a}/32") };
+    let host = |a: &str| {
+        if a.contains(':') {
+            format!("{}/128", a.to_ascii_lowercase())
+        } else {
+            format!("{a}/32")
+        }
+    };
     let out = match t {
         "any" => {
             *i += 1;
@@ -108,7 +164,12 @@ fn ports(w: &[&str], i: &mut usize, several: bool) -> Option<String> {
             *i += 2;
             let mut spec = vec![op.to_string(), first.to_string()];
             if several && matches!(op, "eq" | "neq") {
-                while let Some(more) = w.get(*i).filter(|x| !MODIFIERS.contains(x) && !starts_end(x) && !PORT_OPS.contains(x) && !matches!(**x, "range" | "portgroup")) {
+                while let Some(more) = w.get(*i).filter(|x| {
+                    !MODIFIERS.contains(x)
+                        && !starts_end(x)
+                        && !PORT_OPS.contains(x)
+                        && !matches!(**x, "range" | "portgroup")
+                }) {
                     spec.push(more.to_string());
                     *i += 1;
                 }
@@ -144,7 +205,11 @@ fn mac_end(w: &[&str], i: &mut usize) -> Option<String> {
         m if is_mac(m) => match w.get(*i + 1).filter(|x| is_mac(x)) {
             Some(mask) => {
                 *i += 2;
-                Some(format!("{} {}", m.to_ascii_lowercase(), mask.to_ascii_lowercase()))
+                Some(format!(
+                    "{} {}",
+                    m.to_ascii_lowercase(),
+                    mask.to_ascii_lowercase()
+                ))
             }
             None => {
                 *i += 1;
@@ -158,10 +223,19 @@ fn mac_end(w: &[&str], i: &mut usize) -> Option<String> {
 /// The hit count a rule's line ends with — NX-OS's `[match=1482]`, EOS's
 /// `[match 1482 packets, 0:00:05 ago]` — and the line without it.
 fn take_hits(body: &str) -> (String, Option<String>) {
-    let Some(at) = body.find("[match") else { return (body.to_string(), None) };
+    let Some(at) = body.find("[match") else {
+        return (body.to_string(), None);
+    };
     let rest = &body[at + "[match".len()..];
-    let close = rest.find(']').map(|c| at + "[match".len() + c + 1).unwrap_or(body.len());
-    let n: String = rest.trim_start_matches(['=', ' ']).chars().take_while(|c| c.is_ascii_digit()).collect();
+    let close = rest
+        .find(']')
+        .map(|c| at + "[match".len() + c + 1)
+        .unwrap_or(body.len());
+    let n: String = rest
+        .trim_start_matches(['=', ' '])
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     let line = format!("{} {}", &body[..at], &body[close..]);
     (line.trim().to_string(), (!n.is_empty()).then_some(n))
 }
@@ -225,7 +299,9 @@ fn rule(name: &str, kind: &str, seq: &str, body: &str, several_ports: bool) -> O
 /// A rule line inside a list: its sequence number and the rest.
 fn numbered(line: &str) -> Option<(&str, &str)> {
     let (seq, rest) = line.trim().split_once(char::is_whitespace)?;
-    seq.chars().all(|c| c.is_ascii_digit()).then_some((seq, rest.trim()))
+    seq.chars()
+        .all(|c| c.is_ascii_digit())
+        .then_some((seq, rest.trim()))
 }
 
 /// NX-OS `show access-lists`: every IPv4, IPv6 and MAC access list, a row
@@ -243,12 +319,22 @@ pub fn nxos_access_lists(raw: &str) -> Vec<Value> {
         }
         if !line.starts_with(char::is_whitespace) {
             let t = line.trim();
-            list = [("IP access list ", "ipv4"), ("IPv6 access list ", "ipv6"), ("MAC access list ", "mac")]
-                .into_iter()
-                .find_map(|(p, kind)| t.strip_prefix(p).and_then(|n| n.split_whitespace().next()).map(|n| (n.to_string(), kind)));
+            list = [
+                ("IP access list ", "ipv4"),
+                ("IPv6 access list ", "ipv6"),
+                ("MAC access list ", "mac"),
+            ]
+            .into_iter()
+            .find_map(|(p, kind)| {
+                t.strip_prefix(p)
+                    .and_then(|n| n.split_whitespace().next())
+                    .map(|n| (n.to_string(), kind))
+            });
             continue;
         }
-        let (Some((name, kind)), Some((seq, body))) = (&list, numbered(line)) else { continue };
+        let (Some((name, kind)), Some((seq, body))) = (&list, numbered(line)) else {
+            continue;
+        };
         // NX-OS's `eq` takes one port.
         out.extend(rule(name, kind, seq, body, false));
     }
@@ -274,7 +360,10 @@ pub fn eos_access_lists(raw: &str) -> Vec<Value> {
         if !line.starts_with(char::is_whitespace) {
             let lower = line.trim().to_ascii_lowercase();
             list = lower.find("access list ").and_then(|at| {
-                let name = line.trim()[at + "access list ".len()..].split_whitespace().next()?.to_string();
+                let name = line.trim()[at + "access list ".len()..]
+                    .split_whitespace()
+                    .next()?
+                    .to_string();
                 let head = &lower[..at];
                 let kind = if head.contains("ipv6") {
                     "ipv6"
@@ -287,7 +376,9 @@ pub fn eos_access_lists(raw: &str) -> Vec<Value> {
             });
             continue;
         }
-        let (Some((name, kind, standard)), Some((seq, body))) = (&list, numbered(line)) else { continue };
+        let (Some((name, kind, standard)), Some((seq, body))) = (&list, numbered(line)) else {
+            continue;
+        };
         if let Some(Value::Object(mut row)) = rule(name, kind, seq, body, true) {
             if *standard {
                 row.insert("standard".into(), json!(true));
@@ -324,7 +415,13 @@ enum Context {
 pub fn config_bindings(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let mut ctx = Context::None;
-    let push = |out: &mut Vec<Value>, acl: &str, place: &str, dir: &str, family: &str, guards: &str, vrf: Option<&str>| {
+    let push = |out: &mut Vec<Value>,
+                acl: &str,
+                place: &str,
+                dir: &str,
+                family: &str,
+                guards: &str,
+                vrf: Option<&str>| {
         let mut row = json!({"access_list": acl, "interface": place, "direction": dir, "family": family, "applies_to": guards});
         if let Some(v) = vrf {
             row["vrf"] = json!(v);
@@ -342,7 +439,9 @@ pub fn config_bindings(raw: &str) -> Vec<Value> {
                 ("interface", Some(name)) => Context::Interface(name.to_string()),
                 ("line", Some("vty")) => Context::Guard(w[1..].join(" "), "management"),
                 ("management", Some(_)) => Context::Guard(t.to_string(), "management"),
-                ("system", Some("control-plane")) | ("control-plane", _) => Context::Guard("control-plane".into(), "control-plane"),
+                ("system", Some("control-plane")) | ("control-plane", _) => {
+                    Context::Guard("control-plane".into(), "control-plane")
+                }
                 _ => Context::None,
             };
             // `ntp access-group [ipv4|ipv6] peer <acl> [kod]` (IOS, NX-OS).
@@ -361,7 +460,15 @@ pub fn config_bindings(raw: &str) -> Vec<Value> {
             // `ntp serve ip access-group <acl> [vrf <v>] in` (EOS).
             if w.len() >= 5 && w[0] == "ntp" && w[1] == "serve" && w[3] == "access-group" {
                 let family = if w[2] == "ipv6" { "ipv6" } else { "ipv4" };
-                push(&mut out, w[4], "ntp", "serve", family, "ntp", vrf_of(&w[5..]));
+                push(
+                    &mut out,
+                    w[4],
+                    "ntp",
+                    "serve",
+                    family,
+                    "ntp",
+                    vrf_of(&w[5..]),
+                );
             }
             continue;
         }
@@ -374,7 +481,9 @@ pub fn config_bindings(raw: &str) -> Vec<Value> {
         let (family, at) = match w.as_slice() {
             ["ip", "access-group", ..] | ["ip", "access-class", ..] => ("ipv4", 2),
             ["ip", "port", "access-group", ..] => ("ipv4", 3),
-            ["ipv6", "traffic-filter", ..] | ["ipv6", "access-group", ..] | ["ipv6", "access-class", ..] => ("ipv6", 2),
+            ["ipv6", "traffic-filter", ..]
+            | ["ipv6", "access-group", ..]
+            | ["ipv6", "access-class", ..] => ("ipv6", 2),
             ["ipv6", "port", "traffic-filter", ..] => ("ipv6", 3),
             ["mac", "access-group", ..] => ("mac", 2),
             ["mac", "port", "access-group", ..] => ("mac", 3),
@@ -384,7 +493,11 @@ pub fn config_bindings(raw: &str) -> Vec<Value> {
         let Some(acl) = w.get(at) else { continue };
         let rest = &w[at + 1..];
         // A port access list on NX-OS applies inbound and says so only by its kind.
-        let dir = rest.iter().find(|x| matches!(**x, "in" | "out")).copied().unwrap_or("in");
+        let dir = rest
+            .iter()
+            .find(|x| matches!(**x, "in" | "out"))
+            .copied()
+            .unwrap_or("in");
         push(&mut out, acl, place, dir, family, guards, vrf_of(rest));
     }
     out
@@ -392,7 +505,9 @@ pub fn config_bindings(raw: &str) -> Vec<Value> {
 
 /// The VRF a binding names: `vrf <name>` among its words.
 fn vrf_of<'a>(w: &[&'a str]) -> Option<&'a str> {
-    w.iter().position(|x| *x == "vrf").and_then(|i| w.get(i + 1).copied())
+    w.iter()
+        .position(|x| *x == "vrf")
+        .and_then(|i| w.get(i + 1).copied())
 }
 
 /// IOS and IOS-XE `show ipv6 interface`: each interface's IPv6 access
@@ -413,11 +528,22 @@ pub fn ios_ipv6_interface_acls(raw: &str) -> Vec<Value> {
         }
         let Some(name) = &iface else { continue };
         let t = line.trim();
-        for (prefix, dir) in [("Inbound access list", "in"), ("Outgoing access list", "out")] {
-            let Some(rest) = t.strip_prefix(prefix) else { continue };
+        for (prefix, dir) in [
+            ("Inbound access list", "in"),
+            ("Outgoing access list", "out"),
+        ] {
+            let Some(rest) = t.strip_prefix(prefix) else {
+                continue;
+            };
             let rest = rest.trim();
             let rest = rest.strip_prefix("is ").unwrap_or(rest);
-            let Some(acl) = rest.split_whitespace().next().map(|a| a.trim_end_matches(',')) else { continue };
+            let Some(acl) = rest
+                .split_whitespace()
+                .next()
+                .map(|a| a.trim_end_matches(','))
+            else {
+                continue;
+            };
             if acl.is_empty() || rest.starts_with("not set") {
                 continue;
             }
@@ -464,15 +590,64 @@ MAC access list LLDP-ONLY
 ";
         let n = acl(&nxos_access_lists(raw));
         assert_eq!(n.len(), 7, "the remark is no rule: {n:#?}");
-        let r = |i: usize| ["name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port", "hits"].map(|c| col(&n[i], c));
-        assert_eq!(r(0), ["MGMT-SSH", "ipv4", "10", "permit", "tcp", "10.255.32.0/24", "", "any", "eq 22", "1482"]);
+        let r = |i: usize| {
+            [
+                "name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port",
+                "hits",
+            ]
+            .map(|c| col(&n[i], c))
+        };
+        assert_eq!(
+            r(0),
+            [
+                "MGMT-SSH",
+                "ipv4",
+                "10",
+                "permit",
+                "tcp",
+                "10.255.32.0/24",
+                "",
+                "any",
+                "eq 22",
+                "1482"
+            ]
+        );
         assert_eq!(r(1)[5], "object-group JUMP-HOSTS");
         assert_eq!((r(2)[3].as_str(), r(2)[9].as_str()), ("deny", "7"));
         assert_eq!(n[2].extra.get("modifiers"), Some(&json!("log")));
-        assert_eq!(r(3), ["LEGACY", "ipv4", "10", "permit", "udp", "10.1.0.0/16", "range 1024 65535", "192.0.2.10/32", "eq 514", ""]);
+        assert_eq!(
+            r(3),
+            [
+                "LEGACY",
+                "ipv4",
+                "10",
+                "permit",
+                "udp",
+                "10.1.0.0/16",
+                "range 1024 65535",
+                "192.0.2.10/32",
+                "eq 514",
+                ""
+            ]
+        );
         assert_eq!((r(4)[6].as_str(), r(4)[8].as_str()), ("gt 1023", "eq bgp"));
-        assert_eq!((r(5)[0].as_str(), r(5)[1].as_str(), r(5)[5].as_str()), ("MGMT-SSH-V6", "ipv6", "2001:db8:ff::/64"));
-        assert_eq!(r(6)[..8], ["LLDP-ONLY", "mac", "10", "permit", "0x88cc", "any", "", "0180.c200.000e 0000.0000.0000"]);
+        assert_eq!(
+            (r(5)[0].as_str(), r(5)[1].as_str(), r(5)[5].as_str()),
+            ("MGMT-SSH-V6", "ipv6", "2001:db8:ff::/64")
+        );
+        assert_eq!(
+            r(6)[..8],
+            [
+                "LLDP-ONLY",
+                "mac",
+                "10",
+                "permit",
+                "0x88cc",
+                "any",
+                "",
+                "0180.c200.000e 0000.0000.0000"
+            ]
+        );
     }
 
     /// From the EOS manual's `show ip access-lists` example: a read-only
@@ -505,17 +680,43 @@ IPV6 Access List MGMT6
         let rows = eos_access_lists(raw);
         let n = acl(&rows);
         assert_eq!(n.len(), 9, "{n:#?}");
-        assert_eq!((col(&n[1], "name").as_str(), col(&n[1], "hits").as_str()), ("default-control-plane-acl", "1725"));
+        assert_eq!(
+            (col(&n[1], "name").as_str(), col(&n[1], "hits").as_str()),
+            ("default-control-plane-acl", "1725")
+        );
         assert_eq!(n[1].extra.get("modifiers"), Some(&json!("tracked")));
-        assert_eq!((col(&n[2], "dst_port").as_str(), n[2].extra.get("modifiers")), ("eq bfd", Some(&json!("ttl eq 255"))));
-        assert_eq!(col(&n[3], "dst_port"), "eq ssh telnet www snmp bgp https msdp ldp netconf-ssh gnmi");
-        assert_eq!(n[3].extra.get("modifiers"), None, "every port is a port: {:?}", n[3].extra);
-        assert_eq!(["name", "seq", "proto", "src", "dst", "dst_port", "hits"].map(|c| col(&n[4], c)), ["MGMT", "10", "tcp", "10.255.0.0/16", "any", "eq ssh", "42"]);
-        assert_eq!((col(&n[5], "action").as_str(), col(&n[5], "hits").as_str()), ("deny", "3"));
-        assert_eq!(["name", "proto", "src", "dst"].map(|c| col(&n[6], c)), ["SNMP-RO", "", "10.100.0.30/32", ""]);
+        assert_eq!(
+            (col(&n[2], "dst_port").as_str(), n[2].extra.get("modifiers")),
+            ("eq bfd", Some(&json!("ttl eq 255")))
+        );
+        assert_eq!(
+            col(&n[3], "dst_port"),
+            "eq ssh telnet www snmp bgp https msdp ldp netconf-ssh gnmi"
+        );
+        assert_eq!(
+            n[3].extra.get("modifiers"),
+            None,
+            "every port is a port: {:?}",
+            n[3].extra
+        );
+        assert_eq!(
+            ["name", "seq", "proto", "src", "dst", "dst_port", "hits"].map(|c| col(&n[4], c)),
+            ["MGMT", "10", "tcp", "10.255.0.0/16", "any", "eq ssh", "42"]
+        );
+        assert_eq!(
+            (col(&n[5], "action").as_str(), col(&n[5], "hits").as_str()),
+            ("deny", "3")
+        );
+        assert_eq!(
+            ["name", "proto", "src", "dst"].map(|c| col(&n[6], c)),
+            ["SNMP-RO", "", "10.100.0.30/32", ""]
+        );
         assert_eq!(rows[6]["standard"], json!(true));
         assert_eq!(col(&n[7], "src"), "any");
-        assert_eq!((col(&n[8], "type").as_str(), col(&n[8], "src").as_str()), ("ipv6", "2001:db8:ff::/64"));
+        assert_eq!(
+            (col(&n[8], "type").as_str(), col(&n[8], "src").as_str()),
+            ("ipv6", "2001:db8:ff::/64")
+        );
     }
 
     /// EOS `show mac access-lists`, reconstructed from the EOS manual's
@@ -530,7 +731,10 @@ IPV6 Access List MGMT6
 ";
         let n = acl(&eos_access_lists(raw));
         assert_eq!(n.len(), 2, "{n:#?}");
-        assert_eq!(["name", "type", "seq", "action", "hits"].map(|c| col(&n[0], c)), ["L2-IN", "mac", "10", "deny", "12"]);
+        assert_eq!(
+            ["name", "type", "seq", "action", "hits"].map(|c| col(&n[0], c)),
+            ["L2-IN", "mac", "10", "deny", "12"]
+        );
         assert_eq!(["src", "dst"].map(|c| col(&n[1], c)), ["any", "any"]);
     }
 
@@ -554,11 +758,28 @@ IPV6 Access List MGMT6
         300 permit tcp any any gt 1023 tracked
 ";
         let n = acl(&eos_access_lists(raw));
-        let got: Vec<[String; 3]> = n.iter().map(|n| [col(n, "src_port"), col(n, "dst_port"), n.extra.get("modifiers").and_then(Value::as_str).unwrap_or("").to_string()]).collect();
+        let got: Vec<[String; 3]> = n
+            .iter()
+            .map(|n| {
+                [
+                    col(n, "src_port"),
+                    col(n, "dst_port"),
+                    n.extra
+                        .get("modifiers")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                ]
+            })
+            .collect();
         let want: Vec<[&str; 3]> = vec![
             ["", "eq multihop-bfd micro-bfd sbfd", ""],
             ["eq sbfd", "eq sbfd-initiator", ""],
-            ["", "eq bootps bootpc snmp rip ntp ldp ptp-event ptp-general", ""],
+            [
+                "",
+                "eq bootps bootpc snmp rip ntp ldp ptp-event ptp-general",
+                "",
+            ],
             ["", "eq mlag", "ttl eq 255"],
             ["", "eq nat", "ttl eq 255"],
             ["eq bgp", "", ""],
@@ -568,12 +789,22 @@ IPV6 Access List MGMT6
             ["neq 22 23", "eq www", "established"],
             ["", "gt 1023", "tracked"],
         ];
-        assert_eq!(got, want.iter().map(|r| r.map(String::from)).collect::<Vec<_>>());
-        assert_eq!(col(&n[9], "dst"), "10.1.1.1/32", "the source's ports end where the destination starts");
+        assert_eq!(
+            got,
+            want.iter().map(|r| r.map(String::from)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            col(&n[9], "dst"),
+            "10.1.1.1/32",
+            "the source's ports end where the destination starts"
+        );
     }
 
     fn bindings(rows: &[Value]) -> Vec<(String, String, String)> {
-        normalise_all(&["fw_binding".to_string()], rows).iter().map(|n| (col(n, "policy"), col(n, "interface"), col(n, "direction"))).collect()
+        normalise_all(&["fw_binding".to_string()], rows)
+            .iter()
+            .map(|n| (col(n, "policy"), col(n, "interface"), col(n, "direction")))
+            .collect()
     }
 
     fn b(p: &str, i: &str, d: &str) -> (String, String, String) {
@@ -595,8 +826,20 @@ ntp access-group peer NTP-SERVERS
 ntp access-group ipv4 serve-only NTP-CLIENTS kod
 ";
         let rows = config_bindings(raw);
-        assert_eq!(bindings(&rows), vec![b("MGMT-SSH", "vty 0 4", "in"), b("MGMT-SSH-V6", "vty 0 4", "in"), b("MGMT-SSH", "vty 5 15", "in"), b("NTP-SERVERS", "ntp", "peer"), b("NTP-CLIENTS", "ntp", "serve-only")]);
-        assert_eq!((rows[1]["family"].as_str(), rows[1]["applies_to"].as_str()), (Some("ipv6"), Some("management")));
+        assert_eq!(
+            bindings(&rows),
+            vec![
+                b("MGMT-SSH", "vty 0 4", "in"),
+                b("MGMT-SSH-V6", "vty 0 4", "in"),
+                b("MGMT-SSH", "vty 5 15", "in"),
+                b("NTP-SERVERS", "ntp", "peer"),
+                b("NTP-CLIENTS", "ntp", "serve-only")
+            ]
+        );
+        assert_eq!(
+            (rows[1]["family"].as_str(), rows[1]["applies_to"].as_str()),
+            (Some("ipv6"), Some("management"))
+        );
         assert_eq!(rows[3]["applies_to"], "ntp");
     }
 
@@ -628,7 +871,13 @@ line vty
 ";
         assert_eq!(
             bindings(&config_bindings(raw)),
-            vec![b("USERS-IN", "Vlan200", "in"), b("USERS-IN", "Ethernet1/5", "in"), b("USERS6-IN", "Ethernet1/5", "out"), b("MGMT-SSH", "vty", "in"), b("MGMT-SSH-V6", "vty", "in")]
+            vec![
+                b("USERS-IN", "Vlan200", "in"),
+                b("USERS-IN", "Ethernet1/5", "in"),
+                b("USERS6-IN", "Ethernet1/5", "out"),
+                b("MGMT-SSH", "vty", "in"),
+                b("MGMT-SSH-V6", "vty", "in")
+            ]
         );
     }
 
@@ -656,9 +905,18 @@ ntp server vrf MGMT 10.255.40.250
         let rows = config_bindings(raw);
         assert_eq!(
             bindings(&rows),
-            vec![b("EDGE-IN", "Ethernet1", "in"), b("EDGE6-IN", "Ethernet1", "in"), b("MGMT-SSH", "management ssh", "in"), b("CP-PROTECT", "control-plane", "in"), b("NTP-CLIENTS", "ntp", "serve")]
+            vec![
+                b("EDGE-IN", "Ethernet1", "in"),
+                b("EDGE6-IN", "Ethernet1", "in"),
+                b("MGMT-SSH", "management ssh", "in"),
+                b("CP-PROTECT", "control-plane", "in"),
+                b("NTP-CLIENTS", "ntp", "serve")
+            ]
         );
-        assert_eq!((rows[2]["vrf"].as_str(), rows[2]["applies_to"].as_str()), (Some("MGMT"), Some("management")));
+        assert_eq!(
+            (rows[2]["vrf"].as_str(), rows[2]["applies_to"].as_str()),
+            (Some("MGMT"), Some("management"))
+        );
         assert_eq!(rows[4]["vrf"], "MGMT");
     }
 
@@ -682,7 +940,13 @@ GigabitEthernet0/0/1 is up, line protocol is up
   Inbound access list is not set
 ";
         let rows = ios_ipv6_interface_acls(raw);
-        assert_eq!(bindings(&rows), vec![b("WAN6-IN", "GigabitEthernet0/0/0", "in"), b("WAN6-OUT", "GigabitEthernet0/0/0", "out")]);
+        assert_eq!(
+            bindings(&rows),
+            vec![
+                b("WAN6-IN", "GigabitEthernet0/0/0", "in"),
+                b("WAN6-OUT", "GigabitEthernet0/0/0", "out")
+            ]
+        );
         assert_eq!(rows[0]["family"], "ipv6");
         assert!(ios_ipv6_interface_acls("").is_empty());
     }

@@ -166,7 +166,10 @@ impl Client {
         let headers = [
             ("X-Cisco-Meraki-API-Key", self.key.as_str()),
             ("Accept", "application/json"),
-            ("User-Agent", concat!("Corelens/", env!("CARGO_PKG_VERSION"))),
+            (
+                "User-Agent",
+                concat!("Corelens/", env!("CARGO_PKG_VERSION")),
+            ),
         ];
         let mut url = url.clone();
         let mut attempt = 0;
@@ -189,7 +192,10 @@ impl Client {
             // Meraki and nowhere else.
             if matches!(response.status, 301 | 302 | 307 | 308) {
                 let Some(location) = response.header("location") else {
-                    return Err(Error::Decode(format!("HTTP {} with nowhere to go", response.status)));
+                    return Err(Error::Decode(format!(
+                        "HTTP {} with nowhere to go",
+                        response.status
+                    )));
                 };
                 redirects += 1;
                 if redirects > MAX_REDIRECTS {
@@ -248,10 +254,17 @@ impl Client {
                             .join("; ")
                     })
                     .filter(|s| !s.is_empty())
-                    .or_else(|| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
+                    .or_else(|| {
+                        v.get("message")
+                            .and_then(|m| m.as_str())
+                            .map(str::to_string)
+                    })
             })
             .unwrap_or_else(|| format!("HTTP {}", response.status));
-        Err(Error::Api { status: response.status, message: said })
+        Err(Error::Api {
+            status: response.status,
+            message: said,
+        })
     }
 
     /// One call, decoded.
@@ -287,7 +300,8 @@ impl Client {
             out.extend(batch);
             match next_page(response.header("link")) {
                 Some(next) => {
-                    let parsed = Url::parse(&next).ok_or_else(|| Error::Decode(format!("bad next page: {next}")))?;
+                    let parsed = Url::parse(&next)
+                        .ok_or_else(|| Error::Decode(format!("bad next page: {next}")))?;
                     url = self.follow(parsed, "pointed the next page at")?;
                 }
                 None => break,
@@ -353,7 +367,12 @@ fn resolve(from: &Url, location: &str) -> Option<Url> {
         return Url::parse(location);
     }
     let path = location.strip_prefix('/')?;
-    Some(Url { tls: from.tls, host: from.host.clone(), port: from.port, target: format!("/{path}") })
+    Some(Url {
+        tls: from.tls,
+        host: from.host.clone(),
+        port: from.port,
+        target: format!("/{path}"),
+    })
 }
 
 /// The `next` URL out of a `Link` header, if there is one.
@@ -403,28 +422,61 @@ mod tests {
     /// The family the real client may be sent to, and nothing beside.
     #[test]
     fn only_merakis_own_hosts_may_be_followed() {
-        for fine in ["api.meraki.com", "n392.meraki.com", "api.meraki.ca", "api.meraki.cn", "N1.MERAKI.COM"] {
+        for fine in [
+            "api.meraki.com",
+            "n392.meraki.com",
+            "api.meraki.ca",
+            "api.meraki.cn",
+            "N1.MERAKI.COM",
+        ] {
             assert!(is_meraki_host(fine), "{fine}");
         }
-        for wrong in ["meraki.com.example", "api.meraki.com.evil.example", "evil.example", "meraki.co", "localhost", "127.0.0.1"] {
+        for wrong in [
+            "meraki.com.example",
+            "api.meraki.com.evil.example",
+            "evil.example",
+            "meraki.co",
+            "localhost",
+            "127.0.0.1",
+        ] {
             assert!(!is_meraki_host(wrong), "{wrong}");
         }
         let real = Client::new("k");
         assert!(real.may_follow(&Url::parse("https://n392.meraki.com/api/v1/x").unwrap()));
-        assert!(!real.may_follow(&Url::parse("http://n392.meraki.com/api/v1/x").unwrap()), "never in the clear");
-        assert!(!real.may_follow(&Url::parse("https://127.0.0.1/api/v1/x").unwrap()), "loopback is for tests");
+        assert!(
+            !real.may_follow(&Url::parse("http://n392.meraki.com/api/v1/x").unwrap()),
+            "never in the clear"
+        );
+        assert!(
+            !real.may_follow(&Url::parse("https://127.0.0.1/api/v1/x").unwrap()),
+            "loopback is for tests"
+        );
         let test = Client::for_testing("http://127.0.0.1:9/api", "k").unwrap();
-        assert!(!test.may_follow(&Url::parse("https://api.meraki.com/api/v1/x").unwrap()), "a test never reaches Meraki");
+        assert!(
+            !test.may_follow(&Url::parse("https://api.meraki.com/api/v1/x").unwrap()),
+            "a test never reaches Meraki"
+        );
     }
 
     #[test]
     fn a_relative_location_stays_on_the_same_host() {
         let from = Url::parse("https://api.meraki.com/api/v1/organizations").unwrap();
         let same = resolve(&from, "/api/v1/organizations?shard=1").unwrap();
-        assert_eq!((same.tls, same.host.as_str(), same.port, same.target.as_str()), (true, "api.meraki.com", 443, "/api/v1/organizations?shard=1"));
+        assert_eq!(
+            (
+                same.tls,
+                same.host.as_str(),
+                same.port,
+                same.target.as_str()
+            ),
+            (true, "api.meraki.com", 443, "/api/v1/organizations?shard=1")
+        );
         let other = resolve(&from, "https://n1.meraki.com/api/v1/organizations").unwrap();
         assert_eq!(other.host, "n1.meraki.com");
-        assert!(resolve(&from, "organizations").is_none(), "a bare relative path is not a shape this follows");
+        assert!(
+            resolve(&from, "organizations").is_none(),
+            "a bare relative path is not a shape this follows"
+        );
     }
 
     #[test]

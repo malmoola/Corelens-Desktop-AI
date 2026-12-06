@@ -21,11 +21,19 @@ pub use server::{Backend, BoxFuture, Outcome};
 /// the app whose data folder is `data_dir`. Nothing but MCP messages is
 /// ever written to stdout.
 pub fn run_stdio(data_dir: &std::path::Path) -> std::io::Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
     let endpoint = bridge::endpoint(data_dir);
     runtime.block_on(async move {
         let server = server::Server::new(bridge::Client { endpoint });
-        server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
+        server
+            .serve(
+                tokio::io::BufReader::new(tokio::io::stdin()),
+                tokio::io::stdout(),
+            )
+            .await;
     });
     Ok(())
 }

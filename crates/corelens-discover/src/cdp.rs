@@ -68,11 +68,20 @@ mod serial_tests {
 
     #[test]
     fn takes_the_serial_nx_os_puts_after_the_name() {
-        assert_eq!(serial_in_device_id("N9K-2(FDO12345678)"), Some("FDO12345678".into()));
-        assert_eq!(serial_in_device_id("sw1.example.com(FOC1848X0AB)"), Some("FOC1848X0AB".into()));
+        assert_eq!(
+            serial_in_device_id("N9K-2(FDO12345678)"),
+            Some("FDO12345678".into())
+        );
+        assert_eq!(
+            serial_in_device_id("sw1.example.com(FOC1848X0AB)"),
+            Some("FOC1848X0AB".into())
+        );
         // Normalised, because the same box can be advertised either way and a
         // serial that differs only in case is the same serial.
-        assert_eq!(serial_in_device_id("SW(fdo12345678)"), Some("FDO12345678".into()));
+        assert_eq!(
+            serial_in_device_id("SW(fdo12345678)"),
+            Some("FDO12345678".into())
+        );
     }
 
     #[test]
@@ -80,8 +89,16 @@ mod serial_tests {
         // A wrong serial is worse than none: it is the field a support case
         // is raised against.
         assert_eq!(serial_in_device_id("core-sw-01"), None);
-        assert_eq!(serial_in_device_id("switch (spare)"), None, "a word is not a serial");
-        assert_eq!(serial_in_device_id("sw(12345678)"), None, "digits alone are not");
+        assert_eq!(
+            serial_in_device_id("switch (spare)"),
+            None,
+            "a word is not a serial"
+        );
+        assert_eq!(
+            serial_in_device_id("sw(12345678)"),
+            None,
+            "digits alone are not"
+        );
         assert_eq!(serial_in_device_id("sw(AB12)"), None, "too short");
         assert_eq!(serial_in_device_id("sw(unterminated"), None);
     }
@@ -209,7 +226,9 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             remote_interface = remote;
         } else if field(line, "Version").is_some() {
             in_version = true;
-        } else if field(line, "Management address(es)").is_some() || field(line, "Mgmt address(es)").is_some() {
+        } else if field(line, "Management address(es)").is_some()
+            || field(line, "Mgmt address(es)").is_some()
+        {
             // IOS says "Management", NX-OS "Mgmt".
             in_management = true;
         } else if field(line, "Entry address(es)").is_some()
@@ -249,8 +268,8 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         version,
         class,
         discovered_by: Protocol::Cdp,
-            chassis_id: None,
-            vendor: None,
+        chassis_id: None,
+        vendor: None,
     })
 }
 
@@ -278,7 +297,10 @@ fn ip_line(line: &str) -> Option<String> {
     }
     let (_, value) = t.split_once(':')?;
     let value = value.trim();
-    value.parse::<std::net::Ipv4Addr>().ok().map(|v| v.to_string())
+    value
+        .parse::<std::net::Ipv4Addr>()
+        .ok()
+        .map(|v| v.to_string())
 }
 
 #[cfg(test)]
@@ -350,7 +372,11 @@ Advertisement Version: 2
         assert_eq!(n.capabilities, vec!["Switch", "IGMP"]);
         assert_eq!(n.class, crate::types::DeviceClass::Switch);
         assert_eq!(n.discovered_by, crate::types::Protocol::Cdp);
-        assert!(n.version.as_deref().unwrap().starts_with("Cisco IOS Software"));
+        assert!(n
+            .version
+            .as_deref()
+            .unwrap()
+            .starts_with("Cisco IOS Software"));
     }
 
     #[test]
@@ -363,10 +389,16 @@ Advertisement Version: 2
     #[test]
     fn an_access_point_is_not_infrastructure() {
         let all = parse_cdp_detail(IOS);
-        assert!(all[0].class.is_infrastructure(), "a switch should be crawled");
+        assert!(
+            all[0].class.is_infrastructure(),
+            "a switch should be crawled"
+        );
         // The Python original filtered these out by platform so the crawl did
         // not walk into APs and phones.
-        assert!(!all[1].class.is_infrastructure(), "an AIR- access point should not be");
+        assert!(
+            !all[1].class.is_infrastructure(),
+            "an AIR- access point should not be"
+        );
     }
 
     #[test]
@@ -389,7 +421,10 @@ Advertisement Version: 2
         let n = &parse_cdp_detail(IOS)[0];
         let v = n.version.as_deref().unwrap();
         assert!(!v.contains("advertisement"), "banner leaked: {v}");
-        assert!(!v.contains("Copyright"), "banner should be its first line only");
+        assert!(
+            !v.contains("Copyright"),
+            "banner should be its first line only"
+        );
     }
 
     #[test]
@@ -476,10 +511,21 @@ Mgmt address(es):
     IPv4 Address: 198.51.100.11
 ";
         let n = &parse_cdp_detail(text)[0];
-        let mgmt: Vec<&str> = n.addresses.iter().filter(|a| a.is_management).map(|a| a.ip.as_str()).collect();
+        let mgmt: Vec<&str> = n
+            .addresses
+            .iter()
+            .filter(|a| a.is_management)
+            .map(|a| a.ip.as_str())
+            .collect();
         assert_eq!(mgmt, vec!["198.51.100.11"]);
-        let dialled = crate::types::AddressPreference::default().choose(&n.addresses).map(|a| a.ip.as_str());
-        assert_eq!(dialled, Some("198.51.100.11"), "the management address, not the link's");
+        let dialled = crate::types::AddressPreference::default()
+            .choose(&n.addresses)
+            .map(|a| a.ip.as_str());
+        assert_eq!(
+            dialled,
+            Some("198.51.100.11"),
+            "the management address, not the link's"
+        );
     }
 
     #[test]
@@ -501,6 +547,9 @@ Platform: Cisco IP Phone 8845,  Capabilities: Host Phone
 Interface: GigabitEthernet1/0/7,  Port ID (outgoing port): Port 1
 ";
         assert!(!parse_cdp_detail(text)[0].class.is_infrastructure());
-        assert_eq!(parse_cdp_detail(text)[0].class, crate::types::DeviceClass::Phone);
+        assert_eq!(
+            parse_cdp_detail(text)[0].class,
+            crate::types::DeviceClass::Phone
+        );
     }
 }

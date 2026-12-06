@@ -15,8 +15,18 @@ pub fn diff(now: &Report, previous: &Report) -> RunDiff {
     RunDiff {
         previous_id: previous.id.clone(),
         previous_ms: previous.started_ms,
-        new: now.findings.iter().filter(|f| !before.contains(f.id.as_str())).map(|f| f.id.clone()).collect(),
-        resolved: previous.findings.iter().filter(|f| !after.contains(f.id.as_str())).map(|f| format!("{} — {}", f.device, f.says)).collect(),
+        new: now
+            .findings
+            .iter()
+            .filter(|f| !before.contains(f.id.as_str()))
+            .map(|f| f.id.clone())
+            .collect(),
+        resolved: previous
+            .findings
+            .iter()
+            .filter(|f| !after.contains(f.id.as_str()))
+            .map(|f| format!("{} — {}", f.device, f.says))
+            .collect(),
         unchanged: after.intersection(&before).count(),
     }
 }
@@ -52,19 +62,48 @@ pub fn summary(r: &Report) -> Vec<String> {
     // An investigation that stopped short of the rest of the playbooks
     // asked the quick checks and its own, which is not a full run.
     let run = match (&r.investigation, r.depth) {
-        (Some(inv), _) if !inv.rounds.is_empty() && !inv.rest_asked => format!("quick checks and {} targeted check{}", inv.rounds.len(), if inv.rounds.len() == 1 { "" } else { "s" }),
+        (Some(inv), _) if !inv.rounds.is_empty() && !inv.rest_asked => format!(
+            "quick checks and {} targeted check{}",
+            inv.rounds.len(),
+            if inv.rounds.len() == 1 { "" } else { "s" }
+        ),
         (_, crate::playbook::Depth::Quick) => "quick run".into(),
         (_, crate::playbook::Depth::Full) => "full run".into(),
     };
-    let mut out = vec![format!("{} of {} device(s) in {} checked ({run}){}.", reached, r.devices.len(), r.scope.describe(), if r.cancelled { ", stopped before the end" } else { "" })];
+    let mut out = vec![format!(
+        "{} of {} device(s) in {} checked ({run}){}.",
+        reached,
+        r.devices.len(),
+        r.scope.describe(),
+        if r.cancelled {
+            ", stopped before the end"
+        } else {
+            ""
+        }
+    )];
     let (c, w) = (count(r, Severity::Critical), count(r, Severity::Warning));
-    out.push(if c + w == 0 { format!("Nothing wrong found; {} check(s) passed.", r.passed.len()) } else { format!("{c} critical and {w} warning finding(s); {} check(s) passed.", r.passed.len()) });
+    out.push(if c + w == 0 {
+        format!("Nothing wrong found; {} check(s) passed.", r.passed.len())
+    } else {
+        format!(
+            "{c} critical and {w} warning finding(s); {} check(s) passed.",
+            r.passed.len()
+        )
+    });
     match r.causes.first() {
-        Some(top) => out.push(format!("Most likely cause: {} ({}% confidence).", top.title, (top.confidence * 100.0).round())),
-        None if c + w > 0 => out.push("No single cause explains these findings; each is listed on its own.".into()),
+        Some(top) => out.push(format!(
+            "Most likely cause: {} ({}% confidence).",
+            top.title,
+            (top.confidence * 100.0).round()
+        )),
+        None if c + w > 0 => {
+            out.push("No single cause explains these findings; each is listed on its own.".into())
+        }
         None => {}
     }
-    let settled = r.causes.first().is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= crate::investigate::CONFIDENT);
+    let settled = r.causes.first().is_some_and(|c| {
+        c.severity >= Severity::Warning && c.confidence >= crate::investigate::CONFIDENT
+    });
     if let Some(inv) = r.investigation.as_ref().filter(|_| !settled) {
         if let Some(line) = unsettled(inv) {
             out.push(line);
@@ -72,16 +111,30 @@ pub fn summary(r: &Report) -> Vec<String> {
     }
     if let Some(p) = &r.path {
         out.push(match p.first_break {
-            Some(i) => format!("The path from {} to {} breaks at {} (hop {}).", p.src, p.dst, p.hops[i].device, i + 1),
+            Some(i) => format!(
+                "The path from {} to {} breaks at {} (hop {}).",
+                p.src,
+                p.dst,
+                p.hops[i].device,
+                i + 1
+            ),
             None if !p.hops.is_empty() => format!("Every hop from {} to {} passes.", p.src, p.dst),
             None => format!("No path from {} to {} could be traced.", p.src, p.dst),
         });
     }
     if let Some(d) = &r.diff {
-        out.push(format!("Since the last run: {} new, {} resolved, {} unchanged.", d.new.len(), d.resolved.len(), d.unchanged));
+        out.push(format!(
+            "Since the last run: {} new, {} resolved, {} unchanged.",
+            d.new.len(),
+            d.resolved.len(),
+            d.unchanged
+        ));
     } else if !r.not_checked.is_empty() && out.len() < 5 {
         let devices: BTreeSet<&str> = r.not_checked.iter().map(|n| n.device.as_str()).collect();
-        out.push(format!("Some checks could not run on {} device(s); see below.", devices.len()));
+        out.push(format!(
+            "Some checks could not run on {} device(s); see below.",
+            devices.len()
+        ));
     }
     out.truncate(5);
     out
@@ -94,10 +147,27 @@ fn unsettled(inv: &Investigation) -> Option<String> {
         .unknown
         .iter()
         .map(|u| match u.state.as_str() {
-            "found" => format!("{} (found, {})", u.title, u.why.split_once(" confidence").map(|(a, _)| a.trim_start_matches("found with ")).unwrap_or("not certain")),
+            "found" => format!(
+                "{} (found, {})",
+                u.title,
+                u.why
+                    .split_once(" confidence")
+                    .map(|(a, _)| a.trim_start_matches("found with "))
+                    .unwrap_or("not certain")
+            ),
             "cannot_be_checked" => format!("{} (cannot be checked here)", u.title),
             _ if u.devices.is_empty() => format!("{} (not checked)", u.title),
-            _ => format!("{} (not checked on {})", u.title, few(&u.devices.iter().map(|g| g.device.as_str()).collect::<Vec<_>>(), 3)),
+            _ => format!(
+                "{} (not checked on {})",
+                u.title,
+                few(
+                    &u.devices
+                        .iter()
+                        .map(|g| g.device.as_str())
+                        .collect::<Vec<_>>(),
+                    3
+                )
+            ),
         })
         .collect();
     let next = match (&inv.next, inv.by_hand.first()) {
@@ -109,7 +179,17 @@ fn unsettled(inv: &Investigation) -> Option<String> {
                     lines.push(l);
                 }
             }
-            Some(format!("Next check: {} on {} ({} command{}).", lines.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", "), n.devices.join(", "), n.cost, if n.cost == 1 { "" } else { "s" }))
+            Some(format!(
+                "Next check: {} on {} ({} command{}).",
+                lines
+                    .iter()
+                    .map(|l| format!("`{l}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                n.devices.join(", "),
+                n.cost,
+                if n.cost == 1 { "" } else { "s" }
+            ))
         }
         (None, Some(note)) => Some(format!("Next: {}", note.trim())),
         (None, None) => None,
@@ -150,9 +230,18 @@ fn stamp(ms: i64, seconds: bool) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     if seconds {
-        format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+        format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60
+        )
     } else {
-        format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+        format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+            rem / 3600,
+            rem % 3600 / 60
+        )
     }
 }
 
@@ -161,13 +250,26 @@ fn stamp(ms: i64, seconds: bool) -> String {
 /// does not say.
 pub fn read_from(f: &Finding) -> String {
     if f.cites.is_empty() {
-        return if f.command.is_empty() { String::new() } else { format!("{} `{}` {}", f.device, f.command, when_answered(f.asked_ms)) };
+        return if f.command.is_empty() {
+            String::new()
+        } else {
+            format!("{} `{}` {}", f.device, f.command, when_answered(f.asked_ms))
+        };
     }
     f.cites
         .iter()
         .map(|c| {
-            let earlier = if c.run.is_empty() { String::new() } else { format!(" (previous run {})", c.run) };
-            format!("{} `{}` {}{earlier}", c.device, c.command, when_answered(c.at_ms))
+            let earlier = if c.run.is_empty() {
+                String::new()
+            } else {
+                format!(" (previous run {})", c.run)
+            };
+            format!(
+                "{} `{}` {}{earlier}",
+                c.device,
+                c.command,
+                when_answered(c.at_ms)
+            )
         })
         .collect::<Vec<_>>()
         .join("; ")
@@ -183,7 +285,13 @@ pub fn markdown(project: &str, r: &Report) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "# Diagnosis — {}", md_escape(project));
     let _ = writeln!(s);
-    let _ = writeln!(s, "{} · {} · run {}", r.scope.describe(), when(r.started_ms), r.id);
+    let _ = writeln!(
+        s,
+        "{} · {} · run {}",
+        r.scope.describe(),
+        when(r.started_ms),
+        r.id
+    );
     if let Some(sym) = &r.symptom {
         let _ = writeln!(s, "\nSymptom given: {}", md_escape(sym));
     }
@@ -196,7 +304,14 @@ pub fn markdown(project: &str, r: &Report) -> String {
         let _ = writeln!(s, "None identified.");
     }
     for (i, c) in r.causes.iter().enumerate() {
-        let _ = writeln!(s, "### {}. {} — {}% confidence ({})\n", i + 1, md_escape(&c.title), (c.confidence * 100.0).round(), c.severity.word());
+        let _ = writeln!(
+            s,
+            "### {}. {} — {}% confidence ({})\n",
+            i + 1,
+            md_escape(&c.title),
+            (c.confidence * 100.0).round(),
+            c.severity.word()
+        );
         let _ = writeln!(s, "{}\n", md_escape(&c.why));
         if !c.supporting.is_empty() {
             let _ = writeln!(s, "Supporting evidence:\n\n```text");
@@ -218,21 +333,35 @@ pub fn markdown(project: &str, r: &Report) -> String {
     }
     let _ = writeln!(s, "## Fix plan\n");
     if r.plan.is_empty() {
-        let _ = writeln!(s, "No fix is proposed: no root cause has a fix Corelens can write.");
+        let _ = writeln!(
+            s,
+            "No fix is proposed: no root cause has a fix Corelens can write."
+        );
     }
     for p in &r.plan {
         let state = match (p.status, &p.proposal_id) {
-            (StepStatus::Proposed, Some(id)) => format!("proposed, waiting for approval in Corelens (change {id})"),
+            (StepStatus::Proposed, Some(id)) => {
+                format!("proposed, waiting for approval in Corelens (change {id})")
+            }
             (StepStatus::Manual, _) => "by hand".into(),
             _ => "not yet proposed".into(),
         };
-        let _ = writeln!(s, "### Step {} — {} on {} ({state})\n", p.seq, md_escape(&p.title), md_escape(&p.device));
+        let _ = writeln!(
+            s,
+            "### Step {} — {} on {} ({state})\n",
+            p.seq,
+            md_escape(&p.title),
+            md_escape(&p.device)
+        );
         if !p.risk.is_empty() {
             let _ = writeln!(s, "Risk: {}  ", md_escape(&p.risk));
         }
         let _ = writeln!(s, "Impact: {}\n", md_escape(&p.impact));
         if p.kind == FixKind::Save {
-            let _ = writeln!(s, "Saves the running configuration (a separate approval).\n");
+            let _ = writeln!(
+                s,
+                "Saves the running configuration (a separate approval).\n"
+            );
         }
         if !p.commands.is_empty() {
             let _ = writeln!(s, "```text");
@@ -242,7 +371,15 @@ pub fn markdown(project: &str, r: &Report) -> String {
             let _ = writeln!(s, "```\n");
         }
         if !p.verify.is_empty() {
-            let _ = writeln!(s, "Verify with: {}\n", p.verify.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", "));
+            let _ = writeln!(
+                s,
+                "Verify with: {}\n",
+                p.verify
+                    .iter()
+                    .map(|v| format!("`{v}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         let _ = writeln!(s, "Rollback: {}\n", md_escape(&p.rollback));
         if !p.note.is_empty() {
@@ -252,10 +389,35 @@ pub fn markdown(project: &str, r: &Report) -> String {
     if let Some(p) = &r.path {
         let _ = writeln!(s, "## Path {} → {}\n", md_escape(&p.src), md_escape(&p.dst));
         for (i, h) in p.hops.iter().enumerate() {
-            let mark = if Some(i) == p.first_break { " — **breaks here**" } else { "" };
-            let _ = writeln!(s, "{}. {} (in {}, out {}){mark}", i + 1, md_escape(&h.device), if h.in_port.is_empty() { "-" } else { &h.in_port }, if h.out_port.is_empty() { "-" } else { &h.out_port });
+            let mark = if Some(i) == p.first_break {
+                " — **breaks here**"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                s,
+                "{}. {} (in {}, out {}){mark}",
+                i + 1,
+                md_escape(&h.device),
+                if h.in_port.is_empty() {
+                    "-"
+                } else {
+                    &h.in_port
+                },
+                if h.out_port.is_empty() {
+                    "-"
+                } else {
+                    &h.out_port
+                }
+            );
             for c in &h.checks {
-                let _ = writeln!(s, "   - {} {}: {}", if c.ok { "✓" } else { "✗" }, md_escape(&c.what), md_escape(&c.detail));
+                let _ = writeln!(
+                    s,
+                    "   - {} {}: {}",
+                    if c.ok { "✓" } else { "✗" },
+                    md_escape(&c.what),
+                    md_escape(&c.detail)
+                );
             }
         }
         for l in &p.probe {
@@ -274,7 +436,13 @@ pub fn markdown(project: &str, r: &Report) -> String {
         }
         let _ = writeln!(s, "### {} ({})\n", sev.word(), list.len());
         for f in list {
-            let _ = writeln!(s, "- **{}** — {} ({})", md_escape(&f.device), md_escape(&f.says), f.layer.name());
+            let _ = writeln!(
+                s,
+                "- **{}** — {} ({})",
+                md_escape(&f.device),
+                md_escape(&f.says),
+                f.layer.name()
+            );
             let from = read_from(f);
             if !from.is_empty() {
                 // Commands are quoted as sent; a pipe in one stays a pipe.
@@ -292,7 +460,13 @@ pub fn markdown(project: &str, r: &Report) -> String {
     }
     let _ = writeln!(s, "## What passed\n");
     for p in &r.passed {
-        let _ = writeln!(s, "- {} — {} ({})", md_escape(&p.title), md_escape(&p.says), p.devices.join(", "));
+        let _ = writeln!(
+            s,
+            "- {} — {} ({})",
+            md_escape(&p.title),
+            md_escape(&p.says),
+            p.devices.join(", ")
+        );
     }
     let _ = writeln!(s, "\n## What could not be checked\n");
     if r.not_checked.is_empty() {
@@ -300,17 +474,35 @@ pub fn markdown(project: &str, r: &Report) -> String {
     }
     let mut by_device: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for n in &r.not_checked {
-        by_device.entry(&n.device).or_default().push(if n.check == "*" { n.why.clone() } else { format!("{}: {}", n.check, n.why) });
+        by_device
+            .entry(&n.device)
+            .or_default()
+            .push(if n.check == "*" {
+                n.why.clone()
+            } else {
+                format!("{}: {}", n.check, n.why)
+            });
     }
     for (d, list) in by_device {
         let _ = writeln!(s, "- **{}**: {}", md_escape(d), md_escape(&list.join("; ")));
     }
     if let Some(d) = &r.diff {
         let _ = writeln!(s, "\n## Since the previous run ({})\n", when(d.previous_ms));
-        let _ = writeln!(s, "{} new, {} resolved, {} unchanged.\n", d.new.len(), d.resolved.len(), d.unchanged);
+        let _ = writeln!(
+            s,
+            "{} new, {} resolved, {} unchanged.\n",
+            d.new.len(),
+            d.resolved.len(),
+            d.unchanged
+        );
         for id in &d.new {
             if let Some(f) = r.finding(id) {
-                let _ = writeln!(s, "- new: {} — {}", md_escape(&f.device), md_escape(&f.says));
+                let _ = writeln!(
+                    s,
+                    "- new: {} — {}",
+                    md_escape(&f.device),
+                    md_escape(&f.says)
+                );
             }
         }
         for x in &d.resolved {
@@ -335,7 +527,13 @@ fn investigation(s: &mut String, inv: &Investigation) {
         let _ = writeln!(s, "{}\n", md_escape(&inv.stopped));
     }
     for r in &inv.rounds {
-        let _ = writeln!(s, "### Check {}: {} on {}\n", r.n, md_escape(&r.title), md_escape(&r.devices.join(", ")));
+        let _ = writeln!(
+            s,
+            "### Check {}: {} on {}\n",
+            r.n,
+            md_escape(&r.title),
+            md_escape(&r.devices.join(", "))
+        );
         if !r.commands.is_empty() {
             fence(s, &r.commands);
         }
@@ -350,9 +548,19 @@ fn investigation(s: &mut String, inv: &Investigation) {
                 "cannot_be_checked" => "cannot be checked here",
                 _ => "not checked",
             };
-            let _ = writeln!(s, "- **{}** ({state}): {}", md_escape(&u.title), md_escape(&u.why));
+            let _ = writeln!(
+                s,
+                "- **{}** ({state}): {}",
+                md_escape(&u.title),
+                md_escape(&u.why)
+            );
             for (why, devices) in by_reason(&u.devices) {
-                let _ = writeln!(s, "  - {}: {}", md_escape(&few(&devices, 10)), md_escape(why));
+                let _ = writeln!(
+                    s,
+                    "  - {}: {}",
+                    md_escape(&few(&devices, 10)),
+                    md_escape(why)
+                );
             }
         }
         let _ = writeln!(s);
@@ -360,14 +568,28 @@ fn investigation(s: &mut String, inv: &Investigation) {
     let _ = writeln!(s, "### Next check\n");
     match &inv.next {
         Some(n) => {
-            let _ = writeln!(s, "{} on {}, {} command{}{}.\n", md_escape(&n.title), md_escape(&n.devices.join(", ")), n.cost, if n.cost == 1 { "" } else { "s" }, n.blocked.as_deref().map(|b| format!(" (not asked: {})", md_escape(b))).unwrap_or_default());
+            let _ = writeln!(
+                s,
+                "{} on {}, {} command{}{}.\n",
+                md_escape(&n.title),
+                md_escape(&n.devices.join(", ")),
+                n.cost,
+                if n.cost == 1 { "" } else { "s" },
+                n.blocked
+                    .as_deref()
+                    .map(|b| format!(" (not asked: {})", md_escape(b)))
+                    .unwrap_or_default()
+            );
             fence(s, &n.commands);
             if !n.why.is_empty() {
                 let _ = writeln!(s, "{}\n", md_escape(&n.why));
             }
         }
         None if inv.settled => {
-            let _ = writeln!(s, "Nothing more to ask: the run settled on its most likely cause.\n");
+            let _ = writeln!(
+                s,
+                "Nothing more to ask: the run settled on its most likely cause.\n"
+            );
         }
         None => {
             let _ = writeln!(s, "Corelens has no further check for this complaint.\n");
@@ -406,8 +628,21 @@ mod tests {
             finished_ms: 0,
             cancelled: false,
             summary: Vec::new(),
-            devices: vec![DeviceResult { name: "WLC-1".into(), reached: true, ..Default::default() }],
-            causes: vec![Cause { id: "wlan_down|x".into(), title: "WLAN 2 is shut down".into(), severity: Severity::Warning, confidence: 0.7, why: String::new(), findings: Vec::new(), supporting: Vec::new(), ruling_out: Vec::new() }],
+            devices: vec![DeviceResult {
+                name: "WLC-1".into(),
+                reached: true,
+                ..Default::default()
+            }],
+            causes: vec![Cause {
+                id: "wlan_down|x".into(),
+                title: "WLAN 2 is shut down".into(),
+                severity: Severity::Warning,
+                confidence: 0.7,
+                why: String::new(),
+                findings: Vec::new(),
+                supporting: Vec::new(),
+                ruling_out: Vec::new(),
+            }],
             findings: Vec::new(),
             passed: Vec::new(),
             not_checked: Vec::new(),
@@ -429,7 +664,10 @@ mod tests {
     }
 
     fn investigation() -> Investigation {
-        let gap = HypothesisGap { device: "WLC-1".into(), why: "over this run's budget of 22 commands per device".into() };
+        let gap = HypothesisGap {
+            device: "WLC-1".into(),
+            why: "over this run's budget of 22 commands per device".into(),
+        };
         Investigation {
             rounds: vec![Round { n: 1, check: "wireless.wlan_down".into(), title: "WLAN shut down".into(), devices: vec!["WLC-1".into()], commands: vec!["WLC-1: show wlan summary".into()], cost: 1, bears_on: vec!["wlan_down".into()], why: "It bears on WLAN shut down (hypothesis 2), for 1 command on WLC-1.".into(), alternatives: Vec::new(), outcome: "Found: WLAN 2 is shut down".into() }],
             stopped: "Every device that could settle what is still open has been asked this run's budget of 22 commands.".into(),
@@ -454,32 +692,64 @@ mod tests {
         with.investigation = Some(investigation());
         let lines = summary(&with);
         assert!(lines.len() <= 5, "{lines:?}");
-        let line = lines.iter().find(|l| l.starts_with("Not settled:")).unwrap_or_else(|| panic!("{lines:?}"));
+        let line = lines
+            .iter()
+            .find(|l| l.starts_with("Not settled:"))
+            .unwrap_or_else(|| panic!("{lines:?}"));
         assert_eq!(line, "Not settled: WLAN 2 is shut down (found, 70%); AAA server not answering (not checked on WLC-1). Next check: `show aaa servers` on WLC-1 (1 command).");
         assert_eq!(summary(&plain).len() + 1, lines.len());
         let md = markdown("Example", &with);
-        for part in ["## Investigation", "### Check 1: WLAN shut down on WLC-1", "### Still unknown", "### Next check", "WLC-1: show aaa servers", "(not asked: over this run's budget of 22 commands per device)"] {
+        for part in [
+            "## Investigation",
+            "### Check 1: WLAN shut down on WLC-1",
+            "### Still unknown",
+            "### Next check",
+            "WLC-1: show aaa servers",
+            "(not asked: over this run's budget of 22 commands per device)",
+        ] {
             assert!(md.contains(part), "{part} missing:\n{md}");
         }
         assert!(for_model("Example", &with).contains("## Investigation"));
         let plain_md = markdown("Example", &plain);
-        assert!(!plain_md.contains("Investigation") && !plain_md.contains("Still unknown") && !plain_md.contains("Next check"), "{plain_md}");
+        assert!(
+            !plain_md.contains("Investigation")
+                && !plain_md.contains("Still unknown")
+                && !plain_md.contains("Next check"),
+            "{plain_md}"
+        );
         // With nothing more to ask, what to look at by hand.
         let mut by_hand = report();
         let mut inv = investigation();
         inv.next = None;
-        inv.by_hand = vec!["Check the RADIUS servers' own logs for the controller's requests.".into()];
+        inv.by_hand =
+            vec!["Check the RADIUS servers' own logs for the controller's requests.".into()];
         by_hand.investigation = Some(inv);
-        assert!(summary(&by_hand).iter().any(|l| l.ends_with("Next: Check the RADIUS servers' own logs for the controller's requests.")), "{:?}", summary(&by_hand));
+        assert!(
+            summary(&by_hand).iter().any(|l| l.ends_with(
+                "Next: Check the RADIUS servers' own logs for the controller's requests."
+            )),
+            "{:?}",
+            summary(&by_hand)
+        );
         assert!(markdown("Example", &by_hand).contains("### To check by hand"));
         // A run settled with confidence says nothing of the rest in its summary.
         let mut settled = with.clone();
         settled.causes[0].confidence = 0.9;
-        assert!(!summary(&settled).iter().any(|l| l.starts_with("Not settled")), "{:?}", summary(&settled));
+        assert!(
+            !summary(&settled)
+                .iter()
+                .any(|l| l.starts_with("Not settled")),
+            "{:?}",
+            summary(&settled)
+        );
         // However long, the summary keeps to five lines.
         let mut long = with;
         long.cancelled = true;
-        long.path = Some(crate::model::PathResult { src: "a".into(), dst: "b".into(), ..Default::default() });
+        long.path = Some(crate::model::PathResult {
+            src: "a".into(),
+            dst: "b".into(),
+            ..Default::default()
+        });
         long.diff = Some(crate::model::RunDiff::default());
         assert!(summary(&long).len() <= 5, "{:?}", summary(&long));
     }
@@ -491,14 +761,35 @@ mod tests {
     fn a_large_scope_keeps_the_summary_and_the_markdown_short() {
         let mut r = report();
         let mut inv = investigation();
-        let devices: Vec<HypothesisGap> = (1..=200).map(|i| HypothesisGap { device: format!("SW{i}"), why: "not asked yet: `show interfaces trunk`".into() }).collect();
-        inv.unknown.push(Unknown { cause: "trunk_vlan_pruned".into(), title: "VLAN pruned from a trunk".into(), state: "not_checked".into(), why: "SW1, SW2, SW3 and 197 more: not asked yet: `show interfaces trunk`".into(), devices });
+        let devices: Vec<HypothesisGap> = (1..=200)
+            .map(|i| HypothesisGap {
+                device: format!("SW{i}"),
+                why: "not asked yet: `show interfaces trunk`".into(),
+            })
+            .collect();
+        inv.unknown.push(Unknown {
+            cause: "trunk_vlan_pruned".into(),
+            title: "VLAN pruned from a trunk".into(),
+            state: "not_checked".into(),
+            why: "SW1, SW2, SW3 and 197 more: not asked yet: `show interfaces trunk`".into(),
+            devices,
+        });
         r.investigation = Some(inv);
-        let line = summary(&r).into_iter().find(|l| l.starts_with("Not settled:")).unwrap();
-        assert!(line.contains("VLAN pruned from a trunk (not checked on SW1, SW2, SW3 and 197 more)"), "{line}");
+        let line = summary(&r)
+            .into_iter()
+            .find(|l| l.starts_with("Not settled:"))
+            .unwrap();
+        assert!(
+            line.contains("VLAN pruned from a trunk (not checked on SW1, SW2, SW3 and 197 more)"),
+            "{line}"
+        );
         assert!(line.len() < 400, "{} characters: {line}", line.len());
         let md = markdown("Example", &r);
-        let unknown = md.split("### Still unknown").nth(1).and_then(|s| s.split("### Next check").next()).unwrap();
+        let unknown = md
+            .split("### Still unknown")
+            .nth(1)
+            .and_then(|s| s.split("### Next check").next())
+            .unwrap();
         assert!(unknown.lines().count() < 12, "{unknown}");
         assert!(unknown.contains("SW1, SW2, SW3, SW4, SW5, SW6, SW7, SW8, SW9, SW10 and 190 more: not asked yet: `show interfaces trunk`"), "{unknown}");
     }
@@ -514,7 +805,11 @@ mod tests {
         inv.settled = true;
         r.investigation = Some(inv);
         let md = markdown("Example", &r);
-        assert!(md.contains("Nothing more to ask: the run settled on its most likely cause.") && !md.contains("no further check"), "{md}");
+        assert!(
+            md.contains("Nothing more to ask: the run settled on its most likely cause.")
+                && !md.contains("no further check"),
+            "{md}"
+        );
     }
 
     /// The quick checks and the checks chosen after them are what the
@@ -523,12 +818,25 @@ mod tests {
     fn the_summary_says_how_far_an_investigation_went() {
         let mut r = report();
         r.investigation = Some(investigation());
-        assert!(summary(&r)[0].ends_with("checked (quick checks and 1 targeted check)."), "{:?}", summary(&r));
+        assert!(
+            summary(&r)[0].ends_with("checked (quick checks and 1 targeted check)."),
+            "{:?}",
+            summary(&r)
+        );
         r.investigation.as_mut().unwrap().rest_asked = true;
-        assert!(summary(&r)[0].ends_with("checked (full run)."), "{:?}", summary(&r));
+        assert!(
+            summary(&r)[0].ends_with("checked (full run)."),
+            "{:?}",
+            summary(&r)
+        );
     }
 
-    fn finding(device: &str, command: &str, asked_ms: i64, cites: Vec<crate::model::Cite>) -> Finding {
+    fn finding(
+        device: &str,
+        command: &str,
+        asked_ms: i64,
+        cites: Vec<crate::model::Cite>,
+    ) -> Finding {
         let mut f = Finding {
             id: format!("x.mtu_mismatch|{}|gi1/0/2", device.to_lowercase()),
             check: "x.mtu_mismatch".into(),
@@ -549,7 +857,13 @@ mod tests {
     }
 
     fn cite(device: &str, command: &str, at_ms: i64, run: &str) -> crate::model::Cite {
-        crate::model::Cite { device: device.into(), table: "counters".into(), command: command.into(), at_ms, run: run.into() }
+        crate::model::Cite {
+            device: device.into(),
+            table: "counters".into(),
+            command: command.into(),
+            at_ms,
+            run: run.into(),
+        }
     }
 
     /// Each finding says what it was read from: every device's command and
@@ -561,15 +875,31 @@ mod tests {
         // 2026-11-30 12:00:05 and 12:00:07 UTC.
         let (t1, t2) = (1_796_040_005_000, 1_796_040_007_000);
         r.findings = vec![
-            finding("SW1", "", 0, vec![cite("SW1", "show interfaces Gi1/0/2", t1, ""), cite("SW2", "show interfaces | include MTU", t2, ""), cite("SW2", "show interfaces", 0, "d-0")]),
+            finding(
+                "SW1",
+                "",
+                0,
+                vec![
+                    cite("SW1", "show interfaces Gi1/0/2", t1, ""),
+                    cite("SW2", "show interfaces | include MTU", t2, ""),
+                    cite("SW2", "show interfaces", 0, "d-0"),
+                ],
+            ),
             finding("SW3", "show interfaces", t1, Vec::new()),
             finding("SW4", "", 0, Vec::new()),
         ];
         let md = markdown("Example", &r);
         let line = "Read from: SW1 `show interfaces Gi1/0/2` at 2026-11-30 12:00:05 UTC; SW2 `show interfaces | include MTU` at 2026-11-30 12:00:07 UTC; SW2 `show interfaces` at a time not recorded (previous run d-0)";
         assert!(md.contains(line), "{md}");
-        assert!(md.contains("Read from: SW3 `show interfaces` at 2026-11-30 12:00:05 UTC"), "{md}");
-        assert_eq!(md.matches("Read from:").count(), 2, "a finding that cites nothing says nothing: {md}");
+        assert!(
+            md.contains("Read from: SW3 `show interfaces` at 2026-11-30 12:00:05 UTC"),
+            "{md}"
+        );
+        assert_eq!(
+            md.matches("Read from:").count(),
+            2,
+            "a finding that cites nothing says nothing: {md}"
+        );
         assert!(for_model("Example", &r).contains(line));
     }
 
@@ -583,7 +913,10 @@ mod tests {
         // Nor did it keep the answers behind its tables.
         let mut v = serde_json::to_value(report()).unwrap();
         v.as_object_mut().unwrap().remove("sources");
-        assert!(serde_json::from_value::<Report>(v).unwrap().sources.is_empty());
+        assert!(serde_json::from_value::<Report>(v)
+            .unwrap()
+            .sources
+            .is_empty());
         let h: crate::model::Hypothesis = serde_json::from_value(serde_json::json!({ "cause": "aaa_down", "title": "t", "status": "not_checked", "why": "w", "found": null })).unwrap();
         assert!(h.left.is_empty() && h.note.is_empty());
     }

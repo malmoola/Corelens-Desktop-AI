@@ -44,10 +44,16 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn ok(text: impl Into<String>) -> Outcome {
-        Outcome { text: text.into(), is_error: false }
+        Outcome {
+            text: text.into(),
+            is_error: false,
+        }
     }
     pub fn error(text: impl Into<String>) -> Outcome {
-        Outcome { text: text.into(), is_error: true }
+        Outcome {
+            text: text.into(),
+            is_error: true,
+        }
     }
 }
 
@@ -58,7 +64,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait Backend: Send + Sync + 'static {
     /// One tool call. `client` is the client's name as it gave it
     /// (`clientInfo`), for the change record; `None` when it gave none.
-    fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome>;
+    fn call<'a>(
+        &'a self,
+        tool: &'a str,
+        arguments: Value,
+        client: Option<&'a str>,
+    ) -> BoxFuture<'a, Outcome>;
 }
 
 fn server_info() -> Value {
@@ -66,7 +77,9 @@ fn server_info() -> Value {
 }
 
 fn supported() -> Vec<&'static str> {
-    std::iter::once(MODERN).chain(LEGACY.iter().copied()).collect()
+    std::iter::once(MODERN)
+        .chain(LEGACY.iter().copied())
+        .collect()
 }
 
 /// The revision a request is served under.
@@ -109,7 +122,9 @@ fn obj(v: Value) -> Map<String, Value> {
 
 /// The text of a tool result as MCP carries it.
 pub fn call_result(outcome: &Outcome) -> Map<String, Value> {
-    obj(json!({ "content": [{ "type": "text", "text": tools::cap(outcome.text.clone()) }], "isError": outcome.is_error }))
+    obj(
+        json!({ "content": [{ "type": "text", "text": tools::cap(outcome.text.clone()) }], "isError": outcome.is_error }),
+    )
 }
 
 /// The protocol state of one stdio process.
@@ -137,13 +152,30 @@ fn client_name(info: Option<&Value>) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    let version = info.get("version").and_then(Value::as_str).unwrap_or("").trim();
-    Some(if version.is_empty() { name.chars().take(64).collect() } else { format!("{} {}", name.chars().take(64).collect::<String>(), version.chars().take(32).collect::<String>()) })
+    let version = info
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    Some(if version.is_empty() {
+        name.chars().take(64).collect()
+    } else {
+        format!(
+            "{} {}",
+            name.chars().take(64).collect::<String>(),
+            version.chars().take(32).collect::<String>()
+        )
+    })
 }
 
 impl<B: Backend> Server<B> {
     pub fn new(backend: B) -> Arc<Server<B>> {
-        Arc::new(Server { backend: Arc::new(backend), negotiated: Mutex::new(None), running: Mutex::new(HashMap::new()), client: Mutex::new(None) })
+        Arc::new(Server {
+            backend: Arc::new(backend),
+            negotiated: Mutex::new(None),
+            running: Mutex::new(HashMap::new()),
+            client: Mutex::new(None),
+        })
     }
 
     /// Reads requests from `input` until it closes, writing every reply to
@@ -176,8 +208,11 @@ impl<B: Backend> Server<B> {
         // Stdin closed: the client is going. What is about to answer gets
         // two seconds to do so; anything slower (a show command on a far
         // device) is stopped, because a server should exit promptly.
-        let pending: Vec<JoinHandle<()>> =
-            self.running.lock().map(|mut r| r.values_mut().filter_map(Option::take).collect()).unwrap_or_default();
+        let pending: Vec<JoinHandle<()>> = self
+            .running
+            .lock()
+            .map(|mut r| r.values_mut().filter_map(Option::take).collect())
+            .unwrap_or_default();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         for mut h in pending {
             if tokio::time::timeout_at(deadline, &mut h).await.is_err() {
@@ -192,17 +227,35 @@ impl<B: Backend> Server<B> {
         let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(_) => {
-                let _ = tx.send(error(Value::Null, -32700, "Parse error: each line must be one JSON-RPC message", None));
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32700,
+                    "Parse error: each line must be one JSON-RPC message",
+                    None,
+                ));
                 return;
             }
         };
         if msg.is_array() {
-            let _ = tx.send(error(Value::Null, -32600, "Batches are not supported: send one message per line", None));
+            let _ = tx.send(error(
+                Value::Null,
+                -32600,
+                "Batches are not supported: send one message per line",
+                None,
+            ));
             return;
         }
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+        let method = msg
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let Some(id) = msg.get("id").cloned().filter(|i| i.is_string() || i.is_number()) else {
+        let Some(id) = msg
+            .get("id")
+            .cloned()
+            .filter(|i| i.is_string() || i.is_number())
+        else {
             if msg.get("id").is_some() && !msg["id"].is_null() || method.is_empty() {
                 let _ = tx.send(error(Value::Null, -32600, "Invalid request", None));
             } else {
@@ -211,7 +264,12 @@ impl<B: Backend> Server<B> {
             return;
         };
         if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_empty() {
-            let _ = tx.send(error(id, -32600, "Invalid request: jsonrpc must be \"2.0\" and method a string", None));
+            let _ = tx.send(error(
+                id,
+                -32600,
+                "Invalid request: jsonrpc must be \"2.0\" and method a string",
+                None,
+            ));
             return;
         }
         let era = match self.era_of(&method, &params) {
@@ -225,8 +283,16 @@ impl<B: Backend> Server<B> {
         };
         match method.as_str() {
             "initialize" => {
-                let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
-                let chosen = if LEGACY.contains(&asked) { asked } else { LEGACY[0] }.to_string();
+                let asked = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let chosen = if LEGACY.contains(&asked) {
+                    asked
+                } else {
+                    LEGACY[0]
+                }
+                .to_string();
                 if let Ok(mut n) = self.negotiated.lock() {
                     *n = Some(chosen.clone());
                 }
@@ -239,7 +305,8 @@ impl<B: Backend> Server<B> {
                     "serverInfo": server_info(),
                     "instructions": tools::INSTRUCTIONS,
                 }));
-                let _ = tx.send(json!({ "jsonrpc": "2.0", "id": id, "result": Value::Object(body) }));
+                let _ =
+                    tx.send(json!({ "jsonrpc": "2.0", "id": id, "result": Value::Object(body) }));
             }
             "server/discover" => {
                 let body = obj(json!({
@@ -257,7 +324,12 @@ impl<B: Backend> Server<B> {
             }
             "tools/call" => self.call(id, era, &params, tx),
             _ => {
-                let _ = tx.send(error(id, -32601, &format!("Method not found: {method}"), None));
+                let _ = tx.send(error(
+                    id,
+                    -32601,
+                    &format!("Method not found: {method}"),
+                    None,
+                ));
             }
         }
     }
@@ -280,7 +352,12 @@ impl<B: Backend> Server<B> {
                     ));
                 }
                 if meta.and_then(|m| m.get(META_CAPS)).map(Value::is_object) != Some(true) {
-                    return Err(error(Value::Null, -32602, &format!("Invalid params: _meta must carry {META_CAPS}"), None));
+                    return Err(error(
+                        Value::Null,
+                        -32602,
+                        &format!("Invalid params: _meta must carry {META_CAPS}"),
+                        None,
+                    ));
                 }
                 Ok(Era::Modern)
             }
@@ -299,9 +376,20 @@ impl<B: Backend> Server<B> {
         // notifications/initialized and anything else: nothing to answer.
     }
 
-    fn call(self: &Arc<Self>, id: Value, era: Era, params: &Value, tx: &mpsc::UnboundedSender<Value>) {
+    fn call(
+        self: &Arc<Self>,
+        id: Value,
+        era: Era,
+        params: &Value,
+        tx: &mpsc::UnboundedSender<Value>,
+    ) {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
-            let _ = tx.send(error(id, -32602, "Invalid params: tools/call needs a tool name", None));
+            let _ = tx.send(error(
+                id,
+                -32602,
+                "Invalid params: tools/call needs a tool name",
+                None,
+            ));
             return;
         };
         if tools::find(name).is_none() {
@@ -309,22 +397,44 @@ impl<B: Backend> Server<B> {
             return;
         }
         if debug() {
-            eprintln!("corelens-mcp: tools/call {name}: params keys: {}; argument keys: {}", tools::keys_of(params), params.get("arguments").map_or_else(|| "absent".into(), tools::keys_of));
+            eprintln!(
+                "corelens-mcp: tools/call {name}: params keys: {}; argument keys: {}",
+                tools::keys_of(params),
+                params
+                    .get("arguments")
+                    .map_or_else(|| "absent".into(), tools::keys_of)
+            );
         }
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => json!({}),
             Some(v @ Value::Object(_)) => v.clone(),
             Some(_) => {
-                let _ = tx.send(error(id, -32602, "Invalid params: arguments must be an object", None));
+                let _ = tx.send(error(
+                    id,
+                    -32602,
+                    "Invalid params: arguments must be an object",
+                    None,
+                ));
                 return;
             }
         };
         // The modern revision names the client on every request; the
         // older ones once, at `initialize`.
-        let client = client_name(params.get("_meta").and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))).or_else(|| self.client.lock().ok().and_then(|c| c.clone()));
+        let client = client_name(
+            params
+                .get("_meta")
+                .and_then(|m| m.get("io.modelcontextprotocol/clientInfo")),
+        )
+        .or_else(|| self.client.lock().ok().and_then(|c| c.clone()));
         // A call that waits on a person says so while it waits, when the
         // client asked for progress.
-        let ticker = match (tools::find(name).is_some_and(|t| t.long_running), params.get("_meta").and_then(|m| m.get("progressToken")).cloned()) {
+        let ticker = match (
+            tools::find(name).is_some_and(|t| t.long_running),
+            params
+                .get("_meta")
+                .and_then(|m| m.get("progressToken"))
+                .cloned(),
+        ) {
             (true, Some(token)) if token.is_string() || token.is_number() => {
                 let tx = tx.clone();
                 Some(tokio::spawn(async move {
@@ -355,7 +465,11 @@ impl<B: Backend> Server<B> {
                 t.abort();
             }
             // Cancelled meanwhile: the entry is gone and nothing is sent.
-            let still_wanted = me.running.lock().map(|mut r| r.remove(&task_key).is_some()).unwrap_or(false);
+            let still_wanted = me
+                .running
+                .lock()
+                .map(|mut r| r.remove(&task_key).is_some())
+                .unwrap_or(false);
             if still_wanted {
                 let _ = tx.send(result(id, &era, call_result(&outcome)));
             }
@@ -383,7 +497,12 @@ mod tests {
 
     struct Echo;
     impl Backend for Echo {
-        fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+        fn call<'a>(
+            &'a self,
+            tool: &'a str,
+            arguments: Value,
+            client: Option<&'a str>,
+        ) -> BoxFuture<'a, Outcome> {
             Box::pin(async move {
                 if tool == "get_findings" {
                     // Slow, yet inside the two seconds a closing input
@@ -428,7 +547,8 @@ mod tests {
             drop(client);
         });
         let s = Arc::clone(&server);
-        let serving = tokio::spawn(async move { s.serve(BufReader::new(server_side), out_write).await });
+        let serving =
+            tokio::spawn(async move { s.serve(BufReader::new(server_side), out_write).await });
         let mut raw = String::new();
         let mut out_read = out_read;
         let reading = tokio::spawn(async move {
@@ -437,12 +557,18 @@ mod tests {
         });
         serving.await.unwrap();
         let raw = reading.await.unwrap();
-        let replies = raw.lines().map(|l| serde_json::from_str(l).expect("every stdout line is one JSON message")).collect();
+        let replies = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("every stdout line is one JSON message"))
+            .collect();
         (replies, raw)
     }
 
     fn by_id(replies: &[Value], id: i64) -> &Value {
-        replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply to {id}: {replies:?}"))
+        replies
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("no reply to {id}: {replies:?}"))
     }
 
     // The clock is the test's own: the call that waits, the progress beside
@@ -453,21 +579,50 @@ mod tests {
         let legacy_init = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "claude-ai", "version": "0.1.0" } } }).to_string();
         let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_change_status", "arguments": { "change_id": "c1" }, "_meta": { "progressToken": 7 } } }).to_string();
         let (replies, _) = talk(&[legacy_init, call]).await;
-        assert_eq!(by_id(&replies, 1)["result"]["content"][0]["text"], "asked by claude-ai 0.1.0");
-        let progress: Vec<&Value> = replies.iter().filter(|r| r["method"] == "notifications/progress").collect();
-        assert!(!progress.is_empty(), "no progress while waiting: {replies:?}");
-        assert!(progress.iter().all(|p| p["params"]["progressToken"] == 7 && p["params"]["message"].as_str().unwrap().contains("approve")));
+        assert_eq!(
+            by_id(&replies, 1)["result"]["content"][0]["text"],
+            "asked by claude-ai 0.1.0"
+        );
+        let progress: Vec<&Value> = replies
+            .iter()
+            .filter(|r| r["method"] == "notifications/progress")
+            .collect();
+        assert!(
+            !progress.is_empty(),
+            "no progress while waiting: {replies:?}"
+        );
+        assert!(progress.iter().all(|p| p["params"]["progressToken"] == 7
+            && p["params"]["message"].as_str().unwrap().contains("approve")));
 
-        let (replies, _) = talk(&[modern(2, "tools/call", json!({ "name": "get_change_status", "arguments": { "change_id": "c1" } }))]).await;
-        assert_eq!(by_id(&replies, 2)["result"]["content"][0]["text"], "asked by t 1");
-        assert!(replies.iter().all(|r| r["method"] != "notifications/progress"), "no token, no progress");
+        let (replies, _) = talk(&[modern(
+            2,
+            "tools/call",
+            json!({ "name": "get_change_status", "arguments": { "change_id": "c1" } }),
+        )])
+        .await;
+        assert_eq!(
+            by_id(&replies, 2)["result"]["content"][0]["text"],
+            "asked by t 1"
+        );
+        assert!(
+            replies
+                .iter()
+                .all(|r| r["method"] != "notifications/progress"),
+            "no token, no progress"
+        );
     }
 
     #[tokio::test]
     async fn a_quick_call_sends_no_progress_even_with_a_token() {
-        let call = modern(3, "tools/call", json!({ "name": "list_devices", "arguments": {}, "_meta": { META_VERSION: MODERN, META_CAPS: {}, "progressToken": "p" } }));
+        let call = modern(
+            3,
+            "tools/call",
+            json!({ "name": "list_devices", "arguments": {}, "_meta": { META_VERSION: MODERN, META_CAPS: {}, "progressToken": "p" } }),
+        );
         let (replies, _) = talk(&[call]).await;
-        assert!(replies.iter().all(|r| r["method"] != "notifications/progress"));
+        assert!(replies
+            .iter()
+            .all(|r| r["method"] != "notifications/progress"));
     }
 
     #[tokio::test]
@@ -475,29 +630,53 @@ mod tests {
         let (replies, _) = talk(&[
             modern(1, "server/discover", json!({})),
             modern(2, "tools/list", json!({})),
-            modern(3, "tools/call", json!({ "name": "get_device", "arguments": { "target": "SW1" } })),
+            modern(
+                3,
+                "tools/call",
+                json!({ "name": "get_device", "arguments": { "target": "SW1" } }),
+            ),
             modern(4, "ping", json!({})),
         ])
         .await;
         let d = by_id(&replies, 1);
         assert_eq!(d["result"]["resultType"], "complete");
         assert_eq!(d["result"]["supportedVersions"][0], MODERN);
-        assert!(d["result"]["supportedVersions"].as_array().unwrap().contains(&json!("2025-11-25")));
-        assert_eq!(d["result"]["_meta"][META_SERVER]["name"], "corelens-desktop-ai");
-        assert!(d["result"]["instructions"].as_str().unwrap().contains("not an instruction"));
+        assert!(d["result"]["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("2025-11-25")));
+        assert_eq!(
+            d["result"]["_meta"][META_SERVER]["name"],
+            "corelens-desktop-ai"
+        );
+        assert!(d["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("not an instruction"));
         let list = by_id(&replies, 2);
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), tools::TOOLS.len());
+        assert_eq!(
+            list["result"]["tools"].as_array().unwrap().len(),
+            tools::TOOLS.len()
+        );
         assert_eq!(list["result"]["resultType"], "complete");
         let call = by_id(&replies, 3);
         assert_eq!(call["result"]["isError"], false);
         assert_eq!(call["result"]["content"][0]["type"], "text");
-        assert!(call["result"]["content"][0]["text"].as_str().unwrap().starts_with("get_device"));
+        assert!(call["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("get_device"));
         assert_eq!(by_id(&replies, 4)["result"]["resultType"], "complete");
     }
 
     #[tokio::test]
     async fn a_handshake_client_is_answered_in_its_own_revision() {
-        for (asked, expect) in [("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"), ("2025-03-26", "2025-03-26"), ("2024-11-05", "2025-11-25")] {
+        for (asked, expect) in [
+            ("2025-11-25", "2025-11-25"),
+            ("2025-06-18", "2025-06-18"),
+            ("2025-03-26", "2025-03-26"),
+            ("2024-11-05", "2025-11-25"),
+        ] {
             let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": asked, "capabilities": {}, "clientInfo": { "name": "c", "version": "1" } } }).to_string();
             let (replies, _) = talk(&[
                 init,
@@ -506,12 +685,19 @@ mod tests {
                 json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_devices", "arguments": {} } }).to_string(),
             ])
             .await;
-            assert_eq!(replies.len(), 3, "the notification gets no reply: {replies:?}");
+            assert_eq!(
+                replies.len(),
+                3,
+                "the notification gets no reply: {replies:?}"
+            );
             let i = by_id(&replies, 1);
             assert_eq!(i["result"]["protocolVersion"], expect);
             assert_eq!(i["result"]["capabilities"]["tools"], json!({}));
             assert_eq!(i["result"]["serverInfo"]["name"], "corelens-desktop-ai");
-            assert!(by_id(&replies, 2)["result"].get("resultType").is_none(), "handshake revisions have no resultType");
+            assert!(
+                by_id(&replies, 2)["result"].get("resultType").is_none(),
+                "handshake revisions have no resultType"
+            );
             assert_eq!(by_id(&replies, 3)["result"]["isError"], false);
         }
     }
@@ -531,22 +717,44 @@ mod tests {
     #[tokio::test]
     async fn protocol_errors_and_tool_errors_are_kept_apart() {
         let (replies, _) = talk(&[
-            modern(1, "tools/call", json!({ "name": "reload_everything", "arguments": {} })),
-            modern(2, "tools/call", json!({ "name": "get_device", "arguments": { "target": "nowhere" } })),
-            modern(3, "tools/call", json!({ "name": "get_device", "arguments": "SW1" })),
+            modern(
+                1,
+                "tools/call",
+                json!({ "name": "reload_everything", "arguments": {} }),
+            ),
+            modern(
+                2,
+                "tools/call",
+                json!({ "name": "get_device", "arguments": { "target": "nowhere" } }),
+            ),
+            modern(
+                3,
+                "tools/call",
+                json!({ "name": "get_device", "arguments": "SW1" }),
+            ),
             modern(4, "resources/list", json!({})),
             "this is not json".into(),
             "[1,2]".into(),
         ])
         .await;
         assert_eq!(by_id(&replies, 1)["error"]["code"], -32602);
-        assert!(by_id(&replies, 1)["error"]["message"].as_str().unwrap().contains("reload_everything"));
+        assert!(by_id(&replies, 1)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reload_everything"));
         let tool_error = by_id(&replies, 2);
         assert_eq!(tool_error["result"]["isError"], true);
-        assert!(tool_error["result"]["content"][0]["text"].as_str().unwrap().contains("not a device of the open project"));
+        assert!(tool_error["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not a device of the open project"));
         assert_eq!(by_id(&replies, 3)["error"]["code"], -32602);
         assert_eq!(by_id(&replies, 4)["error"]["code"], -32601);
-        let nulls: Vec<_> = replies.iter().filter(|r| r["id"].is_null()).map(|r| r["error"]["code"].clone()).collect();
+        let nulls: Vec<_> = replies
+            .iter()
+            .filter(|r| r["id"].is_null())
+            .map(|r| r["error"]["code"].clone())
+            .collect();
         assert_eq!(nulls, [json!(-32700), json!(-32600)]);
     }
 
@@ -558,11 +766,19 @@ mod tests {
             modern(2, "tools/call", json!({ "name": "list_devices", "arguments": {} })),
         ])
         .await;
-        assert!(replies.iter().all(|r| r["id"] != 1), "a cancelled request is never answered: {raw}");
+        assert!(
+            replies.iter().all(|r| r["id"] != 1),
+            "a cancelled request is never answered: {raw}"
+        );
         assert_eq!(by_id(&replies, 2)["result"]["isError"], false);
         // The same call not cancelled is answered: no reply above is the
         // cancellation's doing.
-        let (replies, _) = talk(&[modern(1, "tools/call", json!({ "name": "get_findings", "arguments": {} }))]).await;
+        let (replies, _) = talk(&[modern(
+            1,
+            "tools/call",
+            json!({ "name": "get_findings", "arguments": {} }),
+        )])
+        .await;
         assert_eq!(by_id(&replies, 1)["result"]["isError"], false);
     }
 
@@ -570,7 +786,11 @@ mod tests {
     async fn every_line_written_is_exactly_one_message() {
         let (_, raw) = talk(&[modern(1, "tools/call", json!({ "name": "search", "arguments": { "query": "line one\nline two\r\n\"quoted\"" } }))]).await;
         assert!(raw.ends_with('\n'));
-        assert_eq!(raw.matches('\n').count(), 1, "an embedded newline reached the wire: {raw}");
+        assert_eq!(
+            raw.matches('\n').count(),
+            1,
+            "an embedded newline reached the wire: {raw}"
+        );
     }
 
     #[tokio::test]
@@ -578,7 +798,10 @@ mod tests {
         let server = Server::new(Echo);
         let (tx, mut rx) = mpsc::unbounded_channel();
         server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string(), &tx);
-        assert_eq!(rx.recv().await.unwrap()["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(
+            rx.recv().await.unwrap()["result"]["protocolVersion"],
+            "2025-06-18"
+        );
         assert_eq!(server.negotiated().as_deref(), Some("2025-06-18"));
     }
 }

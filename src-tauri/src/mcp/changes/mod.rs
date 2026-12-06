@@ -57,25 +57,25 @@ pub mod checks;
 pub mod decide;
 pub mod diff;
 pub mod impact_source;
+#[cfg(test)]
+mod live;
+#[cfg(test)]
+mod live_tests;
 pub mod model;
 pub mod objects;
 pub mod platform;
 pub mod propose;
 pub mod record;
 pub mod risk;
-pub mod run;
 pub mod rollback;
+pub mod run;
 pub mod safety;
 pub mod save;
+#[cfg(test)]
+mod sim_tests;
 pub mod store;
 pub mod verify;
 pub mod wire;
-#[cfg(test)]
-mod live;
-#[cfg(test)]
-mod live_tests;
-#[cfg(test)]
-mod sim_tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -88,11 +88,13 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{oneshot, Notify};
 
-pub use self::model::{Change, ChangeStatus, Check, Decision, Kind, Target, TargetStatus, TimerFound};
-pub use self::propose::{fresh_id, propose, propose_as};
-pub use self::save::{propose_save, propose_save_as};
 #[cfg(test)]
 pub(crate) use self::decide::decide_as_operator;
+pub use self::model::{
+    Change, ChangeStatus, Check, Decision, Kind, Target, TargetStatus, TimerFound,
+};
+pub use self::propose::{fresh_id, propose, propose_as};
+pub use self::save::{propose_save, propose_save_as};
 
 use self::decide::*;
 use self::diff::DiffLine;
@@ -123,7 +125,10 @@ const CONNECT: Duration = Duration::from_secs(10);
 pub const EVENT: &str = "corelens://change";
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// What a device that is still waiting is refused with.
@@ -132,7 +137,12 @@ const HELD: &str = "waiting for its timer or for your decision";
 /// Refuses `address` while a change of another id has a device there that
 /// is still waiting ([`Target::waiting`]). Read from the record, so it
 /// holds after Corelens is opened again.
-fn not_held(state: &AppState, device: &str, address: &str, except: Option<&str>) -> Result<(), String> {
+fn not_held(
+    state: &AppState,
+    device: &str,
+    address: &str,
+    except: Option<&str>,
+) -> Result<(), String> {
     let waiting = {
         let conn = state.db.lock().map_err(db_err)?;
         store::waiting_at(&conn, address).map_err(db_err)?
@@ -153,7 +163,11 @@ async fn confirm_waiting(cli: &mut Cli<'_, '_>, platform: Platform) -> Option<St
     // it, and its commit list does not say one waits: a session open
     // beside the push, or a list that cannot be read, is taken as one.
     if platform == Platform::CiscoIosXr {
-        let listed = cli.run(platform::XR_SESSIONS).await.map_err(|e| format!("`{}` could not be read ({e})", platform::XR_SESSIONS)).and_then(|out| platform::xr_sessions(&out));
+        let listed = cli
+            .run(platform::XR_SESSIONS)
+            .await
+            .map_err(|e| format!("`{}` could not be read ({e})", platform::XR_SESSIONS))
+            .and_then(|out| platform::xr_sessions(&out));
         return match listed {
             Ok(0) => None,
             Ok(n) => Some(format!("`{}` lists {n} configuration session(s) open on the device, and a trial commit made in one waits until that session confirms it or leaves", platform::XR_SESSIONS)),
@@ -170,10 +184,19 @@ async fn confirm_waiting(cli: &mut Cli<'_, '_>, platform: Platform) -> Option<St
 /// run still holds it: a secret changed by someone else since is a change
 /// too, and the record's copy cannot show one. Without it, of the record's
 /// copy, and a copy that was withheld whole can show nothing.
-fn moved_since_proposal(host: &Host<'_>, id: &str, t: &Target, now: &str, secrets: &redact::Secrets) -> bool {
+fn moved_since_proposal(
+    host: &Host<'_>,
+    id: &str,
+    t: &Target,
+    now: &str,
+    secrets: &redact::Secrets,
+) -> bool {
     match host.changes.and_then(|h| h.before(id, t.seq)) {
         Some(read) => !diff::line_diff(&read, now).is_empty(),
-        None => t.snapshot == redact::WITHHELD || !diff::line_diff(&t.snapshot, &gate(now, secrets)).is_empty(),
+        None => {
+            t.snapshot == redact::WITHHELD
+                || !diff::line_diff(&t.snapshot, &gate(now, secrets)).is_empty()
+        }
     }
 }
 
@@ -262,14 +285,22 @@ impl ChangeHub {
     /// The configuration read for a device's proposal, with its secrets,
     /// while this run of the application still holds it.
     fn before(&self, id: &str, seq: u32) -> Option<String> {
-        self.before.lock().ok()?.iter().find(|(k, _)| k.0 == id && k.1 == seq).map(|(_, r)| r.clone())
+        self.before
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(k, _)| k.0 == id && k.1 == seq)
+            .map(|(_, r)| r.clone())
     }
 
     /// Whether a timer read-back was asked for this device of a change.
     /// Asking is all it shows: [`read_back_when_due`] is what then runs.
     #[cfg(test)]
     pub(crate) fn read_back_scheduled(&self, id: &str, seq: u32) -> bool {
-        self.read_backs.lock().map(|due| due.iter().any(|(i, s)| i == id && *s == seq)).unwrap_or(false)
+        self.read_backs
+            .lock()
+            .map(|due| due.iter().any(|(i, s)| i == id && *s == seq))
+            .unwrap_or(false)
     }
 
     async fn device_lock(&self, address: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -279,12 +310,21 @@ impl ChangeHub {
 
     /// Hands a decision to the call waiting for it.
     pub fn decide(&self, id: &str, decision: Decision) -> Result<(), String> {
-        let tx = self.waiting.lock().map_err(|_| "busy")?.remove(id).ok_or("That proposal is no longer waiting for a decision.")?;
-        tx.send(decision).map_err(|_| "That proposal is no longer waiting for a decision.".to_string())
+        let tx = self
+            .waiting
+            .lock()
+            .map_err(|_| "busy")?
+            .remove(id)
+            .ok_or("That proposal is no longer waiting for a decision.")?;
+        tx.send(decision)
+            .map_err(|_| "That proposal is no longer waiting for a decision.".to_string())
     }
 
     pub fn is_waiting(&self, id: &str) -> bool {
-        self.waiting.lock().map(|w| w.contains_key(id)).unwrap_or(false)
+        self.waiting
+            .lock()
+            .map(|w| w.contains_key(id))
+            .unwrap_or(false)
     }
 
     /// Says an approved change of `project` is being carried out, for as
@@ -293,12 +333,18 @@ impl ChangeHub {
         if let Ok(mut pushing) = self.pushing.lock() {
             *pushing.entry(project.to_string()).or_default() += 1;
         }
-        Pushing { hub: self, project: project.to_string() }
+        Pushing {
+            hub: self,
+            project: project.to_string(),
+        }
     }
 
     /// Whether an approved change of `project` is on its way to a device.
     pub fn is_pushing(&self, project: &str) -> bool {
-        self.pushing.lock().map(|p| p.contains_key(project)).unwrap_or(false)
+        self.pushing
+            .lock()
+            .map(|p| p.contains_key(project))
+            .unwrap_or(false)
     }
 
     /// Comes back once no approved change of `project` is being carried out.
@@ -329,7 +375,11 @@ impl Drop for Waiting<'_, '_> {
             w.remove(&self.id);
         }
         let state = self.host.state;
-        let loaded = state.db.lock().ok().and_then(|c| store::get(&c, &self.id).ok().flatten());
+        let loaded = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|c| store::get(&c, &self.id).ok().flatten());
         if let Some(mut c) = loaded {
             if c.status == ChangeStatus::Pending {
                 c.status = ChangeStatus::Withdrawn;
@@ -368,7 +418,16 @@ fn gate(text: &str, secrets: &redact::Secrets) -> String {
 fn gate_exchanges(ex: Vec<Exchange>, secrets: &redact::Secrets) -> Vec<Exchange> {
     let commands: Vec<&str> = ex.iter().map(|e| e.command.as_str()).collect();
     let shown = gate_lines(&commands, secrets);
-    ex.into_iter().zip(shown).map(|(e, command)| Exchange { output: gate(&wire::without_typed(&e.output, &e.command, &command), secrets), command }).collect()
+    ex.into_iter()
+        .zip(shown)
+        .map(|(e, command)| Exchange {
+            output: gate(
+                &wire::without_typed(&e.output, &e.command, &command),
+                secrets,
+            ),
+            command,
+        })
+        .collect()
 }
 
 /// One configuration line through the gate; a line that cannot be made
@@ -381,7 +440,10 @@ fn gate_line(line: &str, secrets: &redact::Secrets) -> String {
 /// ([`redact::gate_lines`]); a line that cannot be made safe is the mark
 /// alone.
 fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &redact::Secrets) -> Vec<String> {
-    redact::gate_lines(lines, secrets).into_iter().map(|l| l.unwrap_or_else(|_| redact::MARK.to_string())).collect()
+    redact::gate_lines(lines, secrets)
+        .into_iter()
+        .map(|l| l.unwrap_or_else(|_| redact::MARK.to_string()))
+        .collect()
 }
 
 /// A line of a change as its record shows it: the shown line in the same
@@ -395,13 +457,35 @@ fn shown_line(typed: &[String], shown: &[String], line: &str, secrets: &redact::
 
 /// Appends a record of change `c` to its project's chain. An error means
 /// nothing was appended.
-fn note(host: &Host<'_>, c: &Change, kind: &str, actor: &str, mut body: Value, secrets: &redact::Secrets) -> Result<(), String> {
+fn note(
+    host: &Host<'_>,
+    c: &Change,
+    kind: &str,
+    actor: &str,
+    mut body: Value,
+    secrets: &redact::Secrets,
+) -> Result<(), String> {
     body["change"] = json!(c.id);
-    ledger::note(host.state, secrets, c.project_id.as_deref(), kind, actor, body).map(|_| ())
+    ledger::note(
+        host.state,
+        secrets,
+        c.project_id.as_deref(),
+        kind,
+        actor,
+        body,
+    )
+    .map(|_| ())
 }
 
 /// [`note`] where a failure stops nothing; it is written to the log.
-fn note_logged(host: &Host<'_>, c: &Change, kind: &str, actor: &str, body: Value, secrets: &redact::Secrets) {
+fn note_logged(
+    host: &Host<'_>,
+    c: &Change,
+    kind: &str,
+    actor: &str,
+    body: Value,
+    secrets: &redact::Secrets,
+) {
     if let Err(e) = note(host, c, kind, actor, body, secrets) {
         crate::applog::warn("ledger", &format!("change {}: {e}", c.id));
     }
@@ -410,8 +494,19 @@ fn note_logged(host: &Host<'_>, c: &Change, kind: &str, actor: &str, body: Value
 /// The decision on a change as it stands in `c`: who made it, and for the
 /// engineer the account this computer is signed in to and the devices
 /// approved with their name typed.
-fn note_decision(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) -> Result<(), String> {
-    let denied: Vec<u32> = c.targets.iter().map(|t| t.seq).filter(|s| !approved.contains(s)).collect();
+fn note_decision(
+    host: &Host<'_>,
+    c: &Change,
+    approved: &[u32],
+    typed: &[u32],
+    secrets: &redact::Secrets,
+) -> Result<(), String> {
+    let denied: Vec<u32> = c
+        .targets
+        .iter()
+        .map(|t| t.seq)
+        .filter(|s| !approved.contains(s))
+        .collect();
     let mut body = json!({ "decidedBy": c.decided_by, "approved": approved, "denied": denied, "typed": typed, "note": c.note, "request": c.request });
     let actor = if c.decided_by == "operator" {
         body["osAccount"] = json!(ledger::os_account());
@@ -433,7 +528,13 @@ fn sign_ledger(host: &Host<'_>, c: &Change, reason: &str) {
     }
 }
 
-fn note_decision_logged(host: &Host<'_>, c: &Change, approved: &[u32], typed: &[u32], secrets: &redact::Secrets) {
+fn note_decision_logged(
+    host: &Host<'_>,
+    c: &Change,
+    approved: &[u32],
+    typed: &[u32],
+    secrets: &redact::Secrets,
+) {
     if let Err(e) = note_decision(host, c, approved, typed, secrets) {
         crate::applog::warn("ledger", &format!("change {}: {e}", c.id));
     }
@@ -473,7 +574,14 @@ fn shown(c: &Change) -> Value {
 /// Where one device of a change ended, as the ledger keeps it.
 fn note_device(host: &Host<'_>, c: &Change, i: usize, kind: &str, secrets: &redact::Secrets) {
     let t = &c.targets[i];
-    note_logged(host, c, kind, ledger::CORELENS, json!({ "seq": t.seq, "device": t.device, "address": t.address, "status": t.status, "message": t.message }), secrets);
+    note_logged(
+        host,
+        c,
+        kind,
+        ledger::CORELENS,
+        json!({ "seq": t.seq, "device": t.device, "address": t.address, "status": t.status, "message": t.message }),
+        secrets,
+    );
 }
 
 fn say_unrecorded(t: &mut Target, failures: &[String]) {
@@ -496,7 +604,16 @@ pub(crate) fn timeout_minutes(state: &AppState) -> i64 {
 /// How long a proposal waits, in milliseconds. A test can make it short.
 fn timeout_ms(state: &AppState) -> i64 {
     #[cfg(test)]
-    if let Some(ms) = state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).and_then(|s| s.get("testProposalTimeoutMs").and_then(|v| v.parse::<i64>().ok())) {
+    if let Some(ms) = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| db::all_settings(&c).ok())
+        .and_then(|s| {
+            s.get("testProposalTimeoutMs")
+                .and_then(|v| v.parse::<i64>().ok())
+        })
+    {
         return ms;
     }
     timeout_minutes(state) * 60_000
@@ -520,7 +637,13 @@ fn refuse_unrecorded(host: &Host<'_>, change: &mut Change, approved: &[u32], why
         }
     }
     record(host, change);
-    crate::applog::warn("change", &format!("change {}: approved, not run: the decision could not be recorded", change.id));
+    crate::applog::warn(
+        "change",
+        &format!(
+            "change {}: approved, not run: the decision could not be recorded",
+            change.id
+        ),
+    );
 }
 
 /// Where a change ended, as the ledger keeps it.
@@ -530,7 +653,14 @@ fn note_finished(host: &Host<'_>, c: &Change, secrets: &redact::Secrets) {
         .iter()
         .map(|t| json!({ "seq": t.seq, "device": t.device, "status": t.status, "message": t.message, "actualDiff": diff::render(&t.actual), "configAfterSha256": record::read_sha256(&t.after), "confirmByMs": t.confirm_by_ms }))
         .collect();
-    note_logged(host, c, "change.finished", ledger::CORELENS, json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }), secrets);
+    note_logged(
+        host,
+        c,
+        "change.finished",
+        ledger::CORELENS,
+        json!({ "status": c.status.as_str(), "note": c.note, "targets": targets }),
+        secrets,
+    );
     sign_ledger(host, c, "final state");
 }
 
@@ -546,7 +676,12 @@ const READ_BACK_USE: &str = "AI change: read back after its confirm timer";
 /// another project, whose workspace may keep assistants out or be local
 /// only, finds nothing here.
 pub async fn status(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
-    let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
+    let mut raw = Raw {
+        result: Err(String::new()),
+        device: String::new(),
+        address: String::new(),
+        command: String::new(),
+    };
     let args: StatusArgs = match tools::args("get_change_status", arguments) {
         Ok(a) => a,
         Err(e) => {
@@ -554,16 +689,31 @@ pub async fn status(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw
             return raw;
         }
     };
-    let load = || host.state.db.lock().ok().and_then(|c| store::get(&c, &args.change_id).ok().flatten()).filter(|c| c.project_id.as_deref() == Some(project_id));
+    let load = || {
+        host.state
+            .db
+            .lock()
+            .ok()
+            .and_then(|c| store::get(&c, &args.change_id).ok().flatten())
+            .filter(|c| c.project_id.as_deref() == Some(project_id))
+    };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(50);
     loop {
         let Some(c) = load() else {
-            raw.result = Err(format!("There is no change {} in this project.", args.change_id));
+            raw.result = Err(format!(
+                "There is no change {} in this project.",
+                args.change_id
+            ));
             return raw;
         };
         let open = c.status.open();
         if !open || tokio::time::Instant::now() >= deadline {
-            raw.device = c.targets.iter().map(|t| t.device.clone()).collect::<Vec<_>>().join(", ");
+            raw.device = c
+                .targets
+                .iter()
+                .map(|t| t.device.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
             raw.result = Ok(summary(&c));
             return raw;
         }
@@ -581,7 +731,9 @@ pub async fn status(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw
 /// The open project's changes, newest first.
 #[tauri::command(async)]
 pub fn change_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<Change>> {
-    let Some(project) = open_project(&state) else { return Ok(Vec::new()) };
+    let Some(project) = open_project(&state) else {
+        return Ok(Vec::new());
+    };
     let conn = state.db.lock().map_err(db_err)?;
     store::list(&conn, Some(&project), limit.unwrap_or(200).clamp(1, 2000)).map_err(db_err)
 }
@@ -590,7 +742,15 @@ pub fn change_list(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<
 /// set or confirmed. They are checked for their form and kept with the
 /// decision; nothing about the approval, the names typed or the devices
 /// depends on them.
-pub(crate) fn decide_with_request(state: &AppState, hub: &ChangeHub, id: &str, approve: Vec<u32>, typed: &[String], note: Option<String>, request: Option<record::Edit>) -> CmdResult<()> {
+pub(crate) fn decide_with_request(
+    state: &AppState,
+    hub: &ChangeHub,
+    id: &str,
+    approve: Vec<u32>,
+    typed: &[String],
+    note: Option<String>,
+    request: Option<record::Edit>,
+) -> CmdResult<()> {
     if let Some(r) = &request {
         r.check()?;
     }
@@ -618,13 +778,25 @@ pub(crate) fn decide_with_request(state: &AppState, hub: &ChangeHub, id: &str, a
     let named: Vec<u32> = approve
         .iter()
         .enumerate()
-        .filter(|(n, seq)| change.targets.iter().find(|t| t.seq == **seq).is_some_and(|t| typed.get(*n).map(|s| s.trim()) == Some(t.device.as_str())))
+        .filter(|(n, seq)| {
+            change
+                .targets
+                .iter()
+                .find(|t| t.seq == **seq)
+                .is_some_and(|t| typed.get(*n).map(|s| s.trim()) == Some(t.device.as_str()))
+        })
         .map(|(_, seq)| *seq)
         .collect();
     if let Some(r) = request {
         hub.edit_request(id, r);
     }
-    let decided = hub.decide(id, Decision::Approve { seqs: approve, typed: named });
+    let decided = hub.decide(
+        id,
+        Decision::Approve {
+            seqs: approve,
+            typed: named,
+        },
+    );
     if decided.is_err() {
         hub.take_request(id);
     }
@@ -644,7 +816,16 @@ pub async fn change_plan_rollback(app: AppHandle, id: String, seq: u32) -> CmdRe
         let _ = app.emit(EVENT, c);
     };
     let noop = |_: &super::Activity| {};
-    let host = Host { state: state.inner(), templates: None, ssh_port: 22, emit: &noop, changes: Some(hub.inner()), emit_change: &emit, source: super::Source::Operator, app: Some(app.clone()) };
+    let host = Host {
+        state: state.inner(),
+        templates: None,
+        ssh_port: 22,
+        emit: &noop,
+        changes: Some(hub.inner()),
+        emit_change: &emit,
+        source: super::Source::Operator,
+        app: Some(app.clone()),
+    };
     plan_rollback_as_operator(&host, &id, seq)
 }
 
@@ -654,7 +835,9 @@ pub async fn change_plan_rollback(app: AppHandle, id: String, seq: u32) -> CmdRe
 pub(crate) fn plan_rollback_as_operator(host: &Host<'_>, id: &str, seq: u32) -> CmdResult<Change> {
     let parent = {
         let conn = host.state.db.lock().map_err(db_err)?;
-        store::get(&conn, id).map_err(db_err)?.ok_or("There is no such change.")?
+        store::get(&conn, id)
+            .map_err(db_err)?
+            .ok_or("There is no such change.")?
     };
     if parent.project_id.is_none() || parent.project_id != open_project(host.state) {
         return Err("That change belongs to a project other than the one that is open.".into());
@@ -664,12 +847,19 @@ pub(crate) fn plan_rollback_as_operator(host: &Host<'_>, id: &str, seq: u32) -> 
 
 /// The open project's change record, as Markdown or CSV.
 #[tauri::command(async)]
-pub fn change_export(state: State<'_, AppState>, format: String, id: Option<String>) -> CmdResult<String> {
+pub fn change_export(
+    state: State<'_, AppState>,
+    format: String,
+    id: Option<String>,
+) -> CmdResult<String> {
     let project = open_project(&state).ok_or("Open the project whose changes you want first.")?;
     super::ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
     let secrets = super::vault_secrets(&state);
     let conn = state.db.lock().map_err(db_err)?;
-    let name = db::load_project(&conn, &project).map_err(db_err)?.map(|p| p.meta.name).unwrap_or_default();
+    let name = db::load_project(&conn, &project)
+        .map_err(db_err)?
+        .map(|p| p.meta.name)
+        .unwrap_or_default();
     let mut all = store::list(&conn, Some(&project), 100_000).map_err(db_err)?;
     if let Some(id) = id {
         all.retain(|c| c.id == id);
@@ -693,7 +883,12 @@ mod tests {
 
     #[test]
     fn a_save_inside_a_change_is_refused_with_where_to_ask() {
-        for line in ["write memory", "wr", "copy running-config startup-config", "copy run start"] {
+        for line in [
+            "write memory",
+            "wr",
+            "copy running-config startup-config",
+            "copy run start",
+        ] {
             let e = normalise(Platform::CiscoIos, &[line.to_string()]).unwrap_err();
             assert!(e.contains("propose_save_config"), "{line}: {e}");
         }
@@ -708,7 +903,10 @@ mod tests {
     // text, and the device would enter what was left after editing it.
     #[test]
     fn a_line_the_device_would_split_or_edit_is_refused() {
-        let erased = format!(" description LAB{}shutdown", "\u{8}".repeat(" description LAB".len()));
+        let erased = format!(
+            " description LAB{}shutdown",
+            "\u{8}".repeat(" description LAB".len())
+        );
         for line in [
             " description LAB-PORT\rdo write memory",
             " description LAB-PORT\u{15}do write memory",
@@ -717,18 +915,40 @@ mod tests {
             // Two bytes, the second Ctrl-U where a line keeps seven bits.
             " description \u{d5}do write memory",
         ] {
-            let e = normalise(Platform::CiscoIos, &["interface Gi1/0/24".into(), line.into()]).expect_err(&format!("{line:?}"));
-            assert!(e.contains("was refused") && e.contains("printable ASCII"), "{line:?}: {e}");
-            assert!(e.chars().all(|c| (' '..='~').contains(&c)), "the refusal names the character rather than carrying it: {e:?}");
+            let e = normalise(
+                Platform::CiscoIos,
+                &["interface Gi1/0/24".into(), line.into()],
+            )
+            .expect_err(&format!("{line:?}"));
+            assert!(
+                e.contains("was refused") && e.contains("printable ASCII"),
+                "{line:?}: {e}"
+            );
+            assert!(
+                e.chars().all(|c| (' '..='~').contains(&c)),
+                "the refusal names the character rather than carrying it: {e:?}"
+            );
         }
         // Lines parted by a newline, with or without a carriage return before it, are still lines.
-        let out = normalise(Platform::CiscoIos, &["interface Gi1/0/24\r\n description X\r\n".into()]).unwrap();
+        let out = normalise(
+            Platform::CiscoIos,
+            &["interface Gi1/0/24\r\n description X\r\n".into()],
+        )
+        .unwrap();
         assert_eq!(out, ["interface Gi1/0/24", " description X"]);
     }
 
     #[test]
     fn the_framing_is_left_out_and_a_multi_line_entry_is_split() {
-        let out = normalise(Platform::CiscoIos, &["configure terminal".into(), "interface Gi1/0/24\n description X".into(), "end".into()]).unwrap();
+        let out = normalise(
+            Platform::CiscoIos,
+            &[
+                "configure terminal".into(),
+                "interface Gi1/0/24\n description X".into(),
+                "end".into(),
+            ],
+        )
+        .unwrap();
         assert_eq!(out, ["interface Gi1/0/24", " description X"]);
         assert!(normalise(Platform::CiscoIos, &["conf t".into(), "end".into()]).is_err());
     }
@@ -739,11 +959,32 @@ mod tests {
     // mask, so the line has to be refused before it is proposed.
     #[test]
     fn an_asa_line_holding_the_mask_is_refused() {
-        for line in [" ikev1 pre-shared-key *****", "aaa-server LAB (inside) host 192.0.2.5\n key *****", "no snmp-server host inside 192.0.2.9 community *****"] {
-            let e = normalise(Platform::CiscoAsa, &["tunnel-group 198.51.100.7 ipsec-attributes".into(), line.into()]).expect_err(line);
-            assert!(e.contains("*****") && e.contains("was refused"), "{line}: {e}");
+        for line in [
+            " ikev1 pre-shared-key *****",
+            "aaa-server LAB (inside) host 192.0.2.5\n key *****",
+            "no snmp-server host inside 192.0.2.9 community *****",
+        ] {
+            let e = normalise(
+                Platform::CiscoAsa,
+                &[
+                    "tunnel-group 198.51.100.7 ipsec-attributes".into(),
+                    line.into(),
+                ],
+            )
+            .expect_err(line);
+            assert!(
+                e.contains("*****") && e.contains("was refused"),
+                "{line}: {e}"
+            );
         }
-        assert!(normalise(Platform::CiscoAsa, &["tunnel-group 198.51.100.7 ipsec-attributes".into(), " ikev1 pre-shared-key fixture-not-a-key".into()]).is_ok());
+        assert!(normalise(
+            Platform::CiscoAsa,
+            &[
+                "tunnel-group 198.51.100.7 ipsec-attributes".into(),
+                " ikev1 pre-shared-key fixture-not-a-key".into()
+            ]
+        )
+        .is_ok());
     }
 
     // ASA, EOS and NX-OS run privileged commands from configuration mode
@@ -775,9 +1016,20 @@ mod tests {
         for p in [Platform::CiscoAsa, Platform::AristaEos, Platform::CiscoNxOs] {
             for line in exec {
                 let e = normalise(p, &[line.to_string()]).expect_err(&format!("{p:?} {line}"));
-                assert!(e.contains("is not a configuration line") || e.contains("propose_save_config") || e.contains("not proposed on Arista EOS"), "{p:?} {line}: {e}");
+                assert!(
+                    e.contains("is not a configuration line")
+                        || e.contains("propose_save_config")
+                        || e.contains("not proposed on Arista EOS"),
+                    "{p:?} {line}: {e}"
+                );
             }
-            for line in ["interface Ethernet5", " description copy of the uplink", " delay 10", "failover lan unit primary", "snmp-server location write-protected room"] {
+            for line in [
+                "interface Ethernet5",
+                " description copy of the uplink",
+                " delay 10",
+                "failover lan unit primary",
+                "snmp-server location write-protected room",
+            ] {
                 assert!(normalise(p, &[line.to_string()]).is_ok(), "{p:?} {line}");
             }
         }
@@ -795,26 +1047,86 @@ mod tests {
     fn a_change_that_reaches_other_devices_gets_a_longer_frozen_timer() {
         let secrets = redact::Secrets::default();
         let running = "hostname R1\narchive\n path flash:corelens-\ninterface GigabitEthernet0/1\n description uplink\n";
-        let commands = vec!["interface GigabitEthernet0/1".to_string(), " shutdown".to_string()];
-        let plan = || checks::plan(Platform::CiscoIos, "R1", "192.0.2.1", running, &commands, &[], None, &secrets);
+        let commands = vec![
+            "interface GigabitEthernet0/1".to_string(),
+            " shutdown".to_string(),
+        ];
+        let plan = || {
+            checks::plan(
+                Platform::CiscoIos,
+                "R1",
+                "192.0.2.1",
+                running,
+                &commands,
+                &[],
+                None,
+                &secrets,
+            )
+        };
         let mut alone = plan();
-        let by_itself = size_timer(Platform::CiscoIos, running, commands.len(), &mut alone, &[], &mut []).unwrap().expect("an archive path gives IOS a timer");
+        let by_itself = size_timer(
+            Platform::CiscoIos,
+            running,
+            commands.len(),
+            &mut alone,
+            &[],
+            &mut [],
+        )
+        .unwrap()
+        .expect("an archive path gives IOS a timer");
         let neighbour = |n: u32| impact_source::Neighbour {
             id: format!("n{n}"),
             label: format!("R{n}"),
             address: format!("192.0.2.{n}"),
             platform: Platform::CiscoIos,
-            planned: checks::plan(Platform::CiscoIos, &format!("R{n}"), &format!("192.0.2.{n}"), "hostname R\n", &[], &[], None, &secrets),
+            planned: checks::plan(
+                Platform::CiscoIos,
+                &format!("R{n}"),
+                &format!("192.0.2.{n}"),
+                "hostname R\n",
+                &[],
+                &[],
+                None,
+                &secrets,
+            ),
         };
         let mut reached = vec![neighbour(2), neighbour(3)];
-        let reads: i64 = reached.iter_mut().map(|n| n.planned.rate(&[]).iter().sum::<i64>()).sum();
+        let reads: i64 = reached
+            .iter_mut()
+            .map(|n| n.planned.rate(&[]).iter().sum::<i64>())
+            .sum();
         assert!(reads > 0, "each device reached has reads planned");
         let mut with = plan();
-        let longer = size_timer(Platform::CiscoIos, running, commands.len(), &mut with, &[], &mut reached).unwrap().expect("a timer");
-        assert_eq!(longer.estimate_ms, by_itself.estimate_ms + 2 * safety::LOGIN_MS + reads, "two logins and their reads");
-        assert!(longer.minutes > by_itself.minutes, "{} minute(s) against {}", longer.minutes, by_itself.minutes);
-        assert_eq!(with.plan.steps.len(), alone.plan.steps.len(), "no check of the device itself is given up for them");
+        let longer = size_timer(
+            Platform::CiscoIos,
+            running,
+            commands.len(),
+            &mut with,
+            &[],
+            &mut reached,
+        )
+        .unwrap()
+        .expect("a timer");
+        assert_eq!(
+            longer.estimate_ms,
+            by_itself.estimate_ms + 2 * safety::LOGIN_MS + reads,
+            "two logins and their reads"
+        );
+        assert!(
+            longer.minutes > by_itself.minutes,
+            "{} minute(s) against {}",
+            longer.minutes,
+            by_itself.minutes
+        );
+        assert_eq!(
+            with.plan.steps.len(),
+            alone.plan.steps.len(),
+            "no check of the device itself is given up for them"
+        );
         // The record and the dialog read the same frozen number.
-        assert_eq!(longer.command, format!("configure terminal revert timer {}", longer.minutes));
+        assert_eq!(
+            longer.command,
+            format!("configure terminal revert timer {}", longer.minutes)
+        );
     }
 }

@@ -84,7 +84,11 @@ impl SnmpAuth {
     pub fn secrets(&self) -> Vec<String> {
         match self {
             SnmpAuth::V2c { community } => vec![community.clone()],
-            SnmpAuth::V3 { auth_password, privacy_password, .. } => vec![auth_password.clone(), privacy_password.clone()],
+            SnmpAuth::V3 {
+                auth_password,
+                privacy_password,
+                ..
+            } => vec![auth_password.clone(), privacy_password.clone()],
         }
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -255,7 +259,10 @@ pub async fn identify(
     // The version and the OIDs are named; the community string and
     // every v3 passphrase are not. `SnmpAuth`'s own `Debug` already redacts
     // them, for exactly this reason — reused rather than written twice.
-    crate::say!(crate::debuglog::Area::Snmp, "{host}:{port} identifying with {auth:?}");
+    crate::say!(
+        crate::debuglog::Area::Snmp,
+        "{host}:{port} identifying with {auth:?}"
+    );
     let started = std::time::Instant::now();
     let mut session = match Box::pin(open_session(host, port, auth, timeout)).await {
         Ok(s) => s,
@@ -325,8 +332,7 @@ pub async fn identify(
     // simply reports none, which is not the same as having no serial and is
     // not a reason to fail an identification that otherwise worked.
     let chassis = walk_chassis_rows(&mut session, timeout).await;
-    identity.serials =
-        walk_column(&mut session, ENT_PHYSICAL_SERIAL, &chassis, timeout).await;
+    identity.serials = walk_column(&mut session, ENT_PHYSICAL_SERIAL, &chassis, timeout).await;
     identity.models = walk_column(&mut session, ENT_PHYSICAL_MODEL, &chassis, timeout).await;
 
     // An answer with nothing in it is not success. A device with the wrong
@@ -380,10 +386,14 @@ pub(crate) async fn open_vlan_session(
 ) -> Result<AsyncSession, SnmpError> {
     match auth {
         SnmpAuth::V2c { community } => {
-            let indexed = SnmpAuth::V2c { community: vlan_community(community, vlan) };
+            let indexed = SnmpAuth::V2c {
+                community: vlan_community(community, vlan),
+            };
             open_session_in(host, port, &indexed, timeout, None).await
         }
-        SnmpAuth::V3 { .. } => open_session_in(host, port, auth, timeout, Some(&format!("vlan-{vlan}"))).await,
+        SnmpAuth::V3 { .. } => {
+            open_session_in(host, port, auth, timeout, Some(&format!("vlan-{vlan}"))).await
+        }
     }
 }
 
@@ -402,21 +412,19 @@ async fn open_session_in(
     let target = format!("{host}:{port}");
 
     let session = match auth {
-        SnmpAuth::V2c { community } => {
-            tokio::time::timeout(
-                timeout,
-                AsyncSession::new_v2c(target.as_str(), community.as_bytes(), 0),
-            )
-            .await
-            .map_err(|_| SnmpError::Timeout {
-                host: host.into(),
-                timeout,
-            })?
-            .map_err(|e| SnmpError::Socket {
-                host: host.into(),
-                source: e,
-            })?
-        }
+        SnmpAuth::V2c { community } => tokio::time::timeout(
+            timeout,
+            AsyncSession::new_v2c(target.as_str(), community.as_bytes(), 0),
+        )
+        .await
+        .map_err(|_| SnmpError::Timeout {
+            host: host.into(),
+            timeout,
+        })?
+        .map_err(|e| SnmpError::Socket {
+            host: host.into(),
+            source: e,
+        })?,
         SnmpAuth::V3 {
             username,
             auth_protocol,
@@ -424,8 +432,9 @@ async fn open_session_in(
             privacy,
             privacy_password,
         } => {
-            let mut security = snmp2::v3::Security::new(username.as_bytes(), auth_password.as_bytes())
-                .with_auth_protocol(auth_protocol.to_protocol());
+            let mut security =
+                snmp2::v3::Security::new(username.as_bytes(), auth_password.as_bytes())
+                    .with_auth_protocol(auth_protocol.to_protocol());
             security = security.with_auth(match privacy {
                 None => snmp2::v3::Auth::AuthNoPriv,
                 Some(cipher) => snmp2::v3::Auth::AuthPriv {
@@ -448,29 +457,28 @@ async fn open_session_in(
                 security = security.with_context_name(c);
             }
 
-            let mut s = tokio::time::timeout(
-                timeout,
-                AsyncSession::new_v3(target.as_str(), 0, security),
-            )
-            .await
-            .map_err(|_| SnmpError::Timeout {
-                host: host.into(),
-                timeout,
-            })?
-            .map_err(|e| SnmpError::Socket {
-                host: host.into(),
-                source: e,
-            })?;
+            let mut s =
+                tokio::time::timeout(timeout, AsyncSession::new_v3(target.as_str(), 0, security))
+                    .await
+                    .map_err(|_| SnmpError::Timeout {
+                        host: host.into(),
+                        timeout,
+                    })?
+                    .map_err(|e| SnmpError::Socket {
+                        host: host.into(),
+                        source: e,
+                    })?;
 
             // v3 needs an engine discovery exchange before anything else. It
             // is also the first thing that fails when the user or passwords
             // are wrong, so its error is the useful one to surface.
-            let first = tokio::time::timeout(timeout, s.init())
-                .await
-                .map_err(|_| SnmpError::Timeout {
-                    host: host.into(),
-                    timeout,
-                })?;
+            let first =
+                tokio::time::timeout(timeout, s.init())
+                    .await
+                    .map_err(|_| SnmpError::Timeout {
+                        host: host.into(),
+                        timeout,
+                    })?;
 
             if let Err(original) = first {
                 // The other key extension method, before giving up. Which one a
@@ -642,9 +650,17 @@ async fn walk(
 /// `column`, an answer of any kind (an error or the end of the MIB
 /// included) counting, and silence until `timeout` not. An agent drops a
 /// community it does not know without a word.
-pub(crate) async fn answers(session: &mut snmp2::AsyncSession, column: &[u64], timeout: std::time::Duration) -> bool {
-    let Ok(root) = Oid::from(column) else { return false };
-    tokio::time::timeout(timeout, session.getnext(&root)).await.is_ok()
+pub(crate) async fn answers(
+    session: &mut snmp2::AsyncSession,
+    column: &[u64],
+    timeout: std::time::Duration,
+) -> bool {
+    let Ok(root) = Oid::from(column) else {
+        return false;
+    };
+    tokio::time::timeout(timeout, session.getnext(&root))
+        .await
+        .is_ok()
 }
 
 /// `walk` with its own row limit, for a table that is legitimately larger
@@ -655,7 +671,9 @@ pub(crate) async fn walk_limited(
     timeout: std::time::Duration,
     max_rows: usize,
 ) -> Vec<(String, Walked)> {
-    let Ok(root) = Oid::from(column) else { return Vec::new() };
+    let Ok(root) = Oid::from(column) else {
+        return Vec::new();
+    };
     let prefix = format!("{}.", root);
     let mut out = Vec::new();
     let mut at = root;
@@ -665,12 +683,17 @@ pub(crate) async fn walk_limited(
         let Ok(Ok(mut pdu)) = tokio::time::timeout(timeout, session.getnext(&at)).await else {
             break;
         };
-        let Some((oid, value)) = pdu.varbinds.next() else { break };
+        let Some((oid, value)) = pdu.varbinds.next() else {
+            break;
+        };
         let name = oid.to_string();
         if !name.starts_with(&prefix) {
             break;
         }
-        let parts: Vec<u64> = name.split('.').filter_map(|p| p.parse::<u64>().ok()).collect();
+        let parts: Vec<u64> = name
+            .split('.')
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect();
         // A broken agent can answer GETNEXT with an OID that is not after the
         // one asked for, and following it loops until the row limit. Stop.
         if !oid_advances(&previous, &parts) {
@@ -678,7 +701,9 @@ pub(crate) async fn walk_limited(
         }
         let row = name[prefix.len()..].to_string();
         out.push((row, owned(value)));
-        let Ok(next) = Oid::from(&parts[..]) else { break };
+        let Ok(next) = Oid::from(&parts[..]) else {
+            break;
+        };
         previous = parts;
         at = next;
     }
@@ -721,14 +746,25 @@ pub async fn arp_table(
     // inline buffers, fixed with snmp2's `heap_buffers` feature; this keeps the
     // caller's future small as well, for one allocation per device.
     let mut session = Box::pin(open_session(host, port, auth, timeout)).await?;
-    let root = Oid::from(IP_NET_TO_MEDIA_PHYS_ADDRESS).map_err(|_| SnmpError::NothingReturned { host: host.into() })?;
+    let root = Oid::from(IP_NET_TO_MEDIA_PHYS_ADDRESS)
+        .map_err(|_| SnmpError::NothingReturned { host: host.into() })?;
     tokio::time::timeout(timeout, session.getnext(&root))
         .await
-        .map_err(|_| SnmpError::Timeout { host: host.into(), timeout })?
+        .map_err(|_| SnmpError::Timeout {
+            host: host.into(),
+            timeout,
+        })?
         .map_err(|e| describe_v3_failure(host, port, auth, e))?;
 
     let mut out: Vec<ArpEntry> = Vec::new();
-    for (row, value) in walk_limited(&mut session, IP_NET_TO_MEDIA_PHYS_ADDRESS, timeout, MAX_ARP_ROWS).await {
+    for (row, value) in walk_limited(
+        &mut session,
+        IP_NET_TO_MEDIA_PHYS_ADDRESS,
+        timeout,
+        MAX_ARP_ROWS,
+    )
+    .await
+    {
         if let Walked::Octets(bytes) = value {
             if let Some(entry) = arp_entry(&row, &bytes) {
                 // One address on two interfaces is one neighbour.
@@ -750,13 +786,20 @@ fn arp_entry(row: &str, bytes: &[u8]) -> Option<ArpEntry> {
     if parts.len() != 5 || parts[0].parse::<u32>().is_err() {
         return None;
     }
-    let octets: Vec<u8> = parts[1..].iter().map(|p| p.parse::<u8>().ok()).collect::<Option<_>>()?;
+    let octets: Vec<u8> = parts[1..]
+        .iter()
+        .map(|p| p.parse::<u8>().ok())
+        .collect::<Option<_>>()?;
     let ip = std::net::Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]);
     let mac: [u8; 6] = bytes.try_into().ok()?;
     if mac == [0; 6] || mac == [0xFF; 6] {
         return None;
     }
-    let mac = mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+    let mac = mac
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
     Some(ArpEntry { ip, mac })
 }
 
@@ -783,7 +826,10 @@ pub async fn walk_table(
     let root = Oid::from(column).map_err(|_| SnmpError::NothingReturned { host: host.into() })?;
     tokio::time::timeout(timeout, session.getnext(&root))
         .await
-        .map_err(|_| SnmpError::Timeout { host: host.into(), timeout })?
+        .map_err(|_| SnmpError::Timeout {
+            host: host.into(),
+            timeout,
+        })?
         .map_err(|e| describe_v3_failure(host, port, auth, e))?;
     Ok(walk_limited(&mut session, column, timeout, max_rows).await)
 }
@@ -857,7 +903,11 @@ mod tests {
     #[test]
     fn auth_words_from_a_device_configuration_are_understood() {
         // These are copied straight off an `snmp-server user` line.
-        assert_eq!(AuthKind::parse("sha"), Some(AuthKind::Sha1), "IOS 'sha' means SHA-1");
+        assert_eq!(
+            AuthKind::parse("sha"),
+            Some(AuthKind::Sha1),
+            "IOS 'sha' means SHA-1"
+        );
         assert_eq!(AuthKind::parse("SHA"), Some(AuthKind::Sha1));
         assert_eq!(AuthKind::parse("md5"), Some(AuthKind::Md5));
         assert_eq!(AuthKind::parse("sha256"), Some(AuthKind::Sha256));
@@ -887,14 +937,25 @@ mod tests {
         // own way of failing to authenticate.
         assert!(!needs_key_extension(AuthKind::Sha1, Some(PrivKind::Aes128)));
         assert!(!needs_key_extension(AuthKind::Sha1, Some(PrivKind::Des)));
-        assert!(!needs_key_extension(AuthKind::Sha256, Some(PrivKind::Aes256)));
-        assert!(!needs_key_extension(AuthKind::Sha512, Some(PrivKind::Aes256)));
-        assert!(!needs_key_extension(AuthKind::Sha1, None), "no privacy, no key");
+        assert!(!needs_key_extension(
+            AuthKind::Sha256,
+            Some(PrivKind::Aes256)
+        ));
+        assert!(!needs_key_extension(
+            AuthKind::Sha512,
+            Some(PrivKind::Aes256)
+        ));
+        assert!(
+            !needs_key_extension(AuthKind::Sha1, None),
+            "no privacy, no key"
+        );
     }
 
     #[test]
     fn credentials_never_appear_in_debug_output() {
-        let v2 = SnmpAuth::V2c { community: "s3cr3t-community".into() };
+        let v2 = SnmpAuth::V2c {
+            community: "s3cr3t-community".into(),
+        };
         assert!(!format!("{v2:?}").contains("s3cr3t"), "{v2:?}");
 
         let v3 = SnmpAuth::V3 {
@@ -907,7 +968,10 @@ mod tests {
         let rendered = format!("{v3:?}");
         assert!(!rendered.contains("auth-p4ss"), "{rendered}");
         assert!(!rendered.contains("priv-p4ss"), "{rendered}");
-        assert!(rendered.contains("netops"), "the username is not a secret and helps");
+        assert!(
+            rendered.contains("netops"),
+            "the username is not a secret and helps"
+        );
     }
 
     #[test]
@@ -927,7 +991,8 @@ mod tests {
         // A device must not change kind depending on how it was discovered.
         let identity = SnmpIdentity {
             description: Some(
-                "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), Version 15.2(7)E".into(),
+                "Cisco IOS Software, C2960CX Software (C2960CX-UNIVERSALK9-M), Version 15.2(7)E"
+                    .into(),
             ),
             ..Default::default()
         };
@@ -950,7 +1015,11 @@ mod tests {
             bridges: true,
             ..Default::default()
         };
-        assert_eq!(classify_identity(&l3_switch), DeviceClass::Switch, "bridging wins");
+        assert_eq!(
+            classify_identity(&l3_switch),
+            DeviceClass::Switch,
+            "bridging wins"
+        );
     }
 
     #[test]
@@ -974,8 +1043,14 @@ mod tests {
         );
         let msg = err.to_string();
         assert!(msg.contains("palo"), "{msg}");
-        assert!(msg.contains("sha1") && msg.contains("aes128"), "it must name what was tried: {msg}");
-        assert!(msg.contains("not configured at all"), "the third possibility: {msg}");
+        assert!(
+            msg.contains("sha1") && msg.contains("aes128"),
+            "it must name what was tried: {msg}"
+        );
+        assert!(
+            msg.contains("not configured at all"),
+            "the third possibility: {msg}"
+        );
         assert!(!msg.contains("secret"), "the password leaked: {msg}");
     }
 
@@ -1005,7 +1080,9 @@ mod tests {
     /// being switched off. It was reaching the user verbatim.
     #[test]
     fn nothing_listening_says_so_instead_of_socket_receive_error() {
-        let auth = SnmpAuth::V2c { community: "public".into() };
+        let auth = SnmpAuth::V2c {
+            community: "public".into(),
+        };
         for source in [snmp2::Error::Receive, snmp2::Error::Send] {
             let err = describe_v3_failure("192.168.77.195", 161, &auth, source);
             assert!(matches!(err, SnmpError::NoListener { .. }), "{err}");
@@ -1020,7 +1097,9 @@ mod tests {
     fn a_non_authentication_error_is_passed_through_unchanged() {
         // A timeout or socket problem is already clear; rewording it hides the
         // cause.
-        let auth = SnmpAuth::V2c { community: "public".into() };
+        let auth = SnmpAuth::V2c {
+            community: "public".into(),
+        };
         let err = describe_v3_failure("10.1.1.1", 161, &auth, snmp2::Error::AsnParse);
         assert!(matches!(err, SnmpError::Protocol { .. }));
 
@@ -1046,13 +1125,19 @@ mod tests {
         assert!(empty.name.is_none() && empty.description.is_none() && empty.object_id.is_none());
 
         // Anything real is enough to keep.
-        let named = SnmpIdentity { name: Some("SW1".into()), ..Default::default() };
+        let named = SnmpIdentity {
+            name: Some("SW1".into()),
+            ..Default::default()
+        };
         assert!(named.name.is_some());
     }
 
     #[test]
     fn nothing_useful_stays_unknown() {
-        assert_eq!(classify_identity(&SnmpIdentity::default()), DeviceClass::Unknown);
+        assert_eq!(
+            classify_identity(&SnmpIdentity::default()),
+            DeviceClass::Unknown
+        );
     }
 }
 
@@ -1082,8 +1167,16 @@ mod arp_tests {
     #[test]
     fn a_row_of_another_shape_is_refused() {
         assert_eq!(arp_entry("192.0.2.10", &MAC), None, "no interface index");
-        assert_eq!(arp_entry("11.1.192.0.2.10", &MAC), None, "the RFC 4293 index shape");
-        assert_eq!(arp_entry("11.300.0.2.10", &MAC), None, "an octet out of range");
+        assert_eq!(
+            arp_entry("11.1.192.0.2.10", &MAC),
+            None,
+            "the RFC 4293 index shape"
+        );
+        assert_eq!(
+            arp_entry("11.300.0.2.10", &MAC),
+            None,
+            "an octet out of range"
+        );
         assert_eq!(arp_entry("eleven.192.0.2.10", &MAC), None);
     }
 }

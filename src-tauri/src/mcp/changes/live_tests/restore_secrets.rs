@@ -16,7 +16,12 @@ fn every_ledger_body(lab: &Lab) -> String {
 }
 
 fn every_record(lab: &Lab) -> String {
-    store::list(&lab.state.db.lock().unwrap(), None, 1000).unwrap().iter().map(|c| serde_json::to_string(c).unwrap()).collect::<Vec<_>>().join("\n")
+    store::list(&lab.state.db.lock().unwrap(), None, 1000)
+        .unwrap()
+        .iter()
+        .map(|c| serde_json::to_string(c).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn failing_on_spare() -> Value {
@@ -32,12 +37,33 @@ async fn a_secret_in_a_restore_preview_reaches_no_record() {
     let lab = lab().await;
     let (_, c) = lab.propose_and(failing_on_spare(), all).await;
     let p = lab.proposed(&c.id, 0, Kind::Rollback).remove(0);
-    lab.dev.edit_running(&format!("snmp-server community {OTHER_COMMUNITY} RO"));
-    let stopped = lab.settle(&p.id, |w| (vec![0], vec![w.targets[0].device.clone()])).await;
-    assert_eq!(stopped.targets[0].status, TargetStatus::RollbackFailed, "{}", stopped.targets[0].message);
-    assert!(stopped.targets[0].rollback.iter().any(|e| e.command.starts_with("show archive config differences")), "{:?}", stopped.targets[0].rollback);
-    for (what, text) in [("the record", every_record(&lab)), ("the ledger", every_ledger_body(&lab))] {
-        assert!(!text.contains(OTHER_COMMUNITY), "{what} holds the community: {text}");
+    lab.dev
+        .edit_running(&format!("snmp-server community {OTHER_COMMUNITY} RO"));
+    let stopped = lab
+        .settle(&p.id, |w| (vec![0], vec![w.targets[0].device.clone()]))
+        .await;
+    assert_eq!(
+        stopped.targets[0].status,
+        TargetStatus::RollbackFailed,
+        "{}",
+        stopped.targets[0].message
+    );
+    assert!(
+        stopped.targets[0]
+            .rollback
+            .iter()
+            .any(|e| e.command.starts_with("show archive config differences")),
+        "{:?}",
+        stopped.targets[0].rollback
+    );
+    for (what, text) in [
+        ("the record", every_record(&lab)),
+        ("the ledger", every_ledger_body(&lab)),
+    ] {
+        assert!(
+            !text.contains(OTHER_COMMUNITY),
+            "{what} holds the community: {text}"
+        );
     }
 }
 
@@ -48,15 +74,33 @@ async fn a_secret_in_a_restore_preview_reaches_no_record() {
 async fn after_a_restart_a_secret_in_a_restore_preview_reaches_no_message_and_no_proposal() {
     let lab = lab().await;
     let (_, c) = lab.propose_and(failing_on_spare(), all).await;
-    lab.dev.edit_running(&format!("snmp-server community {OTHER_COMMUNITY} RO"));
+    lab.dev
+        .edit_running(&format!("snmp-server community {OTHER_COMMUNITY} RO"));
     let back = lab.rollback_after_a_restart(&c.id, 0).await.unwrap();
     let t = &back.targets[0];
     assert_eq!(t.status, TargetStatus::RollbackFailed, "{}", t.message);
-    assert!(t.message.contains("snmp-server community"), "the line is named, without its value: {}", t.message);
+    assert!(
+        t.message.contains("snmp-server community"),
+        "the line is named, without its value: {}",
+        t.message
+    );
     assert!(!t.message.contains(OTHER_COMMUNITY), "{}", t.message);
     let again = lab.proposed(&c.id, 0, Kind::Rollback).remove(0);
-    assert!(again.targets[0].also_undoes.iter().any(|d| d.text.contains("snmp-server community")), "{:?}", again.targets[0].also_undoes);
-    for (what, text) in [("the record", every_record(&lab)), ("the ledger", every_ledger_body(&lab))] {
-        assert!(!text.contains(OTHER_COMMUNITY), "{what} holds the community: {text}");
+    assert!(
+        again.targets[0]
+            .also_undoes
+            .iter()
+            .any(|d| d.text.contains("snmp-server community")),
+        "{:?}",
+        again.targets[0].also_undoes
+    );
+    for (what, text) in [
+        ("the record", every_record(&lab)),
+        ("the ledger", every_ledger_body(&lab)),
+    ] {
+        assert!(
+            !text.contains(OTHER_COMMUNITY),
+            "{what} holds the community: {text}"
+        );
     }
 }

@@ -44,7 +44,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::emit::{Map, Report};
-use crate::model::{Action, Addr, AddrRef, Cite, Concept, NatKind, PolicySet, Rule, Side, Svc, SvcRef, Vendor};
+use crate::model::{
+    Action, Addr, AddrRef, Cite, Concept, NatKind, PolicySet, Rule, Side, Svc, SvcRef, Vendor,
+};
 use crate::report::{nat_form, NatForm, Target};
 
 /// The most flow classes one comparison asks about.
@@ -86,7 +88,10 @@ impl FlowClass {
             (1, _) => "icmp".into(),
             (p, _) => format!("protocol {p}"),
         };
-        format!("{svc} from {} ({}) to {} ({})", self.src, self.from, self.dst, self.to)
+        format!(
+            "{svc} from {} ({}) to {} ({})",
+            self.src, self.from, self.dst, self.to
+        )
     }
 }
 
@@ -102,7 +107,11 @@ pub struct Decision {
 
 impl Decision {
     fn of(v: FwVerdict) -> Decision {
-        Decision { verdict: v.verdict, rule: v.policy, reason: v.reason }
+        Decision {
+            verdict: v.verdict,
+            rule: v.policy,
+            reason: v.reason,
+        }
     }
 }
 
@@ -218,53 +227,92 @@ pub fn read_back(text: &str, target: Target, reading: &Reading) -> (DeviceIn, Ve
         let seq = seq as i64 + 1;
         if cmd == FORTI_SERVICES {
             match forti_services(&raw, seq) {
-                Ok(rows) => extra_rows.extend(rows.into_iter().map(|r| ("fw_object".to_string(), r))),
+                Ok(rows) => {
+                    extra_rows.extend(rows.into_iter().map(|r| ("fw_object".to_string(), r)))
+                }
                 Err(e) => unread.push(format!("{cmd}: {e}")),
             }
             continue;
         }
         let Some(c) = reading.catalog.commands.iter().find(|c| c.cmd == cmd) else {
-            unread.push(format!("{cmd}: no command of the {} catalog reads it", reading.catalog.os));
+            unread.push(format!(
+                "{cmd}: no command of the {} catalog reads it",
+                reading.catalog.os
+            ));
             continue;
         };
         let mut step = corelens_collect::reply::step_of(c);
         step.parser = c.ssh_parser().to_string();
-        let got = corelens_collect::reply::rows_from_reply(&step, &raw, reading.catalog, reading.options);
+        let got =
+            corelens_collect::reply::rows_from_reply(&step, &raw, reading.catalog, reading.options);
         if got.outcome.status != "ok" {
-            unread.push(format!("{cmd}: {}", got.outcome.error.clone().unwrap_or(got.outcome.status)));
+            unread.push(format!(
+                "{cmd}: {}",
+                got.outcome.error.clone().unwrap_or(got.outcome.status)
+            ));
             continue;
         }
-        stored.extend(got.rows.into_iter().map(|n| ((step.id.clone(), step.cmd.clone(), seq), n)));
+        stored.extend(
+            got.rows
+                .into_iter()
+                .map(|n| ((step.id.clone(), step.cmd.clone(), seq), n)),
+        );
     }
-    corelens_collect::tables::across_commands(&mut stored, |s: &(String, String, i64)| s.0.as_str());
+    corelens_collect::tables::across_commands(&mut stored, |s: &(String, String, i64)| {
+        s.0.as_str()
+    });
     let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     for ((step, cmd, seq), n) in stored {
         let mut columns = n.columns;
         columns.insert("_cmd".into(), cmd);
         let mut extra = n.extra;
         extra.insert("_seq".into(), seq.into());
-        tables.entry(n.table).or_default().push(Row { command: step, columns, extra, at: None });
+        tables.entry(n.table).or_default().push(Row {
+            command: step,
+            columns,
+            extra,
+            at: None,
+        });
     }
     for (t, r) in extra_rows {
         tables.entry(t).or_default().push(r);
     }
-    (DeviceIn { device_id: "translation".into(), os: Some(target.os().into()), tables, ..Default::default() }, unread)
+    (
+        DeviceIn {
+            device_id: "translation".into(),
+            os: Some(target.os().into()),
+            tables,
+            ..Default::default()
+        },
+        unread,
+    )
 }
 
 /// Rows read here rather than by a catalog command: (table, row).
 type Shaped = Vec<(String, Row)>;
 
-fn with_none((parts, unread): (Vec<(String, String)>, Vec<String>)) -> (Vec<(String, String)>, Vec<String>, Shaped) {
+fn with_none(
+    (parts, unread): (Vec<(String, String)>, Vec<String>),
+) -> (Vec<(String, String)>, Vec<String>, Shaped) {
     (parts, unread, Vec::new())
 }
 
 /// A row as a collection stores it: the step's id, the command as sent and its log line.
 fn shaped_row(step: &str, cmd: &str, seq: i64, cols: Vec<(&str, String)>) -> Row {
-    let mut columns: BTreeMap<String, String> = cols.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v)).collect();
+    let mut columns: BTreeMap<String, String> = cols
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
     columns.insert("_cmd".into(), cmd.into());
     let mut extra = serde_json::Map::new();
     extra.insert("_seq".into(), seq.into());
-    Row { command: step.into(), columns, extra, at: None }
+    Row {
+        command: step.into(),
+        columns,
+        extra,
+        at: None,
+    }
 }
 
 /// A `set` line's words, a `[ a b ]` list as one word `a, b`.
@@ -286,7 +334,10 @@ fn words(line: &str) -> Vec<String> {
 }
 
 /// The `show running security-policy` command a PAN-OS rule's rows come from.
-const PAN_RULES: (&str, &str) = ("show_running_security_policy", "show running security-policy");
+const PAN_RULES: (&str, &str) = (
+    "show_running_security_policy",
+    "show running security-policy",
+);
 
 /// The text's PAN-OS `set` lines: objects as the reply to `show config
 /// running` (in its `set` form, which the PAN-OS configuration reader
@@ -306,7 +357,12 @@ fn panos_parts(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
         let w = words(t);
         let at = |i: usize| w.get(i).map(String::as_str);
         match (at(0), at(1), at(2), at(3)) {
-            (Some("set"), Some("address" | "address-group" | "service" | "service-group" | "zone"), _, _) => {
+            (
+                Some("set"),
+                Some("address" | "address-group" | "service" | "service-group" | "zone"),
+                _,
+                _,
+            ) => {
                 config.push_str(t);
                 config.push('\n');
             }
@@ -345,7 +401,14 @@ fn panos_parts(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
                 ("dst_addr", get("destination")),
                 ("services", get("service")),
                 ("action", get("action")),
-                ("enabled", if get("disabled") == "yes" { "no".into() } else { String::new() }),
+                (
+                    "enabled",
+                    if get("disabled") == "yes" {
+                        "no".into()
+                    } else {
+                        String::new()
+                    },
+                ),
             ],
         );
         if !apps.is_empty() && apps != "any" {
@@ -353,13 +416,20 @@ fn panos_parts(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
         }
         shaped.push(("fw_policy".to_string(), row));
     }
-    let parts = if config.is_empty() { Vec::new() } else { vec![("show config running".to_string(), config)] };
+    let parts = if config.is_empty() {
+        Vec::new()
+    } else {
+        vec![("show config running".to_string(), config)]
+    };
     (parts, unread, shaped)
 }
 
 /// The commands an SRX's rows are named for: the configuration in `set`
 /// form, as an engineer reads it with `show configuration | display set`.
-const SRX_CONFIG: (&str, &str) = ("show_configuration_display_set", "show configuration | display set");
+const SRX_CONFIG: (&str, &str) = (
+    "show_configuration_display_set",
+    "show configuration | display set",
+);
 
 /// The text's SRX `set` lines as the rows a collection keeps of an SRX:
 /// zones, the global address book's addresses and sets, applications and
@@ -390,11 +460,17 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
             }
             ["set", "security", "address-book", "global", "address", name, rest @ ..] => {
                 let cols = match rest {
-                    ["range-address", a, "to", z] => vec![("range_start", a.to_string()), ("range_end", z.to_string())],
+                    ["range-address", a, "to", z] => {
+                        vec![("range_start", a.to_string()), ("range_end", z.to_string())]
+                    }
                     ["dns-name", f] => vec![("fqdn", f.to_string())],
                     [p] => match p.split_once('/') {
-                        Some((ip, len)) if (len == "32" && !ip.contains(':')) || len == "128" => vec![("host", ip.to_string())],
-                        Some((ip, len)) => vec![("network", ip.to_string()), ("mask", len.to_string())],
+                        Some((ip, len)) if (len == "32" && !ip.contains(':')) || len == "128" => {
+                            vec![("host", ip.to_string())]
+                        }
+                        Some((ip, len)) => {
+                            vec![("network", ip.to_string()), ("mask", len.to_string())]
+                        }
                         None => vec![("host", p.to_string())],
                     },
                     _ => {
@@ -402,38 +478,70 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
                         continue;
                     }
                 };
-                objects.push(SrxObject { kind: "address".into(), name: name.to_string(), cols, members: Vec::new() });
+                objects.push(SrxObject {
+                    kind: "address".into(),
+                    name: name.to_string(),
+                    cols,
+                    members: Vec::new(),
+                });
             }
-            ["set", "security", "address-book", "global", "address-set", name, "address" | "address-set", m] => member(&mut objects, "address-group", name, m),
+            ["set", "security", "address-book", "global", "address-set", name, "address" | "address-set", m] => {
+                member(&mut objects, "address-group", name, m)
+            }
             ["set", "applications", "application", name, "protocol", p, rest @ ..] => {
                 let mut cols = vec![("protocol", p.to_string())];
                 match rest {
                     [] => {}
                     ["destination-port", ports] => match ports.split_once('-') {
-                        Some((a, z)) => cols.extend([("port_op", "range".to_string()), ("port_start", a.to_string()), ("port_end", z.to_string())]),
-                        None => cols.extend([("port_op", "eq".to_string()), ("port_start", ports.to_string()), ("port_end", ports.to_string())]),
+                        Some((a, z)) => cols.extend([
+                            ("port_op", "range".to_string()),
+                            ("port_start", a.to_string()),
+                            ("port_end", z.to_string()),
+                        ]),
+                        None => cols.extend([
+                            ("port_op", "eq".to_string()),
+                            ("port_start", ports.to_string()),
+                            ("port_end", ports.to_string()),
+                        ]),
                     },
                     _ => {
                         unread.push(t.to_string());
                         continue;
                     }
                 }
-                objects.push(SrxObject { kind: "service".into(), name: name.to_string(), cols, members: Vec::new() });
+                objects.push(SrxObject {
+                    kind: "service".into(),
+                    name: name.to_string(),
+                    cols,
+                    members: Vec::new(),
+                });
             }
-            ["set", "applications", "application-set", name, "application" | "application-set", m] => member(&mut objects, "service-group", name, m),
-            ["set" | "deactivate", "security", "policies", "from-zone", f, "to-zone", to, "policy", name, rest @ ..] => {
+            ["set", "applications", "application-set", name, "application" | "application-set", m] => {
+                member(&mut objects, "service-group", name, m)
+            }
+            ["set" | "deactivate", "security", "policies", "from-zone", f, "to-zone", to, "policy", name, rest @ ..] =>
+            {
                 let key = (f.to_string(), to.to_string(), name.to_string());
                 let at = match policies.iter().position(|p| p.key == key) {
                     Some(i) => i,
                     None => {
-                        policies.push(SrxPolicy { key, matches: BTreeMap::new(), action: String::new(), enabled: true });
+                        policies.push(SrxPolicy {
+                            key,
+                            matches: BTreeMap::new(),
+                            action: String::new(),
+                            enabled: true,
+                        });
                         policies.len() - 1
                     }
                 };
                 let p = &mut policies[at];
                 match rest {
                     [] if deactivate => p.enabled = false,
-                    ["match", k, v] => p.matches.entry(k.to_string()).or_default().push(v.to_string()),
+                    ["match", k, v] => p
+                        .matches
+                        .entry(k.to_string())
+                        .or_default()
+                        .push(v.to_string()),
                     ["then", "log", ..] => {}
                     ["then", a] => p.action = a.to_string(),
                     _ => unread.push(t.to_string()),
@@ -444,7 +552,9 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
                 inactive.insert(rs.to_string());
             }
             ["set", "security", "nat", kind @ ("static" | "source"), "rule-set", rs, rest @ ..] => {
-                let s = sets.entry(rs.to_string()).or_insert_with(|| (kind.to_string(), Vec::new(), Vec::new()));
+                let s = sets
+                    .entry(rs.to_string())
+                    .or_insert_with(|| (kind.to_string(), Vec::new(), Vec::new()));
                 match rest {
                     ["from", "zone", z] => s.1.push(z.to_string()),
                     ["to", "zone", z] => s.2.push(z.to_string()),
@@ -458,7 +568,11 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
                             }
                         };
                         let k = setting[..setting.len() - 1].join(" ");
-                        nat[at].1.entry(k).or_default().push(setting[setting.len() - 1].to_string());
+                        nat[at]
+                            .1
+                            .entry(k)
+                            .or_default()
+                            .push(setting[setting.len() - 1].to_string());
                     }
                     _ => unread.push(t.to_string()),
                 }
@@ -469,9 +583,18 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
     let (step, cmd) = SRX_CONFIG;
     let mut out: Shaped = Vec::new();
     for z in &zones {
-        out.push(("fw_zone".into(), shaped_row(step, cmd, 1, vec![("name", z.clone())])));
+        out.push((
+            "fw_zone".into(),
+            shaped_row(step, cmd, 1, vec![("name", z.clone())]),
+        ));
     }
-    for SrxObject { kind, name, cols, members } in objects {
+    for SrxObject {
+        kind,
+        name,
+        cols,
+        members,
+    } in objects
+    {
         let mut c = vec![("name", name), ("kind", kind)];
         c.extend(cols);
         if !members.is_empty() {
@@ -479,8 +602,19 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
         }
         out.push(("fw_object".into(), shaped_row(step, cmd, 1, c)));
     }
-    let join = |m: &BTreeMap<String, Vec<String>>, k: &str| m.get(k).map(|v| v.join(", ")).unwrap_or_default();
-    for (i, SrxPolicy { key: (f, to, name), matches: m, action, enabled }) in policies.into_iter().enumerate() {
+    let join = |m: &BTreeMap<String, Vec<String>>, k: &str| {
+        m.get(k).map(|v| v.join(", ")).unwrap_or_default()
+    };
+    for (
+        i,
+        SrxPolicy {
+            key: (f, to, name),
+            matches: m,
+            action,
+            enabled,
+        },
+    ) in policies.into_iter().enumerate()
+    {
         let cols = vec![
             ("name", name),
             ("seq", (i + 1).to_string()),
@@ -497,12 +631,28 @@ fn srx_rows(text: &str) -> (Vec<(String, String)>, Vec<String>, Shaped) {
     if let Some(d) = default.filter(|d| d != "deny-all") {
         unread.push(format!("set security policies default-policy {d} (a default other than deny-all is not compared)"));
     }
-    for ((rs, r), m) in nat.into_iter().filter(|((rs, _), _)| !inactive.contains(rs)) {
+    for ((rs, r), m) in nat
+        .into_iter()
+        .filter(|((rs, _), _)| !inactive.contains(rs))
+    {
         let (kind, from, to) = sets.get(&rs).cloned().unwrap_or_default();
         let strip = |v: String| v.trim_end_matches("/32").to_string();
         let cols = match kind.as_str() {
-            "static" => vec![("seq", r), ("type", "static".to_string()), ("orig_dst", strip(join(&m, "match destination-address"))), ("trans_dst", strip(join(&m, "then static-nat prefix"))), ("in_zone_if", from.join(", "))],
-            _ => vec![("seq", r), ("type", "source-interface".to_string()), ("orig_src", join(&m, "match source-address")), ("orig_dst", join(&m, "match destination-address")), ("in_zone_if", from.join(", ")), ("out_zone_if", to.join(", "))],
+            "static" => vec![
+                ("seq", r),
+                ("type", "static".to_string()),
+                ("orig_dst", strip(join(&m, "match destination-address"))),
+                ("trans_dst", strip(join(&m, "then static-nat prefix"))),
+                ("in_zone_if", from.join(", ")),
+            ],
+            _ => vec![
+                ("seq", r),
+                ("type", "source-interface".to_string()),
+                ("orig_src", join(&m, "match source-address")),
+                ("orig_dst", join(&m, "match destination-address")),
+                ("in_zone_if", from.join(", ")),
+                ("out_zone_if", to.join(", ")),
+            ],
         };
         out.push(("nat_rule".into(), shaped_row(step, cmd, 1, cols)));
     }
@@ -531,9 +681,17 @@ type SrxNat = ((String, String), BTreeMap<String, Vec<String>>);
 
 /// A member added to a set, the set made where it is first named.
 fn member(objects: &mut Vec<SrxObject>, kind: &str, name: &str, m: &str) {
-    match objects.iter_mut().find(|o| o.name == name && o.kind == kind) {
+    match objects
+        .iter_mut()
+        .find(|o| o.name == name && o.kind == kind)
+    {
         Some(o) => o.members.push(m.to_string()),
-        None => objects.push(SrxObject { kind: kind.to_string(), name: name.to_string(), cols: Vec::new(), members: vec![m.to_string()] }),
+        None => objects.push(SrxObject {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            cols: Vec::new(),
+            members: vec![m.to_string()],
+        }),
     }
 }
 
@@ -553,7 +711,10 @@ fn asa_parts(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             match block {
                 // An object's NAT is shown by `show running-config nat`, not with the object.
                 Some(_) if line.trim_start().starts_with("nat ") => {
-                    unread.push(format!("{} (an object's NAT, compared in the model only)", line.trim()));
+                    unread.push(format!(
+                        "{} (an object's NAT, compared in the model only)",
+                        line.trim()
+                    ));
                     continue;
                 }
                 Some(b) => b,
@@ -582,7 +743,11 @@ fn asa_parts(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             match c {
                 Some(c) => c,
                 None => {
-                    let why = if line.starts_with("nat ") { " (NAT, compared in the model only)" } else { "" };
+                    let why = if line.starts_with("nat ") {
+                        " (NAT, compared in the model only)"
+                    } else {
+                        ""
+                    };
                     unread.push(format!("{}{why}", line.trim()));
                     continue;
                 }
@@ -597,7 +762,13 @@ fn asa_parts(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     }
     // Objects before the lists that name them, as a collection reads them.
     order.sort_by_key(|c| if c.contains("object") { 0 } else { 1 });
-    (order.into_iter().map(|c| (c.to_string(), parts.remove(c).unwrap_or_default())).collect(), unread)
+    (
+        order
+            .into_iter()
+            .map(|c| (c.to_string(), parts.remove(c).unwrap_or_default()))
+            .collect(),
+        unread,
+    )
 }
 
 /// FortiOS custom services and service groups: no catalog command reads
@@ -615,7 +786,11 @@ fn fortios_parts(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             continue;
         }
         if let Some(title) = line.strip_prefix("config ") {
-            let cmd = if title.starts_with("firewall service ") { FORTI_SERVICES.to_string() } else { format!("show {}", title.trim()) };
+            let cmd = if title.starts_with("firewall service ") {
+                FORTI_SERVICES.to_string()
+            } else {
+                format!("show {}", title.trim())
+            };
             current = Some((cmd, format!("{line}\n")));
             continue;
         }
@@ -645,40 +820,95 @@ fn fortios_parts(text: &str) -> (Vec<(String, String)>, Vec<String>) {
 fn forti_services(raw: &str, seq: i64) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
     let row = |table: &str, cols: Vec<(&str, String)>| {
-        let mut columns: BTreeMap<String, String> = cols.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        columns.insert("_cmd".into(), format!("show {}", table.replace(['.', '/'], " ")));
+        let mut columns: BTreeMap<String, String> =
+            cols.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        columns.insert(
+            "_cmd".into(),
+            format!("show {}", table.replace(['.', '/'], " ")),
+        );
         let mut extra = serde_json::Map::new();
         extra.insert("_seq".into(), seq.into());
-        Row { command: format!("show_{}", table.replace(['.', '/'], "_")), columns, extra, at: None }
+        Row {
+            command: format!("show_{}", table.replace(['.', '/'], "_")),
+            columns,
+            extra,
+            at: None,
+        }
     };
     for b in corelens_collect::readers::fortios_cli::blocks(raw)? {
         let table = corelens_collect::api::fortios::cmdb_table(&b.path).to_string();
         for e in &b.results {
-            let Some(name) = e.get("name").and_then(Value::as_str).map(str::to_string) else { continue };
+            let Some(name) = e.get("name").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
             if table.ends_with("service/group") {
-                let members: Vec<String> = e.get("member").and_then(Value::as_array).map(|m| m.iter().filter_map(|x| x.get("name").and_then(Value::as_str).map(str::to_string)).collect()).unwrap_or_default();
-                out.push(row(&table, vec![("name", name), ("kind", "service-group".into()), ("member", members.join(","))]));
+                let members: Vec<String> = e
+                    .get("member")
+                    .and_then(Value::as_array)
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|x| {
+                                x.get("name").and_then(Value::as_str).map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.push(row(
+                    &table,
+                    vec![
+                        ("name", name),
+                        ("kind", "service-group".into()),
+                        ("member", members.join(",")),
+                    ],
+                ));
                 continue;
             }
             let mut any = false;
             for (attr, proto) in [("tcp-portrange", "tcp"), ("udp-portrange", "udp")] {
-                let Some(ranges) = e.get(attr).and_then(Value::as_str) else { continue };
+                let Some(ranges) = e.get(attr).and_then(Value::as_str) else {
+                    continue;
+                };
                 for r in ranges.split_whitespace() {
                     // `dst[:src]`: only the destination ports are written.
                     let dst = r.split(':').next().unwrap_or(r);
                     let (a, z) = dst.split_once('-').unwrap_or((dst, dst));
                     let op = if a == z { "eq" } else { "range" };
-                    out.push(row(&table, vec![("name", name.clone()), ("kind", "service".into()), ("protocol", proto.into()), ("port_op", op.into()), ("port_start", a.into()), ("port_end", z.into())]));
+                    out.push(row(
+                        &table,
+                        vec![
+                            ("name", name.clone()),
+                            ("kind", "service".into()),
+                            ("protocol", proto.into()),
+                            ("port_op", op.into()),
+                            ("port_start", a.into()),
+                            ("port_end", z.into()),
+                        ],
+                    ));
                     any = true;
                 }
             }
             if !any {
-                let proto = match e.get("protocol").and_then(Value::as_str).map(|p| p.to_ascii_uppercase()) {
+                let proto = match e
+                    .get("protocol")
+                    .and_then(Value::as_str)
+                    .map(|p| p.to_ascii_uppercase())
+                {
                     Some(p) if p == "ICMP" => "icmp".to_string(),
-                    Some(p) if p == "IP" => e.get("protocol-number").and_then(Value::as_str).unwrap_or("ip").to_string(),
+                    Some(p) if p == "IP" => e
+                        .get("protocol-number")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ip")
+                        .to_string(),
                     _ => "ip".to_string(),
                 };
-                out.push(row(&table, vec![("name", name), ("kind", "service".into()), ("protocol", proto)]));
+                out.push(row(
+                    &table,
+                    vec![
+                        ("name", name),
+                        ("kind", "service".into()),
+                        ("protocol", proto),
+                    ],
+                ));
             }
         }
     }
@@ -719,7 +949,10 @@ fn addr_ivs(refs: &[AddrRef]) -> Result<Option<Vec<Iv>>, String> {
     let mut out = Vec::new();
     for r in refs {
         if !r.unresolved.is_empty() {
-            return Err(format!("it names {} that the tables do not define", r.unresolved.join(", ")));
+            return Err(format!(
+                "it names {} that the tables do not define",
+                r.unresolved.join(", ")
+            ));
         }
         for a in &r.resolved {
             match a {
@@ -730,15 +963,25 @@ fn addr_ivs(refs: &[AddrRef]) -> Result<Option<Vec<Iv>>, String> {
                         return Err("it names IPv6 addresses".into());
                     }
                     let lo = v4(&p.ip().to_string()).ok_or("it names IPv6 addresses")?;
-                    let size = if p.len == 0 { u32::MAX } else { (1u64 << (32 - p.len as u64)).saturating_sub(1) as u32 };
+                    let size = if p.len == 0 {
+                        u32::MAX
+                    } else {
+                        (1u64 << (32 - p.len as u64)).saturating_sub(1) as u32
+                    };
                     out.push((lo, lo.saturating_add(size)));
                 }
                 Addr::Range { from, to } => match (v4(from), v4(to)) {
                     (Some(a), Some(z)) => out.push((a.min(z), a.max(z))),
                     _ => return Err("it names IPv6 addresses".into()),
                 },
-                Addr::Fqdn { name } => return Err(format!("it names {name}, whose addresses are resolved by DNS")),
-                Addr::Other { item, .. } => return Err(format!("it names {item}, which is no address")),
+                Addr::Fqdn { name } => {
+                    return Err(format!(
+                        "it names {name}, whose addresses are resolved by DNS"
+                    ))
+                }
+                Addr::Other { item, .. } => {
+                    return Err(format!("it names {item}, which is no address"))
+                }
             }
         }
     }
@@ -749,13 +992,22 @@ fn svc_ivs(refs: &[SvcRef]) -> Result<Option<Vec<SvcIv>>, String> {
     let mut out = Vec::new();
     for r in refs {
         if !r.unresolved.is_empty() {
-            return Err(format!("it names {} that the tables do not define", r.unresolved.join(", ")));
+            return Err(format!(
+                "it names {} that the tables do not define",
+                r.unresolved.join(", ")
+            ));
         }
         for s in &r.resolved {
             match s {
                 Svc::Any => return Ok(None),
-                Svc::Proto { proto, ports } if *proto == 6 || *proto == 17 => out.push(SvcIv { proto: *proto, ports: ports.unwrap_or((0, 65535)) }),
-                Svc::Proto { proto, .. } => out.push(SvcIv { proto: *proto, ports: (0, 65535) }),
+                Svc::Proto { proto, ports } if *proto == 6 || *proto == 17 => out.push(SvcIv {
+                    proto: *proto,
+                    ports: ports.unwrap_or((0, 65535)),
+                }),
+                Svc::Proto { proto, .. } => out.push(SvcIv {
+                    proto: *proto,
+                    ports: (0, 65535),
+                }),
                 Svc::Other { item, why } => return Err(format!("its service {item} is {why}")),
             }
         }
@@ -793,14 +1045,26 @@ fn region(rule: &Rule) -> Result<Region, String> {
 /// Whether a rule applies as an ordinary access rule: enabled, and for an
 /// ASA bound inbound or globally.
 fn applies(rule: &Rule) -> bool {
-    rule.enabled && !rule.concepts.iter().any(|c| matches!(c, Concept::NotApplied { .. } | Concept::Outbound { .. }))
+    rule.enabled
+        && !rule
+            .concepts
+            .iter()
+            .any(|c| matches!(c, Concept::NotApplied { .. } | Concept::Outbound { .. }))
 }
 
 /// The rules in the order the device evaluates them: an ASA's global list
 /// after its interface lists.
 fn in_order(set: &PolicySet) -> Vec<&Rule> {
-    let global = |r: &Rule| r.concepts.iter().any(|c| matches!(c, Concept::GlobalPolicy { .. }));
-    set.rules.iter().filter(|r| !global(r)).chain(set.rules.iter().filter(|r| global(r))).collect()
+    let global = |r: &Rule| {
+        r.concepts
+            .iter()
+            .any(|c| matches!(c, Concept::GlobalPolicy { .. }))
+    };
+    set.rules
+        .iter()
+        .filter(|r| !global(r))
+        .chain(set.rules.iter().filter(|r| global(r)))
+        .collect()
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -815,7 +1079,10 @@ fn atoms_of(bounds: &BTreeSet<u64>, max: u64) -> Vec<(u64, u64)> {
     if b.first() != Some(&0) {
         b.insert(0, 0);
     }
-    b.iter().enumerate().map(|(i, lo)| (*lo, b.get(i + 1).map(|n| n - 1).unwrap_or(max))).collect()
+    b.iter()
+        .enumerate()
+        .map(|(i, lo)| (*lo, b.get(i + 1).map(|n| n - 1).unwrap_or(max)))
+        .collect()
 }
 
 /// A class's service: a protocol and, for TCP and UDP, a port.
@@ -839,7 +1106,8 @@ impl Atoms {
             bounds.insert(r.net.0 as u64);
             bounds.insert(r.net.1 as u64 + 1);
         }
-        let mut ports: BTreeMap<u8, BTreeSet<u64>> = BTreeMap::from([(6, BTreeSet::new()), (17, BTreeSet::new())]);
+        let mut ports: BTreeMap<u8, BTreeSet<u64>> =
+            BTreeMap::from([(6, BTreeSet::new()), (17, BTreeSet::new())]);
         let mut protos: BTreeSet<u8> = BTreeSet::from([1]);
         for r in regions {
             for iv in r.src.iter().chain(r.dst.iter()).flatten() {
@@ -860,32 +1128,67 @@ impl Atoms {
         }
         // One protocol no rule names, for what a rule on any protocol
         // matches and a rule on named ones does not.
-        if let Some(p) = [47u8, 50, 132, 89, 112].into_iter().find(|p| !protos.contains(p)) {
+        if let Some(p) = [47u8, 50, 132, 89, 112]
+            .into_iter()
+            .find(|p| !protos.contains(p))
+        {
             protos.insert(p);
         }
         let mut svcs = Vec::new();
         for (proto, b) in &ports {
             for (lo, hi) in atoms_of(b, 65535) {
-                svcs.push(SvcAtom { proto: *proto, lo: lo as u16, hi: hi as u16 });
+                svcs.push(SvcAtom {
+                    proto: *proto,
+                    lo: lo as u16,
+                    hi: hi as u16,
+                });
             }
         }
         for p in protos {
-            svcs.push(SvcAtom { proto: p, lo: 0, hi: 65535 });
+            svcs.push(SvcAtom {
+                proto: p,
+                lo: 0,
+                hi: 65535,
+            });
         }
-        Atoms { addrs: atoms_of(&bounds, u32::MAX as u64), svcs }
+        Atoms {
+            addrs: atoms_of(&bounds, u32::MAX as u64),
+            svcs,
+        }
     }
 
     fn addrs_in(&self, ivs: &Option<Vec<Iv>>) -> Vec<u32> {
-        self.addrs.iter().filter(|(lo, _)| ivs.as_ref().map(|v| v.iter().any(|(a, z)| *lo >= *a as u64 && *lo <= *z as u64)).unwrap_or(true)).map(|(lo, _)| *lo as u32).collect()
+        self.addrs
+            .iter()
+            .filter(|(lo, _)| {
+                ivs.as_ref()
+                    .map(|v| v.iter().any(|(a, z)| *lo >= *a as u64 && *lo <= *z as u64))
+                    .unwrap_or(true)
+            })
+            .map(|(lo, _)| *lo as u32)
+            .collect()
     }
 
     fn svcs_in(&self, ivs: &Option<Vec<SvcIv>>) -> Vec<SvcAtom> {
-        self.svcs.iter().filter(|s| ivs.as_ref().map(|v| v.iter().any(|x| x.proto == s.proto && s.lo >= x.ports.0 && s.lo <= x.ports.1)).unwrap_or(true)).copied().collect()
+        self.svcs
+            .iter()
+            .filter(|s| {
+                ivs.as_ref()
+                    .map(|v| {
+                        v.iter()
+                            .any(|x| x.proto == s.proto && s.lo >= x.ports.0 && s.lo <= x.ports.1)
+                    })
+                    .unwrap_or(true)
+            })
+            .copied()
+            .collect()
     }
 }
 
 fn zone_in(list: &Option<Vec<String>>, z: &str) -> bool {
-    list.as_ref().map(|l| l.iter().any(|x| same(x, z))).unwrap_or(true)
+    list.as_ref()
+        .map(|l| l.iter().any(|x| same(x, z)))
+        .unwrap_or(true)
 }
 
 /// A region's classes, in the order they are taken: zone pairs vary
@@ -902,20 +1205,39 @@ struct Classes {
 type Raw = (String, String, u32, u32, SvcAtom);
 
 impl Classes {
-    fn new(r: &Region, zones: &[String], same_zone: bool, atoms: &Atoms, to_side: &dyn Fn(&str) -> String) -> Classes {
+    fn new(
+        r: &Region,
+        zones: &[String],
+        same_zone: bool,
+        atoms: &Atoms,
+        to_side: &dyn Fn(&str) -> String,
+    ) -> Classes {
         let mut pairs = Vec::new();
         for a in zones {
             for b in zones {
-                if (same_zone || !same(a, b)) && zone_in(&r.from, &to_side(a)) && zone_in(&r.to, &to_side(b)) {
+                if (same_zone || !same(a, b))
+                    && zone_in(&r.from, &to_side(a))
+                    && zone_in(&r.to, &to_side(b))
+                {
                     pairs.push((a.clone(), b.clone()));
                 }
             }
         }
-        Classes { pairs, src: atoms.addrs_in(&r.src), dst: atoms.addrs_in(&r.dst), svc: atoms.svcs_in(&r.svc), next: 0 }
+        Classes {
+            pairs,
+            src: atoms.addrs_in(&r.src),
+            dst: atoms.addrs_in(&r.dst),
+            svc: atoms.svcs_in(&r.svc),
+            next: 0,
+        }
     }
 
     fn size(&self) -> usize {
-        self.pairs.len().saturating_mul(self.src.len()).saturating_mul(self.dst.len()).saturating_mul(self.svc.len())
+        self.pairs
+            .len()
+            .saturating_mul(self.src.len())
+            .saturating_mul(self.dst.len())
+            .saturating_mul(self.svc.len())
     }
 
     fn at(&self, i: usize) -> Raw {
@@ -945,8 +1267,22 @@ impl Classes {
 
 /// Whether a region matches a class, its zones in the region's own names.
 fn matches(r: &Region, from: &str, to: &str, src: u32, dst: u32, svc: &SvcAtom) -> bool {
-    let addr = |ivs: &Option<Vec<Iv>>, ip: u32| ivs.as_ref().map(|v| v.iter().any(|(a, z)| ip >= *a && ip <= *z)).unwrap_or(true);
-    zone_in(&r.from, from) && zone_in(&r.to, to) && addr(&r.src, src) && addr(&r.dst, dst) && r.svc.as_ref().map(|v| v.iter().any(|x| x.proto == svc.proto && svc.lo >= x.ports.0 && svc.lo <= x.ports.1)).unwrap_or(true)
+    let addr = |ivs: &Option<Vec<Iv>>, ip: u32| {
+        ivs.as_ref()
+            .map(|v| v.iter().any(|(a, z)| ip >= *a && ip <= *z))
+            .unwrap_or(true)
+    };
+    zone_in(&r.from, from)
+        && zone_in(&r.to, to)
+        && addr(&r.src, src)
+        && addr(&r.dst, dst)
+        && r.svc
+            .as_ref()
+            .map(|v| {
+                v.iter()
+                    .any(|x| x.proto == svc.proto && svc.lo >= x.ports.0 && svc.lo <= x.ports.1)
+            })
+            .unwrap_or(true)
 }
 
 /// A service atom's representative port: its first, past port 0.
@@ -963,17 +1299,44 @@ fn vip_names(set: &PolicySet, zone: &str, dst: u32) -> Vec<String> {
     set.nat
         .iter()
         .filter(|n| n.kind == NatKind::Vip)
-        .filter(|n| n.mapped_if.as_deref().map(|m| same(m, zone) || firewall::is_any(m)).unwrap_or(true))
-        .filter(|n| n.trans_dst.as_ref().map(|a| a.resolved.contains(&Addr::Net { net: host.clone() })).unwrap_or(false))
+        .filter(|n| {
+            n.mapped_if
+                .as_deref()
+                .map(|m| same(m, zone) || firewall::is_any(m))
+                .unwrap_or(true)
+        })
+        .filter(|n| {
+            n.trans_dst
+                .as_ref()
+                .map(|a| a.resolved.contains(&Addr::Net { net: host.clone() }))
+                .unwrap_or(false)
+        })
         .flat_map(|n| [Some(n.id.clone()), n.name.clone()].into_iter().flatten())
         .collect()
 }
 
-fn ask(b: &Box_, set: &PolicySet, from: &[String], to: &[String], src: u32, dst: u32, svc: &SvcAtom) -> FwVerdict {
+fn ask(
+    b: &Box_,
+    set: &PolicySet,
+    from: &[String],
+    to: &[String],
+    src: u32,
+    dst: u32,
+    svc: &SvcAtom,
+) -> FwVerdict {
     let names = vip_names(set, from.first().map(String::as_str).unwrap_or(""), dst);
     let k = firewall::kind(b).unwrap_or(firewall::Kind::Other);
     // A flow class is drawn from destination ports only; it names no source port.
-    let flow = Flow { zones_in: from, zones_out: to, src: Ipv4Addr::from(src).into(), dst: Ipv4Addr::from(dst).into(), proto: Some(svc.proto), port: port_of(svc), src_port: None, dst_names: &names };
+    let flow = Flow {
+        zones_in: from,
+        zones_out: to,
+        src: Ipv4Addr::from(src).into(),
+        dst: Ipv4Addr::from(dst).into(),
+        proto: Some(svc.proto),
+        port: port_of(svc),
+        src_port: None,
+        dst_names: &names,
+    };
     firewall::verdict(b, k, &flow)
 }
 
@@ -982,12 +1345,32 @@ fn ask(b: &Box_, set: &PolicySet, from: &[String], to: &[String], src: u32, dst:
 /// to real addresses, and a flow to another address is not the VIP's.
 fn with_vips(d: &DeviceIn, set: &PolicySet) -> DeviceIn {
     let mut d = d.clone();
-    let defined: BTreeSet<String> = d.rows("fw_object").iter().filter_map(|r| r.get("name").map(|n| n.trim().to_string())).collect();
+    let defined: BTreeSet<String> = d
+        .rows("fw_object")
+        .iter()
+        .filter_map(|r| r.get("name").map(|n| n.trim().to_string()))
+        .collect();
     for n in set.nat.iter().filter(|n| n.kind == NatKind::Vip) {
-        let Some(real) = host_of(&n.trans_dst) else { continue };
-        for name in [Some(n.id.clone()), n.name.clone()].into_iter().flatten().filter(|x| !x.is_empty() && !defined.contains(x)) {
-            let columns = [("name".to_string(), name), ("kind".to_string(), "address".to_string()), ("host".to_string(), real.clone())].into();
-            d.tables.entry("fw_object".into()).or_default().push(Row { command: "show_firewall_vip".into(), columns, extra: Default::default(), at: None });
+        let Some(real) = host_of(&n.trans_dst) else {
+            continue;
+        };
+        for name in [Some(n.id.clone()), n.name.clone()]
+            .into_iter()
+            .flatten()
+            .filter(|x| !x.is_empty() && !defined.contains(x))
+        {
+            let columns = [
+                ("name".to_string(), name),
+                ("kind".to_string(), "address".to_string()),
+                ("host".to_string(), real.clone()),
+            ]
+            .into();
+            d.tables.entry("fw_object".into()).or_default().push(Row {
+                command: "show_firewall_vip".into(),
+                columns,
+                extra: Default::default(),
+                at: None,
+            });
         }
     }
     d
@@ -1007,19 +1390,34 @@ fn routes_of(b: &Box_) -> Vec<Route> {
         if r.net.v6 {
             continue;
         }
-        let Some(lo) = v4(&r.net.ip().to_string()) else { continue };
-        let size = if r.net.len == 0 { u32::MAX } else { (1u64 << (32 - r.net.len as u64)).saturating_sub(1) as u32 };
+        let Some(lo) = v4(&r.net.ip().to_string()) else {
+            continue;
+        };
+        let size = if r.net.len == 0 {
+            u32::MAX
+        } else {
+            (1u64 << (32 - r.net.len as u64)).saturating_sub(1) as u32
+        };
         let mut ifaces: Vec<String> = r.next_hops.iter().filter_map(|h| h.iface.clone()).collect();
         if ifaces.is_empty() {
             // A next hop with no interface: the connected route it is on.
             for h in r.next_hops.iter().filter_map(|h| h.ip) {
-                if let Some(c) = b.forwarding().iter().filter(|c| c.is_connected() && c.net.contains(h)).max_by_key(|c| c.net.len) {
+                if let Some(c) = b
+                    .forwarding()
+                    .iter()
+                    .filter(|c| c.is_connected() && c.net.contains(h))
+                    .max_by_key(|c| c.net.len)
+                {
                     ifaces.extend(c.next_hops.iter().filter_map(|x| x.iface.clone()));
                 }
             }
         }
         if !ifaces.is_empty() {
-            out.push(Route { net: (lo, lo.saturating_add(size)), len: r.net.len, ifaces });
+            out.push(Route {
+                net: (lo, lo.saturating_add(size)),
+                len: r.net.len,
+                ifaces,
+            });
         }
     }
     out
@@ -1028,9 +1426,22 @@ fn routes_of(b: &Box_) -> Vec<Route> {
 /// The map's zone the longest route to `ip` leaves by, if one does and
 /// all its interfaces are in that one zone.
 fn zone_by_route(set: &PolicySet, zones: &[String], routes: &[Route], ip: u32) -> Option<String> {
-    let best = routes.iter().filter(|r| ip >= r.net.0 && ip <= r.net.1).map(|r| r.len).max()?;
-    let ifaces: Vec<&String> = routes.iter().filter(|r| r.len == best && ip >= r.net.0 && ip <= r.net.1).flat_map(|r| &r.ifaces).collect();
-    let zone_for = |i: &str| zones.iter().find(|z| same(z, i) || set.interfaces_of(z).iter().any(|x| same(x, i))).cloned();
+    let best = routes
+        .iter()
+        .filter(|r| ip >= r.net.0 && ip <= r.net.1)
+        .map(|r| r.len)
+        .max()?;
+    let ifaces: Vec<&String> = routes
+        .iter()
+        .filter(|r| r.len == best && ip >= r.net.0 && ip <= r.net.1)
+        .flat_map(|r| &r.ifaces)
+        .collect();
+    let zone_for = |i: &str| {
+        zones
+            .iter()
+            .find(|z| same(z, i) || set.interfaces_of(z).iter().any(|x| same(x, i)))
+            .cloned()
+    };
     let found: Vec<Option<String>> = ifaces.iter().map(|i| zone_for(i)).collect();
     match found.first() {
         Some(Some(z)) if found.iter().all(|f| f.as_ref() == Some(z)) => Some(z.clone()),
@@ -1045,7 +1456,14 @@ fn zones_of(map: &Map) -> Vec<String> {
 }
 
 /// `report.text` compared with its source, `set` read from `source`.
-pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Target, map: &Map, reading: &Reading) -> Equivalence {
+pub fn compare(
+    source: &DeviceIn,
+    set: &PolicySet,
+    report: &Report,
+    target: Target,
+    map: &Map,
+    reading: &Reading,
+) -> Equivalence {
     let (text_dev, unread) = read_back(&report.text, target, reading);
     let text_set = PolicySet::read(&text_dev);
     let src_box = Box_::of_device(&with_vips(source, set));
@@ -1064,7 +1482,11 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
             Err(why) => not_sampled.push(format!("{}: {why}", r.label())),
         }
     }
-    let tgt_regions: Vec<Region> = in_order(&text_set).into_iter().filter(|r| applies(r)).filter_map(|r| region(r).ok()).collect();
+    let tgt_regions: Vec<Region> = in_order(&text_set)
+        .into_iter()
+        .filter(|r| applies(r))
+        .filter_map(|r| region(r).ok())
+        .collect();
     let all: Vec<&Region> = src_regions.iter().chain(&tgt_regions).collect();
     let zones = zones_of(map);
     let routes = routes_of(&src_box);
@@ -1072,10 +1494,25 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     // Where the source's routes send each atom: a class comes in by the
     // zone its source address routes out of and leaves by its
     // destination's, where the routes say.
-    let zone_of: BTreeMap<u32, Option<String>> = atoms.addrs.iter().map(|(lo, _)| (*lo as u32, zone_by_route(set, &zones, &routes, *lo as u32))).collect();
+    let zone_of: BTreeMap<u32, Option<String>> = atoms
+        .addrs
+        .iter()
+        .map(|(lo, _)| (*lo as u32, zone_by_route(set, &zones, &routes, *lo as u32)))
+        .collect();
     let routed = |c: &Raw| {
         let (a, b, src, dst, _) = c;
-        zone_of.get(src).cloned().flatten().map(|z| same(&z, a)).unwrap_or(true) && zone_of.get(dst).cloned().flatten().map(|z| same(&z, b)).unwrap_or(true)
+        zone_of
+            .get(src)
+            .cloned()
+            .flatten()
+            .map(|z| same(&z, a))
+            .unwrap_or(true)
+            && zone_of
+                .get(dst)
+                .cloned()
+                .flatten()
+                .map(|z| same(&z, b))
+                .unwrap_or(true)
     };
 
     // Classes, rule by rule in turn: the source's, the text's, then what
@@ -1086,8 +1523,36 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
         allow: false,
         from: None,
         to: None,
-        src: Some(atoms.addrs.iter().filter(|(lo, _)| !all.iter().any(|r| r.src.as_ref().map(|v| v.iter().any(|(a, z)| *lo >= *a as u64 && *lo <= *z as u64)).unwrap_or(false))).map(|(lo, hi)| (*lo as u32, *hi as u32)).collect()),
-        dst: Some(atoms.addrs.iter().filter(|(lo, _)| !all.iter().any(|r| r.dst.as_ref().map(|v| v.iter().any(|(a, z)| *lo >= *a as u64 && *lo <= *z as u64)).unwrap_or(false))).map(|(lo, hi)| (*lo as u32, *hi as u32)).collect()),
+        src: Some(
+            atoms
+                .addrs
+                .iter()
+                .filter(|(lo, _)| {
+                    !all.iter().any(|r| {
+                        r.src
+                            .as_ref()
+                            .map(|v| v.iter().any(|(a, z)| *lo >= *a as u64 && *lo <= *z as u64))
+                            .unwrap_or(false)
+                    })
+                })
+                .map(|(lo, hi)| (*lo as u32, *hi as u32))
+                .collect(),
+        ),
+        dst: Some(
+            atoms
+                .addrs
+                .iter()
+                .filter(|(lo, _)| {
+                    !all.iter().any(|r| {
+                        r.dst
+                            .as_ref()
+                            .map(|v| v.iter().any(|(a, z)| *lo >= *a as u64 && *lo <= *z as u64))
+                            .unwrap_or(false)
+                    })
+                })
+                .map(|(lo, hi)| (*lo as u32, *hi as u32))
+                .collect(),
+        ),
         svc: None,
     };
     let src_side = |z: &str| z.to_string();
@@ -1098,12 +1563,21 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     let uturn = set.vendor == Vendor::Asa;
     let mut iters: Vec<(String, Classes)> = Vec::new();
     for r in &src_regions {
-        iters.push((r.label.clone(), Classes::new(r, &zones, uturn, &atoms, &src_side)));
+        iters.push((
+            r.label.clone(),
+            Classes::new(r, &zones, uturn, &atoms, &src_side),
+        ));
     }
     for r in &tgt_regions {
-        iters.push((format!("the text's {}", r.label), Classes::new(r, &zones, uturn, &atoms, &tgt_side)));
+        iters.push((
+            format!("the text's {}", r.label),
+            Classes::new(r, &zones, uturn, &atoms, &tgt_side),
+        ));
     }
-    iters.push((default.label.clone(), Classes::new(&default, &zones, uturn, &atoms, &src_side)));
+    iters.push((
+        default.label.clone(),
+        Classes::new(&default, &zones, uturn, &atoms, &src_side),
+    ));
     let mut seen: HashSet<Raw> = HashSet::new();
     let mut classes: Vec<Raw> = Vec::new();
     'fill: loop {
@@ -1124,7 +1598,10 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
             break;
         }
     }
-    let not_all: Vec<String> = iters.iter_mut().filter_map(|(l, it)| it.take(&routed).map(|_| l.clone())).collect();
+    let not_all: Vec<String> = iters
+        .iter_mut()
+        .filter_map(|(l, it)| it.take(&routed).map(|_| l.clone()))
+        .collect();
     let capped = !not_all.is_empty();
 
     // Each class asked of both.
@@ -1133,8 +1610,12 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     let mut unjudged = Vec::new();
     let (mut equal, mut undetermined) = (0, 0);
     for (a, b, src, dst, svc) in &classes {
-        let from: Vec<String> = std::iter::once(a.clone()).chain(set.interfaces_of(a).into_iter().filter(|i| i != a)).collect();
-        let to: Vec<String> = std::iter::once(b.clone()).chain(set.interfaces_of(b).into_iter().filter(|i| i != b)).collect();
+        let from: Vec<String> = std::iter::once(a.clone())
+            .chain(set.interfaces_of(a).into_iter().filter(|i| i != a))
+            .collect();
+        let to: Vec<String> = std::iter::once(b.clone())
+            .chain(set.interfaces_of(b).into_iter().filter(|i| i != b))
+            .collect();
         let s = if uturn && same(a, b) {
             Decision { verdict: Verdict::Deny, rule: Some("same interface".into()), reason: format!("The flow enters and leaves by {a}; an ASA denies that unless `same-security-traffic permit intra-interface` is set, which was not collected and is taken as not set.") }
         } else {
@@ -1143,24 +1624,54 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
         let t = if target == Target::Asa && same(&mapped(a), &mapped(b)) {
             Decision { verdict: Verdict::Deny, rule: Some("same interface".into()), reason: format!("The flow enters and leaves by {}; an ASA denies that unless `same-security-traffic permit intra-interface` is set, which the text does not set.", mapped(a)) }
         } else {
-            Decision::of(ask(&tgt_box, &text_set, &[mapped(a)], &[mapped(b)], *src, *dst, svc))
+            Decision::of(ask(
+                &tgt_box,
+                &text_set,
+                &[mapped(a)],
+                &[mapped(b)],
+                *src,
+                *dst,
+                svc,
+            ))
         };
-        let flow = FlowClass { from: a.clone(), to: b.clone(), src: Ipv4Addr::from(*src).to_string(), dst: Ipv4Addr::from(*dst).to_string(), protocol: svc.proto, port: port_of(svc) };
+        let flow = FlowClass {
+            from: a.clone(),
+            to: b.clone(),
+            src: Ipv4Addr::from(*src).to_string(),
+            dst: Ipv4Addr::from(*dst).to_string(),
+            protocol: svc.proto,
+            port: port_of(svc),
+        };
         match (s.verdict, t.verdict) {
             (Verdict::Undetermined, _) | (_, Verdict::Undetermined) => {
                 undetermined += 1;
                 if unjudged.len() < 20 {
-                    unjudged.push(Unjudged { flow, source: s, target: t });
+                    unjudged.push(Unjudged {
+                        flow,
+                        source: s,
+                        target: t,
+                    });
                 }
             }
             (x, y) if x == y => equal += 1,
             _ => {
-                let first = src_regions.iter().find(|r| matches(r, a, b, *src, *dst, svc) || from.iter().any(|f| to.iter().any(|g| matches(r, f, g, *src, *dst, svc))));
+                let first = src_regions.iter().find(|r| {
+                    matches(r, a, b, *src, *dst, svc)
+                        || from
+                            .iter()
+                            .any(|f| to.iter().any(|g| matches(r, f, g, *src, *dst, svc)))
+                });
                 let (source_rule, cites) = match first {
                     Some(r) => (Some(r.label.clone()), r.cite.iter().cloned().collect()),
                     None => (None, implicit_cites.clone()),
                 };
-                differences.push(Difference { flow, source: s, target: t, source_rule, cites });
+                differences.push(Difference {
+                    flow,
+                    source: s,
+                    target: t,
+                    source_rule,
+                    cites,
+                });
             }
         }
     }
@@ -1168,7 +1679,11 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
     for d in &differences {
         match by_rule.iter_mut().find(|x| x.rule == d.source_rule) {
             Some(x) => x.flows.push(d.flow.clone()),
-            None => by_rule.push(RuleDifferences { rule: d.source_rule.clone(), flows: vec![d.flow.clone()], cites: d.cites.clone() }),
+            None => by_rule.push(RuleDifferences {
+                rule: d.source_rule.clone(),
+                flows: vec![d.flow.clone()],
+                cites: d.cites.clone(),
+            }),
         }
     }
 
@@ -1188,7 +1703,10 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
         limits.push(format!("The text's {} are read back by Corelens's own reading of the vendor's documented `set` syntax, since no collection command reads them; neither the text nor that reading has met a device.", if target == Target::Srx { "lines" } else { "rule lines" }));
     }
     if map.interfaces.len() < 2 {
-        limits.push("The map names fewer than two zones, so there is no traffic between zones to compare.".into());
+        limits.push(
+            "The map names fewer than two zones, so there is no traffic between zones to compare."
+                .into(),
+        );
     }
 
     Equivalence {
@@ -1216,18 +1734,28 @@ pub fn compare(source: &DeviceIn, set: &PolicySet, report: &Report, target: Targ
 /// Whether a rule matches by application: it matches only the flows of its
 /// applications, so its ports and addresses alone never cover a later rule.
 fn by_app(rule: &Rule) -> bool {
-    rule.concepts.iter().any(|c| matches!(c, Concept::AppId { .. }))
+    rule.concepts
+        .iter()
+        .any(|c| matches!(c, Concept::AppId { .. }))
 }
 
 /// The source's rules that never decide, with the rules that match their
 /// flows first. A rule matching by application is never counted as matching
 /// a flow first.
 pub fn shadowed(set: &PolicySet) -> Vec<Shadow> {
-    let rules: Vec<(&Rule, Region)> = in_order(set).into_iter().filter(|r| applies(r)).filter_map(|r| region(r).ok().map(|g| (r, g))).collect();
+    let rules: Vec<(&Rule, Region)> = in_order(set)
+        .into_iter()
+        .filter(|r| applies(r))
+        .filter_map(|r| region(r).ok().map(|g| (r, g)))
+        .collect();
     let regions: Vec<&Region> = rules.iter().map(|(_, g)| g).collect();
     let atoms = Atoms::of(&regions, &[]);
     let mut zones: Vec<String> = Vec::new();
-    for z in rules.iter().flat_map(|(_, g)| g.from.iter().chain(g.to.iter()).flatten()).chain(set.zones.iter().map(|z| &z.name)) {
+    for z in rules
+        .iter()
+        .flat_map(|(_, g)| g.from.iter().chain(g.to.iter()).flatten())
+        .chain(set.zones.iter().map(|z| &z.name))
+    {
         if !zones.iter().any(|x| same(x, z)) {
             zones.push(z.clone());
         }
@@ -1250,7 +1778,10 @@ pub fn shadowed(set: &PolicySet) -> Vec<Shadow> {
                 break;
             }
             budget -= 1;
-            match rules[..i].iter().position(|(r, e)| !by_app(r) && matches(e, &a, &b, src, dst, &svc)) {
+            match rules[..i]
+                .iter()
+                .position(|(r, e)| !by_app(r) && matches(e, &a, &b, src, dst, &svc))
+            {
                 Some(j) => {
                     if !by.contains(&j) {
                         by.push(j);
@@ -1273,22 +1804,38 @@ pub fn shadowed(set: &PolicySet) -> Vec<Shadow> {
         } else {
             ("redundant", format!("Every flow {} matches is matched first by {}, with the same action: it never decides.", rule.label(), names.join(", ")))
         };
-        let cites = std::iter::once(rule.cite.clone()).chain(by.iter().map(|j| rules[*j].0.cite.clone())).collect();
-        out.push(Shadow { rule: rule.label(), kind: kind.into(), by: names, reason, cites });
+        let cites = std::iter::once(rule.cite.clone())
+            .chain(by.iter().map(|j| rules[*j].0.cite.clone()))
+            .collect();
+        out.push(Shadow {
+            rule: rule.label(),
+            kind: kind.into(),
+            by: names,
+            reason,
+            cites,
+        });
     }
     out
 }
 
 fn host_of(a: &Option<AddrRef>) -> Option<String> {
     match a.as_ref()?.resolved.as_slice() {
-        [Addr::Net { net }] if crate::model::is_host(net) => Some(net.split('/').next().unwrap_or(net).to_string()),
+        [Addr::Net { net }] if crate::model::is_host(net) => {
+            Some(net.split('/').next().unwrap_or(net).to_string())
+        }
         _ => None,
     }
 }
 
 /// Each source NAT rule, and each policy's own NAT, against the text, on
 /// the policy sets.
-fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target, map: &Map) -> Vec<NatCheck> {
+fn nat_checks(
+    set: &PolicySet,
+    report: &Report,
+    text: &PolicySet,
+    target: Target,
+    map: &Map,
+) -> Vec<NatCheck> {
     let listed = |subject: &str| report.not_mapped.iter().find(|n| n.subject == subject);
     let mut out = Vec::new();
     for n in &set.nat {
@@ -1308,9 +1855,18 @@ fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target
                 Target::Asa => ("model_only", format!("Publishes {real} as {mapped}, written as an object static NAT; an ASA's NAT is read from `show nat` on the device, so this is compared in the model only.")),
             },
         };
-        out.push(NatCheck { subject: n.label(), outcome: outcome.into(), detail, cites: n.cites.clone() });
+        out.push(NatCheck {
+            subject: n.label(),
+            outcome: outcome.into(),
+            detail,
+            cites: n.cites.clone(),
+        });
     }
-    for r in set.rules.iter().filter(|r| r.nat != crate::model::RuleNat::None) {
+    for r in set
+        .rules
+        .iter()
+        .filter(|r| r.nat != crate::model::RuleNat::None)
+    {
         let (outcome, detail) = match listed(&r.label()) {
             Some(x) => ("not_carried", x.reason.clone()),
             None if target == Target::Asa => ("model_only", format!("Its NAT to the leaving interface's address is written as a manual NAT rule{}; an ASA's NAT is read from `show nat` on the device, so this is compared in the model only.", if r.enabled { "" } else { ", inactive as its policy is disabled" })),
@@ -1337,7 +1893,12 @@ fn nat_checks(set: &PolicySet, report: &Report, text: &PolicySet, target: Target
                 }
             }
         };
-        out.push(NatCheck { subject: r.label(), outcome: outcome.into(), detail, cites: vec![r.cite.clone()] });
+        out.push(NatCheck {
+            subject: r.label(),
+            outcome: outcome.into(),
+            detail,
+            cites: vec![r.cite.clone()],
+        });
     }
     out
 }
@@ -1349,24 +1910,64 @@ mod tests {
     #[test]
     fn atoms_split_at_every_boundary_and_cover_everything() {
         let bounds: BTreeSet<u64> = [10, 20, 21].into_iter().collect();
-        assert_eq!(atoms_of(&bounds, 100), vec![(0, 9), (10, 19), (20, 20), (21, 100)]);
+        assert_eq!(
+            atoms_of(&bounds, 100),
+            vec![(0, 9), (10, 19), (20, 20), (21, 100)]
+        );
     }
 
     #[test]
     fn a_pan_os_rule_s_set_line_is_its_listing_row_and_its_objects_the_configuration() {
-        assert_eq!(words("set x from [ a b ] to c"), vec!["set", "x", "from", "a, b", "to", "c"]);
+        assert_eq!(
+            words("set x from [ a b ] to c"),
+            vec!["set", "x", "from", "a, b", "to", "c"]
+        );
         let text = "# x\nset address A ip-netmask 192.0.2.0/24\nset service-group G members [ S T ]\nset rulebase security rules R1 from [ trust dmz ] to untrust source A destination any application any service G action allow\nset rulebase security rules R1 disabled yes\nset rulebase security rules R2 from any to any source any destination any application any service any action deny\nset deviceconfig system hostname X\n";
         let (parts, unread, shaped) = panos_parts(text);
-        assert_eq!(parts, vec![("show config running".to_string(), "set address A ip-netmask 192.0.2.0/24\nset service-group G members [ S T ]\n".to_string())]);
-        assert_eq!(unread, vec!["set deviceconfig system hostname X".to_string()]);
-        let rows: Vec<&Row> = shaped.iter().map(|(t, r)| {
-            assert_eq!(t, "fw_policy");
-            r
-        }).collect();
+        assert_eq!(
+            parts,
+            vec![(
+                "show config running".to_string(),
+                "set address A ip-netmask 192.0.2.0/24\nset service-group G members [ S T ]\n"
+                    .to_string()
+            )]
+        );
+        assert_eq!(
+            unread,
+            vec!["set deviceconfig system hostname X".to_string()]
+        );
+        let rows: Vec<&Row> = shaped
+            .iter()
+            .map(|(t, r)| {
+                assert_eq!(t, "fw_policy");
+                r
+            })
+            .collect();
         assert_eq!(rows.len(), 2);
         let r = rows[0];
         let col = |k: &str| r.columns.get(k).map(String::as_str);
-        assert_eq!((col("name"), col("seq"), col("src_zones"), col("dst_zones"), col("src_addr"), col("services"), col("action"), col("enabled")), (Some("R1"), Some("1"), Some("trust, dmz"), Some("untrust"), Some("A"), Some("G"), Some("allow"), Some("no")));
+        assert_eq!(
+            (
+                col("name"),
+                col("seq"),
+                col("src_zones"),
+                col("dst_zones"),
+                col("src_addr"),
+                col("services"),
+                col("action"),
+                col("enabled")
+            ),
+            (
+                Some("R1"),
+                Some("1"),
+                Some("trust, dmz"),
+                Some("untrust"),
+                Some("A"),
+                Some("G"),
+                Some("allow"),
+                Some("no")
+            )
+        );
         assert_eq!(col("_cmd"), Some("show running security-policy"));
         assert_eq!(rows[1].columns.get("enabled"), None);
     }
@@ -1398,25 +1999,102 @@ set system host-name X
         let (parts, unread, rows) = srx_rows(text);
         assert!(parts.is_empty());
         assert_eq!(unread.len(), 2, "{unread:?}");
-        assert!(unread[0] == "set system host-name X" && unread[1].contains("permit-all"), "{unread:?}");
-        let of = |table: &str| rows.iter().filter(|(t, _)| t == table).map(|(_, r)| r).collect::<Vec<_>>();
+        assert!(
+            unread[0] == "set system host-name X" && unread[1].contains("permit-all"),
+            "{unread:?}"
+        );
+        let of = |table: &str| {
+            rows.iter()
+                .filter(|(t, _)| t == table)
+                .map(|(_, r)| r)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(of("fw_zone").len(), 1);
         let objects = of("fw_object");
-        let get = |name: &str, c: &str| objects.iter().find(|r| r.columns.get("name").map(String::as_str) == Some(name)).and_then(|r| r.columns.get(c).cloned());
-        assert_eq!((get("A", "network"), get("A", "mask"), get("H", "host")), (Some("192.0.2.0".into()), Some("24".into()), Some("192.0.2.9".into())));
-        assert_eq!((get("R", "range_start"), get("R", "range_end")), (Some("192.0.2.1".into()), Some("192.0.2.5".into())));
-        assert_eq!((get("S", "kind"), get("S", "member")), (Some("address-group".into()), Some("A, H".into())));
-        assert_eq!((get("T", "protocol"), get("T", "port_op"), get("T", "port_start"), get("T", "port_end")), (Some("tcp".into()), Some("range".into()), Some("8000".into()), Some("8080".into())));
-        assert_eq!((get("I", "protocol"), get("I", "port_op")), (Some("icmp".into()), None));
-        assert_eq!((get("AS", "kind"), get("AS", "member")), (Some("service-group".into()), Some("T".into())));
+        let get = |name: &str, c: &str| {
+            objects
+                .iter()
+                .find(|r| r.columns.get("name").map(String::as_str) == Some(name))
+                .and_then(|r| r.columns.get(c).cloned())
+        };
+        assert_eq!(
+            (get("A", "network"), get("A", "mask"), get("H", "host")),
+            (
+                Some("192.0.2.0".into()),
+                Some("24".into()),
+                Some("192.0.2.9".into())
+            )
+        );
+        assert_eq!(
+            (get("R", "range_start"), get("R", "range_end")),
+            (Some("192.0.2.1".into()), Some("192.0.2.5".into()))
+        );
+        assert_eq!(
+            (get("S", "kind"), get("S", "member")),
+            (Some("address-group".into()), Some("A, H".into()))
+        );
+        assert_eq!(
+            (
+                get("T", "protocol"),
+                get("T", "port_op"),
+                get("T", "port_start"),
+                get("T", "port_end")
+            ),
+            (
+                Some("tcp".into()),
+                Some("range".into()),
+                Some("8000".into()),
+                Some("8080".into())
+            )
+        );
+        assert_eq!(
+            (get("I", "protocol"), get("I", "port_op")),
+            (Some("icmp".into()), None)
+        );
+        assert_eq!(
+            (get("AS", "kind"), get("AS", "member")),
+            (Some("service-group".into()), Some("T".into()))
+        );
         let p = of("fw_policy");
         assert_eq!(p.len(), 1);
         let col = |k: &str| p[0].columns.get(k).map(String::as_str);
-        assert_eq!((col("src_zones"), col("dst_zones"), col("src_addr"), col("dst_addr"), col("services"), col("action"), col("enabled")), (Some("trust"), Some("untrust"), Some("S"), Some("any"), Some("AS"), Some("permit"), Some("no")));
+        assert_eq!(
+            (
+                col("src_zones"),
+                col("dst_zones"),
+                col("src_addr"),
+                col("dst_addr"),
+                col("services"),
+                col("action"),
+                col("enabled")
+            ),
+            (
+                Some("trust"),
+                Some("untrust"),
+                Some("S"),
+                Some("any"),
+                Some("AS"),
+                Some("permit"),
+                Some("no")
+            )
+        );
         let n = of("nat_rule");
         assert_eq!(n.len(), 1);
         let col = |k: &str| n[0].columns.get(k).map(String::as_str);
-        assert_eq!((col("seq"), col("orig_dst"), col("trans_dst"), col("in_zone_if")), (Some("W"), Some("198.51.100.1"), Some("192.0.2.9"), Some("untrust")));
+        assert_eq!(
+            (
+                col("seq"),
+                col("orig_dst"),
+                col("trans_dst"),
+                col("in_zone_if")
+            ),
+            (
+                Some("W"),
+                Some("198.51.100.1"),
+                Some("192.0.2.9"),
+                Some("untrust")
+            )
+        );
     }
 
     #[test]
@@ -1424,14 +2102,40 @@ set system host-name X
         let text = "! a comment\nobject network A\n host 192.0.2.1\n nat (any,outside) static 198.51.100.1\nobject-group service S\n service-object tcp destination eq 443\naccess-list in_access_in extended permit object-group S object A any\naccess-group in_access_in in interface inside\nnat (inside,outside) after-auto source dynamic any interface\n";
         let (parts, unread) = asa_parts(text);
         let cmds: Vec<&str> = parts.iter().map(|(c, _)| c.as_str()).collect();
-        assert_eq!(cmds, vec!["show running-config object network", "show running-config object-group service", "show running-config access-list", "show running-config access-group"]);
+        assert_eq!(
+            cmds,
+            vec![
+                "show running-config object network",
+                "show running-config object-group service",
+                "show running-config access-list",
+                "show running-config access-group"
+            ]
+        );
         assert_eq!(parts[0].1, "object network A\n host 192.0.2.1\n");
         assert_eq!(unread.len(), 2, "{unread:?}");
         let (parts, unread) = fortios_parts("# x\nconfig firewall address\n    edit \"A\"\n    next\nend\nconfig firewall service custom\n    edit \"T\"\n        set tcp-portrange 80 8000-8080:1024-2000\n    next\nend\n");
-        assert_eq!(parts.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), vec!["show firewall address", FORTI_SERVICES]);
+        assert_eq!(
+            parts.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+            vec!["show firewall address", FORTI_SERVICES]
+        );
         assert!(unread.is_empty());
         let rows = forti_services(&parts[1].1, 2).unwrap();
-        let got: Vec<(String, String, String)> = rows.iter().map(|r| (r.columns["protocol"].clone(), r.columns["port_start"].clone(), r.columns["port_end"].clone())).collect();
-        assert_eq!(got, vec![("tcp".into(), "80".into(), "80".into()), ("tcp".into(), "8000".into(), "8080".into())]);
+        let got: Vec<(String, String, String)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.columns["protocol"].clone(),
+                    r.columns["port_start"].clone(),
+                    r.columns["port_end"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("tcp".into(), "80".into(), "80".into()),
+                ("tcp".into(), "8000".into(), "8080".into())
+            ]
+        );
     }
 }

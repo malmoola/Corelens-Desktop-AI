@@ -98,12 +98,18 @@ impl RateLimiter {
         let (max, name) = job.limit();
         let mut starts = self.starts.lock().map_err(|e| e.to_string())?;
         let recent = starts.entry(job).or_default();
-        while recent.front().is_some_and(|t| now.duration_since(*t) >= WINDOW) {
+        while recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= WINDOW)
+        {
             recent.pop_front();
         }
         if recent.len() >= max {
             let oldest = *recent.front().expect("full, so not empty");
-            let wait = WINDOW.saturating_sub(now.duration_since(oldest)).as_secs().max(1);
+            let wait = WINDOW
+                .saturating_sub(now.duration_since(oldest))
+                .as_secs()
+                .max(1);
             return Err(format!(
                 "{name} was started {max} times in the last minute, which is more than a person does. Wait {wait} s and try again."
             ));
@@ -122,15 +128,31 @@ mod tests {
         let limiter = RateLimiter::default();
         let t0 = Instant::now();
         for i in 0..6 {
-            assert!(limiter.allow_at(Job::Crawl, t0 + Duration::from_secs(i)).is_ok(), "start {i}");
+            assert!(
+                limiter
+                    .allow_at(Job::Crawl, t0 + Duration::from_secs(i))
+                    .is_ok(),
+                "start {i}"
+            );
         }
-        let refused = limiter.allow_at(Job::Crawl, t0 + Duration::from_secs(10)).unwrap_err();
-        assert!(refused.contains("A crawl was started 6 times") && refused.contains("Wait 50 s"), "{refused}");
+        let refused = limiter
+            .allow_at(Job::Crawl, t0 + Duration::from_secs(10))
+            .unwrap_err();
+        assert!(
+            refused.contains("A crawl was started 6 times") && refused.contains("Wait 50 s"),
+            "{refused}"
+        );
         // Another kind of job is counted on its own.
-        assert!(limiter.allow_at(Job::Sweep, t0 + Duration::from_secs(10)).is_ok());
+        assert!(limiter
+            .allow_at(Job::Sweep, t0 + Duration::from_secs(10))
+            .is_ok());
         // A minute after the first start, one is free again — and only one.
-        assert!(limiter.allow_at(Job::Crawl, t0 + Duration::from_secs(60)).is_ok());
-        assert!(limiter.allow_at(Job::Crawl, t0 + Duration::from_secs(60)).is_err());
+        assert!(limiter
+            .allow_at(Job::Crawl, t0 + Duration::from_secs(60))
+            .is_ok());
+        assert!(limiter
+            .allow_at(Job::Crawl, t0 + Duration::from_secs(60))
+            .is_err());
     }
 
     /// Every command that sends a saved login to a device is counted, so
@@ -141,21 +163,39 @@ mod tests {
     #[test]
     fn the_commands_that_take_a_saved_login_to_a_device_are_counted() {
         for (file, source, command) in [
-            ("discovery.rs", include_str!("discovery.rs"), "pub async fn read_gateway_arp("),
-            ("diagnose/mod.rs", include_str!("diagnose/mod.rs"), "pub async fn diagnose_start("),
+            (
+                "discovery.rs",
+                include_str!("discovery.rs"),
+                "pub async fn read_gateway_arp(",
+            ),
+            (
+                "diagnose/mod.rs",
+                include_str!("diagnose/mod.rs"),
+                "pub async fn diagnose_start(",
+            ),
         ] {
             let source = crate::source_scan::text(source);
-            let from = source.find(command).unwrap_or_else(|| panic!("{file} has `{command}`"));
+            let from = source
+                .find(command)
+                .unwrap_or_else(|| panic!("{file} has `{command}`"));
             let body = &source[from..];
             let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
-            assert!(body.contains("limiter.allow("), "{file}: `{command}` starts without being counted");
+            assert!(
+                body.contains("limiter.allow("),
+                "{file}: `{command}` starts without being counted"
+            );
         }
         let limiter = RateLimiter::default();
         let t0 = Instant::now();
         for job in [Job::GatewayArp, Job::Diagnose] {
             assert!(limiter.allow_at(job, t0).is_ok());
-            let burst = (0..1000).filter(|_| limiter.allow_at(job, t0).is_err()).count();
-            assert!(burst > 900, "a thousand starts in a moment are refused but for the first few");
+            let burst = (0..1000)
+                .filter(|_| limiter.allow_at(job, t0).is_err())
+                .count();
+            assert!(
+                burst > 900,
+                "a thousand starts in a moment are refused but for the first few"
+            );
         }
     }
 
@@ -167,11 +207,15 @@ mod tests {
             limiter.allow_at(Job::Validation, t0).unwrap();
         }
         for s in 1..30 {
-            assert!(limiter.allow_at(Job::Validation, t0 + Duration::from_secs(s)).is_err());
+            assert!(limiter
+                .allow_at(Job::Validation, t0 + Duration::from_secs(s))
+                .is_err());
         }
         // Refusals did not push the window: at 60 s all ten slots are free.
         for _ in 0..10 {
-            assert!(limiter.allow_at(Job::Validation, t0 + Duration::from_secs(60)).is_ok());
+            assert!(limiter
+                .allow_at(Job::Validation, t0 + Duration::from_secs(60))
+                .is_ok());
         }
     }
 }

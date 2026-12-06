@@ -36,9 +36,18 @@ pub struct Limits {
 
 /// `192.0.2.0/24` → the network and its length.
 pub fn parse_subnet(text: &str) -> Result<(IpAddr, u8), String> {
-    let (addr, len) = text.trim().split_once('/').ok_or_else(|| format!("{} is not a subnet (address/length)", text.trim()))?;
-    let addr: IpAddr = addr.trim().parse().map_err(|_| format!("{} is not an address", addr.trim()))?;
-    let len: u8 = len.trim().parse().map_err(|_| format!("{} is not a prefix length", len.trim()))?;
+    let (addr, len) = text
+        .trim()
+        .split_once('/')
+        .ok_or_else(|| format!("{} is not a subnet (address/length)", text.trim()))?;
+    let addr: IpAddr = addr
+        .trim()
+        .parse()
+        .map_err(|_| format!("{} is not an address", addr.trim()))?;
+    let len: u8 = len
+        .trim()
+        .parse()
+        .map_err(|_| format!("{} is not a prefix length", len.trim()))?;
     if len > if addr.is_ipv4() { 32 } else { 128 } {
         return Err(format!("/{len} is too long for {addr}"));
     }
@@ -48,11 +57,19 @@ pub fn parse_subnet(text: &str) -> Result<(IpAddr, u8), String> {
 fn inside(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
     match (ip, net) {
         (IpAddr::V4(a), IpAddr::V4(n)) => {
-            let mask = if len == 0 { 0 } else { u32::MAX << (32 - len as u32) };
+            let mask = if len == 0 {
+                0
+            } else {
+                u32::MAX << (32 - len as u32)
+            };
             u32::from(a) & mask == u32::from(n) & mask
         }
         (IpAddr::V6(a), IpAddr::V6(n)) => {
-            let mask = if len == 0 { 0 } else { u128::MAX << (128 - len as u32) };
+            let mask = if len == 0 {
+                0
+            } else {
+                u128::MAX << (128 - len as u32)
+            };
             u128::from(a) & mask == u128::from(n) & mask
         }
         _ => false,
@@ -71,8 +88,19 @@ fn is_private(ip: IpAddr) -> bool {
 /// An address worth following: not unspecified, loopback, link-local or multicast.
 fn followable(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(a) => !(a.is_unspecified() || a.is_loopback() || a.is_link_local() || a.is_multicast() || a.is_broadcast()),
-        IpAddr::V6(a) => !(a.is_unspecified() || a.is_loopback() || a.is_multicast() || (a.segments()[0] & 0xffc0) == 0xfe80),
+        IpAddr::V4(a) => {
+            !(a.is_unspecified()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_broadcast())
+        }
+        IpAddr::V6(a) => {
+            !(a.is_unspecified()
+                || a.is_loopback()
+                || a.is_multicast()
+                || (a.segments()[0] & 0xffc0) == 0xfe80)
+        }
     }
 }
 
@@ -95,7 +123,15 @@ pub struct Frontier {
 
 impl Frontier {
     pub fn new(seeds: &[String], limits: Limits) -> Self {
-        let mut f = Frontier { limits, queue: VecDeque::new(), seen: BTreeSet::new(), beyond_hops: BTreeSet::new(), cut_short: false, taken: 0, not_followed: Vec::new() };
+        let mut f = Frontier {
+            limits,
+            queue: VecDeque::new(),
+            seen: BTreeSet::new(),
+            beyond_hops: BTreeSet::new(),
+            cut_short: false,
+            taken: 0,
+            not_followed: Vec::new(),
+        };
         for s in seeds {
             if f.seen.insert(s.trim().to_string()) {
                 f.queue.push_back((s.trim().to_string(), 0));
@@ -109,7 +145,13 @@ impl Frontier {
         if self.limits.max_devices > 0 && self.taken >= self.limits.max_devices {
             while let Some((host, _)) = self.queue.pop_front() {
                 self.cut_short = true;
-                self.not_followed.push((host, format!("the limit of {} devices was reached", self.limits.max_devices)));
+                self.not_followed.push((
+                    host,
+                    format!(
+                        "the limit of {} devices was reached",
+                        self.limits.max_devices
+                    ),
+                ));
             }
             return None;
         }
@@ -171,25 +213,42 @@ impl Frontier {
                 continue;
             }
             self.seen.insert(n.clone());
-            let Ok(ip) = n.parse::<IpAddr>() else { continue };
+            let Ok(ip) = n.parse::<IpAddr>() else {
+                continue;
+            };
             if !followable(ip) {
                 continue;
             }
             let named = self.limits.subnets.iter().any(|net| inside(ip, *net));
             if hop + 1 > self.limits.max_hops {
                 self.beyond_hops.insert(n.clone());
-                self.not_followed.push((n.clone(), format!("more than {} hop(s) from a seed", self.limits.max_hops)));
-            } else if !self.limits.subnets.is_empty() && !named && !(self.limits.follow_anywhere && is_private(ip)) {
+                self.not_followed.push((
+                    n.clone(),
+                    format!("more than {} hop(s) from a seed", self.limits.max_hops),
+                ));
+            } else if !self.limits.subnets.is_empty()
+                && !named
+                && !(self.limits.follow_anywhere && is_private(ip))
+            {
                 // The subnets are a boundary: a neighbour outside them is
                 // listed, never visited. With "Discover everything" on, a
                 // private address is followed wherever it is and the list
                 // only names public ranges the collection may enter.
-                let nets: Vec<String> = self.limits.subnets.iter().map(|(a, l)| format!("{a}/{l}")).collect();
-                self.not_followed.push((n.clone(), format!("outside {}", nets.join(", "))));
+                let nets: Vec<String> = self
+                    .limits
+                    .subnets
+                    .iter()
+                    .map(|(a, l)| format!("{a}/{l}"))
+                    .collect();
+                self.not_followed
+                    .push((n.clone(), format!("outside {}", nets.join(", "))));
             } else if !is_private(ip) && !named {
                 // An edge firewall's default route points at the
                 // provider; the login must not be offered there unasked.
-                self.not_followed.push((n.clone(), "outside the private ranges; a subnet limit naming it would allow it".into()));
+                self.not_followed.push((
+                    n.clone(),
+                    "outside the private ranges; a subnet limit naming it would allow it".into(),
+                ));
             } else {
                 self.queue.push_back((n.clone(), hop + 1));
             }
@@ -205,7 +264,12 @@ impl Frontier {
         // never had the chance to ask.
         let mut next = Vec::new();
         for n in &found.next {
-            match found.classes.get(n).filter(|c| **c != corelens_discover::types::DeviceClass::Unknown).and_then(|c| not_logged_into(&self.limits.login_classes, *c)) {
+            match found
+                .classes
+                .get(n)
+                .filter(|c| **c != corelens_discover::types::DeviceClass::Unknown)
+                .and_then(|c| not_logged_into(&self.limits.login_classes, *c))
+            {
                 Some(why) => {
                     if self.seen.insert(n.clone()) {
                         self.not_followed.push((n.clone(), why));
@@ -217,7 +281,8 @@ impl Frontier {
         self.learn(hop, &found.own, &next);
         for name in &found.unreachable {
             if self.seen.insert(format!("name:{name}")) {
-                self.not_followed.push((name.clone(), "no address to reach it on".into()));
+                self.not_followed
+                    .push((name.clone(), "no address to reach it on".into()));
             }
         }
     }
@@ -226,12 +291,22 @@ impl Frontier {
 /// Whether a neighbour of this kind is logged into under `allowed`
 /// (empty: the infrastructure kinds), and why not when it is not — the
 /// classic crawler's rule, word for word.
-pub fn not_logged_into(allowed: &[corelens_discover::types::DeviceClass], class: corelens_discover::types::DeviceClass) -> Option<String> {
-    let allowed: Vec<corelens_discover::types::DeviceClass> = if allowed.is_empty() { corelens_discover::types::DeviceClass::INFRASTRUCTURE.to_vec() } else { allowed.to_vec() };
+pub fn not_logged_into(
+    allowed: &[corelens_discover::types::DeviceClass],
+    class: corelens_discover::types::DeviceClass,
+) -> Option<String> {
+    let allowed: Vec<corelens_discover::types::DeviceClass> = if allowed.is_empty() {
+        corelens_discover::types::DeviceClass::INFRASTRUCTURE.to_vec()
+    } else {
+        allowed.to_vec()
+    };
     if allowed.contains(&class) {
         None
     } else {
-        Some(format!("{} is not a kind this run logs into", corelens_discover::filter::with_article(class)))
+        Some(format!(
+            "{} is not a kind this run logs into",
+            corelens_discover::filter::with_article(class)
+        ))
     }
 }
 
@@ -283,11 +358,16 @@ pub fn addresses_of_run(run: &DeviceRun) -> (Vec<String>, Vec<String>) {
 }
 
 fn mac_key(m: &str) -> String {
-    m.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_lowercase()
+    m.chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 fn addresses_in(v: &str) -> impl Iterator<Item = &str> {
-    v.split([',', ' ']).map(|a| a.split('/').next().unwrap_or("").trim()).filter(|a| a.parse::<IpAddr>().is_ok())
+    v.split([',', ' '])
+        .map(|a| a.split('/').next().unwrap_or("").trim())
+        .filter(|a| a.parse::<IpAddr>().is_ok())
 }
 
 /// From one device's rows: its own addresses, and where to go next —
@@ -311,38 +391,99 @@ pub fn found_in_rows(rows: &[crate::tables::Normalised]) -> Found {
     let arp: std::collections::BTreeMap<String, String> = rows
         .iter()
         .filter(|n| n.table == "arp")
-        .filter_map(|n| Some((mac_key(n.columns.get("mac")?), addresses_in(n.columns.get("ip")?).next()?.to_string())))
+        .filter_map(|n| {
+            Some((
+                mac_key(n.columns.get("mac")?),
+                addresses_in(n.columns.get("ip")?).next()?.to_string(),
+            ))
+        })
         .filter(|(m, _)| m.len() == 12)
         .collect();
     for n in rows {
         match n.table.as_str() {
-            "ip_address" => own.extend(n.columns.get("ip").into_iter().flat_map(|v| addresses_in(v)).map(str::to_string)),
+            "ip_address" => own.extend(
+                n.columns
+                    .get("ip")
+                    .into_iter()
+                    .flat_map(|v| addresses_in(v))
+                    .map(str::to_string),
+            ),
             "neighbor" => {
-                let mut named: Vec<String> = n.columns.get("rem_mgmt_ip").into_iter().flat_map(|v| addresses_in(v)).map(str::to_string).collect();
+                let mut named: Vec<String> = n
+                    .columns
+                    .get("rem_mgmt_ip")
+                    .into_iter()
+                    .flat_map(|v| addresses_in(v))
+                    .map(str::to_string)
+                    .collect();
                 if named.is_empty() {
-                    named.extend(n.columns.get("rem_chassis_id").and_then(|c| arp.get(&mac_key(c))).cloned());
+                    named.extend(
+                        n.columns
+                            .get("rem_chassis_id")
+                            .and_then(|c| arp.get(&mac_key(c)))
+                            .cloned(),
+                    );
                 }
                 if named.is_empty() {
-                    unreachable.extend(n.columns.get("rem_sysname").map(|x| x.trim().to_string()).filter(|x| !x.is_empty()));
+                    unreachable.extend(
+                        n.columns
+                            .get("rem_sysname")
+                            .map(|x| x.trim().to_string())
+                            .filter(|x| !x.is_empty()),
+                    );
                 }
                 // What the neighbour says it is, from its platform and capabilities.
-                let caps: Vec<String> = n.columns.get("rem_caps").map(|c| c.split([',', ' ', ';']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
-                let class = corelens_discover::classify::classify(n.columns.get("rem_platform").map(String::as_str), &caps, None);
-                let text = |column: &str| n.columns.get(column).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+                let caps: Vec<String> = n
+                    .columns
+                    .get("rem_caps")
+                    .map(|c| {
+                        c.split([',', ' ', ';'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let class = corelens_discover::classify::classify(
+                    n.columns.get("rem_platform").map(String::as_str),
+                    &caps,
+                    None,
+                );
+                let text = |column: &str| {
+                    n.columns
+                        .get(column)
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                };
                 for a in &named {
                     classes.entry(a.clone()).or_insert(class);
-                    said.entry(a.clone()).or_insert_with(|| Said { name: text("rem_sysname"), platform: text("rem_platform") });
+                    said.entry(a.clone()).or_insert_with(|| Said {
+                        name: text("rem_sysname"),
+                        platform: text("rem_platform"),
+                    });
                 }
                 next.extend(named);
             }
-            "route" => next.extend(n.columns.get("next_hop").into_iter().flat_map(|v| addresses_in(v)).map(str::to_string)),
+            "route" => next.extend(
+                n.columns
+                    .get("next_hop")
+                    .into_iter()
+                    .flat_map(|v| addresses_in(v))
+                    .map(str::to_string),
+            ),
             _ => {}
         }
     }
     for a in &own {
         next.remove(a);
     }
-    Found { own: own.into_iter().collect(), next: next.into_iter().collect(), unreachable: unreachable.into_iter().collect(), classes, said }
+    Found {
+        own: own.into_iter().collect(),
+        next: next.into_iter().collect(),
+        unreachable: unreachable.into_iter().collect(),
+        classes,
+        said,
+    }
 }
 
 #[cfg(test)]
@@ -350,7 +491,16 @@ mod tests {
     use super::*;
 
     fn limits(hops: u32, devices: usize, subnet: Option<&str>) -> Limits {
-        Limits { max_hops: hops, max_devices: devices, subnets: subnet.map(|s| parse_subnet(s).unwrap()).into_iter().collect(), login_classes: Vec::new(), follow_anywhere: false }
+        Limits {
+            max_hops: hops,
+            max_devices: devices,
+            subnets: subnet
+                .map(|s| parse_subnet(s).unwrap())
+                .into_iter()
+                .collect(),
+            login_classes: Vec::new(),
+            follow_anywhere: false,
+        }
     }
 
     /// A neighbour of a kind not ticked is listed, not followed.
@@ -361,16 +511,30 @@ mod tests {
         l.login_classes = vec![DeviceClass::Switch];
         let mut f = Frontier::new(&["192.0.2.7".into()], l);
         f.next_device();
-        let mut found = Found { own: vec!["192.0.2.7".into()], next: vec!["192.0.2.8".into(), "192.0.2.9".into(), "192.0.2.10".into()], ..Default::default() };
-        found.classes.insert("192.0.2.8".into(), DeviceClass::Switch);
+        let mut found = Found {
+            own: vec!["192.0.2.7".into()],
+            next: vec!["192.0.2.8".into(), "192.0.2.9".into(), "192.0.2.10".into()],
+            ..Default::default()
+        };
+        found
+            .classes
+            .insert("192.0.2.8".into(), DeviceClass::Switch);
         found.classes.insert("192.0.2.9".into(), DeviceClass::Phone);
         // 192.0.2.10 said nothing of what it is: still tried.
-        found.classes.insert("192.0.2.10".into(), DeviceClass::Unknown);
+        found
+            .classes
+            .insert("192.0.2.10".into(), DeviceClass::Unknown);
         f.learn_found(0, &found);
         assert_eq!(f.next_device(), Some(("192.0.2.8".into(), 1)));
         assert_eq!(f.next_device(), Some(("192.0.2.10".into(), 1)));
         assert_eq!(f.next_device(), None);
-        assert_eq!(f.not_followed, vec![("192.0.2.9".into(), "a phone is not a kind this run logs into".into())]);
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "192.0.2.9".into(),
+                "a phone is not a kind this run logs into".into()
+            )]
+        );
         // No list at all: the infrastructure kinds, so a phone is still left alone and a router is not.
         assert!(not_logged_into(&[], DeviceClass::Phone).is_some());
         assert!(not_logged_into(&[], DeviceClass::Router).is_none());
@@ -383,21 +547,50 @@ mod tests {
     #[test]
     fn a_cumulus_switchs_neighbours_are_queued_by_the_kinds_ticked() {
         use corelens_discover::types::DeviceClass;
-        let lldp = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../corelens-discover/fixtures/cumulus5/lldpcli_show_neighbors_details.txt"));
-        let ifaces = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../corelens-discover/fixtures/cumulus5/nv_show_interface.txt"));
-        let mut rows = crate::tables::normalise_all(&["neighbor".into()], &crate::readers::read("nvue_lldp", lldp).unwrap());
-        rows.extend(crate::tables::normalise_all(&["ip_address".into()], &crate::readers::read("nvue_interfaces", ifaces).unwrap()));
+        let lldp = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../corelens-discover/fixtures/cumulus5/lldpcli_show_neighbors_details.txt"
+        ));
+        let ifaces = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../corelens-discover/fixtures/cumulus5/nv_show_interface.txt"
+        ));
+        let mut rows = crate::tables::normalise_all(
+            &["neighbor".into()],
+            &crate::readers::read("nvue_lldp", lldp).unwrap(),
+        );
+        rows.extend(crate::tables::normalise_all(
+            &["ip_address".into()],
+            &crate::readers::read("nvue_interfaces", ifaces).unwrap(),
+        ));
         let found = found_in_rows(&rows);
-        for (ip, class) in [("198.51.100.4", DeviceClass::Switch), ("198.51.100.23", DeviceClass::Switch), ("198.51.100.13", DeviceClass::Switch), ("10.77.0.7", DeviceClass::WirelessController), ("198.51.100.1", DeviceClass::Firewall)] {
-            assert!(found.next.contains(&ip.to_string()), "{ip} not queued: {:?}", found.next);
+        for (ip, class) in [
+            ("198.51.100.4", DeviceClass::Switch),
+            ("198.51.100.23", DeviceClass::Switch),
+            ("198.51.100.13", DeviceClass::Switch),
+            ("10.77.0.7", DeviceClass::WirelessController),
+            ("198.51.100.1", DeviceClass::Firewall),
+        ] {
+            assert!(
+                found.next.contains(&ip.to_string()),
+                "{ip} not queued: {:?}",
+                found.next
+            );
             assert_eq!(found.classes.get(ip), Some(&class), "{ip}");
         }
-        assert!(!found.next.contains(&"198.51.100.12".to_string()), "itself, heard back on its own cable");
+        assert!(
+            !found.next.contains(&"198.51.100.12".to_string()),
+            "itself, heard back on its own cable"
+        );
         // The fixture's addresses are documentation ranges, which count as
         // public; a real estate's are private. The subnets say they are ours.
         let mut l = limits(2, 20, Some("198.51.100.0/24"));
         l.subnets.push(parse_subnet("10.0.0.0/8").unwrap());
-        l.login_classes = vec![DeviceClass::Switch, DeviceClass::Router, DeviceClass::Firewall];
+        l.login_classes = vec![
+            DeviceClass::Switch,
+            DeviceClass::Router,
+            DeviceClass::Firewall,
+        ];
         let mut f = Frontier::new(&["198.51.100.12".into()], l);
         f.next_device();
         f.learn_found(0, &found);
@@ -405,10 +598,18 @@ mod tests {
         while let Some((a, _)) = f.next_device() {
             queued.push(a);
         }
-        for ip in ["198.51.100.4", "198.51.100.23", "198.51.100.13", "198.51.100.1"] {
+        for ip in [
+            "198.51.100.4",
+            "198.51.100.23",
+            "198.51.100.13",
+            "198.51.100.1",
+        ] {
             assert!(queued.contains(&ip.to_string()), "{ip}: {queued:?}");
         }
-        assert!(!queued.contains(&"10.77.0.7".to_string()), "a controller was not ticked");
+        assert!(
+            !queued.contains(&"10.77.0.7".to_string()),
+            "a controller was not ticked"
+        );
         assert!(f.not_followed.iter().any(|(a, _)| a == "10.77.0.7"));
     }
 
@@ -416,23 +617,45 @@ mod tests {
     fn neighbours_are_followed_one_hop_at_a_time_within_the_limits() {
         let mut f = Frontier::new(&["192.0.2.7".into()], limits(1, 10, Some("192.0.2.0/24")));
         assert_eq!(f.next_device(), Some(("192.0.2.7".into(), 0)));
-        f.learn(0, &["192.0.2.7".into()], &["192.0.2.203".into(), "198.51.100.1".into(), "192.0.2.7".into(), "169.254.1.1".into()]);
+        f.learn(
+            0,
+            &["192.0.2.7".into()],
+            &[
+                "192.0.2.203".into(),
+                "198.51.100.1".into(),
+                "192.0.2.7".into(),
+                "169.254.1.1".into(),
+            ],
+        );
         assert_eq!(f.next_device(), Some(("192.0.2.203".into(), 1)));
         // At hop 1 with a limit of 1, what it names is not followed.
         f.learn(1, &["192.0.2.203".into()], &["192.0.2.50".into()]);
         assert_eq!(f.next_device(), None);
-        assert_eq!(f.not_followed, vec![("198.51.100.1".into(), "outside 192.0.2.0/24".into()), ("192.0.2.50".into(), "more than 1 hop(s) from a seed".into())]);
+        assert_eq!(
+            f.not_followed,
+            vec![
+                ("198.51.100.1".into(), "outside 192.0.2.0/24".into()),
+                ("192.0.2.50".into(), "more than 1 hop(s) from a seed".into())
+            ]
+        );
     }
 
     #[test]
     fn a_device_is_not_collected_again_on_another_of_its_addresses() {
         // A switch names the firewall by its DMZ address; the firewall was
         // already collected on its LAN address and owns both.
-        let mut f = Frontier::new(&["192.0.2.1".into(), "192.0.2.7".into()], limits(3, 10, None));
+        let mut f = Frontier::new(
+            &["192.0.2.1".into(), "192.0.2.7".into()],
+            limits(3, 10, None),
+        );
         f.next_device();
         f.learn(0, &["192.0.2.1".into(), "203.0.113.1".into()], &[]);
         f.next_device();
-        f.learn(0, &["192.0.2.7".into()], &["203.0.113.1".into(), "192.0.2.1".into()]);
+        f.learn(
+            0,
+            &["192.0.2.7".into()],
+            &["203.0.113.1".into(), "192.0.2.1".into()],
+        );
         assert_eq!(f.next_device(), None);
         assert!(f.not_followed.is_empty());
     }
@@ -445,7 +668,13 @@ mod tests {
         f.learn(0, &[], &["192.0.2.2".into(), "192.0.2.3".into()]);
         assert_eq!(f.next_device(), Some(("192.0.2.2".into(), 1)));
         assert_eq!(f.next_device(), None);
-        assert_eq!(f.not_followed, vec![("192.0.2.3".into(), "the limit of 2 devices was reached".into())]);
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "192.0.2.3".into(),
+                "the limit of 2 devices was reached".into()
+            )]
+        );
     }
 
     #[test]
@@ -453,12 +682,25 @@ mod tests {
         assert_eq!(parse_subnet("192.0.2.0/24").unwrap().1, 24);
         assert!(parse_subnet("192.0.2.0").is_err());
         assert!(parse_subnet("192.0.2.0/33").is_err());
-        assert!(inside("192.0.2.200".parse().unwrap(), parse_subnet("192.0.2.0/24").unwrap()));
-        assert!(!inside("192.0.3.1".parse().unwrap(), parse_subnet("192.0.2.0/24").unwrap()));
+        assert!(inside(
+            "192.0.2.200".parse().unwrap(),
+            parse_subnet("192.0.2.0/24").unwrap()
+        ));
+        assert!(!inside(
+            "192.0.3.1".parse().unwrap(),
+            parse_subnet("192.0.2.0/24").unwrap()
+        ));
     }
 
     fn row(table: &str, cols: &[(&str, &str)]) -> crate::tables::Normalised {
-        crate::tables::Normalised { table: table.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default() }
+        crate::tables::Normalised {
+            table: table.into(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: Default::default(),
+        }
     }
 
     /// The lab's shape, invented values: a switch whose LLDP neighbour
@@ -468,14 +710,72 @@ mod tests {
     #[test]
     fn neighbours_without_an_address_are_found_by_arp_and_routers_by_next_hop() {
         let rows = vec![
-            row("ip_address", &[("interface", "Vlan1"), ("ip", "192.0.2.7"), ("prefixlen", "24")]),
-            row("neighbor", &[("local_if", "Gi0/1"), ("rem_sysname", "SW2"), ("rem_mgmt_ip", "192.0.2.112")]),
-            row("neighbor", &[("local_if", "Gi0/9"), ("rem_sysname", "FSW1"), ("rem_chassis_id", "0000.0000.964b")]),
-            row("neighbor", &[("local_if", "Gi0/7"), ("rem_sysname", "PC1"), ("rem_chassis_id", "0000.0000.0bad")]),
-            row("arp", &[("ip", "192.0.2.203"), ("mac", "0000.0000.964b"), ("interface", "Vlan1")]),
-            row("arp", &[("ip", "192.0.2.1"), ("mac", "0000.0000.0fe8"), ("interface", "Vlan1")]),
-            row("route", &[("prefix", "0.0.0.0"), ("mask", "0"), ("proto", "S"), ("next_hop", "192.0.2.1")]),
-            row("route", &[("prefix", "192.0.2.0"), ("mask", "24"), ("proto", "C"), ("interface", "Vlan1")]),
+            row(
+                "ip_address",
+                &[
+                    ("interface", "Vlan1"),
+                    ("ip", "192.0.2.7"),
+                    ("prefixlen", "24"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Gi0/1"),
+                    ("rem_sysname", "SW2"),
+                    ("rem_mgmt_ip", "192.0.2.112"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Gi0/9"),
+                    ("rem_sysname", "FSW1"),
+                    ("rem_chassis_id", "0000.0000.964b"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Gi0/7"),
+                    ("rem_sysname", "PC1"),
+                    ("rem_chassis_id", "0000.0000.0bad"),
+                ],
+            ),
+            row(
+                "arp",
+                &[
+                    ("ip", "192.0.2.203"),
+                    ("mac", "0000.0000.964b"),
+                    ("interface", "Vlan1"),
+                ],
+            ),
+            row(
+                "arp",
+                &[
+                    ("ip", "192.0.2.1"),
+                    ("mac", "0000.0000.0fe8"),
+                    ("interface", "Vlan1"),
+                ],
+            ),
+            row(
+                "route",
+                &[
+                    ("prefix", "0.0.0.0"),
+                    ("mask", "0"),
+                    ("proto", "S"),
+                    ("next_hop", "192.0.2.1"),
+                ],
+            ),
+            row(
+                "route",
+                &[
+                    ("prefix", "192.0.2.0"),
+                    ("mask", "24"),
+                    ("proto", "C"),
+                    ("interface", "Vlan1"),
+                ],
+            ),
         ];
         let (own, next) = addresses_from_rows(&rows);
         assert_eq!(own, vec!["192.0.2.7"]);
@@ -489,14 +789,31 @@ mod tests {
     fn a_public_next_hop_is_not_followed_unless_a_subnet_limit_names_it() {
         let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 10, None));
         f.next_device();
-        f.learn(0, &["192.0.2.1".into()], &["198.51.100.1".into(), "10.0.0.2".into()]);
+        f.learn(
+            0,
+            &["192.0.2.1".into()],
+            &["198.51.100.1".into(), "10.0.0.2".into()],
+        );
         assert_eq!(f.next_device(), Some(("10.0.0.2".into(), 1)));
         assert_eq!(f.next_device(), None);
-        assert_eq!(f.not_followed, vec![("198.51.100.1".into(), "outside the private ranges; a subnet limit naming it would allow it".into())]);
-        let mut f = Frontier::new(&["192.0.2.1".into()], limits(3, 10, Some("198.51.100.0/24")));
+        assert_eq!(
+            f.not_followed,
+            vec![(
+                "198.51.100.1".into(),
+                "outside the private ranges; a subnet limit naming it would allow it".into()
+            )]
+        );
+        let mut f = Frontier::new(
+            &["192.0.2.1".into()],
+            limits(3, 10, Some("198.51.100.0/24")),
+        );
         f.next_device();
         f.learn(0, &[], &["198.51.100.1".into()]);
-        assert_eq!(f.next_device(), Some(("198.51.100.1".into(), 1)), "named by the operator, so followed");
+        assert_eq!(
+            f.next_device(),
+            Some(("198.51.100.1".into(), 1)),
+            "named by the operator, so followed"
+        );
     }
 
     /// The subnets are a boundary: a neighbour outside them, private or
@@ -507,8 +824,21 @@ mod tests {
     fn a_private_neighbour_outside_the_named_subnets_is_not_followed() {
         let mut f = Frontier::new(&["10.1.1.1".into()], limits(3, 10, Some("10.1.1.0/24")));
         f.next_device();
-        f.learn(0, &["10.1.1.1".into()], &["10.1.1.7".into(), "10.200.0.2".into(), "172.20.0.1".into(), "198.51.100.9".into()]);
-        assert_eq!(f.next_device(), Some(("10.1.1.7".into(), 1)), "inside the subnet, followed");
+        f.learn(
+            0,
+            &["10.1.1.1".into()],
+            &[
+                "10.1.1.7".into(),
+                "10.200.0.2".into(),
+                "172.20.0.1".into(),
+                "198.51.100.9".into(),
+            ],
+        );
+        assert_eq!(
+            f.next_device(),
+            Some(("10.1.1.7".into(), 1)),
+            "inside the subnet, followed"
+        );
         assert_eq!(f.next_device(), None);
         assert_eq!(
             f.not_followed,
@@ -529,11 +859,22 @@ mod tests {
         l.follow_anywhere = true;
         let mut f = Frontier::new(&["10.1.1.1".into()], l);
         f.next_device();
-        f.learn(0, &["10.1.1.1".into()], &["10.200.0.2".into(), "172.20.0.1".into(), "198.51.100.9".into()]);
+        f.learn(
+            0,
+            &["10.1.1.1".into()],
+            &[
+                "10.200.0.2".into(),
+                "172.20.0.1".into(),
+                "198.51.100.9".into(),
+            ],
+        );
         assert_eq!(f.next_device(), Some(("10.200.0.2".into(), 1)));
         assert_eq!(f.next_device(), Some(("172.20.0.1".into(), 1)));
         assert_eq!(f.next_device(), None);
-        assert_eq!(f.not_followed, vec![("198.51.100.9".into(), "outside 10.1.1.0/24".into())]);
+        assert_eq!(
+            f.not_followed,
+            vec![("198.51.100.9".into(), "outside 10.1.1.0/24".into())]
+        );
     }
 
     /// What the scan found is queued after the neighbours, at hop 0,
@@ -543,7 +884,10 @@ mod tests {
         let mut f = Frontier::new(&["10.1.1.1".into()], limits(3, 10, None));
         f.next_device();
         f.learn(0, &["10.1.1.1".into()], &["10.1.1.2".into()]);
-        assert_eq!(f.add_scanned(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.9".into()]), 1);
+        assert_eq!(
+            f.add_scanned(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.9".into()]),
+            1
+        );
         assert_eq!(f.next_device(), Some(("10.1.1.2".into(), 1)));
         assert_eq!(f.next_device(), Some(("10.1.1.9".into(), 0)));
         assert_eq!(f.next_device(), None);
@@ -562,16 +906,32 @@ mod tests {
         f.learn(0, &["10.1.1.1".into()], &["10.1.1.2".into()]);
         assert_eq!(f.next_device(), Some(("10.1.1.2".into(), 1)));
         // The distribution switch names two access switches, one hop too far.
-        f.learn(1, &["10.1.1.2".into()], &["10.1.1.11".into(), "10.1.1.12".into()]);
+        f.learn(
+            1,
+            &["10.1.1.2".into()],
+            &["10.1.1.11".into(), "10.1.1.12".into()],
+        );
         assert_eq!(f.next_device(), None);
         assert_eq!(f.not_followed.len(), 2);
         // The scan finds one of them answering, and an address nobody named.
-        assert_eq!(f.add_scanned(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.11".into(), "10.1.1.40".into()]), 2, "the scan passed over an address the hop limit had set aside");
+        assert_eq!(
+            f.add_scanned(&[
+                "10.1.1.1".into(),
+                "10.1.1.2".into(),
+                "10.1.1.11".into(),
+                "10.1.1.40".into()
+            ]),
+            2,
+            "the scan passed over an address the hop limit had set aside"
+        );
         assert_eq!(f.next_device(), Some(("10.1.1.11".into(), 0)));
         assert_eq!(f.next_device(), Some(("10.1.1.40".into(), 0)));
         assert_eq!(f.next_device(), None);
         // Visited, it is no longer listed as not visited; the other still is.
-        assert_eq!(f.not_followed, vec![("10.1.1.12".into(), "more than 1 hop(s) from a seed".into())]);
+        assert_eq!(
+            f.not_followed,
+            vec![("10.1.1.12".into(), "more than 1 hop(s) from a seed".into())]
+        );
         // And found a second time, it is not queued a second time.
         assert_eq!(f.add_scanned(&["10.1.1.11".into()]), 0);
     }
@@ -580,7 +940,10 @@ mod tests {
     /// reached its limit with nothing left to visit does not.
     #[test]
     fn a_run_the_device_limit_cut_short_says_so() {
-        let mut f = Frontier::new(&["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.3".into()], limits(3, 2, None));
+        let mut f = Frontier::new(
+            &["10.1.1.1".into(), "10.1.1.2".into(), "10.1.1.3".into()],
+            limits(3, 2, None),
+        );
         assert_eq!(f.stopped_at_limit(), None);
         f.next_device();
         f.next_device();
@@ -601,11 +964,19 @@ mod tests {
         use corelens_discover::types::DeviceClass;
         let mut f = Frontier::new(&["10.1.1.1".into()], limits(3, 50, None));
         f.next_device();
-        let mut found = Found { own: vec!["10.1.1.1".into()], next: vec!["10.1.1.30".into()], ..Found::default() };
+        let mut found = Found {
+            own: vec!["10.1.1.1".into()],
+            next: vec!["10.1.1.30".into()],
+            ..Found::default()
+        };
         found.classes.insert("10.1.1.30".into(), DeviceClass::Phone);
         f.learn_found(0, &found);
         assert_eq!(f.not_followed.len(), 1);
-        assert_eq!(f.add_scanned(&["10.1.1.30".into()]), 0, "the scan logged in to a kind of device that was not ticked");
+        assert_eq!(
+            f.add_scanned(&["10.1.1.30".into()]),
+            0,
+            "the scan logged in to a kind of device that was not ticked"
+        );
         assert_eq!(f.next_device(), None);
     }
 
@@ -613,8 +984,22 @@ mod tests {
     #[test]
     fn a_neighbour_with_no_address_is_listed_as_not_followed() {
         let rows = vec![
-            row("neighbor", &[("local_if", "Gi0/7"), ("rem_sysname", "PC1"), ("rem_chassis_id", "0000.0000.0bad")]),
-            row("neighbor", &[("local_if", "Gi0/8"), ("rem_sysname", "AP1"), ("rem_mgmt_ip", "10.0.0.23")]),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Gi0/7"),
+                    ("rem_sysname", "PC1"),
+                    ("rem_chassis_id", "0000.0000.0bad"),
+                ],
+            ),
+            row(
+                "neighbor",
+                &[
+                    ("local_if", "Gi0/8"),
+                    ("rem_sysname", "AP1"),
+                    ("rem_mgmt_ip", "10.0.0.23"),
+                ],
+            ),
         ];
         let found = found_in_rows(&rows);
         assert_eq!(found.next, vec!["10.0.0.23"]);
@@ -622,6 +1007,9 @@ mod tests {
         let mut f = Frontier::new(&["10.0.0.1".into()], limits(3, 10, None));
         f.next_device();
         f.learn_found(0, &found);
-        assert_eq!(f.not_followed, vec![("PC1".into(), "no address to reach it on".into())]);
+        assert_eq!(
+            f.not_followed,
+            vec![("PC1".into(), "no address to reach it on".into())]
+        );
     }
 }

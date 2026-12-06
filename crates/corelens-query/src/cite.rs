@@ -75,19 +75,37 @@ pub struct Cite {
 
 /// Why a table holds what it does for one device of one run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "state"
+)]
 pub enum Coverage {
-    Collected { rows: i64 },
+    Collected {
+        rows: i64,
+    },
     /// Asked, answered, and nothing in the answer.
-    RanEmpty { command: String, at: Option<i64>, at_kind: AtKind },
+    RanEmpty {
+        command: String,
+        at: Option<i64>,
+        at_kind: AtKind,
+    },
     /// Asked and not answered: an error or a timeout.
-    Failed { command: String, status: String, error: Option<String> },
+    Failed {
+        command: String,
+        status: String,
+        error: Option<String>,
+    },
     /// Not asked. `status` is the command log's (`skipped`, `refused`,
     /// `unsupported`), or `planSkipped` (the plan left it out, `reason`
     /// says why), `notSent` (planned, and the run ended first),
     /// `notCaptured` (planned, and an import's files hold no reply to it) or
     /// `deviceFailed` (the device was not collected; `reason` is why).
-    NotRun { command: Option<String>, status: String, reason: Option<String> },
+    NotRun {
+        command: Option<String>,
+        status: String,
+        reason: Option<String>,
+    },
     /// No command feeds this table on this device's platform.
     NotPlanned,
 }
@@ -98,9 +116,27 @@ impl Coverage {
     pub fn says(&self) -> String {
         match self {
             Coverage::Collected { rows } => format!("{rows} collected"),
-            Coverage::RanEmpty { command, at, at_kind } => format!("none found by `{command}` at {}", when_of(*at, *at_kind)),
-            Coverage::Failed { command, status, error } => format!("`{command}` failed ({status}){}", error.as_deref().map(|e| format!(": {e}")).unwrap_or_default()),
-            Coverage::NotRun { command, status, reason } => {
+            Coverage::RanEmpty {
+                command,
+                at,
+                at_kind,
+            } => format!("none found by `{command}` at {}", when_of(*at, *at_kind)),
+            Coverage::Failed {
+                command,
+                status,
+                error,
+            } => format!(
+                "`{command}` failed ({status}){}",
+                error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default()
+            ),
+            Coverage::NotRun {
+                command,
+                status,
+                reason,
+            } => {
                 let what = match status.as_str() {
                     "skipped" => "skipped",
                     "refused" => "refused by the read-only allowlist",
@@ -111,8 +147,17 @@ impl Coverage {
                     "deviceFailed" => "the device was not collected",
                     other => other,
                 };
-                let cmd = command.as_deref().map(|c| format!("`{c}` ")).unwrap_or_default();
-                format!("not asked: {cmd}{what}{}", reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default())
+                let cmd = command
+                    .as_deref()
+                    .map(|c| format!("`{c}` "))
+                    .unwrap_or_default();
+                format!(
+                    "not asked: {cmd}{what}{}",
+                    reason
+                        .as_deref()
+                        .map(|r| format!(" ({r})"))
+                        .unwrap_or_default()
+                )
             }
             Coverage::NotPlanned => "not collected: no command collects it on this platform".into(),
         }
@@ -134,7 +179,12 @@ pub fn when(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// A cite's time in words, saying when it is an import's.
@@ -152,7 +202,11 @@ pub fn when_of(at: Option<i64>, kind: AtKind) -> String {
 fn canonical(v: &Value, out: &mut String) {
     match v {
         Value::Object(m) => {
-            let mut keys: Vec<&String> = m.iter().filter(|(_, v)| !v.is_null()).map(|(k, _)| k).collect();
+            let mut keys: Vec<&String> = m
+                .iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, _)| k)
+                .collect();
             keys.sort();
             out.push('{');
             for (i, k) in keys.iter().enumerate() {
@@ -183,12 +237,22 @@ fn canonical(v: &Value, out: &mut String) {
 pub fn h12(v: &Value) -> String {
     let mut text = String::new();
     canonical(v, &mut text);
-    Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A typed row's hash, from its columns (as stored, `None` for NULL) and its extra.
 pub fn row_hash(columns: &[(&str, Option<String>)], extra: &Value) -> String {
-    let cols: serde_json::Map<String, Value> = columns.iter().filter_map(|(c, v)| v.as_ref().map(|v| ((*c).to_string(), Value::String(v.clone())))).collect();
+    let cols: serde_json::Map<String, Value> = columns
+        .iter()
+        .filter_map(|(c, v)| {
+            v.as_ref()
+                .map(|v| ((*c).to_string(), Value::String(v.clone())))
+        })
+        .collect();
     h12(&serde_json::json!({ "columns": cols, "extra": extra }))
 }
 
@@ -204,8 +268,18 @@ pub fn hash_of(r: &corelens_topology::Row) -> String {
     if let Some(h) = r.extra.get(HASH).and_then(Value::as_str) {
         return h.to_string();
     }
-    let columns: Vec<(&str, Option<String>)> = r.columns.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.as_str(), Some(v.clone()))).collect();
-    let extra: serde_json::Map<String, Value> = r.extra.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let columns: Vec<(&str, Option<String>)> = r
+        .columns
+        .iter()
+        .filter(|(k, _)| !k.starts_with('_'))
+        .map(|(k, v)| (k.as_str(), Some(v.clone())))
+        .collect();
+    let extra: serde_json::Map<String, Value> = r
+        .extra
+        .iter()
+        .filter(|(k, _)| !k.starts_with('_'))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     row_hash(&columns, &Value::Object(extra))
 }
 
@@ -222,11 +296,46 @@ mod tests {
     #[test]
     fn each_coverage_state_reads_in_its_own_words() {
         assert_eq!(Coverage::Collected { rows: 3 }.says(), "3 collected");
-        assert_eq!(Coverage::RanEmpty { command: "show ip arp".into(), at: Some(0), at_kind: AtKind::Reply }.says(), "none found by `show ip arp` at 1970-01-01 00:00:00 UTC");
-        assert_eq!(Coverage::RanEmpty { command: "show ip arp".into(), at: Some(0), at_kind: AtKind::Import }.says(), "none found by `show ip arp` at imported 1970-01-01 00:00:00 UTC");
-        assert_eq!(Coverage::Failed { command: "show lldp neighbors".into(), status: "timeout".into(), error: None }.says(), "`show lldp neighbors` failed (timeout)");
-        assert_eq!(Coverage::NotRun { command: Some("show vlan".into()), status: "refused".into(), reason: None }.says(), "not asked: `show vlan` refused by the read-only allowlist");
-        assert_eq!(Coverage::NotPlanned.says(), "not collected: no command collects it on this platform");
+        assert_eq!(
+            Coverage::RanEmpty {
+                command: "show ip arp".into(),
+                at: Some(0),
+                at_kind: AtKind::Reply
+            }
+            .says(),
+            "none found by `show ip arp` at 1970-01-01 00:00:00 UTC"
+        );
+        assert_eq!(
+            Coverage::RanEmpty {
+                command: "show ip arp".into(),
+                at: Some(0),
+                at_kind: AtKind::Import
+            }
+            .says(),
+            "none found by `show ip arp` at imported 1970-01-01 00:00:00 UTC"
+        );
+        assert_eq!(
+            Coverage::Failed {
+                command: "show lldp neighbors".into(),
+                status: "timeout".into(),
+                error: None
+            }
+            .says(),
+            "`show lldp neighbors` failed (timeout)"
+        );
+        assert_eq!(
+            Coverage::NotRun {
+                command: Some("show vlan".into()),
+                status: "refused".into(),
+                reason: None
+            }
+            .says(),
+            "not asked: `show vlan` refused by the read-only allowlist"
+        );
+        assert_eq!(
+            Coverage::NotPlanned.says(),
+            "not collected: no command collects it on this platform"
+        );
     }
 
     #[test]
@@ -247,16 +356,48 @@ mod tests {
             serde_json::to_string(&cite).unwrap(),
             r#"{"run":"col-1","runSource":"live","device":"dev-a","table":"arp","command":"show ip arp","seq":3,"at":1767225600000,"atKind":"reply","handle":"ev:col-1/dev-a/3/arp/0123456789ab"}"#
         );
-        let bare = Cite { run_source: "import".into(), command: None, seq: None, at: None, at_kind: AtKind::Import, handle: "ev:col-1/dev-a/0/arp/0123456789ab".into(), ..cite };
+        let bare = Cite {
+            run_source: "import".into(),
+            command: None,
+            seq: None,
+            at: None,
+            at_kind: AtKind::Import,
+            handle: "ev:col-1/dev-a/0/arp/0123456789ab".into(),
+            ..cite
+        };
         assert_eq!(
             serde_json::to_string(&bare).unwrap(),
             r#"{"run":"col-1","runSource":"import","device":"dev-a","table":"arp","command":null,"seq":null,"at":null,"atKind":"import","handle":"ev:col-1/dev-a/0/arp/0123456789ab"}"#
         );
         let cases = [
-            (Coverage::Collected { rows: 3 }, r#"{"state":"collected","rows":3}"#),
-            (Coverage::RanEmpty { command: "show ip arp".into(), at: Some(5), at_kind: AtKind::Import }, r#"{"state":"ranEmpty","command":"show ip arp","at":5,"atKind":"import"}"#),
-            (Coverage::Failed { command: "show vlan".into(), status: "timeout".into(), error: None }, r#"{"state":"failed","command":"show vlan","status":"timeout","error":null}"#),
-            (Coverage::NotRun { command: None, status: "deviceFailed".into(), reason: Some("auth".into()) }, r#"{"state":"notRun","command":null,"status":"deviceFailed","reason":"auth"}"#),
+            (
+                Coverage::Collected { rows: 3 },
+                r#"{"state":"collected","rows":3}"#,
+            ),
+            (
+                Coverage::RanEmpty {
+                    command: "show ip arp".into(),
+                    at: Some(5),
+                    at_kind: AtKind::Import,
+                },
+                r#"{"state":"ranEmpty","command":"show ip arp","at":5,"atKind":"import"}"#,
+            ),
+            (
+                Coverage::Failed {
+                    command: "show vlan".into(),
+                    status: "timeout".into(),
+                    error: None,
+                },
+                r#"{"state":"failed","command":"show vlan","status":"timeout","error":null}"#,
+            ),
+            (
+                Coverage::NotRun {
+                    command: None,
+                    status: "deviceFailed".into(),
+                    reason: Some("auth".into()),
+                },
+                r#"{"state":"notRun","command":null,"status":"deviceFailed","reason":"auth"}"#,
+            ),
             (Coverage::NotPlanned, r#"{"state":"notPlanned"}"#),
         ];
         for (c, want) in cases {
@@ -266,8 +407,14 @@ mod tests {
 
     #[test]
     fn a_handle_names_its_row_by_what_it_says() {
-        assert_eq!(row_handle("col-1", "dev-a", Some(3), "arp", "0123456789ab"), "ev:col-1/dev-a/3/arp/0123456789ab");
-        assert_eq!(row_handle("col-1", "dev-a", None, "arp", "0123456789ab"), "ev:col-1/dev-a/0/arp/0123456789ab");
+        assert_eq!(
+            row_handle("col-1", "dev-a", Some(3), "arp", "0123456789ab"),
+            "ev:col-1/dev-a/3/arp/0123456789ab"
+        );
+        assert_eq!(
+            row_handle("col-1", "dev-a", None, "arp", "0123456789ab"),
+            "ev:col-1/dev-a/0/arp/0123456789ab"
+        );
         assert_eq!(when(1_767_225_600_000), "2026-01-01 00:00:00 UTC");
     }
 }

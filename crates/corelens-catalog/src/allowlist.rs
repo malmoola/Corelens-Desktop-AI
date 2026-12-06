@@ -73,14 +73,75 @@ const LITERALS: &[&str] = &[
 ];
 
 const FORBIDDEN: &[&str] = &[
-    "config", "configure", "conf", "write", "wr", "commit", "reload", "reboot", "factoryreset", "factory-reset", "delete", "del", "clear",
-    "erase", "copy", "set", "request", "install", "format", "no", "debug", "undebug", "shutdown", "halt", "rm", "sudo", "su", "kill",
-    "system-view", "edit", "load", "rollback", "restore", "upgrade", "run", "do", "vsh",
+    "config",
+    "configure",
+    "conf",
+    "write",
+    "wr",
+    "commit",
+    "reload",
+    "reboot",
+    "factoryreset",
+    "factory-reset",
+    "delete",
+    "del",
+    "clear",
+    "erase",
+    "copy",
+    "set",
+    "request",
+    "install",
+    "format",
+    "no",
+    "debug",
+    "undebug",
+    "shutdown",
+    "halt",
+    "rm",
+    "sudo",
+    "su",
+    "kill",
+    "system-view",
+    "edit",
+    "load",
+    "rollback",
+    "restore",
+    "upgrade",
+    "run",
+    "do",
+    "vsh",
 ];
 
 /// A literal is a prefix, so its command's words are checked too —
 /// `ip link` must not let `ip link set …` through.
-const WRITE_WORDS: &[&str] = &["add", "del", "delete", "set", "change", "replace", "flush", "append", "prepend", "exec", "save", "restore", "update", "configure", "unconfigure", "pause", "resume", "restart", "reset", "shutdown", "destroy", "remove", "start", "stop", "create", "migrate"];
+const WRITE_WORDS: &[&str] = &[
+    "add",
+    "del",
+    "delete",
+    "set",
+    "change",
+    "replace",
+    "flush",
+    "append",
+    "prepend",
+    "exec",
+    "save",
+    "restore",
+    "update",
+    "configure",
+    "unconfigure",
+    "pause",
+    "resume",
+    "restart",
+    "reset",
+    "shutdown",
+    "destroy",
+    "remove",
+    "start",
+    "stop",
+    "create",
+    "migrate",
+];
 
 /// Shell operators — a second command, a background one, a
 /// substitution or a redirection. `|` is a pipe and is checked apart.
@@ -90,9 +151,39 @@ const SHELL: &[&str] = &["&&", "||", "&", "`", "$(", ">", "<"];
 /// shell's `find`, `sort` and `uniq` that write or run something refused
 /// apart, in [`pipe_writes`].
 const FILTERS: &[&str] = &[
-    "include", "inc", "i", "exclude", "exc", "e", "begin", "b", "section", "sec", "count", "c", "json", "json-pretty", "xml", "display",
-    "no-more", "match", "except", "find", "last", "grep", "head", "tail", "ConvertTo-Json", "format-json", "utility", "trim", "refresh",
-    "sort", "uniq", "wc", "nomore",
+    "include",
+    "inc",
+    "i",
+    "exclude",
+    "exc",
+    "e",
+    "begin",
+    "b",
+    "section",
+    "sec",
+    "count",
+    "c",
+    "json",
+    "json-pretty",
+    "xml",
+    "display",
+    "no-more",
+    "match",
+    "except",
+    "find",
+    "last",
+    "grep",
+    "head",
+    "tail",
+    "ConvertTo-Json",
+    "format-json",
+    "utility",
+    "trim",
+    "refresh",
+    "sort",
+    "uniq",
+    "wc",
+    "nomore",
 ];
 
 fn verb() -> &'static Regex {
@@ -101,7 +192,9 @@ fn verb() -> &'static Regex {
 }
 
 /// `find`'s actions that delete, run a program or write a file.
-const FIND_WRITES: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"];
+const FIND_WRITES: &[&str] = &[
+    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+];
 
 /// Whether a pipe stage into `find`, `sort` or `uniq` would write a file or run
 /// a program: `find`'s actions, `sort -o FILE` (alone or among other short
@@ -111,9 +204,13 @@ fn pipe_writes(target: &str, args: &[&str]) -> bool {
     match target {
         "find" => args.iter().any(|a| FIND_WRITES.contains(a)),
         "sort" => args.iter().any(|a| {
-            a.starts_with("--output") || a.starts_with("--compress-program") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+            a.starts_with("--output")
+                || a.starts_with("--compress-program")
+                || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
         }),
-        "uniq" => args.iter().any(|a| !a.starts_with('-') && !a.chars().all(|c| c.is_ascii_digit())),
+        "uniq" => args
+            .iter()
+            .any(|a| !a.starts_with('-') && !a.chars().all(|c| c.is_ascii_digit())),
         _ => false,
     }
 }
@@ -158,13 +255,20 @@ pub fn verdict(command: &str) -> Verdict {
     if !literal && !verb().is_match(trimmed) {
         return Verdict::Refused("first word is not a read verb".into());
     }
-    let first = trimmed.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let first = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let first = first.strip_prefix('/').unwrap_or(&first);
     if FORBIDDEN.contains(&first) && !literal {
         return Verdict::Refused(format!("forbidden verb \"{first}\""));
     }
     if literal {
-        if let Some(w) = trimmed.split_whitespace().find(|w| WRITE_WORDS.contains(&w.to_ascii_lowercase().as_str())) {
+        if let Some(w) = trimmed
+            .split_whitespace()
+            .find(|w| WRITE_WORDS.contains(&w.to_ascii_lowercase().as_str()))
+        {
             return Verdict::Refused(format!("\"{}\" changes the device", w.to_ascii_lowercase()));
         }
     }
@@ -174,14 +278,23 @@ pub fn verdict(command: &str) -> Verdict {
             return Verdict::Refused("carries a \"[\"".into());
         }
         let words: Vec<&str> = trimmed.split_whitespace().collect();
-        let print = words.iter().position(|w| *w == "print").unwrap_or(words.len());
-        let menu = words[..print].iter().flat_map(|w| w.split('/')).map(str::to_ascii_lowercase);
+        let print = words
+            .iter()
+            .position(|w| *w == "print")
+            .unwrap_or(words.len());
+        let menu = words[..print]
+            .iter()
+            .flat_map(|w| w.split('/'))
+            .map(str::to_ascii_lowercase);
         for w in menu {
             if WRITE_WORDS.contains(&w.as_str()) || FORBIDDEN.contains(&w.as_str()) {
                 return Verdict::Refused(format!("\"{w}\" changes the device"));
             }
         }
-        if words[print..].iter().any(|w| w.to_ascii_lowercase().starts_with("file=")) {
+        if words[print..]
+            .iter()
+            .any(|w| w.to_ascii_lowercase().starts_with("file="))
+        {
             return Verdict::Refused("\"file=\" writes a file on the device".into());
         }
     }
@@ -196,7 +309,9 @@ pub fn verdict(command: &str) -> Verdict {
             return Verdict::Refused(format!("pipe target \"{target}\" is not a filter"));
         }
         if pipe_writes(target, &stage.collect::<Vec<_>>()) {
-            return Verdict::Refused(format!("pipe into \"{target}\" writes a file or runs a command"));
+            return Verdict::Refused(format!(
+                "pipe into \"{target}\" writes a file or runs a command"
+            ));
         }
     }
     Verdict::Ok
@@ -212,8 +327,14 @@ mod tests {
         assert!(verdict("get system status").is_ok());
         assert!(verdict("display current-configuration").is_ok());
         assert!(verdict("/ip route print").is_ok());
-        assert_eq!(verdict("configure terminal").reason(), "first word is not a read verb");
-        assert_eq!(verdict("write memory").reason(), "first word is not a read verb");
+        assert_eq!(
+            verdict("configure terminal").reason(),
+            "first word is not a read verb"
+        );
+        assert_eq!(
+            verdict("write memory").reason(),
+            "first word is not a read verb"
+        );
         assert_eq!(verdict("reload").reason(), "first word is not a read verb");
     }
 
@@ -226,7 +347,14 @@ mod tests {
 
     #[test]
     fn a_semicolon_is_refused_whatever_follows_it() {
-        for command in ["show version ; reload", "show version ; configure terminal", "show clock; show version", "show clock;show version", "ip -j addr; ip -j route", ";"] {
+        for command in [
+            "show version ; reload",
+            "show version ; configure terminal",
+            "show clock; show version",
+            "show clock;show version",
+            "ip -j addr; ip -j route",
+            ";",
+        ] {
             assert_eq!(verdict(command).reason(), "carries a \";\"", "{command:?}");
         }
     }
@@ -237,7 +365,10 @@ mod tests {
             assert!(!verdict(command).is_ok(), "{command:?}");
         }
         for word in ["run", "do", "vsh"] {
-            assert_eq!(verdict(&format!("/{word} print")).reason(), format!("forbidden verb \"{word}\""));
+            assert_eq!(
+                verdict(&format!("/{word} print")).reason(),
+                format!("forbidden verb \"{word}\"")
+            );
         }
         assert!(verdict("show run | include ^hostname").is_ok());
     }
@@ -246,14 +377,26 @@ mod tests {
     fn a_pipe_may_only_filter() {
         assert!(verdict("show run | include ^ip route |^router ").is_ok());
         assert!(verdict("show version | json").is_ok());
-        assert_eq!(verdict("show run | redirect flash:x").reason(), "pipe target \"redirect\" is not a filter");
-        assert_eq!(verdict("show run | tee bootflash:x").reason(), "pipe target \"tee\" is not a filter");
-        assert_eq!(verdict("show configuration | save /var/tmp/x").reason(), "pipe target \"save\" is not a filter");
+        assert_eq!(
+            verdict("show run | redirect flash:x").reason(),
+            "pipe target \"redirect\" is not a filter"
+        );
+        assert_eq!(
+            verdict("show run | tee bootflash:x").reason(),
+            "pipe target \"tee\" is not a filter"
+        );
+        assert_eq!(
+            verdict("show configuration | save /var/tmp/x").reason(),
+            "pipe target \"save\" is not a filter"
+        );
     }
 
     #[test]
     fn a_newline_never_passes() {
-        assert_eq!(verdict("show version\nreload").reason(), "carries a newline");
+        assert_eq!(
+            verdict("show version\nreload").reason(),
+            "carries a newline"
+        );
     }
 
     #[test]
@@ -261,19 +404,33 @@ mod tests {
         assert!(verdict("execute switch-controller get-conn-status").is_ok());
         assert!(verdict("packet-tracer input inside tcp 192.0.2.2 1024 192.0.2.1 443").is_ok());
         assert!(verdict("ip -j addr").is_ok());
-        assert_eq!(verdict("execute reboot").reason(), "first word is not a read verb");
-        assert_eq!(verdict("execute factoryreset").reason(), "first word is not a read verb");
+        assert_eq!(
+            verdict("execute reboot").reason(),
+            "first word is not a read verb"
+        );
+        assert_eq!(
+            verdict("execute factoryreset").reason(),
+            "first word is not a read verb"
+        );
     }
 
     /// The fixture shared with the JavaScript and Python implementations.
     #[test]
     fn the_shared_cases_agree() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/catalog/allowlist-cases.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/catalog/allowlist-cases.json"
+        );
         let text = std::fs::read_to_string(path).expect("allowlist-cases.json beside the catalogs");
         let cases: Vec<(String, String)> = serde_json::from_str::<Vec<serde_json::Value>>(&text)
             .expect("a JSON list")
             .into_iter()
-            .map(|c| (c["command"].as_str().unwrap().to_string(), c["verdict"].as_str().unwrap().to_string()))
+            .map(|c| {
+                (
+                    c["command"].as_str().unwrap().to_string(),
+                    c["verdict"].as_str().unwrap().to_string(),
+                )
+            })
             .collect();
         assert!(cases.len() >= 20, "the fixture has {} cases", cases.len());
         for (command, expected) in cases {

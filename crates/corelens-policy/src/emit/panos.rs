@@ -24,7 +24,10 @@
 
 use std::collections::BTreeSet;
 
-use super::{any_is_v4, any_v4_assumption, gaps, header, map_side, renamed, Assumption, Book, Def, Map, Member, Report};
+use super::{
+    any_is_v4, any_v4_assumption, gaps, header, map_side, renamed, Assumption, Book, Def, Map,
+    Member, Report,
+};
 use crate::model::{Action, Addr, AddrRef, Concept, PolicySet, Rule, Svc, Vendor};
 use crate::report::{not_mapped, Target};
 
@@ -44,8 +47,17 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     let mut any_v4 = Vec::new();
 
     // An ASA global list applies after the interface lists.
-    let global = |r: &Rule| r.concepts.iter().any(|c| matches!(c, Concept::GlobalPolicy { .. }));
-    let ordered: Vec<&Rule> = set.rules.iter().filter(|r| !global(r)).chain(set.rules.iter().filter(|r| global(r))).collect();
+    let global = |r: &Rule| {
+        r.concepts
+            .iter()
+            .any(|c| matches!(c, Concept::GlobalPolicy { .. }))
+    };
+    let ordered: Vec<&Rule> = set
+        .rules
+        .iter()
+        .filter(|r| !global(r))
+        .chain(set.rules.iter().filter(|r| global(r)))
+        .collect();
 
     let mut rules: Vec<String> = Vec::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
@@ -87,14 +99,30 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         let src = any(src, &rule.src);
         let dst = book.addresses(set, &rule.dst, &format!("{label}-dst"));
         let dst = any(dst, &rule.dst);
-        let service = book.services(set, &rule.services, &format!("{label}-svc")).unwrap_or_else(|| "any".into());
-        let name = unique(&mut names, &mut book, rule.name.clone().unwrap_or_else(|| label.replace(" line ", "-")));
-        let action = if rule.action == Action::Allow { "allow" } else { "deny" };
+        let service = book
+            .services(set, &rule.services, &format!("{label}-svc"))
+            .unwrap_or_else(|| "any".into());
+        let name = unique(
+            &mut names,
+            &mut book,
+            rule.name
+                .clone()
+                .unwrap_or_else(|| label.replace(" line ", "-")),
+        );
+        let action = if rule.action == Action::Allow {
+            "allow"
+        } else {
+            "deny"
+        };
         rules.push(format!("set rulebase security rules {name} from {} to {} source {src} destination {dst} application any service {service} action {action}\n", list(&from), list(&to)));
         if !rule.enabled {
             rules.push(format!("set rulebase security rules {name} disabled yes\n"));
         }
-        if rule.log.as_deref().is_some_and(|l| l != "none" && l != "disable") {
+        if rule
+            .log
+            .as_deref()
+            .is_some_and(|l| l != "none" && l != "disable")
+        {
             logged.push(rule.cite.clone());
         }
     }
@@ -135,11 +163,27 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     for name in &order {
         match book.defs.get(name).cloned() {
             Some(Def::AddrGroup(ms)) => {
-                let named = ms.iter().map(|m| Member::Name(match m { Member::Name(n) => n.clone(), Member::Lit(a) => book.lit_addr(a) })).collect();
+                let named = ms
+                    .iter()
+                    .map(|m| {
+                        Member::Name(match m {
+                            Member::Name(n) => n.clone(),
+                            Member::Lit(a) => book.lit_addr(a),
+                        })
+                    })
+                    .collect();
                 book.defs.insert(name.clone(), Def::AddrGroup(named));
             }
             Some(Def::SvcGroup(ms)) => {
-                let named = ms.iter().map(|m| Member::Name(match m { Member::Name(n) => n.clone(), Member::Lit(s) => book.lit_svc(s) })).collect();
+                let named = ms
+                    .iter()
+                    .map(|m| {
+                        Member::Name(match m {
+                            Member::Name(n) => n.clone(),
+                            Member::Lit(s) => book.lit_svc(s),
+                        })
+                    })
+                    .collect();
                 book.defs.insert(name.clone(), Def::SvcGroup(named));
             }
             _ => {}
@@ -183,30 +227,55 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         assumptions.push(Assumption { text: "The source rule does not say which zone traffic leaves by (an ASA list bound inbound), so its rule has `to any`.".into(), cites: to_any });
     }
     if !any_v4.is_empty() {
-        assumptions.push(any_v4_assumption(set, &format!("the address {ANY_V4} (0.0.0.0/0)"), "PAN-OS", any_v4));
+        assumptions.push(any_v4_assumption(
+            set,
+            &format!("the address {ANY_V4} (0.0.0.0/0)"),
+            "PAN-OS",
+            any_v4,
+        ));
     }
     if !logged.is_empty() {
         assumptions.push(Assumption { text: "Logging is left at PAN-OS's default, a log at the end of each session a rule matches; the source's log settings are not carried.".into(), cites: logged });
     }
-    if set.vendor == Vendor::Asa && set.nat.iter().any(|n| matches!(n.kind, crate::model::NatKind::Static)) {
-        let cites = set.nat.iter().filter(|n| matches!(n.kind, crate::model::NatKind::Static)).flat_map(|n| n.cites.clone()).collect();
+    if set.vendor == Vendor::Asa
+        && set
+            .nat
+            .iter()
+            .any(|n| matches!(n.kind, crate::model::NatKind::Static))
+    {
+        let cites = set
+            .nat
+            .iter()
+            .filter(|n| matches!(n.kind, crate::model::NatKind::Static))
+            .flat_map(|n| n.cites.clone())
+            .collect();
         assumptions.push(Assumption {
             text: "The rules name the real addresses of hosts the ASA publishes by static NAT, as the ASA's lists do. On PAN-OS a rule for translated traffic names the public address and the zone after NAT; where the NAT is written by hand, those rules are to be rewritten with it.".into(),
             cites,
         });
     }
     assumptions.extend(renamed(&book));
-    Report { text, not_mapped: not, assumptions }
+    Report {
+        text,
+        not_mapped: not,
+        assumptions,
+    }
 }
 
 /// A rule name the rulebase has not used, as PAN-OS accepts it.
 fn unique(names: &mut BTreeSet<String>, book: &mut Book, want: String) -> String {
-    let base: String = super::clean(Target::Panos, &want).chars().take(63).collect();
+    let base: String = super::clean(Target::Panos, &want)
+        .chars()
+        .take(63)
+        .collect();
     let mut name = base.clone();
     let mut n = 2;
     while names.contains(&name) {
         let suffix = format!("-{n}");
-        name = format!("{}{suffix}", base.chars().take(63 - suffix.len()).collect::<String>());
+        name = format!(
+            "{}{suffix}",
+            base.chars().take(63 - suffix.len()).collect::<String>()
+        );
         n += 1;
     }
     names.insert(name.clone());
@@ -235,7 +304,16 @@ fn ports(p: Option<(u16, u16)>) -> String {
 
 fn definition(book: &Book, name: &str) -> String {
     fn names<T>(ms: &[Member<T>]) -> String {
-        let n: Vec<&str> = ms.iter().filter_map(|m| if let Member::Name(n) = m { Some(n.as_str()) } else { None }).collect();
+        let n: Vec<&str> = ms
+            .iter()
+            .filter_map(|m| {
+                if let Member::Name(n) = m {
+                    Some(n.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
         format!("[ {} ]", n.join(" "))
     }
     match &book.defs[name] {
@@ -244,7 +322,11 @@ fn definition(book: &Book, name: &str) -> String {
         Def::Addr(Addr::Fqdn { name: f }) => format!("set address {name} fqdn {f}\n"),
         Def::Addr(_) => String::new(),
         Def::AddrGroup(ms) => format!("set address-group {name} static {}\n", names(ms)),
-        Def::Svc(Svc::Proto { proto, ports: p }) if *proto == 6 || *proto == 17 => format!("set service {name} protocol {} port {}\n", if *proto == 6 { "tcp" } else { "udp" }, ports(*p)),
+        Def::Svc(Svc::Proto { proto, ports: p }) if *proto == 6 || *proto == 17 => format!(
+            "set service {name} protocol {} port {}\n",
+            if *proto == 6 { "tcp" } else { "udp" },
+            ports(*p)
+        ),
         Def::Svc(_) => String::new(),
         Def::SvcGroup(ms) => format!("set service-group {name} members {}\n", names(ms)),
     }

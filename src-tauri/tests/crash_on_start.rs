@@ -19,7 +19,11 @@ fn a_database_that_will_not_open_leaves_a_report_and_a_failed_exit() {
     let data = data_dir(home.path());
     std::fs::create_dir_all(&data).unwrap();
     // Not a database: opening it fails before any window is made.
-    std::fs::write(data.join("corelens.db"), "this file is not a database ".repeat(200)).unwrap();
+    std::fs::write(
+        data.join("corelens.db"),
+        "this file is not a database ".repeat(200),
+    )
+    .unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_corelens-desktop-ai"))
         .env("XDG_DATA_HOME", home.path())
@@ -47,10 +51,20 @@ fn a_database_that_will_not_open_leaves_a_report_and_a_failed_exit() {
     let mut stderr = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
 
-    let reports: Vec<_> = std::fs::read_dir(data.join("crash")).expect("a crash folder").flatten().map(|e| e.path()).collect();
+    let reports: Vec<_> = std::fs::read_dir(data.join("crash"))
+        .expect("a crash folder")
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     assert_eq!(reports.len(), 1, "{reports:?}");
     let text = std::fs::read_to_string(&reports[0]).unwrap();
-    for want in ["Thread: main", "At: src-tauri/src/main.rs:", "Message: could not open the local Corelens database", "Call stack", "Version: "] {
+    for want in [
+        "Thread: main",
+        "At: src-tauri/src/main.rs:",
+        "Message: could not open the local Corelens database",
+        "Call stack",
+        "Version: ",
+    ] {
         assert!(text.contains(want), "{want} missing: {text}");
     }
     for (what, written) in [("report", &text), ("stderr", &stderr)] {
@@ -59,5 +73,8 @@ fn a_database_that_will_not_open_leaves_a_report_and_a_failed_exit() {
         }
     }
     let log = std::fs::read_to_string(data.join("logs/corelens.log")).unwrap();
-    assert!(log.contains("[panic]") && log.contains("crash report"), "{log}");
+    assert!(
+        log.contains("[panic]") && log.contains("crash report"),
+        "{log}"
+    );
 }

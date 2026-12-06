@@ -46,14 +46,22 @@ fn network(ip: &str, plen: u8) -> Option<String> {
             if plen >= 32 {
                 return None;
             }
-            let mask = if plen == 0 { 0 } else { u32::MAX << (32 - plen) };
+            let mask = if plen == 0 {
+                0
+            } else {
+                u32::MAX << (32 - plen)
+            };
             Some(format!("{}/{plen}", Ipv4Addr::from(u32::from(a) & mask)))
         }
         IpAddr::V6(a) => {
             if plen >= 128 || a.segments()[0] & 0xffc0 == 0xfe80 {
                 return None;
             }
-            let mask = if plen == 0 { 0 } else { u128::MAX << (128 - plen) };
+            let mask = if plen == 0 {
+                0
+            } else {
+                u128::MAX << (128 - plen)
+            };
             Some(format!("{}/{plen}", Ipv6Addr::from(u128::from(a) & mask)))
         }
     }
@@ -61,7 +69,14 @@ fn network(ip: &str, plen: u8) -> Option<String> {
 
 fn is_mgmt(iface: Option<&str>) -> bool {
     let i = iface.unwrap_or("").to_ascii_lowercase();
-    i.starts_with("mgmt") || i.starts_with("management") || i == "me0" || i == "fxp0" || i == "em0" || i == "vme" || i.starts_with("ma1") || i == "oob"
+    i.starts_with("mgmt")
+        || i.starts_with("management")
+        || i == "me0"
+        || i == "fxp0"
+        || i == "em0"
+        || i == "vme"
+        || i.starts_with("ma1")
+        || i == "oob"
 }
 
 /// The VRF an address row names, the global table's many spellings as one.
@@ -84,8 +99,14 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
     // (node, an address its ARP table holds)
     let mut arp_seen: BTreeSet<(String, String)> = BTreeSet::new();
     for d in devices {
-        let Some(node) = ids.of_device.get(&d.device_id) else { continue };
-        if d.rows("ha_pair").iter().any(|r| !r.command.contains("switch") && !r.command.contains("stack") && !r.command.contains("virtual_chassis")) {
+        let Some(node) = ids.of_device.get(&d.device_id) else {
+            continue;
+        };
+        if d.rows("ha_pair").iter().any(|r| {
+            !r.command.contains("switch")
+                && !r.command.contains("stack")
+                && !r.command.contains("virtual_chassis")
+        }) {
             ha.insert(node.clone());
         }
         for r in d.rows("ip_address") {
@@ -105,12 +126,20 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             }
         }
     }
-    let vrf = |node: &str, ip: &str| vrf_of.get(&(node.to_string(), ip.to_string())).cloned().unwrap_or_else(|| "default".into());
+    let vrf = |node: &str, ip: &str| {
+        vrf_of
+            .get(&(node.to_string(), ip.to_string()))
+            .cloned()
+            .unwrap_or_else(|| "default".into())
+    };
     // (vrf, address) → the nodes that own it.
     let mut owners: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for n in graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected) {
         for (ip, _, _, _) in &n.addresses {
-            owners.entry((vrf(&n.id, ip), ip.clone())).or_default().insert(n.id.clone());
+            owners
+                .entry((vrf(&n.id, ip), ip.clone()))
+                .or_default()
+                .insert(n.id.clone());
         }
     }
     // An address owned by more than one box, all of them members of HA
@@ -139,14 +168,21 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             // address, unless the boxes are an HA pair's members. On a
             // point-to-point subnet it is address space used twice, which
             // the cables sort out below.
-            if !is_point_to_point(&net) && owners.get(&(v.clone(), ip.clone())).is_some_and(|o| o.len() > 1 && !ha_shared(o)) {
+            if !is_point_to_point(&net)
+                && owners
+                    .get(&(v.clone(), ip.clone()))
+                    .is_some_and(|o| o.len() > 1 && !ha_shared(o))
+            {
                 continue;
             }
             if vips.contains(ip) {
                 virtual_only.push(((v, net), n.id.clone(), (iface.clone(), ip.clone())));
                 continue;
             }
-            on.entry((v, net)).or_default().entry(n.id.clone()).or_insert_with(|| (iface.clone(), ip.clone()));
+            on.entry((v, net))
+                .or_default()
+                .entry(n.id.clone())
+                .or_insert_with(|| (iface.clone(), ip.clone()));
         }
     }
     for (key, node, addr) in virtual_only {
@@ -181,13 +217,21 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
     // Who each node says it routes with: (node, neighbour ip) → protocol.
     let mut confirms: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for d in devices {
-        let Some(node) = ids.of_device.get(&d.device_id) else { continue };
+        let Some(node) = ids.of_device.get(&d.device_id) else {
+            continue;
+        };
         for r in d.rows("routing_neighbor") {
             let proto = r.get("proto").unwrap_or("routing").to_string();
             let row_vrf = r.get("vrf").filter(|v| !v.trim().is_empty());
-            for ip in [r.get("neighbor_ip"), r.get("neighbor_id")].into_iter().flatten() {
+            for ip in [r.get("neighbor_ip"), r.get("neighbor_id")]
+                .into_iter()
+                .flatten()
+            {
                 if let Some(peer) = peer_of(ip, row_vrf).filter(|p| p != node) {
-                    confirms.entry((node.clone(), peer)).or_default().insert(proto.clone());
+                    confirms
+                        .entry((node.clone(), peer))
+                        .or_default()
+                        .insert(proto.clone());
                 }
             }
         }
@@ -196,12 +240,20 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             let proto = r.get("proto").unwrap_or("fhrp").to_string();
             for ip in [r.get("peer_ip")].into_iter().flatten() {
                 if let Some(peer) = peer_of(ip, None).filter(|p| p != node) {
-                    confirms.entry((node.clone(), peer)).or_default().insert(proto.clone());
+                    confirms
+                        .entry((node.clone(), peer))
+                        .or_default()
+                        .insert(proto.clone());
                 }
             }
         }
     }
-    let cabled = |a: &str, b: &str| graph.links.iter().any(|l| (l.a.node == a && l.b.node == b) || (l.a.node == b && l.b.node == a));
+    let cabled = |a: &str, b: &str| {
+        graph
+            .links
+            .iter()
+            .any(|l| (l.a.node == a && l.b.node == b) || (l.a.node == b && l.b.node == a))
+    };
     let mut adjacencies = Vec::new();
     let mut segments = Vec::new();
     let mut findings = Vec::new();
@@ -227,7 +279,10 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             .len();
         let reused = p2p && occupants > 2;
         if reused {
-            let names: Vec<String> = nodes.iter().map(|(n, _)| graph.node(n).map(|x| x.name.clone()).unwrap_or_default()).collect();
+            let names: Vec<String> = nodes
+                .iter()
+                .map(|(n, _)| graph.node(n).map(|x| x.name.clone()).unwrap_or_default())
+                .collect();
             findings.push(Finding {
                 kind: "address_space_reused".into(),
                 note: format!("{net} is on {} devices in one routing table ({}): the same addresses are used twice, so only a pair a cable or a routing protocol joins is a link", nodes.len(), names.join(", ")),
@@ -239,7 +294,14 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
             segments.push(L3Segment {
                 vrf: (vrf != "default").then(|| vrf.clone()),
                 subnet: net.clone(),
-                members: nodes.iter().map(|(n, (i, ip))| SegmentMember { node: (*n).clone(), iface: i.clone(), ip: ip.clone() }).collect(),
+                members: nodes
+                    .iter()
+                    .map(|(n, (i, ip))| SegmentMember {
+                        node: (*n).clone(),
+                        iface: i.clone(),
+                        ip: ip.clone(),
+                    })
+                    .collect(),
             });
         }
         for i in 0..nodes.len() {
@@ -261,7 +323,8 @@ pub fn shared_subnets(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities)
                 if (segment || reused) && !routed && !(reused && cabled(a, b)) {
                     continue;
                 }
-                let arp = arp_seen.contains(&(a.clone(), bip.clone())) || arp_seen.contains(&(b.clone(), aip.clone()));
+                let arp = arp_seen.contains(&(a.clone(), bip.clone()))
+                    || arp_seen.contains(&(b.clone(), aip.clone()));
                 if arp {
                     by.insert("arp".into());
                 }
@@ -298,30 +361,59 @@ pub fn overlays(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities) {
     // Which overlays were named by an IKE row, so a tunnel's own name replaces it.
     let mut ike_named: Vec<bool> = vec![false; graph.overlays.len()];
     for d in devices {
-        let Some(node) = ids.of_device.get(&d.device_id) else { continue };
+        let Some(node) = ids.of_device.get(&d.device_id) else {
+            continue;
+        };
         for r in d.rows("tunnel") {
             let cmd = r.command.as_str();
             let kind = if cmd.contains("nve") || cmd.contains("vxlan") || cmd.contains("evpn") {
                 "vxlan"
             } else if cmd.contains("dmvpn") {
                 "dmvpn"
-            } else if cmd.contains("crypto") || cmd.contains("ipsec") || cmd.contains("vpn") || cmd.contains("ike") {
+            } else if cmd.contains("crypto")
+                || cmd.contains("ipsec")
+                || cmd.contains("vpn")
+                || cmd.contains("ike")
+            {
                 "ipsec"
-            } else if cmd.contains("sdwan") || cmd.contains("virtual_wan") || cmd.contains("control_connections") || cmd.contains("omp") {
+            } else if cmd.contains("sdwan")
+                || cmd.contains("virtual_wan")
+                || cmd.contains("control_connections")
+                || cmd.contains("omp")
+            {
                 "sdwan"
             } else if cmd.contains("mpls") || cmd.contains("ldp") || cmd.contains("l2vpn") {
                 "mpls"
             } else {
                 "gre"
             };
-            let remote = r.get("remote_ip").map(|s| s.split(['/', ' ', ',']).next().unwrap_or(s).to_string());
-            let peer = remote.as_deref().and_then(|ip| ids.by_ip(ip)).cloned().filter(|p| p != node);
+            let remote = r
+                .get("remote_ip")
+                .map(|s| s.split(['/', ' ', ',']).next().unwrap_or(s).to_string());
+            let peer = remote
+                .as_deref()
+                .and_then(|ip| ids.by_ip(ip))
+                .cloned()
+                .filter(|p| p != node);
             if remote.is_none() && peer.is_none() {
                 continue;
             }
-            let o = Overlay { a: node.clone(), b: peer, kind: kind.into(), name: r.get("name").map(str::to_string), local_ip: r.get("local_ip").map(str::to_string), remote_ip: remote };
+            let o = Overlay {
+                a: node.clone(),
+                b: peer,
+                kind: kind.into(),
+                name: r.get("name").map(str::to_string),
+                local_ip: r.get("local_ip").map(str::to_string),
+                remote_ip: remote,
+            };
             let ike = r.get("kind").is_some_and(|k| k.eq_ignore_ascii_case("ike"));
-            let same = graph.overlays.iter().position(|e| e.a == o.a && e.kind == o.kind && e.b == o.b && e.remote_ip == o.remote_ip && (e.local_ip.is_none() || o.local_ip.is_none() || e.local_ip == o.local_ip));
+            let same = graph.overlays.iter().position(|e| {
+                e.a == o.a
+                    && e.kind == o.kind
+                    && e.b == o.b
+                    && e.remote_ip == o.remote_ip
+                    && (e.local_ip.is_none() || o.local_ip.is_none() || e.local_ip == o.local_ip)
+            });
             match same {
                 Some(i) => {
                     let e = &mut graph.overlays[i];
@@ -354,8 +446,21 @@ mod tests {
         assert_eq!(network("2001:db8::1", 64).as_deref(), Some("2001:db8::/64"));
         assert_eq!(network("fe80::1", 64), None);
         assert!(is_mgmt(Some("mgmt0")) && is_mgmt(Some("fxp0")) && !is_mgmt(Some("Vlan10")));
-        assert!(is_point_to_point("192.0.2.8/30") && is_point_to_point("192.0.2.8/31") && is_point_to_point("2001:db8::/127") && !is_point_to_point("192.0.2.0/29"));
-        assert!(is_tunnel(Dialect::Ios, "Tunnel0") && is_tunnel(Dialect::Other, "Tu1") && is_tunnel(Dialect::Junos, "st0.1") && is_tunnel(Dialect::Panos, "tunnel.1"));
-        assert!(!is_tunnel(Dialect::Ios, "GigabitEthernet0/0") && !is_tunnel(Dialect::Junos, "ge-0/0/0.0"));
+        assert!(
+            is_point_to_point("192.0.2.8/30")
+                && is_point_to_point("192.0.2.8/31")
+                && is_point_to_point("2001:db8::/127")
+                && !is_point_to_point("192.0.2.0/29")
+        );
+        assert!(
+            is_tunnel(Dialect::Ios, "Tunnel0")
+                && is_tunnel(Dialect::Other, "Tu1")
+                && is_tunnel(Dialect::Junos, "st0.1")
+                && is_tunnel(Dialect::Panos, "tunnel.1")
+        );
+        assert!(
+            !is_tunnel(Dialect::Ios, "GigabitEthernet0/0")
+                && !is_tunnel(Dialect::Junos, "ge-0/0/0.0")
+        );
     }
 }

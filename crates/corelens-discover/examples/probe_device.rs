@@ -24,7 +24,10 @@ async fn main() {
     let host = std::env::var("CV_HOST").expect("set CV_HOST");
     let user = std::env::var("CV_USER").expect("set CV_USER");
     let pass = std::env::var("CV_PASS").expect("set CV_PASS");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<SshProgress>(32);
     tokio::spawn(async move {
@@ -50,19 +53,23 @@ async fn main() {
     };
 
     println!("connecting to {host}:{port}");
-    let mut device = match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
-        Ok(d) => d,
-        Err(e) => {
-            println!("FAILED: {e}");
-            return;
-        }
-    };
+    let mut device =
+        match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
+            Ok(d) => d,
+            Err(e) => {
+                println!("FAILED: {e}");
+                return;
+            }
+        };
 
     println!("prompt   : {:?}", device.prompt.text);
     println!("hostname : {}", device.hostname());
     println!("enabled  : {}", device.prompt.enabled);
     if !device.prompt.enabled {
-        let ok = device.enable(credentials.enable_password.as_ref()).await.unwrap_or(false);
+        let ok = device
+            .enable(credentials.enable_password.as_ref())
+            .await
+            .unwrap_or(false);
         println!("enable   : {ok} -> {:?}", device.prompt.text);
     }
     for (id, fp) in store.lock().unwrap().entries() {
@@ -118,7 +125,12 @@ async fn main() {
                         let i = parse_ip_interface_brief(&out);
                         println!("  -> parsed {} interface(s)", i.len());
                         for x in i.iter().filter(|x| x.address.is_some()) {
-                            println!("     {} {} up={}", x.name, x.address.as_deref().unwrap(), x.up);
+                            println!(
+                                "     {} {} up={}",
+                                x.name,
+                                x.address.as_deref().unwrap(),
+                                x.up
+                            );
                         }
                     }
                     _ => {}

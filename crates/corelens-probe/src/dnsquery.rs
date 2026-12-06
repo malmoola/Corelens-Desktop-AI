@@ -119,7 +119,9 @@ pub fn parse_reply(msg: &[u8], want: u16) -> Option<DnsReply> {
         let rdata = msg.get(rdata_at..rdata_at + rdlen)?;
         if rtype == want {
             let text = match rtype {
-                1 if rdlen == 4 => Some(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]).to_string()),
+                1 if rdlen == 4 => {
+                    Some(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]).to_string())
+                }
                 28 if rdlen == 16 => {
                     let mut b = [0u8; 16];
                     b.copy_from_slice(rdata);
@@ -127,7 +129,12 @@ pub fn parse_reply(msg: &[u8], want: u16) -> Option<DnsReply> {
                 }
                 2 | 5 | 12 => read_name(msg, rdata_at, 0).map(|(n, _)| n),
                 15 if rdlen > 2 => read_name(msg, rdata_at + 2, 0).map(|(n, _)| n),
-                16 => Some(rdata.get(1..).map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default()),
+                16 => Some(
+                    rdata
+                        .get(1..)
+                        .map(|t| String::from_utf8_lossy(t).into_owned())
+                        .unwrap_or_default(),
+                ),
                 _ => Some(format!("{rdlen}-byte record")),
             };
             if let Some(t) = text {
@@ -136,7 +143,12 @@ pub fn parse_reply(msg: &[u8], want: u16) -> Option<DnsReply> {
         }
         at = rdata_at + rdlen;
     }
-    Some(DnsReply { id, rcode, truncated, answers })
+    Some(DnsReply {
+        id,
+        rcode,
+        truncated,
+        answers,
+    })
 }
 
 fn rcode_word(rcode: u8) -> &'static str {
@@ -168,16 +180,29 @@ pub async fn probe_dns_query(
         Err(e) => return fail(Outcome::InvalidTarget, &e.to_string()),
     };
     let Ok(server_ip) = server.trim().parse::<IpAddr>() else {
-        return fail(Outcome::InvalidTarget, &format!("{server} is not a DNS server address"));
+        return fail(
+            Outcome::InvalidTarget,
+            &format!("{server} is not a DNS server address"),
+        );
     };
     let Some(want) = qtype(record) else {
-        return fail(Outcome::InvalidTarget, &format!("{record} is not a record type this probe asks for"));
+        return fail(
+            Outcome::InvalidTarget,
+            &format!("{record} is not a record type this probe asks for"),
+        );
     };
     let id = (now_ms as u64 & 0xFFFF) as u16 ^ 0x5A5A;
     let Some(query) = build_query(id, &name.as_str(), want) else {
-        return fail(Outcome::InvalidTarget, &format!("{} is not a name that can be asked for", name.as_str()));
+        return fail(
+            Outcome::InvalidTarget,
+            &format!("{} is not a name that can be asked for", name.as_str()),
+        );
     };
-    let bind = if server_ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let bind = if server_ip.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
     let socket = match UdpSocket::bind(bind).await {
         Ok(s) => s,
         Err(e) => return fail(Outcome::OsError, &e.to_string()),
@@ -195,9 +220,17 @@ pub async fn probe_dns_query(
     let reply = loop {
         let left = deadline.saturating_sub(started.elapsed());
         match timeout(left, socket.recv(&mut buf)).await {
-            Err(_) => return fail(Outcome::Timeout, &format!("{server_ip} did not answer the query in time")),
+            Err(_) => {
+                return fail(
+                    Outcome::Timeout,
+                    &format!("{server_ip} did not answer the query in time"),
+                )
+            }
             Ok(Err(e)) if crate::udp::closed_port(&e) => {
-                return fail(Outcome::Refused, &format!("{server_ip} is not answering DNS on port 53"))
+                return fail(
+                    Outcome::Refused,
+                    &format!("{server_ip} is not answering DNS on port 53"),
+                )
             }
             Ok(Err(e)) => return fail(Outcome::OsError, &e.to_string()),
             // A stray datagram, or a reply to someone else's query: keep waiting.
@@ -212,19 +245,40 @@ pub async fn probe_dns_query(
     if reply.rcode != 0 {
         return ProbeResult {
             rtt_ms: Some(rtt),
-            ..fail(Outcome::DnsFailure, &format!("{server_ip} answered {} for {} {record}", rcode_word(reply.rcode), name.as_str()))
+            ..fail(
+                Outcome::DnsFailure,
+                &format!(
+                    "{server_ip} answered {} for {} {record}",
+                    rcode_word(reply.rcode),
+                    name.as_str()
+                ),
+            )
         };
     }
     if reply.answers.is_empty() {
-        let why = if reply.truncated { " (the reply was truncated)" } else { "" };
+        let why = if reply.truncated {
+            " (the reply was truncated)"
+        } else {
+            ""
+        };
         return ProbeResult {
             rtt_ms: Some(rtt),
-            ..fail(Outcome::NoAnswer, &format!("{server_ip} has no {record} record for {}{why}", name.as_str()))
+            ..fail(
+                Outcome::NoAnswer,
+                &format!(
+                    "{server_ip} has no {record} record for {}{why}",
+                    name.as_str()
+                ),
+            )
         };
     }
     let joined = reply.answers.join(", ");
     if let Some(want) = expected.map(str::trim).filter(|w| !w.is_empty()) {
-        if !reply.answers.iter().any(|a| a.eq_ignore_ascii_case(want.trim_end_matches('.'))) {
+        if !reply
+            .answers
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(want.trim_end_matches('.')))
+        {
             return ProbeResult {
                 probe_id: probe_id.to_string(),
                 timestamp_ms: now_ms,
@@ -280,15 +334,37 @@ mod tests {
 
     #[test]
     fn reads_addresses_and_names_from_a_reply() {
-        let r = reply(7, 0, "app.example.test", 1, &[(1, vec![192, 0, 2, 10]), (5, vec![0xC0, 12]), (1, vec![192, 0, 2, 11])]);
+        let r = reply(
+            7,
+            0,
+            "app.example.test",
+            1,
+            &[
+                (1, vec![192, 0, 2, 10]),
+                (5, vec![0xC0, 12]),
+                (1, vec![192, 0, 2, 11]),
+            ],
+        );
         let parsed = parse_reply(&r, 1).unwrap();
         assert_eq!(parsed.id, 7);
         assert_eq!(parsed.rcode, 0);
         assert_eq!(parsed.answers, vec!["192.0.2.10", "192.0.2.11"]);
-        let v6 = reply(8, 0, "app.example.test", 28, &[(28, "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets().to_vec())]);
+        let v6 = reply(
+            8,
+            0,
+            "app.example.test",
+            28,
+            &[(
+                28,
+                "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets().to_vec(),
+            )],
+        );
         assert_eq!(parse_reply(&v6, 28).unwrap().answers, vec!["2001:db8::1"]);
         let cname = reply(9, 0, "www.example.test", 5, &[(5, vec![0xC0, 12])]);
-        assert_eq!(parse_reply(&cname, 5).unwrap().answers, vec!["www.example.test"]);
+        assert_eq!(
+            parse_reply(&cname, 5).unwrap().answers,
+            vec!["www.example.test"]
+        );
     }
 
     #[test]
@@ -322,7 +398,9 @@ mod tests {
         .await;
         let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         sock.connect(("127.0.0.1", port)).await.unwrap();
-        sock.send(&build_query(42, "gone.example.test", 1).unwrap()).await.unwrap();
+        sock.send(&build_query(42, "gone.example.test", 1).unwrap())
+            .await
+            .unwrap();
         let mut buf = [0u8; 512];
         let n = sock.recv(&mut buf).await.unwrap();
         let r = parse_reply(&buf[..n], 1).unwrap();

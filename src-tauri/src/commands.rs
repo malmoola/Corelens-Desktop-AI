@@ -4,10 +4,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use corelens_probe::engine::{run_once, EngineEvent, SessionState};
-use corelens_probe::sweep::{parse_sweepable_cidr, sweep_many, SweepEvent, SweepOptions, MAX_SWEEP_HOSTS};
-use corelens_probe::{run_traceroute, Engine, ProbeConfig, ProbeResult, ProbeSnapshot, TracerouteResult};
 use base64::Engine as _;
+use corelens_probe::engine::{run_once, EngineEvent, SessionState};
+use corelens_probe::sweep::{
+    parse_sweepable_cidr, sweep_many, SweepEvent, SweepOptions, MAX_SWEEP_HOSTS,
+};
+use corelens_probe::{
+    run_traceroute, Engine, ProbeConfig, ProbeResult, ProbeSnapshot, TracerouteResult,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -53,7 +57,12 @@ pub struct AppState {
 
 /// The project the window has open, as the vault checks against it.
 pub fn open_project(state: &AppState) -> Option<String> {
-    state.open_project.lock().ok().and_then(|g| g.clone()).filter(|p| !p.is_empty())
+    state
+        .open_project
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|p| !p.is_empty())
 }
 
 /// The workspace of the project the window has open; none on the start
@@ -76,7 +85,9 @@ pub fn open_workspace(state: &AppState) -> Option<String> {
 /// stricter rule and are not reachable from there at all.
 pub fn not_another_project(state: &AppState, project_id: &str) -> CmdResult<()> {
     match open_project(state) {
-        Some(open) if open != project_id.trim() => Err("That belongs to a project other than the one that is open.".into()),
+        Some(open) if open != project_id.trim() => {
+            Err("That belongs to a project other than the one that is open.".into())
+        }
         _ => Ok(()),
     }
 }
@@ -95,7 +106,12 @@ pub fn project_epoch() -> u64 {
 /// devices in everything it reports; once the project is closed there is
 /// nobody on the page those reports are for, and the next project must not
 /// be shown them.
-pub fn emit_in<S: serde::Serialize + Clone>(app: &tauri::AppHandle, epoch: u64, event: &str, payload: S) {
+pub fn emit_in<S: serde::Serialize + Clone>(
+    app: &tauri::AppHandle,
+    epoch: u64,
+    event: &str,
+    payload: S,
+) {
     use tauri::Emitter;
     if project_epoch() == epoch {
         let _ = app.emit(event, payload);
@@ -112,7 +128,11 @@ pub fn emit_in<S: serde::Serialize + Clone>(app: &tauri::AppHandle, epoch: u64, 
 /// `--mcp` proxy's marker is rewritten, the bridge stopped or started
 /// again, and the change written to the audit log once.
 #[tauri::command(async)]
-pub fn set_open_project(app: tauri::AppHandle, state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<()> {
+pub fn set_open_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> CmdResult<()> {
     use tauri::Manager;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
@@ -130,12 +150,17 @@ pub fn set_open_project(app: tauri::AppHandle, state: State<'_, AppState>, proje
 /// Records which project is open, and its workspace. A change of project
 /// ends every job of the one before; `ended` ends what lives outside this
 /// state (a Diagnose run, a chat turn).
-pub(crate) fn open_in(state: &AppState, project_id: Option<String>, ended: impl FnOnce()) -> CmdResult<()> {
+pub(crate) fn open_in(
+    state: &AppState,
+    project_id: Option<String>,
+    ended: impl FnOnce(),
+) -> CmdResult<()> {
     let next = project_id.filter(|p| !p.trim().is_empty());
     // Read before the open project is locked, so the two locks are never
     // taken in the other order.
     let workspace = match &next {
-        Some(p) => crate::workspaces::workspace_of(&*state.db.lock().map_err(db_err)?, p).map_err(db_err)?,
+        Some(p) => crate::workspaces::workspace_of(&*state.db.lock().map_err(db_err)?, p)
+            .map_err(db_err)?,
         None => None,
     };
     let mut open = state.open_project.lock().map_err(db_err)?;
@@ -177,7 +202,10 @@ impl ExportTargets {
             .lock()
             .map_err(|e| e.to_string())?
             .remove(token)
-            .ok_or_else(|| "That save location is not one a dialog chose, or it was already written to.".to_string())
+            .ok_or_else(|| {
+                "That save location is not one a dialog chose, or it was already written to."
+                    .to_string()
+            })
     }
 }
 
@@ -194,7 +222,12 @@ pub struct ExportTarget {
 }
 
 #[tauri::command(async)]
-pub fn pick_export_target(app: AppHandle, state: State<'_, AppState>, filename: String, folder: Option<String>) -> CmdResult<Option<ExportTarget>> {
+pub fn pick_export_target(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    filename: String,
+    folder: Option<String>,
+) -> CmdResult<Option<ExportTarget>> {
     use tauri_plugin_dialog::DialogExt;
     let name = std::path::Path::new(filename.trim())
         .file_name()
@@ -204,7 +237,10 @@ pub fn pick_export_target(app: AppHandle, state: State<'_, AppState>, filename: 
     let path = match folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
         Some(dir) => std::path::PathBuf::from(dir).join(&name),
         None => {
-            let ext = std::path::Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = std::path::Path::new(&name)
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let mut dialog = app.dialog().file().set_file_name(&name);
             if !ext.is_empty() {
                 dialog = dialog.add_filter(ext.to_uppercase(), &[ext.as_str()]);
@@ -216,13 +252,20 @@ pub fn pick_export_target(app: AppHandle, state: State<'_, AppState>, filename: 
         }
     };
     let shown = path.to_string_lossy().into_owned();
-    Ok(Some(ExportTarget { token: state.export_targets.keep(path), path: shown }))
+    Ok(Some(ExportTarget {
+        token: state.export_targets.keep(path),
+        path: shown,
+    }))
 }
 
 /// The folder a project folder is written into — the chosen export
 /// folder, or the one a native folder dialog returns.
 #[tauri::command(async)]
-pub fn pick_export_folder(app: AppHandle, state: State<'_, AppState>, folder: Option<String>) -> CmdResult<Option<ExportTarget>> {
+pub fn pick_export_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder: Option<String>,
+) -> CmdResult<Option<ExportTarget>> {
     use tauri_plugin_dialog::DialogExt;
     let path = match folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
         Some(dir) => std::path::PathBuf::from(dir),
@@ -232,7 +275,10 @@ pub fn pick_export_folder(app: AppHandle, state: State<'_, AppState>, folder: Op
         },
     };
     let shown = path.to_string_lossy().into_owned();
-    Ok(Some(ExportTarget { token: state.export_targets.keep(path), path: shown }))
+    Ok(Some(ExportTarget {
+        token: state.export_targets.keep(path),
+        path: shown,
+    }))
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -257,9 +303,17 @@ pub fn list_projects(state: State<'_, AppState>) -> CmdResult<Vec<ProjectMeta>> 
 /// `workspace_id` is where a project this save makes goes; with none, it
 /// goes into Unassigned. A project already stored stays where it is.
 #[tauri::command(async)]
-pub fn save_project(state: State<'_, AppState>, package: ProjectPackage, known_updated_at: Option<i64>, workspace_id: Option<String>) -> CmdResult<Option<i64>> {
+pub fn save_project(
+    state: State<'_, AppState>,
+    package: ProjectPackage,
+    known_updated_at: Option<i64>,
+    workspace_id: Option<String>,
+) -> CmdResult<Option<i64>> {
     let conn = state.db.lock().map_err(db_err)?;
-    let workspace = workspace_id.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    let workspace = workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty());
     if let Some(w) = workspace {
         if !crate::workspaces::exists(&conn, w).map_err(db_err)? {
             return Err("That workspace no longer exists.".into());
@@ -286,7 +340,11 @@ pub fn delete_project(state: State<'_, AppState>, id: String) -> CmdResult<()> {
 }
 
 /// [`delete_project`], with the data folder its files are in.
-pub(crate) fn delete_project_in(state: &AppState, data: &std::path::Path, id: &str) -> CmdResult<()> {
+pub(crate) fn delete_project_in(
+    state: &AppState,
+    data: &std::path::Path,
+    id: &str,
+) -> CmdResult<()> {
     {
         let conn = state.db.lock().map_err(db_err)?;
         crate::mcp::changes::store::refuse_delete(&conn, id)?;
@@ -301,10 +359,18 @@ pub(crate) fn delete_project_in(state: &AppState, data: &std::path::Path, id: &s
 /// held here.
 fn sign_deleted(state: &AppState, projects: &[String]) {
     for p in projects {
-        crate::mcp::ledger_sign::checkpoint_logged(state, &crate::mcp::ledger::project_chain(p), "project deleted");
+        crate::mcp::ledger_sign::checkpoint_logged(
+            state,
+            &crate::mcp::ledger::project_chain(p),
+            "project deleted",
+        );
     }
     if !projects.is_empty() {
-        crate::mcp::ledger_sign::checkpoint_logged(state, crate::mcp::ledger::APP_CHAIN, "project deleted");
+        crate::mcp::ledger_sign::checkpoint_logged(
+            state,
+            crate::mcp::ledger::APP_CHAIN,
+            "project deleted",
+        );
     }
 }
 
@@ -329,19 +395,31 @@ pub fn list_project_folders(state: State<'_, AppState>) -> CmdResult<db::FolderT
 }
 
 #[tauri::command(async)]
-pub fn create_project_folder(state: State<'_, AppState>, name: String, parent_id: Option<String>) -> CmdResult<db::ProjectFolder> {
+pub fn create_project_folder(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> CmdResult<db::ProjectFolder> {
     let conn = state.db.lock().map_err(db_err)?;
     db::create_folder(&conn, &name, parent_id.as_deref())
 }
 
 #[tauri::command(async)]
-pub fn rename_project_folder(state: State<'_, AppState>, id: String, name: String) -> CmdResult<()> {
+pub fn rename_project_folder(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
     db::rename_folder(&conn, &id, &name)
 }
 
 #[tauri::command(async)]
-pub fn move_project_folder(state: State<'_, AppState>, id: String, parent_id: Option<String>) -> CmdResult<()> {
+pub fn move_project_folder(
+    state: State<'_, AppState>,
+    id: String,
+    parent_id: Option<String>,
+) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
     db::move_folder(&conn, &id, parent_id.as_deref())
 }
@@ -362,7 +440,10 @@ pub fn list_workspaces(state: State<'_, AppState>) -> CmdResult<crate::workspace
 }
 
 #[tauri::command(async)]
-pub fn create_workspace(state: State<'_, AppState>, name: String) -> CmdResult<crate::workspaces::Workspace> {
+pub fn create_workspace(
+    state: State<'_, AppState>,
+    name: String,
+) -> CmdResult<crate::workspaces::Workspace> {
     let conn = state.db.lock().map_err(db_err)?;
     crate::workspaces::create(&conn, &name)
 }
@@ -388,7 +469,11 @@ pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usi
     if projects.is_empty() {
         // Bodies on the application's chain naming the workspace may have
         // been erased even where it held no project.
-        crate::mcp::ledger_sign::checkpoint_logged(&state, crate::mcp::ledger::APP_CHAIN, "workspace deleted");
+        crate::mcp::ledger_sign::checkpoint_logged(
+            &state,
+            crate::mcp::ledger::APP_CHAIN,
+            "workspace deleted",
+        );
     }
     Ok(projects.len())
 }
@@ -397,7 +482,10 @@ pub fn delete_workspace(state: State<'_, AppState>, id: String) -> CmdResult<usi
 /// assistant may use it, its documents folder. Kept apart from
 /// `get_settings`; see workspace_settings.rs.
 #[tauri::command(async)]
-pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) -> CmdResult<std::collections::HashMap<String, String>> {
+pub fn get_workspace_settings(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<std::collections::HashMap<String, String>> {
     crate::workspace_settings::get_for(&state, &workspace_id)
 }
 
@@ -409,10 +497,18 @@ pub fn get_workspace_settings(state: State<'_, AppState>, workspace_id: String) 
 /// The open project's workspace's local-only switch takes effect at once,
 /// as this computer's does.
 #[tauri::command(async)]
-pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, workspace_id: String, key: String, value: Option<String>) -> CmdResult<std::collections::HashMap<String, String>> {
+pub fn set_workspace_setting(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    key: String,
+    value: Option<String>,
+) -> CmdResult<std::collections::HashMap<String, String>> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let out = crate::mcp::forward::saving_local_only(|| crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref()))?;
+    let out = crate::mcp::forward::saving_local_only(|| {
+        crate::workspace_settings::set_for(&state, &workspace_id, &key, value.as_deref())
+    })?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     Ok(out)
@@ -421,7 +517,12 @@ pub fn set_workspace_setting(app: tauri::AppHandle, state: State<'_, AppState>, 
 /// Moves a project to another workspace. The open one takes that
 /// workspace's settings with it, local only among them.
 #[tauri::command(async)]
-pub fn move_project_to_workspace(app: tauri::AppHandle, state: State<'_, AppState>, id: String, workspace_id: String) -> CmdResult<()> {
+pub fn move_project_to_workspace(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    workspace_id: String,
+) -> CmdResult<()> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
     crate::mcp::forward::saving_local_only(|| move_in(&state, &id, workspace_id))?;
@@ -441,7 +542,11 @@ pub(crate) fn move_in(state: &AppState, id: &str, workspace_id: String) -> CmdRe
 }
 
 #[tauri::command(async)]
-pub fn move_project_to_folder(state: State<'_, AppState>, id: String, folder_id: Option<String>) -> CmdResult<()> {
+pub fn move_project_to_folder(
+    state: State<'_, AppState>,
+    id: String,
+    folder_id: Option<String>,
+) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
     db::move_project(&conn, &id, folder_id.as_deref())
 }
@@ -451,7 +556,10 @@ pub fn move_project_to_folder(state: State<'_, AppState>, id: String, folder_id:
 /// One-off test. Runs exactly once and registers no schedule, so `Test Now`
 /// can never leave background monitoring behind (test case 12).
 #[tauri::command]
-pub async fn test_probe_now(state: State<'_, AppState>, config: ProbeConfig) -> CmdResult<ProbeResult> {
+pub async fn test_probe_now(
+    state: State<'_, AppState>,
+    config: ProbeConfig,
+) -> CmdResult<ProbeResult> {
     state.limiter.allow(crate::ratelimit::Job::ProbeTest)?;
     Ok(run_once(&config).await)
 }
@@ -469,7 +577,10 @@ pub fn validate_target(target: String) -> CmdResult<String> {
 /// when something is not reaching the backup site and the question is where
 /// it is actually going, not whether it is up.
 #[tauri::command]
-pub async fn traceroute_now(state: State<'_, AppState>, target: String) -> CmdResult<TracerouteResult> {
+pub async fn traceroute_now(
+    state: State<'_, AppState>,
+    target: String,
+) -> CmdResult<TracerouteResult> {
     state.limiter.allow(crate::ratelimit::Job::Traceroute)?;
     run_traceroute(&target, 30_000).await
 }
@@ -496,8 +607,9 @@ pub fn open_external_url(url: String) -> CmdResult<()> {
 /// nor is `.zip`, because an archive can hold anything. The OOXML forms without
 /// a macro suffix (`.docx`, `.xlsx`, `.pptx`) stay.
 const ATTACHMENT_KINDS: &[&str] = &[
-    "pdf", "txt", "log", "cfg", "conf", "md", "csv", "json", "xml", "yaml", "yml", "png", "jpg", "jpeg", "gif", "svg",
-    "webp", "bmp", "docx", "xlsx", "pptx", "odt", "ods", "odp", "vsd", "vsdx", "drawio", "pcap", "pcapng",
+    "pdf", "txt", "log", "cfg", "conf", "md", "csv", "json", "xml", "yaml", "yml", "png", "jpg",
+    "jpeg", "gif", "svg", "webp", "bmp", "docx", "xlsx", "pptx", "odt", "ods", "odp", "vsd",
+    "vsdx", "drawio", "pcap", "pcapng",
 ];
 
 /// Whether a path may be opened as a device attachment: absolute, an existing
@@ -509,9 +621,15 @@ pub fn attachment_problem(path: &std::path::Path) -> Option<String> {
     if !path.is_file() {
         return Some(format!("{} is not there any more.", path.display()));
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if !ATTACHMENT_KINDS.contains(&ext.as_str()) {
-        return Some(format!("A .{ext} file is not opened from here; use Show in folder."));
+        return Some(format!(
+            "A .{ext} file is not opened from here; use Show in folder."
+        ));
     }
     None
 }
@@ -709,14 +827,36 @@ pub fn pump_events(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<
         while let Some(event) = rx.recv().await {
             // Every result is kept for the history sparklines. The
             // table existed; nothing wrote to it.
-            if let EngineEvent::Sample { session_id, result, status } = &event {
+            if let EngineEvent::Sample {
+                session_id,
+                result,
+                status,
+            } = &event
+            {
                 use tauri::Manager;
                 let state = app.state::<AppState>();
                 let guard = state.db.lock();
                 if let Ok(conn) = guard {
-                    let status = serde_json::to_value(status).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-                    let outcome = serde_json::to_value(result.outcome).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-                    let _ = db::insert_sample(&conn, &db::NewSample { session_id, probe_id: &result.probe_id, timestamp_ms: result.timestamp_ms, status: &status, outcome: &outcome, rtt_ms: result.rtt_ms, summary: &result.summary });
+                    let status = serde_json::to_value(status)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    let outcome = serde_json::to_value(result.outcome)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    let _ = db::insert_sample(
+                        &conn,
+                        &db::NewSample {
+                            session_id,
+                            probe_id: &result.probe_id,
+                            timestamp_ms: result.timestamp_ms,
+                            status: &status,
+                            outcome: &outcome,
+                            rtt_ms: result.rtt_ms,
+                            summary: &result.summary,
+                        },
+                    );
                     since_prune += 1;
                     if since_prune >= 5_000 {
                         since_prune = 0;
@@ -731,7 +871,10 @@ pub fn pump_events(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<
 
 /// A project's validation sessions, newest first.
 #[tauri::command(async)]
-pub fn list_sessions(state: State<'_, AppState>, project_id: String) -> CmdResult<Vec<db::SessionRow>> {
+pub fn list_sessions(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<db::SessionRow>> {
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::list_sessions(&conn, &project_id).map_err(|e| e.to_string())
@@ -739,10 +882,19 @@ pub fn list_sessions(state: State<'_, AppState>, project_id: String) -> CmdResul
 
 /// What each probe did in one session.
 #[tauri::command(async)]
-pub fn session_summary(state: State<'_, AppState>, session_id: String) -> CmdResult<Vec<db::ProbeSummary>> {
+pub fn session_summary(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> CmdResult<Vec<db::ProbeSummary>> {
     {
         let conn = state.db.lock().map_err(db_err)?;
-        let owner: Option<String> = conn.query_row("SELECT project_id FROM validation_sessions WHERE id = ?1", [&session_id], |r| r.get(0)).ok();
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM validation_sessions WHERE id = ?1",
+                [&session_id],
+                |r| r.get(0),
+            )
+            .ok();
         if let Some(owner) = owner {
             not_another_project(&state, &owner)?;
         }
@@ -755,25 +907,47 @@ pub fn session_summary(state: State<'_, AppState>, session_id: String) -> CmdRes
 /// A run is written by the crawl itself, device by device, so there is
 /// no command to save one — see `discovery::start_crawl`.
 #[tauri::command(async)]
-pub fn list_crawl_runs(state: State<'_, AppState>, project_id: String) -> CmdResult<Vec<db::CrawlRunRow>> {
+pub fn list_crawl_runs(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> CmdResult<Vec<db::CrawlRunRow>> {
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::list_crawl_runs(&conn, &project_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-pub fn crawl_run_result(state: State<'_, AppState>, id: String, project_id: String) -> CmdResult<serde_json::Value> {
+pub fn crawl_run_result(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: String,
+) -> CmdResult<serde_json::Value> {
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::crawl_run_result(&conn, &id, &project_id).map_err(|e| e.to_string())?.ok_or_else(|| "That crawl is no longer kept.".into())
+    db::crawl_run_result(&conn, &id, &project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "That crawl is no longer kept.".into())
 }
 
 /// A probe's recorded results since `since_ms`, oldest first.
 #[tauri::command(async)]
-pub fn probe_history(state: State<'_, AppState>, probe_id: String, project_id: String, since_ms: i64, limit: Option<i64>) -> CmdResult<Vec<db::SampleRow>> {
+pub fn probe_history(
+    state: State<'_, AppState>,
+    probe_id: String,
+    project_id: String,
+    since_ms: i64,
+    limit: Option<i64>,
+) -> CmdResult<Vec<db::SampleRow>> {
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::samples_for(&conn, &probe_id, &project_id, since_ms, limit.unwrap_or(2_000).clamp(1, 20_000)).map_err(|e| e.to_string())
+    db::samples_for(
+        &conn,
+        &probe_id,
+        &project_id,
+        since_ms,
+        limit.unwrap_or(2_000).clamp(1, 20_000),
+    )
+    .map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------- icons
@@ -788,11 +962,19 @@ pub fn probe_history(state: State<'_, AppState>, probe_id: String, project_id: S
 /// A job, because a folder of stencils converts through LibreOffice
 /// and that takes minutes; the header shows the count and Stop ends it.
 #[tauri::command(async)]
-pub fn list_icon_library(state: State<'_, AppState>, dir: String) -> CmdResult<crate::icons::IconLibrary> {
+pub fn list_icon_library(
+    state: State<'_, AppState>,
+    dir: String,
+) -> CmdResult<crate::icons::IconLibrary> {
     let ticket = state.jobs.start(crate::jobs::Kind::IconScan)?;
     let token = ticket.token();
     let progress = ticket.progress();
-    crate::icons::scan_watched(&dir, &[], &|phase, done, total| progress.set(phase, done, total), &|| token.is_cancelled())
+    crate::icons::scan_watched(
+        &dir,
+        &[],
+        &|phase, done, total| progress.set(phase, done, total),
+        &|| token.is_cancelled(),
+    )
 }
 
 /// The diagram as a PDF. The frontend renders the drawing to SVG —
@@ -838,8 +1020,12 @@ const REMOVED_PACKS: &str = "removedStencilPacks";
 /// pack has to work on an install whose files cannot be deleted. A read-only
 /// install is the normal case, not an exotic one.
 fn removed_packs(state: &State<'_, AppState>) -> Vec<String> {
-    let Ok(db) = state.db.lock() else { return Vec::new() };
-    let Ok(settings) = crate::db::all_settings(&db) else { return Vec::new() };
+    let Ok(db) = state.db.lock() else {
+        return Vec::new();
+    };
+    let Ok(settings) = crate::db::all_settings(&db) else {
+        return Vec::new();
+    };
     settings
         .get(REMOVED_PACKS)
         .and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
@@ -886,7 +1072,10 @@ pub fn remove_stencil_pack(
     // Asked for again — the files were already deleted, or never could be.
     // Nothing to do on disk, and not an error: it is gone either way.
     let outcome = if removed.iter().any(|p| p == &name) {
-        crate::icons::PackRemoval { deleted: false, reason: None }
+        crate::icons::PackRemoval {
+            deleted: false,
+            reason: None,
+        }
     } else {
         let outcome = crate::icons::remove_pack(&stencil_dir(&app)?, &name)?;
         removed.push(name);
@@ -910,7 +1099,11 @@ pub fn remove_stencil_pack(
 /// and the other four are text. Encoding them all the same way keeps this to a
 /// single command rather than a text one and a binary one.
 #[tauri::command(async)]
-pub fn save_export(state: State<'_, AppState>, token: String, contents_b64: String) -> CmdResult<()> {
+pub fn save_export(
+    state: State<'_, AppState>,
+    token: String,
+    contents_b64: String,
+) -> CmdResult<()> {
     let path = state.export_targets.take(&token)?;
     write_export(&path, &contents_b64)
 }
@@ -942,9 +1135,14 @@ fn write_export(path: &std::path::Path, contents_b64: &str) -> CmdResult<()> {
 #[tauri::command(async)]
 pub fn import_drawio(path: String) -> CmdResult<corelens_formats::visio_import::VisioImport> {
     const MAX: u64 = 64 * 1024 * 1024;
-    let size = std::fs::metadata(&path).map_err(|e| format!("Could not read {path}: {e}"))?.len();
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("Could not read {path}: {e}"))?
+        .len();
     if size > MAX {
-        return Err(format!("{path} is {} MB, which is larger than any drawing this can read.", size / (1024 * 1024)));
+        return Err(format!(
+            "{path} is {} MB, which is larger than any drawing this can read.",
+            size / (1024 * 1024)
+        ));
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("Could not read {path}: {e}"))?;
     corelens_formats::drawio_import::import_drawio(&text)
@@ -971,7 +1169,9 @@ pub fn import_visio(path: String) -> CmdResult<corelens_formats::visio_import::V
 #[tauri::command]
 pub fn ipc_refused(command: String, reason: String) -> CmdResult<()> {
     crate::applog::warn("ipc", &format!("refused a call to {command}: {reason}"));
-    Err(format!("{command} was refused before it reached Corelens: {reason}."))
+    Err(format!(
+        "{command} was refused before it reached Corelens: {reason}."
+    ))
 }
 
 /// A project as a folder — `project.corelens` and `project.yaml` —
@@ -989,18 +1189,27 @@ pub fn write_project_folder(folder: &str, name: &str, json: &str, yaml: &str) ->
         return Err("The project folder needs a plain name.".into());
     }
     let dir = base.join(name);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     for (file, body) in [("project.corelens", json), ("project.yaml", yaml)] {
         let target = dir.join(file);
         let tmp = dir.join(format!(".{file}.part"));
-        std::fs::write(&tmp, body).map_err(|e| format!("Could not write {}: {e}", target.display()))?;
-        std::fs::rename(&tmp, &target).map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+        std::fs::write(&tmp, body)
+            .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
+        std::fs::rename(&tmp, &target)
+            .map_err(|e| format!("Could not write {}: {e}", target.display()))?;
     }
     Ok(dir.display().to_string())
 }
 
 #[tauri::command]
-pub fn save_project_folder(state: State<'_, AppState>, token: String, name: String, json: String, yaml: String) -> CmdResult<String> {
+pub fn save_project_folder(
+    state: State<'_, AppState>,
+    token: String,
+    name: String,
+    json: String,
+    yaml: String,
+) -> CmdResult<String> {
     // The folder is the one a dialog returned, spent by this write.
     let folder = state.export_targets.take(&token)?;
     write_project_folder(&folder.to_string_lossy(), &name, &json, &yaml)
@@ -1010,9 +1219,14 @@ pub fn save_project_folder(state: State<'_, AppState>, token: String, name: Stri
 #[tauri::command(async)]
 pub fn read_spreadsheet(path: String) -> CmdResult<Vec<crate::spreadsheet::Sheet>> {
     const MAX: u64 = 64 * 1024 * 1024;
-    let size = std::fs::metadata(&path).map_err(|e| format!("Could not read {path}: {e}"))?.len();
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("Could not read {path}: {e}"))?
+        .len();
     if size > MAX {
-        return Err(format!("{path} is {} MB, which is more than an inventory workbook should be.", size / (1024 * 1024)));
+        return Err(format!(
+            "{path} is {} MB, which is more than an inventory workbook should be.",
+            size / (1024 * 1024)
+        ));
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {path}: {e}"))?;
     crate::spreadsheet::read_xlsx(&bytes)
@@ -1030,8 +1244,7 @@ pub fn read_import(path: String) -> CmdResult<String> {
             size / (1024 * 1024)
         ));
     }
-    std::fs::read_to_string(&path)
-        .map_err(|e| format!("Could not read {path}: {e}"))
+    std::fs::read_to_string(&path).map_err(|e| format!("Could not read {path}: {e}"))
 }
 
 #[cfg(test)]
@@ -1048,13 +1261,28 @@ mod export_tests {
     #[test]
     fn showing_a_folder_never_opens_what_the_path_names() {
         let base = std::env::temp_dir().join(format!("cv-reveal-{}", std::process::id()));
-        let (bundle, plain, file) = (base.join("Tool.app"), base.join("Site survey"), base.join("Site survey").join("notes.txt"));
+        let (bundle, plain, file) = (
+            base.join("Tool.app"),
+            base.join("Site survey"),
+            base.join("Site survey").join("notes.txt"),
+        );
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::create_dir_all(&plain).unwrap();
         std::fs::write(&file, "x").unwrap();
-        assert_eq!(super::folder_to_show(&bundle).as_deref(), Some(base.as_path()), "a bundle is shown in its folder, not opened");
-        assert_eq!(super::folder_to_show(&plain).as_deref(), Some(plain.as_path()), "a plain folder is the folder to show");
-        assert_eq!(super::folder_to_show(&file).as_deref(), Some(plain.as_path()));
+        assert_eq!(
+            super::folder_to_show(&bundle).as_deref(),
+            Some(base.as_path()),
+            "a bundle is shown in its folder, not opened"
+        );
+        assert_eq!(
+            super::folder_to_show(&plain).as_deref(),
+            Some(plain.as_path()),
+            "a plain folder is the folder to show"
+        );
+        assert_eq!(
+            super::folder_to_show(&file).as_deref(),
+            Some(plain.as_path())
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1062,7 +1290,12 @@ mod export_tests {
     fn the_page_cannot_name_the_folder_a_project_is_kept_in() {
         assert!(!super::SETTABLE.contains(&"projectFolder"));
         assert!(!super::SETTABLE.contains(&crate::shared::PROJECT_SEEN_KEY));
-        for kept in ["sharedProjectsFolder", "backupFolder", "exportFolder", "scanSeed"] {
+        for kept in [
+            "sharedProjectsFolder",
+            "backupFolder",
+            "exportFolder",
+            "scanSeed",
+        ] {
             assert!(super::SETTABLE.contains(&kept), "{kept}");
         }
     }
@@ -1071,7 +1304,10 @@ mod export_tests {
     /// with no project open.
     #[test]
     fn the_install_markers_are_machine_settings_the_page_may_write() {
-        for key in [crate::db::WELCOME_SEEN_KEY, crate::db::LAST_SEEN_VERSION_KEY] {
+        for key in [
+            crate::db::WELCOME_SEEN_KEY,
+            crate::db::LAST_SEEN_VERSION_KEY,
+        ] {
             assert!(super::SETTABLE.contains(&key), "{key}");
             assert!(!crate::db::is_project_key(key), "{key}");
         }
@@ -1094,12 +1330,25 @@ mod export_tests {
     fn a_project_folder_is_written_inside_the_chosen_folder_only() {
         let base = std::env::temp_dir().join(format!("cv-folder-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
-        let dir = super::write_project_folder(base.to_str().unwrap(), "lab-network", "{}\n", "a: 1\n").unwrap();
-        assert_eq!(std::fs::read_to_string(std::path::Path::new(&dir).join("project.corelens")).unwrap(), "{}\n");
-        assert_eq!(std::fs::read_to_string(std::path::Path::new(&dir).join("project.yaml")).unwrap(), "a: 1\n");
-        assert!(!std::path::Path::new(&dir).join(".project.yaml.part").exists());
+        let dir =
+            super::write_project_folder(base.to_str().unwrap(), "lab-network", "{}\n", "a: 1\n")
+                .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&dir).join("project.corelens")).unwrap(),
+            "{}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&dir).join("project.yaml")).unwrap(),
+            "a: 1\n"
+        );
+        assert!(!std::path::Path::new(&dir)
+            .join(".project.yaml.part")
+            .exists());
         for bad in ["..", "../escape", "a/b", "", "."] {
-            assert!(super::write_project_folder(base.to_str().unwrap(), bad, "{}", "").is_err(), "{bad:?}");
+            assert!(
+                super::write_project_folder(base.to_str().unwrap(), bad, "{}", "").is_err(),
+                "{bad:?}"
+            );
         }
         assert!(super::write_project_folder("relative/path", "x", "{}", "").is_err());
         std::fs::remove_dir_all(&base).unwrap();
@@ -1116,20 +1365,41 @@ mod export_tests {
         std::fs::write(&doc, b"x").unwrap();
         std::fs::write(&script, b"x").unwrap();
         assert_eq!(super::attachment_problem(&doc), None);
-        assert!(super::attachment_problem(&script).unwrap().contains(".sh file is not opened"));
+        assert!(super::attachment_problem(&script)
+            .unwrap()
+            .contains(".sh file is not opened"));
         // What carries a macro, or anything at all, is not opened.
-        for legacy in ["rack.xls", "notes.doc", "deck.ppt", "memo.rtf", "bundle.zip", "sheet.xlsm", "form.docm"] {
+        for legacy in [
+            "rack.xls",
+            "notes.doc",
+            "deck.ppt",
+            "memo.rtf",
+            "bundle.zip",
+            "sheet.xlsm",
+            "form.docm",
+        ] {
             let f = dir.join(legacy);
             std::fs::write(&f, b"x").unwrap();
-            assert!(super::attachment_problem(&f).unwrap().contains("not opened from here"), "{legacy}");
+            assert!(
+                super::attachment_problem(&f)
+                    .unwrap()
+                    .contains("not opened from here"),
+                "{legacy}"
+            );
         }
         for fine in ["rack.xlsx", "notes.docx", "deck.pptx"] {
             let f = dir.join(fine);
             std::fs::write(&f, b"x").unwrap();
             assert_eq!(super::attachment_problem(&f), None, "{fine}");
         }
-        assert!(super::attachment_problem(std::path::Path::new("relative.pdf")).unwrap().contains("full path"));
-        assert!(super::attachment_problem(&dir.join("gone.pdf")).unwrap().contains("not there"));
+        assert!(
+            super::attachment_problem(std::path::Path::new("relative.pdf"))
+                .unwrap()
+                .contains("full path")
+        );
+        assert!(super::attachment_problem(&dir.join("gone.pdf"))
+            .unwrap()
+            .contains("not there"));
         assert!(super::attachment_problem(&dir.join("folder.pdf")).is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1141,9 +1411,21 @@ mod export_tests {
     fn a_save_location_is_used_once_and_only_when_a_dialog_gave_it() {
         let targets = super::ExportTargets::default();
         let token = targets.keep(std::path::PathBuf::from("/tmp/corelens-lt456/out.svg"));
-        assert_eq!(targets.take(&token).unwrap(), std::path::PathBuf::from("/tmp/corelens-lt456/out.svg"));
-        assert!(targets.take(&token).unwrap_err().contains("already written"), "spent");
-        assert!(targets.take("made-up").unwrap_err().contains("not one a dialog chose"));
+        assert_eq!(
+            targets.take(&token).unwrap(),
+            std::path::PathBuf::from("/tmp/corelens-lt456/out.svg")
+        );
+        assert!(
+            targets
+                .take(&token)
+                .unwrap_err()
+                .contains("already written"),
+            "spent"
+        );
+        assert!(targets
+            .take("made-up")
+            .unwrap_err()
+            .contains("not one a dialog chose"));
     }
 
     #[test]
@@ -1170,7 +1452,10 @@ mod export_tests {
 
         let err = write_export(&path, "not base64!!").unwrap_err();
 
-        assert!(err.contains("could not be encoded"), "unexpected error: {err}");
+        assert!(
+            err.contains("could not be encoded"),
+            "unexpected error: {err}"
+        );
         // Fail closed: a bad payload must not leave a truncated or empty file.
         assert!(!path.exists());
     }
@@ -1391,8 +1676,7 @@ pub fn check_folder_writable(path: String) -> CmdResult<()> {
         return Err(format!("{path} is not a folder"));
     }
     let probe = dir.join(".corelens-write-test");
-    std::fs::write(&probe, b"")
-        .map_err(|e| format!("Corelens cannot write into {path}: {e}"))?;
+    std::fs::write(&probe, b"").map_err(|e| format!("Corelens cannot write into {path}: {e}"))?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
 }
@@ -1451,8 +1735,12 @@ pub async fn start_sweep(
         while let Some(event) = rx.recv().await {
             // The registry hears where the sweep is.
             match &event {
-                SweepEvent::Started { total } => progress.set("Sweeping", 0, Some(u64::from(*total))),
-                SweepEvent::Progress { done, total } => progress.set("Sweeping", u64::from(*done), Some(u64::from(*total))),
+                SweepEvent::Started { total } => {
+                    progress.set("Sweeping", 0, Some(u64::from(*total)))
+                }
+                SweepEvent::Progress { done, total } => {
+                    progress.set("Sweeping", u64::from(*done), Some(u64::from(*total)))
+                }
                 _ => {}
             }
             emit_in(&emitter, epoch, "corelens://sweep", &event);
@@ -1483,7 +1771,11 @@ pub struct CrawlTimeline {
 type LoadedRun = (String, i64, Vec<serde_json::Value>);
 
 #[tauri::command(async)]
-pub fn crawl_timeline(state: State<'_, AppState>, project_id: String, device: Option<String>) -> CmdResult<CrawlTimeline> {
+pub fn crawl_timeline(
+    state: State<'_, AppState>,
+    project_id: String,
+    device: Option<String>,
+) -> CmdResult<CrawlTimeline> {
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     // Newest first from the database; the timeline wants oldest first.
@@ -1496,18 +1788,38 @@ pub fn crawl_timeline(state: State<'_, AppState>, project_id: String, device: Op
         if r.status != "complete" && r.status != "cancelled" {
             continue;
         }
-        let Some(result) = db::crawl_run_result(&conn, &r.id, &project_id).map_err(|e| e.to_string())? else { continue };
-        let devices = result.get("devices").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+        let Some(result) =
+            db::crawl_run_result(&conn, &r.id, &project_id).map_err(|e| e.to_string())?
+        else {
+            continue;
+        };
+        let devices = result
+            .get("devices")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
         loaded.push((r.id.clone(), r.taken_at, devices));
     }
     let runs: Vec<crate::timeline::Run<'_>> = loaded
         .iter()
-        .map(|(id, taken_at, devices)| crate::timeline::Run { id, taken_at: *taken_at, devices })
+        .map(|(id, taken_at, devices)| crate::timeline::Run {
+            id,
+            taken_at: *taken_at,
+            devices,
+        })
         .collect();
     let entries = crate::timeline::timeline(&runs, device.as_deref());
     let newest_run = loaded.last().map(|(id, _, _)| id.clone());
-    let since_last = newest_run.as_deref().map(|n| crate::timeline::since_last(&entries, n)).unwrap_or_default();
-    Ok(CrawlTimeline { entries, newest_run, runs: loaded.len(), since_last })
+    let since_last = newest_run
+        .as_deref()
+        .map(|n| crate::timeline::since_last(&entries, n))
+        .unwrap_or_default();
+    Ok(CrawlTimeline {
+        entries,
+        newest_run,
+        runs: loaded.len(),
+        since_last,
+    })
 }
 
 /// Every job running or stopping right now.
@@ -1557,7 +1869,10 @@ pub struct SubnetInfo {
 /// `client` line of the error's kind, a short scrubbed message and its
 /// frames, no more often than the limit allows. Nothing is sent anywhere.
 #[tauri::command(async)]
-pub fn log_client_error(state: State<'_, AppState>, error: crate::applog::ClientError) -> Result<(), String> {
+pub fn log_client_error(
+    state: State<'_, AppState>,
+    error: crate::applog::ClientError,
+) -> Result<(), String> {
     crate::applog::client_error(&state.limiter, &error)
 }
 

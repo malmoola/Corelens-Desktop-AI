@@ -17,7 +17,15 @@ use corelens_licence::ed25519_dalek::{SigningKey, VerifyingKey};
 use corelens_licence::publisher_key;
 
 /// Folders that are build output, installed packages or version control.
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", ".venv", "harness-logs", "store-shots"];
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    ".venv",
+    "harness-logs",
+    "store-shots",
+];
 
 /// Third-party code carried whole. Its own test vectors include throwaway SSH
 /// and PKCS#8 keys, which are not ours; the seed check still covers it.
@@ -36,7 +44,10 @@ fn hex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 fn is_token_char(c: char) -> bool {
@@ -107,18 +118,27 @@ fn byte_at(b: &[u8], i: usize, form: ByteList) -> Option<(u8, usize)> {
                 return None;
             }
             let end = digits(i + 2, 2, u8::is_ascii_hexdigit)?;
-            (u8::from_str_radix(std::str::from_utf8(&b[i + 2..end]).ok()?, 16).ok()?, end)
+            (
+                u8::from_str_radix(std::str::from_utf8(&b[i + 2..end]).ok()?, 16).ok()?,
+                end,
+            )
         }
         ByteList::Decimal => {
             let end = digits(i, 3, u8::is_ascii_digit)?;
-            (std::str::from_utf8(&b[i..end]).ok()?.parse::<u8>().ok()?, end)
+            (
+                std::str::from_utf8(&b[i..end]).ok()?.parse::<u8>().ok()?,
+                end,
+            )
         }
         ByteList::Pairs => {
             let end = digits(i, 2, u8::is_ascii_hexdigit)?;
             if end - i != 2 {
                 return None;
             }
-            (u8::from_str_radix(std::str::from_utf8(&b[i..end]).ok()?, 16).ok()?, end)
+            (
+                u8::from_str_radix(std::str::from_utf8(&b[i..end]).ok()?, 16).ok()?,
+                end,
+            )
         }
     };
     if !matches!(form, ByteList::Pairs) && b[end..].starts_with(b"u8") {
@@ -134,7 +154,9 @@ fn byte_at(b: &[u8], i: usize, form: ByteList) -> Option<(u8, usize)> {
 /// the line it starts on.
 fn byte_lists(text: &str, form: ByteList) -> Vec<(usize, Vec<u8>)> {
     let b = text.as_bytes();
-    let separator = |c: u8| c.is_ascii_whitespace() || c == b',' || (matches!(form, ByteList::Pairs) && c == b':');
+    let separator = |c: u8| {
+        c.is_ascii_whitespace() || c == b',' || (matches!(form, ByteList::Pairs) && c == b':')
+    };
     let mut out = Vec::new();
     let mut run: Vec<u8> = Vec::new();
     let mut run_line = 1;
@@ -243,11 +265,15 @@ fn key_blocks_in(text: &str) -> Vec<(usize, String, Option<Vec<u8>>)> {
     let mut offset = 0;
     while let Some(start) = rest.find("-----BEGIN ") {
         let after = &rest[start + 11..];
-        let Some(end_of_marker) = after.find("-----") else { break };
+        let Some(end_of_marker) = after.find("-----") else {
+            break;
+        };
         let label = &after[..end_of_marker];
         let body_start = start + 11 + end_of_marker + 5;
         let body_and_rest = &rest[body_start..];
-        let body_end = body_and_rest.find("-----END ").unwrap_or(body_and_rest.len());
+        let body_end = body_and_rest
+            .find("-----END ")
+            .unwrap_or(body_and_rest.len());
         if label.ends_with("PRIVATE KEY") {
             let body: String = body_and_rest[..body_end]
                 .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')))
@@ -269,7 +295,11 @@ fn key_files_in(text: &str) -> Vec<usize> {
     for (i, line) in lines.iter().enumerate() {
         if let Some(pos) = line.find(KEY_FILE_HEADER) {
             let same_line = &line[pos + KEY_FILE_HEADER.len()..];
-            let next = lines[i + 1..].iter().find(|l| !l.trim().is_empty()).copied().unwrap_or("");
+            let next = lines[i + 1..]
+                .iter()
+                .find(|l| !l.trim().is_empty())
+                .copied()
+                .unwrap_or("");
             let has_seed = [same_line, next].iter().any(|t| {
                 t.split(|c: char| !is_token_char(c))
                     .any(|tok| b64_any(tok).is_some_and(|b| b.len() == 32))
@@ -303,12 +333,17 @@ fn findings(text: &str, public: &VerifyingKey, third_party: bool) -> Vec<String>
         // structure of exactly its length. Fixtures that borrow the markers
         // around a made-up body are not keys.
         for (line, label, body) in blocks {
-            let real = body.is_some_and(|b| b.starts_with(b"openssh-key-v1\0") || is_one_der_sequence(&b));
+            let real =
+                body.is_some_and(|b| b.starts_with(b"openssh-key-v1\0") || is_one_der_sequence(&b));
             if real {
                 out.push(format!("line {line}: a {label} block"));
             }
         }
-        out.extend(key_files_in(text).into_iter().map(|line| format!("line {line}: a licence signing key file")));
+        out.extend(
+            key_files_in(text)
+                .into_iter()
+                .map(|line| format!("line {line}: a licence signing key file")),
+        );
     }
     out
 }
@@ -318,17 +353,28 @@ fn findings(text: &str, public: &VerifyingKey, third_party: bool) -> Vec<String>
 /// file's text, which holds no key block of ours, only for the seed.
 fn file_findings(bytes: &[u8], public: &VerifyingKey, third_party: bool) -> Vec<String> {
     let binary = bytes[..bytes.len().min(8192)].contains(&0);
-    let mut out = findings(&String::from_utf8_lossy(bytes), public, third_party || binary);
-    if candidates(bytes).iter().any(|seed| SigningKey::from_bytes(seed).verifying_key() == *public) {
+    let mut out = findings(
+        &String::from_utf8_lossy(bytes),
+        public,
+        third_party || binary,
+    );
+    if candidates(bytes)
+        .iter()
+        .any(|seed| SigningKey::from_bytes(seed).verifying_key() == *public)
+    {
         out.push("the file's bytes: the private half of the licence key".to_string());
     }
     out
 }
 
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
         if kind.is_dir() {
             let name = entry.file_name();
@@ -350,8 +396,15 @@ fn throwaway_key() -> SigningKey {
 
 #[test]
 fn the_tree_holds_no_private_key() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    assert!(root.join("Cargo.toml").is_file() && root.join("crates").is_dir(), "{}", root.display());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    assert!(
+        root.join("Cargo.toml").is_file() && root.join("crates").is_dir(),
+        "{}",
+        root.display()
+    );
     let mut files = Vec::new();
     walk(&root, &mut files);
     let public = publisher_key();
@@ -370,9 +423,19 @@ fn the_tree_holds_no_private_key() {
         }
     }
     // The walk reached the tree, not an empty folder.
-    assert!(scanned > 1000, "only {scanned} files read under {}", root.display());
-    assert!(files.iter().any(|p| p.ends_with("crates/corelens-licence/src/key.rs")));
-    assert!(problems.is_empty(), "private key material in the tree:\n{}", problems.join("\n"));
+    assert!(
+        scanned > 1000,
+        "only {scanned} files read under {}",
+        root.display()
+    );
+    assert!(files
+        .iter()
+        .any(|p| p.ends_with("crates/corelens-licence/src/key.rs")));
+    assert!(
+        problems.is_empty(),
+        "private key material in the tree:\n{}",
+        problems.join("\n")
+    );
 }
 
 #[test]
@@ -381,9 +444,15 @@ fn the_search_finds_a_key_however_it_is_written() {
     let public = key.verifying_key();
     let seed = key.to_bytes();
     let hex_seed: String = seed.iter().map(|b| format!("{b:02x}")).collect();
-    let mut pkcs8 = vec![0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
+    let mut pkcs8 = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
     pkcs8.extend_from_slice(&seed);
-    let pem = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", STANDARD.encode(&pkcs8));
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(&pkcs8)
+    );
     let mut seed_and_public = seed.to_vec();
     seed_and_public.extend_from_slice(public.as_bytes());
 
@@ -407,7 +476,11 @@ fn the_search_finds_a_key_however_it_is_written() {
         format!("seed_hex=0x{hex_seed}"),
         // Byte arrays as source code writes them, on one line or several.
         format!("const SEED: [u8; 32] = [{}];", prefixed.join(", ")),
-        format!("const SEED: [u8; 32] = [\n    {},\n    {},\n];", prefixed[..16].join(", "), prefixed[16..].join(", ")),
+        format!(
+            "const SEED: [u8; 32] = [\n    {},\n    {},\n];",
+            prefixed[..16].join(", "),
+            prefixed[16..].join(", ")
+        ),
         format!("let seed = [{}];", decimal.join(",")),
         format!("seed = bytes([{}u8])", decimal.join("u8, ")),
         // What `openssl pkey -text -noout` prints, wrapped over lines.
@@ -420,7 +493,10 @@ fn the_search_finds_a_key_however_it_is_written() {
     ]);
     for text in written {
         let found = findings(&text, &public, false);
-        assert!(found.iter().any(|f| f.contains("private half")), "{text}: {found:?}");
+        assert!(
+            found.iter().any(|f| f.contains("private half")),
+            "{text}: {found:?}"
+        );
     }
     // Binary files: the raw seed (with a NUL in it), a seed and its public
     // key, and a PKCS#8 DER file, which always holds a NUL.
@@ -434,14 +510,23 @@ fn the_search_finds_a_key_however_it_is_written() {
     assert!(!file_findings(&pkcs8, &public, true).is_empty());
     // A key block and a key file of some other key are caught too.
     let other = throwaway_key().verifying_key();
-    assert_eq!(findings(&pem, &other, false), vec!["line 1: a PRIVATE KEY block".to_string()]);
+    assert_eq!(
+        findings(&pem, &other, false),
+        vec!["line 1: a PRIVATE KEY block".to_string()]
+    );
     let file = format!("{KEY_FILE_HEADER}\n{}\n", STANDARD.encode(seed));
-    assert_eq!(findings(&file, &other, false), vec!["line 1: a licence signing key file".to_string()]);
+    assert_eq!(
+        findings(&file, &other, false),
+        vec!["line 1: a licence signing key file".to_string()]
+    );
     let openssh = format!(
         "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----",
         STANDARD.encode(b"openssh-key-v1\0\0\0\0\x04none\0\0\0\x04none")
     );
-    assert_eq!(findings(&openssh, &other, false), vec!["line 1: a OPENSSH PRIVATE KEY block".to_string()]);
+    assert_eq!(
+        findings(&openssh, &other, false),
+        vec!["line 1: a OPENSSH PRIVATE KEY block".to_string()]
+    );
     // Third-party code is held only to the seed check.
     assert!(findings(&pem, &other, true).is_empty());
     assert!(!findings(&pem, &public, true).is_empty());

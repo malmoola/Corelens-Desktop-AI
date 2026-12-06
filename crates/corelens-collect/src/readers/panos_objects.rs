@@ -68,20 +68,33 @@ struct Def {
     source_port: Option<String>,
 }
 
-const SECTIONS: &[&str] = &["address", "address-group", "service", "service-group", "zone"];
+const SECTIONS: &[&str] = &[
+    "address",
+    "address-group",
+    "service",
+    "service-group",
+    "zone",
+];
 
 /// The objects and zones of a `show config running` reply, in XML, in
 /// `set` lines or in the hierarchical form. A reply that is none of them
 /// holds none.
 pub fn read(raw: &str) -> Vec<Value> {
     let t = raw.trim_start();
-    let defs = if t.starts_with('<') { from_xml(t) } else { from_text(raw) };
+    let defs = if t.starts_with('<') {
+        from_xml(t)
+    } else {
+        from_text(raw)
+    };
     defs.iter().flat_map(rows).collect()
 }
 
 /// The element's own text, trimmed; `None` when it is empty.
 fn text(n: roxmltree::Node) -> Option<String> {
-    n.text().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+    n.text()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 fn child<'a, 'i>(n: roxmltree::Node<'a, 'i>, tag: &str) -> Option<roxmltree::Node<'a, 'i>> {
@@ -89,39 +102,69 @@ fn child<'a, 'i>(n: roxmltree::Node<'a, 'i>, tag: &str) -> Option<roxmltree::Nod
 }
 
 fn members_of(n: roxmltree::Node) -> Vec<String> {
-    n.descendants().filter(|c| c.is_element() && c.has_tag_name("member")).filter_map(text).collect()
+    n.descendants()
+        .filter(|c| c.is_element() && c.has_tag_name("member"))
+        .filter_map(text)
+        .collect()
 }
 
 fn from_xml(raw: &str) -> Vec<Def> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim_end()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim_end()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for section in doc.descendants().filter(|n| n.is_element() && SECTIONS.contains(&n.tag_name().name())) {
+    for section in doc
+        .descendants()
+        .filter(|n| n.is_element() && SECTIONS.contains(&n.tag_name().name()))
+    {
         // Only where objects are defined: `shared`, or a virtual system's
         // entry. An `<address>` met anywhere else is some other setting's.
-        let Some(parent) = section.parent_element() else { continue };
+        let Some(parent) = section.parent_element() else {
+            continue;
+        };
         let scope = if parent.has_tag_name("shared") {
             "shared".to_string()
-        } else if parent.has_tag_name("entry") && parent.parent_element().is_some_and(|g| g.has_tag_name("vsys")) {
+        } else if parent.has_tag_name("entry")
+            && parent
+                .parent_element()
+                .is_some_and(|g| g.has_tag_name("vsys"))
+        {
             parent.attribute("name").unwrap_or_default().to_string()
         } else {
             continue;
         };
         let what = section.tag_name().name();
-        for e in section.children().filter(|c| c.is_element() && c.has_tag_name("entry")) {
-            let Some(name) = e.attribute("name").map(str::trim).filter(|n| !n.is_empty()) else { continue };
-            let mut d = Def { scope: Some(scope.clone()), what: what.into(), name: name.into(), ..Def::default() };
+        for e in section
+            .children()
+            .filter(|c| c.is_element() && c.has_tag_name("entry"))
+        {
+            let Some(name) = e.attribute("name").map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let mut d = Def {
+                scope: Some(scope.clone()),
+                what: what.into(),
+                name: name.into(),
+                ..Def::default()
+            };
             match what {
                 "address" => {
-                    d.form = ["ip-netmask", "ip-range", "ip-wildcard", "fqdn"].iter().find_map(|f| child(e, f).and_then(text).map(|v| (f.to_string(), v)));
+                    d.form = ["ip-netmask", "ip-range", "ip-wildcard", "fqdn"]
+                        .iter()
+                        .find_map(|f| child(e, f).and_then(text).map(|v| (f.to_string(), v)));
                 }
                 "address-group" => {
                     if let Some(s) = child(e, "static") {
                         d.members = members_of(s);
                     }
-                    d.filter = child(e, "dynamic").and_then(|x| child(x, "filter")).and_then(text);
+                    d.filter = child(e, "dynamic")
+                        .and_then(|x| child(x, "filter"))
+                        .and_then(text);
                 }
                 "service" => {
-                    if let Some(p) = child(e, "protocol").and_then(|p| p.children().find(|c| c.is_element())) {
+                    if let Some(p) =
+                        child(e, "protocol").and_then(|p| p.children().find(|c| c.is_element()))
+                    {
                         d.protocol = Some(p.tag_name().name().to_string());
                         d.port = child(p, "port").and_then(text);
                         d.source_port = child(p, "source-port").and_then(text);
@@ -192,7 +235,12 @@ fn values(w: &[String]) -> Vec<String> {
 /// reply has them, else from the hierarchical form (`address { LAN {
 /// ip-netmask 10.0.0.0/16; } }` is `address LAN ip-netmask 10.0.0.0/16`).
 fn statements(raw: &str) -> Vec<Vec<String>> {
-    let set: Vec<Vec<String>> = raw.lines().map(|l| words(l.trim(), false)).filter(|w| w.first().map(String::as_str) == Some("set")).map(|w| w[1..].to_vec()).collect();
+    let set: Vec<Vec<String>> = raw
+        .lines()
+        .map(|l| words(l.trim(), false))
+        .filter(|w| w.first().map(String::as_str) == Some("set"))
+        .map(|w| w[1..].to_vec())
+        .collect();
     if !set.is_empty() {
         return set;
     }
@@ -229,7 +277,10 @@ fn from_text(raw: &str) -> Vec<Def> {
         // A section where objects are defined: at the top (a single
         // virtual system's `set` lines), under `shared`, or under
         // `vsys <name>`. The same word anywhere else is another setting's.
-        let at = (0..w.len()).find(|&i| SECTIONS.contains(&w[i].as_str()) && (i == 0 || w[i - 1] == "shared" || (i >= 2 && w[i - 2] == "vsys")));
+        let at = (0..w.len()).find(|&i| {
+            SECTIONS.contains(&w[i].as_str())
+                && (i == 0 || w[i - 1] == "shared" || (i >= 2 && w[i - 2] == "vsys"))
+        });
         let Some(i) = at else { continue };
         let scope = if i == 0 {
             None
@@ -239,11 +290,18 @@ fn from_text(raw: &str) -> Vec<Def> {
             Some(w[i - 1].clone())
         };
         let rest = &w[i..];
-        let (Some(what), Some(name)) = (rest.first(), rest.get(1)) else { continue };
+        let (Some(what), Some(name)) = (rest.first(), rest.get(1)) else {
+            continue;
+        };
         let key = (scope.clone(), what.clone(), name.clone());
         let d = defs.entry(key.clone()).or_insert_with(|| {
             order.push(key);
-            Def { scope, what: what.clone(), name: name.clone(), ..Def::default() }
+            Def {
+                scope,
+                what: what.clone(),
+                name: name.clone(),
+                ..Def::default()
+            }
         });
         let attr = &rest[2..];
         let word = |i: usize| attr.get(i).map(String::as_str);
@@ -254,7 +312,9 @@ fn from_text(raw: &str) -> Vec<Def> {
                 }
             }
             ("address-group", Some("static")) => d.members.extend(values(&attr[1..])),
-            ("address-group", Some("dynamic")) if word(1) == Some("filter") => d.filter = word(2).map(str::to_string),
+            ("address-group", Some("dynamic")) if word(1) == Some("filter") => {
+                d.filter = word(2).map(str::to_string)
+            }
             ("service", Some("protocol")) => {
                 if let Some(p) = word(1) {
                     d.protocol = Some(p.to_string());
@@ -293,12 +353,16 @@ fn rows(d: &Def) -> Vec<Value> {
         "address" => {
             let fields = match &d.form {
                 Some((f, v)) if f == "ip-netmask" => match v.split_once('/') {
-                    Some((ip, len)) if !is_host_length(ip, len) => json!({"type": f, "network": ip, "mask": len}),
+                    Some((ip, len)) if !is_host_length(ip, len) => {
+                        json!({"type": f, "network": ip, "mask": len})
+                    }
                     Some((ip, _)) => json!({"type": f, "host": ip}),
                     None => json!({"type": f, "host": v}),
                 },
                 Some((f, v)) if f == "ip-range" => match v.split_once('-') {
-                    Some((a, z)) => json!({"type": f, "range_start": a.trim(), "range_end": z.trim()}),
+                    Some((a, z)) => {
+                        json!({"type": f, "range_start": a.trim(), "range_end": z.trim()})
+                    }
                     None => json!({"type": f, "value": v}),
                 },
                 Some((f, v)) if f == "fqdn" => json!({"type": f, "fqdn": v}),
@@ -320,13 +384,24 @@ fn rows(d: &Def) -> Vec<Value> {
             vec![r]
         }
         "service-group" => {
-            let mut r = row("fw_object", json!({"type": "group", "member": d.members.join(", ")}));
+            let mut r = row(
+                "fw_object",
+                json!({"type": "group", "member": d.members.join(", ")}),
+            );
             r[KIND] = json!(SERVICE_GROUP);
             vec![r]
         }
         _ => {
             let protocol = d.protocol.clone().unwrap_or_default();
-            let mut ports: Vec<Value> = d.port.as_deref().unwrap_or("").split(',').map(str::trim).filter(|p| !p.is_empty()).map(port_fields).collect();
+            let mut ports: Vec<Value> = d
+                .port
+                .as_deref()
+                .unwrap_or("")
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(port_fields)
+                .collect();
             // A PAN-OS service always gives its protocol a port. One read
             // with no port, or no protocol, is kept with no protocol
             // column: it says what it matches no more than its name does,
@@ -360,13 +435,18 @@ const KIND: &str = "kind";
 
 /// `/32` on an IPv4 address and `/128` on an IPv6 one are one host.
 fn is_host_length(ip: &str, len: &str) -> bool {
-    matches!((ip.contains(':'), len.trim()), (false, "32") | (true, "128"))
+    matches!(
+        (ip.contains(':'), len.trim()),
+        (false, "32") | (true, "128")
+    )
 }
 
 /// `443` or `1000-2000` as the port columns.
 fn port_fields(p: &str) -> Value {
     match p.split_once('-') {
-        Some((a, z)) => json!({"port_operator": "range", "port_start": a.trim(), "port_end": z.trim()}),
+        Some((a, z)) => {
+            json!({"port_operator": "range", "port_start": a.trim(), "port_end": z.trim()})
+        }
         None => json!({"port_operator": "eq", "port_start": p}),
     }
 }
@@ -377,11 +457,18 @@ mod tests {
     use crate::tables::normalise_all;
 
     fn table(rows: &[Value], t: &str) -> Vec<BTreeMap<String, String>> {
-        normalise_all(&["fw_object".into(), "fw_zone".into()], rows).into_iter().filter(|n| n.table == t).map(|n| n.columns).collect()
+        normalise_all(&["fw_object".into(), "fw_zone".into()], rows)
+            .into_iter()
+            .filter(|n| n.table == t)
+            .map(|n| n.columns)
+            .collect()
     }
 
     fn cols(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     // Reconstructed from the PAN-OS XML schema; invented names and
@@ -431,25 +518,110 @@ mod tests {
     fn xml_objects_are_rows_whose_kind_says_what_each_is() {
         let rows = read(XML);
         let objects = table(&rows, "fw_object");
-        let by = |name: &str| objects.iter().filter(|o| o["name"] == name).cloned().collect::<Vec<_>>();
-        assert_eq!(by("NTP-POOL"), vec![cols(&[("name", "NTP-POOL"), ("kind", "address"), ("type", "fqdn"), ("fqdn", "ntp.example.net")])]);
-        assert_eq!(by("LAN"), vec![cols(&[("name", "LAN"), ("kind", "address"), ("type", "ip-netmask"), ("network", "10.0.0.0"), ("mask", "16")])]);
-        assert_eq!(by("SRV-1"), vec![cols(&[("name", "SRV-1"), ("kind", "address"), ("type", "ip-netmask"), ("host", "10.0.1.10")])]);
+        let by = |name: &str| {
+            objects
+                .iter()
+                .filter(|o| o["name"] == name)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by("NTP-POOL"),
+            vec![cols(&[
+                ("name", "NTP-POOL"),
+                ("kind", "address"),
+                ("type", "fqdn"),
+                ("fqdn", "ntp.example.net")
+            ])]
+        );
+        assert_eq!(
+            by("LAN"),
+            vec![cols(&[
+                ("name", "LAN"),
+                ("kind", "address"),
+                ("type", "ip-netmask"),
+                ("network", "10.0.0.0"),
+                ("mask", "16")
+            ])]
+        );
+        assert_eq!(
+            by("SRV-1"),
+            vec![cols(&[
+                ("name", "SRV-1"),
+                ("kind", "address"),
+                ("type", "ip-netmask"),
+                ("host", "10.0.1.10")
+            ])]
+        );
         assert_eq!(by("SRV-2")[0]["host"], "10.0.1.11");
-        assert_eq!(by("POOL"), vec![cols(&[("name", "POOL"), ("kind", "address"), ("type", "ip-range"), ("range_start", "10.0.2.10"), ("range_end", "10.0.2.20")])]);
+        assert_eq!(
+            by("POOL"),
+            vec![cols(&[
+                ("name", "POOL"),
+                ("kind", "address"),
+                ("type", "ip-range"),
+                ("range_start", "10.0.2.10"),
+                ("range_end", "10.0.2.20")
+            ])]
+        );
         // A wildcard is no prefix: nothing an address could be matched against.
-        assert_eq!(by("ODD"), vec![cols(&[("name", "ODD"), ("kind", "address"), ("type", "ip-wildcard")])]);
-        assert_eq!(by("SERVERS"), vec![cols(&[("name", "SERVERS"), ("kind", "address-group"), ("type", "static"), ("member", "SRV-1, SRV-2")])]);
-        assert_eq!(by("TAGGED"), vec![cols(&[("name", "TAGGED"), ("kind", "address-group"), ("type", "dynamic")])]);
+        assert_eq!(
+            by("ODD"),
+            vec![cols(&[
+                ("name", "ODD"),
+                ("kind", "address"),
+                ("type", "ip-wildcard")
+            ])]
+        );
+        assert_eq!(
+            by("SERVERS"),
+            vec![cols(&[
+                ("name", "SERVERS"),
+                ("kind", "address-group"),
+                ("type", "static"),
+                ("member", "SRV-1, SRV-2")
+            ])]
+        );
+        assert_eq!(
+            by("TAGGED"),
+            vec![cols(&[
+                ("name", "TAGGED"),
+                ("kind", "address-group"),
+                ("type", "dynamic")
+            ])]
+        );
         assert_eq!(
             by("WEB-ALT"),
             vec![
-                cols(&[("name", "WEB-ALT"), ("kind", "service"), ("type", "tcp"), ("protocol", "tcp"), ("port_op", "eq"), ("port_start", "8080")]),
-                cols(&[("name", "WEB-ALT"), ("kind", "service"), ("type", "tcp"), ("protocol", "tcp"), ("port_op", "range"), ("port_start", "8443"), ("port_end", "8445")]),
+                cols(&[
+                    ("name", "WEB-ALT"),
+                    ("kind", "service"),
+                    ("type", "tcp"),
+                    ("protocol", "tcp"),
+                    ("port_op", "eq"),
+                    ("port_start", "8080")
+                ]),
+                cols(&[
+                    ("name", "WEB-ALT"),
+                    ("kind", "service"),
+                    ("type", "tcp"),
+                    ("protocol", "tcp"),
+                    ("port_op", "range"),
+                    ("port_start", "8443"),
+                    ("port_end", "8445")
+                ]),
             ]
         );
         assert_eq!(by("SYSLOG-TLS")[0]["protocol"], "udp");
-        assert_eq!(by("ADMIN"), vec![cols(&[("name", "ADMIN"), ("kind", "service-group"), ("type", "group"), ("member", "WEB-ALT, service-https")])]);
+        assert_eq!(
+            by("ADMIN"),
+            vec![cols(&[
+                ("name", "ADMIN"),
+                ("kind", "service-group"),
+                ("type", "group"),
+                ("member", "WEB-ALT, service-https")
+            ])]
+        );
         // Nothing from the IKE gateway's or the management's addresses, nor
         // a rule's members.
         assert_eq!(objects.len(), 12, "{objects:#?}");
@@ -459,9 +631,18 @@ mod tests {
         assert_eq!(extra("LAN")["scope"], "vsys1");
         assert_eq!(extra("TAGGED")["filter"], "'web' and 'prod'");
         assert_eq!(extra("ODD")["value"], "10.0.0.1/0.0.255.0");
-        assert_eq!(rows.iter().find(|r| r["name"] == "SYSLOG-TLS").unwrap()["source_port"], "514");
+        assert_eq!(
+            rows.iter().find(|r| r["name"] == "SYSLOG-TLS").unwrap()["source_port"],
+            "514"
+        );
 
-        assert_eq!(table(&rows, "fw_zone"), vec![cols(&[("name", "trust"), ("interfaces", "ethernet1/2, ethernet1/4")])]);
+        assert_eq!(
+            table(&rows, "fw_zone"),
+            vec![cols(&[
+                ("name", "trust"),
+                ("interfaces", "ethernet1/2, ethernet1/4")
+            ])]
+        );
         assert!(!verified_against_hardware());
     }
 
@@ -475,9 +656,25 @@ mod tests {
         );
         let rows = read(&xml);
         let objects = table(&rows, "fw_object");
-        let by = |name: &str| objects.iter().filter(|o| o["name"] == name).cloned().collect::<Vec<_>>();
-        assert_eq!(by("NO-PORT"), vec![cols(&[("name", "NO-PORT"), ("kind", "service"), ("type", "tcp")])]);
-        assert_eq!(by("NO-PROTO"), vec![cols(&[("name", "NO-PROTO"), ("kind", "service")])]);
+        let by = |name: &str| {
+            objects
+                .iter()
+                .filter(|o| o["name"] == name)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by("NO-PORT"),
+            vec![cols(&[
+                ("name", "NO-PORT"),
+                ("kind", "service"),
+                ("type", "tcp")
+            ])]
+        );
+        assert_eq!(
+            by("NO-PROTO"),
+            vec![cols(&[("name", "NO-PROTO"), ("kind", "service")])]
+        );
     }
 
     /// The same configuration as the CLI prints it after
@@ -505,11 +702,26 @@ set rulebase security rules r1 source LAN
         assert_eq!(table(&from_set, "fw_object"), table(&from_xml, "fw_object"));
         assert_eq!(table(&from_set, "fw_zone"), table(&from_xml, "fw_zone"));
         // A single virtual system's `set` lines do not name it.
-        assert!(from_set.iter().find(|r| r["name"] == "LAN").unwrap().get("scope").is_none());
-        assert_eq!(from_set.iter().find(|r| r["name"] == "NTP-POOL").unwrap()["scope"], "shared");
+        assert!(from_set
+            .iter()
+            .find(|r| r["name"] == "LAN")
+            .unwrap()
+            .get("scope")
+            .is_none());
+        assert_eq!(
+            from_set.iter().find(|r| r["name"] == "NTP-POOL").unwrap()["scope"],
+            "shared"
+        );
         // A name with a space, quoted.
         let quoted = read("set vsys vsys2 address \"WEB FARM\" ip-netmask 192.0.2.0/24\n");
-        assert_eq!((quoted[0]["name"].as_str(), quoted[0]["scope"].as_str(), quoted[0]["network"].as_str()), (Some("WEB FARM"), Some("vsys2"), Some("192.0.2.0")));
+        assert_eq!(
+            (
+                quoted[0]["name"].as_str(),
+                quoted[0]["scope"].as_str(),
+                quoted[0]["network"].as_str()
+            ),
+            (Some("WEB FARM"), Some("vsys2"), Some("192.0.2.0"))
+        );
     }
 
     /// The hierarchical form, as the CLI prints it by default.
@@ -606,7 +818,10 @@ set rulebase security rules r1 source LAN
 }
 "#;
         let (from_tree, from_xml) = (read(tree), read(XML));
-        assert_eq!(table(&from_tree, "fw_object"), table(&from_xml, "fw_object"));
+        assert_eq!(
+            table(&from_tree, "fw_object"),
+            table(&from_xml, "fw_object")
+        );
         assert_eq!(table(&from_tree, "fw_zone"), table(&from_xml, "fw_zone"));
         let scope = |rows: &[Value]| rows.iter().map(|r| r["scope"].clone()).collect::<Vec<_>>();
         assert_eq!(scope(&from_tree), scope(&from_xml));

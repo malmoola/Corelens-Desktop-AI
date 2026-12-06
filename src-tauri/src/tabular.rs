@@ -17,7 +17,11 @@ fn needs_guard(s: &str) -> bool {
 
 /// One cell, guarded and quoted as needed.
 pub fn csv_cell(value: &str) -> String {
-    let guarded = if needs_guard(value) { format!("'{value}") } else { value.to_string() };
+    let guarded = if needs_guard(value) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
     if guarded.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
@@ -90,7 +94,9 @@ pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
         row.push(cell);
         rows.push(row);
     }
-    rows.into_iter().map(|r| r.iter().map(|c| unguard(c).to_string()).collect()).collect()
+    rows.into_iter()
+        .map(|r| r.iter().map(|c| unguard(c).to_string()).collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -99,9 +105,17 @@ mod tests {
 
     #[test]
     fn commas_quotes_and_line_breaks_stay_inside_one_cell() {
-        let row = vec!["a,b".to_string(), "say \"hi\"".into(), "line one\nline two\r\nthree".into(), "plain".into()];
+        let row = vec![
+            "a,b".to_string(),
+            "say \"hi\"".into(),
+            "line one\nline two\r\nthree".into(),
+            "plain".into(),
+        ];
         let csv = to_csv(std::slice::from_ref(&row));
-        assert_eq!(csv, "\"a,b\",\"say \"\"hi\"\"\",\"line one\nline two\r\nthree\",plain\r\n");
+        assert_eq!(
+            csv,
+            "\"a,b\",\"say \"\"hi\"\"\",\"line one\nline two\r\nthree\",plain\r\n"
+        );
         assert_eq!(parse_csv(&csv), vec![row]);
     }
 
@@ -120,7 +134,10 @@ mod tests {
             assert_eq!(csv_cell(given), written, "{given:?}");
             assert_eq!(unguard(written), given, "{written:?} reads back");
         }
-        assert_eq!(csv_cell("=HYPERLINK(\"x\",\"y\")"), "\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\"");
+        assert_eq!(
+            csv_cell("=HYPERLINK(\"x\",\"y\")"),
+            "\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\""
+        );
         assert_eq!(csv_cell("\rx"), "\"'\rx\"");
     }
 

@@ -16,7 +16,9 @@ use corelens_catalog::{plan, Catalog, Command, Gate, Step};
 use serde_json::Value;
 
 use crate::capabilities::{apply_probe, initial_facts};
-use crate::run::{settle_with, vrfs_found, CommandOutcome, DeviceRun, ProbeResult, RunOptions, StepResult};
+use crate::run::{
+    settle_with, vrfs_found, CommandOutcome, DeviceRun, ProbeResult, RunOptions, StepResult,
+};
 use crate::tables::{rows_for_step, rows_of, Normalised};
 
 /// What one reply became.
@@ -57,7 +59,10 @@ pub fn step_of(c: &Command) -> Step {
 
 /// Whether `parser` turns a reply into rows at all.
 fn reads_rows(parser: &str) -> bool {
-    parser.starts_with("textfsm:") || parser.starts_with("reader:") || parser == "json" || parser == "xml"
+    parser.starts_with("textfsm:")
+        || parser.starts_with("reader:")
+        || parser == "json"
+        || parser == "xml"
 }
 
 /// Whether the device refused the command: the reply holds one of the
@@ -93,8 +98,17 @@ fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
 /// The reply to `step` as a collection outcome, read the way a collection
 /// whose catalog is on the Rust engine reads it. `finished_ms` is left at 0:
 /// the caller knows when the reply was read.
-pub fn outcome_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
-    let mut outcome = CommandOutcome { status: "ok".into(), raw: raw.to_string(), ..Default::default() };
+pub fn outcome_from_reply(
+    step: &Step,
+    raw: &str,
+    catalog: &Catalog,
+    options: &RunOptions,
+) -> CommandOutcome {
+    let mut outcome = CommandOutcome {
+        status: "ok".into(),
+        raw: raw.to_string(),
+        ..Default::default()
+    };
     if refused(catalog, raw) {
         outcome.status = "unsupported".into();
         outcome.error = Some("rejected by device".into());
@@ -113,18 +127,37 @@ pub fn outcome_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &R
             return outcome;
         }
     }
-    let also: Vec<String> = catalog.commands.iter().chain(&catalog.live_path).find(|c| c.id == step.id).map(|c| c.also.clone()).unwrap_or_default();
+    let also: Vec<String> = catalog
+        .commands
+        .iter()
+        .chain(&catalog.live_path)
+        .find(|c| c.id == step.id)
+        .map(|c| c.also.clone())
+        .unwrap_or_default();
     settle_with(&mut outcome, step, true, &also, options);
     outcome
 }
 
 /// One reply to one step, as the table rows a collection would store
 /// from it.
-pub fn rows_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> ReplyRows {
+pub fn rows_from_reply(
+    step: &Step,
+    raw: &str,
+    catalog: &Catalog,
+    options: &RunOptions,
+) -> ReplyRows {
     let outcome = outcome_from_reply(step, raw, catalog, options);
-    let rows = if outcome.status == "ok" { rows_for_step(step, &rows_of(&step.parser, &outcome)) } else { Vec::new() };
+    let rows = if outcome.status == "ok" {
+        rows_for_step(step, &rows_of(&step.parser, &outcome))
+    } else {
+        Vec::new()
+    };
     let as_text = !reads_rows(&step.parser) || step.feeds.is_empty();
-    ReplyRows { outcome, rows, as_text }
+    ReplyRows {
+        outcome,
+        rows,
+        as_text,
+    }
 }
 
 /// One device's collection made from replies already in hand, as
@@ -135,9 +168,26 @@ pub fn rows_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunO
 /// `reply_to` gives the reply to a command as it would be sent, or `None`
 /// for one the device would not answer, which is left out of the run as a
 /// refused command is. Every reply is stamped `ran_at` (ms since the epoch).
-pub fn device_run_from_replies(catalog: &Catalog, host: &str, prompt: &str, reply_to: impl Fn(&str) -> Option<String>, options: &RunOptions, ran_at: u64) -> DeviceRun {
-    let answered = |raw: String| CommandOutcome { status: "ok".into(), raw, finished_ms: ran_at, ..Default::default() };
-    let mut run = DeviceRun { host: host.to_string(), os: Some(catalog.os.clone()), prompt: prompt.to_string(), ..Default::default() };
+pub fn device_run_from_replies(
+    catalog: &Catalog,
+    host: &str,
+    prompt: &str,
+    reply_to: impl Fn(&str) -> Option<String>,
+    options: &RunOptions,
+    ran_at: u64,
+) -> DeviceRun {
+    let answered = |raw: String| CommandOutcome {
+        status: "ok".into(),
+        raw,
+        finished_ms: ran_at,
+        ..Default::default()
+    };
+    let mut run = DeviceRun {
+        host: host.to_string(),
+        os: Some(catalog.os.clone()),
+        prompt: prompt.to_string(),
+        ..Default::default()
+    };
     if let Some(fp) = &catalog.fingerprint {
         run.version_text = reply_to(&fp.probe).unwrap_or_default();
     }
@@ -149,14 +199,30 @@ pub fn device_run_from_replies(catalog: &Catalog, host: &str, prompt: &str, repl
                 continue;
             }
         }
-        let Some(raw) = reply_to(&probe.cmd) else { continue };
+        let Some(raw) = reply_to(&probe.cmd) else {
+            continue;
+        };
         if refused(catalog, &raw) {
-            let outcome = CommandOutcome { status: "unsupported".into(), error: Some("rejected by device".into()), ..answered(raw) };
-            run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome, flags_set: Vec::new() });
+            let outcome = CommandOutcome {
+                status: "unsupported".into(),
+                error: Some("rejected by device".into()),
+                ..answered(raw)
+            };
+            run.probes.push(ProbeResult {
+                id: probe.id.clone(),
+                cmd: probe.cmd.clone(),
+                outcome,
+                flags_set: Vec::new(),
+            });
             continue;
         }
         let flags_set = apply_probe(catalog, &probe.id, &raw, &mut facts);
-        run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome: answered(raw), flags_set });
+        run.probes.push(ProbeResult {
+            id: probe.id.clone(),
+            cmd: probe.cmd.clone(),
+            outcome: answered(raw),
+            flags_set,
+        });
     }
     let mut ran: BTreeSet<(String, String)> = BTreeSet::new();
     for pass in 0..2 {

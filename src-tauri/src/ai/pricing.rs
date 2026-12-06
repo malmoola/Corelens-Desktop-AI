@@ -10,7 +10,6 @@
 
 use super::provider::Usage;
 
-
 /// Dollars per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Price {
@@ -21,7 +20,12 @@ pub struct Price {
 }
 
 const fn p(input: f64, output: f64, cache_write: f64, cache_read: f64) -> Price {
-    Price { input, output, cache_write, cache_read }
+    Price {
+        input,
+        output,
+        cache_write,
+        cache_read,
+    }
 }
 
 /// Model id prefix → price. The longest prefix that a model id starts with
@@ -55,7 +59,10 @@ pub fn price(provider: &str, model: &str, prompt_tokens: u64) -> Option<Price> {
     if provider != "anthropic" {
         return None;
     }
-    let (id, price) = ANTHROPIC.iter().filter(|(id, _)| model == *id || model.starts_with(&format!("{id}-"))).max_by_key(|(id, _)| id.len())?;
+    let (id, price) = ANTHROPIC
+        .iter()
+        .filter(|(id, _)| model == *id || model.starts_with(&format!("{id}-")))
+        .max_by_key(|(id, _)| id.len())?;
     if *id == "claude-haiku-5-5" && prompt_tokens > HAIKU_5_5_LONG_FROM {
         return Some(HAIKU_5_5_LONG);
     }
@@ -70,9 +77,14 @@ pub fn cost_micros(provider: &str, model: &str, u: &Usage) -> Option<u64> {
         return Some(0);
     }
     let price = price(provider, model, u.input_tokens)?;
-    let fresh = u.input_tokens.saturating_sub(u.cache_read_tokens + u.cache_write_tokens) as f64;
+    let fresh = u
+        .input_tokens
+        .saturating_sub(u.cache_read_tokens + u.cache_write_tokens) as f64;
     // Dollars per million tokens is millionths of a dollar per token.
-    let micros = fresh * price.input + u.cache_write_tokens as f64 * price.cache_write + u.cache_read_tokens as f64 * price.cache_read + u.output_tokens as f64 * price.output;
+    let micros = fresh * price.input
+        + u.cache_write_tokens as f64 * price.cache_write
+        + u.cache_read_tokens as f64 * price.cache_read
+        + u.output_tokens as f64 * price.output;
     Some(micros.round() as u64)
 }
 
@@ -81,33 +93,81 @@ mod tests {
     use super::*;
 
     fn u(input: u64, output: u64, read: u64, write: u64) -> Usage {
-        Usage { input_tokens: input, output_tokens: output, cache_read_tokens: read, cache_write_tokens: write, cost_micros: None }
+        Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: read,
+            cache_write_tokens: write,
+            cost_micros: None,
+        }
     }
 
     #[test]
     fn a_turn_is_priced_from_the_list_with_its_cache_apart() {
         // Opus 5.5: $4 in, $20 out, $5 cache write, $0.20 cache read per million.
-        assert_eq!(cost_micros("anthropic", "claude-opus-5-5", &u(1_000_000, 0, 0, 0)), Some(4_000_000));
-        assert_eq!(cost_micros("anthropic", "claude-opus-5-5", &u(0, 1_000_000, 0, 0)), Some(20_000_000));
+        assert_eq!(
+            cost_micros("anthropic", "claude-opus-5-5", &u(1_000_000, 0, 0, 0)),
+            Some(4_000_000)
+        );
+        assert_eq!(
+            cost_micros("anthropic", "claude-opus-5-5", &u(0, 1_000_000, 0, 0)),
+            Some(20_000_000)
+        );
         // 10,000 prompt tokens of which 8,000 read from the cache and 1,000
         // written to it: 1,000 × 4 + 1,000 × 5 + 8,000 × 0.2 + 500 × 20.
-        assert_eq!(cost_micros("anthropic", "claude-opus-5-5", &u(10_000, 500, 8_000, 1_000)), Some(4_000 + 5_000 + 1_600 + 10_000));
+        assert_eq!(
+            cost_micros(
+                "anthropic",
+                "claude-opus-5-5",
+                &u(10_000, 500, 8_000, 1_000)
+            ),
+            Some(4_000 + 5_000 + 1_600 + 10_000)
+        );
     }
 
     #[test]
     fn a_model_is_found_by_its_id_and_only_by_it() {
-        assert_eq!(price("anthropic", "claude-haiku-4-5-20251001", 10).map(|p| p.input), Some(1.0), "a dated id");
-        assert_eq!(price("anthropic", "claude-opus-5", 10).map(|p| p.input), Some(5.0), "Opus 5, not 5.5");
-        assert_eq!(price("anthropic", "claude-opus-5-5", 10).map(|p| p.input), Some(4.0));
+        assert_eq!(
+            price("anthropic", "claude-haiku-4-5-20251001", 10).map(|p| p.input),
+            Some(1.0),
+            "a dated id"
+        );
+        assert_eq!(
+            price("anthropic", "claude-opus-5", 10).map(|p| p.input),
+            Some(5.0),
+            "Opus 5, not 5.5"
+        );
+        assert_eq!(
+            price("anthropic", "claude-opus-5-5", 10).map(|p| p.input),
+            Some(4.0)
+        );
         assert_eq!(price("anthropic", "claude-unknown-9", 10), None);
-        assert_eq!(price("anthropic", "claude-opus-55", 10), None, "a different id that shares the start");
-        assert_eq!(cost_micros("openai", "gpt-anything", &u(10, 10, 0, 0)), None, "no price is guessed");
-        assert_eq!(cost_micros("ollama", "llama", &u(10_000, 10_000, 0, 0)), Some(0), "local");
+        assert_eq!(
+            price("anthropic", "claude-opus-55", 10),
+            None,
+            "a different id that shares the start"
+        );
+        assert_eq!(
+            cost_micros("openai", "gpt-anything", &u(10, 10, 0, 0)),
+            None,
+            "no price is guessed"
+        );
+        assert_eq!(
+            cost_micros("ollama", "llama", &u(10_000, 10_000, 0, 0)),
+            Some(0),
+            "local"
+        );
     }
 
     #[test]
     fn haiku_5_5_over_a_hundred_thousand_prompt_tokens_pays_the_long_price() {
-        assert_eq!(price("anthropic", "claude-haiku-5-5", 100_000).map(|p| p.input), Some(0.10));
-        assert_eq!(price("anthropic", "claude-haiku-5-5", 100_001).map(|p| p.input), Some(0.50));
+        assert_eq!(
+            price("anthropic", "claude-haiku-5-5", 100_000).map(|p| p.input),
+            Some(0.10)
+        );
+        assert_eq!(
+            price("anthropic", "claude-haiku-5-5", 100_001).map(|p| p.input),
+            Some(0.50)
+        );
     }
 }

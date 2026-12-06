@@ -25,7 +25,9 @@ fn running_config(hostname: &str) -> String {
     c.push_str(&format!("hostname {hostname}\r\n!\r\n"));
     c.push_str("banner motd #\r\nUnauthorized access prohibited\r\n#\r\n!\r\n");
     for i in 1..=6 {
-        c.push_str(&format!("interface GigabitEthernet0/{i}\r\n switchport mode access\r\n!\r\n"));
+        c.push_str(&format!(
+            "interface GigabitEthernet0/{i}\r\n switchport mode access\r\n!\r\n"
+        ));
     }
     c.push_str("snmp-server community s3cr3t RO\r\n!\r\nend\r\n");
     c
@@ -79,7 +81,10 @@ impl server::Handler for FakeSwitch {
         if password == "correct-horse" {
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
         }
     }
 
@@ -115,7 +120,10 @@ impl server::Handler for FakeSwitch {
         // User mode draws '>', enable mode draws '#'. That difference is the
         // whole reason `enable` exists.
         if let Some(mark) = self.fortios {
-            session.data(channel, format!("\r\n{} {mark} ", self.hostname).into_bytes())?;
+            session.data(
+                channel,
+                format!("\r\n{} {mark} ", self.hostname).into_bytes(),
+            )?;
             return Ok(());
         }
         if self.ftd {
@@ -147,10 +155,19 @@ impl server::Handler for FakeSwitch {
             let body = match command {
                 "" => String::new(),
                 "show" | "show full-configuration" => fortios_config(&self.hostname),
-                "get system status" => format!("Version: FortiGate-60F v7.6.7,build3704,260601 (GA.M)\r\nHostname: {}\r\n", self.hostname),
-                other => format!("command parse error before '{}'\r\nCommand fail. Return code -61\r\n", other.split_whitespace().last().unwrap_or(other)),
+                "get system status" => format!(
+                    "Version: FortiGate-60F v7.6.7,build3704,260601 (GA.M)\r\nHostname: {}\r\n",
+                    self.hostname
+                ),
+                other => format!(
+                    "command parse error before '{}'\r\nCommand fail. Return code -61\r\n",
+                    other.split_whitespace().last().unwrap_or(other)
+                ),
             };
-            session.data(channel, format!("{command}\r\n{body}{} {mark} ", self.hostname).into_bytes())?;
+            session.data(
+                channel,
+                format!("{command}\r\n{body}{} {mark} ", self.hostname).into_bytes(),
+            )?;
             return Ok(());
         }
         if self.ftd {
@@ -168,7 +185,10 @@ impl server::Handler for FakeSwitch {
         if command == "enable" {
             if self.stuck_in_user_mode {
                 // Asks for a password and then refuses, staying at '>'.
-                session.data(channel, format!("Password: \r\n% Access denied\r\n{}>", self.hostname).into_bytes())?;
+                session.data(
+                    channel,
+                    format!("Password: \r\n% Access denied\r\n{}>", self.hostname).into_bytes(),
+                )?;
             } else {
                 *self.enabled.lock().unwrap() = true;
                 session.data(channel, format!("\r\n{}#", self.hostname).into_bytes())?;
@@ -204,7 +224,10 @@ impl server::Handler for FakeSwitch {
         };
 
         let mark = if is_enabled { '#' } else { '>' };
-        session.data(channel, format!("{command}\r\n{body}{}{mark}", self.hostname).into_bytes())?;
+        session.data(
+            channel,
+            format!("{command}\r\n{body}{}{mark}", self.hostname).into_bytes(),
+        )?;
         Ok(())
     }
 }
@@ -235,7 +258,8 @@ async fn start_any(
     ftd: bool,
 ) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
     let received = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(30)),
         auth_rejection_time: Duration::from_millis(1),
@@ -314,7 +338,12 @@ async fn a_configuration_read_off_a_terminal_reaches_the_file_intact() {
     let (tx, _rx) = mpsc::channel(128);
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "seed-name".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "seed-name".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         options(root.clone(), port, vec![BackupKind::Running]),
         store,
@@ -324,7 +353,11 @@ async fn a_configuration_read_off_a_terminal_reaches_the_file_intact() {
     )
     .await;
 
-    assert!(run.failed.is_empty(), "unexpected failures: {:?}", run.failed);
+    assert!(
+        run.failed.is_empty(),
+        "unexpected failures: {:?}",
+        run.failed
+    );
     assert_eq!(run.saved.len(), 1);
 
     let saved = &run.saved[0];
@@ -335,12 +368,24 @@ async fn a_configuration_read_off_a_terminal_reaches_the_file_intact() {
     let text = std::fs::read_to_string(&saved.path).unwrap();
     assert!(text.contains("hostname CORE-SW-01"));
     // The banner's bare '#' must not have truncated the capture.
-    assert!(text.contains("interface GigabitEthernet0/6"), "capture stopped early:\n{text}");
-    assert!(text.contains("snmp-server community"), "capture stopped early:\n{text}");
+    assert!(
+        text.contains("interface GigabitEthernet0/6"),
+        "capture stopped early:\n{text}"
+    );
+    assert!(
+        text.contains("snmp-server community"),
+        "capture stopped early:\n{text}"
+    );
     assert!(text.trim().ends_with("end"));
     // And the terminal's own noise must not have got in.
-    assert!(!text.contains("CORE-SW-01#"), "a prompt reached the file:\n{text}");
-    assert!(!text.contains("show running-config"), "the echo reached the file:\n{text}");
+    assert!(
+        !text.contains("CORE-SW-01#"),
+        "a prompt reached the file:\n{text}"
+    );
+    assert!(
+        !text.contains("show running-config"),
+        "the echo reached the file:\n{text}"
+    );
 
     std::fs::remove_dir_all(&root).ok();
 }
@@ -357,9 +402,18 @@ async fn an_ftd_at_its_bare_prompt_is_backed_up_from_show_running_config() {
     let run = tokio::time::timeout(
         Duration::from_secs(60),
         run_backups(
-            vec![BackupTarget { address: "127.0.0.1".into(), name: "FTD-1".into(), commands: Vec::new(), site: String::new() }],
+            vec![BackupTarget {
+                address: "127.0.0.1".into(),
+                name: "FTD-1".into(),
+                commands: Vec::new(),
+                site: String::new(),
+            }],
             creds("correct-horse"),
-            options(root.clone(), port, vec![BackupKind::Running, BackupKind::Startup]),
+            options(
+                root.clone(),
+                port,
+                vec![BackupKind::Running, BackupKind::Startup],
+            ),
             store,
             "20260828-120000".into(),
             tx,
@@ -369,19 +423,43 @@ async fn an_ftd_at_its_bare_prompt_is_backed_up_from_show_running_config() {
     .await
     .expect("the backup finished");
 
-    assert!(run.failed.is_empty(), "unexpected failures: {:?}", run.failed);
-    assert_eq!(run.saved.len(), 1, "the running configuration, and only it: {:?}", run.saved);
+    assert!(
+        run.failed.is_empty(),
+        "unexpected failures: {:?}",
+        run.failed
+    );
+    assert_eq!(
+        run.saved.len(),
+        1,
+        "the running configuration, and only it: {:?}",
+        run.saved
+    );
     let saved = &run.saved[0];
     assert_eq!(saved.kind, BackupKind::Running);
     // No hostname in the prompt: filed under the name it was drawn with.
     assert_eq!(saved.name, "FTD-1");
     let text = std::fs::read_to_string(&saved.path).unwrap();
-    assert!(text.contains("NGFW Version 7.4.1") && text.contains("hostname FTD-EXAMPLE"), "{text}");
-    assert!(text.contains("interface Ethernet1/4") && text.trim_end().ends_with(": end"), "capture stopped early:\n{text}");
-    assert!(!text.trim_end().ends_with('>'), "the prompt reached the file:\n{text}");
+    assert!(
+        text.contains("NGFW Version 7.4.1") && text.contains("hostname FTD-EXAMPLE"),
+        "{text}"
+    );
+    assert!(
+        text.contains("interface Ethernet1/4") && text.trim_end().ends_with(": end"),
+        "capture stopped early:\n{text}"
+    );
+    assert!(
+        !text.trim_end().ends_with('>'),
+        "the prompt reached the file:\n{text}"
+    );
     let sent = received.lock().unwrap().clone();
-    assert!(!sent.iter().any(|c| c == "enable"), "an FTD has no enable: {sent:?}");
-    assert!(!sent.iter().any(|c| c == "show startup-config"), "an FTD has no startup configuration to ask for: {sent:?}");
+    assert!(
+        !sent.iter().any(|c| c == "enable"),
+        "an FTD has no enable: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| c == "show startup-config"),
+        "an FTD has no startup configuration to ask for: {sent:?}"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -395,7 +473,12 @@ async fn a_device_stuck_in_user_mode_fails_instead_of_filing_an_error() {
     let (tx, _rx) = mpsc::channel(128);
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "EDGE-RTR".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "EDGE-RTR".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         options(root.clone(), port, vec![BackupKind::Running]),
         store,
@@ -414,7 +497,10 @@ async fn a_device_stuck_in_user_mode_fails_instead_of_filing_an_error() {
     );
 
     // No stray folder suggesting the device was ever backed up.
-    assert!(!root.join("EDGE-RTR").exists(), "an empty device folder was left behind");
+    assert!(
+        !root.join("EDGE-RTR").exists(),
+        "an empty device folder was left behind"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -426,9 +512,18 @@ async fn both_configurations_are_captured_separately() {
     let (tx, _rx) = mpsc::channel(128);
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW1".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW1".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
-        options(root.clone(), port, vec![BackupKind::Running, BackupKind::Startup]),
+        options(
+            root.clone(),
+            port,
+            vec![BackupKind::Running, BackupKind::Startup],
+        ),
         store,
         "20260828-120000".into(),
         tx,
@@ -452,8 +547,18 @@ async fn one_bad_device_does_not_stop_the_rest_of_a_bulk_run() {
 
     let run = run_backups(
         vec![
-            BackupTarget { address: "127.0.0.9".into(), name: "SW-DEAD".into(), commands: Vec::new(), site: String::new() },
-            BackupTarget { address: "127.0.0.1".into(), name: "SW-GOOD".into(), commands: Vec::new(), site: String::new() },
+            BackupTarget {
+                address: "127.0.0.9".into(),
+                name: "SW-DEAD".into(),
+                commands: Vec::new(),
+                site: String::new(),
+            },
+            BackupTarget {
+                address: "127.0.0.1".into(),
+                name: "SW-GOOD".into(),
+                commands: Vec::new(),
+                site: String::new(),
+            },
         ],
         creds("correct-horse"),
         options(root.clone(), good, vec![BackupKind::Running]),
@@ -465,7 +570,11 @@ async fn one_bad_device_does_not_stop_the_rest_of_a_bulk_run() {
     .await;
 
     assert_eq!(run.failed.len(), 1, "the dead one should be recorded");
-    assert_eq!(run.saved.len(), 1, "the live one should still have been backed up");
+    assert_eq!(
+        run.saved.len(),
+        1,
+        "the live one should still have been backed up"
+    );
     assert_eq!(run.saved[0].name, "SW-GOOD");
     std::fs::remove_dir_all(&root).ok();
 }
@@ -477,7 +586,12 @@ async fn with_no_backup_folder_chosen_nothing_is_attempted() {
     let (tx, _rx) = mpsc::channel(128);
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW1".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW1".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         options(std::path::PathBuf::new(), port, vec![BackupKind::Running]),
         store,
@@ -489,10 +603,14 @@ async fn with_no_backup_folder_chosen_nothing_is_attempted() {
 
     assert!(run.saved.is_empty());
     assert_eq!(run.failed.len(), 1);
-    assert!(run.failed[0].reason.contains("folder"), "got: {}", run.failed[0].reason);
+    assert!(
+        run.failed[0].reason.contains("folder"),
+        "got: {}",
+        run.failed[0].reason
+    );
 }
 
-// ------------------------------------------------------------------ 
+// ------------------------------------------------------------------
 
 fn show_options(
     root: std::path::PathBuf,
@@ -539,10 +657,23 @@ async fn show_commands_are_filed_as_one_capture_in_the_backup_folder() {
     )
     .await;
 
-    assert!(run.failed.is_empty(), "unexpected failures: {:?}", run.failed);
-    assert_eq!(run.saved.len(), 1, "one file per device per run: {:?}", run.saved);
+    assert!(
+        run.failed.is_empty(),
+        "unexpected failures: {:?}",
+        run.failed
+    );
+    assert_eq!(
+        run.saved.len(),
+        1,
+        "one file per device per run: {:?}",
+        run.saved
+    );
     let saved = &run.saved[0];
-    assert!(saved.path.contains("SW-SHOW"), "filed under the device: {}", saved.path);
+    assert!(
+        saved.path.contains("SW-SHOW"),
+        "filed under the device: {}",
+        saved.path
+    );
     // The kind is still in the name, but the default now carries the
     // device and address after it, so the file identifies itself once it is
     // copied out of the folder.
@@ -553,19 +684,34 @@ async fn show_commands_are_filed_as_one_capture_in_the_backup_folder() {
     let v = text.find("show version").expect("show version heading");
     let c = text.find("show clock").expect("show clock heading");
     let b = text.find("show bogus").expect("per-device command heading");
-    assert!(v < c && c < b, "global commands first, then the device's own:\n{text}");
+    assert!(
+        v < c && c < b,
+        "global commands first, then the device's own:\n{text}"
+    );
     assert!(text.contains("Fake Switch Software, Version 1.0"));
     assert!(text.contains("*12:00:00.000 UTC"));
     // A command the device refused is kept and marked, not silently dropped.
     assert!(text.contains("[not accepted by this device]"), "{text}");
     // The terminal's own noise stays out.
-    assert!(!text.contains("SW-SHOW#"), "a prompt reached the file:\n{text}");
+    assert!(
+        !text.contains("SW-SHOW#"),
+        "a prompt reached the file:\n{text}"
+    );
 
     // The vendor paging command went out before the first show command.
     let log = received.lock().unwrap().clone();
-    let pager = log.iter().position(|c| c == "terminal pager 0").expect("pager command sent");
-    let first = log.iter().position(|c| c == "show version").expect("show version sent");
-    assert!(pager < first, "paging must be set before the first command: {log:?}");
+    let pager = log
+        .iter()
+        .position(|c| c == "terminal pager 0")
+        .expect("pager command sent");
+    let first = log
+        .iter()
+        .position(|c| c == "show version")
+        .expect("show version sent");
+    assert!(
+        pager < first,
+        "paging must be set before the first command: {log:?}"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -583,7 +729,10 @@ async fn a_command_that_could_change_the_device_is_never_sent() {
         vec![BackupTarget {
             address: "127.0.0.1".into(),
             name: "SW-GUARD".into(),
-            commands: vec!["reload".into(), "show running-config | redirect flash:x".into()],
+            commands: vec![
+                "reload".into(),
+                "show running-config | redirect flash:x".into(),
+            ],
             site: String::new(),
         }],
         creds("correct-horse"),
@@ -602,12 +751,21 @@ async fn a_command_that_could_change_the_device_is_never_sent() {
     .await;
 
     let log = received.lock().unwrap().clone();
-    assert!(!log.iter().any(|c| c.starts_with("reload")), "reload reached the device: {log:?}");
-    assert!(!log.iter().any(|c| c.contains("redirect")), "a redirect reached the device: {log:?}");
+    assert!(
+        !log.iter().any(|c| c.starts_with("reload")),
+        "reload reached the device: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|c| c.contains("redirect")),
+        "a redirect reached the device: {log:?}"
+    );
 
     assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
     let text = std::fs::read_to_string(&run.saved[0].path).unwrap();
-    assert!(text.contains("(not sent:"), "the refusal is recorded in the file:\n{text}");
+    assert!(
+        text.contains("(not sent:"),
+        "the refusal is recorded in the file:\n{text}"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -621,7 +779,12 @@ async fn show_commands_still_run_on_a_device_stuck_in_user_mode() {
     let (tx, _rx) = mpsc::channel(128);
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-USER".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW-USER".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         show_options(
             root.clone(),
@@ -637,9 +800,22 @@ async fn show_commands_still_run_on_a_device_stuck_in_user_mode() {
     )
     .await;
 
-    assert_eq!(run.saved.len(), 1, "show output should still be filed: {:?}", run.failed);
-    assert!(run.saved[0].path.contains("show-commands"), "got {}", run.saved[0].path);
-    assert!(run.saved[0].path.ends_with(".txt"), "got {}", run.saved[0].path);
+    assert_eq!(
+        run.saved.len(),
+        1,
+        "show output should still be filed: {:?}",
+        run.failed
+    );
+    assert!(
+        run.saved[0].path.contains("show-commands"),
+        "got {}",
+        run.saved[0].path
+    );
+    assert!(
+        run.saved[0].path.ends_with(".txt"),
+        "got {}",
+        run.saved[0].path
+    );
     let text = std::fs::read_to_string(&run.saved[0].path).unwrap();
     assert!(text.starts_with("# Ran in user mode"), "{text}");
     // And no running-config was invented out of an error message.
@@ -659,9 +835,20 @@ async fn a_configuration_that_was_not_read_is_a_failure_beside_what_was_filed() 
     let (tx, mut rx) = mpsc::channel(128);
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-USER".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW-USER".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
-        show_options(root.clone(), port, vec![BackupKind::Running], &["show version"], corelens_discover::showcmd::Paging::Auto),
+        show_options(
+            root.clone(),
+            port,
+            vec![BackupKind::Running],
+            &["show version"],
+            corelens_discover::showcmd::Paging::Auto,
+        ),
         store,
         "20260101-120000".into(),
         tx,
@@ -669,16 +856,30 @@ async fn a_configuration_that_was_not_read_is_a_failure_beside_what_was_filed() 
     )
     .await;
 
-    assert_eq!(run.saved.len(), 1, "the show output is still filed: {:?}", run.failed);
-    assert_eq!(run.failed.len(), 1, "the configuration that was not read is a failure");
+    assert_eq!(
+        run.saved.len(),
+        1,
+        "the show output is still filed: {:?}",
+        run.failed
+    );
+    assert_eq!(
+        run.failed.len(),
+        1,
+        "the configuration that was not read is a failure"
+    );
     let reason = &run.failed[0].reason;
-    assert!(reason.contains("running-config") && reason.contains("user mode"), "got: {reason}");
+    assert!(
+        reason.contains("running-config") && reason.contains("user mode"),
+        "got: {reason}"
+    );
     let mut finished = None;
     let mut told = 0;
     while let Ok(event) = rx.try_recv() {
         match event {
             corelens_discover::capture::BackupEvent::Failed(_) => told += 1,
-            corelens_discover::capture::BackupEvent::Finished { saved, failed, .. } => finished = Some((saved, failed)),
+            corelens_discover::capture::BackupEvent::Finished { saved, failed, .. } => {
+                finished = Some((saved, failed))
+            }
             _ => {}
         }
     }
@@ -698,9 +899,20 @@ async fn the_enable_secret_is_never_typed_at_a_command_prompt() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(128);
     let _ = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-USER".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW-USER".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
-        show_options(root.clone(), port, vec![BackupKind::Running], &["show version"], corelens_discover::showcmd::Paging::Auto),
+        show_options(
+            root.clone(),
+            port,
+            vec![BackupKind::Running],
+            &["show version"],
+            corelens_discover::showcmd::Paging::Auto,
+        ),
         store,
         "20260101-120000".into(),
         tx,
@@ -708,8 +920,14 @@ async fn the_enable_secret_is_never_typed_at_a_command_prompt() {
     )
     .await;
     let lines = received.lock().unwrap().clone();
-    assert!(lines.iter().any(|l| l == "enable"), "enable was asked for: {lines:?}");
-    assert!(!lines.iter().any(|l| l.contains("enable-secret")), "the secret reached the device's command line: {lines:?}");
+    assert!(
+        lines.iter().any(|l| l == "enable"),
+        "enable was asked for: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("enable-secret")),
+        "the secret reached the device's command line: {lines:?}"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -731,14 +949,21 @@ async fn stop_pressed_during_the_last_device_ends_the_run_as_stopped() {
         while let Some(event) = rx.recv().await {
             match event {
                 corelens_discover::capture::BackupEvent::Ssh(_) => pressed.cancel(),
-                corelens_discover::capture::BackupEvent::Finished { cancelled, .. } => finished = Some(cancelled),
+                corelens_discover::capture::BackupEvent::Finished { cancelled, .. } => {
+                    finished = Some(cancelled)
+                }
                 _ => {}
             }
         }
         finished
     });
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW1".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW1".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         options(root.clone(), port, vec![BackupKind::Running]),
         store,
@@ -747,8 +972,15 @@ async fn stop_pressed_during_the_last_device_ends_the_run_as_stopped() {
         cancel,
     )
     .await;
-    assert!(run.cancelled, "the run was stopped, whether or not a device was left to skip");
-    assert_eq!(watch.await.unwrap(), Some(true), "and its last event says so");
+    assert!(
+        run.cancelled,
+        "the run was stopped, whether or not a device was left to skip"
+    );
+    assert_eq!(
+        watch.await.unwrap(),
+        Some(true),
+        "and its last event says so"
+    );
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -764,9 +996,18 @@ async fn a_fortios_configuration_is_read_whole_whichever_prompt_it_draws() {
         let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
         let (tx, _rx) = mpsc::channel(128);
         let run = run_backups(
-            vec![BackupTarget { address: "127.0.0.1".into(), name: name.into(), commands: Vec::new(), site: String::new() }],
+            vec![BackupTarget {
+                address: "127.0.0.1".into(),
+                name: name.into(),
+                commands: Vec::new(),
+                site: String::new(),
+            }],
             creds("correct-horse"),
-            options(root.clone(), port, vec![BackupKind::Running, BackupKind::Startup]),
+            options(
+                root.clone(),
+                port,
+                vec![BackupKind::Running, BackupKind::Startup],
+            ),
             store,
             "20260929-120000".into(),
             tx,
@@ -775,14 +1016,34 @@ async fn a_fortios_configuration_is_read_whole_whichever_prompt_it_draws() {
         .await;
         assert_eq!(run.saved.len(), 1, "{name} at {mark}: {:?}", run.failed);
         let text = std::fs::read_to_string(&run.saved[0].path).unwrap();
-        assert!(text.starts_with("#config-version=") && text.contains("edit \"internal4\""), "{name}: {text}");
-        assert!(!text.contains(&format!("{name} {mark}")), "a prompt reached the file:\n{text}");
+        assert!(
+            text.starts_with("#config-version=") && text.contains("edit \"internal4\""),
+            "{name}: {text}"
+        );
+        assert!(
+            !text.contains(&format!("{name} {mark}")),
+            "a prompt reached the file:\n{text}"
+        );
         let sent = received.lock().unwrap().clone();
-        assert!(!sent.iter().any(|c| c == "enable" || c == "show running-config" || c == "show startup-config"), "{name}: FortiOS was sent {sent:?}");
+        assert!(
+            !sent
+                .iter()
+                .any(|c| c == "enable" || c == "show running-config" || c == "show startup-config"),
+            "{name}: FortiOS was sent {sent:?}"
+        );
         // The whole configuration, defaults included.
-        assert!(sent.iter().any(|c| c == "show full-configuration"), "{name}: {sent:?}");
+        assert!(
+            sent.iter().any(|c| c == "show full-configuration"),
+            "{name}: {sent:?}"
+        );
         // One configuration on FortiOS: the startup backup says so rather than failing.
-        assert!(run.failed.iter().all(|f| f.reason.contains("one configuration")), "{name}: {:?}", run.failed);
+        assert!(
+            run.failed
+                .iter()
+                .all(|f| f.reason.contains("one configuration")),
+            "{name}: {:?}",
+            run.failed
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 }
@@ -800,7 +1061,12 @@ async fn a_refused_login_falls_back_to_the_next_saved_one() {
     opts.fallback_credentials = vec![creds("also-not-it"), creds("correct-horse")];
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "seed-name".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "seed-name".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("not-this-one"),
         opts,
         store,
@@ -810,7 +1076,11 @@ async fn a_refused_login_falls_back_to_the_next_saved_one() {
     )
     .await;
 
-    assert!(run.failed.is_empty(), "unexpected failures: {:?}", run.failed);
+    assert!(
+        run.failed.is_empty(),
+        "unexpected failures: {:?}",
+        run.failed
+    );
     assert_eq!(run.saved.len(), 1);
     let text = std::fs::read_to_string(&run.saved[0].path).unwrap();
     assert!(text.contains("hostname ACCESS-SW-07"));
@@ -826,11 +1096,22 @@ async fn a_backup_files_the_devices_tables_beside_its_configuration() {
     let root = temp_root("tables");
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(128);
-    let mut options = show_options(root.clone(), port, vec![BackupKind::Running], &["show clock"], corelens_discover::showcmd::Paging::Auto);
+    let mut options = show_options(
+        root.clone(),
+        port,
+        vec![BackupKind::Running],
+        &["show clock"],
+        corelens_discover::showcmd::Paging::Auto,
+    );
     options.tables = true;
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-TABLES".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW-TABLES".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         options,
         store,
@@ -841,18 +1122,46 @@ async fn a_backup_files_the_devices_tables_beside_its_configuration() {
     .await;
 
     assert!(run.failed.is_empty(), "{:?}", run.failed);
-    assert_eq!(run.saved.len(), 2, "the configuration and one capture: {:?}", run.saved);
-    let capture = run.saved.iter().find(|s| !s.path.contains("running")).expect("a show capture");
+    assert_eq!(
+        run.saved.len(),
+        2,
+        "the configuration and one capture: {:?}",
+        run.saved
+    );
+    let capture = run
+        .saved
+        .iter()
+        .find(|s| !s.path.contains("running"))
+        .expect("a show capture");
     let text = std::fs::read_to_string(&capture.path).unwrap();
-    assert!(text.contains("show ip interface brief") && text.contains("192.0.2.1"), "{text}");
-    assert!(text.contains("show ip arp") && text.contains("0000.5e00.5301"), "{text}");
-    assert!(text.contains("show clock"), "the listed command is still there: {text}");
-    assert!(!text.contains("Invalid input"), "a table the device refused is not filed: {text}");
+    assert!(
+        text.contains("show ip interface brief") && text.contains("192.0.2.1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("show ip arp") && text.contains("0000.5e00.5301"),
+        "{text}"
+    );
+    assert!(
+        text.contains("show clock"),
+        "the listed command is still there: {text}"
+    );
+    assert!(
+        !text.contains("Invalid input"),
+        "a table the device refused is not filed: {text}"
+    );
 
     let got = received.lock().unwrap().clone();
-    assert_eq!(got.iter().filter(|c| c.as_str() == "show ip arp").count(), 1, "{got:?}");
+    assert_eq!(
+        got.iter().filter(|c| c.as_str() == "show ip arp").count(),
+        1,
+        "{got:?}"
+    );
     for c in &got {
-        assert!(!c.starts_with("conf") && !c.starts_with("copy") && !c.starts_with("write"), "`{c}` was sent");
+        assert!(
+            !c.starts_with("conf") && !c.starts_with("copy") && !c.starts_with("write"),
+            "`{c}` was sent"
+        );
     }
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -866,11 +1175,22 @@ async fn a_nexus_backup_files_every_vrfs_tables_not_the_default_alone() {
     let root = temp_root("nexus-tables");
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(128);
-    let mut options = show_options(root.clone(), port, vec![BackupKind::Running], &[], corelens_discover::showcmd::Paging::Auto);
+    let mut options = show_options(
+        root.clone(),
+        port,
+        vec![BackupKind::Running],
+        &[],
+        corelens_discover::showcmd::Paging::Auto,
+    );
     options.tables = true;
 
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "NX-LEAF-EXAMPLE".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "NX-LEAF-EXAMPLE".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
         options,
         store,
@@ -881,22 +1201,48 @@ async fn a_nexus_backup_files_every_vrfs_tables_not_the_default_alone() {
     .await;
 
     assert!(run.failed.is_empty(), "{:?}", run.failed);
-    let capture = run.saved.iter().find(|s| !s.path.contains("running")).expect("a show capture");
+    let capture = run
+        .saved
+        .iter()
+        .find(|s| !s.path.contains("running"))
+        .expect("a show capture");
     let text = std::fs::read_to_string(&capture.path).unwrap();
     // The tenant's interface and route, which the plain commands leave out.
-    assert!(text.contains("show ip interface brief vrf all") && text.contains("Vlan10               198.51.100.1"), "{text}");
-    assert!(text.contains("show ip route vrf all") && text.contains("IP Route Table for VRF \"TENANT-A\""), "{text}");
+    assert!(
+        text.contains("show ip interface brief vrf all")
+            && text.contains("Vlan10               198.51.100.1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("show ip route vrf all")
+            && text.contains("IP Route Table for VRF \"TENANT-A\""),
+        "{text}"
+    );
     // IPv6 has no `vrf all` on this one: the plain table is filed, the refusal is not.
-    assert!(text.contains("IPv6 Routing Table for VRF \"default\""), "{text}");
-    assert!(!text.contains("Invalid command"), "a spelling the device refused is not filed: {text}");
+    assert!(
+        text.contains("IPv6 Routing Table for VRF \"default\""),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Invalid command"),
+        "a spelling the device refused is not filed: {text}"
+    );
 
     let got = received.lock().unwrap().clone();
     let asked = |c: &str| got.iter().filter(|g| g.as_str() == c).count();
     assert_eq!(asked("show ip interface brief vrf all"), 1, "{got:?}");
-    assert_eq!(asked("show ip interface brief"), 0, "the default VRF alone is not asked for again: {got:?}");
+    assert_eq!(
+        asked("show ip interface brief"),
+        0,
+        "the default VRF alone is not asked for again: {got:?}"
+    );
     assert_eq!(asked("show ip route vrf all"), 1, "{got:?}");
     assert_eq!(asked("show ip route"), 0, "{got:?}");
-    assert_eq!((asked("show ipv6 route vrf all"), asked("show ipv6 route")), (1, 1), "{got:?}");
+    assert_eq!(
+        (asked("show ipv6 route vrf all"), asked("show ipv6 route")),
+        (1, 1),
+        "{got:?}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -908,12 +1254,21 @@ async fn a_configuration_missing_its_closing_line_is_filed_and_marked() {
     let (cut, _) = start_with_log("CUT-SW-EXAMPLE", false).await;
     let (whole, _) = start_with_log("SW-WHOLE", false).await;
     let (ftd, _) = start_any("FTD-EXAMPLE", false, None, true).await;
-    for (port, name, marked) in [(cut, "CUT-SW-EXAMPLE", true), (whole, "SW-WHOLE", false), (ftd, "FTD-EXAMPLE", false)] {
+    for (port, name, marked) in [
+        (cut, "CUT-SW-EXAMPLE", true),
+        (whole, "SW-WHOLE", false),
+        (ftd, "FTD-EXAMPLE", false),
+    ] {
         let root = temp_root(&format!("closing-{name}"));
         let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
         let (tx, _rx) = mpsc::channel(128);
         let run = run_backups(
-            vec![BackupTarget { address: "127.0.0.1".into(), name: name.into(), commands: Vec::new(), site: String::new() }],
+            vec![BackupTarget {
+                address: "127.0.0.1".into(),
+                name: name.into(),
+                commands: Vec::new(),
+                site: String::new(),
+            }],
             creds("correct-horse"),
             options(root.clone(), port, vec![BackupKind::Running]),
             store,
@@ -924,7 +1279,11 @@ async fn a_configuration_missing_its_closing_line_is_filed_and_marked() {
         .await;
         assert!(run.failed.is_empty(), "{name}: {:?}", run.failed);
         assert_eq!(run.saved.len(), 1, "{name}: {:?}", run.saved);
-        assert_eq!(run.saved[0].ends_early, marked, "{name}: {:?}", run.saved[0]);
+        assert_eq!(
+            run.saved[0].ends_early, marked,
+            "{name}: {:?}",
+            run.saved[0]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -937,9 +1296,20 @@ async fn a_backup_without_the_tables_asks_for_none() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(128);
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "SW-PLAIN".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "SW-PLAIN".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("correct-horse"),
-        show_options(root.clone(), port, vec![BackupKind::Running], &[], corelens_discover::showcmd::Paging::Auto),
+        show_options(
+            root.clone(),
+            port,
+            vec![BackupKind::Running],
+            &[],
+            corelens_discover::showcmd::Paging::Auto,
+        ),
         store,
         "20260101-120000".into(),
         tx,
@@ -948,7 +1318,11 @@ async fn a_backup_without_the_tables_asks_for_none() {
     .await;
     assert_eq!(run.saved.len(), 1, "{:?}", run.saved);
     let got = received.lock().unwrap().clone();
-    assert!(!got.iter().any(|c| c.contains("arp") || c.contains("interface brief") || c.contains("route")), "{got:?}");
+    assert!(
+        !got.iter()
+            .any(|c| c.contains("arp") || c.contains("interface brief") || c.contains("route")),
+        "{got:?}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -959,7 +1333,12 @@ async fn a_device_listed_twice_is_backed_up_once() {
     let root = temp_root("twice");
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(128);
-    let target = || BackupTarget { address: "127.0.0.1".into(), name: "SW-TWICE".into(), commands: Vec::new(), site: String::new() };
+    let target = || BackupTarget {
+        address: "127.0.0.1".into(),
+        name: "SW-TWICE".into(),
+        commands: Vec::new(),
+        site: String::new(),
+    };
     let run = run_backups(
         vec![target(), target()],
         creds("correct-horse"),
@@ -972,7 +1351,12 @@ async fn a_device_listed_twice_is_backed_up_once() {
     .await;
     assert!(run.failed.is_empty(), "{:?}", run.failed);
     assert_eq!(run.saved.len(), 1, "{:?}", run.saved);
-    let asked = received.lock().unwrap().iter().filter(|c| c.as_str() == "show running-config").count();
+    let asked = received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.as_str() == "show running-config")
+        .count();
     assert_eq!(asked, 1, "the configuration was read once");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -980,7 +1364,8 @@ async fn a_device_listed_twice_is_backed_up_once() {
 /// A device that takes one SSH connection and then refuses every other, as
 /// one that blocks logins after a failed password does.
 async fn start_once(hostname: &str) -> u16 {
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(30)),
         auth_rejection_time: Duration::from_millis(1),
@@ -1028,7 +1413,12 @@ async fn ssh_then_telnet_sends_nothing_over_telnet_after_a_login_was_refused() {
     opts.telnet_port = telnet_port;
     let (tx, _rx) = mpsc::channel(128);
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "x".into(), commands: Vec::new(), site: String::new() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "x".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        }],
         creds("not-this-one"),
         opts,
         Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
@@ -1037,7 +1427,16 @@ async fn ssh_then_telnet_sends_nothing_over_telnet_after_a_login_was_refused() {
         CancellationToken::new(),
     )
     .await;
-    assert!(run.saved.is_empty() && run.failed.len() == 1, "{:?} {:?}", run.saved, run.failed);
-    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 0, "a login went to the telnet port");
+    assert!(
+        run.saved.is_empty() && run.failed.len() == 1,
+        "{:?} {:?}",
+        run.saved,
+        run.failed
+    );
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a login went to the telnet port"
+    );
     std::fs::remove_dir_all(&root).ok();
 }

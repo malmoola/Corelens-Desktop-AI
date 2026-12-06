@@ -31,7 +31,9 @@ pub fn kind(b: &Box_) -> Option<Kind> {
         Some("fortios") => Some(Kind::Forti),
         Some("panos") => Some(Kind::Pan),
         // An FTD whose rules came from its FMC is zone-based.
-        Some("cisco_asa") | Some("cisco_ftd") if b.policy_from.as_deref() == Some("fmc") => Some(Kind::Other),
+        Some("cisco_asa") | Some("cisco_ftd") if b.policy_from.as_deref() == Some("fmc") => {
+            Some(Kind::Other)
+        }
         Some("cisco_asa") | Some("cisco_ftd") => Some(Kind::Asa),
         _ if !b.fw.is_empty() || b.role.as_deref() == Some("firewall") => Some(Kind::Other),
         _ => None,
@@ -59,12 +61,18 @@ impl Tri {
 
 /// A word every vendor uses for every address or every service.
 pub fn is_any(s: &str) -> bool {
-    matches!(s.trim().to_ascii_lowercase().as_str(), "any" | "all" | "any4" | "0.0.0.0/0" | "0.0.0.0 0.0.0.0" | "*" | "any-ipv4")
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "any" | "all" | "any4" | "0.0.0.0/0" | "0.0.0.0 0.0.0.0" | "*" | "any-ipv4"
+    )
 }
 
 /// A MAC as twelve lower-case hex digits.
 fn mac_hex(m: &str) -> String {
-    m.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_lowercase()
+    m.chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 /// Whether `src` is the MAC `item` or inside its `from-to` range.
@@ -86,11 +94,21 @@ fn is_private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let o = a.octets();
-            a.is_private() || a.is_loopback() || a.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64) || matches!((o[0], o[1], o[2]), (192, 0, 2) | (198, 51, 100) | (203, 0, 113))
+            a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || matches!(
+                    (o[0], o[1], o[2]),
+                    (192, 0, 2) | (198, 51, 100) | (203, 0, 113)
+                )
         }
         IpAddr::V6(a) => {
             let s = a.segments();
-            a.is_loopback() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] == 0x2001 && s[1] == 0x0db8)
+            a.is_loopback()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
         }
     }
 }
@@ -173,7 +191,14 @@ pub fn predefined(kind: Kind, name: &str) -> Option<&'static [(u8, u16, u16)]> {
             "smb" => return Some(&[(TCP, 445, 445)]),
             "samba" => return Some(&[(TCP, 139, 139)]),
             "snmp" => return Some(&[(TCP, 161, 162), (UDP, 161, 162)]),
-            "kerberos" => return Some(&[(TCP, 88, 88), (UDP, 88, 88), (TCP, 464, 464), (UDP, 464, 464)]),
+            "kerberos" => {
+                return Some(&[
+                    (TCP, 88, 88),
+                    (UDP, 88, 88),
+                    (TCP, 464, 464),
+                    (UDP, 464, 464),
+                ])
+            }
             _ => {}
         }
     }
@@ -224,7 +249,13 @@ pub fn proto_number(p: &str) -> Option<u8> {
 pub fn port_form(s: &str) -> Option<(Option<u8>, u16, u16)> {
     let t = s.trim().to_ascii_lowercase();
     let (proto, rest) = match t.find(['/', '_', ':', '-']) {
-        Some(i) if t[..i].chars().all(|c| c.is_ascii_alphabetic()) && !t[..i].is_empty() && proto_number(&t[..i]).is_some() => (proto_number(&t[..i]), &t[i + 1..]),
+        Some(i)
+            if t[..i].chars().all(|c| c.is_ascii_alphabetic())
+                && !t[..i].is_empty()
+                && proto_number(&t[..i]).is_some() =>
+        {
+            (proto_number(&t[..i]), &t[i + 1..])
+        }
         _ => (None, t.as_str()),
     };
     let rest = rest.trim();
@@ -394,14 +425,22 @@ fn source_match(spec: &str, src_port: Option<u16>) -> Tri {
     match src_port {
         Some(sp) if ranges.iter().any(|(a, z)| *a <= sp && sp <= *z) => Tri::Yes,
         Some(_) => Tri::No,
-        None => Tri::Unknown(format!("the flow's source port was not given, and the rule allows only source port {spec}")),
+        None => Tri::Unknown(format!(
+            "the flow's source port was not given, and the rule allows only source port {spec}"
+        )),
     }
 }
 
 /// `svc_match_on` with the flow's source port: a service item that also
 /// names a source port (`udp/514 source eq 514`) matches only a flow
 /// from one of those ports.
-pub fn svc_match_ports(kind: Kind, list: &[String], proto: Option<u8>, port: Option<u16>, src_port: Option<u16>) -> Tri {
+pub fn svc_match_ports(
+    kind: Kind,
+    list: &[String],
+    proto: Option<u8>,
+    port: Option<u16>,
+    src_port: Option<u16>,
+) -> Tri {
     if list.is_empty() {
         return Tri::Yes;
     }
@@ -409,7 +448,9 @@ pub fn svc_match_ports(kind: Kind, list: &[String], proto: Option<u8>, port: Opt
     for item in list {
         let (t, source) = split_source(item);
         if let Some(spec) = source {
-            match svc_match_on(kind, &[t.to_string()], proto, port).and(source_match(spec, src_port)) {
+            match svc_match_on(kind, &[t.to_string()], proto, port)
+                .and(source_match(spec, src_port))
+            {
                 Tri::Yes => return Tri::Yes,
                 Tri::No => {}
                 Tri::Unknown(u) => {
@@ -435,7 +476,9 @@ pub fn svc_match_ports(kind: Kind, list: &[String], proto: Option<u8>, port: Opt
                             continue;
                         }
                     }
-                    unknown.get_or_insert_with(|| format!("the service \"{t}\" is not in the collected tables"));
+                    unknown.get_or_insert_with(|| {
+                        format!("the service \"{t}\" is not in the collected tables")
+                    });
                     continue;
                 }
             },
@@ -448,18 +491,26 @@ pub fn svc_match_ports(kind: Kind, list: &[String], proto: Option<u8>, port: Opt
                         return Tri::Yes;
                     }
                     if proto.is_none() {
-                        unknown.get_or_insert_with(|| format!("the flow's protocol was not given, and the rule allows only {t}"));
+                        unknown.get_or_insert_with(|| {
+                            format!(
+                                "the flow's protocol was not given, and the rule allows only {t}"
+                            )
+                        });
                     }
                 }
                 (_, Some(port)) if a <= port && port <= z => {
                     if proto.is_some() || p.is_none() {
                         return Tri::Yes;
                     }
-                    unknown.get_or_insert_with(|| format!("the flow's protocol was not given, and the rule allows only {t}"));
+                    unknown.get_or_insert_with(|| {
+                        format!("the flow's protocol was not given, and the rule allows only {t}")
+                    });
                 }
                 (_, Some(_)) => {}
                 (_, None) => {
-                    unknown.get_or_insert_with(|| format!("the flow's port was not given, and the rule allows only {t}"));
+                    unknown.get_or_insert_with(|| {
+                        format!("the flow's port was not given, and the rule allows only {t}")
+                    });
                 }
             }
         }
@@ -480,8 +531,15 @@ pub fn src_svc_match(kind: Kind, list: &[String], proto: Option<u8>, src_port: O
         return Tri::Yes;
     }
     match svc_match_ports(kind, list, proto, src_port, None) {
-        Tri::Unknown(_) if src_port.is_none() && proto.is_some() && list.iter().all(|s| svc_readable(kind, s)) => {
-            Tri::Unknown(format!("the flow's source port was not given, and the rule allows only source port {}", list.join(", ")))
+        Tri::Unknown(_)
+            if src_port.is_none()
+                && proto.is_some()
+                && list.iter().all(|s| svc_readable(kind, s)) =>
+        {
+            Tri::Unknown(format!(
+                "the flow's source port was not given, and the rule allows only source port {}",
+                list.join(", ")
+            ))
         }
         t => t,
     }
@@ -492,7 +550,10 @@ pub fn src_svc_match(kind: Kind, list: &[String], proto: Option<u8>, src_port: O
 /// protocol.
 fn svc_readable(kind: Kind, item: &str) -> bool {
     let t = split_source(item).0;
-    is_any(t) || predefined(kind, t).is_some() || port_form(t).is_some() || (proto_number(t).is_some() && t.chars().all(|c| c.is_ascii_alphabetic()))
+    is_any(t)
+        || predefined(kind, t).is_some()
+        || port_form(t).is_some()
+        || (proto_number(t).is_some() && t.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 fn zone_match(list: &[String], candidates: &[String]) -> Tri {
@@ -516,7 +577,14 @@ fn zone_match_on(b: Option<&Box_>, list: &[String], candidates: &[String]) -> Tr
         return Tri::Yes;
     }
     if let Some(b) = b {
-        let placed = |z: &String| b.zones.contains_key(z) || b.zones.keys().any(|k| key(k) == key(z)) || b.ifaces.contains(&key(z)) || b.addrs.iter().any(|a| a.iface.as_deref().map(key) == Some(key(z)));
+        let placed = |z: &String| {
+            b.zones.contains_key(z)
+                || b.zones.keys().any(|k| key(k) == key(z))
+                || b.ifaces.contains(&key(z))
+                || b.addrs
+                    .iter()
+                    .any(|a| a.iface.as_deref().map(key) == Some(key(z)))
+        };
         if let Some(z) = list.iter().find(|z| !placed(z)) {
             return Tri::Unknown(format!("the zone \"{z}\" is not in the collected tables"));
         }
@@ -550,7 +618,10 @@ pub struct FwVerdict {
 }
 
 fn allows(action: &str) -> bool {
-    matches!(action.trim().to_ascii_lowercase().as_str(), "allow" | "accept" | "permit" | "pass" | "trust")
+    matches!(
+        action.trim().to_ascii_lowercase().as_str(),
+        "allow" | "accept" | "permit" | "pass" | "trust"
+    )
 }
 
 /// The flow a policy is asked about.
@@ -569,7 +640,11 @@ pub struct Flow<'a> {
 
 fn first_named_zone(b: &Box_, zones: &[String]) -> Option<String> {
     // The zone the device defines, else the interface itself.
-    zones.iter().find(|z| b.zones.contains_key(*z)).or_else(|| zones.last()).cloned()
+    zones
+        .iter()
+        .find(|z| b.zones.contains_key(*z))
+        .or_else(|| zones.last())
+        .cloned()
 }
 
 /// The first enabled policy that matches decides; none that matches is the
@@ -577,7 +652,15 @@ fn first_named_zone(b: &Box_, zones: &[String]) -> Option<String> {
 pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
     let zone_in = first_named_zone(b, flow.zones_in);
     let zone_out = first_named_zone(b, flow.zones_out);
-    let mut out = FwVerdict { zone_in: zone_in.clone(), zone_out: zone_out.clone(), policy: None, action: None, verdict: Verdict::Undetermined, reason: String::new(), commands: Vec::new() };
+    let mut out = FwVerdict {
+        zone_in: zone_in.clone(),
+        zone_out: zone_out.clone(),
+        policy: None,
+        action: None,
+        verdict: Verdict::Undetermined,
+        reason: String::new(),
+        commands: Vec::new(),
+    };
     if !b.has_table("fw_policy") {
         out.reason = format!("No firewall policy was collected from {}, so what it does with this flow is not known.", b.name);
         return out;
@@ -592,12 +675,18 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
         return out;
     }
     // The source's MAC, as this firewall's ARP has it, for MAC objects.
-    let src_names: Vec<String> = b.arp_for(flow.src).map(|a| vec![format!("mac:{}", mac_hex(&a.mac))]).unwrap_or_default();
+    let src_names: Vec<String> = b
+        .arp_for(flow.src)
+        .map(|a| vec![format!("mac:{}", mac_hex(&a.mac))])
+        .unwrap_or_default();
     for p in b.fw.iter().filter(|p| p.enabled) {
         // An ASA access list applies where `access-group` binds it. A rule
         // with no interface recorded could apply to either direction.
         let bound_here = if k == Kind::Asa && p.src_zones.is_empty() && p.dst_zones.is_empty() {
-            Tri::Unknown(format!("the interface {} is bound to was not collected", p.label()))
+            Tri::Unknown(format!(
+                "the interface {} is bound to was not collected",
+                p.label()
+            ))
         } else {
             Tri::Yes
         };
@@ -606,7 +695,13 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
             .and(zone_match_on(Some(b), &p.dst_zones, flow.zones_out))
             .and(addr_match(&p.src_addr, flow.src, &src_names))
             .and(addr_match(&p.dst_addr, flow.dst, flow.dst_names))
-            .and(svc_match_ports(k, &p.services, flow.proto, flow.port, flow.src_port))
+            .and(svc_match_ports(
+                k,
+                &p.services,
+                flow.proto,
+                flow.port,
+                flow.src_port,
+            ))
             .and(src_svc_match(k, &p.src_services, flow.proto, flow.src_port));
         match m {
             Tri::No => continue,
@@ -614,7 +709,10 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
             Tri::Unknown(why) => {
                 out.policy = Some(p.label());
                 out.action = Some(p.action.clone());
-                out.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                out.reason = format!(
+                    "{} would decide if it matches, and whether it does is not known: {why}.",
+                    p.label()
+                );
                 out.commands = rests_on(p);
                 return out;
             }
@@ -622,10 +720,26 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
     }
     // Nothing matched: the vendor's default.
     let (verdict, policy, reason) = match k {
-        Kind::Pan if zone_in.is_some() && zone_in == zone_out => (Verdict::Allow, "intrazone-default", "No rule matched; PAN-OS allows traffic within one zone by default."),
-        Kind::Pan => (Verdict::Deny, "interzone-default", "No rule matched; PAN-OS denies traffic between zones by default."),
-        Kind::Forti => (Verdict::Deny, "implicit deny (policy 0)", "No policy matched; FortiOS denies what no policy allows."),
-        _ => (Verdict::Deny, "implicit deny", "No rule matched; what no rule allows is denied."),
+        Kind::Pan if zone_in.is_some() && zone_in == zone_out => (
+            Verdict::Allow,
+            "intrazone-default",
+            "No rule matched; PAN-OS allows traffic within one zone by default.",
+        ),
+        Kind::Pan => (
+            Verdict::Deny,
+            "interzone-default",
+            "No rule matched; PAN-OS denies traffic between zones by default.",
+        ),
+        Kind::Forti => (
+            Verdict::Deny,
+            "implicit deny (policy 0)",
+            "No policy matched; FortiOS denies what no policy allows.",
+        ),
+        _ => (
+            Verdict::Deny,
+            "implicit deny",
+            "No rule matched; what no rule allows is denied.",
+        ),
     };
     out.verdict = verdict;
     out.policy = Some(policy.into());
@@ -636,8 +750,25 @@ pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
 /// One access list's first matching line: `Some` with the verdict when a
 /// line decides (or cannot be decided), `None` when no line matches.
 fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<FwVerdict> {
-    for p in b.fw.iter().filter(|p| p.enabled && p.name.as_deref() == Some(acl)) {
-        let m = addr_match(&p.src_addr, flow.src, &[]).and(addr_match(&p.dst_addr, flow.dst, flow.dst_names)).and(svc_match_ports(Kind::Asa, &p.services, flow.proto, flow.port, flow.src_port)).and(src_svc_match(Kind::Asa, &p.src_services, flow.proto, flow.src_port));
+    for p in
+        b.fw.iter()
+            .filter(|p| p.enabled && p.name.as_deref() == Some(acl))
+    {
+        let m = addr_match(&p.src_addr, flow.src, &[])
+            .and(addr_match(&p.dst_addr, flow.dst, flow.dst_names))
+            .and(svc_match_ports(
+                Kind::Asa,
+                &p.services,
+                flow.proto,
+                flow.port,
+                flow.src_port,
+            ))
+            .and(src_svc_match(
+                Kind::Asa,
+                &p.src_services,
+                flow.proto,
+                flow.src_port,
+            ));
         match m {
             Tri::No => continue,
             Tri::Yes => return Some(decided(out.clone(), p)),
@@ -645,7 +776,10 @@ fn acl_first_match(b: &Box_, acl: &str, flow: &Flow, out: &FwVerdict) -> Option<
                 let mut o = out.clone();
                 o.policy = Some(p.label());
                 o.action = Some(p.action.clone());
-                o.reason = format!("{} would decide if it matches, and whether it does is not known: {why}.", p.label());
+                o.reason = format!(
+                    "{} would decide if it matches, and whether it does is not known: {why}.",
+                    p.label()
+                );
                 o.commands = rests_on(p);
                 return Some(o);
             }
@@ -658,7 +792,13 @@ fn bound(b: &Box_, direction: &str, zones: &[String]) -> Option<String> {
     let want: Vec<String> = zones.iter().map(|z| key(z)).collect();
     b.bindings
         .iter()
-        .find(|x| x.direction == direction && x.interface.as_deref().map(|i| want.contains(&key(i))).unwrap_or(false))
+        .find(|x| {
+            x.direction == direction
+                && x.interface
+                    .as_deref()
+                    .map(|i| want.contains(&key(i)))
+                    .unwrap_or(false)
+        })
         .map(|x| x.policy.clone())
 }
 
@@ -668,7 +808,11 @@ fn bound(b: &Box_, direction: &str, zones: &[String]) -> Option<String> {
 /// security levels; then the list bound outbound on the leaving interface.
 fn asa_verdict(b: &Box_, flow: &Flow, out: FwVerdict) -> FwVerdict {
     let inbound = bound(b, "in", flow.zones_in);
-    let global = b.bindings.iter().find(|x| x.direction == "global").map(|x| x.policy.clone());
+    let global = b
+        .bindings
+        .iter()
+        .find(|x| x.direction == "global")
+        .map(|x| x.policy.clone());
     let mut passed: Option<FwVerdict> = None;
     for acl in inbound.iter().chain(global.iter()) {
         if let Some(v) = acl_first_match(b, acl, flow, &out) {
@@ -686,7 +830,10 @@ fn asa_verdict(b: &Box_, flow: &Flow, out: FwVerdict) -> FwVerdict {
             let mut o = out.clone();
             o.verdict = Verdict::Deny;
             o.policy = Some("implicit deny".into());
-            o.reason = format!("No line of {} matches, and an access list ends in an implicit deny.", names.join(" or "));
+            o.reason = format!(
+                "No line of {} matches, and an access list ends in an implicit deny.",
+                names.join(" or ")
+            );
             return o;
         }
         None => {
@@ -729,7 +876,10 @@ fn asa_verdict(b: &Box_, flow: &Flow, out: FwVerdict) -> FwVerdict {
                 let mut o = out.clone();
                 o.verdict = Verdict::Deny;
                 o.policy = Some("implicit deny".into());
-                o.reason = format!("{} Then no line of {acl}, bound outbound, matches: implicit deny.", passed.reason);
+                o.reason = format!(
+                    "{} Then no line of {acl}, bound outbound, matches: implicit deny.",
+                    passed.reason
+                );
                 o
             }
         };
@@ -740,15 +890,31 @@ fn asa_verdict(b: &Box_, flow: &Flow, out: FwVerdict) -> FwVerdict {
 fn decided(mut out: FwVerdict, p: &FwPolicy) -> FwVerdict {
     out.policy = Some(p.label());
     out.action = Some(p.action.clone());
-    out.verdict = if allows(&p.action) { Verdict::Allow } else { Verdict::Deny };
-    out.reason = format!("{} is the first enabled rule that matches, and it says {}.", p.label(), if p.action.is_empty() { "nothing" } else { &p.action });
+    out.verdict = if allows(&p.action) {
+        Verdict::Allow
+    } else {
+        Verdict::Deny
+    };
+    out.reason = format!(
+        "{} is the first enabled rule that matches, and it says {}.",
+        p.label(),
+        if p.action.is_empty() {
+            "nothing"
+        } else {
+            &p.action
+        }
+    );
     out.commands = rests_on(p);
     out
 }
 
 /// The steps a rule's decision rests on: its own, then its objects'.
 fn rests_on(p: &FwPolicy) -> Vec<String> {
-    std::iter::once(&p.command).chain(&p.object_commands).filter(|c| !c.is_empty()).cloned().collect()
+    std::iter::once(&p.command)
+        .chain(&p.object_commands)
+        .filter(|c| !c.is_empty())
+        .cloned()
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -764,19 +930,32 @@ pub struct Rewrite {
 
 fn nat_kind_is_dst(r: &NatRule) -> bool {
     let k = &r.kind;
-    k.contains("vip") || k.contains("dnat") || k.contains("destination") || k.contains("port-forward") || (r.trans_dst.is_some() && r.orig_dst.is_some())
+    k.contains("vip")
+        || k.contains("dnat")
+        || k.contains("destination")
+        || k.contains("port-forward")
+        || (r.trans_dst.is_some() && r.orig_dst.is_some())
 }
 
 fn nat_kind_is_src(r: &NatRule) -> bool {
     let k = &r.kind;
-    k.contains("snat") || k.contains("source") || k.contains("dynamic") || k.contains("hide") || k.contains("masquerade") || k.contains("pat") || (r.trans_src.is_some() && r.orig_src.is_some())
+    k.contains("snat")
+        || k.contains("source")
+        || k.contains("dynamic")
+        || k.contains("hide")
+        || k.contains("masquerade")
+        || k.contains("pat")
+        || (r.trans_src.is_some() && r.orig_src.is_some())
 }
 
 /// One address a translation writes: a single address (or a one-address range).
 fn single(s: &str) -> Option<IpAddr> {
     let t = s.trim();
     if let Some((a, z)) = t.split_once('-') {
-        let (a, z) = (a.trim().parse::<IpAddr>().ok()?, z.trim().parse::<IpAddr>().ok()?);
+        let (a, z) = (
+            a.trim().parse::<IpAddr>().ok()?,
+            z.trim().parse::<IpAddr>().ok()?,
+        );
         return (a == z).then_some(a);
     }
     let n = Prefix::parse(t)?;
@@ -786,21 +965,43 @@ fn single(s: &str) -> Option<IpAddr> {
 fn zone_ok(field: &Option<String>, zones: &[String]) -> Tri {
     match field {
         None => Tri::Yes,
-        Some(z) => zone_match(&z.split([',', ';']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>(), zones),
+        Some(z) => zone_match(
+            &z.split([',', ';'])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>(),
+            zones,
+        ),
     }
 }
 
 fn list(s: &Option<String>) -> Vec<String> {
-    s.as_deref().map(|v| v.split([',', ';']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default()
+    s.as_deref()
+        .map(|v| {
+            v.split([',', ';'])
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Destination NAT on arrival. `Err` is a rule that may apply and cannot be
 /// decided, for the hop's notes.
-pub fn dnat(b: &Box_, zones_in: &[String], zones_out: Option<&[String]>, src: IpAddr, dst: IpAddr, proto: Option<u8>, port: Option<u16>) -> Result<Option<Rewrite>, String> {
+pub fn dnat(
+    b: &Box_,
+    zones_in: &[String],
+    zones_out: Option<&[String]>,
+    src: IpAddr,
+    dst: IpAddr,
+    proto: Option<u8>,
+    port: Option<u16>,
+) -> Result<Option<Rewrite>, String> {
     for r in &b.nat {
         // A static rule written the source way round (ASA `static (inside,outside) real mapped`)
         // is also the destination rule for traffic to the mapped address.
-        let reverse_static = r.kind.contains("static") && r.orig_dst.is_none() && r.trans_dst.is_none();
+        let reverse_static =
+            r.kind.contains("static") && r.orig_dst.is_none() && r.trans_dst.is_none();
         let (orig, trans) = if reverse_static {
             (r.trans_src.clone(), r.orig_src.clone())
         } else if nat_kind_is_dst(r) {
@@ -808,22 +1009,43 @@ pub fn dnat(b: &Box_, zones_in: &[String], zones_out: Option<&[String]>, src: Ip
         } else {
             continue;
         };
-        let (Some(orig), Some(trans)) = (orig, trans) else { continue };
+        let (Some(orig), Some(trans)) = (orig, trans) else {
+            continue;
+        };
         let mut m = addr_match(std::slice::from_ref(&orig), dst, &[]);
         if !reverse_static {
-            m = m.and(zone_ok(&r.in_zone_if, zones_in)).and(addr_match(&list(&r.orig_src), src, &[])).and(svc_match_on(kind(b).unwrap_or(Kind::Other), &list(&r.service), proto, port));
+            m = m
+                .and(zone_ok(&r.in_zone_if, zones_in))
+                .and(addr_match(&list(&r.orig_src), src, &[]))
+                .and(svc_match_on(
+                    kind(b).unwrap_or(Kind::Other),
+                    &list(&r.service),
+                    proto,
+                    port,
+                ));
             if let Some(z) = zones_out {
                 m = m.and(zone_ok(&r.out_zone_if, z));
             }
         }
         match m {
             Tri::No => continue,
-            Tri::Unknown(why) => return Err(format!("NAT rule {} may translate the destination: {why}.", rule_name(r))),
+            Tri::Unknown(why) => {
+                return Err(format!(
+                    "NAT rule {} may translate the destination: {why}.",
+                    rule_name(r)
+                ))
+            }
             Tri::Yes => {
                 let Some(now) = single(&trans) else {
                     return Err(format!("NAT rule {} translates the destination to {trans}, more than one address; which one this flow gets is the device's choice.", rule_name(r)));
                 };
-                return Ok(Some(Rewrite { rule: rule_name(r), kind: r.kind.clone(), field: "destination".into(), was: dst.to_string(), now: now.to_string() }));
+                return Ok(Some(Rewrite {
+                    rule: rule_name(r),
+                    kind: r.kind.clone(),
+                    field: "destination".into(),
+                    was: dst.to_string(),
+                    now: now.to_string(),
+                }));
             }
         }
     }
@@ -833,24 +1055,48 @@ pub fn dnat(b: &Box_, zones_in: &[String], zones_out: Option<&[String]>, src: Ip
 /// Source NAT on the way out. `egress_ip` is the address of the interface
 /// it leaves by, which "interface" translation uses.
 pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<Rewrite>, String> {
-    let Flow { zones_in, zones_out, src, dst, proto, port, .. } = *flow;
+    let Flow {
+        zones_in,
+        zones_out,
+        src,
+        dst,
+        proto,
+        port,
+        ..
+    } = *flow;
     for r in &b.nat {
         if !nat_kind_is_src(r) || (r.kind.contains("static") && r.orig_dst.is_some()) {
             continue;
         }
-        let Some(orig) = r.orig_src.clone() else { continue };
+        let Some(orig) = r.orig_src.clone() else {
+            continue;
+        };
         let m = addr_match(&[orig], src, &[])
             .and(zone_ok(&r.in_zone_if, zones_in))
             .and(zone_ok(&r.out_zone_if, zones_out))
             .and(addr_match(&list(&r.orig_dst), dst, &[]))
-            .and(svc_match_on(kind(b).unwrap_or(Kind::Other), &list(&r.service), proto, port));
+            .and(svc_match_on(
+                kind(b).unwrap_or(Kind::Other),
+                &list(&r.service),
+                proto,
+                port,
+            ));
         match m {
             Tri::No => continue,
-            Tri::Unknown(why) => return Err(format!("NAT rule {} may translate the source: {why}.", rule_name(r))),
+            Tri::Unknown(why) => {
+                return Err(format!(
+                    "NAT rule {} may translate the source: {why}.",
+                    rule_name(r)
+                ))
+            }
             Tri::Yes => {
                 let t = r.trans_src.clone().unwrap_or_default();
                 let tl = t.trim().to_ascii_lowercase();
-                let now = if tl.is_empty() || tl.contains("interface") || tl == "masquerade" || tl == "egress" {
+                let now = if tl.is_empty()
+                    || tl.contains("interface")
+                    || tl == "masquerade"
+                    || tl == "egress"
+                {
                     match egress_ip {
                         Some(a) => a,
                         None => return Err(format!("NAT rule {} translates the source to the outgoing interface's address, which was not collected.", rule_name(r))),
@@ -861,7 +1107,13 @@ pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<R
                         None => return Err(format!("NAT rule {} translates the source to {t}, which the tables do not resolve to one address.", rule_name(r))),
                     }
                 };
-                return Ok(Some(Rewrite { rule: rule_name(r), kind: r.kind.clone(), field: "source".into(), was: src.to_string(), now: now.to_string() }));
+                return Ok(Some(Rewrite {
+                    rule: rule_name(r),
+                    kind: r.kind.clone(),
+                    field: "source".into(),
+                    was: src.to_string(),
+                    now: now.to_string(),
+                }));
             }
         }
     }
@@ -872,7 +1124,12 @@ pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<R
 /// to the egress interface's address, or to the named IP pool's. `None`
 /// when the policy does no NAT; `Err` when it does and the address cannot
 /// be said.
-pub fn policy_snat(b: &Box_, policy: Option<&str>, src: IpAddr, egress_ip: Option<IpAddr>) -> Option<Result<Rewrite, String>> {
+pub fn policy_snat(
+    b: &Box_,
+    policy: Option<&str>,
+    src: IpAddr,
+    egress_ip: Option<IpAddr>,
+) -> Option<Result<Rewrite, String>> {
     let p = b.fw.iter().find(|p| Some(p.label().as_str()) == policy)?;
     if !p.nat {
         return None;
@@ -891,7 +1148,17 @@ pub fn policy_snat(b: &Box_, policy: Option<&str>, src: IpAddr, egress_ip: Optio
             None => return Some(Err(format!("policy {label} translates the source to the outgoing interface's address, which was not collected."))),
         },
     };
-    Some(Ok(Rewrite { rule: label, kind: if p.pool.is_some() { "policy nat (ip pool)".into() } else { "policy nat".into() }, field: "source".into(), was: src.to_string(), now: now.to_string() }))
+    Some(Ok(Rewrite {
+        rule: label,
+        kind: if p.pool.is_some() {
+            "policy nat (ip pool)".into()
+        } else {
+            "policy nat".into()
+        },
+        field: "source".into(),
+        was: src.to_string(),
+        now: now.to_string(),
+    }))
 }
 
 fn rule_name(r: &NatRule) -> String {
@@ -903,7 +1170,10 @@ fn rule_name(r: &NatRule) -> String {
 /// taken for rule 1 of another.
 pub fn nat_label(seq: &str, section: Option<&str>) -> String {
     let seq = seq.trim();
-    match (seq.is_empty(), section.map(str::trim).filter(|s| !s.is_empty())) {
+    match (
+        seq.is_empty(),
+        section.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
         (true, _) => "(unnamed)".into(),
         (false, Some(s)) => format!("{seq} in section {s}"),
         (false, None) => seq.to_string(),
@@ -925,15 +1195,39 @@ mod tests {
     #[test]
     fn addresses_in_every_form_and_an_unknown_object_is_unknown() {
         assert_eq!(addr_match(&v(&["all"]), a("192.0.2.1"), &[]), Tri::Yes);
-        assert_eq!(addr_match(&v(&["192.0.2.0/24"]), a("192.0.2.1"), &[]), Tri::Yes);
-        assert_eq!(addr_match(&v(&["192.0.2.0 255.255.255.0"]), a("192.0.2.1"), &[]), Tri::Yes);
-        assert_eq!(addr_match(&v(&["host 192.0.2.1"]), a("192.0.2.1"), &[]), Tri::Yes);
-        assert_eq!(addr_match(&v(&["192.0.2.1-192.0.2.9"]), a("192.0.2.5"), &[]), Tri::Yes);
-        assert_eq!(addr_match(&v(&["198.51.100.0/24"]), a("192.0.2.1"), &[]), Tri::No);
-        assert!(matches!(addr_match(&v(&["WEB-SERVERS"]), a("192.0.2.1"), &[]), Tri::Unknown(_)));
-        assert_eq!(addr_match(&v(&["VIP-WEB"]), a("192.0.2.1"), &v(&["vip-web"])), Tri::Yes);
+        assert_eq!(
+            addr_match(&v(&["192.0.2.0/24"]), a("192.0.2.1"), &[]),
+            Tri::Yes
+        );
+        assert_eq!(
+            addr_match(&v(&["192.0.2.0 255.255.255.0"]), a("192.0.2.1"), &[]),
+            Tri::Yes
+        );
+        assert_eq!(
+            addr_match(&v(&["host 192.0.2.1"]), a("192.0.2.1"), &[]),
+            Tri::Yes
+        );
+        assert_eq!(
+            addr_match(&v(&["192.0.2.1-192.0.2.9"]), a("192.0.2.5"), &[]),
+            Tri::Yes
+        );
+        assert_eq!(
+            addr_match(&v(&["198.51.100.0/24"]), a("192.0.2.1"), &[]),
+            Tri::No
+        );
+        assert!(matches!(
+            addr_match(&v(&["WEB-SERVERS"]), a("192.0.2.1"), &[]),
+            Tri::Unknown(_)
+        ));
+        assert_eq!(
+            addr_match(&v(&["VIP-WEB"]), a("192.0.2.1"), &v(&["vip-web"])),
+            Tri::Yes
+        );
         // A definite match beats an unknown object in the same list.
-        assert_eq!(addr_match(&v(&["WEB-SERVERS", "192.0.2.0/24"]), a("192.0.2.1"), &[]), Tri::Yes);
+        assert_eq!(
+            addr_match(&v(&["WEB-SERVERS", "192.0.2.0/24"]), a("192.0.2.1"), &[]),
+            Tri::Yes
+        );
     }
 
     /// A service's name means what the vendor whose policy it is in made
@@ -945,13 +1239,31 @@ mod tests {
         assert_eq!(svc_match(&v(&["HTTP"]), Some(6), Some(8080)), Tri::No);
         assert_eq!(svc_match(&v(&["HTTP"]), Some(6), Some(80)), Tri::Yes);
         assert_eq!(svc_match(&v(&["www"]), Some(6), Some(8080)), Tri::No);
-        assert_eq!(svc_match(&v(&["service-http"]), Some(6), Some(8080)), Tri::Yes, "PAN-OS's own name keeps both ports");
+        assert_eq!(
+            svc_match(&v(&["service-http"]), Some(6), Some(8080)),
+            Tri::Yes,
+            "PAN-OS's own name keeps both ports"
+        );
         // FortiOS's own definitions, for a FortiGate's policies.
-        let forti = |name: &str, proto: u8, port: u16| svc_match_on(Kind::Forti, &v(&[name]), Some(proto), Some(port));
-        assert_eq!((forti("SMB", 6, 445), forti("SMB", 6, 139)), (Tri::Yes, Tri::No));
-        assert_eq!((forti("SAMBA", 6, 139), forti("SAMBA", 6, 445)), (Tri::Yes, Tri::No));
-        assert_eq!((forti("SNMP", 6, 161), forti("SNMP", 17, 162)), (Tri::Yes, Tri::Yes));
-        assert_eq!((forti("KERBEROS", 6, 464), forti("HTTP", 6, 8080)), (Tri::Yes, Tri::No));
+        let forti = |name: &str, proto: u8, port: u16| {
+            svc_match_on(Kind::Forti, &v(&[name]), Some(proto), Some(port))
+        };
+        assert_eq!(
+            (forti("SMB", 6, 445), forti("SMB", 6, 139)),
+            (Tri::Yes, Tri::No)
+        );
+        assert_eq!(
+            (forti("SAMBA", 6, 139), forti("SAMBA", 6, 445)),
+            (Tri::Yes, Tri::No)
+        );
+        assert_eq!(
+            (forti("SNMP", 6, 161), forti("SNMP", 17, 162)),
+            (Tri::Yes, Tri::Yes)
+        );
+        assert_eq!(
+            (forti("KERBEROS", 6, 464), forti("HTTP", 6, 8080)),
+            (Tri::Yes, Tri::No)
+        );
         // Elsewhere the names keep what they meant.
         assert_eq!(svc_match(&v(&["snmp"]), Some(6), Some(161)), Tri::No);
         assert_eq!(svc_match(&v(&["smb"]), Some(6), Some(139)), Tri::Yes);
@@ -965,7 +1277,13 @@ mod tests {
         assert_eq!(svc_match(&v(&["udp/53"]), Some(6), Some(53)), Tri::No);
         assert_eq!(svc_match(&v(&["ALL"]), None, None), Tri::Yes);
         assert_eq!(svc_match(&v(&["PING"]), Some(1), None), Tri::Yes);
-        assert!(matches!(svc_match(&v(&["HTTPS"]), None, None), Tri::Unknown(_)));
-        assert!(matches!(svc_match(&v(&["APP-CUSTOM"]), Some(6), Some(443)), Tri::Unknown(_)));
+        assert!(matches!(
+            svc_match(&v(&["HTTPS"]), None, None),
+            Tri::Unknown(_)
+        ));
+        assert!(matches!(
+            svc_match(&v(&["APP-CUSTOM"]), Some(6), Some(443)),
+            Tri::Unknown(_)
+        ));
     }
 }

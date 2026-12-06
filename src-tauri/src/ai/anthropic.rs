@@ -29,20 +29,38 @@ pub const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 /// The models the documented server-side fallback applies to.
 fn has_fallback(model: &str) -> bool {
-    ["claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&model)
+    [
+        "claude-fable-5-1",
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+    ]
+    .contains(&model)
 }
 
 /// The models that check each thinking block sent back against what came
 /// before it when it was written (preserved thinking), all of which take
 /// `thinking: {type: "adaptive"}`.
 fn checks_thinking(model: &str) -> bool {
-    ["claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].contains(&model)
+    [
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-fable-5-1",
+        "claude-mythos-5-1",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    ]
+    .contains(&model)
 }
 
 /// Whether a refusal is the one for a thinking block sent back under a
 /// prefix other than its own.
 fn is_bound_elsewhere(status: u16, body: &str) -> bool {
-    status == 400 && error_message(body).to_ascii_lowercase().contains("bound to a different conversation")
+    status == 400
+        && error_message(body)
+            .to_ascii_lowercase()
+            .contains("bound to a different conversation")
 }
 
 pub struct Anthropic {
@@ -61,7 +79,13 @@ pub struct Anthropic {
 
 impl Anthropic {
     pub fn new(key: zeroize::Zeroizing<String>, model: String) -> Anthropic {
-        Anthropic { key, model, base: API.into(), workspace: None, drop_mismatched: Default::default() }
+        Anthropic {
+            key,
+            model,
+            base: API.into(),
+            workspace: None,
+            drop_mismatched: Default::default(),
+        }
     }
 
     /// The same, naming this workspace on every request; a blank one is none.
@@ -72,7 +96,10 @@ impl Anthropic {
     }
 
     pub fn headers(&self) -> Vec<(String, String)> {
-        let mut out = vec![("x-api-key".into(), self.key.to_string()), ("anthropic-version".into(), VERSION.into())];
+        let mut out = vec![
+            ("x-api-key".into(), self.key.to_string()),
+            ("anthropic-version".into(), VERSION.into()),
+        ];
         if let Some(w) = &self.workspace {
             out.push(("anthropic-workspace-id".into(), w.clone()));
         }
@@ -86,7 +113,8 @@ fn about_workspace(message: &str) -> Option<String> {
     if m.contains("not scoped to a workspace") {
         return Some("This API key belongs to the whole organization, so each request has to name a workspace. Fill in Workspace ID under Anthropic in Settings → AI → AI providers (the ID column at platform.claude.com/settings/workspaces; it starts wrkspc_), or use a key scoped to one workspace.".into());
     }
-    if m.contains("anthropic-workspace-id") || (m.contains("workspace") && m.contains("not found")) {
+    if m.contains("anthropic-workspace-id") || (m.contains("workspace") && m.contains("not found"))
+    {
         return Some(format!("Anthropic did not accept the Workspace ID set under Anthropic in Settings → AI → AI providers: {message} Check it against the ID column at platform.claude.com/settings/workspaces (it starts wrkspc_), and that this key may use that workspace."));
     }
     None
@@ -163,11 +191,18 @@ impl Provider for Anthropic {
             // The answer then says which thinking blocks sent back did not
             // match what came before them, which the log keeps.
             headers.push(("anthropic-beta".into(), BINDING_BETA.into()));
-            if self.drop_mismatched.load(std::sync::atomic::Ordering::Relaxed) {
+            if self
+                .drop_mismatched
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 body["thinking"] = drop_mismatched();
             }
         }
-        HttpRequest { url: format!("{}/v1/messages", self.base), headers, body }
+        HttpRequest {
+            url: format!("{}/v1/messages", self.base),
+            headers,
+            body,
+        }
     }
 
     /// A request refused for a thinking block bound to another prefix is
@@ -176,10 +211,14 @@ impl Provider for Anthropic {
     /// conversation is kept so that this does not happen (see
     /// `chat::conversation`): the log says when it did.
     fn recover(&self, status: u16, body: &str, sent: &HttpRequest) -> Option<HttpRequest> {
-        if !checks_thinking(&self.model) || !is_bound_elsewhere(status, body) || sent.body["thinking"] == drop_mismatched() {
+        if !checks_thinking(&self.model)
+            || !is_bound_elsewhere(status, body)
+            || sent.body["thinking"] == drop_mismatched()
+        {
             return None;
         }
-        self.drop_mismatched.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.drop_mismatched
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         crate::applog::warn("ai", &format!("anthropic {}: a thinking block sent back was bound to another prefix; sent again with such blocks dropped", self.model));
         let mut again = sent.clone();
         again.body["thinking"] = drop_mismatched();
@@ -191,7 +230,10 @@ impl Provider for Anthropic {
     }
 
     fn error(&self, status: u16, retry_after: Option<u64>, body: &str) -> ProviderError {
-        let kind = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"]["type"].as_str().map(str::to_string)).unwrap_or_default();
+        let kind = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v["error"]["type"].as_str().map(str::to_string))
+            .unwrap_or_default();
         let message = error_message(body);
         if let Some(said) = about_workspace(&message) {
             return ProviderError::Other(said);
@@ -199,11 +241,22 @@ impl Provider for Anthropic {
         match (status, kind.as_str()) {
             (401, _) | (_, "authentication_error") => ProviderError::BadKey(message),
             (402, _) | (_, "billing_error") => ProviderError::Billing(message),
-            (_, _) if message.to_ascii_lowercase().contains("credit balance") => ProviderError::Billing(message),
-            (403, _) | (_, "permission_error") => ProviderError::Other(format!("This key is not allowed to do that: {message}")),
-            (404, _) | (_, "not_found_error") => ProviderError::ModelNotFound(format!("{} ({message})", self.model)),
-            (429, _) | (_, "rate_limit_error") => ProviderError::RateLimited { retry_after, message },
-            (529, _) | (500, _) | (_, "overloaded_error") | (_, "api_error") => ProviderError::Overloaded(message),
+            (_, _) if message.to_ascii_lowercase().contains("credit balance") => {
+                ProviderError::Billing(message)
+            }
+            (403, _) | (_, "permission_error") => {
+                ProviderError::Other(format!("This key is not allowed to do that: {message}"))
+            }
+            (404, _) | (_, "not_found_error") => {
+                ProviderError::ModelNotFound(format!("{} ({message})", self.model))
+            }
+            (429, _) | (_, "rate_limit_error") => ProviderError::RateLimited {
+                retry_after,
+                message,
+            },
+            (529, _) | (500, _) | (_, "overloaded_error") | (_, "api_error") => {
+                ProviderError::Overloaded(message)
+            }
             _ => ProviderError::Other(format!("Anthropic answered {status}: {message}")),
         }
     }
@@ -219,7 +272,18 @@ fn drop_mismatched() -> Value {
 /// keeps it: each entry's kind, where and why, never what it held.
 fn transformations(v: &Value) -> Vec<String> {
     v.as_array()
-        .map(|a| a.iter().map(|t| format!("{} at {} ({})", t["type"].as_str().unwrap_or("?"), t["path"].as_str().unwrap_or("?"), t["reason"].as_str().unwrap_or("?"))).collect())
+        .map(|a| {
+            a.iter()
+                .map(|t| {
+                    format!(
+                        "{} at {} ({})",
+                        t["type"].as_str().unwrap_or("?"),
+                        t["path"].as_str().unwrap_or("?"),
+                        t["reason"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -242,17 +306,29 @@ impl StreamParser for Parser {
     fn feed(&mut self, chunk: &[u8]) -> Result<Vec<Delta>, ProviderError> {
         let mut out = Vec::new();
         for (_, data) in self.sse.feed(chunk) {
-            let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
+            let Ok(ev) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
             match ev["type"].as_str().unwrap_or("") {
                 "message_start" => {
                     let u = &ev["message"]["usage"];
-                    self.usage.cache_read_tokens = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
-                    self.usage.cache_write_tokens = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-                    self.usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0) + self.usage.cache_read_tokens + self.usage.cache_write_tokens;
+                    self.usage.cache_read_tokens =
+                        u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                    self.usage.cache_write_tokens =
+                        u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                    self.usage.input_tokens = u["input_tokens"].as_u64().unwrap_or(0)
+                        + self.usage.cache_read_tokens
+                        + self.usage.cache_write_tokens;
                     let mut changed = transformations(&ev["message"]["input_transformations"]);
                     changed.extend(transformations(&ev["input_transformations"]));
                     if !changed.is_empty() {
-                        crate::applog::warn("ai", &format!("anthropic changed the request before reading it: {}", changed.join("; ")));
+                        crate::applog::warn(
+                            "ai",
+                            &format!(
+                                "anthropic changed the request before reading it: {}",
+                                changed.join("; ")
+                            ),
+                        );
                     }
                     self.transformed.extend(changed);
                 }
@@ -260,7 +336,9 @@ impl StreamParser for Parser {
                     let i = ev["index"].as_u64().unwrap_or(self.blocks.len() as u64) as usize;
                     let block = ev["content_block"].clone();
                     if block["type"] == "tool_use" {
-                        out.push(Delta::CallStarted(block["name"].as_str().unwrap_or("").to_string()));
+                        out.push(Delta::CallStarted(
+                            block["name"].as_str().unwrap_or("").to_string(),
+                        ));
                         self.partial.insert(i, String::new());
                     }
                     while self.blocks.len() <= i {
@@ -271,7 +349,9 @@ impl StreamParser for Parser {
                 "content_block_delta" => {
                     let i = ev["index"].as_u64().unwrap_or(0) as usize;
                     let d = &ev["delta"];
-                    let Some(block) = self.blocks.get_mut(i) else { continue };
+                    let Some(block) = self.blocks.get_mut(i) else {
+                        continue;
+                    };
                     match d["type"].as_str().unwrap_or("") {
                         "text_delta" => {
                             let t = d["text"].as_str().unwrap_or("");
@@ -285,11 +365,19 @@ impl StreamParser for Parser {
                             }
                         }
                         "thinking_delta" => {
-                            let now = format!("{}{}", block["thinking"].as_str().unwrap_or(""), d["thinking"].as_str().unwrap_or(""));
+                            let now = format!(
+                                "{}{}",
+                                block["thinking"].as_str().unwrap_or(""),
+                                d["thinking"].as_str().unwrap_or("")
+                            );
                             block["thinking"] = Value::String(now);
                         }
                         "signature_delta" => {
-                            let now = format!("{}{}", block["signature"].as_str().unwrap_or(""), d["signature"].as_str().unwrap_or(""));
+                            let now = format!(
+                                "{}{}",
+                                block["signature"].as_str().unwrap_or(""),
+                                d["signature"].as_str().unwrap_or("")
+                            );
                             block["signature"] = Value::String(now);
                         }
                         _ => {}
@@ -297,10 +385,17 @@ impl StreamParser for Parser {
                 }
                 "content_block_stop" => {
                     let i = ev["index"].as_u64().unwrap_or(0) as usize;
-                    if let (Some(json), Some(block)) = (self.partial.remove(&i), self.blocks.get_mut(i)) {
+                    if let (Some(json), Some(block)) =
+                        (self.partial.remove(&i), self.blocks.get_mut(i))
+                    {
                         // An argument stream that is not JSON (cut off by
                         // max_tokens) is left as invalid and refused later.
-                        block["input"] = if json.trim().is_empty() { json!({}) } else { serde_json::from_str(&json).unwrap_or_else(|_| json!({ "__invalid_json": true })) };
+                        block["input"] = if json.trim().is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_str(&json)
+                                .unwrap_or_else(|_| json!({ "__invalid_json": true }))
+                        };
                     }
                 }
                 "message_delta" => {
@@ -308,7 +403,15 @@ impl StreamParser for Parser {
                         self.stop = Some(s.to_string());
                     }
                     if let Some(d) = ev["delta"]["stop_details"].as_object() {
-                        self.refusal = d.get("explanation").and_then(Value::as_str).map(str::to_string).or_else(|| d.get("category").and_then(Value::as_str).map(str::to_string));
+                        self.refusal = d
+                            .get("explanation")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                d.get("category")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            });
                     }
                     if let Some(n) = ev["usage"]["output_tokens"].as_u64() {
                         self.usage.output_tokens = n;
@@ -316,10 +419,17 @@ impl StreamParser for Parser {
                 }
                 "error" => {
                     let t = ev["error"]["type"].as_str().unwrap_or("");
-                    let m = redact::shapes_only(ev["error"]["message"].as_str().unwrap_or("the stream ended with an error"));
+                    let m = redact::shapes_only(
+                        ev["error"]["message"]
+                            .as_str()
+                            .unwrap_or("the stream ended with an error"),
+                    );
                     self.failed = Some(match t {
                         "overloaded_error" | "api_error" => ProviderError::Overloaded(m),
-                        "rate_limit_error" => ProviderError::RateLimited { retry_after: None, message: m },
+                        "rate_limit_error" => ProviderError::RateLimited {
+                            retry_after: None,
+                            message: m,
+                        },
                         _ => ProviderError::Other(m),
                     });
                 }
@@ -339,24 +449,55 @@ impl StreamParser for Parser {
         for b in &blocks {
             match b["type"].as_str().unwrap_or("") {
                 "text" => text.push_str(b["text"].as_str().unwrap_or("")),
-                "tool_use" => calls.push(ToolCall { id: b["id"].as_str().unwrap_or("").into(), name: b["name"].as_str().unwrap_or("").into(), arguments: b["input"].clone() }),
+                "tool_use" => calls.push(ToolCall {
+                    id: b["id"].as_str().unwrap_or("").into(),
+                    name: b["name"].as_str().unwrap_or("").into(),
+                    arguments: b["input"].clone(),
+                }),
                 _ => {}
             }
         }
         let stop = match self.stop.as_deref() {
             Some("tool_use") => Stop::ToolUse,
             Some("max_tokens") => Stop::MaxTokens,
-            Some("refusal") => Stop::Refused(self.refusal.unwrap_or_else(|| "declined by the model's safeguards".into())),
-            Some("end_turn") | Some("stop_sequence") | None => if calls.is_empty() { Stop::EndTurn } else { Stop::ToolUse },
+            Some("refusal") => Stop::Refused(
+                self.refusal
+                    .unwrap_or_else(|| "declined by the model's safeguards".into()),
+            ),
+            Some("end_turn") | Some("stop_sequence") | None => {
+                if calls.is_empty() {
+                    Stop::EndTurn
+                } else {
+                    Stop::ToolUse
+                }
+            }
             Some(other) => Stop::Other(other.to_string()),
         };
-        Ok(TurnResult { text, calls, native: Some(Value::Array(blocks)), usage: self.usage, stop })
+        Ok(TurnResult {
+            text,
+            calls,
+            native: Some(Value::Array(blocks)),
+            usage: self.usage,
+            stop,
+        })
     }
 }
 
 /// The model ids `GET /v1/models` lists, newest first as it returns them.
 pub fn models_from(v: &Value) -> Vec<(String, String)> {
-    v["data"].as_array().map(|a| a.iter().filter_map(|m| Some((m["id"].as_str()?.to_string(), m["display_name"].as_str().unwrap_or("").to_string()))).collect()).unwrap_or_default()
+    v["data"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    Some((
+                        m["id"].as_str()?.to_string(),
+                        m["display_name"].as_str().unwrap_or("").to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn models_url(base: &str) -> String {
@@ -372,31 +513,75 @@ mod tests {
             system: "sys".into(),
             messages: vec![
                 Message::User { text: "hi".into() },
-                Message::Assistant { text: "".into(), calls: vec![ToolCall { id: "toolu_1".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }], native: None, provider: "openai".into() },
-                Message::Tools { results: vec![ToolResult { id: "toolu_1".into(), name: "get_device".into(), content: "ok".into(), is_error: false }] },
+                Message::Assistant {
+                    text: "".into(),
+                    calls: vec![ToolCall {
+                        id: "toolu_1".into(),
+                        name: "get_device".into(),
+                        arguments: json!({ "target": "SW1" }),
+                    }],
+                    native: None,
+                    provider: "openai".into(),
+                },
+                Message::Tools {
+                    results: vec![ToolResult {
+                        id: "toolu_1".into(),
+                        name: "get_device".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    }],
+                },
             ],
-            tools: vec![ToolDef { name: "get_device".into(), description: "d".into(), schema: json!({ "type": "object" }) }],
+            tools: vec![ToolDef {
+                name: "get_device".into(),
+                description: "d".into(),
+                schema: json!({ "type": "object" }),
+            }],
             max_tokens: 16000,
         }
     }
 
     #[test]
     fn the_request_is_the_documented_shape() {
-        let p = Anthropic::new(zeroize::Zeroizing::new("sk-ant-fixture".into()), "claude-opus-5-5".into());
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-fixture".into()),
+            "claude-opus-5-5".into(),
+        );
         let r = p.request(&turn());
         assert_eq!(r.url, "https://api.anthropic.com/v1/messages");
-        assert!(r.headers.contains(&("anthropic-version".into(), "2026-10-21".into())));
-        assert!(r.headers.contains(&("anthropic-beta".into(), FALLBACK_BETA.into())));
+        assert!(r
+            .headers
+            .contains(&("anthropic-version".into(), "2026-10-21".into())));
+        assert!(r
+            .headers
+            .contains(&("anthropic-beta".into(), FALLBACK_BETA.into())));
         assert_eq!(r.body["fallbacks"], "default");
         assert_eq!(r.body["stream"], true);
         assert!(r.body.get("temperature").is_none() && r.body.get("top_p").is_none());
         assert_eq!(r.body["tools"][0]["eager_input_streaming"], true);
         assert_eq!(r.body["messages"][1]["content"][0]["type"], "tool_use");
-        assert_eq!(r.body["messages"][2]["content"][0]["tool_use_id"], "toolu_1");
-        assert!(!r.body.to_string().contains("sk-ant-fixture"), "the key is a header, never the body");
-        assert_eq!(r.body["cache_control"], json!({ "type": "ephemeral" }), "automatic prompt caching");
-        let haiku = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-haiku-5-5".into()).request(&turn());
-        assert!(haiku.body.get("fallbacks").is_none(), "no fallback where the model has none");
+        assert_eq!(
+            r.body["messages"][2]["content"][0]["tool_use_id"],
+            "toolu_1"
+        );
+        assert!(
+            !r.body.to_string().contains("sk-ant-fixture"),
+            "the key is a header, never the body"
+        );
+        assert_eq!(
+            r.body["cache_control"],
+            json!({ "type": "ephemeral" }),
+            "automatic prompt caching"
+        );
+        let haiku = Anthropic::new(
+            zeroize::Zeroizing::new("k".into()),
+            "claude-haiku-5-5".into(),
+        )
+        .request(&turn());
+        assert!(
+            haiku.body.get("fallbacks").is_none(),
+            "no fallback where the model has none"
+        );
     }
 
     /// `input_tokens` in the stream is only what came after the cache; the
@@ -411,7 +596,16 @@ mod tests {
         let mut p = Box::new(Parser::default());
         p.feed(stream.as_bytes()).unwrap();
         let r = p.finish().unwrap();
-        assert_eq!(r.usage, Usage { input_tokens: 9750, output_tokens: 12, cache_read_tokens: 9000, cache_write_tokens: 700, cost_micros: None });
+        assert_eq!(
+            r.usage,
+            Usage {
+                input_tokens: 9750,
+                output_tokens: 12,
+                cache_read_tokens: 9000,
+                cache_write_tokens: 700,
+                cost_micros: None
+            }
+        );
     }
 
     #[test]
@@ -439,10 +633,28 @@ mod tests {
         }
         let r = p.finish().unwrap();
         assert_eq!(r.text, "Checking SW1.");
-        assert_eq!(r.calls, [ToolCall { id: "toolu_9".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }]);
+        assert_eq!(
+            r.calls,
+            [ToolCall {
+                id: "toolu_9".into(),
+                name: "get_device".into(),
+                arguments: json!({ "target": "SW1" })
+            }]
+        );
         assert_eq!(r.stop, Stop::ToolUse);
-        assert_eq!(r.usage, Usage { input_tokens: 120, output_tokens: 42, ..Default::default() });
-        assert_eq!(r.native.as_ref().unwrap()[0]["signature"], "sig", "the thinking block is kept to send back");
+        assert_eq!(
+            r.usage,
+            Usage {
+                input_tokens: 120,
+                output_tokens: 42,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            r.native.as_ref().unwrap()[0]["signature"],
+            "sig",
+            "the thinking block is kept to send back"
+        );
         assert!(deltas.contains(&Delta::CallStarted("get_device".into())));
     }
 
@@ -452,21 +664,45 @@ mod tests {
     fn a_workspace_is_named_on_every_request_where_one_is_set() {
         let key = || zeroize::Zeroizing::new("k".to_string());
         let plain = Anthropic::new(key(), "claude-opus-5-5".into());
-        assert!(!plain.headers().iter().any(|(h, _)| h == "anthropic-workspace-id"), "none unless one is set");
-        let scoped = Anthropic::new(key(), "claude-opus-5-5".into()).in_workspace("wrkspc_01FIXTUREfixture");
-        assert!(scoped.headers().contains(&("anthropic-workspace-id".into(), "wrkspc_01FIXTUREfixture".into())));
-        assert!(scoped.request(&turn()).headers.contains(&("anthropic-workspace-id".into(), "wrkspc_01FIXTUREfixture".into())));
+        assert!(
+            !plain
+                .headers()
+                .iter()
+                .any(|(h, _)| h == "anthropic-workspace-id"),
+            "none unless one is set"
+        );
+        let scoped =
+            Anthropic::new(key(), "claude-opus-5-5".into()).in_workspace("wrkspc_01FIXTUREfixture");
+        assert!(scoped.headers().contains(&(
+            "anthropic-workspace-id".into(),
+            "wrkspc_01FIXTUREfixture".into()
+        )));
+        assert!(scoped.request(&turn()).headers.contains(&(
+            "anthropic-workspace-id".into(),
+            "wrkspc_01FIXTUREfixture".into()
+        )));
         let blank = Anthropic::new(key(), "claude-opus-5-5".into()).in_workspace("  ");
-        assert!(!blank.headers().iter().any(|(h, _)| h == "anthropic-workspace-id"));
+        assert!(!blank
+            .headers()
+            .iter()
+            .any(|(h, _)| h == "anthropic-workspace-id"));
     }
 
     #[test]
     fn a_key_that_needs_a_workspace_says_where_to_set_one() {
-        let p = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5-5".into());
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("k".into()),
+            "claude-opus-5-5".into(),
+        );
         let said = p
             .error(400, None, r#"{"type":"error","error":{"type":"invalid_request_error","message":"This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a workspace."}}"#)
             .to_string();
-        assert!(said.contains("Workspace ID") && said.contains("wrkspc_") && said.contains("scoped to one workspace"), "{said}");
+        assert!(
+            said.contains("Workspace ID")
+                && said.contains("wrkspc_")
+                && said.contains("scoped to one workspace"),
+            "{said}"
+        );
         // A workspace the key cannot reach is not a missing model.
         let gone = p.error(404, None, r#"{"type":"error","error":{"type":"not_found_error","message":"workspace 00000000-0000-0000-0000-000000000000 not found"}}"#);
         assert!(!matches!(gone, ProviderError::ModelNotFound(_)), "{gone}");
@@ -480,25 +716,60 @@ mod tests {
     /// once more with such blocks dropped, and the turn's later requests
     /// ask for that from the start. Nothing of it reaches another model.
     #[test]
-    fn a_thinking_block_bound_elsewhere_is_dropped_on_a_second_attempt_and_never_ends_the_conversation() {
+    fn a_thinking_block_bound_elsewhere_is_dropped_on_a_second_attempt_and_never_ends_the_conversation(
+    ) {
         let refusal = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.7.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."}}"#;
-        let p = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-sonnet-5-5".into());
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("k".into()),
+            "claude-sonnet-5-5".into(),
+        );
         let first = p.request(&turn());
-        assert!(first.headers.contains(&("anthropic-beta".into(), BINDING_BETA.into())), "the answer says what was changed");
-        assert!(first.body.get("thinking").is_none(), "the model's own thinking settings until a block is refused");
+        assert!(
+            first
+                .headers
+                .contains(&("anthropic-beta".into(), BINDING_BETA.into())),
+            "the answer says what was changed"
+        );
+        assert!(
+            first.body.get("thinking").is_none(),
+            "the model's own thinking settings until a block is refused"
+        );
         assert!(p.recover(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}}"#, &first).is_none(), "another refusal is not sent again");
         let again = p.recover(400, refusal, &first).expect("sent again");
-        assert_eq!(again.body["thinking"], json!({ "type": "adaptive", "block_binding": { "prefix_mismatch_behavior": "drop_block" } }));
-        assert!(again.headers.contains(&("anthropic-beta".into(), BINDING_BETA.into())), "block_binding needs its beta header");
-        assert_eq!(again.body["messages"], first.body["messages"], "nothing else is changed");
+        assert_eq!(
+            again.body["thinking"],
+            json!({ "type": "adaptive", "block_binding": { "prefix_mismatch_behavior": "drop_block" } })
+        );
+        assert!(
+            again
+                .headers
+                .contains(&("anthropic-beta".into(), BINDING_BETA.into())),
+            "block_binding needs its beta header"
+        );
+        assert_eq!(
+            again.body["messages"], first.body["messages"],
+            "nothing else is changed"
+        );
         assert!(p.recover(400, refusal, &again).is_none(), "once");
-        assert_eq!(p.request(&turn()).body["thinking"], again.body["thinking"], "the turn's later requests drop such blocks from the start");
+        assert_eq!(
+            p.request(&turn()).body["thinking"],
+            again.body["thinking"],
+            "the turn's later requests drop such blocks from the start"
+        );
 
         let older = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5".into());
         let r = older.request(&turn());
-        assert!(!r.headers.iter().any(|(_, v)| v == BINDING_BETA) && r.body.get("thinking").is_none(), "a model that checks nothing is sent nothing of it");
+        assert!(
+            !r.headers.iter().any(|(_, v)| v == BINDING_BETA) && r.body.get("thinking").is_none(),
+            "a model that checks nothing is sent nothing of it"
+        );
         assert!(older.recover(400, refusal, &r).is_none());
-        assert!(p.error(400, None, refusal).to_string().contains("bound to a different conversation"), "said as it was, should the second attempt fail too");
+        assert!(
+            p.error(400, None, refusal)
+                .to_string()
+                .contains("bound to a different conversation"),
+            "said as it was, should the second attempt fail too"
+        );
     }
 
     /// What the API changed in the request is read from the start of the
@@ -511,7 +782,10 @@ mod tests {
         );
         let mut p = Parser::default();
         p.feed(stream.as_bytes()).unwrap();
-        assert_eq!(p.transformed, ["thinking_block_dropped at messages.7.content.0 (prefix_binding_mismatch)"]);
+        assert_eq!(
+            p.transformed,
+            ["thinking_block_dropped at messages.7.content.0 (prefix_binding_mismatch)"]
+        );
         let mut quiet = Parser::default();
         quiet.feed(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5},\"input_transformations\":[]}}\n\n").unwrap();
         assert!(quiet.transformed.is_empty());
@@ -521,18 +795,61 @@ mod tests {
     #[test]
     fn an_empty_answer_is_sent_as_a_turn_the_api_takes() {
         let mut t = turn();
-        t.messages = vec![Message::User { text: "hi".into() }, Message::Assistant { text: String::new(), calls: vec![], native: None, provider: "anthropic".into() }, Message::User { text: "again".into() }];
-        let r = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5-5".into()).request(&t);
-        assert_eq!(r.body["messages"][1]["content"], json!([{ "type": "text", "text": "(no answer)" }]));
+        t.messages = vec![
+            Message::User { text: "hi".into() },
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![],
+                native: None,
+                provider: "anthropic".into(),
+            },
+            Message::User {
+                text: "again".into(),
+            },
+        ];
+        let r = Anthropic::new(
+            zeroize::Zeroizing::new("k".into()),
+            "claude-opus-5-5".into(),
+        )
+        .request(&t);
+        assert_eq!(
+            r.body["messages"][1]["content"],
+            json!([{ "type": "text", "text": "(no answer)" }])
+        );
     }
 
     #[test]
     fn errors_are_said_in_words() {
-        let p = Anthropic::new(zeroize::Zeroizing::new("k".into()), "claude-opus-5-5".into());
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("k".into()),
+            "claude-opus-5-5".into(),
+        );
         assert!(matches!(p.error(401, None, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#), ProviderError::BadKey(_)));
         assert!(matches!(p.error(400, None, r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"}}"#), ProviderError::Billing(_)));
-        assert!(matches!(p.error(404, None, r#"{"type":"error","error":{"type":"not_found_error","message":"model: x"}}"#), ProviderError::ModelNotFound(_)));
-        assert_eq!(p.error(429, Some(12), r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#).to_string(), "Rate limited: slow down Try again in 12 seconds.");
-        assert!(matches!(p.error(529, None, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#), ProviderError::Overloaded(_)));
+        assert!(matches!(
+            p.error(
+                404,
+                None,
+                r#"{"type":"error","error":{"type":"not_found_error","message":"model: x"}}"#
+            ),
+            ProviderError::ModelNotFound(_)
+        ));
+        assert_eq!(
+            p.error(
+                429,
+                Some(12),
+                r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#
+            )
+            .to_string(),
+            "Rate limited: slow down Try again in 12 seconds."
+        );
+        assert!(matches!(
+            p.error(
+                529,
+                None,
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+            ),
+            ProviderError::Overloaded(_)
+        ));
     }
 }

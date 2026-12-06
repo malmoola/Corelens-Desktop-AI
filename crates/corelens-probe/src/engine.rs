@@ -114,7 +114,11 @@ impl Engine {
     }
 
     pub async fn active_project(&self) -> Option<String> {
-        self.session.lock().await.as_ref().map(|s| s.project_id.clone())
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| s.project_id.clone())
     }
 
     pub async fn session_state(&self) -> SessionState {
@@ -185,7 +189,9 @@ impl Engine {
     fn spawn_probe(self: &Arc<Self>, session: &mut Session, cfg: ProbeConfig) {
         let engine = Arc::clone(self);
         let probe_token = session.token.child_token();
-        session.per_probe.insert(cfg.id.clone(), probe_token.clone());
+        session
+            .per_probe
+            .insert(cfg.id.clone(), probe_token.clone());
         let semaphore = Arc::clone(&session.semaphore);
         let session_id = session.id.clone();
         // Deterministic stagger: 100 targets do not fire on the same tick,
@@ -237,12 +243,18 @@ impl Engine {
         };
         let wanted: HashMap<String, ProbeConfig> = probes
             .into_iter()
-            .filter(|p| p.enabled && p.project_id == session.project_id && p.kind != ProbeKind::Manual)
+            .filter(|p| {
+                p.enabled && p.project_id == session.project_id && p.kind != ProbeKind::Manual
+            })
             .map(|p| (p.id.clone(), p))
             .collect();
 
         let mut cfgs = self.configs.lock().await;
-        let gone: Vec<String> = cfgs.keys().filter(|id| !wanted.contains_key(*id)).cloned().collect();
+        let gone: Vec<String> = cfgs
+            .keys()
+            .filter(|id| !wanted.contains_key(*id))
+            .cloned()
+            .collect();
         let changed: Vec<String> = cfgs
             .iter()
             .filter(|(id, have)| wanted.get(*id).is_some_and(|w| w != *have))
@@ -296,10 +308,11 @@ impl Engine {
         });
 
         session.token.cancel();
-        let drain = async {
-            while session.tasks.join_next().await.is_some() {}
-        };
-        if tokio::time::timeout(Duration::from_secs(3), drain).await.is_err() {
+        let drain = async { while session.tasks.join_next().await.is_some() {} };
+        if tokio::time::timeout(Duration::from_secs(3), drain)
+            .await
+            .is_err()
+        {
             session.tasks.abort_all();
         }
 
@@ -398,7 +411,12 @@ pub async fn run_once(cfg: &ProbeConfig) -> ProbeResult {
             .await
         }
         // A named server, asked directly.
-        ProbeKind::Dns if cfg.dns_server.as_deref().is_some_and(|s| !s.trim().is_empty()) => {
+        ProbeKind::Dns
+            if cfg
+                .dns_server
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()) =>
+        {
             crate::dnsquery::probe_dns_query(
                 &cfg.id,
                 &cfg.target,
@@ -446,8 +464,15 @@ pub async fn run_once(cfg: &ProbeConfig) -> ProbeResult {
             .await
         }
         ProbeKind::Udp => {
-            crate::udp::probe_udp(&cfg.id, &cfg.target, cfg.tcp_port.unwrap_or_else(|| default_port(ProbeKind::Udp)), cfg.udp_payload.as_deref(), cfg.timeout_ms, t)
-                .await
+            crate::udp::probe_udp(
+                &cfg.id,
+                &cfg.target,
+                cfg.tcp_port.unwrap_or_else(|| default_port(ProbeKind::Udp)),
+                cfg.udp_payload.as_deref(),
+                cfg.timeout_ms,
+                t,
+            )
+            .await
         }
         ProbeKind::Snmp => crate::snmpcheck::run(cfg, t).await,
         ProbeKind::Manual => ProbeResult {
@@ -473,7 +498,10 @@ mod tests {
     #[test]
     fn event_tags_are_the_ones_the_interface_matches_on() {
         let tag = |e: &EngineEvent| {
-            serde_json::to_value(e).unwrap()["kind"].as_str().unwrap().to_string()
+            serde_json::to_value(e).unwrap()["kind"]
+                .as_str()
+                .unwrap()
+                .to_string()
         };
         assert_eq!(
             tag(&EngineEvent::SessionState {
@@ -545,7 +573,10 @@ mod tests {
         let (engine, _rx) = Engine::new(4);
         let mut cfg = ProbeConfig::defaults("p1", "proj", "n1", "127.0.0.1");
         cfg.enabled = false;
-        let started = engine.start("s1".into(), "proj".into(), vec![cfg]).await.unwrap();
+        let started = engine
+            .start("s1".into(), "proj".into(), vec![cfg])
+            .await
+            .unwrap();
         assert_eq!(started, 0);
         engine.stop().await;
     }
@@ -555,8 +586,14 @@ mod tests {
         let (engine, _rx) = Engine::new(4);
         let a = ProbeConfig::defaults("p1", "proj-a", "n1", "127.0.0.1");
         let b = ProbeConfig::defaults("p2", "proj-b", "n2", "127.0.0.1");
-        engine.start("s1".into(), "proj-a".into(), vec![a]).await.unwrap();
-        engine.start("s2".into(), "proj-b".into(), vec![b]).await.unwrap();
+        engine
+            .start("s1".into(), "proj-a".into(), vec![a])
+            .await
+            .unwrap();
+        engine
+            .start("s2".into(), "proj-b".into(), vec![b])
+            .await
+            .unwrap();
         assert_eq!(engine.active_project().await.as_deref(), Some("proj-b"));
         engine.stop().await;
     }
@@ -575,8 +612,18 @@ mod tests {
             cfg.tcp_port = None;
             cfg.timeout_ms = 300;
             let r = run_once(&cfg).await;
-            assert_ne!(r.outcome, crate::types::Outcome::InvalidTarget, "{kind:?}: {r:?}");
-            assert!(!r.error_message.clone().unwrap_or_default().contains("port must be"), "{kind:?}: {r:?}");
+            assert_ne!(
+                r.outcome,
+                crate::types::Outcome::InvalidTarget,
+                "{kind:?}: {r:?}"
+            );
+            assert!(
+                !r.error_message
+                    .clone()
+                    .unwrap_or_default()
+                    .contains("port must be"),
+                "{kind:?}: {r:?}"
+            );
         }
     }
 

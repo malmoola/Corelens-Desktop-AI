@@ -150,7 +150,11 @@ impl Ticket {
     }
 
     pub fn progress(&self) -> Progress {
-        Progress { jobs: Arc::clone(&self.jobs), kind: self.kind, id: self.id }
+        Progress {
+            jobs: Arc::clone(&self.jobs),
+            kind: self.kind,
+            id: self.id,
+        }
     }
 }
 
@@ -158,8 +162,12 @@ impl Progress {
     /// Where the job is now. `total` may be given once it is known.
     pub fn set(&self, phase: impl Into<String>, done: u64, total: Option<u64>) {
         let snapshot = {
-            let Ok(mut slots) = self.jobs.slots.lock() else { return };
-            let Some(running) = slots.get_mut(&self.kind).filter(|r| r.id == self.id) else { return };
+            let Ok(mut slots) = self.jobs.slots.lock() else {
+                return;
+            };
+            let Some(running) = slots.get_mut(&self.kind).filter(|r| r.id == self.id) else {
+                return;
+            };
             running.phase = phase.into();
             running.done = done;
             if total.is_some() {
@@ -174,10 +182,16 @@ impl Progress {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let ended = {
-            let Ok(mut slots) = self.jobs.slots.lock() else { return };
+            let Ok(mut slots) = self.jobs.slots.lock() else {
+                return;
+            };
             if slots.get(&self.kind).is_some_and(|r| r.id == self.id) {
                 slots.remove(&self.kind).map(|r| {
-                    let how = if r.token.is_cancelled() { JobState::Cancelled } else { JobState::Complete };
+                    let how = if r.token.is_cancelled() {
+                        JobState::Cancelled
+                    } else {
+                        JobState::Complete
+                    };
                     r.snapshot(self.kind, how)
                 })
             } else {
@@ -214,7 +228,11 @@ impl Jobs {
             if let Some(running) = slots.get(&kind) {
                 if !running.token.is_cancelled() {
                     let secs = running.started.elapsed().as_secs();
-                    let since = if secs < 60 { format!("{secs}s ago") } else { format!("{} min ago", secs / 60) };
+                    let since = if secs < 60 {
+                        format!("{secs}s ago")
+                    } else {
+                        format!("{} min ago", secs / 60)
+                    };
                     return Err(format!(
                         "{} is already running (job {}, started {since}). Stop it first.",
                         kind.name(),
@@ -239,7 +257,15 @@ impl Jobs {
             };
             let snapshot = running.snapshot(kind, JobState::Running);
             slots.insert(kind, running);
-            (snapshot, Ticket { jobs: Arc::clone(self), kind, id, token })
+            (
+                snapshot,
+                Ticket {
+                    jobs: Arc::clone(self),
+                    kind,
+                    id,
+                    token,
+                },
+            )
         };
         let (snapshot, ticket) = snapshot;
         self.report(snapshot);
@@ -251,7 +277,9 @@ impl Jobs {
     pub fn cancel(&self, kind: Kind) {
         let snapshot = {
             let Ok(slots) = self.slots.lock() else { return };
-            let Some(running) = slots.get(&kind) else { return };
+            let Some(running) = slots.get(&kind) else {
+                return;
+            };
             running.token.cancel();
             running.snapshot(kind, JobState::Stopping)
         };
@@ -277,8 +305,13 @@ impl Jobs {
 
     /// Every job running or stopping right now, oldest first.
     pub fn list(&self) -> Vec<JobSnapshot> {
-        let Ok(slots) = self.slots.lock() else { return Vec::new() };
-        let mut out: Vec<JobSnapshot> = slots.iter().map(|(k, r)| r.snapshot(*k, r.live_state())).collect();
+        let Ok(slots) = self.slots.lock() else {
+            return Vec::new();
+        };
+        let mut out: Vec<JobSnapshot> = slots
+            .iter()
+            .map(|(k, r)| r.snapshot(*k, r.live_state()))
+            .collect();
         out.sort_by_key(|j| j.id);
         out
     }
@@ -312,9 +345,20 @@ mod tests {
         let _meraki = jobs.start(Kind::Meraki).unwrap();
         let _scan = jobs.start(Kind::IconScan).unwrap();
         let refused = jobs.start(Kind::Meraki).err().unwrap();
-        assert!(refused.starts_with("A Meraki collection is already running"), "{refused}");
-        assert!(jobs.start(Kind::IconScan).err().unwrap().starts_with("An icon-library scan is already running"));
-        let kinds: Vec<String> = jobs.list().iter().map(|j| serde_json::to_string(&j.kind).unwrap()).collect();
+        assert!(
+            refused.starts_with("A Meraki collection is already running"),
+            "{refused}"
+        );
+        assert!(jobs
+            .start(Kind::IconScan)
+            .err()
+            .unwrap()
+            .starts_with("An icon-library scan is already running"));
+        let kinds: Vec<String> = jobs
+            .list()
+            .iter()
+            .map(|j| serde_json::to_string(&j.kind).unwrap())
+            .collect();
         assert_eq!(kinds, ["\"meraki\"", "\"icon-scan\""]);
     }
 
@@ -326,9 +370,15 @@ mod tests {
             Ok(_) => panic!("a second crawl must be refused"),
             Err(e) => e,
         };
-        assert!(refused.starts_with("A crawl is already running (job 1,"), "{refused}");
+        assert!(
+            refused.starts_with("A crawl is already running (job 1,"),
+            "{refused}"
+        );
         assert!(refused.contains("Stop it first"), "{refused}");
-        assert!(!first.token().is_cancelled(), "the first was not cancelled underneath the operator");
+        assert!(
+            !first.token().is_cancelled(),
+            "the first was not cancelled underneath the operator"
+        );
         // A different kind is a different slot.
         assert!(jobs.start(Kind::Backup).is_ok());
     }
@@ -379,13 +429,27 @@ mod tests {
         progress.set("Sweeping 192.0.2.0/24", 20, None);
         let listed = jobs.list();
         assert_eq!(listed.len(), 1);
-        assert_eq!((listed[0].id, listed[0].kind, listed[0].state, listed[0].done, listed[0].total), (1, Kind::Sweep, JobState::Running, 20, Some(254)));
+        assert_eq!(
+            (
+                listed[0].id,
+                listed[0].kind,
+                listed[0].state,
+                listed[0].done,
+                listed[0].total
+            ),
+            (1, Kind::Sweep, JobState::Running, 20, Some(254))
+        );
         assert!(jobs.cancel_id(1));
         assert_eq!(jobs.list()[0].state, JobState::Stopping);
         drop(ticket);
         assert!(jobs.list().is_empty());
 
-        let states: Vec<(JobState, u64, Option<u64>)> = heard.lock().unwrap().iter().map(|s| (s.state, s.done, s.total)).collect();
+        let states: Vec<(JobState, u64, Option<u64>)> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| (s.state, s.done, s.total))
+            .collect();
         assert_eq!(
             states,
             vec![
@@ -396,7 +460,11 @@ mod tests {
                 (JobState::Cancelled, 20, Some(254)),
             ]
         );
-        assert!(heard.lock().unwrap().iter().all(|s| s.id == 1 && s.kind == Kind::Sweep && s.started_ms > 0));
+        assert!(heard
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|s| s.id == 1 && s.kind == Kind::Sweep && s.started_ms > 0));
     }
 
     #[test]
@@ -406,11 +474,18 @@ mod tests {
         let ticket = jobs.start(Kind::Backup).unwrap();
         let progress = ticket.progress();
         drop(ticket);
-        assert_eq!(heard.lock().unwrap().last().map(|s| s.state), Some(JobState::Complete));
+        assert_eq!(
+            heard.lock().unwrap().last().map(|s| s.state),
+            Some(JobState::Complete)
+        );
         let before = heard.lock().unwrap().len();
         // The task's pump may still hold a Progress after the ticket is gone.
         progress.set("late", 1, None);
-        assert_eq!(heard.lock().unwrap().len(), before, "nothing was reported for a job that ended");
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            before,
+            "nothing was reported for a job that ended"
+        );
         // And it cannot touch a newer job of the same kind.
         let _newer = jobs.start(Kind::Backup).unwrap();
         progress.set("late", 5, None);

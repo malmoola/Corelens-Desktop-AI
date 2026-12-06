@@ -156,10 +156,18 @@ pub fn decode_xml(bytes: &[u8]) -> String {
     let looks_utf16 = !utf16le
         && !utf16be
         && bytes.len() > 32
-        && bytes[..64.min(bytes.len())].iter().filter(|b| **b == 0).count() > 8;
+        && bytes[..64.min(bytes.len())]
+            .iter()
+            .filter(|b| **b == 0)
+            .count()
+            > 8;
 
     if utf16le || utf16be || looks_utf16 {
-        let body = if utf16le || utf16be { &bytes[2..] } else { bytes };
+        let body = if utf16le || utf16be {
+            &bytes[2..]
+        } else {
+            bytes
+        };
         let units: Vec<u16> = body
             .as_chunks::<2>()
             .0
@@ -334,7 +342,11 @@ pub fn addresses_in(text: &str) -> Vec<String> {
                 ok = false;
                 break;
             }
-            let val: u32 = bytes[ds..j].iter().collect::<String>().parse().unwrap_or(999);
+            let val: u32 = bytes[ds..j]
+                .iter()
+                .collect::<String>()
+                .parse()
+                .unwrap_or(999);
             if val > 255 {
                 ok = false;
                 break;
@@ -374,7 +386,11 @@ pub fn name_without_address(caption: &str) -> String {
     for a in addresses_in(caption) {
         s = s.replace(&a, " ");
     }
-    s.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
 }
 
 fn cell(node: roxmltree::Node, name: &str) -> Option<String> {
@@ -404,16 +420,26 @@ fn bends(c: &RawShape) -> Vec<[f64; 2]> {
     if c.curved {
         return Vec::new();
     }
-    let (Some(begin), Some(end), Some(first), Some(last)) = (c.begin, c.end, c.path.first(), c.path.last()) else { return Vec::new() };
+    let (Some(begin), Some(end), Some(first), Some(last)) =
+        (c.begin, c.end, c.path.first(), c.path.last())
+    else {
+        return Vec::new();
+    };
     let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-3;
     if c.path.len() <= 2 || !close(begin, *first) || !close(end, *last) {
         return Vec::new();
     }
-    c.path[1..c.path.len() - 1].iter().map(|(x, y)| [*x, *y]).collect()
+    c.path[1..c.path.len() - 1]
+        .iter()
+        .map(|(x, y)| [*x, *y])
+        .collect()
 }
 
 /// The first row of a named section, where a shape has one.
-fn section_row<'a, 'i>(node: roxmltree::Node<'a, 'i>, section: &str) -> Option<roxmltree::Node<'a, 'i>> {
+fn section_row<'a, 'i>(
+    node: roxmltree::Node<'a, 'i>,
+    section: &str,
+) -> Option<roxmltree::Node<'a, 'i>> {
     node.children()
         .find(|c| c.has_tag_name("Section") && c.attribute("N") == Some(section))?
         .children()
@@ -428,11 +454,18 @@ fn section_row<'a, 'i>(node: roxmltree::Node<'a, 'i>, section: &str) -> Option<r
 fn text_style(shape: roxmltree::Node) -> Option<TextStyle> {
     let mut style = TextStyle::default();
     if let Some(row) = section_row(shape, "Character") {
-        let bits = cell(row, "Style").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) as u32;
+        let bits = cell(row, "Style")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0) as u32;
         style.bold = bits & 1 != 0;
         style.italic = bits & 2 != 0;
-        style.size = cell(row, "Size").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0).map(|inches| (inches * 72.0 * 10.0).round() / 10.0);
-        style.color = cell(row, "Color").map(|v| line_colour(&v)).unwrap_or_default();
+        style.size = cell(row, "Size")
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| *v > 0.0)
+            .map(|inches| (inches * 72.0 * 10.0).round() / 10.0);
+        style.color = cell(row, "Color")
+            .map(|v| line_colour(&v))
+            .unwrap_or_default();
     }
     if let Some(row) = section_row(shape, "Para") {
         style.align = match cell(row, "HorzAlign").as_deref() {
@@ -458,11 +491,16 @@ fn text_style(shape: roxmltree::Node) -> Option<TextStyle> {
 /// then the local origin, which is where a connector master begins.
 fn shape_path(shape: roxmltree::Node) -> Vec<(f64, f64)> {
     let num = |n: roxmltree::Node, name: &str| cell(n, name).and_then(|v| v.parse::<f64>().ok());
-    let (Some(pin_x), Some(pin_y)) = (num(shape, "PinX"), num(shape, "PinY")) else { return Vec::new() };
+    let (Some(pin_x), Some(pin_y)) = (num(shape, "PinX"), num(shape, "PinY")) else {
+        return Vec::new();
+    };
     let loc_x = num(shape, "LocPinX").unwrap_or(0.0);
     let loc_y = num(shape, "LocPinY").unwrap_or(0.0);
     let (sin, cos) = num(shape, "Angle").unwrap_or(0.0).sin_cos();
-    let Some(geometry) = shape.children().find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Geometry")) else {
+    let Some(geometry) = shape
+        .children()
+        .find(|c| c.has_tag_name("Section") && c.attribute("N") == Some("Geometry"))
+    else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -471,13 +509,29 @@ fn shape_path(shape: roxmltree::Node) -> Vec<(f64, f64)> {
         let (dx, dy) = (lx - loc_x, ly - loc_y);
         (pin_x + dx * cos - dy * sin, pin_y + dx * sin + dy * cos)
     };
-    let starts_with_move = geometry.children().find(|r| r.has_tag_name("Row") && r.attribute("Del") != Some("1")).is_some_and(|r| r.attribute("T") == Some("MoveTo"));
+    let starts_with_move = geometry
+        .children()
+        .find(|r| r.has_tag_name("Row") && r.attribute("Del") != Some("1"))
+        .is_some_and(|r| r.attribute("T") == Some("MoveTo"));
     if !starts_with_move {
         out.push(to_page((0.0, 0.0)));
     }
-    for row in geometry.children().filter(|r| r.has_tag_name("Row") && r.attribute("Del") != Some("1")) {
+    for row in geometry
+        .children()
+        .filter(|r| r.has_tag_name("Row") && r.attribute("Del") != Some("1"))
+    {
         let kind = row.attribute("T").unwrap_or("");
-        if !matches!(kind, "MoveTo" | "LineTo" | "ArcTo" | "EllipticalArcTo" | "PolylineTo" | "NURBSTo" | "SplineStart" | "SplineKnot") {
+        if !matches!(
+            kind,
+            "MoveTo"
+                | "LineTo"
+                | "ArcTo"
+                | "EllipticalArcTo"
+                | "PolylineTo"
+                | "NURBSTo"
+                | "SplineStart"
+                | "SplineKnot"
+        ) {
             continue;
         }
         let first = out.is_empty();
@@ -495,7 +549,11 @@ fn shape_text(node: roxmltree::Node) -> String {
     };
     // Text holds character-run markers (<cp/>, <fld/>) between the words;
     // descendant text nodes in order is the readable string.
-    let raw: String = t.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
+    let raw: String = t
+        .descendants()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect();
     raw.split('\n')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -566,9 +624,16 @@ fn collect_shapes(node: roxmltree::Node, out: &mut Vec<RawShape>) {
                 end: ex.zip(ey),
                 width: num("Width"),
                 height: num("Height"),
-                line_colour: cell(shape, "LineColor").map(|v| line_colour(&v)).unwrap_or_default(),
-                path: if bx.is_some() && ex.is_some() { shape_path(shape) } else { Vec::new() },
-                curved: cell(shape, "ConLineRouteExt").and_then(|v| v.parse::<f64>().ok()) == Some(2.0),
+                line_colour: cell(shape, "LineColor")
+                    .map(|v| line_colour(&v))
+                    .unwrap_or_default(),
+                path: if bx.is_some() && ex.is_some() {
+                    shape_path(shape)
+                } else {
+                    Vec::new()
+                },
+                curved: cell(shape, "ConLineRouteExt").and_then(|v| v.parse::<f64>().ok())
+                    == Some(2.0),
                 text_style: text_style(shape),
                 spans_its_ends: cell_formula(shape, "Width")
                     .is_some_and(|f| f.replace(' ', "").contains("EndX-BeginX")),
@@ -624,7 +689,9 @@ fn master_says_connector(master: &str) -> bool {
     // `Inline power injector` are equipment that merely mention one. Matching
     // any word turned the line card into a cable.
     let lower = master.to_ascii_lowercase();
-    let Some(last) = lower.rsplit(|c: char| !c.is_ascii_alphanumeric()).find(|w| !w.is_empty())
+    let Some(last) = lower
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .find(|w| !w.is_empty())
     else {
         return false;
     };
@@ -647,18 +714,15 @@ fn looks_like_a_text_block(s: &RawShape) -> bool {
 }
 
 /// The device shape nearest a point, for resolving a connector's free end.
-fn nearest_device(
-    x: f64,
-    y: f64,
-    candidates: &[&RawShape],
-    exclude: &str,
-) -> Option<String> {
+fn nearest_device(x: f64, y: f64, candidates: &[&RawShape], exclude: &str) -> Option<String> {
     let mut best: Option<(f64, String)> = None;
     for s in candidates {
         if s.id == exclude {
             continue;
         }
-        let (Some(sx), Some(sy)) = (s.x, s.y) else { continue };
+        let (Some(sx), Some(sy)) = (s.x, s.y) else {
+            continue;
+        };
         let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
         // Close enough to be what the line was pointing at. A free end further
         // than this from anything is a line into empty space, and inventing a
@@ -751,8 +815,12 @@ fn pair_near(
         if used.contains(&s.id) {
             continue;
         }
-        let Some(pair) = split_port_pair(&s.text) else { continue };
-        let (Some(sx), Some(sy)) = (s.x, s.y) else { continue };
+        let Some(pair) = split_port_pair(&s.text) else {
+            continue;
+        };
+        let (Some(sx), Some(sy)) = (s.x, s.y) else {
+            continue;
+        };
         let d = match seg {
             Some(((ax, ay), (bx, by))) => distance_to_segment(sx, sy, ax, ay, bx, by),
             None => match conn.x.zip(conn.y) {
@@ -782,7 +850,9 @@ fn port_near(x: f64, y: f64, shapes: &[RawShape], used: &mut Vec<String>) -> Str
         if s.text.is_empty() || !is_port_label(&s.text) || used.contains(&s.id) {
             continue;
         }
-        let (Some(sx), Some(sy)) = (s.x, s.y) else { continue };
+        let (Some(sx), Some(sy)) = (s.x, s.y) else {
+            continue;
+        };
         let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
         if d < best_d {
             best_d = d;
@@ -813,7 +883,9 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
             let (Some(from), Some(to)) = (c.attribute("FromSheet"), c.attribute("ToSheet")) else {
                 continue;
             };
-            let at_start = c.attribute("FromCell").is_some_and(|v| v.starts_with("Begin"));
+            let at_start = c
+                .attribute("FromCell")
+                .is_some_and(|v| v.starts_with("Begin"));
             let slot = ends.entry(from.to_string()).or_default();
             if at_start {
                 slot.0 = Some(to.to_string());
@@ -872,8 +944,12 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
                 .and_then(|(x, y)| nearest_device(x, y, &device_like, other))
                 .map(|id| (id, false)),
         };
-        let Some((a, a_glued)) = resolve(&g.0, c.begin, "") else { continue };
-        let Some((b, b_glued)) = resolve(&g.1, c.end, &a) else { continue };
+        let Some((a, a_glued)) = resolve(&g.0, c.begin, "") else {
+            continue;
+        };
+        let Some((b, b_glued)) = resolve(&g.1, c.end, &a) else {
+            continue;
+        };
         let glued = a_glued && b_glued;
 
         if a == b || !by_id.contains_key(a.as_str()) || !by_id.contains_key(b.as_str()) {
@@ -911,7 +987,9 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
                 if let Some((l, r)) = label.split_once(sep) {
                     let r = r.trim();
                     let (port, rest) = match r.split_once(char::is_whitespace) {
-                        Some((first, rest)) if !is_port_label(r) && is_port_label(first) => (first, rest.trim()),
+                        Some((first, rest)) if !is_port_label(r) && is_port_label(first) => {
+                            (first, rest.trim())
+                        }
                         _ => (r, ""),
                     };
                     sp = l.trim().to_string();
@@ -990,7 +1068,9 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
     // shortest-first gives each caption to the device it is nearest to.
     let mut pairings: Vec<(f64, String, String)> = Vec::new();
     for id in &wanted {
-        let Some(t) = by_id.get(id.as_str()) else { continue };
+        let Some(t) = by_id.get(id.as_str()) else {
+            continue;
+        };
         if could_be_a_name(&t.text) {
             continue;
         }
@@ -998,14 +1078,22 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
             if s.id == t.id || s.has_ends || !could_be_a_name(&s.text) {
                 continue;
             }
-            let (Some(sx), Some(sy)) = (s.x, s.y) else { continue };
-            let Some(d) = distance_to_shape(sx, sy, t) else { continue };
+            let (Some(sx), Some(sy)) = (s.x, s.y) else {
+                continue;
+            };
+            let Some(d) = distance_to_shape(sx, sy, t) else {
+                continue;
+            };
             if d < 1.5 {
                 pairings.push((d, id.clone(), s.id.clone()));
             }
         }
     }
-    pairings.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    pairings.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     let mut caption_for: HashMap<&str, &str> = HashMap::new();
     let mut caption_used: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (_, dev, cap) in &pairings {
@@ -1018,7 +1106,9 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
 
     let mut devices = Vec::new();
     for id in wanted {
-        let Some(s) = by_id.get(id.as_str()) else { continue };
+        let Some(s) = by_id.get(id.as_str()) else {
+            continue;
+        };
         let (caption, style) = if could_be_a_name(&s.text) {
             (s.text.clone(), s.text_style.clone())
         } else {
@@ -1035,7 +1125,11 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
         };
         devices.push(ImportedDevice {
             id: s.id.clone(),
-            label: if label.is_empty() { s.master.clone() } else { label },
+            label: if label.is_empty() {
+                s.master.clone()
+            } else {
+                label
+            },
             addresses: addresses_in(&caption),
             device_type: device_type_for(&s.master).to_string(),
             model: s.master.clone(),
@@ -1071,10 +1165,12 @@ pub fn import_vsdx(bytes: &[u8]) -> Result<VisioImport, String> {
     // fixed signature. It is worth naming, because "this does not look like a
     // .vsdx file" is true but useless when the fix is one Save As away.
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        return Err("This is a .vsd — the pre-2013 binary format, which carries \
+        return Err(
+            "This is a .vsd — the pre-2013 binary format, which carries \
 none of the shape data an import needs. Open it in Visio and Save As .vsdx, \
 then import that."
-            .into());
+                .into(),
+        );
     }
     let reader = std::io::Cursor::new(bytes);
     let mut zip = zip::ZipArchive::new(reader)
@@ -1096,7 +1192,11 @@ then import that."
 
     let mut page_parts: Vec<String> = (0..zip.len())
         // A name the archive cannot decode is no part worth reading.
-        .filter_map(|i| zip.by_index(i).ok().and_then(|f| f.name().ok().map(|n| n.into_owned())))
+        .filter_map(|i| {
+            zip.by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+        })
         // `pages.xml` is the index, not a page — and it starts with the same
         // prefix, so it has to be excluded by name rather than by prefix.
         .filter(|n| {
@@ -1200,17 +1300,44 @@ mod tests {
         let (page, _) = parse_page(ROUTED, "Page-1").unwrap();
         assert_eq!(page.links.len(), 1);
         let link = &page.links[0];
-        let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+        let near =
+            |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
         assert_eq!(link.waypoints.len(), 2, "{:?}", link.waypoints);
-        assert!(near(link.waypoints[0], [1.0, 7.0]), "down from the router: {:?}", link.waypoints);
-        assert!(near(link.waypoints[1], [4.3, 7.0]), "across, the omitted Y carried: {:?}", link.waypoints);
+        assert!(
+            near(link.waypoints[0], [1.0, 7.0]),
+            "down from the router: {:?}",
+            link.waypoints
+        );
+        assert!(
+            near(link.waypoints[1], [4.3, 7.0]),
+            "across, the omitted Y carried: {:?}",
+            link.waypoints
+        );
 
-        let router = page.devices.iter().find(|d| d.label == "EDGE-RTR1").unwrap();
+        let router = page
+            .devices
+            .iter()
+            .find(|d| d.label == "EDGE-RTR1")
+            .unwrap();
         assert_eq!(
             router.label_style,
-            Some(TextStyle { bold: true, italic: true, size: Some(12.0), color: "#ff0000".into(), align: "left".into() })
+            Some(TextStyle {
+                bold: true,
+                italic: true,
+                size: Some(12.0),
+                color: "#ff0000".into(),
+                align: "left".into()
+            })
         );
-        assert_eq!(page.devices.iter().find(|d| d.label == "CORE-SW1").unwrap().label_style, None, "nothing stated, nothing carried");
+        assert_eq!(
+            page.devices
+                .iter()
+                .find(|d| d.label == "CORE-SW1")
+                .unwrap()
+                .label_style,
+            None,
+            "nothing stated, nothing carried"
+        );
     }
 
     /// Every connector in a real drawing starts and finishes its computed path
@@ -1221,7 +1348,12 @@ mod tests {
     fn real_connectors_start_and_end_where_visio_says() {
         let bytes = std::fs::read(std::env::var("CV_VSDX").expect("CV_VSDX")).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-        let names: Vec<String> = zip.file_names().filter_map(Result::ok).filter(|n| n.starts_with("visio/pages/page") && n.ends_with(".xml")).map(|n| n.into_owned()).collect();
+        let names: Vec<String> = zip
+            .file_names()
+            .filter_map(Result::ok)
+            .filter(|n| n.starts_with("visio/pages/page") && n.ends_with(".xml"))
+            .map(|n| n.into_owned())
+            .collect();
         let mut checked = 0;
         for name in names {
             let mut buf = Vec::new();
@@ -1230,11 +1362,26 @@ mod tests {
             let doc = roxmltree::Document::parse(&text).unwrap();
             for shape in doc.descendants().filter(|n| n.has_tag_name("Shape")) {
                 let num = |c: &str| cell(shape, c).and_then(|v| v.parse::<f64>().ok());
-                let (Some(bx), Some(by), Some(ex), Some(ey)) = (num("BeginX"), num("BeginY"), num("EndX"), num("EndY")) else { continue };
+                let (Some(bx), Some(by), Some(ex), Some(ey)) =
+                    (num("BeginX"), num("BeginY"), num("EndX"), num("EndY"))
+                else {
+                    continue;
+                };
                 let path = shape_path(shape);
-                let (Some(first), Some(last)) = (path.first(), path.last()) else { continue };
-                println!("{name} shape {}: {} points, begin off by {:.2e}, end off by {:.2e}", shape.attribute("ID").unwrap_or(""), path.len(), (first.0 - bx).hypot(first.1 - by), (last.0 - ex).hypot(last.1 - ey));
-                assert!((first.0 - bx).hypot(first.1 - by) < 1e-6 && (last.0 - ex).hypot(last.1 - ey) < 1e-6);
+                let (Some(first), Some(last)) = (path.first(), path.last()) else {
+                    continue;
+                };
+                println!(
+                    "{name} shape {}: {} points, begin off by {:.2e}, end off by {:.2e}",
+                    shape.attribute("ID").unwrap_or(""),
+                    path.len(),
+                    (first.0 - bx).hypot(first.1 - by),
+                    (last.0 - ex).hypot(last.1 - ey)
+                );
+                assert!(
+                    (first.0 - bx).hypot(first.1 - by) < 1e-6
+                        && (last.0 - ex).hypot(last.1 - ey) < 1e-6
+                );
                 checked += 1;
             }
         }
@@ -1250,15 +1397,24 @@ mod tests {
 
     #[test]
     fn a_curved_connector_has_no_bends() {
-        let curved = ROUTED.replace("<Cell N='EndY' V='6'/>", "<Cell N='EndY' V='6'/><Cell N='ConLineRouteExt' V='2'/>");
+        let curved = ROUTED.replace(
+            "<Cell N='EndY' V='6'/>",
+            "<Cell N='EndY' V='6'/><Cell N='ConLineRouteExt' V='2'/>",
+        );
         assert_ne!(curved, ROUTED);
         let (page, _) = parse_page(&curved, "Page-1").unwrap();
-        assert!(page.links[0].waypoints.is_empty(), "{:?}", page.links[0].waypoints);
+        assert!(
+            page.links[0].waypoints.is_empty(),
+            "{:?}",
+            page.links[0].waypoints
+        );
     }
 
     #[test]
     fn a_port_label_is_told_apart_from_a_device_name() {
-        for p in ["Gi1/0/1", "Te0/1/0", "Eth1/43", "Po10", "Gi1", "Port 14", "xe-0/0/0"] {
+        for p in [
+            "Gi1/0/1", "Te0/1/0", "Eth1/43", "Po10", "Gi1", "Port 14", "xe-0/0/0",
+        ] {
             assert!(is_port_label(p), "{p} should read as a port");
         }
         // The reason this exists: these must NOT be mistaken for ports, or a
@@ -1281,7 +1437,10 @@ mod tests {
             split_port_pair("Gi1/2 <> Eth1/4"),
             Some(("Gi1/2".into(), "Eth1/4".into()))
         );
-        assert_eq!(split_port_pair("Te1<>Eth1/42"), Some(("Te1".into(), "Eth1/42".into())));
+        assert_eq!(
+            split_port_pair("Te1<>Eth1/42"),
+            Some(("Te1".into(), "Eth1/42".into()))
+        );
         // Both halves must look like interfaces, so a carrier label is left
         // alone rather than being read as ports.
         assert_eq!(split_port_pair("R&D <> P2P"), None);
@@ -1333,7 +1492,10 @@ mod tests {
         assert_eq!(device_type_for("Cisco FirePower 2110 Firewall"), "firewall");
         assert_eq!(device_type_for("Something nobody has heard of"), "generic");
         // Order matters: the coarser word must not win.
-        assert_eq!(device_type_for("Wireless Controller"), "wireless-controller");
+        assert_eq!(
+            device_type_for("Wireless Controller"),
+            "wireless-controller"
+        );
     }
 
     #[test]
@@ -1425,7 +1587,11 @@ mod tests {
         </Shapes></PageContents>"#;
         let (page, _) = parse_page(xml, "Page-1").unwrap();
         let named = |id: &str| {
-            page.devices.iter().find(|d| d.id == id).map(|d| d.label.clone()).unwrap_or_default()
+            page.devices
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| d.label.clone())
+                .unwrap_or_default()
         };
         assert_eq!(named("1"), "RTR-01");
         assert_eq!(named("2"), "RTR-02");
@@ -1465,13 +1631,24 @@ mod tests {
         let (page, _) = parse_page(xml, "Page-1").unwrap();
         assert_eq!(page.links.len(), 1, "one glued connector, one link");
         let l = &page.links[0];
-        assert_eq!((l.source_port.as_str(), l.target_port.as_str()), ("Gi0/1", "Eth1/2"));
+        assert_eq!(
+            (l.source_port.as_str(), l.target_port.as_str()),
+            ("Gi0/1", "Eth1/2")
+        );
         assert!(l.glued);
 
-        let core = page.devices.iter().find(|d| d.label == "CORE-01").expect("CORE-01");
+        let core = page
+            .devices
+            .iter()
+            .find(|d| d.label == "CORE-01")
+            .expect("CORE-01");
         assert_eq!(core.addresses, vec!["192.0.2.1"]);
         assert_eq!(core.device_type, "router");
-        let fw = page.devices.iter().find(|d| d.label == "FW-01").expect("FW-01");
+        let fw = page
+            .devices
+            .iter()
+            .find(|d| d.label == "FW-01")
+            .expect("FW-01");
         assert_eq!(fw.device_type, "firewall");
     }
 
@@ -1491,8 +1668,15 @@ mod tests {
             <Connect FromSheet='5' FromCell='EndX' ToSheet='4'/>
         </Connects></PageContents>"#;
         let (page, _) = parse_page(xml, "Page-1").unwrap();
-        let d = page.devices.iter().find(|d| d.id == "1").expect("the router");
-        assert_eq!(d.label, "EDGE-RTR", "the port label must not become the name");
+        let d = page
+            .devices
+            .iter()
+            .find(|d| d.id == "1")
+            .expect("the router");
+        assert_eq!(
+            d.label, "EDGE-RTR",
+            "the port label must not become the name"
+        );
         assert_eq!(d.addresses, vec!["203.0.113.9"]);
     }
 
@@ -1514,12 +1698,22 @@ mod tests {
             <Connect FromSheet='3' FromCell='BeginX' ToSheet='1'/>
         </Connects></PageContents>"#;
         let (page, _) = parse_page(xml, "Page-1").unwrap();
-        assert_eq!(page.links.len(), 1, "a half-glued connector is still a cable");
+        assert_eq!(
+            page.links.len(),
+            1,
+            "a half-glued connector is still a cable"
+        );
         let l = &page.links[0];
         assert_eq!((l.source.as_str(), l.target.as_str()), ("1", "2"));
         // And the ports stay the right way round: the router's on the router.
-        assert_eq!((l.source_port.as_str(), l.target_port.as_str()), ("Gi0/1", "Gi1/0/24"));
-        assert!(!l.glued, "an end worked out from geometry is not a stated fact");
+        assert_eq!(
+            (l.source_port.as_str(), l.target_port.as_str()),
+            ("Gi0/1", "Gi1/0/24")
+        );
+        assert!(
+            !l.glued,
+            "an end worked out from geometry is not a stated fact"
+        );
     }
 
     #[test]
@@ -1560,8 +1754,14 @@ mod tests {
         // is matched a word at a time rather than as a substring.
         assert!(master_says_connector("com.lucidchart.Line"));
         assert!(master_says_connector("Dynamic connector"));
-        assert!(master_says_connector("com.lucidchart.LineElbow"), "a bent line is still a line");
-        assert!(!master_says_connector("Catalyst 6500 Line Card 48-port"), "a line card is equipment");
+        assert!(
+            master_says_connector("com.lucidchart.LineElbow"),
+            "a bent line is still a line"
+        );
+        assert!(
+            !master_says_connector("Catalyst 6500 Line Card 48-port"),
+            "a line card is equipment"
+        );
         assert!(!master_says_connector("Inline power injector"));
         assert!(!master_says_connector("N9K-C93180YC-EX Front"));
     }
@@ -1571,7 +1771,10 @@ mod tests {
         let ole = [0xD0u8, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0, 0, 0];
         let err = import_vsdx(&ole).unwrap_err();
         assert!(err.contains(".vsd"), "{err}");
-        assert!(err.contains("Save As"), "should say what to do about it: {err}");
+        assert!(
+            err.contains("Save As"),
+            "should say what to do about it: {err}"
+        );
     }
 
     #[test]
@@ -1604,7 +1807,10 @@ mod tests {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vsdx")))
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("vsdx"))
+            })
             .collect();
         files.sort();
         std::fs::read(files.first()?).ok()
@@ -1627,7 +1833,10 @@ mod tests {
             .count();
         // Counts only. Naming what was in somebody's drawing, even in a test
         // log, is how it ends up somewhere it should not be.
-        eprintln!("pages={} devices={devices} links={links} ported={ported}", out.pages.len());
+        eprintln!(
+            "pages={} devices={devices} links={links} ported={ported}",
+            out.pages.len()
+        );
         assert!(devices > 0, "no devices read");
 
         for p in &out.pages {
@@ -1639,13 +1848,22 @@ mod tests {
                     "a port pair became a device name"
                 );
                 // Nor is a single interface.
-                assert!(!is_port_label(&d.label), "a port label became a device name");
-                assert!(!d.label.trim().is_empty(), "a device came out with no name at all");
+                assert!(
+                    !is_port_label(&d.label),
+                    "a port label became a device name"
+                );
+                assert!(
+                    !d.label.trim().is_empty(),
+                    "a device came out with no name at all"
+                );
             }
             for l in &p.links {
                 // Every link joins two devices that were actually imported,
                 // and never joins one to itself.
-                assert!(ids.contains(&l.source.as_str()), "a link starts at no device");
+                assert!(
+                    ids.contains(&l.source.as_str()),
+                    "a link starts at no device"
+                );
                 assert!(ids.contains(&l.target.as_str()), "a link ends at no device");
                 assert_ne!(l.source, l.target, "a link joins a device to itself");
             }

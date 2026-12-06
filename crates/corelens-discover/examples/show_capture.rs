@@ -53,9 +53,12 @@ async fn main() {
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
         .collect();
-    let paging = Paging::parse(&std::env::var("CV_PAGING").unwrap_or_default())
-        .expect("unknown CV_PAGING");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let paging =
+        Paging::parse(&std::env::var("CV_PAGING").unwrap_or_default()).expect("unknown CV_PAGING");
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
 
     let refused = corelens_discover::showcmd::refused(&commands);
     if !refused.is_empty() {

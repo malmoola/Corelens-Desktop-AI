@@ -10,10 +10,22 @@ use super::*;
 // record said the change was kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_keep_too_close_to_the_devices_deadline_is_not_confirmed() {
-    for (kind, args) in [(FakeKind::Junos, junos_label_failing_verification()), (FakeKind::IosWithArchive, { let mut a = description_on_spare(); a["verify_commands"] = json!(["show interfaces bogus"]); a })] {
+    for (kind, args) in [
+        (FakeKind::Junos, junos_label_failing_verification()),
+        (FakeKind::IosWithArchive, {
+            let mut a = description_on_spare();
+            a["verify_commands"] = json!(["show interfaces bogus"]);
+            a
+        }),
+    ] {
         let lab = lab_as(kind).await;
         let (_, c) = lab.propose_and(args, all).await;
-        assert_eq!(c.targets[0].status, TargetStatus::DeviceRollingBack, "{kind:?}: {}", c.targets[0].message);
+        assert_eq!(
+            c.targets[0].status,
+            TargetStatus::DeviceRollingBack,
+            "{kind:?}: {}",
+            c.targets[0].message
+        );
         let keep = lab.proposed(&c.id, 0, Kind::Keep).remove(0);
         // The time has gone by: the device's deadline is twenty seconds
         // away when the keep is carried out.
@@ -24,13 +36,29 @@ async fn a_keep_too_close_to_the_devices_deadline_is_not_confirmed() {
             store::put(&conn, &parent).unwrap();
         }
         let mark = lab.dev.asked().len();
-        let done = lab.settle(&keep.id, |k| (vec![0], vec![k.targets[0].device.clone()])).await;
+        let done = lab
+            .settle(&keep.id, |k| (vec![0], vec![k.targets[0].device.clone()]))
+            .await;
         let asked = lab.asked_since(mark);
-        assert!(!asked.iter().any(|a| a == "commit" || a.starts_with("configure")), "{kind:?}: {asked:?}");
+        assert!(
+            !asked
+                .iter()
+                .any(|a| a == "commit" || a.starts_with("configure")),
+            "{kind:?}: {asked:?}"
+        );
         assert!(lab.dev.unconfirmed(), "{kind:?}");
         let t = &done.targets[0];
-        assert_eq!(t.status, TargetStatus::KeepFailed, "{kind:?}: {}", t.message);
+        assert_eq!(
+            t.status,
+            TargetStatus::KeepFailed,
+            "{kind:?}: {}",
+            t.message
+        );
         assert!(t.message.contains("deadline"), "{kind:?}: {}", t.message);
-        assert_eq!(lab.stored(&c.id).targets[0].status, TargetStatus::DeviceRollingBack, "{kind:?}");
+        assert_eq!(
+            lab.stored(&c.id).targets[0].status,
+            TargetStatus::DeviceRollingBack,
+            "{kind:?}"
+        );
     }
 }

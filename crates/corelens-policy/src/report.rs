@@ -8,7 +8,9 @@
 
 use serde::Serialize;
 
-use crate::model::{Action, Addr, Cite, Concept, Nat, NatKind, PolicySet, Rule, RuleNat, Svc, Vendor};
+use crate::model::{
+    Action, Addr, Cite, Concept, Nat, NatKind, PolicySet, Rule, RuleNat, Svc, Vendor,
+};
 
 /// The vendor a policy is translated to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,7 +48,9 @@ impl Target {
 
     /// The target named by its word, in any case.
     pub fn of_word(word: &str) -> Option<Target> {
-        Target::ALL.into_iter().find(|t| t.word().eq_ignore_ascii_case(word.trim()))
+        Target::ALL
+            .into_iter()
+            .find(|t| t.word().eq_ignore_ascii_case(word.trim()))
     }
 
     /// The catalog a collection of such a firewall is read with.
@@ -90,7 +94,12 @@ pub struct NotMapped {
 
 impl NotMapped {
     pub fn new(subject: String, code: &str, reason: String, cites: Vec<Cite>) -> NotMapped {
-        NotMapped { subject, code: code.to_string(), reason, cites }
+        NotMapped {
+            subject,
+            code: code.to_string(),
+            reason,
+            cites,
+        }
     }
 }
 
@@ -104,7 +113,13 @@ pub enum NatForm {
     /// One address published as another: a FortiOS VIP, an ASA object static
     /// NAT. `mapped_if` is where the published address arrives, `None` for
     /// any interface.
-    Publish { name: String, real: String, mapped: String, real_if: Option<String>, mapped_if: Option<String> },
+    Publish {
+        name: String,
+        real: String,
+        mapped: String,
+        real_if: Option<String>,
+        mapped_if: Option<String>,
+    },
 }
 
 /// Every part of `rule` with no form on `target`. Empty when the rule is
@@ -147,12 +162,28 @@ pub fn rule_gaps(set: &PolicySet, rule: &Rule, target: Target) -> Vec<NotMapped>
     }
     let unresolved = rule.unresolved();
     if !unresolved.is_empty() {
-        out.push(item(s(), "unresolved", format!("Not translated: it names {} that the collected tables do not define.", quoted(&unresolved)), c()));
+        out.push(item(
+            s(),
+            "unresolved",
+            format!(
+                "Not translated: it names {} that the collected tables do not define.",
+                quoted(&unresolved)
+            ),
+            c(),
+        ));
     }
     for a in rule.src.iter().chain(&rule.dst) {
         for x in &a.resolved {
             if let Addr::Other { item: what, why } = x {
-                out.push(item(s(), "address", format!("Not translated: \"{what}\" is {why}, which {} policy cannot name.", target.label()), c()));
+                out.push(item(
+                    s(),
+                    "address",
+                    format!(
+                        "Not translated: \"{what}\" is {why}, which {} policy cannot name.",
+                        target.label()
+                    ),
+                    c(),
+                ));
             }
         }
     }
@@ -173,10 +204,19 @@ pub fn rule_gaps(set: &PolicySet, rule: &Rule, target: Target) -> Vec<NotMapped>
         }
     }
     if let Action::Other(w) = &rule.action {
-        out.push(item(s(), "action", format!("Not translated: the action \"{w}\" is neither allow nor deny."), c()));
+        out.push(item(
+            s(),
+            "action",
+            format!("Not translated: the action \"{w}\" is neither allow nor deny."),
+            c(),
+        ));
     }
     if !rule.attributes.is_empty() {
-        let list: Vec<String> = rule.attributes.iter().map(|a| format!("{} {}", a.key.replace('_', "-"), a.value)).collect();
+        let list: Vec<String> = rule
+            .attributes
+            .iter()
+            .map(|a| format!("{} {}", a.key.replace('_', "-"), a.value))
+            .collect();
         out.push(item(s(), "attribute", format!("Not translated: it sets {} on {}, which this translation has no form for; without them the rule would allow more than it does.", list.join(", "), set.vendor.label()), c()));
     }
     match (&rule.nat, target) {
@@ -200,9 +240,19 @@ pub fn rule_gaps(set: &PolicySet, rule: &Rule, target: Target) -> Vec<NotMapped>
 /// How `nat` is written on `target`, or why it cannot be.
 pub fn nat_form(set: &PolicySet, nat: &Nat, target: Target) -> Result<NatForm, NotMapped> {
     let code = nat.concepts.first().map(|c| c.code()).unwrap_or("nat");
-    let no = |why: String| Err(item(nat.label(), code, format!("Not translated: {why}."), nat.cites.clone()));
+    let no = |why: String| {
+        Err(item(
+            nat.label(),
+            code,
+            format!("Not translated: {why}."),
+            nat.cites.clone(),
+        ))
+    };
     if Some(set.vendor) == target.vendor() {
-        return no(format!("NAT is translated between vendors only, and this is already {}", target.label()));
+        return no(format!(
+            "NAT is translated between vendors only, and this is already {}",
+            target.label()
+        ));
     }
     let host = |a: &Option<crate::model::AddrRef>| -> Option<String> {
         let a = a.as_ref()?;
@@ -210,7 +260,9 @@ pub fn nat_form(set: &PolicySet, nat: &Nat, target: Target) -> Result<NatForm, N
             return None;
         }
         match a.resolved.as_slice() {
-            [Addr::Net { net }] if crate::model::is_host(net) => Some(net.split('/').next().unwrap_or(net).to_string()),
+            [Addr::Net { net }] if crate::model::is_host(net) => {
+                Some(net.split('/').next().unwrap_or(net).to_string())
+            }
             _ => None,
         }
     };
@@ -256,7 +308,9 @@ pub fn not_mapped(source: &PolicySet, target: Target) -> Vec<NotMapped> {
     for n in &source.nat {
         match nat_form(source, n, target) {
             Err(e) => out.push(e),
-            Ok(NatForm::Publish { real, mapped, .. }) if source.vendor == Vendor::Asa && target == Target::Fortios => {
+            Ok(NatForm::Publish { real, mapped, .. })
+                if source.vendor == Vendor::Asa && target == Target::Fortios =>
+            {
                 // An ASA static NAT also sends the host out as its mapped address.
                 out.push(item(n.label(), "nat", format!("Not translated in part: the virtual IP publishes {real} as {mapped} to arriving traffic; the ASA also sends {real} out as {mapped}, and that half is set on the FortiOS policy that lets it out, which this translation does not choose."), n.cites.clone()));
             }
@@ -271,12 +325,21 @@ pub fn not_mapped(source: &PolicySet, target: Target) -> Vec<NotMapped> {
             _ => None,
         };
         if let Some(why) = why {
-            out.push(item(format!("{}'s implicit behaviour", source.name), i.concept.code(), why, i.cites.clone()));
+            out.push(item(
+                format!("{}'s implicit behaviour", source.name),
+                i.concept.code(),
+                why,
+                i.cites.clone(),
+            ));
         }
     }
     out
 }
 
 fn quoted(names: &[String]) -> String {
-    names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")
+    names
+        .iter()
+        .map(|n| format!("\"{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

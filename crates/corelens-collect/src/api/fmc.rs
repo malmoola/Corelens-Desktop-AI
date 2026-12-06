@@ -37,27 +37,47 @@ pub struct Session {
     pub domain: String,
 }
 
-pub async fn login(client: &ApiClient, username: &str, password: &str) -> Result<Session, ApiError> {
+pub async fn login(
+    client: &ApiClient,
+    username: &str,
+    password: &str,
+) -> Result<Session, ApiError> {
     let resp = client
         .client
         .post(client.url("/api/fmc_platform/v1/auth/generatetoken"))
         .basic_auth(username, Some(password))
-        .send().await.map_err(|e| super::transport(e, &client.pin))?;
+        .send()
+        .await
+        .map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
     if status == 401 || status == 403 {
         return Err(ApiError::Auth(format!("HTTP {status}")));
     }
     if status >= 400 {
-        return Err(ApiError::Status(status, "the token request was refused".into()));
+        return Err(ApiError::Status(
+            status,
+            "the token request was refused".into(),
+        ));
     }
-    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let token = header("X-auth-access-token").ok_or_else(|| ApiError::Auth("the FMC gave no access token".into()))?;
-    let domain = header("DOMAIN_UUID").ok_or_else(|| ApiError::Auth("the FMC named no domain".into()))?;
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let token = header("X-auth-access-token")
+        .ok_or_else(|| ApiError::Auth("the FMC gave no access token".into()))?;
+    let domain =
+        header("DOMAIN_UUID").ok_or_else(|| ApiError::Auth("the FMC named no domain".into()))?;
     Ok(Session { token, domain })
 }
 
 /// Every item of a listing, following `paging.next` (at most 50 pages).
-async fn items(client: &ApiClient, s: &Session, path: &str) -> Result<(Vec<Value>, String), ApiError> {
+async fn items(
+    client: &ApiClient,
+    s: &Session,
+    path: &str,
+) -> Result<(Vec<Value>, String), ApiError> {
     let mut url = client.url(&format!("/api/fmc_config/v1/domain/{}{path}", s.domain));
     url.push_str(if url.contains('?') { "&" } else { "?" });
     url.push_str("expanded=true&limit=1000");
@@ -80,9 +100,19 @@ async fn items(client: &ApiClient, s: &Session, path: &str) -> Result<(Vec<Value
 }
 
 async fn get_json(client: &ApiClient, s: &Session, url: &str) -> Result<Value, ApiError> {
-    let resp = client.client.get(url).header("X-auth-access-token", &s.token).header("Accept", "application/json").send().await.map_err(|e| super::transport(e, &client.pin))?;
+    let resp = client
+        .client
+        .get(url)
+        .header("X-auth-access-token", &s.token)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ApiError::Body(e.without_url().to_string()))?;
     if status == 401 || status == 403 {
         return Err(ApiError::Auth(format!("HTTP {status}")));
     }
@@ -121,10 +151,16 @@ fn port_item(protocol: &str, port: Option<String>) -> String {
 /// A rule's `sourceNetworks` (or the like) as one list: object names and literal values.
 fn network_list(rule: &Value, key: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(objs) = rule.pointer(&format!("/{key}/objects")).and_then(Value::as_array) {
+    if let Some(objs) = rule
+        .pointer(&format!("/{key}/objects"))
+        .and_then(Value::as_array)
+    {
         out.extend(objs.iter().filter_map(|o| s(o, "name")));
     }
-    if let Some(lits) = rule.pointer(&format!("/{key}/literals")).and_then(Value::as_array) {
+    if let Some(lits) = rule
+        .pointer(&format!("/{key}/literals"))
+        .and_then(Value::as_array)
+    {
         out.extend(lits.iter().filter_map(|l| s(l, "value")));
     }
     out
@@ -132,17 +168,29 @@ fn network_list(rule: &Value, key: &str) -> Vec<String> {
 
 fn port_list(rule: &Value, key: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(objs) = rule.pointer(&format!("/{key}/objects")).and_then(Value::as_array) {
+    if let Some(objs) = rule
+        .pointer(&format!("/{key}/objects"))
+        .and_then(Value::as_array)
+    {
         out.extend(objs.iter().filter_map(|o| s(o, "name")));
     }
-    if let Some(lits) = rule.pointer(&format!("/{key}/literals")).and_then(Value::as_array) {
-        out.extend(lits.iter().filter_map(|l| s(l, "protocol").map(|p| port_item(&p, s(l, "port")))));
+    if let Some(lits) = rule
+        .pointer(&format!("/{key}/literals"))
+        .and_then(Value::as_array)
+    {
+        out.extend(
+            lits.iter()
+                .filter_map(|l| s(l, "protocol").map(|p| port_item(&p, s(l, "port")))),
+        );
     }
     out
 }
 
 fn zone_list(rule: &Value, key: &str) -> Vec<String> {
-    rule.pointer(&format!("/{key}/objects")).and_then(Value::as_array).map(|a| a.iter().filter_map(|o| s(o, "name")).collect()).unwrap_or_default()
+    rule.pointer(&format!("/{key}/objects"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|o| s(o, "name")).collect())
+        .unwrap_or_default()
 }
 
 fn verdict_word(action: &str) -> Option<&'static str> {
@@ -159,9 +207,14 @@ pub fn policy_rows(rules: &[Value], default_action: Option<&str>) -> Vec<Value> 
     let mut out = Vec::new();
     let mut last = 0u64;
     for (i, r) in rules.iter().enumerate() {
-        let index = r.pointer("/metadata/ruleIndex").and_then(Value::as_u64).unwrap_or(i as u64 + 1);
+        let index = r
+            .pointer("/metadata/ruleIndex")
+            .and_then(Value::as_u64)
+            .unwrap_or(i as u64 + 1);
         last = last.max(index);
-        let Some(action) = s(r, "action").as_deref().and_then(verdict_word) else { continue };
+        let Some(action) = s(r, "action").as_deref().and_then(verdict_word) else {
+            continue;
+        };
         let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
         let mut services = port_list(r, "destinationPorts");
         if services.is_empty() {
@@ -187,7 +240,11 @@ pub fn policy_rows(rules: &[Value], default_action: Option<&str>) -> Vec<Value> 
     }
     if let Some(d) = default_action {
         // Anything but a block lets traffic through (trust, or an intrusion policy).
-        let action = if verdict_word(d) == Some("deny") { "deny" } else { "allow" };
+        let action = if verdict_word(d) == Some("deny") {
+            "deny"
+        } else {
+            "allow"
+        };
         out.push(json!({"name": "default action", "seq": (last + 1).to_string(), "source": "any", "destination": "any", "service": "any", "action": action, "enabled": "yes"}));
     }
     out
@@ -211,7 +268,12 @@ pub fn zone_rows(interfaces: &[Value]) -> Vec<Value> {
 /// Network and port objects and groups as `fw_object` rows, each with
 /// the `kind` that tells a port object from a network one (`address`,
 /// `address-group`, `service`, `service-group`): the step lists both.
-pub fn object_rows(addresses: &[Value], net_groups: &[Value], ports: &[Value], port_groups: &[Value]) -> Vec<Value> {
+pub fn object_rows(
+    addresses: &[Value],
+    net_groups: &[Value],
+    ports: &[Value],
+    port_groups: &[Value],
+) -> Vec<Value> {
     let mut out = Vec::new();
     for o in addresses {
         if let (Some(name), Some(value)) = (s(o, "name"), s(o, "value")) {
@@ -220,23 +282,39 @@ pub fn object_rows(addresses: &[Value], net_groups: &[Value], ports: &[Value], p
     }
     for g in net_groups {
         let Some(name) = s(g, "name") else { continue };
-        for m in g.get("objects").and_then(Value::as_array).into_iter().flatten() {
+        for m in g
+            .get("objects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(child) = s(m, "name") {
                 out.push(json!({"name": name, "kind": "address-group", "member": child}));
             }
         }
-        for l in g.get("literals").and_then(Value::as_array).into_iter().flatten() {
+        for l in g
+            .get("literals")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(value) = s(l, "value") {
                 out.push(json!({"name": name, "kind": "address-group", "host": value}));
             }
         }
     }
     for p in ports {
-        let (Some(name), Some(protocol)) = (s(p, "name"), s(p, "protocol")) else { continue };
+        let (Some(name), Some(protocol)) = (s(p, "name"), s(p, "protocol")) else {
+            continue;
+        };
         let row = match s(p, "port") {
             Some(port) => match port.split_once('-') {
-                Some((a, z)) => json!({"name": name, "kind": "service", "protocol": proto_name(&protocol), "port_op": "range", "port_start": a.trim(), "port_end": z.trim()}),
-                None => json!({"name": name, "kind": "service", "protocol": proto_name(&protocol), "port_op": "eq", "port_start": port.trim()}),
+                Some((a, z)) => {
+                    json!({"name": name, "kind": "service", "protocol": proto_name(&protocol), "port_op": "range", "port_start": a.trim(), "port_end": z.trim()})
+                }
+                None => {
+                    json!({"name": name, "kind": "service", "protocol": proto_name(&protocol), "port_op": "eq", "port_start": port.trim()})
+                }
             },
             None => json!({"name": name, "kind": "service", "protocol": proto_name(&protocol)}),
         };
@@ -244,7 +322,12 @@ pub fn object_rows(addresses: &[Value], net_groups: &[Value], ports: &[Value], p
     }
     for g in port_groups {
         let Some(name) = s(g, "name") else { continue };
-        for m in g.get("objects").and_then(Value::as_array).into_iter().flatten() {
+        for m in g
+            .get("objects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(child) = s(m, "name") {
                 out.push(json!({"name": name, "kind": "service-group", "member": child}));
             }
@@ -266,35 +349,109 @@ pub struct DevicePolicy {
 }
 
 /// Read the access policy of the FTD whose address or name is one of `names`.
-pub async fn device_policy(client: &ApiClient, s_: &Session, names: &[String]) -> Result<Option<DevicePolicy>, ApiError> {
+pub async fn device_policy(
+    client: &ApiClient,
+    s_: &Session,
+    names: &[String],
+) -> Result<Option<DevicePolicy>, ApiError> {
     let started = Instant::now();
     let (devices, _) = items(client, s_, "/devices/devicerecords").await?;
-    let want: Vec<String> = names.iter().map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()).collect();
-    let found = devices.iter().find(|d| ["hostName", "name"].iter().any(|k| s(d, k).map(|v| want.contains(&v.trim().to_ascii_lowercase())).unwrap_or(false)));
+    let want: Vec<String> = names
+        .iter()
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let found = devices.iter().find(|d| {
+        ["hostName", "name"].iter().any(|k| {
+            s(d, k)
+                .map(|v| want.contains(&v.trim().to_ascii_lowercase()))
+                .unwrap_or(false)
+        })
+    });
     let Some(device) = found else { return Ok(None) };
     let device_id = s(device, "id").unwrap_or_default();
-    let mut out = DevicePolicy { device: s(device, "name").unwrap_or_default(), ..Default::default() };
+    let mut out = DevicePolicy {
+        device: s(device, "name").unwrap_or_default(),
+        ..Default::default()
+    };
     let (assignments, _) = items(client, s_, "/assignment/policyassignments").await?;
     let policy = assignments.iter().find(|a| {
-        a.pointer("/policy/type").and_then(Value::as_str) == Some("AccessPolicy") && a.get("targets").and_then(Value::as_array).map(|t| t.iter().any(|x| s(x, "id").as_deref() == Some(device_id.as_str()))).unwrap_or(false)
+        a.pointer("/policy/type").and_then(Value::as_str) == Some("AccessPolicy")
+            && a.get("targets")
+                .and_then(Value::as_array)
+                .map(|t| {
+                    t.iter()
+                        .any(|x| s(x, "id").as_deref() == Some(device_id.as_str()))
+                })
+                .unwrap_or(false)
     });
     if let Some(p) = policy {
-        let id = p.pointer("/policy/id").and_then(Value::as_str).unwrap_or("").to_string();
-        out.policy = p.pointer("/policy/name").and_then(Value::as_str).map(str::to_string);
-        let head = get_json(client, s_, &client.url(&format!("/api/fmc_config/v1/domain/{}/policy/accesspolicies/{id}", s_.domain))).await?;
-        let default_action = head.pointer("/defaultAction/action").and_then(Value::as_str).map(str::to_string);
-        let (rules, raw) = items(client, s_, &format!("/policy/accesspolicies/{id}/accessrules")).await?;
-        out.rules = ApiOutcome { status: "ok".into(), rows: policy_rows(&rules, default_action.as_deref()), raw, duration_ms: started.elapsed().as_millis() as u64, error: None };
+        let id = p
+            .pointer("/policy/id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        out.policy = p
+            .pointer("/policy/name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let head = get_json(
+            client,
+            s_,
+            &client.url(&format!(
+                "/api/fmc_config/v1/domain/{}/policy/accesspolicies/{id}",
+                s_.domain
+            )),
+        )
+        .await?;
+        let default_action = head
+            .pointer("/defaultAction/action")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let (rules, raw) = items(
+            client,
+            s_,
+            &format!("/policy/accesspolicies/{id}/accessrules"),
+        )
+        .await?;
+        out.rules = ApiOutcome {
+            status: "ok".into(),
+            rows: policy_rows(&rules, default_action.as_deref()),
+            raw,
+            duration_ms: started.elapsed().as_millis() as u64,
+            error: None,
+        };
     } else {
-        out.rules = ApiOutcome { status: "unsupported".into(), error: Some("no access policy is assigned to this device in the FMC".into()), ..Default::default() };
+        out.rules = ApiOutcome {
+            status: "unsupported".into(),
+            error: Some("no access policy is assigned to this device in the FMC".into()),
+            ..Default::default()
+        };
     }
-    let (ifaces, raw) = items(client, s_, &format!("/devices/devicerecords/{device_id}/physicalinterfaces")).await?;
-    out.zones = ApiOutcome { status: "ok".into(), rows: zone_rows(&ifaces), raw, duration_ms: started.elapsed().as_millis() as u64, error: None };
+    let (ifaces, raw) = items(
+        client,
+        s_,
+        &format!("/devices/devicerecords/{device_id}/physicalinterfaces"),
+    )
+    .await?;
+    out.zones = ApiOutcome {
+        status: "ok".into(),
+        rows: zone_rows(&ifaces),
+        raw,
+        duration_ms: started.elapsed().as_millis() as u64,
+        error: None,
+    };
     let (addresses, r1) = items(client, s_, "/object/networkaddresses").await?;
     let (groups, r2) = items(client, s_, "/object/networkgroups").await?;
     let (ports, r3) = items(client, s_, "/object/protocolportobjects").await?;
     let (port_groups, r4) = items(client, s_, "/object/portobjectgroups").await?;
-    out.objects = ApiOutcome { status: "ok".into(), rows: object_rows(&addresses, &groups, &ports, &port_groups), raw: [r1, r2, r3, r4].concat(), duration_ms: started.elapsed().as_millis() as u64, error: None };
+    out.objects = ApiOutcome {
+        status: "ok".into(),
+        rows: object_rows(&addresses, &groups, &ports, &port_groups),
+        raw: [r1, r2, r3, r4].concat(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        error: None,
+    };
     Ok(Some(out))
 }
 
@@ -315,14 +472,28 @@ mod tests {
 
     #[test]
     fn rules_become_policy_rows_in_order_with_the_default_action_last() {
-        let rows = policy_rows(&[rule("web-in", 1, "ALLOW"), rule("watch", 2, "MONITOR"), rule("drop-rest", 3, "BLOCK")], Some("BLOCK"));
+        let rows = policy_rows(
+            &[
+                rule("web-in", 1, "ALLOW"),
+                rule("watch", 2, "MONITOR"),
+                rule("drop-rest", 3, "BLOCK"),
+            ],
+            Some("BLOCK"),
+        );
         assert_eq!(rows.len(), 3, "a monitor rule decides nothing");
         assert_eq!(rows[0]["src_zones"], "OUTSIDE");
         assert_eq!(rows[0]["destination"], "WEB-SERVERS, 10.9.9.21");
         assert_eq!(rows[0]["service"], "HTTPS, tcp/8443");
         assert_eq!(rows[0]["action"], "allow");
         assert_eq!(rows[1]["action"], "deny");
-        assert_eq!((rows[2]["name"].as_str(), rows[2]["seq"].as_str(), rows[2]["action"].as_str()), (Some("default action"), Some("4"), Some("deny")));
+        assert_eq!(
+            (
+                rows[2]["name"].as_str(),
+                rows[2]["seq"].as_str(),
+                rows[2]["action"].as_str()
+            ),
+            (Some("default action"), Some("4"), Some("deny"))
+        );
     }
 
     /// A rule's source ports are kept beside its destination ports.
@@ -337,18 +508,41 @@ mod tests {
 
     #[test]
     fn interfaces_zones_and_objects() {
-        let z = zone_rows(&[json!({"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}}), json!({"name": "GigabitEthernet0/2", "ifname": "spare"})]);
-        assert_eq!(z, vec![json!({"name": "OUTSIDE", "interfaces": "GigabitEthernet0/0, outside"})]);
+        let z = zone_rows(&[
+            json!({"name": "GigabitEthernet0/0", "ifname": "outside", "securityZone": {"name": "OUTSIDE"}}),
+            json!({"name": "GigabitEthernet0/2", "ifname": "spare"}),
+        ]);
+        assert_eq!(
+            z,
+            vec![json!({"name": "OUTSIDE", "interfaces": "GigabitEthernet0/0, outside"})]
+        );
         let o = object_rows(
             &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
-            &[json!({"name": "WEB-SERVERS", "objects": [{"name": "WEB-01"}], "literals": [{"type": "Network", "value": "10.9.10.0/24"}]})],
-            &[json!({"name": "HTTPS", "protocol": "TCP", "port": "443"}), json!({"name": "HIGH", "protocol": "UDP", "port": "5000-5010"})],
+            &[
+                json!({"name": "WEB-SERVERS", "objects": [{"name": "WEB-01"}], "literals": [{"type": "Network", "value": "10.9.10.0/24"}]}),
+            ],
+            &[
+                json!({"name": "HTTPS", "protocol": "TCP", "port": "443"}),
+                json!({"name": "HIGH", "protocol": "UDP", "port": "5000-5010"}),
+            ],
             &[],
         );
-        assert_eq!(o[0], json!({"name": "WEB-01", "kind": "address", "host": "10.9.9.20"}));
-        assert_eq!(o[1], json!({"name": "WEB-SERVERS", "kind": "address-group", "member": "WEB-01"}));
-        assert_eq!(o[2], json!({"name": "WEB-SERVERS", "kind": "address-group", "host": "10.9.10.0/24"}));
-        assert_eq!(o[3], json!({"name": "HTTPS", "kind": "service", "protocol": "tcp", "port_op": "eq", "port_start": "443"}));
+        assert_eq!(
+            o[0],
+            json!({"name": "WEB-01", "kind": "address", "host": "10.9.9.20"})
+        );
+        assert_eq!(
+            o[1],
+            json!({"name": "WEB-SERVERS", "kind": "address-group", "member": "WEB-01"})
+        );
+        assert_eq!(
+            o[2],
+            json!({"name": "WEB-SERVERS", "kind": "address-group", "host": "10.9.10.0/24"})
+        );
+        assert_eq!(
+            o[3],
+            json!({"name": "HTTPS", "kind": "service", "protocol": "tcp", "port_op": "eq", "port_start": "443"})
+        );
         assert_eq!(o[4]["port_op"], "range");
     }
 
@@ -360,17 +554,42 @@ mod tests {
         let o = object_rows(
             &[json!({"name": "WEB-01", "value": "10.9.9.20", "type": "Host"})],
             &[json!({"name": "WEB-SERVERS", "objects": [{"name": "WEB-01"}]})],
-            &[json!({"name": "TLS-443", "protocol": "TCP", "port": "443"}), json!({"name": "HIGH", "protocol": "UDP", "port": "5000-5010"})],
+            &[
+                json!({"name": "TLS-443", "protocol": "TCP", "port": "443"}),
+                json!({"name": "HIGH", "protocol": "UDP", "port": "5000-5010"}),
+            ],
             &[json!({"name": "WEB-PORTS", "objects": [{"name": "TLS-443"}]})],
         );
         let stored = crate::tables::normalise_all(&["fw_object".to_string()], &o);
-        let col = |name: &str, c: &str| stored.iter().find(|n| n.columns.get("name").map(String::as_str) == Some(name)).and_then(|n| n.columns.get(c)).cloned();
+        let col = |name: &str, c: &str| {
+            stored
+                .iter()
+                .find(|n| n.columns.get("name").map(String::as_str) == Some(name))
+                .and_then(|n| n.columns.get(c))
+                .cloned()
+        };
         assert_eq!(col("WEB-01", "kind").as_deref(), Some("address"));
         assert_eq!(col("WEB-SERVERS", "kind").as_deref(), Some("address-group"));
         assert_eq!(col("TLS-443", "kind").as_deref(), Some("service"));
         assert_eq!(col("WEB-PORTS", "kind").as_deref(), Some("service-group"));
-        assert_eq!((col("TLS-443", "port_op").as_deref(), col("TLS-443", "port_start").as_deref()), (Some("eq"), Some("443")));
-        assert_eq!((col("HIGH", "port_op").as_deref(), col("HIGH", "port_start").as_deref(), col("HIGH", "port_end").as_deref()), (Some("range"), Some("5000"), Some("5010")));
-        assert!(stored.iter().all(|n| !n.extra.contains_key("port_op")), "{stored:?}");
+        assert_eq!(
+            (
+                col("TLS-443", "port_op").as_deref(),
+                col("TLS-443", "port_start").as_deref()
+            ),
+            (Some("eq"), Some("443"))
+        );
+        assert_eq!(
+            (
+                col("HIGH", "port_op").as_deref(),
+                col("HIGH", "port_start").as_deref(),
+                col("HIGH", "port_end").as_deref()
+            ),
+            (Some("range"), Some("5000"), Some("5010"))
+        );
+        assert!(
+            stored.iter().all(|n| !n.extra.contains_key("port_op")),
+            "{stored:?}"
+        );
     }
 }

@@ -18,7 +18,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analyses::AnalysisSpec;
-use crate::model::{DeviceInput, Hypothesis, HypothesisGap, HypothesisStatus, NextCheck, Report, Round, TopoLink, Unknown};
+use crate::model::{
+    DeviceInput, Hypothesis, HypothesisGap, HypothesisStatus, NextCheck, Report, Round, TopoLink,
+    Unknown,
+};
 use crate::playbook::{CommandSpec, Playbook, Severity};
 use crate::symptoms::SymptomPlaybook;
 use crate::{parse, Library};
@@ -75,13 +78,20 @@ impl Ctx<'_> {
     }
 
     fn over_budget(&self) -> String {
-        format!("over this run's budget of {} commands per device", self.budget.unwrap_or_default())
+        format!(
+            "over this run's budget of {} commands per device",
+            self.budget.unwrap_or_default()
+        )
     }
 }
 
 /// The distinct lines a device has answered.
 fn answered(d: &DeviceInput) -> BTreeSet<&str> {
-    d.outputs.iter().filter(|o| o.text.is_some()).map(|o| o.command.as_str()).collect()
+    d.outputs
+        .iter()
+        .filter(|o| o.text.is_some())
+        .map(|o| o.command.as_str())
+        .collect()
 }
 
 /// Where one check stands on one device.
@@ -153,11 +163,19 @@ impl View {
 
 /// A class list as words: `a switch or a router`.
 fn class_words(on: &[String]) -> String {
-    on.iter().map(|c| format!("a {}", c.replace('_', " "))).collect::<Vec<_>>().join(" or ")
+    on.iter()
+        .map(|c| format!("a {}", c.replace('_', " ")))
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 fn outside_focus(ctx: &Ctx<'_>, check: &str) -> bool {
-    ctx.specialists.is_some_and(|ids| !ctx.lib.specialists.owner(check).is_some_and(|s| ids.contains(&s.id)))
+    ctx.specialists.is_some_and(|ids| {
+        !ctx.lib
+            .specialists
+            .owner(check)
+            .is_some_and(|s| ids.contains(&s.id))
+    })
 }
 
 /// Why a command is not asked of this device, when it is not.
@@ -174,7 +192,11 @@ fn command_gate(ctx: &Ctx<'_>, d: &DeviceInput, spec: &CommandSpec) -> Option<St
 /// Every id of the playbook that sends the same line as this command:
 /// one answer serves them all.
 fn same_line(pb: &Playbook, spec: &CommandSpec) -> Lines {
-    pb.commands.iter().filter(|c| c.command == spec.command).map(|c| (c.id.clone(), c.command.clone())).collect()
+    pb.commands
+        .iter()
+        .filter(|c| c.command == spec.command)
+        .map(|c| (c.id.clone(), c.command.clone()))
+        .collect()
 }
 
 /// Commands not yet asked: pending where they fit what is left of the
@@ -184,7 +206,11 @@ fn wanting(ctx: &Ctx<'_>, d: &DeviceInput, lines: Lines) -> DevState {
         return DevState::Unanswerable("its session was lost earlier in this run".into());
     }
     let have = answered(d);
-    let new: BTreeSet<&str> = lines.iter().map(|(_, l)| l.as_str()).filter(|l| !have.contains(l)).collect();
+    let new: BTreeSet<&str> = lines
+        .iter()
+        .map(|(_, l)| l.as_str())
+        .filter(|l| !have.contains(l))
+        .collect();
     match ctx.budget_left(d) {
         Some(left) if new.len() > left => DevState::Blocked(ctx.over_budget(), lines),
         _ => DevState::Pending(lines),
@@ -192,23 +218,41 @@ fn wanting(ctx: &Ctx<'_>, d: &DeviceInput, lines: Lines) -> DevState {
 }
 
 fn found_on(ctx: &Ctx<'_>, check: &str, d: &str) -> bool {
-    ctx.report.findings.iter().any(|f| f.check == check && f.device == d)
+    ctx.report
+        .findings
+        .iter()
+        .any(|f| f.check == check && f.device == d)
 }
 
 fn passed_on(ctx: &Ctx<'_>, check: &str, d: &str) -> bool {
-    ctx.report.passed.iter().any(|p| p.check == check && p.devices.iter().any(|x| x == d))
+    ctx.report
+        .passed
+        .iter()
+        .any(|p| p.check == check && p.devices.iter().any(|x| x == d))
 }
 
 fn is_playbook_check(lib: &Library, id: &str) -> bool {
-    lib.playbooks.iter().any(|p| p.checks.iter().any(|c| c.id == id))
+    lib.playbooks
+        .iter()
+        .any(|p| p.checks.iter().any(|c| c.id == id))
 }
 
 /// Where a check stands on one device. `on`: the classes the hypothesis is
 /// limited to, if any.
 pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -> DevState {
     if d.unreachable.is_some() {
-        let why = ctx.report.devices.iter().find(|r| r.name == d.name).and_then(|r| r.error.clone()).unwrap_or_default();
-        return DevState::NotReached(if why.is_empty() { "not reached".into() } else { format!("not reached: {why}") });
+        let why = ctx
+            .report
+            .devices
+            .iter()
+            .find(|r| r.name == d.name)
+            .and_then(|r| r.error.clone())
+            .unwrap_or_default();
+        return DevState::NotReached(if why.is_empty() {
+            "not reached".into()
+        } else {
+            format!("not reached: {why}")
+        });
     }
     // A device the check does not apply to says nothing of it, whatever it
     // answered: what it found or passed counts only where it applies.
@@ -219,9 +263,15 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
         return DevState::NotApplicable(format!("only asked of {}", class_words(on)));
     }
     let Some(pb) = ctx.lib.playbook(&d.platform) else {
-        return DevState::NotApplicable("Corelens has no diagnose playbook for its platform".into());
+        return DevState::NotApplicable(
+            "Corelens has no diagnose playbook for its platform".into(),
+        );
     };
-    let spec = pb.checks.iter().find(|c| c.id == check).map(|c| pb.command(&c.command));
+    let spec = pb
+        .checks
+        .iter()
+        .find(|c| c.id == check)
+        .map(|c| pb.command(&c.command));
     if let Some(Some(spec)) = spec {
         if let Some(why) = command_gate(ctx, d, spec) {
             return DevState::NotApplicable(why);
@@ -232,7 +282,9 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
     }
     // An analysis that ran is listed as passed on every device it read,
     // which says nothing of a table one device left empty.
-    let analysis = !check.starts_with("drift.") && !is_playbook_check(ctx.lib, check) && ctx.lib.analyses.get(check).is_some();
+    let analysis = !check.starts_with("drift.")
+        && !is_playbook_check(ctx.lib, check)
+        && ctx.lib.analyses.get(check).is_some();
     if !analysis && passed_on(ctx, check, &d.name) {
         return DevState::Passed;
     }
@@ -253,11 +305,19 @@ pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -
     }
 }
 
-fn output_state(ctx: &Ctx<'_>, d: &DeviceInput, pb: &Playbook, spec: &CommandSpec, check: &str) -> DevState {
+fn output_state(
+    ctx: &Ctx<'_>,
+    d: &DeviceInput,
+    pb: &Playbook,
+    spec: &CommandSpec,
+    check: &str,
+) -> DevState {
     match d.outputs.iter().find(|o| o.command_id == spec.id) {
         // A path command is asked with the quick ones when the path's
         // addresses are known; missing, they were not.
-        None if spec.path => DevState::NotApplicable("the path's addresses are not known, so it was not asked".into()),
+        None if spec.path => DevState::NotApplicable(
+            "the path's addresses are not known, so it was not asked".into(),
+        ),
         None => wanting(ctx, d, same_line(pb, spec)),
         Some(o) => match &o.text {
             None => DevState::Unanswerable(o.error.clone().unwrap_or_else(|| "no answer".into())),
@@ -268,20 +328,41 @@ fn output_state(ctx: &Ctx<'_>, d: &DeviceInput, pb: &Playbook, spec: &CommandSpe
                     DevState::Unanswerable(format!("the device refused `{}`", spec.command))
                 }
             }
-            Some(_) => DevState::Unanswerable(ctx.report.not_checked.iter().find(|n| n.device == d.name && n.check == check).map(|n| n.why.clone()).unwrap_or_else(|| format!("the output of `{}` could not be read", spec.command))),
+            Some(_) => DevState::Unanswerable(
+                ctx.report
+                    .not_checked
+                    .iter()
+                    .find(|n| n.device == d.name && n.check == check)
+                    .map(|n| n.why.clone())
+                    .unwrap_or_else(|| {
+                        format!("the output of `{}` could not be read", spec.command)
+                    }),
+            ),
         },
     }
 }
 
 fn drift_state(ctx: &Ctx<'_>, check: &str, pb: &Playbook, d: &DeviceInput) -> DevState {
-    let Some(dr) = &pb.drift else { return DevState::NotApplicable("Corelens does not compare this platform's configurations".into()) };
+    let Some(dr) = &pb.drift else {
+        return DevState::NotApplicable(
+            "Corelens does not compare this platform's configurations".into(),
+        );
+    };
     let ids: Vec<&String> = match check {
         "drift.unsaved" => match &dr.startup {
             Some(s) => vec![&dr.running, s],
-            None => return DevState::NotApplicable("its platform keeps no startup configuration apart from the running one".into()),
+            None => {
+                return DevState::NotApplicable(
+                    "its platform keeps no startup configuration apart from the running one".into(),
+                )
+            }
         },
         "drift.since_backup" if d.stored.is_some() => vec![&dr.running],
-        "drift.since_backup" => return DevState::NotApplicable("Corelens has no backup of its configuration to compare with".into()),
+        "drift.since_backup" => {
+            return DevState::NotApplicable(
+                "Corelens has no backup of its configuration to compare with".into(),
+            )
+        }
         _ => return DevState::NotApplicable("its playbook has no such check".into()),
     };
     let mut want = Lines::new();
@@ -290,10 +371,19 @@ fn drift_state(ctx: &Ctx<'_>, check: &str, pb: &Playbook, d: &DeviceInput) -> De
         if let Some(why) = command_gate(ctx, d, spec) {
             return DevState::NotApplicable(why);
         }
-        match d.outputs.iter().find(|o| &o.command_id == id).map(|o| (&o.text, &o.error)) {
+        match d
+            .outputs
+            .iter()
+            .find(|o| &o.command_id == id)
+            .map(|o| (&o.text, &o.error))
+        {
             None => want.extend(same_line(pb, spec)),
-            Some((None, error)) => return DevState::Unanswerable(error.clone().unwrap_or_else(|| "no answer".into())),
-            Some((Some(t), _)) if parse::refused(t) => return DevState::Unanswerable(format!("the device refused `{}`", spec.command)),
+            Some((None, error)) => {
+                return DevState::Unanswerable(error.clone().unwrap_or_else(|| "no answer".into()))
+            }
+            Some((Some(t), _)) if parse::refused(t) => {
+                return DevState::Unanswerable(format!("the device refused `{}`", spec.command))
+            }
             Some(_) => {}
         }
     }
@@ -313,12 +403,19 @@ fn analysis_state(ctx: &Ctx<'_>, a: &AnalysisSpec, pb: &Playbook, d: &DeviceInpu
     let mut reports = false;
     let mut error: Option<String> = None;
     for t in &a.needs {
-        let fillers: Vec<&CommandSpec> = pb.commands.iter().filter(|c| c.tables.iter().any(|m| &m.name == t) && command_gate(ctx, d, c).is_none()).collect();
+        let fillers: Vec<&CommandSpec> = pb
+            .commands
+            .iter()
+            .filter(|c| c.tables.iter().any(|m| &m.name == t) && command_gate(ctx, d, c).is_none())
+            .collect();
         if fillers.is_empty() {
             continue;
         }
         reports = true;
-        if tables.and_then(|m| m.get(t)).is_some_and(|rows| !rows.is_empty()) {
+        if tables
+            .and_then(|m| m.get(t))
+            .is_some_and(|rows| !rows.is_empty())
+        {
             continue;
         }
         let output = |c: &CommandSpec| d.outputs.iter().find(|o| o.command_id == c.id);
@@ -331,14 +428,23 @@ fn analysis_state(ctx: &Ctx<'_>, a: &AnalysisSpec, pb: &Playbook, d: &DeviceInpu
                 }
             }
             None => {
-                if let Some(o) = fillers.iter().filter_map(|c| output(c)).find(|o| o.text.is_none()) {
-                    error.get_or_insert_with(|| o.error.clone().unwrap_or_else(|| "no answer".into()));
+                if let Some(o) = fillers
+                    .iter()
+                    .filter_map(|c| output(c))
+                    .find(|o| o.text.is_none())
+                {
+                    error.get_or_insert_with(|| {
+                        o.error.clone().unwrap_or_else(|| "no answer".into())
+                    });
                 }
             }
         }
     }
     if !reports {
-        return DevState::NotApplicable(format!("it reports none of the tables it reads ({})", a.needs.join(", ")));
+        return DevState::NotApplicable(format!(
+            "it reports none of the tables it reads ({})",
+            a.needs.join(", ")
+        ));
     }
     if !want.is_empty() {
         return wanting(ctx, d, want);
@@ -350,49 +456,103 @@ fn analysis_state(ctx: &Ctx<'_>, a: &AnalysisSpec, pb: &Playbook, d: &DeviceInpu
 }
 
 fn check_title(lib: &Library, id: &str) -> Option<String> {
-    lib.analyses.get(id).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|p| &p.checks).find(|c| c.id == id).map(|c| c.title.clone()))
+    lib.analyses.get(id).map(|a| a.title.clone()).or_else(|| {
+        lib.playbooks
+            .iter()
+            .flat_map(|p| &p.checks)
+            .find(|c| c.id == id)
+            .map(|c| c.title.clone())
+    })
 }
 
 fn gap_why(s: &DevState) -> Option<String> {
     match s {
-        DevState::Pending(lines) => Some(format!("not asked yet: {}", distinct(lines).iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", "))),
-        DevState::Blocked(why, _) | DevState::Unanswerable(why) | DevState::NotReached(why) => Some(why.clone()),
+        DevState::Pending(lines) => Some(format!(
+            "not asked yet: {}",
+            distinct(lines)
+                .iter()
+                .map(|l| format!("`{l}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        DevState::Blocked(why, _) | DevState::Unanswerable(why) | DevState::NotReached(why) => {
+            Some(why.clone())
+        }
         _ => None,
     }
 }
 
 fn distinct(lines: &Lines) -> Vec<&str> {
     let mut seen = BTreeSet::new();
-    lines.iter().map(|(_, l)| l.as_str()).filter(|l| seen.insert(*l)).collect()
+    lines
+        .iter()
+        .map(|(_, l)| l.as_str())
+        .filter(|l| seen.insert(*l))
+        .collect()
 }
 
 /// Every hypothesis of the complaint's symptom playbook, ranked, with where
 /// its anchor stands on each device.
 pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
-    let Some(book) = ctx.book() else { return Vec::new() };
-    let reached_classes: BTreeSet<&str> = ctx.devices.iter().filter(|d| d.unreachable.is_none()).map(|d| d.class.as_str()).collect();
+    let Some(book) = ctx.book() else {
+        return Vec::new();
+    };
+    let reached_classes: BTreeSet<&str> = ctx
+        .devices
+        .iter()
+        .filter(|d| d.unreachable.is_none())
+        .map(|d| d.class.as_str())
+        .collect();
     let mut out: Vec<View> = Vec::new();
     for h in &book.hypotheses {
         let spec = ctx.lib.causes.causes.iter().find(|c| c.id == h.cause);
         let anchor = spec.map(|c| c.anchor.clone()).unwrap_or_default();
-        let found = ctx.report.causes.iter().find(|c| c.id.split('|').next() == Some(h.cause.as_str()));
-        let analysis = !anchor.starts_with("drift.") && !is_playbook_check(ctx.lib, &anchor) && ctx.lib.analyses.get(&anchor).is_some();
+        let found = ctx
+            .report
+            .causes
+            .iter()
+            .find(|c| c.id.split('|').next() == Some(h.cause.as_str()));
+        let analysis = !anchor.starts_with("drift.")
+            && !is_playbook_check(ctx.lib, &anchor)
+            && ctx.lib.analyses.get(&anchor).is_some();
         let mut note = String::new();
         // A device not reached is of no known class, so it could be one the
         // hypothesis is about: the limit stays, and that device is named as
         // not reached rather than the others being asked in its place.
-        let unreached = ctx.devices.iter().any(|d| d.unreachable.is_some() && (!CLASSES.contains(&d.class.as_str()) || h.on.contains(&d.class)));
-        let on: &[String] = if h.on.is_empty() || unreached || h.on.iter().any(|c| reached_classes.contains(c.as_str())) {
+        let unreached = ctx.devices.iter().any(|d| {
+            d.unreachable.is_some()
+                && (!CLASSES.contains(&d.class.as_str()) || h.on.contains(&d.class))
+        });
+        let on: &[String] = if h.on.is_empty()
+            || unreached
+            || h.on.iter().any(|c| reached_classes.contains(c.as_str()))
+        {
             &h.on
         } else {
-            note = format!("No device reached is {}, so every device was considered.", class_words(&h.on));
+            note = format!(
+                "No device reached is {}, so every device was considered.",
+                class_words(&h.on)
+            );
             &[]
         };
-        let states: BTreeMap<String, DevState> = ctx.devices.iter().map(|d| (d.name.clone(), check_state(ctx, &anchor, d, on))).collect();
+        let states: BTreeMap<String, DevState> = ctx
+            .devices
+            .iter()
+            .map(|d| (d.name.clone(), check_state(ctx, &anchor, d, on)))
+            .collect();
         // Open: some device could still be asked, now or with more budget.
-        let pending = states.values().any(|s| matches!(s, DevState::Pending(_) | DevState::Blocked(..)));
-        let open_or_stuck = states.values().any(|s| matches!(s, DevState::Pending(_) | DevState::Blocked(..) | DevState::Unanswerable(_)));
-        let applicable = states.values().any(|s| !matches!(s, DevState::NotApplicable(_)));
+        let pending = states
+            .values()
+            .any(|s| matches!(s, DevState::Pending(_) | DevState::Blocked(..)));
+        let open_or_stuck = states.values().any(|s| {
+            matches!(
+                s,
+                DevState::Pending(_) | DevState::Blocked(..) | DevState::Unanswerable(_)
+            )
+        });
+        let applicable = states
+            .values()
+            .any(|s| !matches!(s, DevState::NotApplicable(_)));
         let standing = if found.is_some() {
             Standing::Found
         } else if states.values().any(|s| *s == DevState::Found) {
@@ -409,13 +569,35 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
             }
             if analysis {
                 if let Some(a) = ctx.lib.analyses.get(&anchor) {
-                    let none: Vec<&str> = a.needs.iter().filter(|t| !ctx.devices.iter().any(|d| d.unreachable.is_none() && ctx.lib.playbook(&d.platform).is_some_and(|pb| pb.commands.iter().any(|c| c.tables.iter().any(|m| &&m.name == t) && command_gate(ctx, d, c).is_none())))).map(String::as_str).collect();
+                    let none: Vec<&str> = a
+                        .needs
+                        .iter()
+                        .filter(|t| {
+                            !ctx.devices.iter().any(|d| {
+                                d.unreachable.is_none()
+                                    && ctx.lib.playbook(&d.platform).is_some_and(|pb| {
+                                        pb.commands.iter().any(|c| {
+                                            c.tables.iter().any(|m| &&m.name == t)
+                                                && command_gate(ctx, d, c).is_none()
+                                        })
+                                    })
+                            })
+                        })
+                        .map(String::as_str)
+                        .collect();
                     if !none.is_empty() {
                         whys = vec![format!("no device here reports {}", none.join(" or "))];
                     }
                 }
             }
-            note = format!("Cannot be checked here: {}.", if whys.is_empty() { "no device applies".into() } else { whys.join("; ") });
+            note = format!(
+                "Cannot be checked here: {}.",
+                if whys.is_empty() {
+                    "no device applies".into()
+                } else {
+                    whys.join("; ")
+                }
+            );
             Standing::Unanswerable
         } else if analysis {
             if !open_or_stuck && ctx.report.passed.iter().any(|p| p.check == anchor) {
@@ -432,8 +614,19 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
         } else {
             Standing::NotChecked
         };
-        let left: Vec<HypothesisGap> = if matches!(standing, Standing::Open | Standing::NotChecked | Standing::Unanswerable) {
-            states.iter().filter_map(|(d, s)| gap_why(s).map(|why| HypothesisGap { device: d.clone(), why })).collect()
+        let left: Vec<HypothesisGap> = if matches!(
+            standing,
+            Standing::Open | Standing::NotChecked | Standing::Unanswerable
+        ) {
+            states
+                .iter()
+                .filter_map(|(d, s)| {
+                    gap_why(s).map(|why| HypothesisGap {
+                        device: d.clone(),
+                        why,
+                    })
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -441,15 +634,32 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
             Some(c) => c.title.clone(),
             None => check_title(ctx.lib, &anchor).unwrap_or_else(|| h.cause.clone()),
         };
-        let uncertain = found.is_some_and(|c| c.severity >= Severity::Warning && c.confidence < CONFIDENT);
+        let uncertain =
+            found.is_some_and(|c| c.severity >= Severity::Warning && c.confidence < CONFIDENT);
         let mut explains: Vec<(String, BTreeSet<String>)> = Vec::new();
         if let (Some(c), Some(spec)) = (found.filter(|_| uncertain), spec) {
             if let Some(a) = c.findings.first().and_then(|id| ctx.report.finding(id)) {
-                let reached: BTreeSet<String> = ctx.devices.iter().filter(|d| d.unreachable.is_none()).map(|d| d.name.clone()).collect();
+                let reached: BTreeSet<String> = ctx
+                    .devices
+                    .iter()
+                    .filter(|d| d.unreachable.is_none())
+                    .map(|d| d.name.clone())
+                    .collect();
                 for e in &spec.explains {
                     let devices: BTreeSet<String> = match e.join.get("device") {
                         Some(field) if field == "device" => [a.device.clone()].into(),
-                        Some(field) => a.fields.get(field).filter(|v| !v.is_empty()).map(|v| ctx.devices.iter().filter(|d| d.name.eq_ignore_ascii_case(v)).map(|d| d.name.clone()).collect()).unwrap_or_default(),
+                        Some(field) => a
+                            .fields
+                            .get(field)
+                            .filter(|v| !v.is_empty())
+                            .map(|v| {
+                                ctx.devices
+                                    .iter()
+                                    .filter(|d| d.name.eq_ignore_ascii_case(v))
+                                    .map(|d| d.name.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                         None => reached.clone(),
                     };
                     match explains.iter_mut().find(|(c, _)| *c == e.check) {
@@ -493,7 +703,18 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
 
 /// What the report says of each hypothesis.
 pub fn hypotheses(ctx: &Ctx<'_>) -> Vec<Hypothesis> {
-    views(ctx).into_iter().map(|v| Hypothesis { status: v.status(), cause: v.cause, title: v.title, why: v.why, found: v.found, left: v.left, note: v.note }).collect()
+    views(ctx)
+        .into_iter()
+        .map(|v| Hypothesis {
+            status: v.status(),
+            cause: v.cause,
+            title: v.title,
+            why: v.why,
+            found: v.found,
+            left: v.left,
+            note: v.note,
+        })
+        .collect()
 }
 
 fn token_char(c: char) -> bool {
@@ -502,7 +723,10 @@ fn token_char(c: char) -> bool {
 
 /// The words of a complaint, as device names are matched against them.
 fn tokens(text: &str) -> Vec<String> {
-    text.split(|c: char| !token_char(c)).map(|t| t.trim_end_matches(['.', '-']).to_ascii_lowercase()).filter(|t| !t.is_empty()).collect()
+    text.split(|c: char| !token_char(c))
+        .map(|t| t.trim_end_matches(['.', '-']).to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 fn ipv4(s: &str) -> Option<u32> {
@@ -530,10 +754,22 @@ fn addresses(text: &str) -> Vec<u32> {
 
 /// Whether a device has an interface in a subnet that holds this address.
 fn holds(report: &Report, device: &str, addr: u32) -> bool {
-    let Some(rows) = report.tables.get(device).and_then(|t| t.get("ip_interfaces")) else { return false };
+    let Some(rows) = report
+        .tables
+        .get(device)
+        .and_then(|t| t.get("ip_interfaces"))
+    else {
+        return false;
+    };
     rows.iter().any(|r| {
-        let ips: Vec<&str> = r.get("ip").map(|v| v.split(',').map(str::trim).collect()).unwrap_or_default();
-        let lens: Vec<&str> = r.get("prefix_length").map(|v| v.split(',').map(str::trim).collect()).unwrap_or_default();
+        let ips: Vec<&str> = r
+            .get("ip")
+            .map(|v| v.split(',').map(str::trim).collect())
+            .unwrap_or_default();
+        let lens: Vec<&str> = r
+            .get("prefix_length")
+            .map(|v| v.split(',').map(str::trim).collect())
+            .unwrap_or_default();
         ips.iter().enumerate().any(|(i, ip)| {
             let (a, n) = match ip.split_once('/') {
                 Some((a, n)) => (a, n.parse::<u32>().ok()),
@@ -561,7 +797,12 @@ pub fn ring(ctx: &Ctx<'_>) -> BTreeSet<String> {
             seeds.insert(d.name.clone());
         }
     }
-    seeds.extend(ctx.chain.iter().filter(|c| names.contains(c.as_str())).cloned());
+    seeds.extend(
+        ctx.chain
+            .iter()
+            .filter(|c| names.contains(c.as_str()))
+            .cloned(),
+    );
     let mut ring = seeds.clone();
     for l in ctx.links {
         if seeds.contains(&l.a) && names.contains(l.b.as_str()) {
@@ -608,7 +849,11 @@ impl Probe {
     /// The devices it asks; for a probe every device of which is over its
     /// budget, those devices.
     pub fn devices(&self) -> Vec<String> {
-        if self.lines.is_empty() { self.blocked.keys().cloned().collect() } else { self.lines.keys().cloned().collect() }
+        if self.lines.is_empty() {
+            self.blocked.keys().cloned().collect()
+        } else {
+            self.lines.keys().cloned().collect()
+        }
     }
 
     fn asked(&self) -> &BTreeMap<String, Lines> {
@@ -621,28 +866,53 @@ impl Probe {
 
     /// `DEVICE: line`, each line once per device.
     pub fn commands(&self) -> Vec<String> {
-        self.asked().iter().flat_map(|(d, l)| distinct(l).into_iter().map(move |x| format!("{d}: {x}"))).collect()
+        self.asked()
+            .iter()
+            .flat_map(|(d, l)| distinct(l).into_iter().map(move |x| format!("{d}: {x}")))
+            .collect()
     }
 
     /// Per device, the command ids it is asked.
     pub fn ids(&self) -> BTreeMap<String, BTreeSet<String>> {
-        self.lines.iter().map(|(d, l)| (d.clone(), l.iter().map(|(id, _)| id.clone()).collect())).collect()
+        self.lines
+            .iter()
+            .map(|(d, l)| (d.clone(), l.iter().map(|(id, _)| id.clone()).collect()))
+            .collect()
     }
 
     /// The same check on these of its devices alone.
     pub fn only(&self, devices: &BTreeSet<String>) -> Probe {
-        let lines: BTreeMap<String, Lines> = self.lines.iter().filter(|(d, _)| devices.contains(*d)).map(|(d, l)| (d.clone(), l.clone())).collect();
-        Probe { cost: cost(&lines), lines, blocked: BTreeMap::new(), ..self.clone() }
+        let lines: BTreeMap<String, Lines> = self
+            .lines
+            .iter()
+            .filter(|(d, _)| devices.contains(*d))
+            .map(|(d, l)| (d.clone(), l.clone()))
+            .collect();
+        Probe {
+            cost: cost(&lines),
+            lines,
+            blocked: BTreeMap::new(),
+            ..self.clone()
+        }
     }
 
     fn min_rank(&self) -> usize {
-        self.bearings.iter().map(|b| b.rank).min().unwrap_or(usize::MAX)
+        self.bearings
+            .iter()
+            .map(|b| b.rank)
+            .min()
+            .unwrap_or(usize::MAX)
     }
 
     /// `title: N on M device(s)`.
     pub fn brief(&self) -> String {
         let n = self.devices().len();
-        format!("{}: {} on {n} device{}", self.title, self.cost, if n == 1 { "" } else { "s" })
+        format!(
+            "{}: {} on {n} device{}",
+            self.title,
+            self.cost,
+            if n == 1 { "" } else { "s" }
+        )
     }
 }
 
@@ -669,7 +939,13 @@ fn subset(want: &Lines, have: &Lines) -> bool {
 
 /// What asking these lines would settle. With `blocked`, devices over
 /// their budget count as if they could be asked.
-fn bearings(views: &[View], ring: &BTreeSet<String>, check: &str, asked: &ByDevice, blocked: bool) -> Vec<Bearing> {
+fn bearings(
+    views: &[View],
+    ring: &BTreeSet<String>,
+    check: &str,
+    asked: &ByDevice,
+    blocked: bool,
+) -> Vec<Bearing> {
     let waiting = |s: &DevState| -> Option<Lines> {
         match s {
             DevState::Pending(l) => Some(l.clone()),
@@ -681,8 +957,16 @@ fn bearings(views: &[View], ring: &BTreeSet<String>, check: &str, asked: &ByDevi
     for v in views {
         let weight = match v.standing {
             Standing::Open if v.analysis => {
-                let wanted: Vec<(&String, Lines)> = v.states.iter().filter_map(|(d, s)| waiting(s).map(|l| (d, l))).collect();
-                (!wanted.is_empty() && wanted.iter().all(|(d, l)| asked.get(*d).is_some_and(|have| subset(l, have)))).then_some(v.weight)
+                let wanted: Vec<(&String, Lines)> = v
+                    .states
+                    .iter()
+                    .filter_map(|(d, s)| waiting(s).map(|l| (d, l)))
+                    .collect();
+                (!wanted.is_empty()
+                    && wanted
+                        .iter()
+                        .all(|(d, l)| asked.get(*d).is_some_and(|have| subset(l, have))))
+                .then_some(v.weight)
             }
             Standing::Open => v
                 .states
@@ -693,11 +977,21 @@ fn bearings(views: &[View], ring: &BTreeSet<String>, check: &str, asked: &ByDevi
                     subset(&l, have).then_some(v.weight >> if in_ring(ring, d) { 0 } else { 1 })
                 })
                 .max(),
-            Standing::Found if v.uncertain => v.explains.iter().find(|(c, _)| c == check).filter(|(_, devs)| asked.keys().any(|d| devs.contains(d))).map(|_| v.weight >> 1),
+            Standing::Found if v.uncertain => v
+                .explains
+                .iter()
+                .find(|(c, _)| c == check)
+                .filter(|(_, devs)| asked.keys().any(|d| devs.contains(d)))
+                .map(|_| v.weight >> 1),
             _ => None,
         };
         if let Some(w) = weight.filter(|w| *w > 0) {
-            out.push(Bearing { cause: v.cause.clone(), title: v.title.clone(), rank: v.rank, weight: w });
+            out.push(Bearing {
+                cause: v.cause.clone(),
+                title: v.title.clone(),
+                rank: v.rank,
+                weight: w,
+            });
         }
     }
     out
@@ -748,7 +1042,16 @@ pub fn plan(ctx: &Ctx<'_>) -> Plan {
             // The ring's devices while one of them can be asked, then the
             // rest while one of them can; with every device over its
             // budget, the ring's, to be named as the next check.
-            let any = |inner: bool, blocked: bool| v.states.iter().any(|(d, s)| ring.contains(d) == inner && if blocked { matches!(s, DevState::Blocked(..)) } else { matches!(s, DevState::Pending(_)) });
+            let any = |inner: bool, blocked: bool| {
+                v.states.iter().any(|(d, s)| {
+                    ring.contains(d) == inner
+                        && if blocked {
+                            matches!(s, DevState::Blocked(..))
+                        } else {
+                            matches!(s, DevState::Pending(_))
+                        }
+                })
+            };
             let inner = any(true, false) || (!any(false, false) && any(true, true));
             split(v.states.iter().filter(|(d, _)| ring.contains(*d) == inner))
         };
@@ -756,7 +1059,11 @@ pub fn plan(ctx: &Ctx<'_>) -> Plan {
     }
     for v in views.iter().filter(|v| v.uncertain) {
         for (check, devices) in &v.explains {
-            let states: Vec<(String, DevState)> = devices.iter().filter_map(|d| ctx.device(d)).map(|d| (d.name.clone(), check_state(ctx, check, d, &[]))).collect();
+            let states: Vec<(String, DevState)> = devices
+                .iter()
+                .filter_map(|d| ctx.device(d))
+                .map(|d| (d.name.clone(), check_state(ctx, check, d, &[])))
+                .collect();
             let (ask, over) = split(states.iter().map(|(d, s)| (d, s)));
             raw.push((check.clone(), ask, over));
         }
@@ -767,14 +1074,31 @@ pub fn plan(ctx: &Ctx<'_>) -> Plan {
         if ask.is_empty() && over.is_empty() {
             continue;
         }
-        let key = (check.clone(), ask.keys().chain(over.keys()).cloned().collect());
+        let key = (
+            check.clone(),
+            ask.keys().chain(over.keys()).cloned().collect(),
+        );
         if !seen.insert(key) {
             continue;
         }
         let title = check_title(ctx.lib, &check).unwrap_or_else(|| check.clone());
         let fits = !ask.is_empty();
-        let b = bearings(&views, &ring, &check, if fits { &ask } else { &over }, !fits);
-        let mut p = Probe { check, title, cost: cost(if fits { &ask } else { &over }), value: b.iter().map(|x| x.weight).sum(), bearings: b, lines: ask, blocked: over };
+        let b = bearings(
+            &views,
+            &ring,
+            &check,
+            if fits { &ask } else { &over },
+            !fits,
+        );
+        let mut p = Probe {
+            check,
+            title,
+            cost: cost(if fits { &ask } else { &over }),
+            value: b.iter().map(|x| x.weight).sum(),
+            bearings: b,
+            lines: ask,
+            blocked: over,
+        };
         if p.value == 0 || p.cost == 0 {
             continue;
         }
@@ -787,7 +1111,12 @@ pub fn plan(ctx: &Ctx<'_>) -> Plan {
     }
     fitting.sort_by(better);
     blocked.sort_by(better);
-    Plan { views, ring, fitting, blocked }
+    Plan {
+        views,
+        ring,
+        fitting,
+        blocked,
+    }
 }
 
 /// The last round: every probe that fits, each device taking the probes'
@@ -822,11 +1151,21 @@ pub fn union(ctx: &Ctx<'_>, plan: &Plan) -> Option<Probe> {
     b.sort_by_key(|x| x.rank);
     let checks: Vec<String> = {
         let mut seen = BTreeSet::new();
-        plan.fitting.iter().map(|p| p.check.clone()).filter(|c| seen.insert(c.clone())).collect()
+        plan.fitting
+            .iter()
+            .map(|p| p.check.clone())
+            .filter(|c| seen.insert(c.clone()))
+            .collect()
     };
     Some(Probe {
         check: checks.join(", "),
-        title: format!("The remaining checks for: {}", b.iter().map(|x| x.title.as_str()).collect::<Vec<_>>().join("; ")),
+        title: format!(
+            "The remaining checks for: {}",
+            b.iter()
+                .map(|x| x.title.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
         cost: cost(&lines),
         value: b.iter().map(|x| x.weight).sum(),
         bearings: b,
@@ -842,8 +1181,17 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// Why this probe was asked: what it bears on, at what rank and cost, and
 /// what came next.
 pub fn why_chosen(p: &Probe, candidates: usize, rest: &[Probe]) -> String {
-    let on: Vec<String> = p.bearings.iter().map(|b| format!("{} (hypothesis {})", b.title, b.rank + 1)).collect();
-    let mut s = format!("It bears on {}, for {} on {}.", on.join("; "), plural(p.cost as usize, "command", "commands"), p.devices().join(", "));
+    let on: Vec<String> = p
+        .bearings
+        .iter()
+        .map(|b| format!("{} (hypothesis {})", b.title, b.rank + 1))
+        .collect();
+    let mut s = format!(
+        "It bears on {}, for {} on {}.",
+        on.join("; "),
+        plural(p.cost as usize, "command", "commands"),
+        p.devices().join(", ")
+    );
     if candidates > 1 {
         s.push_str(&format!(" Of {candidates} checks that could be asked, it settles the most for each command sent."));
     }
@@ -873,8 +1221,14 @@ fn standing_word(s: Standing) -> &'static str {
 pub fn outcome(before: &[View], after: &[View], bore_on: &[String]) -> String {
     let mut by: BTreeMap<u8, Vec<&str>> = BTreeMap::new();
     for v in after {
-        let was = before.iter().find(|b| b.cause == v.cause).map(|b| b.standing);
-        let moved = was.is_some_and(|w| status_of(w) != status_of(v.standing) || (w == Standing::Unanswerable) != (v.standing == Standing::Unanswerable));
+        let was = before
+            .iter()
+            .find(|b| b.cause == v.cause)
+            .map(|b| b.standing);
+        let moved = was.is_some_and(|w| {
+            status_of(w) != status_of(v.standing)
+                || (w == Standing::Unanswerable) != (v.standing == Standing::Unanswerable)
+        });
         if !bore_on.contains(&v.cause) && !moved {
             continue;
         }
@@ -889,8 +1243,16 @@ pub fn outcome(before: &[View], after: &[View], bore_on: &[String]) -> String {
     if by.is_empty() {
         return "nothing changed".into();
     }
-    let word = [Standing::Found, Standing::RuledOut, Standing::Open, Standing::Unanswerable];
-    by.into_iter().map(|(k, titles)| format!("{}: {}", standing_word(word[k as usize]), titles.join("; "))).collect::<Vec<_>>().join(". ")
+    let word = [
+        Standing::Found,
+        Standing::RuledOut,
+        Standing::Open,
+        Standing::Unanswerable,
+    ];
+    by.into_iter()
+        .map(|(k, titles)| format!("{}: {}", standing_word(word[k as usize]), titles.join("; ")))
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 fn status_of(s: Standing) -> HypothesisStatus {
@@ -909,25 +1271,60 @@ pub fn unknowns(views: &[View], confident: Option<&str>) -> Vec<Unknown> {
         let (state, why) = match v.standing {
             Standing::RuledOut => continue,
             Standing::Found if !v.uncertain => continue,
-            Standing::Found => ("found", format!("found with {}% confidence, below the {}% that settles it", (v.confidence * 100.0).round(), (CONFIDENT * 100.0).round())),
-            Standing::Open if confident.is_some() => ("not_checked", format!("not asked: {} was found with confidence first", confident.unwrap_or_default())),
+            Standing::Found => (
+                "found",
+                format!(
+                    "found with {}% confidence, below the {}% that settles it",
+                    (v.confidence * 100.0).round(),
+                    (CONFIDENT * 100.0).round()
+                ),
+            ),
+            Standing::Open if confident.is_some() => (
+                "not_checked",
+                format!(
+                    "not asked: {} was found with confidence first",
+                    confident.unwrap_or_default()
+                ),
+            ),
             Standing::Open | Standing::NotChecked => {
                 // Each reason once, with a few of its devices: a large
                 // scope leaves the same reason on many.
-                let mut whys: Vec<String> = crate::report::by_reason(&v.left).into_iter().map(|(why, devices)| format!("{}: {why}", crate::report::few(&devices, 3))).collect();
+                let mut whys: Vec<String> = crate::report::by_reason(&v.left)
+                    .into_iter()
+                    .map(|(why, devices)| format!("{}: {why}", crate::report::few(&devices, 3)))
+                    .collect();
                 if whys.is_empty() && !v.note.is_empty() {
                     whys.push(v.note.trim_end_matches('.').to_string());
                 }
                 ("not_checked", whys.join("; "))
             }
-            Standing::Unanswerable => ("cannot_be_checked", v.note.trim_end_matches('.').to_string()),
+            Standing::Unanswerable => (
+                "cannot_be_checked",
+                v.note.trim_end_matches('.').to_string(),
+            ),
         };
         let devices = if v.standing == Standing::Open && confident.is_some() {
-            v.left.iter().map(|g| HypothesisGap { device: g.device.clone(), why: if g.why.starts_with("not asked yet") { why.clone() } else { g.why.clone() } }).collect()
+            v.left
+                .iter()
+                .map(|g| HypothesisGap {
+                    device: g.device.clone(),
+                    why: if g.why.starts_with("not asked yet") {
+                        why.clone()
+                    } else {
+                        g.why.clone()
+                    },
+                })
+                .collect()
         } else {
             v.left.clone()
         };
-        out.push(Unknown { cause: v.cause.clone(), title: v.title.clone(), state: state.into(), why, devices });
+        out.push(Unknown {
+            cause: v.cause.clone(),
+            title: v.title.clone(),
+            state: state.into(),
+            why,
+            devices,
+        });
     }
     out
 }
@@ -942,7 +1339,11 @@ pub fn next_check(p: &Probe, blocked: Option<String>) -> NextCheck {
         devices: p.devices(),
         commands: p.commands(),
         cost: p.cost as usize,
-        why: format!("It would settle or support {} for {}.", settles.join("; "), plural(p.cost as usize, "command", "commands")),
+        why: format!(
+            "It would settle or support {} for {}.",
+            settles.join("; "),
+            plural(p.cost as usize, "command", "commands")
+        ),
         settles,
         blocked,
     }
@@ -953,13 +1354,33 @@ pub fn next_check(p: &Probe, blocked: Option<String>) -> NextCheck {
 pub fn best_next(plan: &Plan, over: &str) -> Option<NextCheck> {
     match plan.fitting.first() {
         Some(p) => Some(next_check(p, None)),
-        None => plan.blocked.first().map(|p| next_check(p, Some(over.to_string()))),
+        None => plan
+            .blocked
+            .first()
+            .map(|p| next_check(p, Some(over.to_string()))),
     }
 }
 
 /// A round as the report keeps it.
-pub fn round(n: usize, p: &Probe, why: String, alternatives: Vec<String>, outcome: String) -> Round {
-    Round { n, check: p.check.clone(), title: p.title.clone(), devices: p.devices(), commands: p.commands(), cost: p.cost as usize, bears_on: p.bearings.iter().map(|b| b.cause.clone()).collect(), why, alternatives, outcome }
+pub fn round(
+    n: usize,
+    p: &Probe,
+    why: String,
+    alternatives: Vec<String>,
+    outcome: String,
+) -> Round {
+    Round {
+        n,
+        check: p.check.clone(),
+        title: p.title.clone(),
+        devices: p.devices(),
+        commands: p.commands(),
+        cost: p.cost as usize,
+        bears_on: p.bearings.iter().map(|b| b.cause.clone()).collect(),
+        why,
+        alternatives,
+        outcome,
+    }
 }
 
 /// The hypotheses after the quick checks, as one paragraph: each one's
@@ -974,9 +1395,20 @@ pub fn standing_sentence(plan: &Plan) -> String {
             Standing::RuledOut => "ruled out".into(),
             Standing::Open => "open".into(),
             Standing::NotChecked => "not checked".into(),
-            Standing::Unanswerable => format!("cannot be checked here ({})", v.note.trim_start_matches("Cannot be checked here: ").trim_end_matches('.')),
+            Standing::Unanswerable => format!(
+                "cannot be checked here ({})",
+                v.note
+                    .trim_start_matches("Cannot be checked here: ")
+                    .trim_end_matches('.')
+            ),
         };
-        let best = plan.fitting.iter().chain(plan.blocked.iter()).find(|p| p.bearings.iter().any(|b| b.cause == v.cause)).map(|p| format!("; best check: {}", p.brief())).unwrap_or_default();
+        let best = plan
+            .fitting
+            .iter()
+            .chain(plan.blocked.iter())
+            .find(|p| p.bearings.iter().any(|b| b.cause == v.cause))
+            .map(|p| format!("; best check: {}", p.brief()))
+            .unwrap_or_default();
         parts.push(format!("{}. {}: {state}{best}", v.rank + 1, v.title));
     }
     let mut s = parts.join(". ");
@@ -984,7 +1416,10 @@ pub fn standing_sentence(plan: &Plan) -> String {
         s.push('.');
     }
     if !plan.ring.is_empty() {
-        s.push_str(&format!(" Asked first: {}, which the complaint names or are next to what it names.", plan.ring.iter().cloned().collect::<Vec<_>>().join(", ")));
+        s.push_str(&format!(
+            " Asked first: {}, which the complaint names or are next to what it names.",
+            plan.ring.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     s
 }
@@ -992,7 +1427,10 @@ pub fn standing_sentence(plan: &Plan) -> String {
 /// The validation the library applies to a class list.
 pub fn valid_classes(on: &[String]) -> Result<(), String> {
     match on.iter().find(|c| !CLASSES.contains(&c.as_str())) {
-        Some(c) => Err(format!("{c} is not a device class; they are {}", CLASSES.join(", "))),
+        Some(c) => Err(format!(
+            "{c} is not a device class; they are {}",
+            CLASSES.join(", ")
+        )),
         None => Ok(()),
     }
 }
@@ -1005,9 +1443,25 @@ mod tests {
         Probe {
             check: check.into(),
             title: check.into(),
-            lines: devices.iter().map(|d| (d.to_string(), vec![(check.to_string(), format!("show {check}"))])).collect(),
+            lines: devices
+                .iter()
+                .map(|d| {
+                    (
+                        d.to_string(),
+                        vec![(check.to_string(), format!("show {check}"))],
+                    )
+                })
+                .collect(),
             blocked: BTreeMap::new(),
-            bearings: bearings.iter().map(|(rank, w)| Bearing { cause: format!("h{rank}"), title: format!("h{rank}"), rank: *rank, weight: *w }).collect(),
+            bearings: bearings
+                .iter()
+                .map(|(rank, w)| Bearing {
+                    cause: format!("h{rank}"),
+                    title: format!("h{rank}"),
+                    rank: *rank,
+                    weight: *w,
+                })
+                .collect(),
             value: bearings.iter().map(|(_, w)| w).sum(),
             cost,
         }
@@ -1023,25 +1477,77 @@ mod tests {
     #[test]
     fn the_most_worth_per_command_is_asked_first() {
         let w = W / 4;
-        assert_eq!(first(vec![probe("a", &["X"], 3, &[(0, 3 * w - 1)]), probe("b", &["X"], 1, &[(1, w)])]), "b");
-        assert_eq!(first(vec![probe("a", &["X"], 3, &[(0, 3 * w + 1)]), probe("b", &["X"], 1, &[(1, w)])]), "a");
+        assert_eq!(
+            first(vec![
+                probe("a", &["X"], 3, &[(0, 3 * w - 1)]),
+                probe("b", &["X"], 1, &[(1, w)])
+            ]),
+            "b"
+        );
+        assert_eq!(
+            first(vec![
+                probe("a", &["X"], 3, &[(0, 3 * w + 1)]),
+                probe("b", &["X"], 1, &[(1, w)])
+            ]),
+            "a"
+        );
         // Equal worth per command goes to the tie-breaks.
-        assert_eq!(first(vec![probe("a", &["X"], 3, &[(1, 3 * w)]), probe("b", &["X"], 1, &[(1, w)])]), "b", "the cheaper, at equal worth and rank");
+        assert_eq!(
+            first(vec![
+                probe("a", &["X"], 3, &[(1, 3 * w)]),
+                probe("b", &["X"], 1, &[(1, w)])
+            ]),
+            "b",
+            "the cheaper, at equal worth and rank"
+        );
     }
 
     #[test]
     fn ties_break_in_order() {
         // More hypotheses settled.
-        assert_eq!(first(vec![probe("a", &["X"], 2, &[(0, 2)]), probe("b", &["X"], 2, &[(1, 1), (2, 1)])]), "b");
+        assert_eq!(
+            first(vec![
+                probe("a", &["X"], 2, &[(0, 2)]),
+                probe("b", &["X"], 2, &[(1, 1), (2, 1)])
+            ]),
+            "b"
+        );
         // The higher-ranked hypothesis.
-        assert_eq!(first(vec![probe("a", &["X"], 1, &[(2, 4)]), probe("b", &["X"], 1, &[(1, 4)])]), "b");
+        assert_eq!(
+            first(vec![
+                probe("a", &["X"], 1, &[(2, 4)]),
+                probe("b", &["X"], 1, &[(1, 4)])
+            ]),
+            "b"
+        );
         // The cheaper.
-        assert_eq!(first(vec![probe("a", &["X"], 2, &[(1, 8)]), probe("b", &["X"], 1, &[(1, 4)])]), "b");
+        assert_eq!(
+            first(vec![
+                probe("a", &["X"], 2, &[(1, 8)]),
+                probe("b", &["X"], 1, &[(1, 4)])
+            ]),
+            "b"
+        );
         // Fewer devices.
-        assert_eq!(first(vec![probe("a", &["X", "Y"], 2, &[(1, 8)]), probe("b", &["Z"], 2, &[(1, 8)])]), "b");
+        assert_eq!(
+            first(vec![
+                probe("a", &["X", "Y"], 2, &[(1, 8)]),
+                probe("b", &["Z"], 2, &[(1, 8)])
+            ]),
+            "b"
+        );
         // The check's id, then the devices.
-        assert_eq!(first(vec![probe("b", &["X"], 1, &[(1, 8)]), probe("a", &["Y"], 1, &[(1, 8)])]), "a");
-        let mut v = [probe("a", &["Y"], 1, &[(1, 8)]), probe("a", &["X"], 1, &[(1, 8)])];
+        assert_eq!(
+            first(vec![
+                probe("b", &["X"], 1, &[(1, 8)]),
+                probe("a", &["Y"], 1, &[(1, 8)])
+            ]),
+            "a"
+        );
+        let mut v = [
+            probe("a", &["Y"], 1, &[(1, 8)]),
+            probe("a", &["X"], 1, &[(1, 8)]),
+        ];
         v.sort_by(better);
         assert_eq!(v[0].devices(), ["X"]);
     }
@@ -1074,10 +1580,20 @@ mod tests {
         let mut blocked = [worse, over];
         blocked.sort_by(better);
         assert_eq!(blocked[0].check, "over");
-        assert_eq!(blocked[0].devices(), ["X"], "a blocked probe still names its devices");
+        assert_eq!(
+            blocked[0].devices(),
+            ["X"],
+            "a blocked probe still names its devices"
+        );
         assert!(blocked[0].ids().is_empty(), "and asks none of them");
-        let next = next_check(&blocked[0], Some("over this run's budget of 3 commands per device".into()));
-        assert_eq!((next.check.as_str(), next.cost, next.commands.as_slice()), ("over", 1, ["X: show over".to_string()].as_slice()));
+        let next = next_check(
+            &blocked[0],
+            Some("over this run's budget of 3 commands per device".into()),
+        );
+        assert_eq!(
+            (next.check.as_str(), next.cost, next.commands.as_slice()),
+            ("over", 1, ["X: show over".to_string()].as_slice())
+        );
     }
 
     /// Every rank's weight, and its half and quarter, are whole numbers.
@@ -1095,8 +1611,19 @@ mod tests {
     /// devices it holds for and how many more; every device is still kept.
     #[test]
     fn what_is_unknown_gives_each_reason_once() {
-        let mut left: Vec<HypothesisGap> = (1..=200).map(|i| HypothesisGap { device: format!("SW{i}"), why: "not asked yet: `show interfaces trunk`".into() }).collect();
-        left.insert(1, HypothesisGap { device: "CORE".into(), why: "not reached".into() });
+        let mut left: Vec<HypothesisGap> = (1..=200)
+            .map(|i| HypothesisGap {
+                device: format!("SW{i}"),
+                why: "not asked yet: `show interfaces trunk`".into(),
+            })
+            .collect();
+        left.insert(
+            1,
+            HypothesisGap {
+                device: "CORE".into(),
+                why: "not reached".into(),
+            },
+        );
         let v = View {
             cause: "trunk_vlan_pruned".into(),
             title: "VLAN pruned from a trunk".into(),
@@ -1116,7 +1643,10 @@ mod tests {
             explains: Vec::new(),
         };
         let u = unknowns(&[v], None);
-        assert_eq!(u[0].why, "SW1, SW2, SW3 and 197 more: not asked yet: `show interfaces trunk`; CORE: not reached");
+        assert_eq!(
+            u[0].why,
+            "SW1, SW2, SW3 and 197 more: not asked yet: `show interfaces trunk`; CORE: not reached"
+        );
         assert_eq!(u[0].devices.len(), 201);
     }
 
@@ -1124,7 +1654,13 @@ mod tests {
     fn a_name_is_matched_as_a_whole_word_and_an_address_by_its_network() {
         assert!(tokens("Users behind ACC-2 cannot print.").contains(&"acc-2".to_string()));
         assert!(!tokens("Users behind ACC-21 cannot print").contains(&"acc-2".to_string()));
-        assert_eq!(addresses("from 10.1.2.3 to 192.0.2.77/24."), vec![u32::from(std::net::Ipv4Addr::new(10, 1, 2, 3)), u32::from(std::net::Ipv4Addr::new(192, 0, 2, 0))]);
+        assert_eq!(
+            addresses("from 10.1.2.3 to 192.0.2.77/24."),
+            vec![
+                u32::from(std::net::Ipv4Addr::new(10, 1, 2, 3)),
+                u32::from(std::net::Ipv4Addr::new(192, 0, 2, 0))
+            ]
+        );
         assert!(valid_classes(&["switch".into(), "wireless_controller".into()]).is_ok());
         assert!(valid_classes(&["toaster".into()]).is_err());
     }

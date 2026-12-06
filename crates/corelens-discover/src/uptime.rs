@@ -32,7 +32,9 @@ pub fn parse_uptime(version: &str) -> Option<u64> {
     let mut any = false;
     for part in text.split(',') {
         let mut words = part.split_whitespace();
-        let (Some(n), Some(unit)) = (words.next(), words.next()) else { continue };
+        let (Some(n), Some(unit)) = (words.next(), words.next()) else {
+            continue;
+        };
         let Ok(n) = n.parse::<u64>() else { continue };
         // NX-OS writes the plural as `day(s)`, so the bracket has to come off
         // before the `s` does. `days` and `day` still reduce to the
@@ -61,7 +63,10 @@ mod tests {
     fn reads_the_captured_line() {
         // Captured 2026-09-16; the hostname is invented.
         let v = "LAB-CORE-SW1 uptime is 8 weeks, 2 days, 2 hours, 8 minutes\nSystem returned to ROM by reload\n";
-        assert_eq!(parse_uptime(v), Some(8 * 7 * 86_400 + 2 * 86_400 + 2 * 3_600 + 8 * 60));
+        assert_eq!(
+            parse_uptime(v),
+            Some(8 * 7 * 86_400 + 2 * 86_400 + 2 * 3_600 + 8 * 60)
+        );
     }
 
     /// The FortiOS shape, from the two devices in the lab. FortiOS
@@ -83,12 +88,18 @@ mod tests {
         let v = "Kernel uptime is 0 day(s), 0 hour(s), 23 minute(s), 42 second(s)\n";
         assert_eq!(parse_uptime(v), Some(23 * 60 + 42));
         let long = "Kernel uptime is 12 day(s), 3 hour(s), 4 minute(s), 5 second(s)\n";
-        assert_eq!(parse_uptime(long), Some(12 * 86_400 + 3 * 3_600 + 4 * 60 + 5));
+        assert_eq!(
+            parse_uptime(long),
+            Some(12 * 86_400 + 3 * 3_600 + 4 * 60 + 5)
+        );
     }
 
     #[test]
     fn reads_years_and_a_single_unit() {
-        assert_eq!(parse_uptime("R1 uptime is 1 year, 1 week, 1 minute"), Some(365 * 86_400 + 7 * 86_400 + 60));
+        assert_eq!(
+            parse_uptime("R1 uptime is 1 year, 1 week, 1 minute"),
+            Some(365 * 86_400 + 7 * 86_400 + 60)
+        );
         assert_eq!(parse_uptime("nothing here"), None);
     }
 }

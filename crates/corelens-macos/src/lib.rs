@@ -32,9 +32,13 @@ pub fn bookmark(path: &Path) -> Result<Vec<u8>, String> {
     use objc2_foundation::{NSString, NSURLBookmarkCreationOptions, NSURL};
     let path = path.to_str().ok_or("the folder's name is not valid text")?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-    url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(NSURLBookmarkCreationOptions::WithSecurityScope, None, None)
-        .map(|data| data.to_vec())
-        .map_err(|e| e.localizedDescription().to_string())
+    url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+        NSURLBookmarkCreationOptions::WithSecurityScope,
+        None,
+        None,
+    )
+    .map(|data| data.to_vec())
+    .map_err(|e| e.localizedDescription().to_string())
 }
 
 /// Resolves a bookmark and starts accessing what it names, for the rest of
@@ -47,7 +51,12 @@ pub fn reopen(bookmark: &[u8]) -> Result<Reopened, String> {
     let mut stale = Bool::NO;
     // SAFETY: `stale` is a valid, writable Bool for the length of the call.
     let url = unsafe {
-        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(&data, NSURLBookmarkResolutionOptions::WithSecurityScope, None, &mut stale)
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &data,
+            NSURLBookmarkResolutionOptions::WithSecurityScope,
+            None,
+            &mut stale,
+        )
     }
     .map_err(|e| e.localizedDescription().to_string())?;
     // SAFETY: a plain message to a URL this process holds. Access lasts until
@@ -57,7 +66,10 @@ pub fn reopen(bookmark: &[u8]) -> Result<Reopened, String> {
         return Err("macOS would not open the folder again".into());
     }
     let path = url.path().ok_or("the bookmark names no path")?.to_string();
-    Ok(Reopened { path: PathBuf::from(path), stale: stale.as_bool() })
+    Ok(Reopened {
+        path: PathBuf::from(path),
+        stale: stale.as_bool(),
+    })
 }
 
 /// Elsewhere there is no sandbox to keep folders through.
@@ -88,14 +100,19 @@ mod tests {
         let kept = bookmark(&dir).expect("bookmark");
         assert!(!kept.is_empty());
         let back = reopen(&kept).expect("reopen");
-        assert_eq!(back.path.canonicalize().unwrap(), dir.canonicalize().unwrap());
+        assert_eq!(
+            back.path.canonicalize().unwrap(),
+            dir.canonicalize().unwrap()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn elsewhere_there_is_nothing_to_keep_and_it_says_so() {
-        assert!(bookmark(Path::new("/tmp")).unwrap_err().contains("only on macOS"));
+        assert!(bookmark(Path::new("/tmp"))
+            .unwrap_err()
+            .contains("only on macOS"));
         assert!(reopen(b"x").unwrap_err().contains("only on macOS"));
     }
 }

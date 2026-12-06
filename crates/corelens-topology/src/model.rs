@@ -18,7 +18,10 @@ pub struct Row {
 
 impl Row {
     pub fn get(&self, column: &str) -> Option<&str> {
-        self.columns.get(column).map(String::as_str).filter(|s| !s.trim().is_empty())
+        self.columns
+            .get(column)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
     }
     /// A column's value split into items: a joined list (`a, b`) or a
     /// JSON array kept in `extra`.
@@ -37,7 +40,10 @@ pub fn split_list(s: &str) -> Vec<String> {
         .filter(|x| !x.is_empty())
         .flat_map(|item| {
             let words: Vec<&str> = item.split_whitespace().collect();
-            let looks_named = |w: &str| w.chars().any(|c| c.is_ascii_digit() || c == '/' || c == '.' || c == ':');
+            let looks_named = |w: &str| {
+                w.chars()
+                    .any(|c| c.is_ascii_digit() || c == '/' || c == '.' || c == ':')
+            };
             if words.len() > 1 && words.iter().all(|w| looks_named(w)) {
                 words.into_iter().map(str::to_string).collect::<Vec<_>>()
             } else {
@@ -323,10 +329,19 @@ mod tests {
     fn a_name_with_a_space_is_one_item() {
         assert_eq!(row("Ethernet 2").list("x"), vec!["Ethernet 2"]);
         assert_eq!(row("Port-channel 1").list("x"), vec!["Port-channel 1"]);
-        assert_eq!(row("Ethernet 2, Wi-Fi 3").list("x"), vec!["Ethernet 2", "Wi-Fi 3"]);
+        assert_eq!(
+            row("Ethernet 2, Wi-Fi 3").list("x"),
+            vec!["Ethernet 2", "Wi-Fi 3"]
+        );
         assert_eq!(row("Gi1/0/1 Gi1/0/2").list("x"), vec!["Gi1/0/1", "Gi1/0/2"]);
-        assert_eq!(row("192.0.2.1 192.0.2.2").list("x"), vec!["192.0.2.1", "192.0.2.2"]);
-        assert_eq!(row("ge-0/0/0.0, ge-0/0/1.0").list("x"), vec!["ge-0/0/0.0", "ge-0/0/1.0"]);
+        assert_eq!(
+            row("192.0.2.1 192.0.2.2").list("x"),
+            vec!["192.0.2.1", "192.0.2.2"]
+        );
+        assert_eq!(
+            row("ge-0/0/0.0, ge-0/0/1.0").list("x"),
+            vec!["ge-0/0/0.0", "ge-0/0/1.0"]
+        );
         assert!(row("  ").list("x").is_empty());
     }
 }

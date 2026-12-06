@@ -786,6 +786,24 @@ signatures and the `latest.json` the app's update check reads. The Linux bundle 
 the AppImage in a container with no WebKit installed are in the workflow,
 switched off.
 
+### Formatting
+
+The Rust code is kept in rustfmt's default style (`rustfmt.toml`). Run
+`cargo fmt --all` before committing; CI runs `cargo fmt --all --check` and
+fails on anything it would change. The commit that first formatted the tree
+is listed in `.git-blame-ignore-revs`, so that `git blame` shows who wrote a
+line rather than who formatted it. Point git at it once in each checkout:
+
+```sh
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
+The branch that brings a formatting commit is merged with a merge commit,
+never "Squash and merge" or "Rebase and merge": those put a different commit
+on main, and git blame silently ignores a hash in `.git-blame-ignore-revs`
+that it does not know. `scripts/fmt-at-merge.sh` redoes the formatting on
+the main of the day just before such a merge.
+
 ### Build installers
 
 ```sh

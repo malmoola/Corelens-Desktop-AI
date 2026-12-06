@@ -41,7 +41,10 @@ const PORT_COLUMN: &[(&str, &str)] = &[
 
 /// Route protocols that are the device's own: connected and local.
 fn is_connected(r: &Row) -> bool {
-    matches!(r.get("proto").map(str::to_ascii_uppercase).as_deref(), Some("C" | "L" | "CONNECTED" | "LOCAL" | "DIRECT"))
+    matches!(
+        r.get("proto").map(str::to_ascii_uppercase).as_deref(),
+        Some("C" | "L" | "CONNECTED" | "LOCAL" | "DIRECT")
+    )
 }
 
 /// A connected subnet, not the device's own address in it (`L`).
@@ -63,7 +66,9 @@ fn same_port(a: &str, b: &str) -> bool {
 /// The tables an object's dependents are read from, which its platform must be able to fill.
 fn needs(object: &Object) -> &'static [&'static str] {
     match object {
-        Object::Interface { .. } | Object::InterfaceRange { .. } | Object::Lag { .. } => &["interface"],
+        Object::Interface { .. } | Object::InterfaceRange { .. } | Object::Lag { .. } => {
+            &["interface"]
+        }
         Object::Vlan { .. } => &["vlan"],
         Object::TrunkVlan { .. } => &["trunk"],
         Object::Route { .. } => &["route"],
@@ -81,7 +86,15 @@ fn needs(object: &Object) -> &'static [&'static str] {
 /// found through.
 fn reads(object: &Object) -> &'static [&'static str] {
     match object {
-        Object::Interface { .. } | Object::InterfaceRange { .. } | Object::Lag { .. } => &["interface", "neighbor", "routing_neighbor", "route", "ip_address", "fhrp", "lag"],
+        Object::Interface { .. } | Object::InterfaceRange { .. } | Object::Lag { .. } => &[
+            "interface",
+            "neighbor",
+            "routing_neighbor",
+            "route",
+            "ip_address",
+            "fhrp",
+            "lag",
+        ],
         Object::Vlan { .. } | Object::TrunkVlan { .. } => &["vlan", "trunk"],
         Object::Route { .. } => &["route"],
         Object::RoutingProcess { .. } => &["routing_neighbor", "route"],
@@ -100,25 +113,49 @@ const FAR_END_READS: &[&str] = &["neighbor", "routing_neighbor", "interface"];
 /// What depends on each touched object in the run, or why that cannot be
 /// said. Reads only the run: no device is contacted.
 pub fn assess(run: Option<&Run>, touched: &[Touched]) -> Vec<Assessment> {
-    touched.iter().map(|t| Assessment { touched: t.clone(), impact: impact(run, t) }).collect()
+    touched
+        .iter()
+        .map(|t| Assessment {
+            touched: t.clone(),
+            impact: impact(run, t),
+        })
+        .collect()
 }
 
 fn impact(run: Option<&Run>, t: &Touched) -> Impact {
-    let Some(run) = run else { return Impact::Unknown(Unknown::NoRun) };
-    let Some(device) = run.device(&t.device) else { return Impact::Unknown(Unknown::NotInRun) };
+    let Some(run) = run else {
+        return Impact::Unknown(Unknown::NoRun);
+    };
+    let Some(device) = run.device(&t.device) else {
+        return Impact::Unknown(Unknown::NotInRun);
+    };
     if !device.os.as_deref().is_some_and(|os| MAPPED.contains(&os)) {
         return Impact::Unknown(Unknown::NotMapped);
     }
-    if let Some(table) = needs(&t.object).iter().find(|n| !device.feeds.contains(**n)) {
-        return Impact::Unknown(Unknown::NotCollected { table: table.to_string() });
+    if let Some(table) = needs(&t.object)
+        .iter()
+        .find(|n| !device.feeds.contains(**n))
+    {
+        return Impact::Unknown(Unknown::NotCollected {
+            table: table.to_string(),
+        });
     }
     // A table the walk reads that this run did not read whole, on the
     // device or at the far end of a cable on a touched port: what was
     // not read cannot be said to depend on nothing.
-    if let Some(table) = reads(&t.object).iter().find(|n| device.incomplete.contains(**n)) {
-        return Impact::Unknown(Unknown::NotCollected { table: table.to_string() });
+    if let Some(table) = reads(&t.object)
+        .iter()
+        .find(|n| device.incomplete.contains(**n))
+    {
+        return Impact::Unknown(Unknown::NotCollected {
+            table: table.to_string(),
+        });
     }
-    let mut w = Walk { run, out: Vec::new(), expected: Expected::default() };
+    let mut w = Walk {
+        run,
+        out: Vec::new(),
+        expected: Expected::default(),
+    };
     let d = device.name.as_str();
     let ports: Vec<&str> = match &t.object {
         Object::Interface { name } | Object::Lag { name } => vec![name.as_str()],
@@ -127,14 +164,25 @@ fn impact(run: Option<&Run>, t: &Touched) -> Impact {
     };
     for p in ports {
         for (fd, _) in w.far_ends(d, p) {
-            if let Some(table) = w.device(&fd).and_then(|far| FAR_END_READS.iter().find(|n| far.incomplete.contains(**n))) {
-                return Impact::Unknown(Unknown::NotCollected { table: table.to_string() });
+            if let Some(table) = w
+                .device(&fd)
+                .and_then(|far| FAR_END_READS.iter().find(|n| far.incomplete.contains(**n)))
+            {
+                return Impact::Unknown(Unknown::NotCollected {
+                    table: table.to_string(),
+                });
             }
         }
     }
     match &t.object {
         Object::Interface { name } => w.ports(&[(d.to_string(), name.clone())], t.change),
-        Object::InterfaceRange { names } => w.ports(&names.iter().map(|n| (d.to_string(), n.clone())).collect::<Vec<_>>(), t.change),
+        Object::InterfaceRange { names } => w.ports(
+            &names
+                .iter()
+                .map(|n| (d.to_string(), n.clone()))
+                .collect::<Vec<_>>(),
+            t.change,
+        ),
         Object::Lag { name } => w.ports(&[(d.to_string(), name.clone())], t.change),
         Object::Vlan { vlan } => w.vlan(d, None, *vlan),
         Object::TrunkVlan { interface, vlan } => w.vlan(d, Some(interface), *vlan),
@@ -150,8 +198,16 @@ fn impact(run: Option<&Run>, t: &Touched) -> Impact {
     dependents.sort();
     dependents.dedup();
     let me = name_key(d);
-    let reached: BTreeSet<String> = dependents.iter().filter(|x| name_key(&x.device) != me).map(|x| x.device.clone()).collect();
-    Impact::Known { dependents, expected: w.expected, reached: reached.into_iter().collect() }
+    let reached: BTreeSet<String> = dependents
+        .iter()
+        .filter(|x| name_key(&x.device) != me)
+        .map(|x| x.device.clone())
+        .collect();
+    Impact::Known {
+        dependents,
+        expected: w.expected,
+        reached: reached.into_iter().collect(),
+    }
 }
 
 struct Walk<'a> {
@@ -169,8 +225,21 @@ impl<'a> Walk<'a> {
         &self.run.devices
     }
 
-    fn depend(&mut self, row: &CitedRow, device: &str, kind: Kind, subject: String, because: Because) {
-        self.out.push(Dependent { device: device.to_string(), kind, subject, because, cite: row.cite.clone() });
+    fn depend(
+        &mut self,
+        row: &CitedRow,
+        device: &str,
+        kind: Kind,
+        subject: String,
+        because: Because,
+    ) {
+        self.out.push(Dependent {
+            device: device.to_string(),
+            kind,
+            subject,
+            because,
+            cite: row.cite.clone(),
+        });
     }
 
     fn expect_row(&mut self, device: &str, table: &str, row: &Row) {
@@ -179,7 +248,9 @@ impl<'a> Walk<'a> {
 
     /// Every row of every table that is about the port.
     fn rows_on(&self, device: &str, port: &str) -> Vec<(&'static str, &'a CitedRow)> {
-        let Some(d) = self.device(device) else { return Vec::new() };
+        let Some(d) = self.device(device) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (table, column) in PORT_COLUMN {
             for r in d.rows(table) {
@@ -193,14 +264,25 @@ impl<'a> Walk<'a> {
 
     /// The bundle's member ports, when `port` is a bundle.
     fn members(&self, device: &str, port: &str) -> Vec<String> {
-        let Some(d) = self.device(device) else { return Vec::new() };
-        d.rows("lag").iter().filter(|r| r.row.get("name").is_some_and(|n| same_port(n, port))).flat_map(|r| r.row.list("members")).collect()
+        let Some(d) = self.device(device) else {
+            return Vec::new();
+        };
+        d.rows("lag")
+            .iter()
+            .filter(|r| r.row.get("name").is_some_and(|n| same_port(n, port)))
+            .flat_map(|r| r.row.list("members"))
+            .collect()
     }
 
     /// The bundles the port is a member of.
     fn bundles_of(&self, device: &str, port: &str) -> Vec<&'a CitedRow> {
-        let Some(d) = self.device(device) else { return Vec::new() };
-        d.rows("lag").iter().filter(|r| r.row.list("members").iter().any(|m| same_port(m, port))).collect()
+        let Some(d) = self.device(device) else {
+            return Vec::new();
+        };
+        d.rows("lag")
+            .iter()
+            .filter(|r| r.row.list("members").iter().any(|m| same_port(m, port)))
+            .collect()
     }
 
     /// The far end of every cable on the port (or, for a bundle, on its
@@ -219,7 +301,10 @@ impl<'a> Walk<'a> {
         };
         for p in &ports {
             for c in &self.run.links {
-                let ends = [(&c.a_dev, &c.a_if, &c.b_dev, &c.b_if), (&c.b_dev, &c.b_if, &c.a_dev, &c.a_if)];
+                let ends = [
+                    (&c.a_dev, &c.a_if, &c.b_dev, &c.b_if),
+                    (&c.b_dev, &c.b_if, &c.a_dev, &c.a_if),
+                ];
                 for (here, here_if, there, there_if) in ends {
                     if name_key(here) == me && here_if.as_deref().is_some_and(|i| same_port(i, p)) {
                         if let Some(q) = there_if {
@@ -229,8 +314,14 @@ impl<'a> Walk<'a> {
                 }
             }
             if let Some(d) = self.device(device) {
-                for r in d.rows("neighbor").iter().filter(|r| r.row.get("local_if").is_some_and(|l| same_port(l, p))) {
-                    if let (Some(sys), Some(q)) = (r.row.get("rem_sysname"), r.row.get("rem_port_id")) {
+                for r in d
+                    .rows("neighbor")
+                    .iter()
+                    .filter(|r| r.row.get("local_if").is_some_and(|l| same_port(l, p)))
+                {
+                    if let (Some(sys), Some(q)) =
+                        (r.row.get("rem_sysname"), r.row.get("rem_port_id"))
+                    {
                         add(&mut out, sys, q);
                     }
                 }
@@ -242,16 +333,39 @@ impl<'a> Walk<'a> {
     /// The device and interface an address is configured on.
     fn owner_of(&self, ip: &str) -> Option<(String, String)> {
         let ip = ip.split('/').next().unwrap_or(ip).trim();
-        self.run.devices.iter().find_map(|d| d.rows("ip_address").iter().find(|r| r.row.get("ip").is_some_and(|v| v.split('/').next() == Some(ip))).and_then(|r| r.row.get("interface").map(|i| (d.name.clone(), i.to_string()))))
+        self.run.devices.iter().find_map(|d| {
+            d.rows("ip_address")
+                .iter()
+                .find(|r| {
+                    r.row
+                        .get("ip")
+                        .is_some_and(|v| v.split('/').next() == Some(ip))
+                })
+                .and_then(|r| {
+                    r.row
+                        .get("interface")
+                        .map(|i| (d.name.clone(), i.to_string()))
+                })
+        })
     }
 
     /// The prefixes connected on the port, as (VRF, prefix, mask).
     fn connected(&self, device: &str, port: &str) -> Vec<(String, String, String)> {
-        let Some(d) = self.device(device) else { return Vec::new() };
+        let Some(d) = self.device(device) else {
+            return Vec::new();
+        };
         d.rows("route")
             .iter()
-            .filter(|r| is_subnet(&r.row) && r.row.get("interface").is_some_and(|i| same_port(i, port)))
-            .filter_map(|r| Some((r.row.get("vrf").unwrap_or("").to_string(), r.row.get("prefix")?.to_string(), r.row.get("mask")?.to_string())))
+            .filter(|r| {
+                is_subnet(&r.row) && r.row.get("interface").is_some_and(|i| same_port(i, port))
+            })
+            .filter_map(|r| {
+                Some((
+                    r.row.get("vrf").unwrap_or("").to_string(),
+                    r.row.get("prefix")?.to_string(),
+                    r.row.get("mask")?.to_string(),
+                ))
+            })
             .collect()
     }
 
@@ -259,17 +373,39 @@ impl<'a> Walk<'a> {
     /// port, by the protocol's own interface rows; the port's device alone
     /// when none say.
     fn area_of(&self, device: &str, port: Option<&str>, proto: Option<&str>) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = [self.device(device).map(|d| d.name.clone()).unwrap_or_else(|| device.to_string())].into();
-        let Some(d) = self.device(device) else { return out };
+        let mut out: BTreeSet<String> = [self
+            .device(device)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| device.to_string())]
+        .into();
+        let Some(d) = self.device(device) else {
+            return out;
+        };
         let mine: BTreeSet<(String, String)> = d
             .rows("routing_neighbor")
             .iter()
             .filter(|r| port.is_none_or(|p| r.row.get("local_if").is_some_and(|l| same_port(l, p))))
-            .filter(|r| proto.is_none_or(|p| r.row.get("proto").is_some_and(|x| x.eq_ignore_ascii_case(p))))
-            .filter_map(|r| Some((r.row.get("proto")?.to_ascii_lowercase(), r.row.get("area_or_as")?.to_string())))
+            .filter(|r| {
+                proto.is_none_or(|p| {
+                    r.row
+                        .get("proto")
+                        .is_some_and(|x| x.eq_ignore_ascii_case(p))
+                })
+            })
+            .filter_map(|r| {
+                Some((
+                    r.row.get("proto")?.to_ascii_lowercase(),
+                    r.row.get("area_or_as")?.to_string(),
+                ))
+            })
             .collect();
         for other in self.all() {
-            if other.rows("routing_neighbor").iter().any(|r| r.row.get("proto").zip(r.row.get("area_or_as")).is_some_and(|(p, a)| mine.contains(&(p.to_ascii_lowercase(), a.to_string())))) {
+            if other.rows("routing_neighbor").iter().any(|r| {
+                r.row
+                    .get("proto")
+                    .zip(r.row.get("area_or_as"))
+                    .is_some_and(|(p, a)| mine.contains(&(p.to_ascii_lowercase(), a.to_string())))
+            }) {
                 out.insert(other.name.clone());
             }
         }
@@ -282,9 +418,18 @@ impl<'a> Walk<'a> {
             .devices
             .iter()
             .filter(|d| {
-                d.rows("stp").iter().any(|r| r.row.get("instance").and_then(vlan_of) == Some(vlan))
-                    || d.rows("vlan").iter().any(|r| r.row.get("vlan_id").and_then(vlan_of) == Some(vlan))
-                    || d.rows("trunk").iter().any(|r| r.row.get("allowed_vlans").and_then(vlan_list).is_some_and(|l| l.contains(&vlan)))
+                d.rows("stp")
+                    .iter()
+                    .any(|r| r.row.get("instance").and_then(vlan_of) == Some(vlan))
+                    || d.rows("vlan")
+                        .iter()
+                        .any(|r| r.row.get("vlan_id").and_then(vlan_of) == Some(vlan))
+                    || d.rows("trunk").iter().any(|r| {
+                        r.row
+                            .get("allowed_vlans")
+                            .and_then(vlan_list)
+                            .is_some_and(|l| l.contains(&vlan))
+                    })
             })
             .map(|d| d.name.clone())
             .collect()
@@ -294,9 +439,18 @@ impl<'a> Walk<'a> {
     fn vlan_classes(&mut self, vlans: &BTreeSet<u16>) {
         for v in vlans {
             let devices = self.vlan_devices(*v);
-            self.expected.class(Class::SpanningTree { vlan: *v, devices: devices.clone() });
-            self.expected.class(Class::MacRelearn { vlan: *v, devices: devices.clone() });
-            self.expected.class(Class::TrunkVlans { vlans: [*v].into(), devices });
+            self.expected.class(Class::SpanningTree {
+                vlan: *v,
+                devices: devices.clone(),
+            });
+            self.expected.class(Class::MacRelearn {
+                vlan: *v,
+                devices: devices.clone(),
+            });
+            self.expected.class(Class::TrunkVlans {
+                vlans: [*v].into(),
+                devices,
+            });
         }
     }
 
@@ -311,7 +465,10 @@ impl<'a> Walk<'a> {
             // one of its members moves the bundle at the far end as well.
             let bundled = !self.members(d, p).is_empty() || !self.bundles_of(d, p).is_empty();
             for (fd, fp) in self.far_ends(d, p) {
-                if let Some(cited) = self.neighbor_row(&fd, &fp, d).or_else(|| self.neighbor_row(d, p, &fd)) {
+                if let Some(cited) = self
+                    .neighbor_row(&fd, &fp, d)
+                    .or_else(|| self.neighbor_row(d, p, &fd))
+                {
                     if down {
                         self.depend(cited, &fd, Kind::Neighbor, fp.clone(), Because::CableOnPort);
                     }
@@ -322,30 +479,74 @@ impl<'a> Walk<'a> {
                 far.push((fd, fp));
             }
         }
-        let on: BTreeSet<(String, String)> = all.iter().map(|(d, p)| (name_key(d), port_key(p))).collect();
+        let on: BTreeSet<(String, String)> = all
+            .iter()
+            .map(|(d, p)| (name_key(d), port_key(p)))
+            .collect();
         let is_on = |d: &str, p: &str| on.contains(&(name_key(d), port_key(p)));
         // Adjacencies over the cable, at both ends whether or not it goes down.
         let mut adjacency_ports = all.clone();
         adjacency_ports.extend(far.iter().cloned());
         for (d, p) in &all {
-            self.expected.class(Class::Port { device: d.clone(), port: p.clone() });
+            self.expected.class(Class::Port {
+                device: d.clone(),
+                port: p.clone(),
+            });
         }
         for (d, p) in &adjacency_ports {
             for (table, r) in self.rows_on(d, p) {
                 if table == "routing_neighbor" && is_adjacency(&r.row) {
-                    let subject = format!("{} {}", r.row.get("proto").unwrap_or(""), r.row.get("neighbor_id").unwrap_or("")).trim().to_string();
+                    let subject = format!(
+                        "{} {}",
+                        r.row.get("proto").unwrap_or(""),
+                        r.row.get("neighbor_id").unwrap_or("")
+                    )
+                    .trim()
+                    .to_string();
                     self.depend(r, d, Kind::Adjacency, subject, Because::AdjacencyOnPort);
                     self.expect_row(d, table, &r.row);
                 }
             }
         }
         // An adjacency elsewhere to an address on a touched port.
-        let addresses: Vec<(String, String)> = all.iter().flat_map(|(d, p)| self.rows_on(d, p).into_iter().filter(|(t, _)| *t == "ip_address").filter_map(|(_, r)| r.row.get("ip").map(|ip| (d.clone(), ip.split('/').next().unwrap_or(ip).to_string())))).collect();
+        let addresses: Vec<(String, String)> = all
+            .iter()
+            .flat_map(|(d, p)| {
+                self.rows_on(d, p)
+                    .into_iter()
+                    .filter(|(t, _)| *t == "ip_address")
+                    .filter_map(|(_, r)| {
+                        r.row
+                            .get("ip")
+                            .map(|ip| (d.clone(), ip.split('/').next().unwrap_or(ip).to_string()))
+                    })
+            })
+            .collect();
         for other in self.all() {
-            for r in other.rows("routing_neighbor").iter().filter(|r| is_adjacency(&r.row)) {
-                if r.row.get("neighbor_ip").is_some_and(|ip| addresses.iter().any(|(d, a)| a == ip && name_key(d) != name_key(&other.name))) {
-                    let subject = format!("{} {}", r.row.get("proto").unwrap_or(""), r.row.get("neighbor_id").unwrap_or("")).trim().to_string();
-                    self.depend(r, &other.name, Kind::Adjacency, subject, Because::AdjacencyOnPort);
+            for r in other
+                .rows("routing_neighbor")
+                .iter()
+                .filter(|r| is_adjacency(&r.row))
+            {
+                if r.row.get("neighbor_ip").is_some_and(|ip| {
+                    addresses
+                        .iter()
+                        .any(|(d, a)| a == ip && name_key(d) != name_key(&other.name))
+                }) {
+                    let subject = format!(
+                        "{} {}",
+                        r.row.get("proto").unwrap_or(""),
+                        r.row.get("neighbor_id").unwrap_or("")
+                    )
+                    .trim()
+                    .to_string();
+                    self.depend(
+                        r,
+                        &other.name,
+                        Kind::Adjacency,
+                        subject,
+                        Because::AdjacencyOnPort,
+                    );
                     self.expect_row(&other.name, "routing_neighbor", &r.row);
                 }
             }
@@ -364,7 +565,17 @@ impl<'a> Walk<'a> {
                         self.expect_row(d, table, &r.row);
                     }
                     let subject = prefix_of(&r.row);
-                    self.depend(r, d, Kind::Route, subject, if other_path { Because::EcmpNarrows } else { Because::NextHopOnPort });
+                    self.depend(
+                        r,
+                        d,
+                        Kind::Route,
+                        subject,
+                        if other_path {
+                            Because::EcmpNarrows
+                        } else {
+                            Because::NextHopOnPort
+                        },
+                    );
                     continue;
                 }
                 // Every other fact about the port may move.
@@ -383,7 +594,10 @@ impl<'a> Walk<'a> {
                 // The bundle's speed and members change, and with them its
                 // spanning-tree cost on every VLAN it carries.
                 for (table, r) in self.rows_on(d, &name) {
-                    if table == "route" && !is_connected(&r.row) && self.other_path(d, &r.row, &|i| same_port(i, &name) || is_on(d, i)) {
+                    if table == "route"
+                        && !is_connected(&r.row)
+                        && self.other_path(d, &r.row, &|i| same_port(i, &name) || is_on(d, i))
+                    {
                         routed = true;
                         continue;
                     }
@@ -395,7 +609,10 @@ impl<'a> Walk<'a> {
             }
             for m in self.members(d, p) {
                 for (table, r) in self.rows_on(d, &m) {
-                    if table == "route" && !is_connected(&r.row) && self.other_path(d, &r.row, &|i| same_port(i, &m) || is_on(d, i)) {
+                    if table == "route"
+                        && !is_connected(&r.row)
+                        && self.other_path(d, &r.row, &|i| same_port(i, &m) || is_on(d, i))
+                    {
                         routed = true;
                         continue;
                     }
@@ -417,22 +634,43 @@ impl<'a> Walk<'a> {
                 let mut devices = BTreeSet::new();
                 for other in self.all() {
                     for r in other.rows("route") {
-                        if !is_connected(&r.row) && r.row.get("vrf").unwrap_or("") == vrf && r.row.get("prefix") == Some(prefix.as_str()) && r.row.get("mask") == Some(mask.as_str()) {
-                            self.out.push(Dependent { device: other.name.clone(), kind: Kind::Route, subject: prefix_of(&r.row), because: Because::ConnectedPrefixWithdrawn, cite: r.cite.clone() });
+                        if !is_connected(&r.row)
+                            && r.row.get("vrf").unwrap_or("") == vrf
+                            && r.row.get("prefix") == Some(prefix.as_str())
+                            && r.row.get("mask") == Some(mask.as_str())
+                        {
+                            self.out.push(Dependent {
+                                device: other.name.clone(),
+                                kind: Kind::Route,
+                                subject: prefix_of(&r.row),
+                                because: Because::ConnectedPrefixWithdrawn,
+                                cite: r.cite.clone(),
+                            });
                             devices.insert(other.name.clone());
                         }
                     }
                 }
                 if !devices.is_empty() {
-                    self.expected.class(Class::PrefixWithdrawn { vrf, prefix, mask, devices });
+                    self.expected.class(Class::PrefixWithdrawn {
+                        vrf,
+                        prefix,
+                        mask,
+                        devices,
+                    });
                 }
             }
         }
         if routed {
             for (d, p) in ports {
-                let vrf = self.connected(d, p).into_iter().next().map(|c| c.0).unwrap_or_default();
+                let vrf = self
+                    .connected(d, p)
+                    .into_iter()
+                    .next()
+                    .map(|c| c.0)
+                    .unwrap_or_default();
                 let devices = self.area_of(d, Some(p), None);
-                self.expected.class(Class::RoutesReconverge { vrf, devices });
+                self.expected
+                    .class(Class::RoutesReconverge { vrf, devices });
             }
         }
         self.vlan_classes(&vlans);
@@ -441,42 +679,90 @@ impl<'a> Walk<'a> {
     /// Whether the route has a path, on the device's other rows for the
     /// same prefix, through an interface `on` does not hold.
     fn other_path(&self, device: &str, route: &Row, on: &dyn Fn(&str) -> bool) -> bool {
-        let Some(dev) = self.device(device) else { return false };
+        let Some(dev) = self.device(device) else {
+            return false;
+        };
         let key = fact_key("route", route);
-        dev.rows("route").iter().any(|o| fact_key("route", &o.row) == key && o.row.get("interface").is_some_and(|i| !on(i)))
+        dev.rows("route").iter().any(|o| {
+            fact_key("route", &o.row) == key && o.row.get("interface").is_some_and(|i| !on(i))
+        })
     }
 
     /// The CDP or LLDP row on `device`'s `port` that names `other`.
     fn neighbor_row(&self, device: &str, port: &str, other: &str) -> Option<&'a CitedRow> {
         let d = self.device(device)?;
-        d.rows("neighbor").iter().find(|r| r.row.get("local_if").is_some_and(|l| same_port(l, port)) && r.row.get("rem_sysname").is_some_and(|s| name_key(s) == name_key(other)))
+        d.rows("neighbor").iter().find(|r| {
+            r.row.get("local_if").is_some_and(|l| same_port(l, port))
+                && r.row
+                    .get("rem_sysname")
+                    .is_some_and(|s| name_key(s) == name_key(other))
+        })
     }
 
     /// A VLAN taken off the device, or off one trunk.
     fn vlan(&mut self, device: &str, trunk: Option<&String>, vlan: u16) {
         let Some(d) = self.device(device) else { return };
-        let on_trunk = |r: &Row, column: &str| trunk.is_none_or(|t| r.get(column).is_some_and(|i| same_port(i, t)));
-        for r in d.rows("vlan").iter().filter(|r| trunk.is_none() && r.row.get("vlan_id").and_then(vlan_of) == Some(vlan)) {
+        let on_trunk = |r: &Row, column: &str| {
+            trunk.is_none_or(|t| r.get(column).is_some_and(|i| same_port(i, t)))
+        };
+        for r in d
+            .rows("vlan")
+            .iter()
+            .filter(|r| trunk.is_none() && r.row.get("vlan_id").and_then(vlan_of) == Some(vlan))
+        {
             self.expect_row(&d.name, "vlan", &r.row);
         }
-        for r in d.rows("stp").iter().filter(|r| r.row.get("instance").and_then(vlan_of) == Some(vlan) && (trunk.is_none() || on_trunk(&r.row, "interface"))) {
+        for r in d.rows("stp").iter().filter(|r| {
+            r.row.get("instance").and_then(vlan_of) == Some(vlan)
+                && (trunk.is_none() || on_trunk(&r.row, "interface"))
+        }) {
             self.expect_row(&d.name, "stp", &r.row);
         }
-        for r in d.rows("mac_table").iter().filter(|r| r.row.get("vlan").and_then(vlan_of) == Some(vlan) && on_trunk(&r.row, "interface")) {
+        for r in d.rows("mac_table").iter().filter(|r| {
+            r.row.get("vlan").and_then(vlan_of) == Some(vlan) && on_trunk(&r.row, "interface")
+        }) {
             self.expect_row(&d.name, "mac_table", &r.row);
         }
-        let trunks: Vec<&CitedRow> = d.rows("trunk").iter().filter(|r| on_trunk(&r.row, "interface") && r.row.get("allowed_vlans").and_then(vlan_list).is_some_and(|l| l.contains(&vlan))).collect();
+        let trunks: Vec<&CitedRow> = d
+            .rows("trunk")
+            .iter()
+            .filter(|r| {
+                on_trunk(&r.row, "interface")
+                    && r.row
+                        .get("allowed_vlans")
+                        .and_then(vlan_list)
+                        .is_some_and(|l| l.contains(&vlan))
+            })
+            .collect();
         for r in trunks {
             self.expect_row(&d.name, "trunk", &r.row);
-            let Some(port) = r.row.get("interface") else { continue };
+            let Some(port) = r.row.get("interface") else {
+                continue;
+            };
             for (fd, fp) in self.far_ends(&d.name, port) {
-                let Some(far) = self.device(&fd) else { continue };
+                let Some(far) = self.device(&fd) else {
+                    continue;
+                };
                 // A cable on a bundle's member: the trunk is the bundle.
                 let mut names = vec![fp.clone()];
-                names.extend(self.bundles_of(&fd, &fp).into_iter().filter_map(|b| b.row.get("name").map(str::to_string)));
+                names.extend(
+                    self.bundles_of(&fd, &fp)
+                        .into_iter()
+                        .filter_map(|b| b.row.get("name").map(str::to_string)),
+                );
                 for name in names {
-                    if let Some(cited) = far.rows("trunk").iter().find(|t| t.row.get("interface").is_some_and(|i| same_port(i, &name))) {
-                        self.depend(cited, &fd, Kind::TrunkPeer, name.clone(), Because::TrunkCarriesVlan);
+                    if let Some(cited) = far
+                        .rows("trunk")
+                        .iter()
+                        .find(|t| t.row.get("interface").is_some_and(|i| same_port(i, &name)))
+                    {
+                        self.depend(
+                            cited,
+                            &fd,
+                            Kind::TrunkPeer,
+                            name.clone(),
+                            Because::TrunkCarriesVlan,
+                        );
                     }
                 }
             }
@@ -500,21 +786,37 @@ impl<'a> Walk<'a> {
                 probe.columns.insert(c.into(), v.into());
             }
         }
-        self.expected.fact(device, "route", fact_key("route", &probe));
+        self.expected
+            .fact(device, "route", fact_key("route", &probe));
         let mut devices = BTreeSet::new();
         for other in self.all() {
             if name_key(&other.name) == name_key(device) {
                 continue;
             }
             for r in other.rows("route") {
-                if !is_connected(&r.row) && r.row.get("vrf").unwrap_or("") == vrf && r.row.get("prefix") == Some(prefix) && r.row.get("mask") == Some(mask) {
-                    self.out.push(Dependent { device: other.name.clone(), kind: Kind::Route, subject: prefix_of(&r.row), because: Because::PrefixLearned, cite: r.cite.clone() });
+                if !is_connected(&r.row)
+                    && r.row.get("vrf").unwrap_or("") == vrf
+                    && r.row.get("prefix") == Some(prefix)
+                    && r.row.get("mask") == Some(mask)
+                {
+                    self.out.push(Dependent {
+                        device: other.name.clone(),
+                        kind: Kind::Route,
+                        subject: prefix_of(&r.row),
+                        because: Because::PrefixLearned,
+                        cite: r.cite.clone(),
+                    });
                     devices.insert(other.name.clone());
                 }
             }
         }
         if !devices.is_empty() {
-            self.expected.class(Class::PrefixWithdrawn { vrf: vrf.into(), prefix: prefix.into(), mask: mask.into(), devices });
+            self.expected.class(Class::PrefixWithdrawn {
+                vrf: vrf.into(),
+                prefix: prefix.into(),
+                mask: mask.into(),
+                devices,
+            });
         }
     }
 
@@ -522,16 +824,52 @@ impl<'a> Walk<'a> {
     /// around it reconverges.
     fn process(&mut self, device: &str, proto: &str, change: Change) {
         let Some(d) = self.device(device) else { return };
-        let ports: Vec<String> = d.rows("routing_neighbor").iter().filter(|r| is_adjacency(&r.row) && r.row.get("proto").is_some_and(|p| p.eq_ignore_ascii_case(proto))).filter_map(|r| r.row.get("local_if").map(str::to_string)).collect();
-        for r in d.rows("routing_neighbor").iter().filter(|r| r.row.get("proto").is_some_and(|p| p.eq_ignore_ascii_case(proto))) {
+        let ports: Vec<String> = d
+            .rows("routing_neighbor")
+            .iter()
+            .filter(|r| {
+                is_adjacency(&r.row)
+                    && r.row
+                        .get("proto")
+                        .is_some_and(|p| p.eq_ignore_ascii_case(proto))
+            })
+            .filter_map(|r| r.row.get("local_if").map(str::to_string))
+            .collect();
+        for r in d.rows("routing_neighbor").iter().filter(|r| {
+            r.row
+                .get("proto")
+                .is_some_and(|p| p.eq_ignore_ascii_case(proto))
+        }) {
             self.expect_row(&d.name, "routing_neighbor", &r.row);
             if is_adjacency(&r.row) {
-                let subject = format!("{} {}", r.row.get("proto").unwrap_or(""), r.row.get("neighbor_id").unwrap_or("")).trim().to_string();
-                self.depend(r, &d.name, Kind::Adjacency, subject, Because::AdjacencyOfObject);
+                let subject = format!(
+                    "{} {}",
+                    r.row.get("proto").unwrap_or(""),
+                    r.row.get("neighbor_id").unwrap_or("")
+                )
+                .trim()
+                .to_string();
+                self.depend(
+                    r,
+                    &d.name,
+                    Kind::Adjacency,
+                    subject,
+                    Because::AdjacencyOfObject,
+                );
                 // The other end, on whichever device holds the neighbour's address.
                 if let Some((od, oif)) = r.row.get("neighbor_ip").and_then(|ip| self.owner_of(ip)) {
-                    for (_, o) in self.rows_on(&od, &oif).into_iter().filter(|(t, o)| *t == "routing_neighbor" && is_adjacency(&o.row)) {
-                        let subject = format!("{} {}", o.row.get("proto").unwrap_or(""), o.row.get("neighbor_id").unwrap_or("")).trim().to_string();
+                    for (_, o) in self
+                        .rows_on(&od, &oif)
+                        .into_iter()
+                        .filter(|(t, o)| *t == "routing_neighbor" && is_adjacency(&o.row))
+                    {
+                        let subject = format!(
+                            "{} {}",
+                            o.row.get("proto").unwrap_or(""),
+                            o.row.get("neighbor_id").unwrap_or("")
+                        )
+                        .trim()
+                        .to_string();
                         self.depend(o, &od, Kind::Adjacency, subject, Because::AdjacencyOfObject);
                         self.expect_row(&od, "routing_neighbor", &o.row);
                     }
@@ -540,7 +878,9 @@ impl<'a> Walk<'a> {
         }
         if change != Change::Changed {
             let code = route_code(proto);
-            for r in d.rows("route").iter().filter(|r| code.is_some_and(|c| r.row.get("proto").is_some_and(|p| p.starts_with(c)))) {
+            for r in d.rows("route").iter().filter(|r| {
+                code.is_some_and(|c| r.row.get("proto").is_some_and(|p| p.starts_with(c)))
+            }) {
                 self.expect_row(&d.name, "route", &r.row);
             }
             self.originated(d, proto, code);
@@ -549,7 +889,10 @@ impl<'a> Walk<'a> {
         for p in ports {
             devices.extend(self.area_of(&d.name, Some(&p), Some(proto)));
         }
-        self.expected.class(Class::RoutesReconverge { vrf: String::new(), devices });
+        self.expected.class(Class::RoutesReconverge {
+            vrf: String::new(),
+            devices,
+        });
     }
 
     /// The prefixes connected on the device's interfaces in the process
@@ -559,7 +902,12 @@ impl<'a> Walk<'a> {
         let ports: Vec<String> = d
             .rows("routing_neighbor")
             .iter()
-            .filter(|r| !is_adjacency(&r.row) && r.row.get("proto").is_some_and(|p| p.eq_ignore_ascii_case(proto)))
+            .filter(|r| {
+                !is_adjacency(&r.row)
+                    && r.row
+                        .get("proto")
+                        .is_some_and(|p| p.eq_ignore_ascii_case(proto))
+            })
             .filter_map(|r| r.row.get("local_if").map(str::to_string))
             .collect();
         let mut prefixes: BTreeSet<(String, String, String)> = BTreeSet::new();
@@ -567,9 +915,18 @@ impl<'a> Walk<'a> {
             prefixes.extend(self.connected(&d.name, p));
         }
         let me = name_key(&d.name);
-        let same = |r: &Row, (vrf, prefix, mask): &(String, String, String)| r.get("vrf").unwrap_or("") == vrf && r.get("prefix") == Some(prefix.as_str()) && r.get("mask") == Some(mask.as_str());
+        let same = |r: &Row, (vrf, prefix, mask): &(String, String, String)| {
+            r.get("vrf").unwrap_or("") == vrf
+                && r.get("prefix") == Some(prefix.as_str())
+                && r.get("mask") == Some(mask.as_str())
+        };
         for k in prefixes {
-            let elsewhere = self.all().iter().any(|o| name_key(&o.name) != me && o.rows("route").iter().any(|r| is_subnet(&r.row) && same(&r.row, &k)));
+            let elsewhere = self.all().iter().any(|o| {
+                name_key(&o.name) != me
+                    && o.rows("route")
+                        .iter()
+                        .any(|r| is_subnet(&r.row) && same(&r.row, &k))
+            });
             if elsewhere {
                 continue;
             }
@@ -581,14 +938,25 @@ impl<'a> Walk<'a> {
                         None => !is_connected(&r.row),
                     };
                     if learned {
-                        self.out.push(Dependent { device: other.name.clone(), kind: Kind::Route, subject: prefix_of(&r.row), because: Because::ProcessPrefixWithdrawn, cite: r.cite.clone() });
+                        self.out.push(Dependent {
+                            device: other.name.clone(),
+                            kind: Kind::Route,
+                            subject: prefix_of(&r.row),
+                            because: Because::ProcessPrefixWithdrawn,
+                            cite: r.cite.clone(),
+                        });
                         devices.insert(other.name.clone());
                     }
                 }
             }
             if !devices.is_empty() {
                 let (vrf, prefix, mask) = k;
-                self.expected.class(Class::PrefixWithdrawn { vrf, prefix, mask, devices });
+                self.expected.class(Class::PrefixWithdrawn {
+                    vrf,
+                    prefix,
+                    mask,
+                    devices,
+                });
             }
         }
     }
@@ -602,8 +970,16 @@ impl<'a> Walk<'a> {
     /// Every interface a binding applies list or policy `name` to.
     fn bindings(&mut self, device: &str, name: &str) {
         let Some(d) = self.device(device) else { return };
-        for r in d.rows("fw_binding").iter().filter(|r| r.row.get("policy") == Some(name)) {
-            let subject = [r.row.get("interface"), r.row.get("direction")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        for r in d
+            .rows("fw_binding")
+            .iter()
+            .filter(|r| r.row.get("policy") == Some(name))
+        {
+            let subject = [r.row.get("interface"), r.row.get("direction")]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
             self.depend(r, &d.name, Kind::Binding, subject, Because::AppliedTo);
             self.expect_row(&d.name, "fw_binding", &r.row);
         }
@@ -632,7 +1008,10 @@ impl<'a> Walk<'a> {
         let mine: Vec<&CitedRow> = d
             .rows("fhrp")
             .iter()
-            .filter(|r| interface.is_none_or(|i| r.row.get("interface").is_some_and(|x| same_port(x, i))) && group.is_none_or(|g| r.row.get("group") == Some(g.as_str())))
+            .filter(|r| {
+                interface.is_none_or(|i| r.row.get("interface").is_some_and(|x| same_port(x, i)))
+                    && group.is_none_or(|g| r.row.get("group") == Some(g.as_str()))
+            })
             .collect();
         for r in mine {
             self.expect_row(&d.name, "fhrp", &r.row);
@@ -645,20 +1024,40 @@ impl<'a> Walk<'a> {
                 }
             }
             for other in self.all() {
-                if other.rows("fhrp").iter().any(|o| o.row.get("group") == grp && vip.is_some() && o.row.get("vip") == vip) {
+                if other
+                    .rows("fhrp")
+                    .iter()
+                    .any(|o| o.row.get("group") == grp && vip.is_some() && o.row.get("vip") == vip)
+                {
                     peers.insert(other.name.clone());
                 }
             }
             peers.retain(|p| name_key(p) != name_key(&d.name));
             for peer in peers {
-                let Some(pd) = self.device(&peer) else { continue };
-                let theirs = pd.rows("fhrp").iter().find(|o| o.row.get("group") == grp && (vip.is_none() || o.row.get("vip") == vip));
+                let Some(pd) = self.device(&peer) else {
+                    continue;
+                };
+                let theirs = pd.rows("fhrp").iter().find(|o| {
+                    o.row.get("group") == grp && (vip.is_none() || o.row.get("vip") == vip)
+                });
                 match theirs {
                     Some(o) => {
-                        self.depend(o, &pd.name, Kind::FhrpPeer, grp.unwrap_or("").to_string(), Because::FhrpGroup);
+                        self.depend(
+                            o,
+                            &pd.name,
+                            Kind::FhrpPeer,
+                            grp.unwrap_or("").to_string(),
+                            Because::FhrpGroup,
+                        );
                         self.expect_row(&pd.name, "fhrp", &o.row);
                     }
-                    None => self.depend(r, &pd.name, Kind::FhrpPeer, grp.unwrap_or("").to_string(), Because::FhrpGroup),
+                    None => self.depend(
+                        r,
+                        &pd.name,
+                        Kind::FhrpPeer,
+                        grp.unwrap_or("").to_string(),
+                        Because::FhrpGroup,
+                    ),
                 }
             }
         }
@@ -667,20 +1066,44 @@ impl<'a> Walk<'a> {
     /// A VRF: its interfaces and adjacencies, and every route in it on the device.
     fn vrf(&mut self, device: &str, name: &str) {
         let Some(d) = self.device(device) else { return };
-        for r in d.rows("vrf").iter().filter(|r| r.row.get("name") == Some(name)) {
+        for r in d
+            .rows("vrf")
+            .iter()
+            .filter(|r| r.row.get("name") == Some(name))
+        {
             self.expect_row(&d.name, "vrf", &r.row);
             for i in r.row.list("interfaces") {
                 self.depend(r, &d.name, Kind::VrfMember, i, Because::InVrf);
             }
         }
         for table in ["route", "ip_address", "arp"] {
-            for r in d.rows(table).iter().filter(|r| r.row.get("vrf") == Some(name)) {
+            for r in d
+                .rows(table)
+                .iter()
+                .filter(|r| r.row.get("vrf") == Some(name))
+            {
                 self.expect_row(&d.name, table, &r.row);
             }
         }
-        for r in d.rows("routing_neighbor").iter().filter(|r| is_adjacency(&r.row) && r.row.get("vrf") == Some(name)) {
-            let subject = format!("{} {}", r.row.get("proto").unwrap_or(""), r.row.get("neighbor_id").unwrap_or("")).trim().to_string();
-            self.depend(r, &d.name, Kind::Adjacency, subject, Because::AdjacencyOfObject);
+        for r in d
+            .rows("routing_neighbor")
+            .iter()
+            .filter(|r| is_adjacency(&r.row) && r.row.get("vrf") == Some(name))
+        {
+            let subject = format!(
+                "{} {}",
+                r.row.get("proto").unwrap_or(""),
+                r.row.get("neighbor_id").unwrap_or("")
+            )
+            .trim()
+            .to_string();
+            self.depend(
+                r,
+                &d.name,
+                Kind::Adjacency,
+                subject,
+                Because::AdjacencyOfObject,
+            );
             self.expect_row(&d.name, "routing_neighbor", &r.row);
         }
     }
@@ -690,7 +1113,10 @@ impl<'a> Walk<'a> {
 /// table's `peer_ip`, or, where IOS's `show standby brief` leaves its
 /// Active and Standby columns beside the row, whichever is not `local`.
 pub(crate) fn peer_addresses(r: &Row) -> Vec<String> {
-    let mut out: Vec<String> = r.get("peer_ip").map(|p| vec![p.to_string()]).unwrap_or_default();
+    let mut out: Vec<String> = r
+        .get("peer_ip")
+        .map(|p| vec![p.to_string()])
+        .unwrap_or_default();
     for k in ["active", "standby"] {
         if let Some(v) = r.extra.get(k).and_then(|v| v.as_str()) {
             if v.parse::<std::net::IpAddr>().is_ok() && !out.iter().any(|o| o == v) {
@@ -703,7 +1129,11 @@ pub(crate) fn peer_addresses(r: &Row) -> Vec<String> {
 
 /// A route as `prefix/mask`, with its VRF when it has one.
 fn prefix_of(r: &Row) -> String {
-    let base = format!("{}/{}", r.get("prefix").unwrap_or(""), r.get("mask").unwrap_or(""));
+    let base = format!(
+        "{}/{}",
+        r.get("prefix").unwrap_or(""),
+        r.get("mask").unwrap_or("")
+    );
     match r.get("vrf") {
         Some(v) => format!("{base} (VRF {v})"),
         None => base,

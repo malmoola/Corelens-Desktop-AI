@@ -61,7 +61,11 @@ impl ApiClient {
             .user_agent("Corelens")
             .build()
             .map_err(|e| ApiError::Transport(e.to_string()))?;
-        Ok(ApiClient { host: host.to_string(), client, pin })
+        Ok(ApiClient {
+            host: host.to_string(),
+            client,
+            pin,
+        })
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -82,7 +86,6 @@ pub fn rows_from_api_json(body: &Value) -> Vec<Value> {
     }
     crate::tables::rows_from_json(body)
 }
-
 
 // ------------------------------------------------------------ one device
 
@@ -120,7 +123,9 @@ pub fn api_host_for(host: &str, port: Option<u16>) -> String {
 
 impl std::fmt::Debug for ApiLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ApiLogin").field("username", &self.username).finish_non_exhaustive()
+        f.debug_struct("ApiLogin")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
     }
 }
 
@@ -164,12 +169,15 @@ fn chain(e: &(dyn std::error::Error + 'static)) -> String {
 impl ApiRun {
     fn fail(&mut self, e: ApiError) {
         let text = e.to_string();
-        self.failure = Some(match e {
-            ApiError::Auth(_) => "auth",
-            ApiError::PinMismatch { .. } => "tls_pin",
-            _ if text.contains("certificate changed") => "tls_pin",
-            _ => "transport",
-        }.to_string());
+        self.failure = Some(
+            match e {
+                ApiError::Auth(_) => "auth",
+                ApiError::PinMismatch { .. } => "tls_pin",
+                _ if text.contains("certificate changed") => "tls_pin",
+                _ => "transport",
+            }
+            .to_string(),
+        );
         self.log.push(text);
     }
 }
@@ -184,8 +192,15 @@ pub(crate) fn transport(e: reqwest::Error, pin: &CertPin) -> ApiError {
     let e = e.without_url();
     let text = chain(&e);
     if let (Some(pos), PinPolicy::Pinned(was)) = (text.find("presented "), &pin.policy_ref()) {
-        let now = text[pos + "presented ".len()..].split([' ', ':', ')']).next().unwrap_or("").to_string();
-        return ApiError::PinMismatch { was: was.clone(), now };
+        let now = text[pos + "presented ".len()..]
+            .split([' ', ':', ')'])
+            .next()
+            .unwrap_or("")
+            .to_string();
+        return ApiError::PinMismatch {
+            was: was.clone(),
+            now,
+        };
     }
     ApiError::Transport(text)
 }
@@ -196,20 +211,41 @@ fn api_commands(catalog: &corelens_catalog::Catalog) -> Vec<&corelens_catalog::C
     // One request per endpoint — a `show` command's REST alternate
     // and the API-only entry for the same path are the same request.
     let mut seen = std::collections::BTreeSet::new();
-    catalog.commands.iter().filter(|c| c.parser == "api" && c.api.as_deref().map(|p| !p.contains('{')).unwrap_or(false)).filter(|c| seen.insert(c.api.clone().unwrap_or_default())).collect()
+    catalog
+        .commands
+        .iter()
+        .filter(|c| {
+            c.parser == "api" && c.api.as_deref().map(|p| !p.contains('{')).unwrap_or(false)
+        })
+        .filter(|c| seen.insert(c.api.clone().unwrap_or_default()))
+        .collect()
 }
 
 /// FortiOS REST, the PAN-OS XML API or AOS-CX REST on the device itself.
 /// The certificate is checked before the token or password is sent: a
 /// pinned fingerprint that does not match stops here.
-pub async fn run_device(catalog: &corelens_catalog::Catalog, host: &str, login: &ApiLogin, pin: PinPolicy) -> ApiRun {
+pub async fn run_device(
+    catalog: &corelens_catalog::Catalog,
+    host: &str,
+    login: &ApiLogin,
+    pin: PinPolicy,
+) -> ApiRun {
     run_device_for(catalog, host, login, pin, None).await
 }
 
 /// As [`run_device`], asking a PAN-OS firewall only the commands in
 /// `wanted` when it is given.
-pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, login: &ApiLogin, pin: PinPolicy, wanted: Option<&std::collections::BTreeSet<String>>) -> ApiRun {
-    let mut run = ApiRun { host: host.to_string(), ..Default::default() };
+pub async fn run_device_for(
+    catalog: &corelens_catalog::Catalog,
+    host: &str,
+    login: &ApiLogin,
+    pin: PinPolicy,
+    wanted: Option<&std::collections::BTreeSet<String>>,
+) -> ApiRun {
+    let mut run = ApiRun {
+        host: host.to_string(),
+        ..Default::default()
+    };
     let client = match ApiClient::new(host, pin, 30) {
         Ok(c) => c,
         Err(e) => {
@@ -225,7 +261,8 @@ pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, log
     let commands = api_commands(catalog);
     if commands.is_empty() {
         run.failure = Some("unsupported".into());
-        run.log.push(format!("the {} catalog names no API command", catalog.os));
+        run.log
+            .push(format!("the {} catalog names no API command", catalog.os));
         return run;
     }
     match catalog.os.as_str() {
@@ -239,17 +276,33 @@ pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, log
                     fortios::get(&client, &login.secret, &path, None).await
                 };
                 match got {
-                    Ok(o) => run.results.push(ApiResult { id: c.id.clone(), cmd: path, feeds: c.feeds.clone(), outcome: o }),
+                    Ok(o) => run.results.push(ApiResult {
+                        id: c.id.clone(),
+                        cmd: path,
+                        feeds: c.feeds.clone(),
+                        outcome: o,
+                    }),
                     // A refused token or a changed certificate stops the phase;
                     // Anything else is that endpoint's own error, and
                     // the endpoints after it are still asked.
-                    Err(e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_))) => {
+                    Err(
+                        e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_)),
+                    ) => {
                         run.fail(e);
                         break;
                     }
                     Err(e) => {
                         run.log.push(format!("{path}: {e}"));
-                        run.results.push(ApiResult { id: c.id.clone(), cmd: path, feeds: c.feeds.clone(), outcome: ApiOutcome { status: "error".into(), error: Some(e.to_string()), ..Default::default() } });
+                        run.results.push(ApiResult {
+                            id: c.id.clone(),
+                            cmd: path,
+                            feeds: c.feeds.clone(),
+                            outcome: ApiOutcome {
+                                status: "error".into(),
+                                error: Some(e.to_string()),
+                                ..Default::default()
+                            },
+                        });
                     }
                 }
             }
@@ -259,7 +312,12 @@ pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, log
                 for c in commands {
                     let path = c.api.clone().unwrap_or_default();
                     match aoscx::get(&client, &version, &path).await {
-                        Ok(o) => run.results.push(ApiResult { id: c.id.clone(), cmd: path.replace("v10.xx", &version), feeds: c.feeds.clone(), outcome: o }),
+                        Ok(o) => run.results.push(ApiResult {
+                            id: c.id.clone(),
+                            cmd: path.replace("v10.xx", &version),
+                            feeds: c.feeds.clone(),
+                            outcome: o,
+                        }),
                         Err(e) => {
                             run.fail(e);
                             break;
@@ -284,10 +342,20 @@ pub async fn run_device_for(catalog: &corelens_catalog::Catalog, host: &str, log
 /// A PAN-OS key login, or one with no username, is the key itself; a
 /// username and password are made into a key for this run (`keygen`, a
 /// POST). The key is never written down.
-async fn run_panos(client: &ApiClient, catalog: &corelens_catalog::Catalog, login: &ApiLogin, wanted: Option<&std::collections::BTreeSet<String>>, run: &mut ApiRun) {
-    let commands: Vec<&corelens_catalog::Command> = panos::api_commands(catalog).into_iter().filter(|c| wanted.is_none_or(|w| w.contains(&c.id))).collect();
+async fn run_panos(
+    client: &ApiClient,
+    catalog: &corelens_catalog::Catalog,
+    login: &ApiLogin,
+    wanted: Option<&std::collections::BTreeSet<String>>,
+    run: &mut ApiRun,
+) {
+    let commands: Vec<&corelens_catalog::Command> = panos::api_commands(catalog)
+        .into_iter()
+        .filter(|c| wanted.is_none_or(|w| w.contains(&c.id)))
+        .collect();
     if commands.is_empty() {
-        run.log.push("nothing to ask over the XML API: what it answers was read over SSH".into());
+        run.log
+            .push("nothing to ask over the XML API: what it answers was read over SSH".into());
         return;
     }
     let key = if login.kind == ApiKind::PanosKey || login.username.trim().is_empty() {
@@ -315,7 +383,12 @@ async fn run_panos(client: &ApiClient, catalog: &corelens_catalog::Catalog, logi
                         }
                     }
                 }
-                run.results.push(ApiResult { id: c.id.clone(), cmd: c.cmd.clone(), feeds: c.feeds.clone(), outcome: o });
+                run.results.push(ApiResult {
+                    id: c.id.clone(),
+                    cmd: c.cmd.clone(),
+                    feeds: c.feeds.clone(),
+                    outcome: o,
+                });
             }
             // A refused key or a changed certificate stops the phase; any
             // other error is that command's, and the ones after it are asked.
@@ -325,7 +398,16 @@ async fn run_panos(client: &ApiClient, catalog: &corelens_catalog::Catalog, logi
             }
             Err(e) => {
                 run.log.push(format!("{}: {e}", c.cmd));
-                run.results.push(ApiResult { id: c.id.clone(), cmd: c.cmd.clone(), feeds: c.feeds.clone(), outcome: ApiOutcome { status: "error".into(), error: Some(e.to_string()), ..Default::default() } });
+                run.results.push(ApiResult {
+                    id: c.id.clone(),
+                    cmd: c.cmd.clone(),
+                    feeds: c.feeds.clone(),
+                    outcome: ApiOutcome {
+                        status: "error".into(),
+                        error: Some(e.to_string()),
+                        ..Default::default()
+                    },
+                });
             }
         }
     }
@@ -334,7 +416,10 @@ async fn run_panos(client: &ApiClient, catalog: &corelens_catalog::Catalog, logi
 /// An FTD's access policy from the FMC that manages it, matched by
 /// any of `names` (the address the collection reached it on, its hostname).
 pub async fn run_fmc(fmc_host: &str, login: &ApiLogin, pin: PinPolicy, names: &[String]) -> ApiRun {
-    let mut run = ApiRun { host: fmc_host.to_string(), ..Default::default() };
+    let mut run = ApiRun {
+        host: fmc_host.to_string(),
+        ..Default::default()
+    };
     let client = match ApiClient::new(fmc_host, pin, 60) {
         Ok(c) => c,
         Err(e) => {
@@ -345,14 +430,36 @@ pub async fn run_fmc(fmc_host: &str, login: &ApiLogin, pin: PinPolicy, names: &[
     match fmc::login(&client, &login.username, &login.secret).await {
         Ok(session) => match fmc::device_policy(&client, &session, names).await {
             Ok(Some(p)) => {
-                run.log.push(format!("FMC {fmc_host}: {} matched, access policy {}", p.device, p.policy.clone().unwrap_or_else(|| "none".into())));
-                run.results.push(ApiResult { id: "fmc_access_rules".into(), cmd: "FMC access policy rules".into(), feeds: vec!["fw_policy".into()], outcome: p.rules });
-                run.results.push(ApiResult { id: "fmc_interfaces".into(), cmd: "FMC device interfaces".into(), feeds: vec!["fw_zone".into()], outcome: p.zones });
-                run.results.push(ApiResult { id: "fmc_objects".into(), cmd: "FMC network and port objects".into(), feeds: vec!["fw_object".into()], outcome: p.objects });
+                run.log.push(format!(
+                    "FMC {fmc_host}: {} matched, access policy {}",
+                    p.device,
+                    p.policy.clone().unwrap_or_else(|| "none".into())
+                ));
+                run.results.push(ApiResult {
+                    id: "fmc_access_rules".into(),
+                    cmd: "FMC access policy rules".into(),
+                    feeds: vec!["fw_policy".into()],
+                    outcome: p.rules,
+                });
+                run.results.push(ApiResult {
+                    id: "fmc_interfaces".into(),
+                    cmd: "FMC device interfaces".into(),
+                    feeds: vec!["fw_zone".into()],
+                    outcome: p.zones,
+                });
+                run.results.push(ApiResult {
+                    id: "fmc_objects".into(),
+                    cmd: "FMC network and port objects".into(),
+                    feeds: vec!["fw_object".into()],
+                    outcome: p.objects,
+                });
             }
             Ok(None) => {
                 run.failure = Some("not_found".into());
-                run.log.push(format!("FMC {fmc_host} manages no device named {}", names.join(" or ")));
+                run.log.push(format!(
+                    "FMC {fmc_host} manages no device named {}",
+                    names.join(" or ")
+                ));
             }
             Err(e) => run.fail(e),
         },
@@ -361,7 +468,6 @@ pub async fn run_fmc(fmc_host: &str, login: &ApiLogin, pin: PinPolicy, names: &[
     run.fingerprint = client.seen();
     run
 }
-
 
 // ---------------------------------------------------------- in a collection
 
@@ -377,27 +483,54 @@ pub struct FirstSight {
 /// The identity a REST certificate is pinned against, kept apart from SSH
 /// host keys by the prefix.
 pub fn pin_id(host: &str) -> (String, u16) {
-    match host.rsplit_once(':').and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p))) {
+    match host
+        .rsplit_once(':')
+        .and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)))
+    {
         Some((h, p)) if !h.contains(':') => (format!("tls:{h}"), p),
         _ => (format!("tls:{host}"), 443),
     }
 }
 
 /// Every FQDN address's addresses, one GET per object.
-async fn fqdn_addresses(client: &ApiClient, token: &str, path: &str) -> Result<ApiOutcome, ApiError> {
+async fn fqdn_addresses(
+    client: &ApiClient,
+    token: &str,
+    path: &str,
+) -> Result<ApiOutcome, ApiError> {
     let list = fortios::get(client, token, path, None).await?;
     if list.status != "ok" {
         return Ok(list);
     }
     let body: serde_json::Value = serde_json::from_str(&list.raw).unwrap_or_default();
-    let mut out = ApiOutcome { status: "ok".into(), raw: list.raw.clone(), duration_ms: list.duration_ms, ..Default::default() };
+    let mut out = ApiOutcome {
+        status: "ok".into(),
+        raw: list.raw.clone(),
+        duration_ms: list.duration_ms,
+        ..Default::default()
+    };
     for name in fortios::fqdn_names(&body) {
         // One object's error is noted; the others are still asked.
-        let one = match fortios::get(client, token, &format!("{path}?mkey={}", fortios::query_value(&name)), None).await {
+        let one = match fortios::get(
+            client,
+            token,
+            &format!("{path}?mkey={}", fortios::query_value(&name)),
+            None,
+        )
+        .await
+        {
             Ok(one) => one,
-            Err(e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_))) => return Err(e),
+            Err(e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_))) => {
+                return Err(e)
+            }
             Err(e) => {
-                out.error = Some(format!("{}{name}: {e}", out.error.as_deref().map(|x| format!("{x}; ")).unwrap_or_default()));
+                out.error = Some(format!(
+                    "{}{name}: {e}",
+                    out.error
+                        .as_deref()
+                        .map(|x| format!("{x}; "))
+                        .unwrap_or_default()
+                ));
                 continue;
             }
         };
@@ -416,7 +549,14 @@ async fn fqdn_addresses(client: &ApiClient, token: &str, path: &str) -> Result<A
 /// plan holds and SSH gave no rows for, so nothing is stored twice. `known` is what the caller's store remembers for the host's pin
 /// identity (`pin_id`); a different certificate stops the call before the
 /// login is sent. Returns a first sight for the caller to remember.
-pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_catalog::Catalog], login: &ApiLogin, fmc_host: Option<&str>, known: impl Fn(&str, u16) -> Option<String>, sink: &dyn crate::run::RunSink) -> Option<FirstSight> {
+pub async fn collect_for(
+    run: &mut crate::run::DeviceRun,
+    catalogs: &[corelens_catalog::Catalog],
+    login: &ApiLogin,
+    fmc_host: Option<&str>,
+    known: impl Fn(&str, u16) -> Option<String>,
+    sink: &dyn crate::run::RunSink,
+) -> Option<FirstSight> {
     let os = run.os.clone()?;
     let catalog = catalogs.iter().find(|c| c.os == os)?;
     // An FTD is the form of the ASA catalog the device's version text names,
@@ -447,29 +587,52 @@ pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_c
     };
     let Some(api_host) = target else {
         if is_ftd {
-            run.log.push("an FTD: its policy is read from its FMC, and no FMC was named".into());
+            run.log
+                .push("an FTD: its policy is read from its FMC, and no FMC was named".into());
         }
         return None;
     };
     let (pin_host, pin_port) = pin_id(&api_host);
     let remembered = known(&pin_host, pin_port);
-    let policy = remembered.clone().map(PinPolicy::Pinned).unwrap_or(PinPolicy::TrustOnFirstUse);
+    let policy = remembered
+        .clone()
+        .map(PinPolicy::Pinned)
+        .unwrap_or(PinPolicy::TrustOnFirstUse);
     let api = if is_ftd {
-        let name = run.prompt.trim().trim_end_matches(['#', '>', ' ']).to_string();
-        let names: Vec<String> = [run.host.clone(), name].into_iter().filter(|n| !n.is_empty()).collect();
+        let name = run
+            .prompt
+            .trim()
+            .trim_end_matches(['#', '>', ' '])
+            .to_string();
+        let names: Vec<String> = [run.host.clone(), name]
+            .into_iter()
+            .filter(|n| !n.is_empty())
+            .collect();
         run_fmc(&api_host, login, policy, &names).await
     } else if os == "panos" {
-        let answered: std::collections::BTreeSet<&str> = run.results.iter().filter(|r| !r.outcome.rows.is_empty()).map(|r| r.step.id.as_str()).collect();
+        let answered: std::collections::BTreeSet<&str> = run
+            .results
+            .iter()
+            .filter(|r| !r.outcome.rows.is_empty())
+            .map(|r| r.step.id.as_str())
+            .collect();
         let planned: Vec<String> = match &run.plan {
             Some(p) => p.steps.iter().map(|s| s.id.clone()).collect(),
-            None => panos::api_commands(catalog).iter().map(|c| c.id.clone()).collect(),
+            None => panos::api_commands(catalog)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect(),
         };
-        let wanted: std::collections::BTreeSet<String> = planned.into_iter().filter(|id| !answered.contains(id.as_str())).collect();
+        let wanted: std::collections::BTreeSet<String> = planned
+            .into_iter()
+            .filter(|id| !answered.contains(id.as_str()))
+            .collect();
         run_device_for(catalog, &api_host, login, policy, Some(&wanted)).await
     } else {
         run_device(catalog, &api_host, login, policy).await
     };
-    run.log.extend(api.log.iter().map(|l| format!("API {api_host}: {l}")));
+    run.log
+        .extend(api.log.iter().map(|l| format!("API {api_host}: {l}")));
     let mut first = None;
     match (&api.failure, &api.fingerprint, &remembered) {
         (Some(f), _, _) if f == "tls_pin" => run.log.push(format!("API {api_host}: the certificate changed; nothing was sent. If the device was replaced, forget its key in Settings and collect again.")),
@@ -494,7 +657,16 @@ pub async fn collect_for(run: &mut crate::run::DeviceRun, catalogs: &[corelens_c
             context: None,
             scope: None,
         };
-        let outcome = crate::run::CommandOutcome { status: r.outcome.status, rows: r.outcome.rows, raw: r.outcome.raw, duration_ms: r.outcome.duration_ms, error: r.outcome.error, shadow: None, engine: Some("api".into()), finished_ms: crate::run::now_ms() };
+        let outcome = crate::run::CommandOutcome {
+            status: r.outcome.status,
+            rows: r.outcome.rows,
+            raw: r.outcome.raw,
+            duration_ms: r.outcome.duration_ms,
+            error: r.outcome.error,
+            shadow: None,
+            engine: Some("api".into()),
+            finished_ms: crate::run::now_ms(),
+        };
         let sr = crate::run::StepResult { step, outcome };
         sink.event(crate::run::RunEvent::Step(&sr));
         run.results.push(sr);
@@ -521,16 +693,29 @@ mod no_secret_in_an_error {
         let port = held.local_addr().unwrap().port();
         let sent = client
             .get(format!("http://127.0.0.1:{port}/api/"))
-            .query(&[("type", "keygen"), ("user", "reader"), ("password", "not-a-real-secret-0001"), ("key", "not-a-real-key-0002")])
+            .query(&[
+                ("type", "keygen"),
+                ("user", "reader"),
+                ("password", "not-a-real-secret-0001"),
+                ("key", "not-a-real-key-0002"),
+            ])
             .send()
             .await;
         let failed = sent.expect_err("nothing listens there");
-        assert!(failed.to_string().contains("not-a-real-secret-0001"), "the error as the library words it does quote the query — which is what this guards");
+        assert!(
+            failed.to_string().contains("not-a-real-secret-0001"),
+            "the error as the library words it does quote the query — which is what this guards"
+        );
         let pin = CertPin::new(PinPolicy::TrustOnFirstUse);
         let text = match transport(failed, &pin) {
             ApiError::Transport(t) => t,
             other => panic!("not a transport error: {other:?}"),
         };
-        assert!(!text.contains("not-a-real-secret-0001") && !text.contains("not-a-real-key-0002") && !text.contains("password="), "{text}");
+        assert!(
+            !text.contains("not-a-real-secret-0001")
+                && !text.contains("not-a-real-key-0002")
+                && !text.contains("password="),
+            "{text}"
+        );
     }
 }

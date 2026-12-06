@@ -12,7 +12,14 @@ use serde_json::Value;
 /// Where host names are looked for: the application's own source, its
 /// configuration and the data it ships. Captured device output (`fixtures`)
 /// and vendored code are not the application's.
-const ROOTS: &[&str] = &["src", "src-tauri/src", "isolation", "sidecar/corelens_sidecar", "resources/diagnose", "resources/catalog"];
+const ROOTS: &[&str] = &[
+    "src",
+    "src-tauri/src",
+    "isolation",
+    "sidecar/corelens_sidecar",
+    "resources/diagnose",
+    "resources/catalog",
+];
 const SKIPPED_DIRS: &[&str] = &["fixtures", "node_modules", "target", "__pycache__", ".venv"];
 const EXTENSIONS: &[&str] = &["rs", "ts", "tsx", "js", "mjs", "py", "json", "yaml", "yml"];
 const CLASSES: &[&str] = &["fixed", "runtime", "ignore"];
@@ -20,7 +27,10 @@ const CLASSES: &[&str] = &["fixed", "runtime", "ignore"];
 const PRIVATE_SOURCE: &str = "malmoola/Corelens-Desktop-AI";
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the workspace").to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the workspace")
+        .to_path_buf()
 }
 
 fn list() -> Value {
@@ -37,15 +47,25 @@ fn read(path: &Path) -> std::io::Result<String> {
 /// A path under the workspace as the list writes it: relative, with forward
 /// slashes, however the system writes it.
 fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 fn entries<'a>(list: &'a Value, class: &str) -> &'a [Value] {
-    list[class].as_array().unwrap_or_else(|| panic!("hosts.json has no `{class}` list"))
+    list[class]
+        .as_array()
+        .unwrap_or_else(|| panic!("hosts.json has no `{class}` list"))
 }
 
 fn hosts(entry: &Value) -> Vec<String> {
-    entry["hosts"].as_array().expect("every entry has `hosts`").iter().map(|h| h.as_str().expect("a host is a string").to_string()).collect()
+    entry["hosts"]
+        .as_array()
+        .expect("every entry has `hosts`")
+        .iter()
+        .map(|h| h.as_str().expect("a host is a string").to_string())
+        .collect()
 }
 
 /// A host against one entry of the list: the name itself, `*.domain` for
@@ -64,7 +84,12 @@ fn matches(pattern: &str, host: &str) -> bool {
 /// The class and the entry that account for a host, the classes tried in
 /// order.
 fn classify<'a>(list: &'a Value, host: &str) -> Option<(&'static str, &'a Value)> {
-    CLASSES.iter().find_map(|&class| entries(list, class).iter().find(|e| hosts(e).iter().any(|p| matches(p, host))).map(|e| (class, e)))
+    CLASSES.iter().find_map(|&class| {
+        entries(list, class)
+            .iter()
+            .find(|e| hosts(e).iter().any(|p| matches(p, host)))
+            .map(|e| (class, e))
+    })
 }
 
 struct Scanner {
@@ -91,7 +116,11 @@ impl Scanner {
         let mut found = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let mut take = |raw: &str| {
-                let host = raw.trim_end_matches('.').trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+                let host = raw
+                    .trim_end_matches('.')
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_ascii_lowercase();
                 if !host.is_empty() {
                     found.push((host, n + 1));
                 }
@@ -110,7 +139,9 @@ impl Scanner {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in read.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
@@ -118,7 +149,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             if !SKIPPED_DIRS.contains(&name.as_str()) {
                 walk(&path, out);
             }
-        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e)) {
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.contains(&e))
+        {
             out.push(path);
         }
     }
@@ -131,10 +166,16 @@ fn scanned_files() -> Vec<PathBuf> {
         assert!(root.join(r).is_dir(), "{r} is gone; the scan would miss it");
         walk(&root.join(r), &mut files);
     }
-    for crate_dir in std::fs::read_dir(root.join("crates")).expect("crates/").flatten() {
+    for crate_dir in std::fs::read_dir(root.join("crates"))
+        .expect("crates/")
+        .flatten()
+    {
         walk(&crate_dir.path().join("src"), &mut files);
     }
-    for f in std::fs::read_dir(root.join("src-tauri")).expect("src-tauri/").flatten() {
+    for f in std::fs::read_dir(root.join("src-tauri"))
+        .expect("src-tauri/")
+        .flatten()
+    {
         let name = f.file_name().to_string_lossy().to_string();
         if name.starts_with("tauri.") && name.ends_with(".json") {
             files.push(f.path());
@@ -147,7 +188,14 @@ fn scanned_files() -> Vec<PathBuf> {
 /// Every host the source names, each with where it was first seen.
 fn hosts_in_source(list: &Value) -> BTreeMap<String, Vec<String>> {
     let root = root();
-    let not_for_names: Vec<String> = list["namesNotScanned"].as_array().map(|a| a.iter().map(|e| e["file"].as_str().expect("a file").replace('\\', "/")).collect()).unwrap_or_default();
+    let not_for_names: Vec<String> = list["namesNotScanned"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| e["file"].as_str().expect("a file").replace('\\', "/"))
+                .collect()
+        })
+        .unwrap_or_default();
     let scanner = Scanner::new();
     let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in scanned_files() {
@@ -164,8 +212,16 @@ fn hosts_in_source(list: &Value) -> BTreeMap<String, Vec<String>> {
 fn every_host_the_source_names_is_classed() {
     let list = list();
     let seen = hosts_in_source(&list);
-    assert!(seen.contains_key("updates.ritajit.com") && seen.contains_key("api.anthropic.com"), "the scan found too little to be scanning: {:?}", seen.keys().collect::<Vec<_>>());
-    let unclassed: Vec<String> = seen.iter().filter(|(h, _)| classify(&list, h).is_none()).map(|(h, at)| format!("{h} (at {})", at.join(", "))).collect();
+    assert!(
+        seen.contains_key("updates.ritajit.com") && seen.contains_key("api.anthropic.com"),
+        "the scan found too little to be scanning: {:?}",
+        seen.keys().collect::<Vec<_>>()
+    );
+    let unclassed: Vec<String> = seen
+        .iter()
+        .filter(|(h, _)| classify(&list, h).is_none())
+        .map(|(h, at)| format!("{h} (at {})", at.join(", ")))
+        .collect();
     assert!(
         unclassed.is_empty(),
         "hosts in the source that resources/hosts.json does not class; add each to `fixed`, `runtime` or `ignore` with what it is and when it is contacted:\n  {}",
@@ -183,16 +239,41 @@ fn a_new_hard_coded_host_is_caught() {
         "fetch(`wss://someone@collector.newvendor.com:8443/stream`)",
     ] {
         let found = scanner.scan(snippet, true);
-        assert_eq!(found, vec![("collector.newvendor.com".to_string(), 1)], "{snippet}");
+        assert_eq!(
+            found,
+            vec![("collector.newvendor.com".to_string(), 1)],
+            "{snippet}"
+        );
         assert!(classify(&list, &found[0].0).is_none(), "{snippet}");
     }
     // A host one class names, and a name that only begins or ends like it.
-    assert_eq!(classify(&list, "updates.ritajit.com").map(|(c, _)| c), Some("fixed"));
-    assert_eq!(classify(&list, "objects.githubusercontent.com").map(|(c, _)| c), Some("fixed"));
-    assert_eq!(classify(&list, "myorg-myaccount.snowflakecomputing.com").map(|(c, _)| c), Some("runtime"));
-    assert_eq!(classify(&list, "n392.meraki.com").map(|(c, _)| c), Some("runtime"));
-    for elsewhere in ["updates.ritajit.com.attacker.net", "githubusercontent.com", "snowflakecomputing.com", "evilmeraki.com", "192.0.20.1"] {
-        assert!(classify(&list, elsewhere).is_none(), "{elsewhere} was classed");
+    assert_eq!(
+        classify(&list, "updates.ritajit.com").map(|(c, _)| c),
+        Some("fixed")
+    );
+    assert_eq!(
+        classify(&list, "objects.githubusercontent.com").map(|(c, _)| c),
+        Some("fixed")
+    );
+    assert_eq!(
+        classify(&list, "myorg-myaccount.snowflakecomputing.com").map(|(c, _)| c),
+        Some("runtime")
+    );
+    assert_eq!(
+        classify(&list, "n392.meraki.com").map(|(c, _)| c),
+        Some("runtime")
+    );
+    for elsewhere in [
+        "updates.ritajit.com.attacker.net",
+        "githubusercontent.com",
+        "snowflakecomputing.com",
+        "evilmeraki.com",
+        "192.0.20.1",
+    ] {
+        assert!(
+            classify(&list, elsewhere).is_none(),
+            "{elsewhere} was classed"
+        );
     }
 }
 
@@ -214,13 +295,21 @@ fn no_entry_is_stale() {
     assert!(stale.is_empty(), "entries naming a host the source no longer mentions; remove them or say where it went:\n  {}", stale.join("\n  "));
     // A fixed host is where the list says it is.
     for entry in entries(&list, "fixed") {
-        let files = entry["files"].as_array().expect("a fixed entry names its files");
+        let files = entry["files"]
+            .as_array()
+            .expect("a fixed entry names its files");
         assert!(!files.is_empty(), "{entry}");
         for file in files {
             let file = file.as_str().unwrap();
             let text = read(&root.join(file)).unwrap_or_else(|_| panic!("{file} is gone"));
             let text = text.to_ascii_lowercase();
-            assert!(hosts(entry).iter().any(|h| text.contains(h.trim_start_matches("*."))), "{file} names none of {:?}", hosts(entry));
+            assert!(
+                hosts(entry)
+                    .iter()
+                    .any(|h| text.contains(h.trim_start_matches("*."))),
+                "{file} names none of {:?}",
+                hosts(entry)
+            );
         }
     }
     for e in list["namesNotScanned"].as_array().expect("namesNotScanned") {
@@ -234,25 +323,52 @@ fn no_entry_is_stale() {
 fn the_list_explains_itself() {
     let list = list();
     let about = list["about"].as_str().expect("about");
-    assert!(about.contains("described, not enumerated"), "the list says that hosts built at run time are described, not listed");
+    assert!(
+        about.contains("described, not enumerated"),
+        "the list says that hosts built at run time are described, not listed"
+    );
     let mut all = BTreeMap::new();
     for class in CLASSES {
         for entry in entries(&list, class) {
-            let said: &[&str] = if *class == "ignore" { &["why"] } else { &["what", "when"] };
+            let said: &[&str] = if *class == "ignore" {
+                &["why"]
+            } else {
+                &["what", "when"]
+            };
             for key in said {
-                assert!(entry[*key].as_str().is_some_and(|s| !s.trim().is_empty()), "{class} entry {entry} has no `{key}`");
+                assert!(
+                    entry[*key].as_str().is_some_and(|s| !s.trim().is_empty()),
+                    "{class} entry {entry} has no `{key}`"
+                );
             }
             let hosts = hosts(entry);
-            assert!(!hosts.is_empty() || *class == "runtime", "{class} entry {entry} names no host");
+            assert!(
+                !hosts.is_empty() || *class == "runtime",
+                "{class} entry {entry} names no host"
+            );
             for host in hosts {
-                assert_eq!(host, host.to_ascii_lowercase(), "{host}: names are compared in lower case");
-                assert!(host.matches('*').count() <= 1 && (!host.contains('*') || host.starts_with("*.") || host.ends_with(".*")), "{host}: `*.domain` or `a.b.*` only");
-                assert!(all.insert(host.clone(), *class).is_none(), "{host} is listed twice");
+                assert_eq!(
+                    host,
+                    host.to_ascii_lowercase(),
+                    "{host}: names are compared in lower case"
+                );
+                assert!(
+                    host.matches('*').count() <= 1
+                        && (!host.contains('*') || host.starts_with("*.") || host.ends_with(".*")),
+                    "{host}: `*.domain` or `a.b.*` only"
+                );
+                assert!(
+                    all.insert(host.clone(), *class).is_none(),
+                    "{host} is listed twice"
+                );
             }
         }
     }
     let text = read(&root().join("resources/hosts.json")).unwrap();
-    assert!(!text.contains(PRIVATE_SOURCE), "the list names the private repository");
+    assert!(
+        !text.contains(PRIVATE_SOURCE),
+        "the list names the private repository"
+    );
 }
 
 /// A Windows checkout may end lines with CR LF and writes paths with
@@ -268,12 +384,21 @@ fn a_cr_lf_checkout_is_scanned_the_same() {
     let read_back = read(&file).unwrap();
     assert_eq!(read_back, lf);
     let scanner = Scanner::new();
-    let want = vec![("collector.newvendor.com".to_string(), 1), ("other.example.org".to_string(), 3)];
+    let want = vec![
+        ("collector.newvendor.com".to_string(), 1),
+        ("other.example.org".to_string(), 3),
+    ];
     assert_eq!(scanner.scan(&read_back, true), want);
     assert_eq!(scanner.scan(&crlf, true), want);
     let root = Path::new("/workspace");
-    assert_eq!(relative(root, &root.join(r"src-tauri\src\updater.rs")), "src-tauri/src/updater.rs");
-    assert_eq!(relative(root, &root.join("src-tauri/src/updater.rs")), "src-tauri/src/updater.rs");
+    assert_eq!(
+        relative(root, &root.join(r"src-tauri\src\updater.rs")),
+        "src-tauri/src/updater.rs"
+    );
+    assert_eq!(
+        relative(root, &root.join("src-tauri/src/updater.rs")),
+        "src-tauri/src/updater.rs"
+    );
 }
 
 /// The syslog server a project's ledger is forwarded to is a host the
@@ -286,12 +411,28 @@ fn the_syslog_server_is_a_host_the_person_names() {
         .iter()
         .find(|e| e["what"].as_str().is_some_and(|w| w.contains("syslog")))
         .expect("a runtime entry describes the syslog server ledger records are forwarded to");
-    assert!(hosts(entry).is_empty(), "the person names it; no host is listed: {entry}");
-    assert!(entry["when"].as_str().unwrap().contains("off by default"), "{entry}");
-    let files = entry["files"].as_array().expect("the entry names the file that contacts it");
+    assert!(
+        hosts(entry).is_empty(),
+        "the person names it; no host is listed: {entry}"
+    );
+    assert!(
+        entry["when"].as_str().unwrap().contains("off by default"),
+        "{entry}"
+    );
+    let files = entry["files"]
+        .as_array()
+        .expect("the entry names the file that contacts it");
     for f in files {
         let text = read(&root().join(f.as_str().unwrap())).expect("the file is there");
-        assert!(text.contains("RFC 5424") && text.contains("Off by default"), "{f}");
+        assert!(
+            text.contains("RFC 5424") && text.contains("Off by default"),
+            "{f}"
+        );
     }
-    assert!(entries(&list, "fixed").iter().all(|e| !e["what"].as_str().unwrap_or("").contains("syslog")), "no syslog server is written into the application");
+    assert!(
+        entries(&list, "fixed")
+            .iter()
+            .all(|e| !e["what"].as_str().unwrap_or("").contains("syslog")),
+        "no syslog server is written into the application"
+    );
 }

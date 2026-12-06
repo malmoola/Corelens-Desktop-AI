@@ -50,8 +50,16 @@ pub async fn reverse_name(ip: IpAddr, timeout_ms: u64) -> Option<String> {
 
 /// `reverse_name` with the blocking lookup given, so a test can hand it a
 /// resolver that never answers rather than hope the machine's is slow.
-async fn reverse_name_by(ip: IpAddr, timeout_ms: u64, lookup: impl FnOnce(IpAddr) -> Option<String> + Send + 'static) -> Option<String> {
-    let looked_up = timeout(Duration::from_millis(timeout_ms), tokio::task::spawn_blocking(move || lookup(ip))).await;
+async fn reverse_name_by(
+    ip: IpAddr,
+    timeout_ms: u64,
+    lookup: impl FnOnce(IpAddr) -> Option<String> + Send + 'static,
+) -> Option<String> {
+    let looked_up = timeout(
+        Duration::from_millis(timeout_ms),
+        tokio::task::spawn_blocking(move || lookup(ip)),
+    )
+    .await;
 
     match looked_up {
         Ok(Ok(Some(name))) => usable_name(&name, ip),
@@ -121,7 +129,10 @@ async fn identify(
     // elsewhere, so it goes to the blocking pool rather than stalling the
     // runtime thread that every other host on this worker is sharing.
     let mac = async {
-        tokio::task::spawn_blocking(move || neighbours.mac_for(&ip)).await.ok().flatten()
+        tokio::task::spawn_blocking(move || neighbours.mac_for(&ip))
+            .await
+            .ok()
+            .flatten()
     };
 
     let ((dns, llmnr, netbios, mdns), ports, mac) = tokio::join!(names, ports, mac);
@@ -150,21 +161,34 @@ async fn identify(
     // The plain-HTTP banner likewise, on 80 or 8080 — not 8006, whose port
     // already says Proxmox. Both read at once, so a host with both costs one
     // wait, not two.
-    let https = ports.iter().map(|p| p.port).find(|p| *p == 443 || *p == 8443);
-    let http = ports.iter().map(|p| p.port).find(|p| *p == 80 || *p == 8080);
+    let https = ports
+        .iter()
+        .map(|p| p.port)
+        .find(|p| *p == 443 || *p == 8443);
+    let http = ports
+        .iter()
+        .map(|p| p.port)
+        .find(|p| *p == 80 || *p == 8080);
     let (cert, banner) = tokio::join!(
         async {
             match https {
                 Some(port) => {
-                    crate::certfetch::certificate_identity(ip, port, options.timeout_ms.min(CERT_TIMEOUT_MS))
-                        .await
+                    crate::certfetch::certificate_identity(
+                        ip,
+                        port,
+                        options.timeout_ms.min(CERT_TIMEOUT_MS),
+                    )
+                    .await
                 }
                 None => None,
             }
         },
         async {
             match http {
-                Some(port) => crate::banner::fetch_banner(ip, port, options.timeout_ms.min(BANNER_TIMEOUT_MS)).await,
+                Some(port) => {
+                    crate::banner::fetch_banner(ip, port, options.timeout_ms.min(BANNER_TIMEOUT_MS))
+                        .await
+                }
                 None => None,
             }
         }
@@ -175,17 +199,36 @@ async fn identify(
             name_source = Some(NameSource::Certificate);
         }
     }
-    let serial = cert.as_ref().and_then(|c| c.device_serial()).map(str::to_string);
+    let serial = cert
+        .as_ref()
+        .and_then(|c| c.device_serial())
+        .map(str::to_string);
     let product = cert.as_ref().and_then(|c| {
-        let organisation = c.organisation.as_deref().filter(|o| !PLACEHOLDER_ORGANISATIONS.contains(o));
-        let parts: Vec<&str> = [organisation, c.unit.as_deref()].into_iter().flatten().collect();
+        let organisation = c
+            .organisation
+            .as_deref()
+            .filter(|o| !PLACEHOLDER_ORGANISATIONS.contains(o));
+        let parts: Vec<&str> = [organisation, c.unit.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
         (!parts.is_empty()).then(|| parts.join(" "))
     });
 
     // A banner is the web server's software and never a name — see `banner`.
     let (web_server, web_title) = banner.map(|b| (b.server, b.title)).unwrap_or_default();
 
-    Identity { hostname, name_source, mac, vendor, ports, serial, product, web_server, web_title }
+    Identity {
+        hostname,
+        name_source,
+        mac,
+        vendor,
+        ports,
+        serial,
+        product,
+        web_server,
+        web_title,
+    }
 }
 
 /// What `identify` gathered.
@@ -336,7 +379,13 @@ pub fn parse_cidr(input: &str) -> Result<Cidr, CidrError> {
         .trim()
         .parse()
         .map_err(|_| CidrError::BadPrefix)
-        .and_then(|p: u8| if p <= 32 { Ok(p) } else { Err(CidrError::BadPrefix) })?;
+        .and_then(|p: u8| {
+            if p <= 32 {
+                Ok(p)
+            } else {
+                Err(CidrError::BadPrefix)
+            }
+        })?;
 
     Ok(Cidr {
         network: u32::from(addr) & mask(prefix),
@@ -503,11 +552,20 @@ pub enum NameSource {
 // consumer of the event for no gain.
 #[allow(clippy::large_enum_variant)]
 pub enum SweepEvent {
-    Started { total: u32 },
+    Started {
+        total: u32,
+    },
     Alive(SweepHit),
     /// Emitted after every address, answered or not, so a progress bar can move.
-    Progress { done: u32, total: u32 },
-    Finished { alive: u32, scanned: u32, cancelled: bool },
+    Progress {
+        done: u32,
+        total: u32,
+    },
+    Finished {
+        alive: u32,
+        scanned: u32,
+        cancelled: bool,
+    },
 }
 
 /// Sweeps several subnets as one run.
@@ -534,8 +592,7 @@ pub async fn sweep_many(
         if cancel.is_cancelled() {
             break;
         }
-        let (found, scanned) =
-            scan_one(cidr, &options, &events, &cancel, done, total).await;
+        let (found, scanned) = scan_one(cidr, &options, &events, &cancel, done, total).await;
         alive.extend(found);
         done += scanned;
     }
@@ -647,7 +704,11 @@ async fn scan_one(
                         n = reverse_name(IpAddr::V4(ip), timeout_ms) => n,
                     };
                     let name_source = hostname.as_ref().map(|_| NameSource::Dns);
-                    Identity { hostname, name_source, ..Identity::default() }
+                    Identity {
+                        hostname,
+                        name_source,
+                        ..Identity::default()
+                    }
                 }
                 None => Identity::default(),
             };
@@ -752,13 +813,19 @@ mod tests {
         // skipping "network" and "broadcast" would leave nothing to scan.
         let c = parse_cidr("10.0.0.4/31").unwrap();
         let hosts: Vec<_> = c.hosts().collect();
-        assert_eq!(hosts, vec![Ipv4Addr::new(10, 0, 0, 4), Ipv4Addr::new(10, 0, 0, 5)]);
+        assert_eq!(
+            hosts,
+            vec![Ipv4Addr::new(10, 0, 0, 4), Ipv4Addr::new(10, 0, 0, 5)]
+        );
     }
 
     #[test]
     fn a_32_sweeps_exactly_one_address() {
         let c = parse_cidr("10.0.0.9/32").unwrap();
-        assert_eq!(c.hosts().collect::<Vec<_>>(), vec![Ipv4Addr::new(10, 0, 0, 9)]);
+        assert_eq!(
+            c.hosts().collect::<Vec<_>>(),
+            vec![Ipv4Addr::new(10, 0, 0, 9)]
+        );
         assert_eq!(c.host_count(), 1);
     }
 
@@ -777,16 +844,25 @@ mod tests {
         assert_eq!(parse_cidr("192.168.1.0"), Err(CidrError::NoPrefix));
         assert_eq!(parse_cidr("192.168.1.0/33"), Err(CidrError::BadPrefix));
         assert_eq!(parse_cidr("192.168.1.0/abc"), Err(CidrError::BadPrefix));
-        assert!(matches!(parse_cidr("not-an-ip/24"), Err(CidrError::BadAddress(_))));
+        assert!(matches!(
+            parse_cidr("not-an-ip/24"),
+            Err(CidrError::BadAddress(_))
+        ));
         // IPv6 has no sweep: a /64 is more addresses than exist in IPv4.
-        assert!(matches!(parse_cidr("2001:db8::/64"), Err(CidrError::BadAddress(_))));
+        assert!(matches!(
+            parse_cidr("2001:db8::/64"),
+            Err(CidrError::BadAddress(_))
+        ));
     }
 
     #[test]
     fn refuses_a_sweep_too_large_to_finish() {
         // A /8 is sixteen million pings. Refusing beats appearing to hang.
         let err = parse_sweepable_cidr("10.0.0.0/8").unwrap_err();
-        assert!(matches!(err, CidrError::TooLarge(16_777_214, MAX_SWEEP_HOSTS)));
+        assert!(matches!(
+            err,
+            CidrError::TooLarge(16_777_214, MAX_SWEEP_HOSTS)
+        ));
         // A /16 is large but a real thing to ask for.
         assert!(parse_sweepable_cidr("10.1.0.0/16").is_ok());
     }
@@ -818,17 +894,28 @@ mod tests {
             identify: false,
             scan_ports: false,
             // A zero, a repeat, and more than the cap.
-            ports: std::iter::once(0).chain([22, 22, 161]).chain(1000..1200).collect(),
+            ports: std::iter::once(0)
+                .chain([22, 22, 161])
+                .chain(1000..1200)
+                .collect(),
         }
         .clamped();
         assert_eq!(o.timeout_ms, 100);
         assert_eq!(o.concurrency, MAX_CONCURRENCY);
         assert_eq!(o.ports.len(), MAX_PORTS, "capped");
-        assert_eq!(&o.ports[..3], &[22, 161, 1000], "no zero, no repeat, in the order given");
+        assert_eq!(
+            &o.ports[..3],
+            &[22, 161, 1000],
+            "no zero, no repeat, in the order given"
+        );
         let list = crate::ports::ports_to_scan(&o.ports);
         assert_eq!(list[1], (161, "SNMP"), "named from the registry");
         assert_eq!(list[2], (1000, ""), "and honestly unnamed where it is not");
-        assert_eq!(crate::ports::ports_to_scan(&[]).len(), crate::ports::COMMON_PORTS.len(), "empty means the common list");
+        assert_eq!(
+            crate::ports::ports_to_scan(&[]).len(),
+            crate::ports::COMMON_PORTS.len(),
+            "empty means the common list"
+        );
         // Clamping is about the numbers; the switches pass through untouched.
         assert!(!o.identify);
         assert!(!o.scan_ports);
@@ -844,7 +931,10 @@ mod tests {
 
         let old: SweepOptions =
             serde_json::from_str(r#"{"timeoutMs":1000,"concurrency":64}"#).unwrap();
-        assert!(old.identify, "a payload predating the switch must still identify");
+        assert!(
+            old.identify,
+            "a payload predating the switch must still identify"
+        );
         assert!(old.scan_ports);
 
         let off: SweepOptions = serde_json::from_str(
@@ -862,7 +952,10 @@ mod tests {
         // not flattening changes whether the UI sees `ip` or `{ip}`.
         let json = |e: &SweepEvent| serde_json::to_string(e).unwrap();
 
-        assert_eq!(json(&SweepEvent::Started { total: 254 }), r#"{"kind":"started","total":254}"#);
+        assert_eq!(
+            json(&SweepEvent::Started { total: 254 }),
+            r#"{"kind":"started","total":254}"#
+        );
         assert_eq!(
             json(&SweepEvent::Alive(SweepHit {
                 ip: "10.0.0.1".into(),
@@ -871,7 +964,10 @@ mod tests {
                 name_source: Some(NameSource::Dns),
                 mac: Some("24:5e:be:00:00:9e".into()),
                 vendor: Some("QNAP Systems".into()),
-                ports: vec![crate::ports::OpenPort { port: 22, service: "SSH".into() }],
+                ports: vec![crate::ports::OpenPort {
+                    port: 22,
+                    service: "SSH".into()
+                }],
                 serial: Some("FOC0000TEST".into()),
                 product: Some("Fortinet FortiSwitch".into()),
                 web_server: Some("ExampleWeb/2.1".into()),
@@ -887,7 +983,10 @@ mod tests {
             )
         );
         assert_eq!(
-            json(&SweepEvent::Progress { done: 7, total: 254 }),
+            json(&SweepEvent::Progress {
+                done: 7,
+                total: 254
+            }),
             r#"{"kind":"progress","done":7,"total":254}"#
         );
         assert_eq!(
@@ -932,7 +1031,10 @@ mod tests {
             (NameSource::Mdns, "mdns"),
             (NameSource::Certificate, "certificate"),
         ] {
-            assert_eq!(serde_json::to_string(&source).unwrap(), format!("\"{wire}\""));
+            assert_eq!(
+                serde_json::to_string(&source).unwrap(),
+                format!("\"{wire}\"")
+            );
         }
     }
 
@@ -949,7 +1051,10 @@ mod tests {
         while let Ok(e) = rx.try_recv() {
             events.push(e);
         }
-        assert!(matches!(events.first(), Some(SweepEvent::Started { total: 1 })));
+        assert!(matches!(
+            events.first(),
+            Some(SweepEvent::Started { total: 1 })
+        ));
         assert!(matches!(
             events.last(),
             Some(SweepEvent::Finished {
@@ -1011,13 +1116,22 @@ mod tests {
     async fn sweeping_no_subnets_at_all_still_finishes() {
         // A UI that clears its spinner on Finished must always get one.
         let (tx, mut rx) = mpsc::channel(16);
-        let hits = sweep_many(vec![], SweepOptions::default(), tx, CancellationToken::new()).await;
+        let hits = sweep_many(
+            vec![],
+            SweepOptions::default(),
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
         assert!(hits.is_empty());
         let mut last = None;
         while let Ok(e) = rx.try_recv() {
             last = Some(e);
         }
-        assert!(matches!(last, Some(SweepEvent::Finished { scanned: 0, .. })), "got {last:?}");
+        assert!(
+            matches!(last, Some(SweepEvent::Finished { scanned: 0, .. })),
+            "got {last:?}"
+        );
     }
 
     #[tokio::test]
@@ -1036,7 +1150,13 @@ mod tests {
             last = Some(e);
         }
         assert!(
-            matches!(last, Some(SweepEvent::Finished { cancelled: true, .. })),
+            matches!(
+                last,
+                Some(SweepEvent::Finished {
+                    cancelled: true,
+                    ..
+                })
+            ),
             "a cancelled sweep must still finish, got {last:?}"
         );
     }
@@ -1114,10 +1234,16 @@ mod tests {
             said.store(true, std::sync::atomic::Ordering::SeqCst);
             Some("late.example.com".to_string())
         };
-        let name = tokio::time::timeout(std::time::Duration::from_secs(120), reverse_name_by(ip("192.0.2.123"), 300, lookup))
-            .await
-            .expect("a lookup the resolver never answers held the sweep for two minutes");
-        assert!(!answered.load(std::sync::atomic::Ordering::SeqCst), "the lookup came back only once the resolver answered");
+        let name = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            reverse_name_by(ip("192.0.2.123"), 300, lookup),
+        )
+        .await
+        .expect("a lookup the resolver never answers held the sweep for two minutes");
+        assert!(
+            !answered.load(std::sync::atomic::Ordering::SeqCst),
+            "the lookup came back only once the resolver answered"
+        );
         assert_eq!(name, None, "a lookup that timed out has no name");
         let _ = release.send(());
 
@@ -1125,9 +1251,12 @@ mod tests {
         // which has no PTR record: either no name, or the environment has an
         // unusual resolver. What must not happen is the address coming back
         // as its own name.
-        let name = tokio::time::timeout(std::time::Duration::from_secs(120), reverse_name(ip("192.0.2.123"), 300))
-            .await
-            .expect("the machine's resolver held the lookup for two minutes");
+        let name = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            reverse_name(ip("192.0.2.123"), 300),
+        )
+        .await
+        .expect("the machine's resolver held the lookup for two minutes");
         assert_ne!(name.as_deref(), Some("192.0.2.123"));
     }
 }

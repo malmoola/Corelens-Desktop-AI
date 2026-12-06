@@ -44,8 +44,18 @@ pub struct QuerySpec {
     pub args: &'static [ArgSpec],
 }
 
-const fn arg(name: &'static str, kind: &'static str, required: bool, about: &'static str) -> ArgSpec {
-    ArgSpec { name, kind, required, about }
+const fn arg(
+    name: &'static str,
+    kind: &'static str,
+    required: bool,
+    about: &'static str,
+) -> ArgSpec {
+    ArgSpec {
+        name,
+        kind,
+        required,
+        about,
+    }
 }
 
 /// Every question, in the order `list` gives them.
@@ -109,17 +119,37 @@ const STATES: &[&str] = &["up", "down", "admin-down", "err-disabled"];
 /// A question with its arguments checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Query {
-    Locate { what: String },
-    PortsInVlan { vlan: u16 },
-    TrunkVlanNotOnFarSide { vlan: Option<u16> },
-    WhoRoutes { prefix: String, vrf: Option<String> },
-    Devices { filter: Option<String> },
-    NeighborsOf { name: String },
-    Interfaces { on: Option<String>, state: Option<String> },
+    Locate {
+        what: String,
+    },
+    PortsInVlan {
+        vlan: u16,
+    },
+    TrunkVlanNotOnFarSide {
+        vlan: Option<u16>,
+    },
+    WhoRoutes {
+        prefix: String,
+        vrf: Option<String>,
+    },
+    Devices {
+        filter: Option<String>,
+    },
+    NeighborsOf {
+        name: String,
+    },
+    Interfaces {
+        on: Option<String>,
+        state: Option<String>,
+    },
 }
 
 fn names() -> String {
-    QUERIES.iter().map(|q| q.name).collect::<Vec<_>>().join(", ")
+    QUERIES
+        .iter()
+        .map(|q| q.name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl Query {
@@ -127,21 +157,46 @@ impl Query {
     /// arguments: one it does not take, a missing one or one of the wrong
     /// kind is refused, saying what it takes.
     pub fn parse(name: &str, args: &Value) -> Result<Query, String> {
-        let spec = QUERIES.iter().find(|q| q.name == name.trim()).ok_or_else(|| format!("There is no query called \"{}\". The queries are: {}; list describes them.", name.trim(), names()))?;
+        let spec = QUERIES
+            .iter()
+            .find(|q| q.name == name.trim())
+            .ok_or_else(|| {
+                format!(
+                    "There is no query called \"{}\". The queries are: {}; list describes them.",
+                    name.trim(),
+                    names()
+                )
+            })?;
         let empty = serde_json::Map::new();
         let obj = match args {
             Value::Null => &empty,
             Value::Object(m) => m,
-            _ => return Err(format!("{}'s arguments are an object: {}.", spec.name, takes(spec))),
+            _ => {
+                return Err(format!(
+                    "{}'s arguments are an object: {}.",
+                    spec.name,
+                    takes(spec)
+                ))
+            }
         };
-        if let Some(k) = obj.keys().find(|k| !spec.args.iter().any(|a| a.name == k.as_str())) {
-            return Err(format!("{} does not take {k}; it takes {}.", spec.name, takes(spec)));
+        if let Some(k) = obj
+            .keys()
+            .find(|k| !spec.args.iter().any(|a| a.name == k.as_str()))
+        {
+            return Err(format!(
+                "{} does not take {k}; it takes {}.",
+                spec.name,
+                takes(spec)
+            ));
         }
         let text = |key: &str| -> Result<Option<String>, String> {
             match obj.get(key) {
                 None | Some(Value::Null) => Ok(None),
                 Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
-                Some(Value::String(s)) if s.len() > 255 => Err(format!("{}: {key} is longer than 255 characters.", spec.name)),
+                Some(Value::String(s)) if s.len() > 255 => Err(format!(
+                    "{}: {key} is longer than 255 characters.",
+                    spec.name
+                )),
                 Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
                 Some(_) => Err(format!("{}: {key} is text.", spec.name)),
             }
@@ -155,23 +210,58 @@ impl Query {
             };
             match n {
                 Some(n) if (1..=4094).contains(&n) => Ok(Some(n as u16)),
-                _ => Err(format!("{}: {key} is a VLAN number from 1 to 4094.", spec.name)),
+                _ => Err(format!(
+                    "{}: {key} is a VLAN number from 1 to 4094.",
+                    spec.name
+                )),
             }
         };
-        let needed = |v: Option<String>, key: &str| v.ok_or_else(|| format!("{} needs {key}: {}", spec.name, spec.args.iter().find(|a| a.name == key).map(|a| a.about).unwrap_or("")));
+        let needed = |v: Option<String>, key: &str| {
+            v.ok_or_else(|| {
+                format!(
+                    "{} needs {key}: {}",
+                    spec.name,
+                    spec.args
+                        .iter()
+                        .find(|a| a.name == key)
+                        .map(|a| a.about)
+                        .unwrap_or("")
+                )
+            })
+        };
         Ok(match spec.name {
-            "locate" => Query::Locate { what: needed(text("what")?, "what")? },
-            "ports_in_vlan" => Query::PortsInVlan { vlan: vlan("vlan")?.ok_or_else(|| "ports_in_vlan needs vlan: the VLAN, 1 to 4094.".to_string())? },
-            "trunk_vlan_not_on_far_side" => Query::TrunkVlanNotOnFarSide { vlan: vlan("vlan")? },
-            "who_routes" => Query::WhoRoutes { prefix: needed(text("prefix")?, "prefix")?, vrf: text("vrf")? },
-            "devices" => Query::Devices { filter: text("filter")? },
-            "neighbors_of" => Query::NeighborsOf { name: needed(text("name")?, "name")? },
+            "locate" => Query::Locate {
+                what: needed(text("what")?, "what")?,
+            },
+            "ports_in_vlan" => Query::PortsInVlan {
+                vlan: vlan("vlan")?
+                    .ok_or_else(|| "ports_in_vlan needs vlan: the VLAN, 1 to 4094.".to_string())?,
+            },
+            "trunk_vlan_not_on_far_side" => Query::TrunkVlanNotOnFarSide {
+                vlan: vlan("vlan")?,
+            },
+            "who_routes" => Query::WhoRoutes {
+                prefix: needed(text("prefix")?, "prefix")?,
+                vrf: text("vrf")?,
+            },
+            "devices" => Query::Devices {
+                filter: text("filter")?,
+            },
+            "neighbors_of" => Query::NeighborsOf {
+                name: needed(text("name")?, "name")?,
+            },
             "interfaces" => {
                 let state = text("state")?.map(|s| s.to_ascii_lowercase());
                 if let Some(s) = state.as_deref().filter(|s| !STATES.contains(s)) {
-                    return Err(format!("interfaces: state is one of {}, not \"{s}\".", STATES.join(", ")));
+                    return Err(format!(
+                        "interfaces: state is one of {}, not \"{s}\".",
+                        STATES.join(", ")
+                    ));
                 }
-                Query::Interfaces { on: text("on")?, state }
+                Query::Interfaces {
+                    on: text("on")?,
+                    state,
+                }
             }
             _ => unreachable!("every query in QUERIES is parsed"),
         })
@@ -194,7 +284,18 @@ fn takes(spec: &QuerySpec) -> String {
     if spec.args.is_empty() {
         return "no arguments".into();
     }
-    spec.args.iter().map(|a| format!("{} ({}{})", a.name, a.kind, if a.required { "" } else { ", optional" })).collect::<Vec<_>>().join(", ")
+    spec.args
+        .iter()
+        .map(|a| {
+            format!(
+                "{} ({}{})",
+                a.name,
+                a.kind,
+                if a.required { "" } else { ", optional" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// One collection run, as a question reads it.
@@ -277,7 +378,12 @@ fn likest(asked: &str, all: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut all: Vec<String> = all.into_iter().collect();
     all.sort();
     all.dedup();
-    let shared = |n: &str| a.chars().zip(n.to_ascii_lowercase().chars()).take_while(|(x, y)| x == y).count();
+    let shared = |n: &str| {
+        a.chars()
+            .zip(n.to_ascii_lowercase().chars())
+            .take_while(|(x, y)| x == y)
+            .count()
+    };
     all.sort_by(|x, y| shared(y).cmp(&shared(x)).then_with(|| x.cmp(y)));
     all.truncate(10);
     all
@@ -285,20 +391,49 @@ fn likest(asked: &str, all: impl IntoIterator<Item = String>) -> Vec<String> {
 
 impl<'a> Ctx<'a> {
     fn new(run: &'a Run<'a>) -> Ctx<'a> {
-        let devs = run.devices.iter().filter(|d| !d.tables.is_empty()).map(|d| Dev { name: device_name(d), d }).collect();
-        Ctx { run, at_kind: AtKind::of_source(run.source), devs, adapted: adapt(run.devices, run.links) }
+        let devs = run
+            .devices
+            .iter()
+            .filter(|d| !d.tables.is_empty())
+            .map(|d| Dev {
+                name: device_name(d),
+                d,
+            })
+            .collect();
+        Ctx {
+            run,
+            at_kind: AtKind::of_source(run.source),
+            devs,
+            adapted: adapt(run.devices, run.links),
+        }
     }
 
     fn dev(&self, name: &str) -> Option<&Dev<'a>> {
         let key = name_key(name);
-        self.devs.iter().find(|d| name_key(&d.name) == key).or_else(|| self.devs.iter().find(|d| d.d.host == name.trim() || d.d.device_id == name.trim()))
+        self.devs
+            .iter()
+            .find(|d| name_key(&d.name) == key)
+            .or_else(|| {
+                self.devs
+                    .iter()
+                    .find(|d| d.d.host == name.trim() || d.d.device_id == name.trim())
+            })
     }
 
     /// The device `asked` names, or a refusal naming the devices it could be.
     fn named(&self, asked: &str, query: &str) -> Result<&Dev<'a>, String> {
         self.dev(asked).ok_or_else(|| {
             let names = likest(asked, self.devs.iter().map(|d| d.name.clone()));
-            format!("{query}: \"{}\" is not a device of run {}. It could be: {}.", asked.trim(), self.run.id, if names.is_empty() { "none, the run collected no device".into() } else { names.join(", ") })
+            format!(
+                "{query}: \"{}\" is not a device of run {}. It could be: {}.",
+                asked.trim(),
+                self.run.id,
+                if names.is_empty() {
+                    "none, the run collected no device".into()
+                } else {
+                    names.join(", ")
+                }
+            )
         })
     }
 
@@ -314,12 +449,22 @@ impl<'a> Ctx<'a> {
         let at = self.at(at);
         match (at, self.at_kind) {
             (Some(ms), AtKind::Reply) => format!("in run {} at {}", self.run.id, when(ms)),
-            (Some(ms), AtKind::Import) => format!("in run {}, from files imported {}", self.run.id, when(ms)),
+            (Some(ms), AtKind::Import) => {
+                format!("in run {}, from files imported {}", self.run.id, when(ms))
+            }
             (None, _) => format!("in run {} (no time recorded)", self.run.id),
         }
     }
 
-    fn cite(&self, device_id: &str, table: &str, command: Option<String>, seq: Option<i64>, at: Option<i64>, hash: &str) -> Cite {
+    fn cite(
+        &self,
+        device_id: &str,
+        table: &str,
+        command: Option<String>,
+        seq: Option<i64>,
+        at: Option<i64>,
+        hash: &str,
+    ) -> Cite {
         Cite {
             run: self.run.id.to_string(),
             run_source: self.run.source.to_string(),
@@ -335,20 +480,60 @@ impl<'a> Ctx<'a> {
     }
 
     fn cite_row(&self, dev: &Dev, table: &str, r: &Row) -> Cite {
-        let command = r.columns.get("_cmd").filter(|c| !c.trim().is_empty()).cloned();
-        self.cite(&dev.d.device_id, table, command, r.extra.get("_seq").and_then(Value::as_i64), r.at, &hash_of(r))
+        let command = r
+            .columns
+            .get("_cmd")
+            .filter(|c| !c.trim().is_empty())
+            .cloned();
+        self.cite(
+            &dev.d.device_id,
+            table,
+            command,
+            r.extra.get("_seq").and_then(Value::as_i64),
+            r.at,
+            &hash_of(r),
+        )
     }
 
     fn cite_source(&self, dev: &Dev, s: &Source) -> Cite {
-        self.cite(&dev.d.device_id, &s.table, Some(s.command.clone()), s.seq, s.at, &s.hash)
+        self.cite(
+            &dev.d.device_id,
+            &s.table,
+            Some(s.command.clone()),
+            s.seq,
+            s.at,
+            &s.hash,
+        )
     }
 
     /// The adapted rows of `table` on `dev`, each with the cites of the
     /// run's rows it was read from.
     fn adapted_rows(&self, dev: &Dev, table: &str) -> Vec<(&BTreeMap<String, String>, Vec<Cite>)> {
-        let rows = self.adapted.now.get(&dev.name).and_then(|t| t.get(table)).map(Vec::as_slice).unwrap_or(&[]);
-        let srcs = self.adapted.sources.get(&dev.name).and_then(|t| t.get(table)).map(Vec::as_slice).unwrap_or(&[]);
-        rows.iter().enumerate().map(|(i, r)| (r, srcs.get(i).map(|s| s.iter().map(|s| self.cite_source(dev, s)).collect()).unwrap_or_default())).collect()
+        let rows = self
+            .adapted
+            .now
+            .get(&dev.name)
+            .and_then(|t| t.get(table))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let srcs = self
+            .adapted
+            .sources
+            .get(&dev.name)
+            .and_then(|t| t.get(table))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        rows.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                (
+                    r,
+                    srcs.get(i)
+                        .map(|s| s.iter().map(|s| self.cite_source(dev, s)).collect())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect()
     }
 
     /// For each of `devs`, each of `tables` it holds no row of, and why.
@@ -358,7 +543,12 @@ impl<'a> Ctx<'a> {
             for t in tables {
                 if dev.d.rows(t).is_empty() {
                     let coverage = (self.run.coverage)(&dev.d.device_id, t);
-                    out.push(Gap { device: dev.name.clone(), table: t.to_string(), says: coverage.says(), coverage });
+                    out.push(Gap {
+                        device: dev.name.clone(),
+                        table: t.to_string(),
+                        says: coverage.says(),
+                        coverage,
+                    });
                 }
             }
         }
@@ -375,7 +565,17 @@ impl<'a> Ctx<'a> {
 type Said = (Vec<Fact>, Vec<Gap>, Vec<String>);
 
 fn fact(device: &str, says: String, fields: &[(&str, &str)], cites: Vec<Cite>) -> Fact {
-    Fact { device: device.to_string(), says, fields: fields.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).collect(), cites, likeliest: false }
+    Fact {
+        device: device.to_string(),
+        says,
+        fields: fields
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        cites,
+        likeliest: false,
+    }
 }
 
 /// Where a port leads, as one device's own tables say: to another device
@@ -393,17 +593,34 @@ impl Ports {
         let mut neighbours = BTreeMap::new();
         for r in dev.d.rows("neighbor") {
             if let (Some(l), Some(rem)) = (r.get("local_if"), r.get("rem_sysname")) {
-                neighbours.entry(canon_port(l)).or_insert_with(|| rem.to_string());
+                neighbours
+                    .entry(canon_port(l))
+                    .or_insert_with(|| rem.to_string());
             }
         }
-        let mut trunks: BTreeSet<String> = dev.d.rows("trunk").iter().filter_map(|r| r.get("interface")).map(canon_port).collect();
+        let mut trunks: BTreeSet<String> = dev
+            .d
+            .rows("trunk")
+            .iter()
+            .filter_map(|r| r.get("interface"))
+            .map(canon_port)
+            .collect();
         for (r, _) in ctx.adapted_rows(dev, "switchport") {
-            if r.get("mode").is_some_and(|m| m.to_ascii_lowercase().contains("trunk")) {
+            if r.get("mode")
+                .is_some_and(|m| m.to_ascii_lowercase().contains("trunk"))
+            {
                 trunks.insert(canon_port(&r["port"]));
             }
         }
-        let bundle_of = bundles(dev.d).into_iter().map(|(m, b)| (m, canon_port(&b))).collect();
-        Ports { neighbours, trunks, bundle_of }
+        let bundle_of = bundles(dev.d)
+            .into_iter()
+            .map(|(m, b)| (m, canon_port(&b)))
+            .collect();
+        Ports {
+            neighbours,
+            trunks,
+            bundle_of,
+        }
     }
 
     fn leads(&self, port: &str) -> Option<String> {
@@ -411,13 +628,23 @@ impl Ports {
         if let Some(rem) = self.neighbours.get(&p) {
             return Some(format!("{rem} is an LLDP or CDP neighbour on it"));
         }
-        if let Some(rem) = self.bundle_of.iter().filter(|(_, b)| **b == p).find_map(|(m, _)| self.neighbours.get(m)) {
+        if let Some(rem) = self
+            .bundle_of
+            .iter()
+            .filter(|(_, b)| **b == p)
+            .find_map(|(m, _)| self.neighbours.get(m))
+        {
             return Some(format!("a bundle to {rem}"));
         }
         if self.trunks.contains(&p) {
             return Some("a trunk".into());
         }
-        if let Some(rem) = self.bundle_of.get(&p).and_then(|b| self.neighbours.iter().find(|(m, _)| self.bundle_of.get(*m) == Some(b)).map(|(_, r)| r.clone())) {
+        if let Some(rem) = self.bundle_of.get(&p).and_then(|b| {
+            self.neighbours
+                .iter()
+                .find(|(m, _)| self.bundle_of.get(*m) == Some(b))
+                .map(|(_, r)| r.clone())
+        }) {
             return Some(format!("a member of a bundle to {rem}"));
         }
         None
@@ -426,11 +653,17 @@ impl Ports {
 
 /// Not a port a thing is plugged into: the switch itself.
 fn not_a_port(port: &str) -> bool {
-    matches!(port.trim().to_ascii_lowercase().as_str(), "" | "cpu" | "router" | "switch" | "drop" | "sup-eth1" | "self")
+    matches!(
+        port.trim().to_ascii_lowercase().as_str(),
+        "" | "cpu" | "router" | "switch" | "drop" | "sup-eth1" | "self"
+    )
 }
 
 fn same_ip(cell: &str, asked: IpAddr) -> bool {
-    cell.split('/').next().and_then(|a| a.trim().parse::<IpAddr>().ok()) == Some(asked)
+    cell.split('/')
+        .next()
+        .and_then(|a| a.trim().parse::<IpAddr>().ok())
+        == Some(asked)
 }
 
 fn locate(ctx: &Ctx, what: &str) -> Said {
@@ -438,24 +671,52 @@ fn locate(ctx: &Ctx, what: &str) -> Said {
         let (facts, notes) = locate_mac(ctx, &m, what);
         return (facts, ctx.gaps(&ctx.all(), &["mac_table"]), notes);
     }
-    if let Ok(ip) = what.split('/').next().unwrap_or("").trim().parse::<IpAddr>() {
+    if let Ok(ip) = what
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .parse::<IpAddr>()
+    {
         return locate_ip(ctx, ip);
     }
     locate_name(ctx, what)
 }
 
 fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
-    let (mut edge, mut onward, mut other): (Vec<Fact>, Vec<Fact>, Vec<Fact>) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut edge, mut onward, mut other): (Vec<Fact>, Vec<Fact>, Vec<Fact>) =
+        (Vec::new(), Vec::new(), Vec::new());
     for dev in &ctx.devs {
         let ports = Ports::of(ctx, dev);
-        for r in dev.d.rows("mac_table").iter().filter(|r| r.get("mac").and_then(mac_of).as_deref() == Some(mac)) {
+        for r in dev
+            .d
+            .rows("mac_table")
+            .iter()
+            .filter(|r| r.get("mac").and_then(mac_of).as_deref() == Some(mac))
+        {
             let port = r.get("interface").unwrap_or("");
             let vlan = r.get("vlan").unwrap_or("");
-            let in_vlan = if vlan.is_empty() { String::new() } else { format!(" in VLAN {vlan}") };
+            let in_vlan = if vlan.is_empty() {
+                String::new()
+            } else {
+                format!(" in VLAN {vlan}")
+            };
             let cite = ctx.cite_row(dev, "mac_table", r);
             // The same entry listed by a second command is one fact with two cites.
-            let same = |f: &&mut Fact| f.device == dev.name && f.cites.iter().any(|c| c.table == "mac_table") && f.fields.get("port").is_some_and(|p| canon_port(p) == canon_port(port)) && f.fields.get("vlan").map(String::as_str).unwrap_or("") == vlan;
-            if let Some(f) = edge.iter_mut().chain(onward.iter_mut()).chain(other.iter_mut()).find(same) {
+            let same = |f: &&mut Fact| {
+                f.device == dev.name
+                    && f.cites.iter().any(|c| c.table == "mac_table")
+                    && f.fields
+                        .get("port")
+                        .is_some_and(|p| canon_port(p) == canon_port(port))
+                    && f.fields.get("vlan").map(String::as_str).unwrap_or("") == vlan
+            };
+            if let Some(f) = edge
+                .iter_mut()
+                .chain(onward.iter_mut())
+                .chain(other.iter_mut())
+                .find(same)
+            {
                 if !f.cites.iter().any(|c| c.handle == cite.handle) {
                     f.cites.push(cite);
                 }
@@ -463,7 +724,19 @@ fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
             }
             let said = ctx.in_run(r.at);
             if not_a_port(port) {
-                let f = fact(&dev.name, format!("{asked} is {}'s own address{in_vlan} ({port}), seen {said}", dev.name), &[("mac", r.get("mac").unwrap_or("")), ("port", port), ("vlan", vlan)], vec![cite]);
+                let f = fact(
+                    &dev.name,
+                    format!(
+                        "{asked} is {}'s own address{in_vlan} ({port}), seen {said}",
+                        dev.name
+                    ),
+                    &[
+                        ("mac", r.get("mac").unwrap_or("")),
+                        ("port", port),
+                        ("vlan", vlan),
+                    ],
+                    vec![cite],
+                );
                 other.push(f);
                 continue;
             }
@@ -480,28 +753,81 @@ fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
                 }
                 Some(why) => onward.push(fact(
                     &dev.name,
-                    format!("{asked} was seen on {} {port}{in_vlan} {said}; that port leads on: {why}", dev.name),
-                    &[("mac", r.get("mac").unwrap_or("")), ("port", port), ("vlan", vlan), ("type", r.get("type").unwrap_or("")), ("leads", &why)],
+                    format!(
+                        "{asked} was seen on {} {port}{in_vlan} {said}; that port leads on: {why}",
+                        dev.name
+                    ),
+                    &[
+                        ("mac", r.get("mac").unwrap_or("")),
+                        ("port", port),
+                        ("vlan", vlan),
+                        ("type", r.get("type").unwrap_or("")),
+                        ("leads", &why),
+                    ],
                     vec![cite],
                 )),
             }
         }
-        for r in dev.d.rows("endpoint").iter().filter(|r| r.get("mac").and_then(mac_of).as_deref() == Some(mac)) {
+        for r in dev
+            .d
+            .rows("endpoint")
+            .iter()
+            .filter(|r| r.get("mac").and_then(mac_of).as_deref() == Some(mac))
+        {
             let (sw, port) = (r.get("switch").unwrap_or(""), r.get("port").unwrap_or(""));
-            let place = [sw, port].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+            let place = [sw, port]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
             other.push(fact(
                 &dev.name,
-                format!("{} recorded {asked}{}{} {}", dev.name, if place.is_empty() { String::new() } else { format!(" on {place}") }, r.get("ip").map(|ip| format!(" as {ip}")).unwrap_or_default(), ctx.in_run(r.at)),
-                &[("mac", r.get("mac").unwrap_or("")), ("ip", r.get("ip").unwrap_or("")), ("switch", sw), ("port", port), ("vlan", r.get("vlan").unwrap_or("")), ("seenVia", r.get("seen_via").unwrap_or(""))],
+                format!(
+                    "{} recorded {asked}{}{} {}",
+                    dev.name,
+                    if place.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" on {place}")
+                    },
+                    r.get("ip")
+                        .map(|ip| format!(" as {ip}"))
+                        .unwrap_or_default(),
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("mac", r.get("mac").unwrap_or("")),
+                    ("ip", r.get("ip").unwrap_or("")),
+                    ("switch", sw),
+                    ("port", port),
+                    ("vlan", r.get("vlan").unwrap_or("")),
+                    ("seenVia", r.get("seen_via").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "endpoint", r)],
             ));
         }
-        for r in dev.d.rows("arp").iter().filter(|r| r.get("mac").and_then(mac_of).as_deref() == Some(mac)) {
+        for r in dev
+            .d
+            .rows("arp")
+            .iter()
+            .filter(|r| r.get("mac").and_then(mac_of).as_deref() == Some(mac))
+        {
             let ip = r.get("ip").unwrap_or("");
             other.push(fact(
                 &dev.name,
-                format!("{} resolved {ip} to {asked} on {} {}", dev.name, r.get("interface").unwrap_or("?"), ctx.in_run(r.at)),
-                &[("ip", ip), ("mac", r.get("mac").unwrap_or("")), ("interface", r.get("interface").unwrap_or("")), ("vrf", r.get("vrf").unwrap_or(""))],
+                format!(
+                    "{} resolved {ip} to {asked} on {} {}",
+                    dev.name,
+                    r.get("interface").unwrap_or("?"),
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("ip", ip),
+                    ("mac", r.get("mac").unwrap_or("")),
+                    ("interface", r.get("interface").unwrap_or("")),
+                    ("vrf", r.get("vrf").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "arp", r)],
             ));
         }
@@ -522,28 +848,67 @@ fn locate_ip(ctx: &Ctx, ip: IpAddr) -> Said {
     let mut facts = Vec::new();
     let mut macs: Vec<String> = Vec::new();
     for dev in &ctx.devs {
-        for r in dev.d.rows("ip_address").iter().filter(|r| r.get("ip").is_some_and(|c| same_ip(c, ip))) {
+        for r in dev
+            .d
+            .rows("ip_address")
+            .iter()
+            .filter(|r| r.get("ip").is_some_and(|c| same_ip(c, ip)))
+        {
             facts.push(fact(
                 &dev.name,
-                format!("{ip} is an address of {} {} {}", dev.name, r.get("interface").unwrap_or("?"), ctx.in_run(r.at)),
-                &[("ip", r.get("ip").unwrap_or("")), ("interface", r.get("interface").unwrap_or("")), ("prefixLength", r.get("prefixlen").unwrap_or("")), ("vrf", r.get("vrf").unwrap_or(""))],
+                format!(
+                    "{ip} is an address of {} {} {}",
+                    dev.name,
+                    r.get("interface").unwrap_or("?"),
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("ip", r.get("ip").unwrap_or("")),
+                    ("interface", r.get("interface").unwrap_or("")),
+                    ("prefixLength", r.get("prefixlen").unwrap_or("")),
+                    ("vrf", r.get("vrf").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "ip_address", r)],
             ));
         }
-        for r in dev.d.rows("arp").iter().filter(|r| r.get("ip").is_some_and(|c| same_ip(c, ip))) {
+        for r in dev
+            .d
+            .rows("arp")
+            .iter()
+            .filter(|r| r.get("ip").is_some_and(|c| same_ip(c, ip)))
+        {
             let mac = r.get("mac").unwrap_or("");
             if let Some(m) = mac_of(mac).filter(|m| !macs.iter().any(|x| x == m)) {
                 macs.push(m);
             }
             facts.push(fact(
                 &dev.name,
-                format!("{} resolved {ip} to {mac} on {} {}", dev.name, r.get("interface").unwrap_or("?"), ctx.in_run(r.at)),
-                &[("ip", r.get("ip").unwrap_or("")), ("mac", mac), ("interface", r.get("interface").unwrap_or("")), ("vrf", r.get("vrf").unwrap_or(""))],
+                format!(
+                    "{} resolved {ip} to {mac} on {} {}",
+                    dev.name,
+                    r.get("interface").unwrap_or("?"),
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("ip", r.get("ip").unwrap_or("")),
+                    ("mac", mac),
+                    ("interface", r.get("interface").unwrap_or("")),
+                    ("vrf", r.get("vrf").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "arp", r)],
             ));
         }
-        for r in dev.d.rows("endpoint").iter().filter(|r| r.get("ip").is_some_and(|c| same_ip(c, ip))) {
-            if let Some(m) = r.get("mac").and_then(mac_of).filter(|m| !macs.iter().any(|x| x == m)) {
+        for r in dev
+            .d
+            .rows("endpoint")
+            .iter()
+            .filter(|r| r.get("ip").is_some_and(|c| same_ip(c, ip)))
+        {
+            if let Some(m) = r
+                .get("mac")
+                .and_then(mac_of)
+                .filter(|m| !macs.iter().any(|x| x == m))
+            {
                 macs.push(m);
             }
         }
@@ -552,13 +917,27 @@ fn locate_ip(ctx: &Ctx, ip: IpAddr) -> Said {
     for m in &macs {
         let (found, said) = locate_mac(ctx, m, &format!("{ip} ({})", dotted(m)));
         // The ARP entries are listed once, above.
-        facts.extend(found.into_iter().filter(|f| f.cites.iter().all(|c| c.table != "arp")));
+        facts.extend(
+            found
+                .into_iter()
+                .filter(|f| f.cites.iter().all(|c| c.table != "arp")),
+        );
         notes.extend(said);
     }
     if facts.is_empty() {
-        notes.push(format!("No address, ARP entry or endpoint of run {} is {ip}.", ctx.run.id));
-    } else if macs.is_empty() && !facts.iter().any(|f| f.cites.iter().any(|c| c.table == "ip_address")) {
-        notes.push(format!("No ARP entry of run {} resolves {ip} to a MAC, so no port can be named.", ctx.run.id));
+        notes.push(format!(
+            "No address, ARP entry or endpoint of run {} is {ip}.",
+            ctx.run.id
+        ));
+    } else if macs.is_empty()
+        && !facts
+            .iter()
+            .any(|f| f.cites.iter().any(|c| c.table == "ip_address"))
+    {
+        notes.push(format!(
+            "No ARP entry of run {} resolves {ip} to a MAC, so no port can be named.",
+            ctx.run.id
+        ));
     }
     (facts, ctx.gaps(&ctx.all(), &["arp", "mac_table"]), notes)
 }
@@ -581,34 +960,92 @@ fn locate_name(ctx: &Ctx, what: &str) -> Said {
     };
     for dev in &ctx.devs {
         if matches(&dev.name) {
-            let cites: Vec<Cite> = dev.d.rows("device").iter().take(1).map(|r| ctx.cite_row(dev, "device", r)).collect();
+            let cites: Vec<Cite> = dev
+                .d
+                .rows("device")
+                .iter()
+                .take(1)
+                .map(|r| ctx.cite_row(dev, "device", r))
+                .collect();
             let at = dev.d.rows("device").first().and_then(|r| r.at);
-            facts.push(fact(&dev.name, format!("{} is a device the run collected, reached at {} {}", dev.name, dev.d.host, ctx.in_run(at)), &[("name", &dev.name), ("host", &dev.d.host), ("os", dev.d.os.as_deref().unwrap_or(""))], cites));
+            facts.push(fact(
+                &dev.name,
+                format!(
+                    "{} is a device the run collected, reached at {} {}",
+                    dev.name,
+                    dev.d.host,
+                    ctx.in_run(at)
+                ),
+                &[
+                    ("name", &dev.name),
+                    ("host", &dev.d.host),
+                    ("os", dev.d.os.as_deref().unwrap_or("")),
+                ],
+                cites,
+            ));
         }
     }
     for dev in &ctx.devs {
-        for r in dev.d.rows("neighbor").iter().filter(|r| r.get("rem_sysname").is_some_and(matches)) {
+        for r in dev
+            .d
+            .rows("neighbor")
+            .iter()
+            .filter(|r| r.get("rem_sysname").is_some_and(matches))
+        {
             let rem = r.get("rem_sysname").unwrap_or("");
             facts.push(fact(
                 &dev.name,
-                format!("{} saw {rem} on {} (its port {}) {}", dev.name, r.get("local_if").unwrap_or("?"), r.get("rem_port_id").unwrap_or("?"), ctx.in_run(r.at)),
-                &[("remote", rem), ("localPort", r.get("local_if").unwrap_or("")), ("remotePort", r.get("rem_port_id").unwrap_or("")), ("protocol", r.get("proto").unwrap_or("")), ("address", r.get("rem_mgmt_ip").unwrap_or(""))],
+                format!(
+                    "{} saw {rem} on {} (its port {}) {}",
+                    dev.name,
+                    r.get("local_if").unwrap_or("?"),
+                    r.get("rem_port_id").unwrap_or("?"),
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("remote", rem),
+                    ("localPort", r.get("local_if").unwrap_or("")),
+                    ("remotePort", r.get("rem_port_id").unwrap_or("")),
+                    ("protocol", r.get("proto").unwrap_or("")),
+                    ("address", r.get("rem_mgmt_ip").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "neighbor", r)],
             ));
         }
-        for r in dev.d.rows("ap").iter().filter(|r| r.get("ap_name").is_some_and(matches)) {
+        for r in dev
+            .d
+            .rows("ap")
+            .iter()
+            .filter(|r| r.get("ap_name").is_some_and(matches))
+        {
             let ap = r.get("ap_name").unwrap_or("");
             facts.push(fact(
                 &dev.name,
-                format!("{} lists the access point {ap}{} {}", dev.name, r.get("state").map(|s| format!(" ({s})")).unwrap_or_default(), ctx.in_run(r.at)),
-                &[("ap", ap), ("address", r.get("ap_ip").unwrap_or("")), ("switch", r.get("nbr_switch").unwrap_or("")), ("port", r.get("nbr_port").unwrap_or(""))],
+                format!(
+                    "{} lists the access point {ap}{} {}",
+                    dev.name,
+                    r.get("state")
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default(),
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("ap", ap),
+                    ("address", r.get("ap_ip").unwrap_or("")),
+                    ("switch", r.get("nbr_switch").unwrap_or("")),
+                    ("port", r.get("nbr_port").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "ap", r)],
             ));
         }
     }
     let mut notes = Vec::new();
     if facts.is_empty() {
-        notes.push(format!("No device, neighbour or access point of run {} is called \"{}\".", ctx.run.id, what.trim()));
+        notes.push(format!(
+            "No device, neighbour or access point of run {} is called \"{}\".",
+            ctx.run.id,
+            what.trim()
+        ));
     }
     (facts, ctx.gaps(&ctx.all(), &["neighbor"]), notes)
 }
@@ -618,9 +1055,18 @@ fn locate_name(ctx: &Ctx, what: &str) -> Said {
 fn vlans_known(ctx: &Ctx) -> BTreeSet<u16> {
     let mut out = BTreeSet::new();
     for dev in &ctx.devs {
-        out.extend(dev.d.rows("vlan").iter().filter_map(|r| r.get("vlan_id")).filter_map(|v| v.trim().parse::<u16>().ok()));
+        out.extend(
+            dev.d
+                .rows("vlan")
+                .iter()
+                .filter_map(|r| r.get("vlan_id"))
+                .filter_map(|v| v.trim().parse::<u16>().ok()),
+        );
         for (r, _) in ctx.adapted_rows(dev, "switchport") {
-            out.extend(r.get("access_vlan").and_then(|v| v.trim().parse::<u16>().ok()));
+            out.extend(
+                r.get("access_vlan")
+                    .and_then(|v| v.trim().parse::<u16>().ok()),
+            );
             let allowed = vlan_set(r.get("allowed").map(String::as_str).unwrap_or(""));
             if allowed.len() < 4094 {
                 out.extend(allowed);
@@ -635,7 +1081,15 @@ fn vlan_refused(ctx: &Ctx, query: &str, vlan: u16) -> String {
     known.sort_by_key(|v| (v.abs_diff(vlan), *v));
     known.truncate(20);
     known.sort();
-    let list = if known.is_empty() { "none".to_string() } else { known.iter().map(u16::to_string).collect::<Vec<_>>().join(", ") };
+    let list = if known.is_empty() {
+        "none".to_string()
+    } else {
+        known
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     format!("{query}: VLAN {vlan} is in no VLAN table, trunk or port of run {}. The run holds VLANs {list}.", ctx.run.id)
 }
 
@@ -658,11 +1112,29 @@ fn ports_in_vlan(ctx: &Ctx, vlan: u16) -> Result<Said, String> {
                 if vlan_set(allowed).contains(&vlan) {
                     seen.insert(canon_port(port));
                     let n = if native == v { ", its native VLAN" } else { "" };
-                    facts.push(fact(&dev.name, format!("{} {port} trunks VLAN {v}{n} (allowed {allowed}) {said}", dev.name), &[("port", port), ("mode", "trunk"), ("allowed", allowed), ("native", native)], cites));
+                    facts.push(fact(
+                        &dev.name,
+                        format!(
+                            "{} {port} trunks VLAN {v}{n} (allowed {allowed}) {said}",
+                            dev.name
+                        ),
+                        &[
+                            ("port", port),
+                            ("mode", "trunk"),
+                            ("allowed", allowed),
+                            ("native", native),
+                        ],
+                        cites,
+                    ));
                 }
             } else if r.get("access_vlan").is_some_and(|a| a.trim() == v) {
                 seen.insert(canon_port(port));
-                facts.push(fact(&dev.name, format!("{} {port} is an access port in VLAN {v} {said}", dev.name), &[("port", port), ("mode", "access"), ("vlan", &v)], cites));
+                facts.push(fact(
+                    &dev.name,
+                    format!("{} {port} is an access port in VLAN {v} {said}", dev.name),
+                    &[("port", port), ("mode", "access"), ("vlan", &v)],
+                    cites,
+                ));
             }
         }
         for (r, cites) in ctx.adapted_rows(dev, "interfaces") {
@@ -670,18 +1142,53 @@ fn ports_in_vlan(ctx: &Ctx, vlan: u16) -> Result<Said, String> {
             if r.get("vlan").is_some_and(|x| x.trim() == v) && seen.insert(canon_port(port)) {
                 let status = r.get("status").map(String::as_str).unwrap_or("");
                 let said = ctx.in_run_cited(cites.first().and_then(|c| c.at));
-                facts.push(fact(&dev.name, format!("{} {port} is in VLAN {v}{} {said}", dev.name, if status.is_empty() { String::new() } else { format!(", {status}") }), &[("port", port), ("vlan", &v), ("status", status)], cites));
+                facts.push(fact(
+                    &dev.name,
+                    format!(
+                        "{} {port} is in VLAN {v}{} {said}",
+                        dev.name,
+                        if status.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {status}")
+                        }
+                    ),
+                    &[("port", port), ("vlan", &v), ("status", status)],
+                    cites,
+                ));
             }
         }
-        for r in dev.d.rows("vlan").iter().filter(|r| r.get("vlan_id").is_some_and(|x| x.trim() == v)) {
+        for r in dev
+            .d
+            .rows("vlan")
+            .iter()
+            .filter(|r| r.get("vlan_id").is_some_and(|x| x.trim() == v))
+        {
             for port in r.list("ports") {
                 if seen.insert(canon_port(&port)) {
-                    facts.push(fact(&dev.name, format!("{}'s VLAN table lists {port} in VLAN {v} {}", dev.name, ctx.in_run(r.at)), &[("port", &port), ("vlan", &v), ("name", r.get("name").unwrap_or(""))], vec![ctx.cite_row(dev, "vlan", r)]));
+                    facts.push(fact(
+                        &dev.name,
+                        format!(
+                            "{}'s VLAN table lists {port} in VLAN {v} {}",
+                            dev.name,
+                            ctx.in_run(r.at)
+                        ),
+                        &[
+                            ("port", &port),
+                            ("vlan", &v),
+                            ("name", r.get("name").unwrap_or("")),
+                        ],
+                        vec![ctx.cite_row(dev, "vlan", r)],
+                    ));
                 }
             }
         }
     }
-    let notes = if facts.is_empty() { vec![format!("VLAN {v} is known to run {}, and no port of it was found in any device's switchport, interface or VLAN table.", ctx.run.id)] } else { Vec::new() };
+    let notes = if facts.is_empty() {
+        vec![format!("VLAN {v} is known to run {}, and no port of it was found in any device's switchport, interface or VLAN table.", ctx.run.id)]
+    } else {
+        Vec::new()
+    };
     Ok((facts, ctx.gaps(&ctx.all(), &["interface", "vlan"]), notes))
 }
 
@@ -690,7 +1197,9 @@ impl Ctx<'_> {
     fn in_run_cited(&self, at: Option<i64>) -> String {
         match (at, self.at_kind) {
             (Some(ms), AtKind::Reply) => format!("in run {} at {}", self.run.id, when(ms)),
-            (Some(ms), AtKind::Import) => format!("in run {}, from files imported {}", self.run.id, when(ms)),
+            (Some(ms), AtKind::Import) => {
+                format!("in run {}, from files imported {}", self.run.id, when(ms))
+            }
             (None, _) => format!("in run {} (no time recorded)", self.run.id),
         }
     }
@@ -702,20 +1211,48 @@ fn trunk_vlan_not_on_far_side(ctx: &Ctx, vlan: Option<u16>) -> Result<Said, Stri
     if let Some(v) = vlan.filter(|v| !vlans_known(ctx).contains(v)) {
         return Err(vlan_refused(ctx, "trunk_vlan_not_on_far_side", v));
     }
-    let analysed = analyse(&corelens_diagnose::Library::embedded().analyses, &ctx.adapted, None);
+    let analysed = analyse(
+        &corelens_diagnose::Library::embedded().analyses,
+        &ctx.adapted,
+        None,
+    );
     let mut facts = Vec::new();
-    for f in analysed.findings.iter().filter(|f| f.check == TRUNK_CHECK && vlan.is_none_or(|v| f.fields.get("vlan").is_some_and(|x| *x == v.to_string()))) {
+    for f in analysed.findings.iter().filter(|f| {
+        f.check == TRUNK_CHECK
+            && vlan.is_none_or(|v| f.fields.get("vlan").is_some_and(|x| *x == v.to_string()))
+    }) {
         let mut cites = Vec::new();
-        for (device, port) in [(Some(&f.device), f.fields.get("port")), (f.fields.get("peer"), f.fields.get("peer_port"))] {
-            let (Some(device), Some(port)) = (device, port) else { continue };
+        for (device, port) in [
+            (Some(&f.device), f.fields.get("port")),
+            (f.fields.get("peer"), f.fields.get("peer_port")),
+        ] {
+            let (Some(device), Some(port)) = (device, port) else {
+                continue;
+            };
             let Some(dev) = ctx.dev(device) else { continue };
-            if let Some((_, c)) = ctx.adapted_rows(dev, "switchport").into_iter().find(|(r, _)| r.get("port").is_some_and(|p| canon_port(p) == canon_port(port))) {
+            if let Some((_, c)) = ctx
+                .adapted_rows(dev, "switchport")
+                .into_iter()
+                .find(|(r, _)| {
+                    r.get("port")
+                        .is_some_and(|p| canon_port(p) == canon_port(port))
+                })
+            {
                 cites.extend(c);
             }
         }
         let at = cites.first().and_then(|c| c.at);
-        let fields: Vec<(&str, &str)> = f.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        facts.push(fact(&f.device, format!("{} {}", f.says.trim_end_matches('.'), ctx.in_run_cited(at)), &fields, cites));
+        let fields: Vec<(&str, &str)> = f
+            .fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        facts.push(fact(
+            &f.device,
+            format!("{} {}", f.says.trim_end_matches('.'), ctx.in_run_cited(at)),
+            &fields,
+            cites,
+        ));
     }
     let mut notes = Vec::new();
     match analysed.outcome(TRUNK_CHECK).map(|o| &o.state) {
@@ -753,7 +1290,11 @@ fn holds(net: IpAddr, len: u8, addr: IpAddr, alen: u8) -> bool {
         return false;
     }
     let len = u32::from(len);
-    let mask = if len == 0 { 0 } else { u128::MAX << (128 - len) };
+    let mask = if len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - len)
+    };
     bn & mask == ba & mask
 }
 
@@ -763,23 +1304,46 @@ fn who_routes(ctx: &Ctx, prefix: &str, vrf: Option<&str>) -> Result<Said, String
     let max = if addr.is_ipv4() { 32 } else { 128 };
     let alen = len.unwrap_or(max);
     if alen > max {
-        return Err(format!("who_routes: /{alen} is longer than an address of that family."));
+        return Err(format!(
+            "who_routes: /{alen} is longer than an address of that family."
+        ));
     }
     let want = vrf_key(vrf);
-    let vrfs: BTreeSet<String> = ctx.devs.iter().flat_map(|d| d.d.rows("route").iter().map(|r| vrf_key(r.get("vrf")))).collect();
+    let vrfs: BTreeSet<String> = ctx
+        .devs
+        .iter()
+        .flat_map(|d| d.d.rows("route").iter().map(|r| vrf_key(r.get("vrf"))))
+        .collect();
     if vrf.is_some() && !vrfs.contains(&want) {
         let names = likest(&want, vrfs.iter().cloned());
-        return Err(format!("who_routes: no route of run {} is in VRF \"{want}\". Its routes are in: {}.", ctx.run.id, if names.is_empty() { "none, the run holds no route".into() } else { names.join(", ") }));
+        return Err(format!(
+            "who_routes: no route of run {} is in VRF \"{want}\". Its routes are in: {}.",
+            ctx.run.id,
+            if names.is_empty() {
+                "none, the run holds no route".into()
+            } else {
+                names.join(", ")
+            }
+        ));
     }
     let asked = match len {
         Some(l) => format!("{addr}/{l}"),
         None => addr.to_string(),
     };
-    let in_vrf = if want == "default" { String::new() } else { format!(" in VRF {want}") };
+    let in_vrf = if want == "default" {
+        String::new()
+    } else {
+        format!(" in VRF {want}")
+    };
     let mut facts = Vec::new();
     let mut none: Vec<String> = Vec::new();
     for dev in &ctx.devs {
-        let routes: Vec<&Row> = dev.d.rows("route").iter().filter(|r| vrf_key(r.get("vrf")) == want).collect();
+        let routes: Vec<&Row> = dev
+            .d
+            .rows("route")
+            .iter()
+            .filter(|r| vrf_key(r.get("vrf")) == want)
+            .collect();
         if routes.is_empty() {
             continue;
         }
@@ -812,18 +1376,42 @@ fn who_routes(ctx: &Ctx, prefix: &str, vrf: Option<&str>) -> Result<Said, String
                 how.push(format!("out {out}"));
             }
             let route = format!("{net}/{l}");
-            let equal = if ecmp > 1 { format!(", one of {ecmp} equal-cost routes") } else { String::new() };
+            let equal = if ecmp > 1 {
+                format!(", one of {ecmp} equal-cost routes")
+            } else {
+                String::new()
+            };
             facts.push(fact(
                 &dev.name,
-                format!("{} routes {asked}{in_vrf} by {route}{}{equal} {}", dev.name, if how.is_empty() { String::new() } else { format!(" ({})", how.join(", ")) }, ctx.in_run(r.at)),
-                &[("route", &route), ("protocol", proto), ("nextHop", nh), ("interface", out), ("vrf", &want), ("distance", r.get("ad").unwrap_or("")), ("metric", r.get("metric").unwrap_or(""))],
+                format!(
+                    "{} routes {asked}{in_vrf} by {route}{}{equal} {}",
+                    dev.name,
+                    if how.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", how.join(", "))
+                    },
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("route", &route),
+                    ("protocol", proto),
+                    ("nextHop", nh),
+                    ("interface", out),
+                    ("vrf", &want),
+                    ("distance", r.get("ad").unwrap_or("")),
+                    ("metric", r.get("metric").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "route", r)],
             ));
         }
     }
     let mut notes = Vec::new();
     if !none.is_empty() {
-        notes.push(format!("No route{in_vrf} to {asked}, not even a default route, on: {}.", none.join(", ")));
+        notes.push(format!(
+            "No route{in_vrf} to {asked}, not even a default route, on: {}.",
+            none.join(", ")
+        ));
     }
     Ok((facts, ctx.gaps(&ctx.all(), &["route"]), notes))
 }
@@ -839,16 +1427,41 @@ fn devices(ctx: &Ctx, filter: Option<&str>) -> Said {
         let os = dev.d.os.clone().unwrap_or_default();
         let role = dev.d.role.clone().unwrap_or_default();
         let hay = [&dev.name, &dev.d.host, &os, &role, &model, &serial];
-        if want.as_deref().is_some_and(|w| !hay.iter().any(|h| h.to_ascii_lowercase().contains(w))) {
+        if want
+            .as_deref()
+            .is_some_and(|w| !hay.iter().any(|h| h.to_ascii_lowercase().contains(w)))
+        {
             continue;
         }
         scope.push(dev);
-        let what: Vec<&str> = [os.as_str(), model.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        let what: Vec<&str> = [os.as_str(), model.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
         facts.push(fact(
             &dev.name,
-            format!("{}{} was reached at {} {}", dev.name, if what.is_empty() { String::new() } else { format!(" ({})", what.join(", ")) }, dev.d.host, ctx.in_run(row.and_then(|r| r.at))),
-            &[("name", &dev.name), ("host", &dev.d.host), ("os", &os), ("role", &role), ("model", &model), ("serial", &serial), ("version", &version)],
-            row.map(|r| vec![ctx.cite_row(dev, "device", r)]).unwrap_or_default(),
+            format!(
+                "{}{} was reached at {} {}",
+                dev.name,
+                if what.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", what.join(", "))
+                },
+                dev.d.host,
+                ctx.in_run(row.and_then(|r| r.at))
+            ),
+            &[
+                ("name", &dev.name),
+                ("host", &dev.d.host),
+                ("os", &os),
+                ("role", &role),
+                ("model", &model),
+                ("serial", &serial),
+                ("version", &version),
+            ],
+            row.map(|r| vec![ctx.cite_row(dev, "device", r)])
+                .unwrap_or_default(),
         ));
     }
     let notes = match (&want, facts.is_empty()) {
@@ -865,12 +1478,33 @@ fn neighbors_of(ctx: &Ctx, name: &str) -> Result<Said, String> {
         .rows("neighbor")
         .iter()
         .map(|r| {
-            let rem = r.get("rem_sysname").or_else(|| r.get("rem_chassis_id")).unwrap_or("?");
+            let rem = r
+                .get("rem_sysname")
+                .or_else(|| r.get("rem_chassis_id"))
+                .unwrap_or("?");
             let proto = r.get("proto").unwrap_or("");
             fact(
                 &dev.name,
-                format!("{} saw {rem} on {} (its port {}){} {}", dev.name, r.get("local_if").unwrap_or("?"), r.get("rem_port_id").unwrap_or("?"), if proto.is_empty() { String::new() } else { format!(" over {}", proto.to_ascii_uppercase()) }, ctx.in_run(r.at)),
-                &[("localPort", r.get("local_if").unwrap_or("")), ("remote", rem), ("remotePort", r.get("rem_port_id").unwrap_or("")), ("protocol", proto), ("address", r.get("rem_mgmt_ip").unwrap_or("")), ("platform", r.get("rem_platform").unwrap_or(""))],
+                format!(
+                    "{} saw {rem} on {} (its port {}){} {}",
+                    dev.name,
+                    r.get("local_if").unwrap_or("?"),
+                    r.get("rem_port_id").unwrap_or("?"),
+                    if proto.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" over {}", proto.to_ascii_uppercase())
+                    },
+                    ctx.in_run(r.at)
+                ),
+                &[
+                    ("localPort", r.get("local_if").unwrap_or("")),
+                    ("remote", rem),
+                    ("remotePort", r.get("rem_port_id").unwrap_or("")),
+                    ("protocol", proto),
+                    ("address", r.get("rem_mgmt_ip").unwrap_or("")),
+                    ("platform", r.get("rem_platform").unwrap_or("")),
+                ],
                 vec![ctx.cite_row(dev, "neighbor", r)],
             )
         })
@@ -892,9 +1526,25 @@ fn interfaces(ctx: &Ctx, on: Option<&str>, state: Option<&str>) -> Result<Said, 
             }
             let port = r.get("port").map(String::as_str).unwrap_or("");
             let said = ctx.in_run_cited(cites.first().and_then(|c| c.at));
-            let is = if status.is_empty() { "reported with no state".to_string() } else { format!("is {status}") };
+            let is = if status.is_empty() {
+                "reported with no state".to_string()
+            } else {
+                format!("is {status}")
+            };
             let g = |k: &str| r.get(k).map(String::as_str).unwrap_or("");
-            facts.push(fact(&dev.name, format!("{} {port} {is} {said}", dev.name), &[("port", port), ("status", status), ("vlan", g("vlan")), ("speed", g("speed")), ("duplex", g("duplex")), ("description", g("description"))], cites));
+            facts.push(fact(
+                &dev.name,
+                format!("{} {port} {is} {said}", dev.name),
+                &[
+                    ("port", port),
+                    ("status", status),
+                    ("vlan", g("vlan")),
+                    ("speed", g("speed")),
+                    ("duplex", g("duplex")),
+                    ("description", g("description")),
+                ],
+                cites,
+            ));
         }
     }
     Ok((facts, ctx.gaps(&scope, &["interface"]), Vec::new()))
@@ -937,16 +1587,43 @@ mod tests {
 
     #[test]
     fn a_query_takes_only_its_own_arguments() {
-        assert_eq!(Query::parse("locate", &json!({ "what": " 0210.0101.0001 " })).unwrap(), Query::Locate { what: "0210.0101.0001".into() });
-        assert_eq!(Query::parse("ports_in_vlan", &json!({ "vlan": "30" })).unwrap(), Query::PortsInVlan { vlan: 30 });
-        assert_eq!(Query::parse("devices", &Value::Null).unwrap(), Query::Devices { filter: None });
-        assert!(Query::parse("locate", &json!({})).unwrap_err().starts_with("locate needs what"));
-        assert!(Query::parse("locate", &json!({ "what": "x", "sql": "select" })).unwrap_err().contains("does not take sql"));
+        assert_eq!(
+            Query::parse("locate", &json!({ "what": " 0210.0101.0001 " })).unwrap(),
+            Query::Locate {
+                what: "0210.0101.0001".into()
+            }
+        );
+        assert_eq!(
+            Query::parse("ports_in_vlan", &json!({ "vlan": "30" })).unwrap(),
+            Query::PortsInVlan { vlan: 30 }
+        );
+        assert_eq!(
+            Query::parse("devices", &Value::Null).unwrap(),
+            Query::Devices { filter: None }
+        );
+        assert!(Query::parse("locate", &json!({}))
+            .unwrap_err()
+            .starts_with("locate needs what"));
+        assert!(
+            Query::parse("locate", &json!({ "what": "x", "sql": "select" }))
+                .unwrap_err()
+                .contains("does not take sql")
+        );
         assert!(Query::parse("ports_in_vlan", &json!({ "vlan": 5000 })).is_err());
-        assert!(Query::parse("interfaces", &json!({ "state": "flapping" })).unwrap_err().contains("up, down, admin-down, err-disabled"));
-        assert!(Query::parse("select * from d_arp", &Value::Null).unwrap_err().contains("There is no query called"));
+        assert!(Query::parse("interfaces", &json!({ "state": "flapping" }))
+            .unwrap_err()
+            .contains("up, down, admin-down, err-disabled"));
+        assert!(Query::parse("select * from d_arp", &Value::Null)
+            .unwrap_err()
+            .contains("There is no query called"));
         for q in QUERIES {
-            assert!(q.args.iter().all(|a| matches!(a.kind, "string" | "integer")), "{}", q.name);
+            assert!(
+                q.args
+                    .iter()
+                    .all(|a| matches!(a.kind, "string" | "integer")),
+                "{}",
+                q.name
+            );
         }
         assert_eq!(list().as_array().unwrap().len(), QUERIES.len());
     }
@@ -957,7 +1634,10 @@ mod tests {
         assert!(holds(ip("10.30.0.0"), 24, ip("10.30.0.5"), 32));
         assert!(holds(ip("0.0.0.0"), 0, ip("10.30.0.5"), 32));
         assert!(!holds(ip("10.30.0.0"), 24, ip("10.31.0.5"), 32));
-        assert!(!holds(ip("10.30.0.0"), 24, ip("10.30.0.0"), 16), "a shorter prefix is not inside a longer one");
+        assert!(
+            !holds(ip("10.30.0.0"), 24, ip("10.30.0.0"), 16),
+            "a shorter prefix is not inside a longer one"
+        );
         assert!(!holds(ip("10.30.0.0"), 24, ip("2001:db8::1"), 128));
         assert!(holds(ip("2001:db8::"), 32, ip("2001:db8::1"), 128));
     }

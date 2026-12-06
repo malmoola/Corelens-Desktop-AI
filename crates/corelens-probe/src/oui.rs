@@ -94,15 +94,25 @@ mod tests {
 
     #[test]
     fn describes_something_with_no_name() {
-        assert_eq!(describe("74ac.b900.0005").as_deref(), Some("Ubiquiti device"));
+        assert_eq!(
+            describe("74ac.b900.0005").as_deref(),
+            Some("Ubiquiti device")
+        );
         assert_eq!(describe("0201.0203.0405"), None);
     }
 
     #[test]
     fn the_table_is_sorted_and_large_enough_to_be_the_real_registry() {
         // Binary search on an unsorted table returns wrong answers silently.
-        assert!(OUI.windows(2).all(|w| w[0].0 < w[1].0), "the table must be sorted");
-        assert!(OUI.len() > 30_000, "only {} entries — is this the whole registry?", OUI.len());
+        assert!(
+            OUI.windows(2).all(|w| w[0].0 < w[1].0),
+            "the table must be sorted"
+        );
+        assert!(
+            OUI.len() > 30_000,
+            "only {} entries — is this the whole registry?",
+            OUI.len()
+        );
         // Every index has to point at a name, or a lookup silently returns
         // None for a prefix that is in the registry.
         assert!(

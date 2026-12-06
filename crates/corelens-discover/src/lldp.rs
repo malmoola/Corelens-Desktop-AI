@@ -95,7 +95,9 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             local_interface = non_empty(v);
         } else if let Some(v) = field(line, "Port id").or_else(|| field(line, "Port ID")) {
             remote_interface = non_empty(v);
-        } else if let Some(v) = field(line, "Port Description").or_else(|| field(line, "Port Descr")) {
+        } else if let Some(v) =
+            field(line, "Port Description").or_else(|| field(line, "Port Descr"))
+        {
             port_description = non_empty(v);
         } else if let Some(v) = field(line, "Chassis id").or_else(|| field(line, "Chassis ID")) {
             chassis_id = non_empty(v);
@@ -103,8 +105,8 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
             system_name = non_empty(v);
         } else if field(line, "System Description").is_some() {
             in_description = true;
-        } else if let Some(v) = field(line, "Enabled Capabilities")
-            .or_else(|| field(line, "System Capabilities"))
+        } else if let Some(v) =
+            field(line, "Enabled Capabilities").or_else(|| field(line, "System Capabilities"))
         {
             capabilities = split_capabilities(v);
         } else if let Some(ip) = management_address(line) {
@@ -138,7 +140,10 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         version: description,
         class,
         discovered_by: Protocol::Lldp,
-        vendor: chassis_id.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+        vendor: chassis_id
+            .as_deref()
+            .and_then(crate::oui::vendor)
+            .map(str::to_string),
         chassis_id,
     })
 }
@@ -159,7 +164,9 @@ fn known_label(line: &str) -> bool {
         "Media Attachment",
         "Vlan ID",
     ];
-    LABELS.iter().any(|l| field(line, l).is_some() || line.trim_start().starts_with(l))
+    LABELS
+        .iter()
+        .any(|l| field(line, l).is_some() || line.trim_start().starts_with(l))
 }
 
 /// Capabilities appear as "B,R" on some platforms and "Bridge Router" on

@@ -187,11 +187,16 @@ impl Matcher {
     /// names the file and the word.
     pub fn new(vocabulary: &Vocabulary, playbooks: &[SymptomPlaybook]) -> Result<Matcher, String> {
         if vocabulary.format != 1 {
-            return Err(format!("vocabulary.yaml: format {} is not one this build reads", vocabulary.format));
+            return Err(format!(
+                "vocabulary.yaml: format {} is not one this build reads",
+                vocabulary.format
+            ));
         }
         for w in [NOT, OK, UNAFFECTED] {
             if !vocabulary.same.contains_key(w) {
-                return Err(format!("vocabulary.yaml: `same` has no `{w}`, which the matcher needs"));
+                return Err(format!(
+                    "vocabulary.yaml: `same` has no `{w}`, which the matcher needs"
+                ));
             }
         }
         let mut m = Matcher {
@@ -203,7 +208,11 @@ impl Matcher {
             actions: BTreeSet::new(),
             negates_next: BTreeSet::new(),
             negates_through: BTreeSet::new(),
-            numbered: vocabulary.numbered.iter().map(|w| w.to_lowercase()).collect(),
+            numbered: vocabulary
+                .numbered
+                .iter()
+                .map(|w| w.to_lowercase())
+                .collect(),
             network: BTreeSet::new(),
             trouble: BTreeSet::new(),
             books: Vec::new(),
@@ -216,7 +225,11 @@ impl Matcher {
             }
             if let Some(was) = m.forms.get(&key) {
                 if was != to {
-                    return Err(format!("vocabulary.yaml: \"{form}\" is read both as \"{}\" and as \"{}\"", was.join(" "), to.join(" ")));
+                    return Err(format!(
+                        "vocabulary.yaml: \"{form}\" is read both as \"{}\" and as \"{}\"",
+                        was.join(" "),
+                        to.join(" ")
+                    ));
                 }
             }
             m.longest = m.longest.max(key.len());
@@ -227,7 +240,11 @@ impl Matcher {
         // so "can you" goes and "can" alone is still read.
         for w in &vocabulary.ignore {
             match m.key(w).as_slice() {
-                [] => return Err(format!("vocabulary.yaml: the ignored \"{w}\" has no word in it")),
+                [] => {
+                    return Err(format!(
+                        "vocabulary.yaml: the ignored \"{w}\" has no word in it"
+                    ))
+                }
                 [one] => {
                     m.ignore.insert(one.clone());
                 }
@@ -246,15 +263,24 @@ impl Matcher {
                 add(&mut m, f, &to)?;
             }
         }
-        for (marks, mark) in [(&vocabulary.secondary.anywhere, ALSO), (&vocabulary.secondary.first, ALSO_FIRST), (&vocabulary.secondary.last, ALSO_LAST)] {
+        for (marks, mark) in [
+            (&vocabulary.secondary.anywhere, ALSO),
+            (&vocabulary.secondary.first, ALSO_FIRST),
+            (&vocabulary.secondary.last, ALSO_LAST),
+        ] {
             for f in marks {
                 add(&mut m, f, &[mark.to_string()])?;
             }
         }
         for f in &vocabulary.negates_next {
             let key = m.key(f);
-            if m.forms.get(&key).is_none_or(|to| to.len() != 1 || to[0] != NOT) {
-                return Err(format!("vocabulary.yaml: \"{f}\" in `negates_next` is not a form of `{NOT}`"));
+            if m.forms
+                .get(&key)
+                .is_none_or(|to| to.len() != 1 || to[0] != NOT)
+            {
+                return Err(format!(
+                    "vocabulary.yaml: \"{f}\" in `negates_next` is not a form of `{NOT}`"
+                ));
             }
             m.negates_next.insert(key);
         }
@@ -263,13 +289,19 @@ impl Matcher {
                 [one] if m.ignore.contains(one) => {
                     m.negates_through.insert(one.clone());
                 }
-                _ => return Err(format!("vocabulary.yaml: \"{w}\" in `negates_through` is not one word in `ignore`")),
+                _ => {
+                    return Err(format!(
+                        "vocabulary.yaml: \"{w}\" in `negates_through` is not one word in `ignore`"
+                    ))
+                }
             }
         }
         let one_word = |m: &Matcher, list: &str, w: &str| -> Result<String, String> {
             match m.read(w).as_slice() {
                 [c] if c.words.len() == 1 => Ok(c.words[0].clone()),
-                _ => Err(format!("vocabulary.yaml: \"{w}\" in `{list}` is not read as one word")),
+                _ => Err(format!(
+                    "vocabulary.yaml: \"{w}\" in `{list}` is not read as one word"
+                )),
             }
         };
         for a in &vocabulary.actions {
@@ -301,9 +333,16 @@ impl Matcher {
                 if words.iter().all(|w| w == NOT || w == OK) {
                     return Err(format!("symptoms/{}.yaml: \"{said}\" says only that something fails or works, not what", p.id));
                 }
-                terms.push(Term { said: said.clone(), words });
+                terms.push(Term {
+                    said: said.clone(),
+                    words,
+                });
             }
-            m.books.push(Book { id: p.id.clone(), context: p.context, terms });
+            m.books.push(Book {
+                id: p.id.clone(),
+                context: p.context,
+                terms,
+            });
         }
         let mut used: HashMap<String, usize> = HashMap::new();
         for b in &m.books {
@@ -313,13 +352,19 @@ impl Matcher {
             }
         }
         let n = m.books.len() as f64;
-        m.weight = used.into_iter().map(|(w, df)| (w, (1.0 + n / df as f64).ln())).collect();
+        m.weight = used
+            .into_iter()
+            .map(|(w, df)| (w, (1.0 + n / df as f64).ln()))
+            .collect();
         Ok(m)
     }
 
     /// A form as the reader looks it up: its words, lower case and stemmed.
     fn key(&self, form: &str) -> Vec<String> {
-        tokens(&form.to_lowercase()).iter().map(|t| self.stem(t)).collect()
+        tokens(&form.to_lowercase())
+            .iter()
+            .map(|t| self.stem(t))
+            .collect()
     }
 
     /// The stem of one lower-case word: a plural's s, an -ing or -ed and a
@@ -334,12 +379,14 @@ impl Matcher {
             s.push('y');
         } else if s.ends_with("sses") {
             s.truncate(s.len() - 2);
-        } else if s.ends_with('s') && !s.ends_with("ss") && !s.ends_with("us") && !s.ends_with("is") {
+        } else if s.ends_with('s') && !s.ends_with("ss") && !s.ends_with("us") && !s.ends_with("is")
+        {
             s.truncate(s.len() - 1);
         }
         let undouble = |mut x: String| {
             let b = x.as_bytes();
-            if b.len() >= 2 && b[b.len() - 1] == b[b.len() - 2] && !b"lsz".contains(&b[b.len() - 1]) {
+            if b.len() >= 2 && b[b.len() - 1] == b[b.len() - 2] && !b"lsz".contains(&b[b.len() - 1])
+            {
                 x.pop();
             }
             x
@@ -359,7 +406,10 @@ impl Matcher {
 
     /// A complaint, read into clauses of words.
     pub fn read(&self, text: &str) -> Vec<Clause> {
-        let text = self.names_read(text).to_lowercase().replace('\u{2019}', "'");
+        let text = self
+            .names_read(text)
+            .to_lowercase()
+            .replace('\u{2019}', "'");
         let mut raw: Vec<Vec<String>> = Vec::new();
         for part in clauses(&text) {
             let mut cur = Vec::new();
@@ -400,21 +450,38 @@ impl Matcher {
             // belongs to that word.
             for i in 0..words.len() {
                 if words[i].0 == NOT {
-                    let between = words[i + 1..].iter().take_while(|(w, _)| w == DROPPED || self.ignore.contains(w));
-                    if between.clone().any(|(w, _)| self.negates_through.contains(w)) && i + 1 + between.count() < words.len() {
+                    let between = words[i + 1..]
+                        .iter()
+                        .take_while(|(w, _)| w == DROPPED || self.ignore.contains(w));
+                    if between
+                        .clone()
+                        .any(|(w, _)| self.negates_through.contains(w))
+                        && i + 1 + between.count() < words.len()
+                    {
                         words[i].1 = true;
                     }
                 }
             }
             words.retain(|(w, _)| w != DROPPED && !self.ignore.contains(w));
             let last = words.len().saturating_sub(1);
-            let secondary = words.iter().enumerate().any(|(i, (w, _))| w == ALSO || (w == ALSO_FIRST && i == 0) || (w == ALSO_LAST && i == last));
+            let secondary = words.iter().enumerate().any(|(i, (w, _))| {
+                w == ALSO || (w == ALSO_FIRST && i == 0) || (w == ALSO_LAST && i == last)
+            });
             words.retain(|(w, _)| !w.starts_with('\u{1}'));
             let bound: Vec<bool> = (0..words.len())
-                .map(|i| words[i].0 == NOT && words.get(i + 1).is_some_and(|(next, _)| words[i].1 || self.actions.contains(next)))
+                .map(|i| {
+                    words[i].0 == NOT
+                        && words
+                            .get(i + 1)
+                            .is_some_and(|(next, _)| words[i].1 || self.actions.contains(next))
+                })
                 .collect();
             if !words.is_empty() {
-                out.push(Clause { words: words.into_iter().map(|(w, _)| w).collect(), secondary, bound });
+                out.push(Clause {
+                    words: words.into_iter().map(|(w, _)| w).collect(),
+                    secondary,
+                    bound,
+                });
             }
         }
         out
@@ -423,7 +490,11 @@ impl Matcher {
     /// It says what still works or that nobody is affected, and nothing in
     /// it fails or goes wrong.
     fn says_works(&self, clause: &Clause) -> bool {
-        clause.words.iter().any(|w| w == OK || w == UNAFFECTED) && !clause.words.iter().any(|w| w == NOT || self.trouble.contains(w))
+        clause.words.iter().any(|w| w == OK || w == UNAFFECTED)
+            && !clause
+                .words
+                .iter()
+                .any(|w| w == NOT || self.trouble.contains(w))
     }
 
     /// Where one playbook word is found in one clause: the positions of its
@@ -476,7 +547,9 @@ impl Matcher {
     /// It names something on the network, in any clause: "ping to the
     /// server works but HTTPS hangs" names it where it says what works.
     fn names_network(&self, clauses: &[Clause]) -> bool {
-        clauses.iter().any(|c| c.words.iter().any(|w| self.network.contains(w)))
+        clauses
+            .iter()
+            .any(|c| c.words.iter().any(|w| self.network.contains(w)))
     }
 
     /// Every playbook the complaint says anything of, best first. A playbook
@@ -492,7 +565,11 @@ impl Matcher {
             let mut found = Vec::new();
             for term in &book.terms {
                 let says_works = term.words.iter().any(|w| w == OK || w == UNAFFECTED);
-                let factor = if term.words.iter().any(|w| w == OK) { WORKS_WEIGHT } else { 1.0 };
+                let factor = if term.words.iter().any(|w| w == OK) {
+                    WORKS_WEIGHT
+                } else {
+                    1.0
+                };
                 for (ci, clause) in clauses.iter().enumerate() {
                     if self.says_works(clause) && !says_works {
                         continue;
@@ -512,17 +589,38 @@ impl Matcher {
                 .map(|(&(ci, i), &f)| {
                     let clause = &clauses[ci];
                     let w = self.weight.get(&clause.words[i]).copied().unwrap_or(0.0);
-                    w * f * if clause.secondary && has_primary { SECONDARY_WEIGHT } else { 1.0 }
+                    w * f
+                        * if clause.secondary && has_primary {
+                            SECONDARY_WEIGHT
+                        } else {
+                            1.0
+                        }
                 })
                 .sum();
             if score > 0.0 {
-                out.push((Ranked { playbook: book.id.clone(), score, found, on_topic }, book.context));
+                out.push((
+                    Ranked {
+                        playbook: book.id.clone(),
+                        score,
+                        found,
+                        on_topic,
+                    },
+                    book.context,
+                ));
             }
         }
-        if on_topic && out.iter().any(|(r, context)| !context && r.score >= CONFIDENT) {
+        if on_topic
+            && out
+                .iter()
+                .any(|(r, context)| !context && r.score >= CONFIDENT)
+        {
             out.retain(|(_, context)| !context);
         }
-        out.sort_by(|(a, _), (b, _)| b.score.total_cmp(&a.score).then_with(|| a.playbook.cmp(&b.playbook)));
+        out.sort_by(|(a, _), (b, _)| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.playbook.cmp(&b.playbook))
+        });
         out.into_iter().map(|(r, _)| r).collect()
     }
 
@@ -531,9 +629,14 @@ impl Matcher {
     /// ahead of every other.
     pub fn best(&self, complaint: &str) -> Option<Ranked> {
         let mut ranked = self.rank(complaint).into_iter();
-        let top = ranked.next().filter(|r| r.on_topic && r.score >= CONFIDENT)?;
+        let top = ranked
+            .next()
+            .filter(|r| r.on_topic && r.score >= CONFIDENT)?;
         // An exact tie says the complaint does not decide between them.
-        if ranked.next().is_some_and(|n| (top.score - n.score).abs() < 1e-9) {
+        if ranked
+            .next()
+            .is_some_and(|n| (top.score - n.score).abs() < 1e-9)
+        {
             return None;
         }
         Some(top)
@@ -545,18 +648,29 @@ impl Matcher {
     fn names_read(&self, text: &str) -> String {
         text.split_whitespace()
             .map(|raw| {
-                let (Some(start), Some(last)) = (raw.find(|c: char| c.is_ascii_alphanumeric()), raw.rfind(|c: char| c.is_ascii_alphanumeric())) else {
+                let (Some(start), Some(last)) = (
+                    raw.find(|c: char| c.is_ascii_alphanumeric()),
+                    raw.rfind(|c: char| c.is_ascii_alphanumeric()),
+                ) else {
                     return raw.to_string();
                 };
                 let core = &raw[start..=last];
-                let core = core.strip_suffix("'s").or_else(|| core.strip_suffix("\u{2019}s")).unwrap_or(core);
+                let core = core
+                    .strip_suffix("'s")
+                    .or_else(|| core.strip_suffix("\u{2019}s"))
+                    .unwrap_or(core);
                 if !is_name(core) {
                     return raw.to_string();
                 }
                 let letters = core.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
                 let number = &core[letters.len()..];
                 let number = number.strip_prefix('-').unwrap_or(number);
-                let read = if !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_alphabetic()) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && self.numbered.contains(&letters.to_lowercase()) {
+                let read = if !letters.is_empty()
+                    && letters.bytes().all(|b| b.is_ascii_alphabetic())
+                    && !number.is_empty()
+                    && number.bytes().all(|b| b.is_ascii_digit())
+                    && self.numbered.contains(&letters.to_lowercase())
+                {
                     format!("{letters} {number}")
                 } else {
                     DEVICE.to_string()
@@ -571,13 +685,21 @@ impl Matcher {
 /// A word that is a device's name: a hyphen and a digit (CORE-2, acc-j1),
 /// or capitals followed by digits (SW1).
 fn is_name(word: &str) -> bool {
-    let hyphenated = word.contains('-') && word.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let hyphenated = word.contains('-')
+        && word
+            .split('-')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
     if hyphenated && word.bytes().any(|b| b.is_ascii_digit()) {
         return true;
     }
     let b = word.as_bytes();
     let caps = b.iter().take_while(|c| c.is_ascii_uppercase()).count();
-    caps >= 2 && caps < b.len() && b[caps].is_ascii_digit() && b[caps..].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    caps >= 2
+        && caps < b.len()
+        && b[caps].is_ascii_digit()
+        && b[caps..]
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 /// The text split where a clause ends: at ; ! ? ( ), and at . , : before a
@@ -606,7 +728,13 @@ fn clauses(text: &str) -> Vec<&str> {
 fn tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '\''))
         .map(|t| t.trim_matches('\''))
-        .map(|t| if t.len() > 2 { t.strip_suffix("'s").unwrap_or(t) } else { t })
+        .map(|t| {
+            if t.len() > 2 {
+                t.strip_suffix("'s").unwrap_or(t)
+            } else {
+                t
+            }
+        })
         .filter(|t| !t.is_empty())
         .map(str::to_string)
         .collect()
@@ -629,30 +757,55 @@ mod tests {
     }
 
     fn score(text: &str, playbook: &str) -> f64 {
-        matcher().rank(text).into_iter().find(|r| r.playbook == playbook).map(|r| r.score).unwrap_or(0.0)
+        matcher()
+            .rank(text)
+            .into_iter()
+            .find(|r| r.playbook == playbook)
+            .map(|r| r.score)
+            .unwrap_or(0.0)
     }
 
     #[test]
     fn a_device_s_name_is_read_as_a_device_not_as_its_letters() {
-        assert_eq!(words("LEAF-1's power supplies"), words("the device's power supplies"));
-        assert_eq!(words("SSH to CORE-2 fails"), words("SSH to the device fails"));
+        assert_eq!(
+            words("LEAF-1's power supplies"),
+            words("the device's power supplies")
+        );
+        assert_eq!(
+            words("SSH to CORE-2 fails"),
+            words("SSH to the device fails")
+        );
         assert_eq!(words("SW1 rebooted"), words("the device rebooted"));
         assert_eq!(words("acc-j1 is down"), words("the device is down"));
         // 802.1X and an address are not names, and stay whole.
         assert_eq!(words("802.1X fails").len(), 1);
-        assert!(words("the printer at 10.30.0.25 drops").concat().contains(&"25".to_string()));
+        assert!(words("the printer at 10.30.0.25 drops")
+            .concat()
+            .contains(&"25".to_string()));
     }
 
     #[test]
     fn a_numbered_network_word_is_not_a_device_s_name() {
         assert_eq!(words("VLAN-20 is down"), words("VLAN 20 is down"));
-        assert_eq!(words("VLAN20 has no network"), words("VLAN 20 has no network"));
-        assert_eq!(words("Phase-1 is not coming up"), words("Phase 1 is not coming up"));
+        assert_eq!(
+            words("VLAN20 has no network"),
+            words("VLAN 20 has no network")
+        );
+        assert_eq!(
+            words("Phase-1 is not coming up"),
+            words("Phase 1 is not coming up")
+        );
         assert_eq!(words("WAN1 is down"), words("WAN 1 is down"));
         assert_eq!(words("AP3 is offline"), words("AP 3 is offline"));
         assert_eq!(best("VLAN-20 is down").as_deref(), Some("one-vlan-down"));
-        assert_eq!(best("VLAN20 has no network").as_deref(), Some("one-vlan-down"));
-        assert_eq!(best("Phase-1 is not coming up").as_deref(), Some("site-vpn-down"));
+        assert_eq!(
+            best("VLAN20 has no network").as_deref(),
+            Some("one-vlan-down")
+        );
+        assert_eq!(
+            best("Phase-1 is not coming up").as_deref(),
+            Some("site-vpn-down")
+        );
     }
 
     #[test]
@@ -674,14 +827,32 @@ mod tests {
     fn a_request_or_a_possibility_is_not_what_still_works() {
         for (c, want) in [
             ("Can you check why the VPN keeps dropping?", "site-vpn-down"),
-            ("Could you look into why the Wi-Fi keeps dropping?", "wifi-cannot-connect"),
-            ("Can someone look at the internet, it's down", "internet-down"),
-            ("Can you see why the switch rebooted last night?", "device-rebooted"),
+            (
+                "Could you look into why the Wi-Fi keeps dropping?",
+                "wifi-cannot-connect",
+            ),
+            (
+                "Can someone look at the internet, it's down",
+                "internet-down",
+            ),
+            (
+                "Can you see why the switch rebooted last night?",
+                "device-rebooted",
+            ),
             ("Could you look at why the uplink is slow?", "slow-network"),
-            ("Can you check the VPN to head office? It's down.", "site-vpn-down"),
-            ("Could you look at the wifi, nobody can connect.", "wifi-cannot-connect"),
+            (
+                "Can you check the VPN to head office? It's down.",
+                "site-vpn-down",
+            ),
+            (
+                "Could you look at the wifi, nobody can connect.",
+                "wifi-cannot-connect",
+            ),
             ("Calls can drop several times a day.", "intermittent-drops"),
-            ("Large files can take hours to copy and then stall.", "large-transfers-stall"),
+            (
+                "Large files can take hours to copy and then stall.",
+                "large-transfers-stall",
+            ),
         ] {
             assert_eq!(best(c).as_deref(), Some(want), "{c}");
         }
@@ -689,28 +860,60 @@ mod tests {
 
     #[test]
     fn a_clause_that_says_something_goes_wrong_is_not_what_still_works() {
-        assert_eq!(best("The Wi-Fi works intermittently.").as_deref(), Some("wifi-cannot-connect"));
-        assert_eq!(best("Users can browse the internet and the VPN keeps dropping.").as_deref(), Some("site-vpn-down"));
+        assert_eq!(
+            best("The Wi-Fi works intermittently.").as_deref(),
+            Some("wifi-cannot-connect")
+        );
+        assert_eq!(
+            best("Users can browse the internet and the VPN keeps dropping.").as_deref(),
+            Some("site-vpn-down")
+        );
         // Traffic that goes through something is a path, not something working.
-        assert!(!matcher().says_works(&matcher().read("their traffic now goes through the other distribution switch")[0]));
+        assert!(!matcher().says_works(
+            &matcher().read("their traffic now goes through the other distribution switch")[0]
+        ));
         assert!(matcher().says_works(&matcher().read("small emails go through")[0]));
     }
 
     #[test]
     fn a_no_belongs_to_the_word_after_it() {
-        assert_eq!(best("Users on VLAN 30 get no IP address.").as_deref(), Some("no-ip-address"));
-        assert_eq!(best("Phones on the voice VLAN get no IP.").as_deref(), Some("no-ip-address"));
-        assert_eq!(best("The guest VLAN has no network.").as_deref(), Some("one-vlan-down"));
+        assert_eq!(
+            best("Users on VLAN 30 get no IP address.").as_deref(),
+            Some("no-ip-address")
+        );
+        assert_eq!(
+            best("Phones on the voice VLAN get no IP.").as_deref(),
+            Some("no-ip-address")
+        );
+        assert_eq!(
+            best("The guest VLAN has no network.").as_deref(),
+            Some("one-vlan-down")
+        );
         assert_eq!(best("VLAN 20 is down").as_deref(), Some("one-vlan-down"));
     }
 
     #[test]
     fn a_login_and_an_access_switch_are_read_as_what_they_are() {
-        assert_eq!(best("Users can't log into the VPN.").as_deref(), Some("login-fails"));
-        assert_eq!(best("I can't log into the switch.").as_deref(), Some("login-fails"));
-        assert_eq!(best("Users get access denied on the switch").as_deref(), Some("login-fails"));
-        assert_eq!(words("one of the access switches"), words("one of the switches"));
-        assert_ne!(best("One of the access switches is down.").as_deref(), Some("cannot-reach-server"));
+        assert_eq!(
+            best("Users can't log into the VPN.").as_deref(),
+            Some("login-fails")
+        );
+        assert_eq!(
+            best("I can't log into the switch.").as_deref(),
+            Some("login-fails")
+        );
+        assert_eq!(
+            best("Users get access denied on the switch").as_deref(),
+            Some("login-fails")
+        );
+        assert_eq!(
+            words("one of the access switches"),
+            words("one of the switches")
+        );
+        assert_ne!(
+            best("One of the access switches is down.").as_deref(),
+            Some("cannot-reach-server")
+        );
     }
 
     #[test]
@@ -720,15 +923,24 @@ mod tests {
         assert!(matcher().read("the VPN is down too")[0].secondary);
         assert!(matcher().read("we can't open it internally either")[0].secondary);
         assert!(matcher().read("so printing fails")[0].secondary);
-        assert_eq!(best("This afternoon the file server is so slow, users are complaining.").as_deref(), Some("slow-network"));
-        assert_eq!(best("Since this morning, the network is so slow.").as_deref(), Some("slow-network"));
+        assert_eq!(
+            best("This afternoon the file server is so slow, users are complaining.").as_deref(),
+            Some("slow-network")
+        );
+        assert_eq!(
+            best("Since this morning, the network is so slow.").as_deref(),
+            Some("slow-network")
+        );
     }
 
     #[test]
     fn a_playbook_s_own_words_on_their_own_find_it() {
         for (c, want) in [
             ("connection refused", "new-connections-fail"),
-            ("Connection refused when users open the portal.", "new-connections-fail"),
+            (
+                "Connection refused when users open the portal.",
+                "new-connections-fail",
+            ),
             ("The access point is offline.", "wifi-cannot-connect"),
             ("Users keep getting disconnected.", "intermittent-drops"),
             ("keeps dropping", "intermittent-drops"),
@@ -739,9 +951,18 @@ mod tests {
 
     #[test]
     fn other_forms_of_a_word_read_as_it_and_unrelated_ones_do_not() {
-        assert_eq!(best("The network is slower than usual.").as_deref(), Some("slow-network"));
-        assert_eq!(best("The network has been slower since Monday.").as_deref(), Some("slow-network"));
-        assert_eq!(best("cant reach the file server").as_deref(), Some("cannot-reach-server"));
+        assert_eq!(
+            best("The network is slower than usual.").as_deref(),
+            Some("slow-network")
+        );
+        assert_eq!(
+            best("The network has been slower since Monday.").as_deref(),
+            Some("slow-network")
+        );
+        assert_eq!(
+            best("cant reach the file server").as_deref(),
+            Some("cannot-reach-server")
+        );
         assert_eq!(best("phones wont boot").as_deref(), Some("phones-no-power"));
         assert_eq!(words("it isnt working"), words("it isn't working"));
         assert_eq!(best("My password expired."), None);
@@ -750,12 +971,24 @@ mod tests {
 
     #[test]
     fn a_word_that_names_nothing_on_the_network_chooses_no_playbook() {
-        for c in ["My laptop froze.", "The clock in the meeting room is wrong.", "My phone's battery is dead.", "The door access system is offline.", "My monitor was swapped yesterday."] {
+        for c in [
+            "My laptop froze.",
+            "The clock in the meeting room is wrong.",
+            "My phone's battery is dead.",
+            "The door access system is offline.",
+            "My monitor was swapped yesterday.",
+        ] {
             assert_eq!(best(c), None, "{c}");
         }
         // The same words about something on the network do.
-        assert_eq!(best("The clock on the core switch is wrong.").as_deref(), Some("time-wrong"));
-        assert_eq!(best("The desk phones are dead.").as_deref(), Some("phones-no-power"));
+        assert_eq!(
+            best("The clock on the core switch is wrong.").as_deref(),
+            Some("time-wrong")
+        );
+        assert_eq!(
+            best("The desk phones are dead.").as_deref(),
+            Some("phones-no-power")
+        );
     }
 
     #[test]
@@ -764,13 +997,17 @@ mod tests {
         // Enough other playbooks that a word two of them share weighs
         // more than the floor.
         let fillers: Vec<String> = (0..30).map(|i| format!("filler{i}")).collect();
-        let mut books: Vec<SymptomPlaybook> = fillers.iter().map(|f| pb(f, &[f.as_str()])).collect();
+        let mut books: Vec<SymptomPlaybook> =
+            fillers.iter().map(|f| pb(f, &[f.as_str()])).collect();
         books.push(pb("b", &["vpn down"]));
         books.push(pb("a", &["vpn down"]));
         let m = Matcher::new(&v, &books).unwrap();
         let ranked = m.rank("the vpn is down");
         assert_eq!(ranked.len(), 2);
-        assert!(ranked[0].score >= CONFIDENT && ranked[0].score == ranked[1].score, "{ranked:?}");
+        assert!(
+            ranked[0].score >= CONFIDENT && ranked[0].score == ranked[1].score,
+            "{ranked:?}"
+        );
         assert!(m.best("the vpn is down").is_none());
     }
 
@@ -778,8 +1015,14 @@ mod tests {
     fn the_ways_of_saying_a_thing_read_the_same() {
         assert_eq!(words("drops"), words("dropping"));
         assert_eq!(words("it dropped"), words("it disconnects"));
-        assert_eq!(words("can't reach the server"), words("unable to get to the servers"));
-        assert_eq!(words("the server is unreachable"), words("the server can't be reached"));
+        assert_eq!(
+            words("can't reach the server"),
+            words("unable to get to the servers")
+        );
+        assert_eq!(
+            words("the server is unreachable"),
+            words("the server can't be reached")
+        );
         assert_eq!(words("Wi-Fi"), words("wireless"));
         // A word listed whole is not cut to a stem that another word shares.
         assert_ne!(words("monitoring"), words("monitor"));
@@ -787,34 +1030,63 @@ mod tests {
 
     #[test]
     fn a_complaint_is_split_into_clauses() {
-        let read = matcher().read("The web page works, but the client can't connect; the VPN is down too.");
+        let read = matcher()
+            .read("The web page works, but the client can't connect; the VPN is down too.");
         assert_eq!(read.len(), 3, "{read:?}");
-        assert!(matcher().says_works(&read[0]) && !matcher().says_works(&read[1]), "{read:?}");
+        assert!(
+            matcher().says_works(&read[0]) && !matcher().says_works(&read[1]),
+            "{read:?}"
+        );
         assert!(!read[1].secondary && read[2].secondary, "{read:?}");
     }
 
     #[test]
     fn what_still_works_is_not_the_complaint_and_narrows_it_down() {
         assert_eq!(score("the internet still works", "internet-down"), 0.0);
-        assert_eq!(best("The branch's IPsec VPN went down an hour ago; the internet still works.").as_deref(), Some("site-vpn-down"));
-        assert_eq!(best("Ping works but the application won't load.").as_deref(), Some("ping-works-tcp-fails"));
+        assert_eq!(
+            best("The branch's IPsec VPN went down an hour ago; the internet still works.")
+                .as_deref(),
+            Some("site-vpn-down")
+        );
+        assert_eq!(
+            best("Ping works but the application won't load.").as_deref(),
+            Some("ping-works-tcp-fails")
+        );
     }
 
     #[test]
     fn a_word_is_not_read_across_a_not() {
-        assert!(score("the VPN dropped and comes back", "intermittent-drops") > score("the VPN dropped and hasn't come back", "intermittent-drops"));
+        assert!(
+            score("the VPN dropped and comes back", "intermittent-drops")
+                > score("the VPN dropped and hasn't come back", "intermittent-drops")
+        );
     }
 
     #[test]
     fn a_not_before_an_action_belongs_to_the_action() {
-        assert_eq!(best("Devices on the guest VLAN are not being handed an address.").as_deref(), Some("no-ip-address"));
-        assert!(score("the guest VLAN is down", "one-vlan-down") > score("the guest VLAN can't connect to the server", "one-vlan-down"));
+        assert_eq!(
+            best("Devices on the guest VLAN are not being handed an address.").as_deref(),
+            Some("no-ip-address")
+        );
+        assert!(
+            score("the guest VLAN is down", "one-vlan-down")
+                > score(
+                    "the guest VLAN can't connect to the server",
+                    "one-vlan-down"
+                )
+        );
     }
 
     #[test]
     fn a_change_is_the_complaint_only_when_nothing_else_is() {
-        assert_eq!(best("Everything broke after last night's maintenance window.").as_deref(), Some("after-a-change"));
-        assert_eq!(best("Since last night's change window the ERP is slow at busy times.").as_deref(), Some("slow-network"));
+        assert_eq!(
+            best("Everything broke after last night's maintenance window.").as_deref(),
+            Some("after-a-change")
+        );
+        assert_eq!(
+            best("Since last night's change window the ERP is slow at busy times.").as_deref(),
+            Some("slow-network")
+        );
     }
 
     #[test]
@@ -825,7 +1097,10 @@ mod tests {
     }
 
     fn vocabulary(same: &[(&str, &[&str])]) -> Vocabulary {
-        let mut same: BTreeMap<String, Vec<String>> = same.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect();
+        let mut same: BTreeMap<String, Vec<String>> = same
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
+            .collect();
         for w in [NOT, OK, UNAFFECTED] {
             same.entry(w.to_string()).or_default();
         }
@@ -839,41 +1114,82 @@ mod tests {
             exact: Vec::new(),
             ignore: vec!["the".into()],
             numbered: Vec::new(),
-            network: ["dhcp", "ip", "vpn", "file", "slow"].map(String::from).to_vec(),
+            network: ["dhcp", "ip", "vpn", "file", "slow"]
+                .map(String::from)
+                .to_vec(),
             trouble: Vec::new(),
             same,
         }
     }
 
     fn pb(id: &str, words: &[&str]) -> SymptomPlaybook {
-        SymptomPlaybook { format: 1, id: id.into(), version: 1, title: id.into(), context: false, words: words.iter().map(|w| w.to_string()).collect(), hypotheses: Vec::new(), notes: Vec::new() }
+        SymptomPlaybook {
+            format: 1,
+            id: id.into(),
+            version: 1,
+            title: id.into(),
+            context: false,
+            words: words.iter().map(|w| w.to_string()).collect(),
+            hypotheses: Vec::new(),
+            notes: Vec::new(),
+        }
     }
 
     #[test]
     fn the_playbook_with_the_most_of_the_complaint_wins() {
         let v = vocabulary(&[("not", &["no", "can't"]), ("slow", &["sluggish"])]);
-        let m = Matcher::new(&v, &[pb("dhcp", &["dhcp", "no ip"]), pb("slow", &["slow"]), pb("large", &["large file", "stall"])]).unwrap();
-        assert_eq!(m.best("Phones get NO IP from DHCP").map(|r| r.playbook).as_deref(), Some("dhcp"));
-        assert_eq!(m.best("large files stall, the rest is sluggish").map(|r| r.playbook).as_deref(), Some("large"));
+        let m = Matcher::new(
+            &v,
+            &[
+                pb("dhcp", &["dhcp", "no ip"]),
+                pb("slow", &["slow"]),
+                pb("large", &["large file", "stall"]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            m.best("Phones get NO IP from DHCP")
+                .map(|r| r.playbook)
+                .as_deref(),
+            Some("dhcp")
+        );
+        assert_eq!(
+            m.best("large files stall, the rest is sluggish")
+                .map(|r| r.playbook)
+                .as_deref(),
+            Some("large")
+        );
         assert!(m.best("the printer is out of paper").is_none());
     }
 
     #[test]
     fn a_vocabulary_or_playbook_that_cannot_be_read_one_way_is_refused() {
         let twice = vocabulary(&[("slow", &["sluggish"]), ("fast", &["sluggish"])]);
-        assert!(Matcher::new(&twice, &[]).unwrap_err().contains("\"sluggish\" is read both as"));
+        assert!(Matcher::new(&twice, &[])
+            .unwrap_err()
+            .contains("\"sluggish\" is read both as"));
         let v = vocabulary(&[("not", &["no"])]);
-        assert!(Matcher::new(&v, &[pb("x", &["no"])]).unwrap_err().contains("says only that something fails"));
-        assert!(Matcher::new(&v, &[pb("x", &["slow, then stops"])]).unwrap_err().contains("more than one clause"));
-        assert!(Matcher::new(&v, &[pb("x", &["the"])]).unwrap_err().contains("no word the reader keeps"));
+        assert!(Matcher::new(&v, &[pb("x", &["no"])])
+            .unwrap_err()
+            .contains("says only that something fails"));
+        assert!(Matcher::new(&v, &[pb("x", &["slow, then stops"])])
+            .unwrap_err()
+            .contains("more than one clause"));
+        assert!(Matcher::new(&v, &[pb("x", &["the"])])
+            .unwrap_err()
+            .contains("no word the reader keeps"));
         let mut missing = vocabulary(&[]);
         missing.same.remove(OK);
         assert!(Matcher::new(&missing, &[]).unwrap_err().contains("`ok`"));
         let mut not_a_not = vocabulary(&[("not", &["no"])]);
         not_a_not.negates_next.push("zero".into());
-        assert!(Matcher::new(&not_a_not, &[]).unwrap_err().contains("is not a form of `not`"));
+        assert!(Matcher::new(&not_a_not, &[])
+            .unwrap_err()
+            .contains("is not a form of `not`"));
         let mut two_words = vocabulary(&[]);
         two_words.network.push("file server".into());
-        assert!(Matcher::new(&two_words, &[]).unwrap_err().contains("in `network` is not read as one word"));
+        assert!(Matcher::new(&two_words, &[])
+            .unwrap_err()
+            .contains("in `network` is not read as one word"));
     }
 }

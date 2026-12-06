@@ -32,12 +32,26 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     let mut publishes: Vec<Publish> = Vec::new();
     let mut any_real = Vec::new();
     for n in &set.nat {
-        let Ok(NatForm::Publish { name, real, mapped, mapped_if, .. }) = nat_form(set, n, target) else { continue };
+        let Ok(NatForm::Publish {
+            name,
+            real,
+            mapped,
+            mapped_if,
+            ..
+        }) = nat_form(set, n, target)
+        else {
+            continue;
+        };
         let mapped_if = match &mapped_if {
             Some(z) => match map.get(z) {
                 Some(t) => t.clone(),
                 None => {
-                    not.push(NotMapped::new(n.label(), "zone", format!("Not translated: the map gives no ASA interface for {z}."), n.cites.clone()));
+                    not.push(NotMapped::new(
+                        n.label(),
+                        "zone",
+                        format!("Not translated: the map gives no ASA interface for {z}."),
+                        n.cites.clone(),
+                    ));
                     continue;
                 }
             },
@@ -45,10 +59,16 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         };
         let object = book.fresh(&format!("{name}-real"));
         any_real.extend(n.cites.clone());
-        publishes.push(Publish { object, real, mapped, mapped_if });
+        publishes.push(Publish {
+            object,
+            real,
+            mapped,
+            mapped_if,
+        });
     }
 
-    let mut lists: BTreeMap<String, Vec<String>> = interfaces.iter().map(|i| (i.clone(), Vec::new())).collect();
+    let mut lists: BTreeMap<String, Vec<String>> =
+        interfaces.iter().map(|i| (i.clone(), Vec::new())).collect();
     let mut nat_lines: Vec<String> = Vec::new();
     let mut egress = Vec::new();
     let mut every_if = Vec::new();
@@ -81,7 +101,11 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         let src = addr_spec(&mut book, set, &rule.src, &format!("{label}-src"));
         let dst = addr_spec(&mut book, set, &rule.dst, &format!("{label}-dst"));
         let (proto, port) = svc_spec(&mut book, set, &rule.services, &format!("{label}-svc"));
-        let action = if rule.action == Action::Allow { "permit" } else { "deny" };
+        let action = if rule.action == Action::Allow {
+            "permit"
+        } else {
+            "deny"
+        };
         let log = match (set.vendor, rule.log.as_deref()) {
             (Vendor::Fortios, Some("all")) => " log",
             (Vendor::Asa, Some("log")) => " log",
@@ -94,14 +118,23 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         let inactive = if rule.enabled { "" } else { " inactive" };
         for i in &on {
             let list = list_name(i);
-            lists.entry(i.clone()).or_default().push(format!("access-list {list} extended {action} {proto} {src} {dst}{port}{log}{inactive}"));
+            lists.entry(i.clone()).or_default().push(format!(
+                "access-list {list} extended {action} {proto} {src} {dst}{port}{log}{inactive}"
+            ));
         }
         if rule.nat == RuleNat::Interface {
             for r in &rule.src {
-                let name = if r.resolved.contains(&Addr::Any) { "any".to_string() } else { book.addresses(set, std::slice::from_ref(r), &format!("{label}-nat")).unwrap_or_else(|| "any".into()) };
+                let name = if r.resolved.contains(&Addr::Any) {
+                    "any".to_string()
+                } else {
+                    book.addresses(set, std::slice::from_ref(r), &format!("{label}-nat"))
+                        .unwrap_or_else(|| "any".into())
+                };
                 for s in &on {
                     for d in &to {
-                        nat_lines.push(format!("nat ({s},{d}) after-auto source dynamic {name} interface{inactive}"));
+                        nat_lines.push(format!(
+                            "nat ({s},{d}) after-auto source dynamic {name} interface{inactive}"
+                        ));
                     }
                 }
             }
@@ -115,7 +148,9 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
             let named = ms
                 .iter()
                 .map(|m| match m {
-                    Member::Lit(a @ (Addr::Range { .. } | Addr::Fqdn { .. })) => Member::Name(book.lit_addr(a)),
+                    Member::Lit(a @ (Addr::Range { .. } | Addr::Fqdn { .. })) => {
+                        Member::Name(book.lit_addr(a))
+                    }
                     other => other.clone(),
                 })
                 .collect();
@@ -131,7 +166,10 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         text.push_str(&definition(&book, n));
     }
     for p in &publishes {
-        text.push_str(&format!("object network {}\n host {}\n nat (any,{}) static {}\n", p.object, p.real, p.mapped_if, p.mapped));
+        text.push_str(&format!(
+            "object network {}\n host {}\n nat (any,{}) static {}\n",
+            p.object, p.real, p.mapped_if, p.mapped
+        ));
     }
     for i in &interfaces {
         let list = list_name(i);
@@ -163,7 +201,10 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         });
     }
     if !every_if.is_empty() {
-        assumptions.push(Assumption { text: "A rule from any zone is written into every mapped interface's list.".into(), cites: every_if });
+        assumptions.push(Assumption {
+            text: "A rule from any zone is written into every mapped interface's list.".into(),
+            cites: every_if,
+        });
     }
     for (cite, label, to) in egress {
         assumptions.push(Assumption {
@@ -187,7 +228,11 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         });
     }
     assumptions.extend(renamed(&book));
-    Report { text, not_mapped: not, assumptions }
+    Report {
+        text,
+        not_mapped: not,
+        assumptions,
+    }
 }
 
 fn list_name(interface: &str) -> String {
@@ -201,13 +246,19 @@ fn addr_spec(book: &mut Book, set: &PolicySet, refs: &[AddrRef], group: &str) ->
         if literal {
             if let [Addr::Net { net }] = r.resolved.as_slice() {
                 let (a, m) = crate::model::dotted(net).unwrap_or_default();
-                return if crate::model::is_host(net) { format!("host {a}") } else { format!("{a} {m}") };
+                return if crate::model::is_host(net) {
+                    format!("host {a}")
+                } else {
+                    format!("{a} {m}")
+                };
             }
         }
     }
     match book.addresses(set, refs, group) {
         None => "any".into(),
-        Some(n) if book.defs.get(&n).map(Def::is_group).unwrap_or(false) => format!("object-group {n}"),
+        Some(n) if book.defs.get(&n).map(Def::is_group).unwrap_or(false) => {
+            format!("object-group {n}")
+        }
         Some(n) => format!("object {n}"),
     }
 }
@@ -217,13 +268,20 @@ fn svc_spec(book: &mut Book, set: &PolicySet, refs: &[SvcRef], group: &str) -> (
     if let [r] = refs {
         if !r.named {
             if let [Svc::Proto { proto, ports }] = r.resolved.as_slice() {
-                return (proto_word(*proto), port_words(*ports).map(|p| format!(" {p}")).unwrap_or_default());
+                return (
+                    proto_word(*proto),
+                    port_words(*ports)
+                        .map(|p| format!(" {p}"))
+                        .unwrap_or_default(),
+                );
             }
         }
     }
     match book.services(set, refs, group) {
         None => ("ip".into(), String::new()),
-        Some(n) if book.defs.get(&n).map(Def::is_group).unwrap_or(false) => (format!("object-group {n}"), String::new()),
+        Some(n) if book.defs.get(&n).map(Def::is_group).unwrap_or(false) => {
+            (format!("object-group {n}"), String::new())
+        }
         Some(n) => (format!("object {n}"), String::new()),
     }
 }
@@ -256,7 +314,13 @@ fn svc_line(s: &Svc) -> String {
 }
 
 fn definition(book: &Book, name: &str) -> String {
-    let group_or_object = |n: &str, object: &str| if book.defs.get(n).map(Def::is_group).unwrap_or(false) { format!(" group-object {n}\n") } else { format!(" {object} object {n}\n") };
+    let group_or_object = |n: &str, object: &str| {
+        if book.defs.get(n).map(Def::is_group).unwrap_or(false) {
+            format!(" group-object {n}\n")
+        } else {
+            format!(" {object} object {n}\n")
+        }
+    };
     match &book.defs[name] {
         Def::Addr(a) => format!("object network {name}\n {}\n", addr_line(a)),
         Def::AddrGroup(ms) => {
@@ -264,7 +328,10 @@ fn definition(book: &Book, name: &str) -> String {
             for m in ms {
                 match m {
                     Member::Name(n) => s.push_str(&group_or_object(n, "network-object")),
-                    Member::Lit(a) => s.push_str(&format!(" network-object {}\n", addr_line(a).trim_start_matches("subnet "))),
+                    Member::Lit(a) => s.push_str(&format!(
+                        " network-object {}\n",
+                        addr_line(a).trim_start_matches("subnet ")
+                    )),
                 }
             }
             s

@@ -42,7 +42,8 @@ impl SupportCapture {
     /// Creates the folder now, so a folder that cannot be made is reported
     /// before anybody waits for a file that never appears.
     pub fn open(dir: PathBuf, secrets: Vec<String>) -> Result<Self, String> {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         Ok(Self {
             dir,
             secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
@@ -127,7 +128,15 @@ fn component(raw: &str) -> String {
     }
 }
 
-const SENSITIVE: [&str; 7] = ["password", "passwd", "secret", "community", "passphrase", "auth-key", "authentication-key"];
+const SENSITIVE: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "community",
+    "passphrase",
+    "auth-key",
+    "authentication-key",
+];
 
 /// The output with every known secret replaced, and the value of every line
 /// that names one dropped.
@@ -182,30 +191,59 @@ mod tests {
     #[test]
     fn a_known_password_never_reaches_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let cap = SupportCapture::open(dir.path().join("sup"), vec!["not-a-real-password".into(), "not-a-real-community".into()]).unwrap();
+        let cap = SupportCapture::open(
+            dir.path().join("sup"),
+            vec!["not-a-real-password".into(), "not-a-real-community".into()],
+        )
+        .unwrap();
         cap.record(
             "192.0.2.10",
             "show version",
             "Cisco IOS Software\nsnmp-server community not-a-real-community RO\nenable secret 5 $1$abcd\nline vty\n password not-a-real-password\nModel number : WS-C2960X\n",
         );
-        assert_eq!(cap.record("192.0.2.10", "show ip arp", "x").as_deref(), Some("192.0.2.10/002-show-ip-arp.txt"));
-        let files: Vec<PathBuf> = std::fs::read_dir(dir.path().join("sup").join("192.0.2.10")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(
+            cap.record("192.0.2.10", "show ip arp", "x").as_deref(),
+            Some("192.0.2.10/002-show-ip-arp.txt")
+        );
+        let files: Vec<PathBuf> = std::fs::read_dir(dir.path().join("sup").join("192.0.2.10"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         assert_eq!(files.len(), 2);
-        let first = files.iter().find(|f| f.ends_with("001-show-version.txt")).expect("the version file");
+        let first = files
+            .iter()
+            .find(|f| f.ends_with("001-show-version.txt"))
+            .expect("the version file");
         let text = std::fs::read_to_string(first).unwrap();
         assert!(!text.contains("not-a-real-password"));
         assert!(!text.contains("not-a-real-community"));
         assert!(!text.contains("$1$abcd"));
         assert!(text.contains("Model number : WS-C2960X"));
         assert!(text.contains("# command: show version"));
-        assert_eq!(cap.summary(), Summary { folder: dir.path().join("sup").display().to_string(), files: 2, problem: None });
+        assert_eq!(
+            cap.summary(),
+            Summary {
+                folder: dir.path().join("sup").display().to_string(),
+                files: 2,
+                problem: None
+            }
+        );
     }
 
     #[test]
     fn a_configuration_is_never_written_whatever_it_answered() {
         let dir = tempfile::tempdir().unwrap();
         let cap = SupportCapture::open(dir.path().join("sup"), vec![]).unwrap();
-        for c in ["show running-config", "show startup-config", "show full-configuration", "show", "export", "/export", "show configuration", "show config running"] {
+        for c in [
+            "show running-config",
+            "show startup-config",
+            "show full-configuration",
+            "show",
+            "export",
+            "/export",
+            "show configuration",
+            "show config running",
+        ] {
             cap.record("h", c, "hostname X\n");
             assert!(is_configuration(c), "{c}");
         }
@@ -217,14 +255,24 @@ mod tests {
 
     #[test]
     fn names_are_safe_and_a_write_that_fails_is_reported() {
-        assert_eq!(component("/ip route print without-paging"), "ip-route-print-without-paging");
+        assert_eq!(
+            component("/ip route print without-paging"),
+            "ip-route-print-without-paging"
+        );
         assert_eq!(component("../../etc"), "etc");
-        assert_eq!(component("show ip arp | include 10."), "show-ip-arp-include-10");
+        assert_eq!(
+            component("show ip arp | include 10."),
+            "show-ip-arp-include-10"
+        );
         // A file where the folder should be: the write fails and the summary says so.
         let dir = tempfile::tempdir().unwrap();
         let cap = SupportCapture::open(dir.path().join("sup"), vec![]).unwrap();
         std::fs::write(dir.path().join("sup").join("h"), "not a folder").unwrap();
-        assert_eq!(cap.record("h", "show version", "x"), None, "a failed write names no file");
+        assert_eq!(
+            cap.record("h", "show version", "x"),
+            None,
+            "a failed write names no file"
+        );
         let s = cap.summary();
         assert_eq!(s.files, 1);
         assert!(s.problem.unwrap().contains("could not write"));

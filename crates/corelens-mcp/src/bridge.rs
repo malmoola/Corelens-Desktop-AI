@@ -64,7 +64,8 @@ Tell the engineer: open the customer's project in Corelens, in a workspace that 
 /// workspace stopped allowing assistants.
 pub const OPEN_CHANGED: &str = "What is open in Corelens Desktop AI changed while this call ran - another project, the project moved to another \
 workspace, or its workspace no longer letting assistants use Corelens - so its answer was not sent. corelens_status says what is open now.";
-pub const BUSY: &str = "Corelens Desktop AI is running, but every connection to it stayed busy for 10 seconds. \
+pub const BUSY: &str =
+    "Corelens Desktop AI is running, but every connection to it stayed busy for 10 seconds. \
 Try again; if it keeps happening, ask for fewer things at once.";
 pub const NOT_PROVEN: &str = "Whatever answered on the Corelens bridge could not prove it is this computer's Corelens Desktop AI, \
 so nothing was sent to it. Close Corelens Desktop AI, start it again, and retry.";
@@ -96,13 +97,31 @@ pub fn endpoint(data_dir: &Path) -> Endpoint {
         let user: String = std::env::var("USERNAME")
             .unwrap_or_default()
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
-        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{user}"), key_file, local_only_file, refusals_dir }
+        Endpoint {
+            address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{user}"),
+            key_file,
+            local_only_file,
+            refusals_dir,
+        }
     }
     #[cfg(not(windows))]
     {
-        Endpoint { address: socket_for(data_dir, &short_folders()).to_string_lossy().into_owned(), key_file, local_only_file, refusals_dir }
+        Endpoint {
+            address: socket_for(data_dir, &short_folders())
+                .to_string_lossy()
+                .into_owned(),
+            key_file,
+            local_only_file,
+            refusals_dir,
+        }
     }
 }
 
@@ -146,7 +165,11 @@ fn short_folders() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     folders.extend(macos_temp_folder());
     #[cfg(not(target_os = "macos"))]
-    folders.extend(std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from));
+    folders.extend(
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    );
     folders.push(std::env::temp_dir());
     folders
 }
@@ -185,7 +208,9 @@ fn proof(key: &[u8], role: &str, first: &[u8], second: &[u8]) -> Vec<u8> {
 }
 
 fn verify(key: &[u8], role: &str, first: &[u8], second: &[u8], shown: &str) -> bool {
-    let Ok(shown) = hex::decode(shown) else { return false };
+    let Ok(shown) = hex::decode(shown) else {
+        return false;
+    };
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(role.as_bytes());
     mac.update(first);
@@ -250,24 +275,55 @@ Tell the engineer: in Corelens, Settings → AI → Let AI assistants use Corele
 executable), then restart the client or reconnect its MCP servers.";
 
 /// The proxy's half of one call on an open stream.
-pub async fn call_over<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8], tool: &str, arguments: Value, client: Option<&str>) -> Outcome {
-    call_with(stream, key, tool, arguments, client, Some(crate::tools::fingerprint())).await
+pub async fn call_over<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    key: &[u8],
+    tool: &str,
+    arguments: Value,
+    client: Option<&str>,
+) -> Outcome {
+    call_with(
+        stream,
+        key,
+        tool,
+        arguments,
+        client,
+        Some(crate::tools::fingerprint()),
+    )
+    .await
 }
 
 /// One call, sending `tools` as the proxy's tool-list fingerprint (none,
 /// as a proxy from before it was sent).
-async fn call_with<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8], tool: &str, arguments: Value, client: Option<&str>, tools: Option<&str>) -> Outcome {
+async fn call_with<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    key: &[u8],
+    tool: &str,
+    arguments: Value,
+    client: Option<&str>,
+    tools: Option<&str>,
+) -> Outcome {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     let mine = nonce();
     let handshake = async {
-        write_line(&mut write, &json!({ "hello": HELLO, "nonce": hex::encode(mine) })).await.ok()?;
+        write_line(
+            &mut write,
+            &json!({ "hello": HELLO, "nonce": hex::encode(mine) }),
+        )
+        .await
+        .ok()?;
         let reply = read_line(&mut read).await?;
         let theirs = hex::decode(reply.get("nonce")?.as_str()?).ok()?;
         if !verify(key, "server", &mine, &theirs, reply.get("proof")?.as_str()?) {
             return Some(false);
         }
-        write_line(&mut write, &json!({ "proof": hex::encode(proof(key, "client", &theirs, &mine)) })).await.ok()?;
+        write_line(
+            &mut write,
+            &json!({ "proof": hex::encode(proof(key, "client", &theirs, &mine)) }),
+        )
+        .await
+        .ok()?;
         let ok = read_line(&mut read).await?;
         Some(ok.get("ok") == Some(&json!(true)))
     };
@@ -275,10 +331,22 @@ async fn call_with<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8], too
         Ok(Some(true)) => {}
         Ok(Some(false)) | Ok(None) | Err(_) => return Outcome::error(NOT_PROVEN),
     }
-    if write_line(&mut write, &json!({ "tool": tool, "arguments": arguments, "client": client, "tools": tools })).await.is_err() {
-        return Outcome::error("The connection to Corelens Desktop AI closed before the request was sent. Try again.");
+    if write_line(
+        &mut write,
+        &json!({ "tool": tool, "arguments": arguments, "client": client, "tools": tools }),
+    )
+    .await
+    .is_err()
+    {
+        return Outcome::error(
+            "The connection to Corelens Desktop AI closed before the request was sent. Try again.",
+        );
     }
-    let limit = if crate::tools::find(tool).is_some_and(|t| t.long_running) { LONG_CALL_LIMIT } else { CALL_LIMIT };
+    let limit = if crate::tools::find(tool).is_some_and(|t| t.long_running) {
+        LONG_CALL_LIMIT
+    } else {
+        CALL_LIMIT
+    };
     match tokio::time::timeout(limit, read_line(&mut read)).await {
         Ok(Some(v)) => serde_json::from_value(v).unwrap_or_else(|_| Outcome::error("Corelens Desktop AI sent an answer this version does not read.")),
         Ok(None) => Outcome::error("Corelens Desktop AI closed the connection without answering (it may have been closed). Try again."),
@@ -287,7 +355,11 @@ async fn call_with<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8], too
 }
 
 /// The app's half of one connection: prove, check, run one tool, answer.
-pub async fn serve_over<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8], backend: &dyn Backend) {
+pub async fn serve_over<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    key: &[u8],
+    backend: &dyn Backend,
+) {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     let handshake = async {
@@ -295,28 +367,57 @@ pub async fn serve_over<S: AsyncRead + AsyncWrite + Unpin>(stream: S, key: &[u8]
         if hello.get("hello")?.as_str()? != HELLO {
             return None;
         }
-        let theirs = hex::decode(hello.get("nonce")?.as_str()?).ok().filter(|n| n.len() == 32)?;
+        let theirs = hex::decode(hello.get("nonce")?.as_str()?)
+            .ok()
+            .filter(|n| n.len() == 32)?;
         let mine = nonce();
         write_line(&mut write, &json!({ "nonce": hex::encode(mine), "proof": hex::encode(proof(key, "server", &theirs, &mine)) })).await.ok()?;
         let answer = read_line(&mut read).await?;
-        Some(verify(key, "client", &mine, &theirs, answer.get("proof")?.as_str()?))
+        Some(verify(
+            key,
+            "client",
+            &mine,
+            &theirs,
+            answer.get("proof")?.as_str()?,
+        ))
     };
     match tokio::time::timeout(HANDSHAKE, handshake).await {
         Ok(Some(true)) => {}
         _ => return,
     }
-    if write_line(&mut write, &json!({ "ok": true })).await.is_err() {
+    if write_line(&mut write, &json!({ "ok": true }))
+        .await
+        .is_err()
+    {
         return;
     }
-    let Some(request) = read_line(&mut read).await else { return };
-    let tool = request.get("tool").and_then(Value::as_str).unwrap_or("").to_string();
-    let arguments = request.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    let client = request.get("client").and_then(Value::as_str).map(|c| c.chars().take(100).collect::<String>());
+    let Some(request) = read_line(&mut read).await else {
+        return;
+    };
+    let tool = request
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let arguments = request
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let client = request
+        .get("client")
+        .and_then(Value::as_str)
+        .map(|c| c.chars().take(100).collect::<String>());
     let mut outcome = backend.call(&tool, arguments, client.as_deref()).await;
-    if tool == "corelens_status" && request.get("tools").and_then(Value::as_str) != Some(crate::tools::fingerprint()) {
+    if tool == "corelens_status"
+        && request.get("tools").and_then(Value::as_str) != Some(crate::tools::fingerprint())
+    {
         outcome.text = format!("{}\n\n{STALE_PROXY}", outcome.text);
     }
-    let _ = write_line(&mut write, &serde_json::to_value(&outcome).unwrap_or(Value::Null)).await;
+    let _ = write_line(
+        &mut write,
+        &serde_json::to_value(&outcome).unwrap_or(Value::Null),
+    )
+    .await;
 }
 
 /// The bridge as the proxy sees it: every tool call goes to the app.
@@ -325,13 +426,23 @@ pub struct Client {
 }
 
 impl Backend for Client {
-    fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+    fn call<'a>(
+        &'a self,
+        tool: &'a str,
+        arguments: Value,
+        client: Option<&'a str>,
+    ) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
             if self.endpoint.local_only_file.exists() {
                 // The app never hears of this call, so it is written down
                 // for the app to record; a refusal that cannot be is still
                 // a refusal.
-                if let Err(e) = crate::refusals::append(&self.endpoint.refusals_dir, tool, client, crate::refusals::LOCAL_ONLY) {
+                if let Err(e) = crate::refusals::append(
+                    &self.endpoint.refusals_dir,
+                    tool,
+                    client,
+                    crate::refusals::LOCAL_ONLY,
+                ) {
                     if crate::server::debug() {
                         eprintln!("corelens-mcp: tools/call {tool}: the refusal could not be written down: {e}");
                     }
@@ -339,12 +450,16 @@ impl Backend for Client {
                 return Outcome::error(LOCAL_ONLY);
             }
             // Read per call: the app writes a new key each time it starts.
-            let Some(key) = read_key(&self.endpoint.key_file) else { return Outcome::error(NOT_LISTENING) };
+            let Some(key) = read_key(&self.endpoint.key_file) else {
+                return Outcome::error(NOT_LISTENING);
+            };
             match connect(&self.endpoint.address).await {
                 Ok(stream) => call_over(stream, &key, tool, arguments, client).await,
                 Err(e) => {
                     if crate::server::debug() {
-                        eprintln!("corelens-mcp: tools/call {tool}: the bridge did not connect: {e}");
+                        eprintln!(
+                            "corelens-mcp: tools/call {tool}: the bridge did not connect: {e}"
+                        );
                     }
                     Outcome::error(if is_busy(&e) { BUSY } else { NOT_LISTENING })
                 }
@@ -375,7 +490,9 @@ async fn connect(address: &str) -> std::io::Result<tokio::net::UnixStream> {
 }
 
 #[cfg(windows)]
-async fn connect(address: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+async fn connect(
+    address: &str,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use tokio::net::windows::named_pipe::ClientOptions;
     // Every instance busy: the app is there and opens the next one as soon
     // as its accept loop runs, so wait for it. A Unix socket queues the
@@ -384,7 +501,10 @@ async fn connect(address: &str) -> std::io::Result<tokio::net::windows::named_pi
     let start = std::time::Instant::now();
     loop {
         match ClientOptions::new().open(address) {
-            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && start.elapsed() < Duration::from_secs(10) => {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                    && start.elapsed() < Duration::from_secs(10) =>
+            {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             other => return other,
@@ -431,7 +551,11 @@ pub async fn listen(endpoint: Endpoint, backend: Arc<dyn Backend>) -> std::io::R
     let task = spawn_accept(&endpoint.address, key, backend, async move {
         let _ = (&mut stopped).await;
     })?;
-    Ok(Listening { stop: Some(stop), task: Some(task), endpoint })
+    Ok(Listening {
+        stop: Some(stop),
+        task: Some(task),
+        endpoint,
+    })
 }
 
 #[cfg(unix)]
@@ -472,7 +596,10 @@ fn spawn_accept(
     let address = address.to_string();
     // The first instance claims the name: if another process holds it,
     // listening fails here rather than sharing the name with it.
-    let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&address)?;
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&address)?;
     Ok(tokio::spawn(async move {
         tokio::pin!(stopped);
         loop {
@@ -501,7 +628,12 @@ mod tests {
 
     struct Named;
     impl Backend for Named {
-        fn call<'a>(&'a self, tool: &'a str, arguments: Value, _client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+        fn call<'a>(
+            &'a self,
+            tool: &'a str,
+            arguments: Value,
+            _client: Option<&'a str>,
+        ) -> BoxFuture<'a, Outcome> {
             Box::pin(async move { Outcome::ok(format!("ran {tool} with {arguments}")) })
         }
     }
@@ -516,8 +648,20 @@ mod tests {
     /// the same machine, never answer each other's calls.
     #[cfg(windows)]
     fn own(dir: &Path) -> Endpoint {
-        let folder: String = dir.file_name().unwrap_or_default().to_string_lossy().chars().filter(char::is_ascii_alphanumeric).collect();
-        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-test-{}-{folder}", std::process::id()), ..endpoint(dir) }
+        let folder: String = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        Endpoint {
+            address: format!(
+                r"\\.\pipe\corelens-desktop-ai-mcp-test-{}-{folder}",
+                std::process::id()
+            ),
+            ..endpoint(dir)
+        }
     }
 
     #[cfg(not(windows))]
@@ -546,7 +690,9 @@ mod tests {
     /// The bridge's own switch, as the English catalogue labels it.
     fn bridge_switch_label() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/i18n/en.ts");
-        let source = std::fs::read_to_string(&path).expect("the English catalogue").replace("\r\n", "\n");
+        let source = std::fs::read_to_string(&path)
+            .expect("the English catalogue")
+            .replace("\r\n", "\n");
         let line = source
             .lines()
             .find(|l| l.trim_start().starts_with("'ai.enable':"))
@@ -577,11 +723,24 @@ mod tests {
         assert_eq!(ep.local_only_file, dir.path().join("mcp.local-only"));
         std::fs::write(&ep.local_only_file, b"local only\n").unwrap();
         let client = Client { endpoint: ep };
-        let out = client.call("get_device", json!({ "target": "SW1" }), Some("an assistant")).await;
-        assert!(out.is_error && out.text == LOCAL_ONLY && out.text.contains("Local-only mode is on"), "{}", out.text);
+        let out = client
+            .call(
+                "get_device",
+                json!({ "target": "SW1" }),
+                Some("an assistant"),
+            )
+            .await;
+        assert!(
+            out.is_error && out.text == LOCAL_ONLY && out.text.contains("Local-only mode is on"),
+            "{}",
+            out.text
+        );
         std::fs::remove_file(&client.endpoint.local_only_file).unwrap();
         let out = client.call("get_device", json!({}), None).await;
-        assert_eq!(out.text, NOT_LISTENING, "without the marker: no app here, so not listening");
+        assert_eq!(
+            out.text, NOT_LISTENING,
+            "without the marker: no app here, so not listening"
+        );
         // The refusal is written down for the app, the tool and the client
         // named and nothing of what was asked; the call that went on to the
         // app is not.
@@ -594,14 +753,26 @@ mod tests {
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].refusals.len(), 1, "{taken:?}");
         let r = &taken[0].refusals[0];
-        assert_eq!((r["tool"].as_str(), r["client"].as_str(), r["why"].as_str()), (Some("get_device"), Some("an assistant"), Some(crate::refusals::LOCAL_ONLY)));
+        assert_eq!(
+            (r["tool"].as_str(), r["client"].as_str(), r["why"].as_str()),
+            (
+                Some("get_device"),
+                Some("an assistant"),
+                Some(crate::refusals::LOCAL_ONLY)
+            )
+        );
         assert!(!r.to_string().contains("SW1"), "{r}");
     }
 
     /// Counts the calls that reach it.
     struct Counted(std::sync::atomic::AtomicUsize);
     impl Backend for Counted {
-        fn call<'a>(&'a self, tool: &'a str, _arguments: Value, _client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+        fn call<'a>(
+            &'a self,
+            tool: &'a str,
+            _arguments: Value,
+            _client: Option<&'a str>,
+        ) -> BoxFuture<'a, Outcome> {
             Box::pin(async move {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Outcome::ok(format!("ran {tool}"))
@@ -619,16 +790,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ep = own(dir.path());
         let app = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
-        let running = listen(ep.clone(), Arc::clone(&app) as Arc<dyn Backend>).await.unwrap();
-        let client = Client { endpoint: ep.clone() };
-        assert_eq!(client.call("get_device", json!({}), None).await, Outcome::ok("ran get_device"));
+        let running = listen(ep.clone(), Arc::clone(&app) as Arc<dyn Backend>)
+            .await
+            .unwrap();
+        let client = Client {
+            endpoint: ep.clone(),
+        };
+        assert_eq!(
+            client.call("get_device", json!({}), None).await,
+            Outcome::ok("ran get_device")
+        );
         for round in 0..3 {
             std::fs::write(&ep.local_only_file, b"local only\n").unwrap();
             let out = client.call("get_device", json!({}), None).await;
-            assert!(out.is_error && out.text == LOCAL_ONLY, "round {round}: {}", out.text);
-            assert_eq!(app.0.load(std::sync::atomic::Ordering::SeqCst), 1 + round, "round {round}: the refused call never reached the app");
+            assert!(
+                out.is_error && out.text == LOCAL_ONLY,
+                "round {round}: {}",
+                out.text
+            );
+            assert_eq!(
+                app.0.load(std::sync::atomic::Ordering::SeqCst),
+                1 + round,
+                "round {round}: the refused call never reached the app"
+            );
             std::fs::remove_file(&ep.local_only_file).unwrap();
-            assert_eq!(client.call("get_device", json!({}), None).await, Outcome::ok("ran get_device"), "round {round}: without the marker the call goes through");
+            assert_eq!(
+                client.call("get_device", json!({}), None).await,
+                Outcome::ok("ran get_device"),
+                "round {round}: without the marker the call goes through"
+            );
         }
         assert_eq!(app.0.load(std::sync::atomic::Ordering::SeqCst), 4);
         running.stop().await;
@@ -636,7 +826,12 @@ mod tests {
 
     struct Who;
     impl Backend for Who {
-        fn call<'a>(&'a self, _tool: &'a str, _arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
+        fn call<'a>(
+            &'a self,
+            _tool: &'a str,
+            _arguments: Value,
+            client: Option<&'a str>,
+        ) -> BoxFuture<'a, Outcome> {
             Box::pin(async move { Outcome::ok(format!("client {}", client.unwrap_or("none"))) })
         }
     }
@@ -645,7 +840,14 @@ mod tests {
     async fn the_clients_name_crosses_with_the_call() {
         let (a, b) = tokio::io::duplex(1 << 16);
         let server = tokio::spawn(async move { serve_over(b, &key(7), &Who).await });
-        let out = call_over(a, &key(7), "corelens_status", json!({}), Some("Claude Code 2.1")).await;
+        let out = call_over(
+            a,
+            &key(7),
+            "corelens_status",
+            json!({}),
+            Some("Claude Code 2.1"),
+        )
+        .await;
         server.await.unwrap();
         assert_eq!(out, Outcome::ok("client Claude Code 2.1"));
     }
@@ -656,19 +858,31 @@ mod tests {
     /// so; a proxy of this same build is not warned.
     #[tokio::test]
     async fn a_proxy_from_another_build_is_named_in_the_status() {
-        for (sent, warned) in [(None, true), (Some("0123456789abcdef"), true), (Some(crate::tools::fingerprint()), false)] {
+        for (sent, warned) in [
+            (None, true),
+            (Some("0123456789abcdef"), true),
+            (Some(crate::tools::fingerprint()), false),
+        ] {
             let (a, b) = tokio::io::duplex(1 << 16);
             let server = tokio::spawn(async move { serve_over(b, &key(7), &Named).await });
             let out = call_with(a, &key(7), "corelens_status", json!({}), None, sent).await;
             server.await.unwrap();
-            assert_eq!(out.text.contains(STALE_PROXY), warned, "{sent:?}: {}", out.text);
+            assert_eq!(
+                out.text.contains(STALE_PROXY),
+                warned,
+                "{sent:?}: {}",
+                out.text
+            );
             assert!(out.text.starts_with("ran corelens_status"), "{}", out.text);
         }
         let (a, b) = tokio::io::duplex(1 << 16);
         let server = tokio::spawn(async move { serve_over(b, &key(7), &Named).await });
         let out = call_with(a, &key(7), "list_devices", json!({}), None, None).await;
         server.await.unwrap();
-        assert!(!out.text.contains(STALE_PROXY), "only the status carries it");
+        assert!(
+            !out.text.contains(STALE_PROXY),
+            "only the status carries it"
+        );
     }
 
     #[tokio::test]
@@ -682,14 +896,18 @@ mod tests {
             write_line(&mut w, &json!({ "nonce": hex::encode([1u8; 32]), "proof": hex::encode(proof(&key(9), "server", &hex::decode(hello["nonce"].as_str().unwrap()).unwrap(), &[1u8; 32])) })).await.unwrap();
             // Everything the client sent, to the end of its connection.
             let mut rest = String::new();
-            let read = tokio::time::timeout(Duration::from_secs(120), r.read_to_string(&mut rest)).await;
+            let read =
+                tokio::time::timeout(Duration::from_secs(120), r.read_to_string(&mut rest)).await;
             read.expect("the client closes its connection").unwrap();
             (hello, rest)
         });
         let out = call_over(a, &key(7), "get_config", json!({ "target": "SW1" }), None).await;
         assert_eq!(out, Outcome::error(NOT_PROVEN));
         let (hello, rest) = seen.await.unwrap();
-        assert!(hello.get("tool").is_none() && !rest.contains("get_config") && !rest.contains("SW1"), "the request reached a server that had no key: {rest}");
+        assert!(
+            hello.get("tool").is_none() && !rest.contains("get_config") && !rest.contains("SW1"),
+            "the request reached a server that had no key: {rest}"
+        );
     }
 
     #[tokio::test]
@@ -710,7 +928,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let k2 = write_key(&path).unwrap();
         assert_ne!(k, k2, "a new key each start");
@@ -720,13 +941,22 @@ mod tests {
     async fn listening_serves_and_stopping_removes_the_endpoint_and_key() {
         let dir = tempfile::tempdir().unwrap();
         let ep = own(dir.path());
-        let client = Client { endpoint: ep.clone() };
-        assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::error(NOT_LISTENING), "nothing listening yet");
+        let client = Client {
+            endpoint: ep.clone(),
+        };
+        assert_eq!(
+            client.call("corelens_status", json!({}), None).await,
+            Outcome::error(NOT_LISTENING),
+            "nothing listening yet"
+        );
         let running = listen(ep.clone(), Arc::new(Named)).await.unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&ep.address).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&ep.address).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let out = client.call("corelens_status", json!({}), None).await;
         assert_eq!(out, Outcome::ok("ran corelens_status with {}"));
@@ -737,8 +967,15 @@ mod tests {
         // a pause before trying again) shows, however busy the machine.
         tokio::time::pause();
         let start = tokio::time::Instant::now();
-        assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::error(NOT_LISTENING));
-        assert_eq!(start.elapsed(), Duration::ZERO, "an absent app is reported at once, not after a wait");
+        assert_eq!(
+            client.call("corelens_status", json!({}), None).await,
+            Outcome::error(NOT_LISTENING)
+        );
+        assert_eq!(
+            start.elapsed(),
+            Duration::ZERO,
+            "an absent app is reported at once, not after a wait"
+        );
     }
 
     /// The Mac App Store's sandbox keeps an app's data under
@@ -751,17 +988,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let deep = dir.path().join("Library/Containers/com.example.corelens-desktop-ai/Data/Library/Application Support/Corelens Desktop AI");
         std::fs::create_dir_all(&deep).unwrap();
-        assert!(deep.join("mcp.sock").as_os_str().len() > 104, "the folder is as deep as the sandbox's");
+        assert!(
+            deep.join("mcp.sock").as_os_str().len() > 104,
+            "the folder is as deep as the sandbox's"
+        );
 
         let ep = endpoint(&deep);
-        assert!(ep.address.len() <= 103, "a socket's name fits in 103 bytes on a Mac: {} is {}", ep.address, ep.address.len());
-        assert_eq!(ep.key_file, deep.join("mcp.key"), "the key stays with the app's data");
-        let running = listen(ep.clone(), Arc::new(Named)).await.expect("the bridge listens");
+        assert!(
+            ep.address.len() <= 103,
+            "a socket's name fits in 103 bytes on a Mac: {} is {}",
+            ep.address,
+            ep.address.len()
+        );
+        assert_eq!(
+            ep.key_file,
+            deep.join("mcp.key"),
+            "the key stays with the app's data"
+        );
+        let running = listen(ep.clone(), Arc::new(Named))
+            .await
+            .expect("the bridge listens");
         // The other end works the place out for itself, from the same folder.
-        let client = Client { endpoint: endpoint(&deep) };
-        assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::ok("ran corelens_status with {}"));
+        let client = Client {
+            endpoint: endpoint(&deep),
+        };
+        assert_eq!(
+            client.call("corelens_status", json!({}), None).await,
+            Outcome::ok("ran corelens_status with {}")
+        );
         running.stop().await;
-        assert!(!Path::new(&ep.address).exists(), "stopping takes the socket away");
+        assert!(
+            !Path::new(&ep.address).exists(),
+            "stopping takes the socket away"
+        );
     }
 
     /// Two data folders never share a socket, one folder always has the
@@ -769,10 +1028,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_short_socket_is_named_from_the_data_folder() {
-        let long = |who: &str| PathBuf::from(format!("/Users/{who}/Library/Containers/com.example.corelens-desktop-ai/Data/Library/Application Support/Corelens Desktop AI"));
+        let long = |who: &str| {
+            PathBuf::from(format!("/Users/{who}/Library/Containers/com.example.corelens-desktop-ai/Data/Library/Application Support/Corelens Desktop AI"))
+        };
         // A sandboxed Mac app's temporary folder, for an account name of
         // twenty bytes.
-        let short = [PathBuf::from("/Users/abcdefghijklmnopqrst/Library/Containers/com.example.corelens-ai/Data/tmp")];
+        let short = [PathBuf::from(
+            "/Users/abcdefghijklmnopqrst/Library/Containers/com.example.corelens-ai/Data/tmp",
+        )];
         let a = socket_for(&long("a"), &short);
         assert!(a.starts_with(&short[0]), "{a:?}");
         assert!(a.as_os_str().len() <= SOCKET_PATH_MAX, "{a:?}");
@@ -782,7 +1045,10 @@ mod tests {
         let chosen = socket_for(&long("a"), &[too_long.clone(), short[0].clone()]);
         assert!(chosen.starts_with(&short[0]), "{chosen:?}");
         // Nowhere short: the path in the data folder, and the bind's own error.
-        assert_eq!(socket_for(&long("a"), &[too_long]), long("a").join("mcp.sock"));
+        assert_eq!(
+            socket_for(&long("a"), &[too_long]),
+            long("a").join("mcp.sock")
+        );
     }
 
     /// The system's own temporary folder on a Mac is there, is this
@@ -792,8 +1058,14 @@ mod tests {
     fn a_mac_gives_a_temporary_folder_short_enough_for_the_socket() {
         let folder = macos_temp_folder().expect("confstr gives the folder");
         assert!(folder.is_dir(), "{folder:?}");
-        assert!(folder.starts_with("/var/folders") || folder.starts_with("/private/var/folders"), "{folder:?}");
-        let socket = socket_for(Path::new(&format!("/{}", "x".repeat(120))), &short_folders());
+        assert!(
+            folder.starts_with("/var/folders") || folder.starts_with("/private/var/folders"),
+            "{folder:?}"
+        );
+        let socket = socket_for(
+            Path::new(&format!("/{}", "x".repeat(120))),
+            &short_folders(),
+        );
         assert!(socket.as_os_str().len() <= SOCKET_PATH_MAX, "{socket:?}");
     }
 
@@ -803,6 +1075,9 @@ mod tests {
     #[test]
     fn a_data_folder_with_an_ordinary_path_keeps_its_socket_in_it() {
         let dir = Path::new("/Users/someone/Library/Application Support/Corelens Desktop AI");
-        assert_eq!(endpoint(dir).address, "/Users/someone/Library/Application Support/Corelens Desktop AI/mcp.sock");
+        assert_eq!(
+            endpoint(dir).address,
+            "/Users/someone/Library/Application Support/Corelens Desktop AI/mcp.sock"
+        );
     }
 }

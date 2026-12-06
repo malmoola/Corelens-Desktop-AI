@@ -30,17 +30,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
 #[cfg(feature = "updater")]
 use tauri::Emitter;
+use tauri::{AppHandle, State};
 #[cfg(feature = "updater")]
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// What the store's build answers either command with.
 #[cfg(not(feature = "updater"))]
 pub const STORE_UPDATES_IT: &str = "This copy of Corelens is kept up to date by the Mac App Store.";
-
-
 
 type CmdResult<T> = Result<T, String>;
 
@@ -101,7 +99,8 @@ const HOST: &str = "updates.ritajit.com";
 /// only the publisher, and a copy of the application showing its pass, can
 /// read.
 #[cfg(feature = "updater")]
-const INSTALLERS: &str = "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/";
+const INSTALLERS: &str =
+    "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/";
 
 /// The pass this build carries for downloading an installer: read-only,
 /// for that one repository, put in when the release was built. A build
@@ -109,7 +108,9 @@ const INSTALLERS: &str = "https://api.github.com/repos/Ritaj-LLC/corelens-deskto
 /// logged, never shown, never sent anywhere but there.
 #[cfg(feature = "updater")]
 fn pass() -> Option<&'static str> {
-    option_env!("CORELENS_UPDATE_TOKEN").map(str::trim).filter(|p| !p.is_empty())
+    option_env!("CORELENS_UPDATE_TOKEN")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
 }
 
 /// The header that shows the pass, for a download of one of the
@@ -132,9 +133,16 @@ fn pass_for(download: &tauri::Url, pass: Option<&str>) -> Option<reqwest::header
 /// Asks the update address whether a newer release exists. Sends exactly one request.
 #[cfg(feature = "updater")]
 #[tauri::command(async)]
-pub async fn check_for_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<UpdateCheck> {
+pub async fn check_for_update(
+    app: AppHandle,
+    pending: State<'_, Pending>,
+) -> CmdResult<UpdateCheck> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let updater = app.updater_builder().timeout(NETWORK_TIMEOUT).build().map_err(explain)?;
+    let updater = app
+        .updater_builder()
+        .timeout(NETWORK_TIMEOUT)
+        .build()
+        .map_err(explain)?;
     let found = updater.check().await.map_err(explain)?;
     let available = found.as_ref().map(|u| Available {
         version: u.version.clone(),
@@ -142,7 +150,10 @@ pub async fn check_for_update(app: AppHandle, pending: State<'_, Pending>) -> Cm
         // As the manifest wrote it (RFC 3339), rather than re-spelt.
         date: u.raw_json["pub_date"].as_str().map(str::to_string),
     });
-    *pending.0.lock().map_err(|_| "the update's state was poisoned")? = found;
+    *pending
+        .0
+        .lock()
+        .map_err(|_| "the update's state was poisoned")? = found;
     Ok(UpdateCheck { current, available })
 }
 
@@ -183,7 +194,10 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdR
 /// The store's build: nothing is asked of anyone.
 #[cfg(not(feature = "updater"))]
 #[tauri::command(async)]
-pub async fn check_for_update(_app: AppHandle, _pending: State<'_, Pending>) -> CmdResult<UpdateCheck> {
+pub async fn check_for_update(
+    _app: AppHandle,
+    _pending: State<'_, Pending>,
+) -> CmdResult<UpdateCheck> {
     Err(STORE_UPDATES_IT.into())
 }
 
@@ -241,24 +255,46 @@ mod tests {
 
     #[test]
     fn a_network_failure_names_the_host_it_could_not_reach() {
-        assert_eq!(explain(E::Network("connection refused".into())), "Could not reach updates.ritajit.com: connection refused");
+        assert_eq!(
+            explain(E::Network("connection refused".into())),
+            "Could not reach updates.ritajit.com: connection refused"
+        );
     }
 
     #[test]
     fn a_failed_install_is_explained_as_an_install_and_keeps_what_a_check_would_say() {
         // What is not about the download itself reads as it does for a check.
-        assert_eq!(explain_install(E::ReleaseNotFound), explain(E::ReleaseNotFound));
-        let refused = explain_install(E::Network("Download request failed with status: 403 Forbidden".into()));
-        assert!(refused.starts_with("The update could not be downloaded (403 Forbidden)."), "{refused}");
+        assert_eq!(
+            explain_install(E::ReleaseNotFound),
+            explain(E::ReleaseNotFound)
+        );
+        let refused = explain_install(E::Network(
+            "Download request failed with status: 403 Forbidden".into(),
+        ));
+        assert!(
+            refused.starts_with("The update could not be downloaded (403 Forbidden)."),
+            "{refused}"
+        );
         assert!(!refused.contains("Could not reach"), "{refused}");
     }
 
     #[test]
     fn a_download_that_is_refused_says_to_ask_the_publisher() {
-        let said = explain(E::Network("Download request failed with status: 404 Not Found".into()));
-        assert!(said.starts_with("The update could not be downloaded (404 Not Found)."), "{said}");
-        assert!(said.contains("ask the publisher for the installer"), "{said}");
-        assert!(!said.contains("Could not reach"), "the address was reached; it is the installer that was not given: {said}");
+        let said = explain(E::Network(
+            "Download request failed with status: 404 Not Found".into(),
+        ));
+        assert!(
+            said.starts_with("The update could not be downloaded (404 Not Found)."),
+            "{said}"
+        );
+        assert!(
+            said.contains("ask the publisher for the installer"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("Could not reach"),
+            "the address was reached; it is the installer that was not given: {said}"
+        );
     }
 
     #[test]
@@ -267,7 +303,10 @@ mod tests {
         let at = |address: &str| pass_for(&tauri::Url::parse(address).unwrap(), pass);
         let shown = at("https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/123456").expect("an installer");
         assert_eq!(shown.to_str().unwrap(), "Bearer FIXTURE-pass-not-a-token");
-        assert!(shown.is_sensitive(), "never printed by anything that prints a request");
+        assert!(
+            shown.is_sensitive(),
+            "never printed by anything that prints a request"
+        );
         // The host however it is spelt, and its usual port, are the same place.
         assert!(at("https://API.GitHub.com:443/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1").is_some());
         for elsewhere in [
@@ -313,8 +352,11 @@ mod tests {
             explain(E::TargetNotFound("linux-x86_64".into())),
             "The newest release has no build for this platform (linux-x86_64)."
         );
-        assert!(explain(E::TargetsNotFound(vec!["darwin-aarch64".into(), "darwin-universal".into()]))
-            .contains("darwin-aarch64, darwin-universal"));
+        assert!(explain(E::TargetsNotFound(vec![
+            "darwin-aarch64".into(),
+            "darwin-universal".into()
+        ]))
+        .contains("darwin-aarch64, darwin-universal"));
     }
 
     #[test]
@@ -326,14 +368,21 @@ mod tests {
     fn what_a_check_found_serialises_for_the_page() {
         let found = UpdateCheck {
             current: "2.9.0".into(),
-            available: Some(Available { version: "2.9.1".into(), notes: Some("Fixes.".into()), date: None }),
+            available: Some(Available {
+                version: "2.9.1".into(),
+                notes: Some("Fixes.".into()),
+                date: None,
+            }),
         };
         let json = serde_json::to_value(&found).unwrap();
         assert_eq!(json["current"], "2.9.0");
         assert_eq!(json["available"]["version"], "2.9.1");
         assert_eq!(json["available"]["notes"], "Fixes.");
         assert!(json["available"]["date"].is_null());
-        let none = UpdateCheck { current: "2.9.0".into(), available: None };
+        let none = UpdateCheck {
+            current: "2.9.0".into(),
+            available: None,
+        };
         assert!(serde_json::to_value(&none).unwrap()["available"].is_null());
     }
 
@@ -346,9 +395,18 @@ mod tests {
     #[test]
     fn the_app_has_exactly_one_tls_crypto_provider() {
         let built = std::panic::catch_unwind(rustls::ClientConfig::builder);
-        assert!(built.is_ok(), "rustls could not pick a process-level crypto provider");
-        let provider = rustls::crypto::CryptoProvider::get_default().expect("a default provider is installed");
-        assert_eq!(provider.key_provider.fips(), rustls::crypto::aws_lc_rs::default_provider().key_provider.fips());
+        assert!(
+            built.is_ok(),
+            "rustls could not pick a process-level crypto provider"
+        );
+        let provider =
+            rustls::crypto::CryptoProvider::get_default().expect("a default provider is installed");
+        assert_eq!(
+            provider.key_provider.fips(),
+            rustls::crypto::aws_lc_rs::default_provider()
+                .key_provider
+                .fips()
+        );
     }
 
     /// The build's own configuration: one endpoint, at the publisher's
@@ -357,29 +415,42 @@ mod tests {
     /// so a build without the signing secret still bundles.
     #[test]
     fn the_configuration_points_at_the_publishers_update_address_over_tls() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json parses");
         let updater = &conf["plugins"]["updater"];
         let endpoints = updater["endpoints"].as_array().expect("endpoints");
         assert_eq!(endpoints.len(), 1, "one place to ask, and only one");
         let endpoint = endpoints[0].as_str().unwrap();
-        assert_eq!(endpoint, format!("https://{HOST}/corelens-desktop-ai/latest.json"));
+        assert_eq!(
+            endpoint,
+            format!("https://{HOST}/corelens-desktop-ai/latest.json")
+        );
         assert!(updater["dangerousInsecureTransportProtocol"].is_null());
         assert!(updater["dangerousAcceptInvalidCerts"].is_null());
         let pubkey = updater["pubkey"].as_str().expect("pubkey");
         let decoded = {
             use base64::Engine as _;
-            base64::engine::general_purpose::STANDARD.decode(pubkey).expect("the public key is base64")
+            base64::engine::general_purpose::STANDARD
+                .decode(pubkey)
+                .expect("the public key is base64")
         };
         let text = String::from_utf8(decoded).expect("a minisign public key is text");
-        assert!(text.starts_with("untrusted comment: minisign public key"), "{text}");
+        assert!(
+            text.starts_with("untrusted comment: minisign public key"),
+            "{text}"
+        );
         // Corelens Desktop's key: a release signed for that product must not
         // install over this one.
         assert!(!text.contains("78E1306250CE07AF"), "{text}");
         assert!(conf["bundle"]["createUpdaterArtifacts"].is_null());
         let overlay: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.updater.conf.json")).expect("the overlay parses");
+            serde_json::from_str(include_str!("../tauri.updater.conf.json"))
+                .expect("the overlay parses");
         assert_eq!(overlay["bundle"]["createUpdaterArtifacts"], true);
-        assert_eq!(overlay.as_object().unwrap().len(), 2, "the overlay changes nothing but the bundle flag");
+        assert_eq!(
+            overlay.as_object().unwrap().len(),
+            2,
+            "the overlay changes nothing but the bundle flag"
+        );
     }
 }

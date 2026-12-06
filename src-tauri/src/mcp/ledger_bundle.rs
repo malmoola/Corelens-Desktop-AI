@@ -47,7 +47,13 @@ pub const REDACTION: &str = "Records of the application's chain that name no pro
 
 /// The kinds of the application's chain whose content checking the chains
 /// needs, which are therefore always shown.
-const NEEDED: [&str; 5] = [ledger_sign::KEY_KIND, ledger_sign::KEY_DESTROYED_KIND, ledger_sign::OWED_KIND, ledger::PRUNED_KIND, ledger::ERASED_KIND];
+const NEEDED: [&str; 5] = [
+    ledger_sign::KEY_KIND,
+    ledger_sign::KEY_DESTROYED_KIND,
+    ledger_sign::OWED_KIND,
+    ledger::PRUNED_KIND,
+    ledger::ERASED_KIND,
+];
 
 /// One workspace, its projects, and what names anything else.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +76,11 @@ impl Scope {
     /// The chains of the workspace's projects, by project name, then the
     /// application's.
     pub fn chains(&self) -> Vec<String> {
-        self.projects.iter().map(|(id, _)| ledger::project_chain(id)).chain([APP_CHAIN.to_string()]).collect()
+        self.projects
+            .iter()
+            .map(|(id, _)| ledger::project_chain(id))
+            .chain([APP_CHAIN.to_string()])
+            .collect()
     }
 }
 
@@ -78,15 +88,47 @@ impl Scope {
 /// the workspace does not exist.
 pub fn scope(conn: &Connection, workspace_id: &str) -> Result<Scope, String> {
     let err = |e: rusqlite::Error| e.to_string();
-    let mut q = conn.prepare("SELECT id, name FROM workspaces").map_err(err)?;
-    let workspaces: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
-    let name = workspaces.iter().find(|(id, _)| id == workspace_id).map(|(_, n)| n.clone()).ok_or("That workspace no longer exists.")?;
-    let mut q = conn.prepare("SELECT id, name, workspace_id FROM projects").map_err(err)?;
-    let projects: Vec<(String, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
-    let mut mine: Vec<(String, String)> = projects.iter().filter(|(_, _, w)| w == workspace_id).map(|(id, n, _)| (id.clone(), n.clone())).collect();
-    mine.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
-    let own_ids: Vec<String> = std::iter::once(workspace_id.to_string()).chain(mine.iter().map(|(id, _)| id.clone())).collect();
-    let own: Vec<String> = own_ids.iter().cloned().chain([name.clone()]).chain(mine.iter().map(|(_, n)| n.clone())).filter(|t| !t.trim().is_empty()).collect();
+    let mut q = conn
+        .prepare("SELECT id, name FROM workspaces")
+        .map_err(err)?;
+    let workspaces: Vec<(String, String)> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(err)?;
+    let name = workspaces
+        .iter()
+        .find(|(id, _)| id == workspace_id)
+        .map(|(_, n)| n.clone())
+        .ok_or("That workspace no longer exists.")?;
+    let mut q = conn
+        .prepare("SELECT id, name, workspace_id FROM projects")
+        .map_err(err)?;
+    let projects: Vec<(String, String, String)> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(err)?;
+    let mut mine: Vec<(String, String)> = projects
+        .iter()
+        .filter(|(_, _, w)| w == workspace_id)
+        .map(|(id, n, _)| (id.clone(), n.clone()))
+        .collect();
+    mine.sort_by(|a, b| {
+        a.1.to_lowercase()
+            .cmp(&b.1.to_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let own_ids: Vec<String> = std::iter::once(workspace_id.to_string())
+        .chain(mine.iter().map(|(id, _)| id.clone()))
+        .collect();
+    let own: Vec<String> = own_ids
+        .iter()
+        .cloned()
+        .chain([name.clone()])
+        .chain(mine.iter().map(|(_, n)| n.clone()))
+        .filter(|t| !t.trim().is_empty())
+        .collect();
     let is_own = |t: &str| own.iter().any(|o| o.eq_ignore_ascii_case(t));
     let mut foreign: Vec<(String, &'static str)> = Vec::new();
     for (id, n) in workspaces.iter().filter(|(id, _)| id != workspace_id) {
@@ -100,7 +142,14 @@ pub fn scope(conn: &Connection, workspace_id: &str) -> Result<Scope, String> {
     foreign.retain(|(t, _)| !t.trim().is_empty() && !is_own(t));
     foreign.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
     foreign.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
-    Ok(Scope { id: workspace_id.to_string(), name, projects: mine, own_ids, own, foreign })
+    Ok(Scope {
+        id: workspace_id.to_string(),
+        name,
+        projects: mine,
+        own_ids,
+        own,
+        foreign,
+    })
 }
 
 /// A character that continues a name or an id, so a match must not have
@@ -143,7 +192,9 @@ fn redact_text(text: &str, scope: &Scope) -> Option<String> {
     let mut cuts: Vec<(usize, usize, &str)> = Vec::new();
     for (token, mark) in &scope.foreign {
         for span in found(text, token) {
-            if !kept.iter().any(|k| overlaps(span, k)) && !cuts.iter().any(|c| overlaps(span, &(c.0, c.1))) {
+            if !kept.iter().any(|k| overlaps(span, k))
+                && !cuts.iter().any(|c| overlaps(span, &(c.0, c.1)))
+            {
                 cuts.push((span.0, span.1, mark));
             }
         }
@@ -177,7 +228,11 @@ fn redact(value: &Value, scope: &Scope) -> Option<Value> {
         match v {
             Value::String(s) => Value::String(text(s, changed)),
             Value::Array(a) => Value::Array(a.iter().map(|x| walk(x, scope, changed)).collect()),
-            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (text(k, changed), walk(x, scope, changed))).collect()),
+            Value::Object(m) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| (text(k, changed), walk(x, scope, changed)))
+                    .collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -197,7 +252,11 @@ pub(super) fn shown(scope: &Scope, chain: &str, kind_of: &str, body: Option<&Val
     let Some(body) = body else {
         // Content that does not read as JSON is shown only where it is
         // this workspace's; on the application's chain nothing says whose.
-        return if chain == APP_CHAIN { Shown::Withheld } else { Shown::Whole };
+        return if chain == APP_CHAIN {
+            Shown::Withheld
+        } else {
+            Shown::Whole
+        };
     };
     if chain == APP_CHAIN && !NEEDED.contains(&kind_of) && !names_this(body, scope) {
         return Shown::Withheld;
@@ -210,7 +269,12 @@ pub(super) fn shown(scope: &Scope, chain: &str, kind_of: &str, body: Option<&Val
 
 /// The workspace's ledger as JSON lines, its header signed with `key`, or
 /// saying why it is not.
-pub fn export(conn: &Connection, scope: &Scope, at_ms: i64, key: Result<&SigningKey, String>) -> rusqlite::Result<String> {
+pub fn export(
+    conn: &Connection,
+    scope: &Scope,
+    at_ms: i64,
+    key: Result<&SigningKey, String>,
+) -> rusqlite::Result<String> {
     let chains = scope.chains();
     let extra = json!({
         "version": SHAPED_VERSION,
@@ -221,7 +285,9 @@ pub fn export(conn: &Connection, scope: &Scope, at_ms: i64, key: Result<&Signing
         "deviceOutput": DEVICE_OUTPUT,
         "redaction": REDACTION,
     });
-    ledger_file::export_shaped(conn, &chains, at_ms, key, extra, &|chain, _, kind, body| shown(scope, chain, kind, body))
+    ledger_file::export_shaped(conn, &chains, at_ms, key, extra, &|chain, _, kind, body| {
+        shown(scope, chain, kind, body)
+    })
 }
 
 /// [`export`] of a workspace by its id, each chain signed first where it
@@ -229,14 +295,20 @@ pub fn export(conn: &Connection, scope: &Scope, at_ms: i64, key: Result<&Signing
 /// caller.
 pub fn export_signed(state: &AppState, workspace_id: &str, at_ms: i64) -> Result<String, String> {
     let chains = {
-        let conn = state.db.lock().map_err(|_| "the database could not be read".to_string())?;
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database could not be read".to_string())?;
         scope(&conn, workspace_id)?.chains()
     };
     for chain in &chains {
         ledger_sign::checkpoint_logged(state, chain, "export");
     }
     let key = ledger_sign::signing_key(state);
-    let conn = state.db.lock().map_err(|_| "the database could not be read".to_string())?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be read".to_string())?;
     // Read again under the same lock as the export: a project moved in the
     // meantime is in exactly one workspace's file.
     let scope = scope(&conn, workspace_id)?;

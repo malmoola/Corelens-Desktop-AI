@@ -55,7 +55,9 @@ where
                 Next::Stop => stopping = true,
             }
         }
-        let Some((slot, done)) = flying.next().await else { break };
+        let Some((slot, done)) = flying.next().await else {
+            break;
+        };
         free.push(slot);
         if !coordinator.done(done) {
             stopping = true;
@@ -118,7 +120,13 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        Crawl { network, queue: vec!["core"], seen: vec!["core"], finished: Vec::new(), stop_after: None }
+        Crawl {
+            network,
+            queue: vec!["core"],
+            seen: vec!["core"],
+            finished: Vec::new(),
+            stop_after: None,
+        }
     }
 
     /// Every device is collected once, never more than the slots at a time,
@@ -139,7 +147,12 @@ mod tests {
                 flying.set(flying.get() + 1);
                 most.set(most.get().max(flying.get()));
                 // The access switches are slow, so the others overtake them.
-                tokio::time::sleep(Duration::from_millis(if d.starts_with("acc") { 30 } else { 5 })).await;
+                tokio::time::sleep(Duration::from_millis(if d.starts_with("acc") {
+                    30
+                } else {
+                    5
+                }))
+                .await;
                 flying.set(flying.get() - 1);
                 landed.borrow_mut().push(d);
                 (slot, d)
@@ -148,14 +161,26 @@ mod tests {
         .await;
         let mut finished = crawl.finished.clone();
         finished.sort();
-        assert_eq!(finished, vec!["acc-1", "acc-2", "acc-3", "acc-4", "acc-5", "core", "dist-1", "dist-2"]);
+        assert_eq!(
+            finished,
+            vec!["acc-1", "acc-2", "acc-3", "acc-4", "acc-5", "core", "dist-1", "dist-2"]
+        );
         assert_eq!(most.get(), 3, "three slots, three at once");
         let mut back = slots;
         back.sort();
         assert_eq!(back, vec![1, 2, 3], "every slot comes back");
         let before = before.into_inner();
-        for (d, finder) in [("dist-1", "core"), ("dist-2", "core"), ("acc-1", "dist-1"), ("acc-3", "dist-1"), ("acc-5", "dist-2")] {
-            assert!(before[d].contains(&finder), "{d} started before {finder}, which found it, had finished: {before:?}");
+        for (d, finder) in [
+            ("dist-1", "core"),
+            ("dist-2", "core"),
+            ("acc-1", "dist-1"),
+            ("acc-3", "dist-1"),
+            ("acc-5", "dist-2"),
+        ] {
+            assert!(
+                before[d].contains(&finder),
+                "{d} started before {finder}, which found it, had finished: {before:?}"
+            );
         }
     }
 

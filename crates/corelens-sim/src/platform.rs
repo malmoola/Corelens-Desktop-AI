@@ -39,9 +39,14 @@ impl Platform {
         match (self, mode) {
             (CiscoIos | CiscoNxos | CiscoAsa | AristaEos, Mode::Exec) => format!("{host}>"),
             (CiscoIos | CiscoNxos | CiscoAsa | AristaEos, Mode::Privileged) => format!("{host}#"),
-            (CiscoIos | CiscoNxos | CiscoAsa | AristaEos, Mode::Config(_)) => format!("{host}(config)#"),
+            (CiscoIos | CiscoNxos | CiscoAsa | AristaEos, Mode::Config(_)) => {
+                format!("{host}(config)#")
+            }
             (CiscoFtd, _) => "> ".into(),
-            (Fortios, Mode::Config(path)) if !path.is_empty() => format!("{host} ({}) # ", path.last().map(String::as_str).unwrap_or_default()),
+            (Fortios, Mode::Config(path)) if !path.is_empty() => format!(
+                "{host} ({}) # ",
+                path.last().map(String::as_str).unwrap_or_default()
+            ),
             (Fortios, _) => format!("{host} # "),
             (Panos | Junos, Mode::Config(_)) => format!("{user}@{host}# "),
             (Panos | Junos, _) => format!("{user}@{host}> "),
@@ -52,13 +57,21 @@ impl Platform {
     pub fn unknown(self, command: &str) -> String {
         use Platform::*;
         match self {
-            CiscoIos | AristaEos => "              ^\n% Invalid input detected at '^' marker.\n".into(),
+            CiscoIos | AristaEos => {
+                "              ^\n% Invalid input detected at '^' marker.\n".into()
+            }
             CiscoNxos => "                ^\n% Invalid command at '^' marker.\n".into(),
             CiscoAsa => "          ^\nERROR: % Invalid input detected at '^' marker.\n".into(),
             CiscoFtd => format!("Invalid command: {command}\n"),
             Fortios => "Unknown action 0\nCommand fail. Return code -1\n".into(),
-            Panos => format!("Unknown command: {}\nInvalid syntax.\n", command.split_whitespace().last().unwrap_or(command)),
-            Junos => format!("                ^\nsyntax error, expecting <command>.\n{}\n", command),
+            Panos => format!(
+                "Unknown command: {}\nInvalid syntax.\n",
+                command.split_whitespace().last().unwrap_or(command)
+            ),
+            Junos => format!(
+                "                ^\nsyntax error, expecting <command>.\n{}\n",
+                command
+            ),
         }
     }
 
@@ -69,7 +82,12 @@ impl Platform {
         let starts = |p: &str| c == p || c.starts_with(&format!("{p} "));
         use Platform::*;
         match self {
-            CiscoIos | CiscoNxos | AristaEos => starts("terminal length") || starts("terminal width") || starts("terminal no monitor") || starts("terminal monitor"),
+            CiscoIos | CiscoNxos | AristaEos => {
+                starts("terminal length")
+                    || starts("terminal width")
+                    || starts("terminal no monitor")
+                    || starts("terminal monitor")
+            }
             CiscoAsa => starts("terminal pager") || starts("terminal width") || starts("changeto"),
             CiscoFtd => starts("terminal pager"),
             Fortios => starts("set output") || starts("set console"),
@@ -80,16 +98,24 @@ impl Platform {
 
     /// The command that asks to be privileged, where there is one.
     pub fn escalates(self, command: &str) -> bool {
-        matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
+        matches!(
+            self,
+            Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos
+        ) && command.trim() == "enable"
     }
 
     pub fn enters_config(self, command: &str) -> bool {
         let c = command.trim();
         match self {
             Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos => {
-                c == "configure terminal" || c == "conf t" || c == "configure" || c.starts_with("configure session")
+                c == "configure terminal"
+                    || c == "conf t"
+                    || c == "configure"
+                    || c.starts_with("configure session")
             }
-            Platform::Panos | Platform::Junos => c == "configure" || c == "configure private" || c == "configure exclusive",
+            Platform::Panos | Platform::Junos => {
+                c == "configure" || c == "configure private" || c == "configure exclusive"
+            }
             // FortiOS: every `config <path>` nests one deeper.
             Platform::Fortios => c.starts_with("config "),
             Platform::CiscoFtd => false,
@@ -115,8 +141,12 @@ impl Platform {
         let lines = |n: &str| n.parse::<usize>().ok().map(|n| (n > 0).then_some(n));
         use Platform::*;
         match (self, words.as_slice()) {
-            (CiscoIos | CiscoNxos | AristaEos, ["terminal" | "term", "length" | "len", n]) => lines(n),
-            (CiscoAsa | CiscoFtd, ["terminal", "pager", n] | ["terminal", "pager", "lines", n]) => lines(n),
+            (CiscoIos | CiscoNxos | AristaEos, ["terminal" | "term", "length" | "len", n]) => {
+                lines(n)
+            }
+            (CiscoAsa | CiscoFtd, ["terminal", "pager", n] | ["terminal", "pager", "lines", n]) => {
+                lines(n)
+            }
             (Junos, ["set", "cli", "screen-length", n]) => lines(n),
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
@@ -138,7 +168,10 @@ impl Platform {
             Fortios => "--More-- ".into(),
             // PAN-OS pages through `less`, which names the lines on screen.
             Panos => format!("lines {from}-{to} "),
-            Junos => format!("---(more {}%)---", (to * 100).checked_div(total).unwrap_or(100).min(99)),
+            Junos => format!(
+                "---(more {}%)---",
+                (to * 100).checked_div(total).unwrap_or(100).min(99)
+            ),
         }
     }
 
@@ -149,7 +182,12 @@ impl Platform {
         let width = visible_width(marker);
         use Platform::*;
         match self {
-            CiscoIos | AristaEos => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
+            CiscoIos | AristaEos => format!(
+                "{}{}{}",
+                "\x08".repeat(width),
+                " ".repeat(width),
+                "\x08".repeat(width)
+            ),
             CiscoNxos | Panos => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos => format!("\r{}\r", " ".repeat(width)),
         }

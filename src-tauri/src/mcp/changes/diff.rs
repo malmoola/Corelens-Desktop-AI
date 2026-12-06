@@ -54,7 +54,10 @@ pub struct DiffLine {
 
 impl DiffLine {
     fn new(mark: &str, text: &str) -> DiffLine {
-        DiffLine { mark: mark.into(), text: text.into() }
+        DiffLine {
+            mark: mark.into(),
+            text: text.into(),
+        }
     }
 }
 
@@ -113,7 +116,10 @@ pub fn parse(text: &str) -> Tree {
             continue;
         }
         let depth = indent(raw);
-        let node = Node { text: raw.trim().to_string(), children: Vec::new() };
+        let node = Node {
+            text: raw.trim().to_string(),
+            children: Vec::new(),
+        };
         while stack.last().is_some_and(|(d, _)| *d >= depth) {
             stack.pop();
         }
@@ -180,7 +186,9 @@ pub fn full_interface(name: &str) -> String {
         ("tu", "Tunnel"),
     ];
     let name = name.trim();
-    let split = name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len());
+    let split = name
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(name.len());
     let (word, rest) = name.split_at(split);
     let lower = word.trim().to_ascii_lowercase();
     for (long, proper) in LONG {
@@ -269,9 +277,30 @@ fn many_valued_in(dialect: Dialect, line: &str, top: bool) -> bool {
         return true;
     }
     let l = line.to_ascii_lowercase();
-    ["ip helper-address", "permit", "deny", "remark", "neighbor ", "network ", "seq ", "ip address " /* secondary handled below */, "standby ", "vrrp ", "logging host", "logging server", "ntp server", "snmp-server host", "ip route ", "ipv6 route ", "ip name-server", "match ", "set ", "channel-group"]
-        .iter()
-        .any(|p| l.starts_with(p))
+    [
+        "ip helper-address",
+        "permit",
+        "deny",
+        "remark",
+        "neighbor ",
+        "network ",
+        "seq ",
+        "ip address ", /* secondary handled below */
+        "standby ",
+        "vrrp ",
+        "logging host",
+        "logging server",
+        "ntp server",
+        "snmp-server host",
+        "ip route ",
+        "ipv6 route ",
+        "ip name-server",
+        "match ",
+        "set ",
+        "channel-group",
+    ]
+    .iter()
+    .any(|p| l.starts_with(p))
         && !(l.starts_with("ip address ") && !l.ends_with(" secondary"))
 }
 
@@ -296,19 +325,44 @@ fn key_of_in(dialect: Dialect, line: &str) -> String {
             Some("trunk") => 4.min(words.len()).max(3),
             _ => 2,
         },
-        Some("ip") | Some("ipv6") | Some("spanning-tree") | Some("storm-control") | Some("power") | Some("lldp") | Some("cdp") => 2,
-        Some("speed") | Some("duplex") | Some("mtu") | Some("description") | Some("hostname") | Some("shutdown") | Some("name") | Some("encapsulation") | Some("bandwidth") => 1,
+        Some("ip")
+        | Some("ipv6")
+        | Some("spanning-tree")
+        | Some("storm-control")
+        | Some("power")
+        | Some("lldp")
+        | Some("cdp") => 2,
+        Some("speed")
+        | Some("duplex")
+        | Some("mtu")
+        | Some("description")
+        | Some("hostname")
+        | Some("shutdown")
+        | Some("name")
+        | Some("encapsulation")
+        | Some("bandwidth") => 1,
         _ => 2,
     };
-    words.iter().take(take.min(words.len())).map(|w| w.to_ascii_lowercase()).collect::<Vec<_>>().join(" ")
+    words
+        .iter()
+        .take(take.min(words.len()))
+        .map(|w| w.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Whether `existing` is what `no <named>` removes: the words named,
 /// in order, at its start (`no description` removes `description X`;
 /// `no shutdown` removes `shutdown`).
 fn removed_by(existing: &str, named: &str) -> bool {
-    let e: Vec<String> = existing.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
-    let n: Vec<String> = named.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
+    let e: Vec<String> = existing
+        .split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    let n: Vec<String> = named
+        .split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
     !n.is_empty() && e.len() >= n.len() && e[..n.len()] == n[..]
 }
 
@@ -334,14 +388,22 @@ fn vlan_list(vlans: &std::collections::BTreeSet<u16>) -> String {
         run = match run {
             Some((a, b)) if v == b + 1 => Some((a, v)),
             Some((a, b)) => {
-                parts.push(if a == b { a.to_string() } else { format!("{a}-{b}") });
+                parts.push(if a == b {
+                    a.to_string()
+                } else {
+                    format!("{a}-{b}")
+                });
                 Some((v, v))
             }
             None => Some((v, v)),
         };
     }
     if let Some((a, b)) = run {
-        parts.push(if a == b { a.to_string() } else { format!("{a}-{b}") });
+        parts.push(if a == b {
+            a.to_string()
+        } else {
+            format!("{a}-{b}")
+        });
     }
     parts.join(",")
 }
@@ -367,7 +429,9 @@ fn trunk_carries(lines: &[String]) -> Option<std::collections::BTreeSet<u16>> {
     let mut out: Option<std::collections::BTreeSet<u16>> = None;
     for line in lines {
         match allowed_words(line) {
-            Some((word, list)) if word == "set" || word == "add" => out.get_or_insert_with(Default::default).extend(vlans_in(&list)),
+            Some((word, list)) if word == "set" || word == "add" => out
+                .get_or_insert_with(Default::default)
+                .extend(vlans_in(&list)),
             Some((word, _)) if word == "none" => {
                 out.get_or_insert_with(Default::default);
             }
@@ -391,7 +455,12 @@ fn apply_allowed(lines: &mut Vec<Node>, word: &str, list: &str) {
             v.extend(&named);
             v
         }),
-        "remove" => Some(now.unwrap_or_else(every).difference(&named).copied().collect()),
+        "remove" => Some(
+            now.unwrap_or_else(every)
+                .difference(&named)
+                .copied()
+                .collect(),
+        ),
         "except" => Some(every().difference(&named).copied().collect()),
         "none" => Some(Default::default()),
         "all" => None,
@@ -400,8 +469,18 @@ fn apply_allowed(lines: &mut Vec<Node>, word: &str, list: &str) {
     let at = lines.iter().position(|n| allowed_words(&n.text).is_some());
     lines.retain(|n| allowed_words(&n.text).is_none());
     if let Some(v) = then {
-        let text = if v.is_empty() { format!("{ALLOWED} none") } else { format!("{ALLOWED} {}", vlan_list(&v)) };
-        lines.insert(at.unwrap_or(lines.len()).min(lines.len()), Node { text, children: Vec::new() });
+        let text = if v.is_empty() {
+            format!("{ALLOWED} none")
+        } else {
+            format!("{ALLOWED} {}", vlan_list(&v))
+        };
+        lines.insert(
+            at.unwrap_or(lines.len()).min(lines.len()),
+            Node {
+                text,
+                children: Vec::new(),
+            },
+        );
     }
 }
 
@@ -426,20 +505,32 @@ fn apply_line(dialect: Dialect, lines: &mut Vec<Node>, line: &str, top: bool) {
         return;
     }
     if t.eq_ignore_ascii_case("shutdown") {
-        if !lines.iter().any(|n| n.text.eq_ignore_ascii_case("shutdown")) {
-            lines.push(Node { text: "shutdown".into(), children: Vec::new() });
+        if !lines
+            .iter()
+            .any(|n| n.text.eq_ignore_ascii_case("shutdown"))
+        {
+            lines.push(Node {
+                text: "shutdown".into(),
+                children: Vec::new(),
+            });
         }
         return;
     }
     if !many_valued_in(dialect, t, top) {
         let key = key_of_in(dialect, t);
-        if let Some(n) = lines.iter_mut().find(|n| key_of_in(dialect, &n.text) == key && n.children.is_empty()) {
+        if let Some(n) = lines
+            .iter_mut()
+            .find(|n| key_of_in(dialect, &n.text) == key && n.children.is_empty())
+        {
             n.text = t.to_string();
             return;
         }
     }
     if !lines.iter().any(|n| n.text == t) {
-        lines.push(Node { text: t.to_string(), children: Vec::new() });
+        lines.push(Node {
+            text: t.to_string(),
+            children: Vec::new(),
+        });
     }
 }
 
@@ -467,10 +558,17 @@ pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
         }
         if !indented && opens_block_in(dialect, line) {
             let text = canonical(line);
-            let at = match after.lines.iter().position(|n| n.text.eq_ignore_ascii_case(&text)) {
+            let at = match after
+                .lines
+                .iter()
+                .position(|n| n.text.eq_ignore_ascii_case(&text))
+            {
                 Some(i) => i,
                 None => {
-                    after.lines.push(Node { text: text.clone(), children: Vec::new() });
+                    after.lines.push(Node {
+                        text: text.clone(),
+                        children: Vec::new(),
+                    });
                     after.lines.len() - 1
                 }
             };
@@ -490,7 +588,9 @@ pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
         match open {
             // A line typed flush left while a block is open goes into it
             // unless it is a setting only the top level has.
-            Some(i) if indented || !global_only_in(dialect, line) => apply_line(dialect, &mut after.lines[i].children, line, false),
+            Some(i) if indented || !global_only_in(dialect, line) => {
+                apply_line(dialect, &mut after.lines[i].children, line, false)
+            }
             _ => {
                 open = None;
                 apply_line(dialect, &mut after.lines, line, true);
@@ -507,9 +607,34 @@ fn global_only_in(dialect: Dialect, line: &str) -> bool {
     if dialect == Dialect::Asa {
         return ASA_GLOBAL.iter().any(|p| l.starts_with(p));
     }
-    ["hostname", "ip route", "ipv6 route", "ip default-gateway", "ip domain", "ip name-server", "snmp-server", "logging ", "ntp ", "username ", "aaa ", "banner ", "service ", "clock ", "boot ", "enable ", "vtp ", "ip ssh", "ip http", "spanning-tree mode", "spanning-tree vlan", "errdisable", "cdp run", "lldp run"]
-        .iter()
-        .any(|p| l.starts_with(p))
+    [
+        "hostname",
+        "ip route",
+        "ipv6 route",
+        "ip default-gateway",
+        "ip domain",
+        "ip name-server",
+        "snmp-server",
+        "logging ",
+        "ntp ",
+        "username ",
+        "aaa ",
+        "banner ",
+        "service ",
+        "clock ",
+        "boot ",
+        "enable ",
+        "vtp ",
+        "ip ssh",
+        "ip http",
+        "spanning-tree mode",
+        "spanning-tree vlan",
+        "errdisable",
+        "cdp run",
+        "lldp run",
+    ]
+    .iter()
+    .any(|p| l.starts_with(p))
 }
 
 /// The blocks and top-level lines that differ between two trees, each
@@ -561,7 +686,11 @@ fn flat(n: &Node) -> String {
     if n.children.is_empty() {
         n.text.clone()
     } else {
-        format!("{} {{{}}}", n.text, n.children.iter().map(flat).collect::<Vec<_>>().join("; "))
+        format!(
+            "{} {{{}}}",
+            n.text,
+            n.children.iter().map(flat).collect::<Vec<_>>().join("; ")
+        )
     }
 }
 
@@ -597,8 +726,16 @@ pub fn reverse_in(dialect: Dialect, before: &Tree, after: &Tree) -> Result<Vec<S
             }
         }
         let in_list = |list: &[String], e: &str| list.iter().any(|x| ace_key(x) == ace_key(e));
-        let common_b: Vec<String> = b.iter().filter(|e| in_list(&a, e)).map(|e| ace_key(e)).collect();
-        let common_a: Vec<String> = a.iter().filter(|e| in_list(&b, e)).map(|e| ace_key(e)).collect();
+        let common_b: Vec<String> = b
+            .iter()
+            .filter(|e| in_list(&a, e))
+            .map(|e| ace_key(e))
+            .collect();
+        let common_a: Vec<String> = a
+            .iter()
+            .filter(|e| in_list(&b, e))
+            .map(|e| ace_key(e))
+            .collect();
         if common_b != common_a {
             return Err(format!("the change moves entries of access list {name} relative to each other, and the reverse lines cannot put that order back"));
         }
@@ -607,16 +744,42 @@ pub fn reverse_in(dialect: Dialect, before: &Tree, after: &Tree) -> Result<Vec<S
         }
         // The k-th entry put back finds the list holding the entries both
         // share and the k put back before it.
-        for (k, (i, e)) in b.iter().enumerate().filter(|(_, e)| !in_list(&a, e)).enumerate() {
-            insertions.push(if i < common_b.len() + k { at_line(e, i + 1) } else { e.clone() });
+        for (k, (i, e)) in b
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !in_list(&a, e))
+            .enumerate()
+        {
+            insertions.push(if i < common_b.len() + k {
+                at_line(e, i + 1)
+            } else {
+                e.clone()
+            });
         }
     }
-    let strip = |t: &Tree| Tree { lines: t.lines.iter().filter(|n| asa_ace(&n.text).is_none()).cloned().collect() };
+    let strip = |t: &Tree| Tree {
+        lines: t
+            .lines
+            .iter()
+            .filter(|n| asa_ace(&n.text).is_none())
+            .cloned()
+            .collect(),
+    };
     let rest = reverse_blocks(dialect, &strip(before), &strip(after));
-    let binding = |l: &str, no: bool| l.to_ascii_lowercase().starts_with(if no { "no access-group " } else { "access-group " });
+    let binding = |l: &str, no: bool| {
+        l.to_ascii_lowercase().starts_with(if no {
+            "no access-group "
+        } else {
+            "access-group "
+        })
+    };
     let mut out: Vec<String> = rest.iter().filter(|l| binding(l, true)).cloned().collect();
     out.extend(removals);
-    out.extend(rest.iter().filter(|l| !binding(l, true) && !binding(l, false)).cloned());
+    out.extend(
+        rest.iter()
+            .filter(|l| !binding(l, true) && !binding(l, false))
+            .cloned(),
+    );
     out.extend(insertions);
     out.extend(rest.iter().filter(|l| binding(l, false)).cloned());
     Ok(out)
@@ -638,7 +801,12 @@ fn reverse_blocks(dialect: Dialect, before: &Tree, after: &Tree) -> Vec<String> 
             (Some(b), Some(a)) => {
                 out.push(b.text.clone());
                 for c in &a.children {
-                    if !b.children.iter().any(|x| x.text == c.text) && !b.children.iter().any(|x| key_of_in(dialect, &x.text) == key_of_in(dialect, &c.text) && !many_valued_in(dialect, &x.text, false)) {
+                    if !b.children.iter().any(|x| x.text == c.text)
+                        && !b.children.iter().any(|x| {
+                            key_of_in(dialect, &x.text) == key_of_in(dialect, &c.text)
+                                && !many_valued_in(dialect, &x.text, false)
+                        })
+                    {
                         out.push(format!(" {}", negate(&c.text)));
                     }
                 }
@@ -677,7 +845,10 @@ pub fn negate(line: &str) -> String {
 /// took effect where nothing else is set for it: `speed auto` on a port
 /// with no `speed` line.
 fn unprinted_default(line: &str) -> bool {
-    matches!(line.trim().to_ascii_lowercase().as_str(), "speed auto" | "duplex auto")
+    matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "speed auto" | "duplex auto"
+    )
 }
 
 /// Whether what `commands` set out to do is how `after` stands: each
@@ -700,20 +871,45 @@ pub fn took_effect(after: &Tree, commands: &[String]) -> Result<(), Vec<String>>
 /// since an entry in the wrong place is not the change approved. A line
 /// that sets a value ASA prints as [`ASA_MASK`] took effect where the
 /// setting is there, masked: its value cannot be read back.
-pub fn took_effect_in(dialect: Dialect, before: &Tree, after: &Tree, commands: &[String]) -> Result<(), Vec<String>> {
+pub fn took_effect_in(
+    dialect: Dialect,
+    before: &Tree,
+    after: &Tree,
+    commands: &[String],
+) -> Result<(), Vec<String>> {
     let mut missing = Vec::new();
     if dialect == Dialect::Asa {
         let predicted = apply_in(dialect, before, commands);
-        let typed: Vec<String> = commands.iter().filter(|c| !c.starts_with([' ', '\t'])).filter_map(|c| asa_ace_typed(c.trim()).map(|(_, a)| a.name)).collect();
-        for name in acl_names(&[before, after, &predicted]).into_iter().filter(|n| typed.contains(n)) {
-            let keys = |t: &Tree| acl_entries(t, &name).iter().map(|e| ace_key(e)).collect::<Vec<_>>();
+        let typed: Vec<String> = commands
+            .iter()
+            .filter(|c| !c.starts_with([' ', '\t']))
+            .filter_map(|c| asa_ace_typed(c.trim()).map(|(_, a)| a.name))
+            .collect();
+        for name in acl_names(&[before, after, &predicted])
+            .into_iter()
+            .filter(|n| typed.contains(n))
+        {
+            let keys = |t: &Tree| {
+                acl_entries(t, &name)
+                    .iter()
+                    .map(|e| ace_key(e))
+                    .collect::<Vec<_>>()
+            };
             let (want, got) = (acl_entries(&predicted, &name), keys(after));
             if want.iter().map(|e| ace_key(e)).collect::<Vec<_>>() != got {
-                let absent: Vec<&String> = want.iter().filter(|e| !got.contains(&ace_key(e))).collect();
+                let absent: Vec<&String> =
+                    want.iter().filter(|e| !got.contains(&ace_key(e))).collect();
                 missing.push(if absent.is_empty() {
-                    format!("access list {name} in the order predicted ({} entries)", want.len())
+                    format!(
+                        "access list {name} in the order predicted ({} entries)",
+                        want.len()
+                    )
                 } else {
-                    absent.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")
+                    absent
+                        .iter()
+                        .map(|e| e.to_string())
+                        .collect::<Vec<_>>()
+                        .join("; ")
                 });
             }
         }
@@ -734,7 +930,11 @@ pub fn took_effect_in(dialect: Dialect, before: &Tree, after: &Tree, commands: &
         }
         if !indented && opens_block_in(dialect, line) {
             let text = canonical(line);
-            if !after.lines.iter().any(|n| n.text.eq_ignore_ascii_case(&text)) {
+            if !after
+                .lines
+                .iter()
+                .any(|n| n.text.eq_ignore_ascii_case(&text))
+            {
                 missing.push(text.clone());
             }
             open = Some(text);
@@ -752,22 +952,36 @@ pub fn took_effect_in(dialect: Dialect, before: &Tree, after: &Tree, commands: &
     // Whether a later line in the same block undoes or replaces this one.
     let overtaken = |i: usize| {
         let (block, line) = &typed[i];
-        typed[i + 1..].iter().filter(|(b, _)| b == block).any(|(_, later)| match (line.strip_prefix("no "), later.strip_prefix("no ")) {
-            // `shutdown`, then `no shutdown`.
-            (None, Some(named)) => removed_by(line, &canonical(named)),
-            // `no shutdown`, then `shutdown`.
-            (Some(named), None) => removed_by(later, &canonical(named)),
-            // `description a`, then `description b`.
-            (None, None) => allowed_words(line).is_none() && !many_valued_in(dialect, line, block.is_none()) && key_of_in(dialect, line) == key_of_in(dialect, later),
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        })
+        typed[i + 1..]
+            .iter()
+            .filter(|(b, _)| b == block)
+            .any(
+                |(_, later)| match (line.strip_prefix("no "), later.strip_prefix("no ")) {
+                    // `shutdown`, then `no shutdown`.
+                    (None, Some(named)) => removed_by(line, &canonical(named)),
+                    // `no shutdown`, then `shutdown`.
+                    (Some(named), None) => removed_by(later, &canonical(named)),
+                    // `description a`, then `description b`.
+                    (None, None) => {
+                        allowed_words(line).is_none()
+                            && !many_valued_in(dialect, line, block.is_none())
+                            && key_of_in(dialect, line) == key_of_in(dialect, later)
+                    }
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                },
+            )
     };
     for (i, (block, line)) in typed.iter().enumerate() {
         if overtaken(i) {
             continue;
         }
         let scope: Vec<String> = match block {
-            Some(b) => after.lines.iter().find(|n| n.text.eq_ignore_ascii_case(b)).map(|n| n.children.iter().map(|c| c.text.clone()).collect()).unwrap_or_default(),
+            Some(b) => after
+                .lines
+                .iter()
+                .find(|n| n.text.eq_ignore_ascii_case(b))
+                .map(|n| n.children.iter().map(|c| c.text.clone()).collect())
+                .unwrap_or_default(),
             None => after.lines.iter().map(|n| n.text.clone()).collect(),
         };
         let ok = match (line.strip_prefix("no "), allowed_words(line)) {
@@ -788,7 +1002,11 @@ pub fn took_effect_in(dialect: Dialect, before: &Tree, after: &Tree, commands: &
                 let named = canonical(named);
                 !scope.iter().any(|l| removed_by(l, &named))
             }
-            (None, None) => scope.iter().any(|l| l.eq_ignore_ascii_case(line)) || (unprinted_default(line) && !scope.iter().any(|l| key_of(l) == key_of(line))) || (dialect == Dialect::Asa && shown_masked(&scope, line)),
+            (None, None) => {
+                scope.iter().any(|l| l.eq_ignore_ascii_case(line))
+                    || (unprinted_default(line) && !scope.iter().any(|l| key_of(l) == key_of(line)))
+                    || (dialect == Dialect::Asa && shown_masked(&scope, line))
+            }
         };
         if !ok {
             missing.push(match block {
@@ -807,19 +1025,37 @@ pub fn took_effect_in(dialect: Dialect, before: &Tree, after: &Tree, commands: &
 /// A line diff of two texts: the changed runs with three lines of
 /// context around each, as a person reads `diff -u`.
 pub fn line_diff(before: &str, after: &str) -> Vec<DiffLine> {
-    let a: Vec<&str> = before.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !is_volatile(l)).collect();
-    let b: Vec<&str> = after.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !is_volatile(l)).collect();
+    let a: Vec<&str> = before
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !is_volatile(l))
+        .collect();
+    let b: Vec<&str> = after
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !is_volatile(l))
+        .collect();
     // The common head and tail first: a change touches a few lines of a
     // configuration of thousands.
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
     let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
     let ops = lcs_ops(am, bm);
     let mut full: Vec<DiffLine> = a[..head].iter().map(|l| DiffLine::new(" ", l)).collect();
     full.extend(ops);
     full.extend(a[a.len() - tail..].iter().map(|l| DiffLine::new(" ", l)));
     // Context of three lines around each change.
-    let changed: Vec<usize> = full.iter().enumerate().filter(|(_, d)| d.mark != " ").map(|(i, _)| i).collect();
+    let changed: Vec<usize> = full
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.mark != " ")
+        .map(|(i, _)| i)
+        .collect();
     if changed.is_empty() {
         return Vec::new();
     }
@@ -867,7 +1103,11 @@ fn lcs_ops(a: &[&str], b: &[&str]) -> Vec<DiffLine> {
     let mut t = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            t[i][j] = if a[i] == b[j] { t[i + 1][j + 1] + 1 } else { t[i + 1][j].max(t[i][j + 1]) };
+            t[i][j] = if a[i] == b[j] {
+                t[i + 1][j + 1] + 1
+            } else {
+                t[i + 1][j].max(t[i][j + 1])
+            };
         }
     }
     let (mut i, mut j) = (0, 0);
@@ -892,14 +1132,56 @@ fn lcs_ops(a: &[&str], b: &[&str]) -> Vec<DiffLine> {
 
 /// A diff as text, `+`/`-`/` ` in front of each line.
 pub fn render(diff: &[DiffLine]) -> String {
-    diff.iter().map(|d| format!("{}{}\n", d.mark, d.text)).collect()
+    diff.iter()
+        .map(|d| format!("{}{}\n", d.mark, d.text))
+        .collect()
 }
 
 /// ASA's settings that only exist at the top level: typing one leaves the
 /// block that was open. `nat` is not one: inside `object network` it is
 /// the object's own.
 const ASA_GLOBAL: &[&str] = &[
-    "access-list ", "access-group ", "route ", "ssh ", "http ", "telnet ", "icmp ", "logging ", "ntp ", "snmp-server ", "aaa ", "aaa-server ", "hostname ", "domain-name ", "names", "name ", "mtu ", "timeout ", "crypto map ", "same-security-traffic ", "management-access ", "service-policy ", "banner ", "username ", "tunnel-group ", "group-policy ", "object ", "object-group ", "interface ", "failover", "monitor-interface ", "arp ", "dns domain-lookup ", "pager ", "clock ", "boot ", "enable ", "threat-detection ", "asdm ", "ftp ", "console ",
+    "access-list ",
+    "access-group ",
+    "route ",
+    "ssh ",
+    "http ",
+    "telnet ",
+    "icmp ",
+    "logging ",
+    "ntp ",
+    "snmp-server ",
+    "aaa ",
+    "aaa-server ",
+    "hostname ",
+    "domain-name ",
+    "names",
+    "name ",
+    "mtu ",
+    "timeout ",
+    "crypto map ",
+    "same-security-traffic ",
+    "management-access ",
+    "service-policy ",
+    "banner ",
+    "username ",
+    "tunnel-group ",
+    "group-policy ",
+    "object ",
+    "object-group ",
+    "interface ",
+    "failover",
+    "monitor-interface ",
+    "arp ",
+    "dns domain-lookup ",
+    "pager ",
+    "clock ",
+    "boot ",
+    "enable ",
+    "threat-detection ",
+    "asdm ",
+    "ftp ",
+    "console ",
 ];
 
 /// The blocks of an ASA configuration, by the line that opens them.
@@ -909,7 +1191,23 @@ fn asa_opens_block(line: &str) -> bool {
         return false;
     }
     const OPENERS: &[&str] = &[
-        "interface ", "object network ", "object service ", "object-group ", "crypto ikev1 policy ", "crypto ikev2 policy ", "crypto ipsec ikev2 ipsec-proposal ", "crypto ca trustpoint ", "crypto ca certificate chain ", "class-map ", "policy-map ", "router ", "dns server-group ", "dynamic-access-policy-record ", "failover group ", "ldap attribute-map ", "time-range ",
+        "interface ",
+        "object network ",
+        "object service ",
+        "object-group ",
+        "crypto ikev1 policy ",
+        "crypto ikev2 policy ",
+        "crypto ipsec ikev2 ipsec-proposal ",
+        "crypto ca trustpoint ",
+        "crypto ca certificate chain ",
+        "class-map ",
+        "policy-map ",
+        "router ",
+        "dns server-group ",
+        "dynamic-access-policy-record ",
+        "failover group ",
+        "ldap attribute-map ",
+        "time-range ",
     ];
     let w: Vec<&str> = l.split_whitespace().collect();
     OPENERS.iter().any(|o| l.starts_with(o))
@@ -927,12 +1225,29 @@ fn asa_opens_block(line: &str) -> bool {
 fn asa_many_valued(line: &str, top: bool) -> bool {
     let l = line.trim().to_ascii_lowercase();
     let w: Vec<&str> = l.split_whitespace().collect();
-    let address = |i: usize| w.get(i).is_some_and(|x| x.parse::<std::net::Ipv4Addr>().is_ok() || x.contains(':'));
+    let address = |i: usize| {
+        w.get(i)
+            .is_some_and(|x| x.parse::<std::net::Ipv4Addr>().is_ok() || x.contains(':'))
+    };
     match w.first().copied() {
         Some("ssh") | Some("http") | Some("telnet") => address(1),
         Some("route") | Some("name") => true,
         Some("nat") => top,
-        _ => ["network-object", "service-object", "port-object", "group-object", "icmp-object", "protocol-object", "logging host", "ntp server", "snmp-server host", "name-server", "inspect "].iter().any(|p| l.starts_with(p)),
+        _ => [
+            "network-object",
+            "service-object",
+            "port-object",
+            "group-object",
+            "icmp-object",
+            "protocol-object",
+            "logging host",
+            "ntp server",
+            "snmp-server host",
+            "name-server",
+            "inspect ",
+        ]
+        .iter()
+        .any(|p| l.starts_with(p)),
     }
 }
 
@@ -943,7 +1258,9 @@ fn asa_key(line: &str) -> Option<String> {
     let l = line.trim().to_ascii_lowercase();
     let w: Vec<&str> = l.split_whitespace().collect();
     Some(match w.as_slice() {
-        ["access-group", _, rest @ ..] if !rest.is_empty() => format!("access-group * {}", rest.join(" ")),
+        ["access-group", _, rest @ ..] if !rest.is_empty() => {
+            format!("access-group * {}", rest.join(" "))
+        }
         ["crypto", "map", .., _] if w.len() > 3 => w[..w.len() - 1].join(" "),
         ["host" | "subnet" | "range" | "fqdn", ..] => "object address".into(),
         ["nat", ..] => "nat".into(),
@@ -965,15 +1282,27 @@ pub struct Ace {
 /// (an IOS numbered list is not read here).
 pub fn asa_ace(line: &str) -> Option<Ace> {
     let w: Vec<&str> = line.split_whitespace().collect();
-    if !w.first().is_some_and(|f| f.eq_ignore_ascii_case("access-list")) || w.len() < 3 {
+    if !w
+        .first()
+        .is_some_and(|f| f.eq_ignore_ascii_case("access-list"))
+        || w.len() < 3
+    {
         return None;
     }
     let name = w[1].to_string();
-    let (at, rest) = if w[2].eq_ignore_ascii_case("line") { (Some(w.get(3)?.parse::<usize>().ok()?), &w[4.min(w.len())..]) } else { (None, &w[2..]) };
+    let (at, rest) = if w[2].eq_ignore_ascii_case("line") {
+        (Some(w.get(3)?.parse::<usize>().ok()?), &w[4.min(w.len())..])
+    } else {
+        (None, &w[2..])
+    };
     if rest.is_empty() {
         return None;
     }
-    Some(Ace { entry: format!("access-list {name} {}", rest.join(" ")), name, line: at })
+    Some(Ace {
+        entry: format!("access-list {name} {}", rest.join(" ")),
+        name,
+        line: at,
+    })
 }
 
 /// A typed line that adds (`false`) or removes (`true`) an access-list
@@ -995,20 +1324,54 @@ fn at_line(entry: &str, n: usize) -> String {
 /// means one port whatever the protocol: an entry typed with the number
 /// is the same entry as the one the device prints with the name.
 const ASA_PORTS: &[(&str, &str)] = &[
-    ("ftp", "21"), ("ssh", "22"), ("telnet", "23"), ("smtp", "25"), ("tacacs", "49"), ("domain", "53"), ("bootps", "67"), ("bootpc", "68"), ("tftp", "69"), ("www", "80"), ("pop3", "110"), ("nntp", "119"), ("ntp", "123"), ("imap4", "143"), ("snmp", "161"), ("snmptrap", "162"), ("bgp", "179"), ("ldap", "389"), ("https", "443"), ("ldaps", "636"), ("sqlnet", "1521"),
+    ("ftp", "21"),
+    ("ssh", "22"),
+    ("telnet", "23"),
+    ("smtp", "25"),
+    ("tacacs", "49"),
+    ("domain", "53"),
+    ("bootps", "67"),
+    ("bootpc", "68"),
+    ("tftp", "69"),
+    ("www", "80"),
+    ("pop3", "110"),
+    ("nntp", "119"),
+    ("ntp", "123"),
+    ("imap4", "143"),
+    ("snmp", "161"),
+    ("snmptrap", "162"),
+    ("bgp", "179"),
+    ("ldap", "389"),
+    ("https", "443"),
+    ("ldaps", "636"),
+    ("sqlnet", "1521"),
 ];
 
 /// What tells one access-list entry from another: its words, lower case,
 /// a port name as its number, and no `line N`.
 pub fn ace_key(entry: &str) -> String {
     let w: Vec<String> = match asa_ace(entry) {
-        Some(a) => a.entry.split_whitespace().map(str::to_ascii_lowercase).collect(),
-        None => entry.split_whitespace().map(str::to_ascii_lowercase).collect(),
+        Some(a) => a
+            .entry
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        None => entry
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect(),
     };
     let mut out = Vec::with_capacity(w.len());
     let mut ports: u8 = 0;
     for word in w {
-        let named = (ports > 0).then(|| ASA_PORTS.iter().find(|(n, _)| *n == word).map(|(_, p)| p.to_string())).flatten();
+        let named = (ports > 0)
+            .then(|| {
+                ASA_PORTS
+                    .iter()
+                    .find(|(n, _)| *n == word)
+                    .map(|(_, p)| p.to_string())
+            })
+            .flatten();
         ports = match word.as_str() {
             "eq" | "lt" | "gt" | "neq" => 1,
             "range" => 2,
@@ -1036,7 +1399,12 @@ fn acl_names(trees: &[&Tree]) -> Vec<String> {
 
 /// The entries of access list `name`, in order, as the tree holds them.
 pub fn acl_entries(tree: &Tree, name: &str) -> Vec<String> {
-    tree.lines.iter().filter_map(|n| asa_ace(&n.text)).filter(|a| a.name == name).map(|a| a.entry).collect()
+    tree.lines
+        .iter()
+        .filter_map(|n| asa_ace(&n.text))
+        .filter(|a| a.name == name)
+        .map(|a| a.entry)
+        .collect()
 }
 
 /// An access-list entry added at its place, or removed. A list left with
@@ -1046,25 +1414,50 @@ fn apply_ace(lines: &mut Vec<Node>, ace: &Ace, remove: bool) {
     let key = ace_key(&ace.entry);
     let of_list = |n: &Node| asa_ace(&n.text).is_some_and(|a| a.name == ace.name);
     if remove {
-        if let Some(i) = lines.iter().position(|n| of_list(n) && ace_key(&n.text) == key) {
+        if let Some(i) = lines
+            .iter()
+            .position(|n| of_list(n) && ace_key(&n.text) == key)
+        {
             lines.remove(i);
         }
-        let left = lines.iter().filter(|n| of_list(n)).any(|n| !ace_key(&n.text).split_whitespace().nth(2).is_some_and(|w| w == "remark"));
+        let left = lines.iter().filter(|n| of_list(n)).any(|n| {
+            !ace_key(&n.text)
+                .split_whitespace()
+                .nth(2)
+                .is_some_and(|w| w == "remark")
+        });
         if !left {
-            lines.retain(|n| !n.text.split_whitespace().take(2).map(str::to_ascii_lowercase).eq(["access-group".to_string(), ace.name.to_ascii_lowercase()]));
+            lines.retain(|n| {
+                !n.text
+                    .split_whitespace()
+                    .take(2)
+                    .map(str::to_ascii_lowercase)
+                    .eq(["access-group".to_string(), ace.name.to_ascii_lowercase()])
+            });
         }
         return;
     }
     if lines.iter().any(|n| of_list(n) && ace_key(&n.text) == key) {
         return;
     }
-    let at: Vec<usize> = lines.iter().enumerate().filter(|(_, n)| of_list(n)).map(|(i, _)| i).collect();
+    let at: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| of_list(n))
+        .map(|(i, _)| i)
+        .collect();
     let i = match (ace.line, at.last()) {
         (Some(n), _) if n >= 1 && n <= at.len() => at[n - 1],
         (_, Some(last)) => last + 1,
         (_, None) => lines.len(),
     };
-    lines.insert(i, Node { text: ace.entry.clone(), children: Vec::new() });
+    lines.insert(
+        i,
+        Node {
+            text: ace.entry.clone(),
+            children: Vec::new(),
+        },
+    );
 }
 
 /// Whether a line set in `scope` is how ASA shows `typed` once set: the
@@ -1074,7 +1467,17 @@ fn shown_masked(scope: &[String], typed: &str) -> bool {
     let t: Vec<&str> = typed.split_whitespace().collect();
     scope.iter().any(|s| {
         let w: Vec<&str> = s.split_whitespace().collect();
-        w.iter().position(|x| x.contains(ASA_MASK)).is_some_and(|at| at > 0 && t.len() > at && !masked(typed) && t[..at].iter().zip(&w[..at]).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        w.iter()
+            .position(|x| x.contains(ASA_MASK))
+            .is_some_and(|at| {
+                at > 0
+                    && t.len() > at
+                    && !masked(typed)
+                    && t[..at]
+                        .iter()
+                        .zip(&w[..at])
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            })
     })
 }
 
@@ -1094,8 +1497,16 @@ pub fn asa_unmodelled(line: &str) -> Option<String> {
         if parsed.is_none() || parsed.as_ref().is_some_and(|a| a.line == Some(0)) {
             return Some("it is not an access-list entry Corelens can place: give the list's name, then `line N` with N from 1 if a place is wanted, then the entry".into());
         }
-        if parsed.is_some_and(|a| a.entry.split_whitespace().nth(2).is_some_and(|k| k.eq_ignore_ascii_case("rename"))) {
-            return Some("renaming an access list is not modelled; propose the entries under their new name".into());
+        if parsed.is_some_and(|a| {
+            a.entry
+                .split_whitespace()
+                .nth(2)
+                .is_some_and(|k| k.eq_ignore_ascii_case("rename"))
+        }) {
+            return Some(
+                "renaming an access list is not modelled; propose the entries under their new name"
+                    .into(),
+            );
         }
     }
     None
@@ -1115,44 +1526,124 @@ mod tests {
     fn a_running_config_reads_as_blocks_without_its_headers() {
         let t = parse(RUNNING);
         let tops: Vec<&str> = t.lines.iter().map(|n| n.text.as_str()).collect();
-        assert_eq!(tops, ["hostname SW1", "interface GigabitEthernet1/0/1", "interface GigabitEthernet1/0/24", "interface Vlan10", "ip default-gateway 192.0.2.1", "line vty 0 4"]);
-        assert_eq!(t.lines[2].children.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["description spare", "shutdown"]);
+        assert_eq!(
+            tops,
+            [
+                "hostname SW1",
+                "interface GigabitEthernet1/0/1",
+                "interface GigabitEthernet1/0/24",
+                "interface Vlan10",
+                "ip default-gateway 192.0.2.1",
+                "line vty 0 4"
+            ]
+        );
+        assert_eq!(
+            t.lines[2]
+                .children
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["description spare", "shutdown"]
+        );
     }
 
     #[test]
     fn a_description_replaces_the_one_there_and_the_diff_shows_both() {
         let before = parse(RUNNING);
-        let after = apply(&before, &lines(&["interface Gi1/0/24", " description LAB-PORT", " no shutdown"]));
+        let after = apply(
+            &before,
+            &lines(&[
+                "interface Gi1/0/24",
+                " description LAB-PORT",
+                " no shutdown",
+            ]),
+        );
         let diff = render(&tree_diff(&before, &after));
         assert_eq!(diff, " interface GigabitEthernet1/0/24\n- description spare\n- shutdown\n+ description LAB-PORT\n");
-        assert!(took_effect(&after, &lines(&["interface Gi1/0/24", " description LAB-PORT", " no shutdown"])).is_ok());
+        assert!(took_effect(
+            &after,
+            &lines(&[
+                "interface Gi1/0/24",
+                " description LAB-PORT",
+                " no shutdown"
+            ])
+        )
+        .is_ok());
     }
 
     #[test]
     fn lines_typed_flush_left_go_into_the_open_block_until_a_global_one() {
         let before = parse(RUNNING);
-        let after = apply(&before, &lines(&["interface GigabitEthernet1/0/24", "description X", "ip route 198.51.100.0 255.255.255.0 192.0.2.1"]));
-        assert!(after.lines.iter().any(|n| n.text == "ip route 198.51.100.0 255.255.255.0 192.0.2.1"));
-        assert!(after.lines[2].children.iter().any(|c| c.text == "description X"));
+        let after = apply(
+            &before,
+            &lines(&[
+                "interface GigabitEthernet1/0/24",
+                "description X",
+                "ip route 198.51.100.0 255.255.255.0 192.0.2.1",
+            ]),
+        );
+        assert!(after
+            .lines
+            .iter()
+            .any(|n| n.text == "ip route 198.51.100.0 255.255.255.0 192.0.2.1"));
+        assert!(after.lines[2]
+            .children
+            .iter()
+            .any(|c| c.text == "description X"));
     }
 
     #[test]
     fn reverse_commands_put_the_block_back() {
         let before = parse(RUNNING);
-        let cmds = lines(&["interface Gi1/0/24", " description LAB-PORT", " no shutdown", "exit", "ip route 198.51.100.0 255.255.255.0 192.0.2.1"]);
+        let cmds = lines(&[
+            "interface Gi1/0/24",
+            " description LAB-PORT",
+            " no shutdown",
+            "exit",
+            "ip route 198.51.100.0 255.255.255.0 192.0.2.1",
+        ]);
         let after = apply(&before, &cmds);
         let back = reverse(&before, &after);
-        assert_eq!(back, lines(&["interface GigabitEthernet1/0/24", " description spare", " shutdown", "exit", "no ip route 198.51.100.0 255.255.255.0 192.0.2.1"]));
-        assert_eq!(apply(&after, &back), before, "the reverse commands restore the configuration exactly");
+        assert_eq!(
+            back,
+            lines(&[
+                "interface GigabitEthernet1/0/24",
+                " description spare",
+                " shutdown",
+                "exit",
+                "no ip route 198.51.100.0 255.255.255.0 192.0.2.1"
+            ])
+        );
+        assert_eq!(
+            apply(&after, &back),
+            before,
+            "the reverse commands restore the configuration exactly"
+        );
     }
 
     #[test]
     fn a_new_block_is_removed_and_a_removed_block_is_typed_again() {
         let before = parse(RUNNING);
-        let after = apply(&before, &lines(&["interface Loopback0", " description test", "exit", "no interface Vlan10"]));
+        let after = apply(
+            &before,
+            &lines(&[
+                "interface Loopback0",
+                " description test",
+                "exit",
+                "no interface Vlan10",
+            ]),
+        );
         let back = reverse(&before, &after);
-        assert!(back.contains(&"no interface Loopback0".to_string()), "{back:?}");
-        assert!(back.windows(2).any(|w| w[0] == "interface Vlan10" && w[1] == " ip address 192.0.2.10 255.255.255.0"), "{back:?}");
+        assert!(
+            back.contains(&"no interface Loopback0".to_string()),
+            "{back:?}"
+        );
+        assert!(
+            back.windows(2)
+                .any(|w| w[0] == "interface Vlan10"
+                    && w[1] == " ip address 192.0.2.10 255.255.255.0"),
+            "{back:?}"
+        );
         // A block typed again lands at the end; the device files it in
         // its own order, so the order of blocks is not compared.
         let sorted = |t: Tree| {
@@ -1171,20 +1662,50 @@ mod tests {
     fn took_effect_judges_how_a_setting_ends_not_each_line_typed() {
         // A bounce: the later line is how it ends.
         let after = parse("interface GigabitEthernet0/3\n description x\n");
-        assert_eq!(took_effect(&after, &lines(&["interface Gi0/3", " shutdown", " no shutdown"])), Ok(()));
+        assert_eq!(
+            took_effect(
+                &after,
+                &lines(&["interface Gi0/3", " shutdown", " no shutdown"])
+            ),
+            Ok(())
+        );
         // And the other way round, left shut.
         let shut = parse("interface GigabitEthernet0/3\n description x\n shutdown\n");
-        assert_eq!(took_effect(&shut, &lines(&["interface Gi0/3", " no shutdown", " shutdown"])), Ok(()));
-        assert!(took_effect(&after, &lines(&["interface Gi0/3", " no shutdown", " shutdown"])).is_err(), "it was to end shut and did not");
+        assert_eq!(
+            took_effect(
+                &shut,
+                &lines(&["interface Gi0/3", " no shutdown", " shutdown"])
+            ),
+            Ok(())
+        );
+        assert!(
+            took_effect(
+                &after,
+                &lines(&["interface Gi0/3", " no shutdown", " shutdown"])
+            )
+            .is_err(),
+            "it was to end shut and did not"
+        );
         // A description typed twice ends as the second.
         let named = parse("interface GigabitEthernet0/3\n description second\n");
-        assert_eq!(took_effect(&named, &lines(&["interface Gi0/3", " description first", " description second"])), Ok(()));
+        assert_eq!(
+            took_effect(
+                &named,
+                &lines(&[
+                    "interface Gi0/3",
+                    " description first",
+                    " description second"
+                ])
+            ),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_vlan_added_to_a_trunk_is_looked_for_in_the_trunks_list() {
         let add = lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20"]);
-        let listed = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10,20\n");
+        let listed =
+            parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10,20\n");
         assert_eq!(took_effect(&listed, &add), Ok(()));
         // In a run of them, and in the second line a long list is cut into.
         let run = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10-30\n");
@@ -1195,19 +1716,39 @@ mod tests {
         let every = parse("interface GigabitEthernet1/0/1\n switchport mode trunk\n");
         assert_eq!(took_effect(&every, &add), Ok(()));
         // Not there is still not there.
-        let without = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10\n");
+        let without =
+            parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10\n");
         assert!(took_effect(&without, &add).is_err());
         // And one taken off is looked for the same way.
-        let remove = lines(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 10"]);
+        let remove = lines(&[
+            "interface Gi1/0/1",
+            " switchport trunk allowed vlan remove 10",
+        ]);
         assert!(took_effect(&without, &remove).is_err());
-        assert_eq!(took_effect(&parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,20\n"), &remove), Ok(()));
+        assert_eq!(
+            took_effect(
+                &parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,20\n"),
+                &remove
+            ),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_default_that_is_not_printed_took_effect_where_nothing_else_is_set() {
         let auto = lines(&["interface Gi1/0/1", " speed auto", " duplex auto"]);
-        assert_eq!(took_effect(&parse("interface GigabitEthernet1/0/1\n description x\n"), &auto), Ok(()));
-        let fixed = took_effect(&parse("interface GigabitEthernet1/0/1\n speed 100\n duplex full\n"), &auto).unwrap_err();
+        assert_eq!(
+            took_effect(
+                &parse("interface GigabitEthernet1/0/1\n description x\n"),
+                &auto
+            ),
+            Ok(())
+        );
+        let fixed = took_effect(
+            &parse("interface GigabitEthernet1/0/1\n speed 100\n duplex full\n"),
+            &auto,
+        )
+        .unwrap_err();
         assert_eq!(fixed.len(), 2, "{fixed:?}");
     }
 
@@ -1216,23 +1757,63 @@ mod tests {
     #[test]
     fn the_prediction_adds_a_vlan_to_the_list_that_is_there() {
         let b = parse("interface GigabitEthernet1/0/1\n switchport trunk allowed vlan 1,10\n");
-        let added = apply(&b, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20-21"]));
+        let added = apply(
+            &b,
+            &lines(&[
+                "interface Gi1/0/1",
+                " switchport trunk allowed vlan add 20-21",
+            ]),
+        );
         assert_eq!(render(&tree_diff(&b, &added)), " interface GigabitEthernet1/0/1\n- switchport trunk allowed vlan 1,10\n+ switchport trunk allowed vlan 1,10,20-21\n");
-        let removed = apply(&added, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 10,21"]));
-        assert_eq!(removed.lines[0].children[0].text, "switchport trunk allowed vlan 1,20");
+        let removed = apply(
+            &added,
+            &lines(&[
+                "interface Gi1/0/1",
+                " switchport trunk allowed vlan remove 10,21",
+            ]),
+        );
+        assert_eq!(
+            removed.lines[0].children[0].text,
+            "switchport trunk allowed vlan 1,20"
+        );
         // A trunk with no list carries every VLAN: adding one changes
         // nothing, and taking one off leaves the rest.
         let every = parse("interface GigabitEthernet1/0/1\n switchport mode trunk\n");
-        assert_eq!(render(&tree_diff(&every, &apply(&every, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20"])))), "");
-        let but = apply(&every, &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan remove 20"]));
-        assert_eq!(but.lines[0].children[1].text, "switchport trunk allowed vlan 1-19,21-4094");
+        assert_eq!(
+            render(&tree_diff(
+                &every,
+                &apply(
+                    &every,
+                    &lines(&["interface Gi1/0/1", " switchport trunk allowed vlan add 20"])
+                )
+            )),
+            ""
+        );
+        let but = apply(
+            &every,
+            &lines(&[
+                "interface Gi1/0/1",
+                " switchport trunk allowed vlan remove 20",
+            ]),
+        );
+        assert_eq!(
+            but.lines[0].children[1].text,
+            "switchport trunk allowed vlan 1-19,21-4094"
+        );
     }
 
     #[test]
     fn took_effect_names_what_the_device_did_not_take() {
         let before = parse(RUNNING);
-        let missing = took_effect(&before, &lines(&["interface Gi1/0/24", " description LAB-PORT"])).unwrap_err();
-        assert_eq!(missing, ["interface GigabitEthernet1/0/24 / description LAB-PORT"]);
+        let missing = took_effect(
+            &before,
+            &lines(&["interface Gi1/0/24", " description LAB-PORT"]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            missing,
+            ["interface GigabitEthernet1/0/24 / description LAB-PORT"]
+        );
     }
 
     // An ASA access list is flat lines in order, one per entry: a second
@@ -1240,9 +1821,19 @@ mod tests {
     #[test]
     fn a_second_access_list_entry_is_added_beside_the_first() {
         let before = parse("access-list OUT extended permit tcp any host 192.0.2.5 eq https\n");
-        let after = apply_in(Dialect::Asa, &before, &lines(&["access-list OUT extended permit tcp any host 192.0.2.6 eq https"]));
+        let after = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&["access-list OUT extended permit tcp any host 192.0.2.6 eq https"]),
+        );
         let texts: Vec<&str> = after.lines.iter().map(|n| n.text.as_str()).collect();
-        assert_eq!(texts, ["access-list OUT extended permit tcp any host 192.0.2.5 eq https", "access-list OUT extended permit tcp any host 192.0.2.6 eq https"]);
+        assert_eq!(
+            texts,
+            [
+                "access-list OUT extended permit tcp any host 192.0.2.5 eq https",
+                "access-list OUT extended permit tcp any host 192.0.2.6 eq https"
+            ]
+        );
     }
 
     const ASA: &str = ": Saved\n:\nASA Version 9.16(4)\n!\nhostname FW1\ninterface GigabitEthernet1/2\n nameif inside\n security-level 100\n ip address 192.0.2.1 255.255.255.0\nobject network WEB\n host 192.0.2.80\naccess-list IN remark staff\naccess-list IN extended permit tcp any any eq www\naccess-list IN extended permit tcp any any eq https\naccess-list IN extended deny ip any any\naccess-list ONE extended permit icmp any any\naccess-group IN in interface inside\naccess-group ONE in interface outside\ntunnel-group 198.51.100.7 type ipsec-l2l\ntunnel-group 198.51.100.7 ipsec-attributes\n ikev1 pre-shared-key *****\nCryptochecksum:0123456789abcdef\n: end\n";
@@ -1255,81 +1846,203 @@ mod tests {
     fn an_asa_header_and_trailer_are_not_configuration() {
         let t = parse(ASA);
         assert_eq!(t.lines[0].text, "hostname FW1");
-        assert!(!t.lines.iter().any(|n| n.text.starts_with(':') || n.text.starts_with("Cryptochecksum") || n.text.starts_with("ASA Version")));
-        assert!(t.lines.iter().any(|n| n.text == "object network WEB" && n.children[0].text == "host 192.0.2.80"), "an object is a block");
+        assert!(!t.lines.iter().any(|n| n.text.starts_with(':')
+            || n.text.starts_with("Cryptochecksum")
+            || n.text.starts_with("ASA Version")));
+        assert!(
+            t.lines
+                .iter()
+                .any(|n| n.text == "object network WEB" && n.children[0].text == "host 192.0.2.80"),
+            "an object is a block"
+        );
     }
 
     #[test]
     fn an_entry_typed_at_a_line_goes_before_the_entry_there_and_its_reverse_takes_it_out() {
         let before = parse(ASA);
-        let cmds = lines(&["access-list IN line 3 extended permit tcp any host 192.0.2.80 eq 8443"]);
+        let cmds =
+            lines(&["access-list IN line 3 extended permit tcp any host 192.0.2.80 eq 8443"]);
         let after = apply_in(Dialect::Asa, &before, &cmds);
-        assert_eq!(acl(&after, "IN"), ["access-list IN remark staff", "access-list IN extended permit tcp any any eq www", "access-list IN extended permit tcp any host 192.0.2.80 eq 8443", "access-list IN extended permit tcp any any eq https", "access-list IN extended deny ip any any"]);
+        assert_eq!(
+            acl(&after, "IN"),
+            [
+                "access-list IN remark staff",
+                "access-list IN extended permit tcp any any eq www",
+                "access-list IN extended permit tcp any host 192.0.2.80 eq 8443",
+                "access-list IN extended permit tcp any any eq https",
+                "access-list IN extended deny ip any any"
+            ]
+        );
         let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
-        assert_eq!(back, ["no access-list IN extended permit tcp any host 192.0.2.80 eq 8443"]);
-        assert_eq!(acl(&apply_in(Dialect::Asa, &after, &back), "IN"), acl(&before, "IN"));
+        assert_eq!(
+            back,
+            ["no access-list IN extended permit tcp any host 192.0.2.80 eq 8443"]
+        );
+        assert_eq!(
+            acl(&apply_in(Dialect::Asa, &after, &back), "IN"),
+            acl(&before, "IN")
+        );
         assert_eq!(took_effect_in(Dialect::Asa, &before, &after, &cmds), Ok(()));
         // At the end of the list where no place is given, or past its end.
-        let end = apply_in(Dialect::Asa, &before, &lines(&["access-list IN line 40 extended permit udp any any eq domain"]));
-        assert_eq!(acl(&end, "IN").last().unwrap(), "access-list IN extended permit udp any any eq domain");
+        let end = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&["access-list IN line 40 extended permit udp any any eq domain"]),
+        );
+        assert_eq!(
+            acl(&end, "IN").last().unwrap(),
+            "access-list IN extended permit udp any any eq domain"
+        );
     }
 
     #[test]
     fn a_removed_entry_is_put_back_at_its_line() {
         let before = parse(ASA);
-        let cmds = lines(&["no access-list IN extended permit tcp any any eq www", "no access-list IN remark staff"]);
+        let cmds = lines(&[
+            "no access-list IN extended permit tcp any any eq www",
+            "no access-list IN remark staff",
+        ]);
         let after = apply_in(Dialect::Asa, &before, &cmds);
         let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
-        assert_eq!(back, ["access-list IN line 1 remark staff", "access-list IN line 2 extended permit tcp any any eq www"]);
-        assert_eq!(acl(&apply_in(Dialect::Asa, &after, &back), "IN"), acl(&before, "IN"));
+        assert_eq!(
+            back,
+            [
+                "access-list IN line 1 remark staff",
+                "access-list IN line 2 extended permit tcp any any eq www"
+            ]
+        );
+        assert_eq!(
+            acl(&apply_in(Dialect::Asa, &after, &back), "IN"),
+            acl(&before, "IN")
+        );
         // One removed from the end is typed back at the end, with no place.
-        let last = apply_in(Dialect::Asa, &before, &lines(&["no access-list IN extended deny ip any any"]));
-        assert_eq!(reverse_in(Dialect::Asa, &before, &last).unwrap(), ["access-list IN extended deny ip any any"]);
+        let last = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&["no access-list IN extended deny ip any any"]),
+        );
+        assert_eq!(
+            reverse_in(Dialect::Asa, &before, &last).unwrap(),
+            ["access-list IN extended deny ip any any"]
+        );
     }
 
     #[test]
     fn a_change_that_reorders_a_list_or_holds_an_entry_twice_has_no_reverse() {
         let before = parse(ASA);
-        let moved = apply_in(Dialect::Asa, &before, &lines(&["no access-list IN extended deny ip any any", "access-list IN line 1 extended deny ip any any"]));
-        assert_eq!(acl(&moved, "IN")[0], "access-list IN extended deny ip any any");
-        assert!(reverse_in(Dialect::Asa, &before, &moved).unwrap_err().contains("order"));
+        let moved = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&[
+                "no access-list IN extended deny ip any any",
+                "access-list IN line 1 extended deny ip any any",
+            ]),
+        );
+        assert_eq!(
+            acl(&moved, "IN")[0],
+            "access-list IN extended deny ip any any"
+        );
+        assert!(reverse_in(Dialect::Asa, &before, &moved)
+            .unwrap_err()
+            .contains("order"));
         let twice = parse("access-list IN remark x\naccess-list IN extended permit ip any any\naccess-list IN remark x\n");
-        let after = apply_in(Dialect::Asa, &twice, &lines(&["access-list IN extended deny ip any any"]));
-        assert!(reverse_in(Dialect::Asa, &twice, &after).unwrap_err().contains("twice"));
+        let after = apply_in(
+            Dialect::Asa,
+            &twice,
+            &lines(&["access-list IN extended deny ip any any"]),
+        );
+        assert!(reverse_in(Dialect::Asa, &twice, &after)
+            .unwrap_err()
+            .contains("twice"));
     }
 
     #[test]
     fn a_list_emptied_loses_its_binding_and_its_reverse_binds_it_again_last() {
         let before = parse(ASA);
-        let after = apply_in(Dialect::Asa, &before, &lines(&["no access-list ONE extended permit icmp any any"]));
-        assert!(!after.lines.iter().any(|n| n.text.starts_with("access-group ONE")), "ASA drops the binding of an emptied list");
+        let after = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&["no access-list ONE extended permit icmp any any"]),
+        );
+        assert!(
+            !after
+                .lines
+                .iter()
+                .any(|n| n.text.starts_with("access-group ONE")),
+            "ASA drops the binding of an emptied list"
+        );
         let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
-        assert_eq!(back, ["access-list ONE extended permit icmp any any", "access-group ONE in interface outside"]);
+        assert_eq!(
+            back,
+            [
+                "access-list ONE extended permit icmp any any",
+                "access-group ONE in interface outside"
+            ]
+        );
         // A list and its binding added together: the binding goes first.
-        let added = apply_in(Dialect::Asa, &before, &lines(&["access-list DMZ extended permit ip any any", "access-group DMZ in interface dmz"]));
-        assert_eq!(reverse_in(Dialect::Asa, &before, &added).unwrap(), ["no access-group DMZ in interface dmz", "no access-list DMZ extended permit ip any any"]);
+        let added = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&[
+                "access-list DMZ extended permit ip any any",
+                "access-group DMZ in interface dmz",
+            ]),
+        );
+        assert_eq!(
+            reverse_in(Dialect::Asa, &before, &added).unwrap(),
+            [
+                "no access-group DMZ in interface dmz",
+                "no access-list DMZ extended permit ip any any"
+            ]
+        );
         // A binding moved to another list on the same interface replaces it.
-        let rebound = apply_in(Dialect::Asa, &before, &lines(&["access-group ONE in interface inside"]));
-        assert!(!rebound.lines.iter().any(|n| n.text == "access-group IN in interface inside"));
+        let rebound = apply_in(
+            Dialect::Asa,
+            &before,
+            &lines(&["access-group ONE in interface inside"]),
+        );
+        assert!(!rebound
+            .lines
+            .iter()
+            .any(|n| n.text == "access-group IN in interface inside"));
     }
 
     #[test]
     fn an_entry_the_device_prints_with_a_port_name_is_the_one_typed_with_its_number() {
-        assert_eq!(ace_key("access-list IN line 2 extended permit tcp any host 192.0.2.80 eq 443"), ace_key("access-list IN extended permit tcp any host 192.0.2.80 eq https"));
-        assert_ne!(ace_key("access-list IN extended permit tcp host 192.0.2.22 any eq 443"), ace_key("access-list IN extended permit tcp host 192.0.2.22 any eq 22"));
+        assert_eq!(
+            ace_key("access-list IN line 2 extended permit tcp any host 192.0.2.80 eq 443"),
+            ace_key("access-list IN extended permit tcp any host 192.0.2.80 eq https")
+        );
+        assert_ne!(
+            ace_key("access-list IN extended permit tcp host 192.0.2.22 any eq 443"),
+            ace_key("access-list IN extended permit tcp host 192.0.2.22 any eq 22")
+        );
         // Only a port is a port: an address named `www` stays a name.
-        assert_eq!(ace_key("access-list IN extended permit tcp any object www"), "access-list in extended permit tcp any object www");
+        assert_eq!(
+            ace_key("access-list IN extended permit tcp any object www"),
+            "access-list in extended permit tcp any object www"
+        );
     }
 
     #[test]
     fn a_secret_asa_masks_took_effect_where_its_setting_is_shown_masked_and_is_never_typed_back() {
         let before = parse(ASA);
-        let cmds = lines(&["tunnel-group 198.51.100.7 ipsec-attributes", " ikev1 pre-shared-key fixture-new-psk"]);
+        let cmds = lines(&[
+            "tunnel-group 198.51.100.7 ipsec-attributes",
+            " ikev1 pre-shared-key fixture-new-psk",
+        ]);
         let device = parse(ASA);
-        assert_eq!(took_effect_in(Dialect::Asa, &before, &device, &cmds), Ok(()), "the device shows it as *****");
+        assert_eq!(
+            took_effect_in(Dialect::Asa, &before, &device, &cmds),
+            Ok(()),
+            "the device shows it as *****"
+        );
         let after = apply_in(Dialect::Asa, &before, &cmds);
         let back = reverse_in(Dialect::Asa, &before, &after).unwrap();
-        assert!(back.iter().any(|l| masked(l)), "the reverse holds the mask, so it is not typed: {back:?}");
+        assert!(
+            back.iter().any(|l| masked(l)),
+            "the reverse holds the mask, so it is not typed: {back:?}"
+        );
         let gone = parse(&ASA.replace(" ikev1 pre-shared-key *****\n", ""));
         assert!(took_effect_in(Dialect::Asa, &before, &gone, &cmds).is_err());
     }
@@ -1337,7 +2050,8 @@ mod tests {
     #[test]
     fn an_access_list_out_of_its_predicted_order_did_not_take_effect() {
         let before = parse(ASA);
-        let cmds = lines(&["access-list IN line 2 extended permit tcp any host 192.0.2.80 eq 8443"]);
+        let cmds =
+            lines(&["access-list IN line 2 extended permit tcp any host 192.0.2.80 eq 8443"]);
         let appended = parse(&ASA.replace("access-list IN extended deny ip any any\n", "access-list IN extended deny ip any any\naccess-list IN extended permit tcp any host 192.0.2.80 eq 8443\n"));
         let said = took_effect_in(Dialect::Asa, &before, &appended, &cmds).unwrap_err();
         assert!(said[0].contains("order"), "{said:?}");

@@ -21,9 +21,9 @@ pub mod openai;
 pub mod pricing;
 pub mod provider;
 pub mod snowflake;
-pub mod transcript;
 #[cfg(test)]
 mod tests;
+pub mod transcript;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -87,7 +87,11 @@ impl AiState {
     /// sent some of its lines: they stayed on the device, nothing was
     /// verified or rolled back, and the change's record said it was still
     /// running.
-    pub(crate) fn end_now(&self, hub: Option<&crate::mcp::changes::ChangeHub>, project: &str) -> Option<bool> {
+    pub(crate) fn end_now(
+        &self,
+        hub: Option<&crate::mcp::changes::ChangeHub>,
+        project: &str,
+    ) -> Option<bool> {
         let mut running = self.running.lock().ok()?;
         if running.get(project).is_none_or(|h| h.inner().is_finished()) {
             running.remove(project);
@@ -104,7 +108,11 @@ impl AiState {
 
     /// Ends `project`'s turn once no approved change of it is on its way to
     /// a device.
-    pub(crate) async fn end_after_the_push(&self, hub: &crate::mcp::changes::ChangeHub, project: &str) {
+    pub(crate) async fn end_after_the_push(
+        &self,
+        hub: &crate::mcp::changes::ChangeHub,
+        project: &str,
+    ) {
         hub.pushed(project).await;
         if let Some(h) = self.running.lock().ok().and_then(|mut r| r.remove(project)) {
             h.abort();
@@ -113,8 +121,14 @@ impl AiState {
 
     /// The projects with a turn still being answered.
     fn answering(&self) -> Vec<String> {
-        let Ok(running) = self.running.lock() else { return Vec::new() };
-        let mut projects: Vec<String> = running.iter().filter(|(_, h)| !h.inner().is_finished()).map(|(p, _)| p.clone()).collect();
+        let Ok(running) = self.running.lock() else {
+            return Vec::new();
+        };
+        let mut projects: Vec<String> = running
+            .iter()
+            .filter(|(_, h)| !h.inner().is_finished())
+            .map(|(p, _)| p.clone())
+            .collect();
         projects.sort();
         projects
     }
@@ -127,7 +141,13 @@ pub fn end_turn(app: &AppHandle, project: &str) -> Option<bool> {
     let ai = app.try_state::<AiState>()?;
     let hub = app.try_state::<crate::mcp::changes::ChangeHub>();
     let ended = ai.end_now(hub.as_ref().map(|h| h.inner()), project)?;
-    if !ended && ai.stopping.lock().map(|mut s| s.insert(project.to_string())).unwrap_or(false) {
+    if !ended
+        && ai
+            .stopping
+            .lock()
+            .map(|mut s| s.insert(project.to_string()))
+            .unwrap_or(false)
+    {
         let (app, project) = (app.clone(), project.to_string());
         tauri::async_runtime::spawn(async move {
             let ai = app.state::<AiState>();
@@ -137,7 +157,10 @@ pub fn end_turn(app: &AppHandle, project: &str) -> Option<bool> {
             if let Ok(mut s) = ai.stopping.lock() {
                 s.remove(&project);
             }
-            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "stopped" }));
+            let _ = app.emit(
+                EVENT,
+                serde_json::json!({ "projectId": project, "kind": "stopped" }),
+            );
         });
     }
     Some(ended)
@@ -145,7 +168,9 @@ pub fn end_turn(app: &AppHandle, project: &str) -> Option<bool> {
 
 /// Ends every turn still being answered, for a change of project.
 pub fn stop_all(app: &AppHandle) {
-    let Some(ai) = app.try_state::<AiState>() else { return };
+    let Some(ai) = app.try_state::<AiState>() else {
+        return;
+    };
     for project in ai.answering() {
         end_turn(app, &project);
     }
@@ -259,7 +284,12 @@ pub(crate) fn may_send(s: &AiSettings) -> Result<(), String> {
 }
 
 fn settings_map(state: &AppState) -> HashMap<String, String> {
-    state.db.lock().ok().and_then(|c| db::all_settings(&c).ok()).unwrap_or_default()
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| db::all_settings(&c).ok())
+        .unwrap_or_default()
 }
 
 /// Whether local only is on, and whose switch has it on.
@@ -283,8 +313,13 @@ impl LocalOnly {
 /// switch counts). A switch that cannot be read counts as on: a question
 /// is never sent off this computer for want of reading one.
 pub(crate) fn local_only_in(conn: &rusqlite::Connection, workspace: Option<&str>) -> LocalOnly {
-    let app = db::all_settings(conn).map_or(true, |s| s.get("aiLocalOnly").map(String::as_str) == Some("1"));
-    let workspace = workspace.is_some_and(|w| crate::workspace_settings::is_on(conn, w, crate::workspace_settings::LOCAL_ONLY).unwrap_or(true));
+    let app = db::all_settings(conn).map_or(true, |s| {
+        s.get("aiLocalOnly").map(String::as_str) == Some("1")
+    });
+    let workspace = workspace.is_some_and(|w| {
+        crate::workspace_settings::is_on(conn, w, crate::workspace_settings::LOCAL_ONLY)
+            .unwrap_or(true)
+    });
     LocalOnly { app, workspace }
 }
 
@@ -314,7 +349,10 @@ fn how_to_turn_local_only_off(s: &AiSettings) -> &'static str {
 
 #[cfg(test)]
 fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool>) -> AiSettings {
-    let local_only = LocalOnly { app: s.get("aiLocalOnly").map(String::as_str) == Some("1"), workspace: false };
+    let local_only = LocalOnly {
+        app: s.get("aiLocalOnly").map(String::as_str) == Some("1"),
+        workspace: false,
+    };
     settings_with(s, keys_present, local_only)
 }
 
@@ -322,14 +360,30 @@ fn settings_from(s: &HashMap<String, String>, keys_present: HashMap<String, bool
 /// is for the open project. While local only is on, the chat runs on
 /// Ollama whatever provider is chosen; a workspace's switch never writes
 /// that choice, so it is made here, as the settings are read.
-fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool>, local_only: LocalOnly) -> AiSettings {
-    let days = |k: &str, d: i64| s.get(k).and_then(|v| v.parse::<i64>().ok()).filter(|v| [30, 90, 365].contains(v)).unwrap_or(d);
+fn settings_with(
+    s: &HashMap<String, String>,
+    keys_present: HashMap<String, bool>,
+    local_only: LocalOnly,
+) -> AiSettings {
+    let days = |k: &str, d: i64| {
+        s.get(k)
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| [30, 90, 365].contains(v))
+            .unwrap_or(d)
+    };
     let mut out = AiSettings {
         chat_enabled: s.get("aiChatEnabled").map(String::as_str) == Some("1"),
         local_only: local_only.on(),
         local_only_app: local_only.app,
         local_only_workspace: local_only.workspace,
-        provider: if local_only.on() { "ollama".into() } else { s.get("aiProvider").cloned().filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_else(|| "anthropic".into()) },
+        provider: if local_only.on() {
+            "ollama".into()
+        } else {
+            s.get("aiProvider")
+                .cloned()
+                .filter(|p| PROVIDERS.contains(&p.as_str()))
+                .unwrap_or_else(|| "anthropic".into())
+        },
         models: PROVIDERS
             .iter()
             .map(|p| {
@@ -339,30 +393,63 @@ fn settings_with(s: &HashMap<String, String>, keys_present: HashMap<String, bool
                     "snowflake" => snowflake::DEFAULT_MODEL,
                     _ => "qwen3",
                 };
-                (p.to_string(), s.get(&format!("aiModel.{p}")).cloned().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| default.into()))
+                (
+                    p.to_string(),
+                    s.get(&format!("aiModel.{p}"))
+                        .cloned()
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or_else(|| default.into()),
+                )
             })
             .collect(),
-        openai_base_url: s.get("aiOpenAiBaseUrl").cloned().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| openai::API.into()),
-        openai_style: s.get("aiOpenAiStyle").cloned().filter(|v| v == "chat").unwrap_or_else(|| "responses".into()),
-        ollama_base_url: s.get("aiOllamaBaseUrl").cloned().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| ollama::DEFAULT_BASE.into()),
+        openai_base_url: s
+            .get("aiOpenAiBaseUrl")
+            .cloned()
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| openai::API.into()),
+        openai_style: s
+            .get("aiOpenAiStyle")
+            .cloned()
+            .filter(|v| v == "chat")
+            .unwrap_or_else(|| "responses".into()),
+        ollama_base_url: s
+            .get("aiOllamaBaseUrl")
+            .cloned()
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| ollama::DEFAULT_BASE.into()),
         snowflake_account: s.get("aiSnowflakeAccount").cloned().unwrap_or_default(),
         anthropic_workspace: s.get("aiAnthropicWorkspace").cloned().unwrap_or_default(),
         snowflake_library: s.get("aiSnowflakeLibrary").cloned().unwrap_or_default(),
         // Fixed: no setting changes them, and one stored is not read.
         max_tool_calls: chat::DEFAULT_MAX_TOOL_CALLS,
         tool_output_chars: chat::DEFAULT_TOOL_OUTPUT_CHARS,
-        chat_retention_days: days(transcript::RETENTION_SETTING, transcript::DEFAULT_RETENTION_DAYS),
-        audit_retention_days: days(crate::mcp::audit::RETENTION_SETTING, crate::mcp::audit::DEFAULT_RETENTION_DAYS),
-        proposal_timeout_minutes: s.get(crate::mcp::changes::TIMEOUT_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(crate::mcp::changes::DEFAULT_TIMEOUT_MIN).clamp(1, crate::mcp::changes::MAX_TIMEOUT_MIN),
+        chat_retention_days: days(
+            transcript::RETENTION_SETTING,
+            transcript::DEFAULT_RETENTION_DAYS,
+        ),
+        audit_retention_days: days(
+            crate::mcp::audit::RETENTION_SETTING,
+            crate::mcp::audit::DEFAULT_RETENTION_DAYS,
+        ),
+        proposal_timeout_minutes: s
+            .get(crate::mcp::changes::TIMEOUT_SETTING)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(crate::mcp::changes::DEFAULT_TIMEOUT_MIN)
+            .clamp(1, crate::mcp::changes::MAX_TIMEOUT_MIN),
         keys: keys_present,
         agreed: false,
     };
-    out.agreed = s.get(agreed_key(&out)).is_some_and(|kept| *kept == agreement(&out));
+    out.agreed = s
+        .get(agreed_key(&out))
+        .is_some_and(|kept| *kept == agreement(&out));
     out
 }
 
 pub(crate) fn current(state: &AppState) -> AiSettings {
-    let present = KEYED.iter().map(|p| (p.to_string(), keys::present(p))).collect();
+    let present = KEYED
+        .iter()
+        .map(|p| (p.to_string(), keys::present(p)))
+        .collect();
     let local_only = local_only_now(state);
     settings_with(&settings_map(state), present, local_only)
 }
@@ -371,13 +458,21 @@ pub(crate) fn current(state: &AppState) -> AiSettings {
 /// open: what a question carrying that project's facts is held to. A
 /// database that cannot be read counts as local only.
 pub(crate) fn current_for(state: &AppState, project: &str) -> AiSettings {
-    let present = KEYED.iter().map(|p| (p.to_string(), keys::present(p))).collect();
+    let present = KEYED
+        .iter()
+        .map(|p| (p.to_string(), keys::present(p)))
+        .collect();
     let local_only = match state.db.lock() {
         Ok(conn) => {
-            let workspace = crate::workspaces::workspace_of(&conn, project).ok().flatten();
+            let workspace = crate::workspaces::workspace_of(&conn, project)
+                .ok()
+                .flatten();
             local_only_in(&conn, workspace.as_deref())
         }
-        Err(_) => LocalOnly { app: true, workspace: true },
+        Err(_) => LocalOnly {
+            app: true,
+            workspace: true,
+        },
     };
     settings_with(&settings_map(state), present, local_only)
 }
@@ -386,10 +481,22 @@ pub(crate) fn current_for(state: &AppState, project: &str) -> AiSettings {
 fn check_url(url: &str) -> Result<String, String> {
     let u = url.trim().trim_end_matches('/');
     if !(u.starts_with("https://") || u.starts_with("http://")) {
-        return Err("A base URL starts with https:// (or http:// for a server on this network).".into());
+        return Err(
+            "A base URL starts with https:// (or http:// for a server on this network).".into(),
+        );
     }
-    if u.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").contains('@') {
-        return Err("A base URL must not carry a user name or password; the key is kept in the keychain.".into());
+    if u.split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .contains('@')
+    {
+        return Err(
+            "A base URL must not carry a user name or password; the key is kept in the keychain."
+                .into(),
+        );
     }
     Ok(u.to_string())
 }
@@ -416,7 +523,11 @@ pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
         return Some(format!("Local only is on {place}, so nothing is sent to {}; questions go only to Ollama on this computer. Nothing was sent.", provider_name(which)));
     }
     if !on_this_computer(&settings.ollama_base_url) {
-        let off = if settings.local_only_app { "turn local only off" } else { "turn local only off for the workspace" };
+        let off = if settings.local_only_app {
+            "turn local only off"
+        } else {
+            "turn local only off for the workspace"
+        };
         return Some(format!("Local only is on {place}, and Ollama's address ({}) is not this computer. Set Ollama's address in Settings → AI to http://localhost:11434, or {off}. Nothing was sent.", settings.ollama_base_url));
     }
     None
@@ -427,13 +538,22 @@ pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
 /// request goes to Ollama on this computer. Asked before every request of
 /// a turn, so a switch turned or a project opened while it runs holds
 /// from the next request on, whatever the turn was started with.
-pub(crate) fn may_still_send(state: &AppState, project_id: &str, provider: &str, url: &str) -> Result<(), String> {
+pub(crate) fn may_still_send(
+    state: &AppState,
+    project_id: &str,
+    provider: &str,
+    url: &str,
+) -> Result<(), String> {
     let scope = crate::mcp::Scope::now(state);
     if scope.project.as_deref() != Some(project_id) {
         return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
     }
     if scope.local_only.on() && !(provider == "ollama" && on_this_computer(url)) {
-        let place = if scope.local_only.app { "in Settings → AI" } else { "for the workspace of the project open" };
+        let place = if scope.local_only.app {
+            "in Settings → AI"
+        } else {
+            "for the workspace of the project open"
+        };
         return Err(format!("Local only is on {place}, so the answer stopped here: nothing more is sent to {}. Ask again to have Ollama on this computer answer.", provider_name(provider)));
     }
     Ok(())
@@ -441,10 +561,17 @@ pub(crate) fn may_still_send(state: &AppState, project_id: &str, provider: &str,
 
 /// Whether an address's host is this computer: localhost, 127.x.x.x or ::1.
 pub fn on_this_computer(url: &str) -> bool {
-    let Ok(u) = tauri::Url::parse(url.trim()) else { return false };
-    let Some(host) = u.host_str() else { return false };
+    let Ok(u) = tauri::Url::parse(url.trim()) else {
+        return false;
+    };
+    let Some(host) = u.host_str() else {
+        return false;
+    };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The provider a turn runs on, built from the settings and the keychain.
@@ -460,14 +587,28 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
     match which {
         "anthropic" => {
             let key = keys::read("anthropic")?.ok_or("No Anthropic API key is kept yet: copy one and press Paste key in Settings → AI → AI providers.")?;
-            Ok(Box::new(anthropic::Anthropic::new(key, model).in_workspace(&settings.anthropic_workspace)))
+            Ok(Box::new(
+                anthropic::Anthropic::new(key, model).in_workspace(&settings.anthropic_workspace),
+            ))
         }
         "openai" => {
             let key = keys::read("openai")?.ok_or("No OpenAI API key is kept yet: copy one and press Paste key in Settings → AI → AI providers.")?;
-            let style = if settings.openai_style == "chat" { openai::Style::Chat } else { openai::Style::Responses };
-            Ok(Box::new(openai::OpenAi { key, model, base: settings.openai_base_url.clone(), style }))
+            let style = if settings.openai_style == "chat" {
+                openai::Style::Chat
+            } else {
+                openai::Style::Responses
+            };
+            Ok(Box::new(openai::OpenAi {
+                key,
+                model,
+                base: settings.openai_base_url.clone(),
+                style,
+            }))
         }
-        "ollama" => Ok(Box::new(ollama::Ollama { model, base: settings.ollama_base_url.clone() })),
+        "ollama" => Ok(Box::new(ollama::Ollama {
+            model,
+            base: settings.ollama_base_url.clone(),
+        })),
         "snowflake" => {
             if settings.snowflake_account.trim().is_empty() {
                 return Err("No Snowflake account is set yet: type it in Settings → AI → AI providers → Snowflake Cortex.".into());
@@ -486,8 +627,14 @@ fn library(settings: &AiSettings, which: &str) -> Result<Option<snowflake::Libra
         return Ok(None);
     }
     let host = snowflake::host_for(&settings.snowflake_account)?;
-    let Some(token) = keys::read("snowflake")? else { return Ok(None) };
-    Ok(Some(snowflake::Library { host, service: settings.snowflake_library.clone(), token }))
+    let Some(token) = keys::read("snowflake")? else {
+        return Ok(None);
+    };
+    Ok(Some(snowflake::Library {
+        host,
+        service: settings.snowflake_library.clone(),
+        token,
+    }))
 }
 
 #[tauri::command(async)]
@@ -497,7 +644,12 @@ pub fn ai_settings(state: State<'_, AppState>) -> CmdResult<AiSettings> {
 
 /// Changes one setting; `None` clears it back to its default.
 #[tauri::command(async)]
-pub fn ai_setting_set(app: AppHandle, state: State<'_, AppState>, key: String, value: Option<String>) -> CmdResult<AiSettings> {
+pub fn ai_setting_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key: String,
+    value: Option<String>,
+) -> CmdResult<AiSettings> {
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(state.inner());
     let out = crate::mcp::forward::saving_local_only(|| set_setting(state.inner(), key, value))?;
@@ -506,7 +658,11 @@ pub fn ai_setting_set(app: AppHandle, state: State<'_, AppState>, key: String, v
     Ok(out)
 }
 
-pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) -> CmdResult<AiSettings> {
+pub(crate) fn set_setting(
+    state: &AppState,
+    key: String,
+    value: Option<String>,
+) -> CmdResult<AiSettings> {
     if !KEYS.contains(&key.as_str()) {
         return Err(format!("{key} is not an AI setting."));
     }
@@ -514,7 +670,12 @@ pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) 
         (_, None) => None,
         ("aiProvider", Some(v)) if v != "ollama" && current(state).local_only => {
             let s = current(state);
-            return Err(format!("Local only is on {}, so the chat can use only Ollama on this computer, not {}. {}", where_local_only(&s), provider_name(&v), how_to_turn_local_only_off(&s)));
+            return Err(format!(
+                "Local only is on {}, so the chat can use only Ollama on this computer, not {}. {}",
+                where_local_only(&s),
+                provider_name(&v),
+                how_to_turn_local_only_off(&s)
+            ));
         }
         ("aiOllamaBaseUrl", Some(v)) if current(state).local_only && !on_this_computer(&v) => {
             return Err(format!("Local only is on {}, so Ollama's address must be this computer (localhost, 127.0.0.1 or ::1).", where_local_only(&current(state))));
@@ -541,7 +702,11 @@ pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) 
     };
     // An agreement is kept where it holds: inside a local-only workspace it
     // is the agreement to Ollama on this computer, kept apart.
-    let stored_key = if key == "aiChatAgreed" { agreed_key(&current(state)) } else { key.as_str() };
+    let stored_key = if key == "aiChatAgreed" {
+        agreed_key(&current(state))
+    } else {
+        key.as_str()
+    };
     {
         let conn = state.db.lock().map_err(db_err)?;
         db::set_setting(&conn, stored_key, value.as_deref()).map_err(db_err)?;
@@ -554,7 +719,10 @@ pub(crate) fn set_setting(state: &AppState, key: String, value: Option<String>) 
         // computer where its address was elsewhere.
         if key == "aiLocalOnly" && value.is_some() {
             db::set_setting(&conn, "aiProvider", Some("ollama")).map_err(db_err)?;
-            let kept = db::all_settings(&conn).map_err(db_err)?.get("aiOllamaBaseUrl").cloned();
+            let kept = db::all_settings(&conn)
+                .map_err(db_err)?
+                .get("aiOllamaBaseUrl")
+                .cloned();
             if kept.is_some_and(|u| !on_this_computer(&u)) {
                 db::set_setting(&conn, "aiOllamaBaseUrl", None).map_err(db_err)?;
             }
@@ -591,30 +759,99 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
     match which {
         "anthropic" => {
             let key = keys::read("anthropic")?.unwrap_or_default();
-            let v = provider::get(p.as_ref(), &anthropic::models_url(anthropic::API), &anthropic::Anthropic::new(key, String::new()).in_workspace(&settings.anthropic_workspace).headers()).await.map_err(|e| e.to_string())?;
-            Ok(anthropic::models_from(&v).into_iter().map(|(id, label)| ModelInfo { id, label, tools: Some(true) }).collect())
+            let v = provider::get(
+                p.as_ref(),
+                &anthropic::models_url(anthropic::API),
+                &anthropic::Anthropic::new(key, String::new())
+                    .in_workspace(&settings.anthropic_workspace)
+                    .headers(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(anthropic::models_from(&v)
+                .into_iter()
+                .map(|(id, label)| ModelInfo {
+                    id,
+                    label,
+                    tools: Some(true),
+                })
+                .collect())
         }
         "openai" => {
-            let o = openai::OpenAi { key: keys::read("openai")?.unwrap_or_default(), model: String::new(), base: settings.openai_base_url.clone(), style: openai::Style::Responses };
-            let v = provider::get(p.as_ref(), &format!("{}/models", settings.openai_base_url.trim_end_matches('/')), &o.headers()).await.map_err(|e| e.to_string())?;
-            Ok(openai::models_from(&v).into_iter().map(|(id, label)| ModelInfo { id, label, tools: None }).collect())
+            let o = openai::OpenAi {
+                key: keys::read("openai")?.unwrap_or_default(),
+                model: String::new(),
+                base: settings.openai_base_url.clone(),
+                style: openai::Style::Responses,
+            };
+            let v = provider::get(
+                p.as_ref(),
+                &format!("{}/models", settings.openai_base_url.trim_end_matches('/')),
+                &o.headers(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(openai::models_from(&v)
+                .into_iter()
+                .map(|(id, label)| ModelInfo {
+                    id,
+                    label,
+                    tools: None,
+                })
+                .collect())
         }
         "snowflake" => {
             let host = snowflake::host_for(&settings.snowflake_account)?;
-            let sf = snowflake::Snowflake::new(keys::read("snowflake")?.unwrap_or_default(), String::new(), &host);
-            let v = provider::get(p.as_ref(), &snowflake::models_url(&host), &sf.headers()).await.map_err(|e| e.to_string())?;
+            let sf = snowflake::Snowflake::new(
+                keys::read("snowflake")?.unwrap_or_default(),
+                String::new(),
+                &host,
+            );
+            let v = provider::get(p.as_ref(), &snowflake::models_url(&host), &sf.headers())
+                .await
+                .map_err(|e| e.to_string())?;
             let listed = snowflake::models_from(&v);
             // Nothing read from the list: the models Snowflake documents.
-            let ids = if listed.is_empty() { snowflake::TOOL_MODELS.iter().map(|s| s.to_string()).collect() } else { listed };
-            Ok(ids.into_iter().map(|id| ModelInfo { tools: Some(snowflake::calls_tools(&id)), label: String::new(), id }).collect())
+            let ids = if listed.is_empty() {
+                snowflake::TOOL_MODELS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            } else {
+                listed
+            };
+            Ok(ids
+                .into_iter()
+                .map(|id| ModelInfo {
+                    tools: Some(snowflake::calls_tools(&id)),
+                    label: String::new(),
+                    id,
+                })
+                .collect())
         }
         _ => {
-            let o = ollama::Ollama { model: String::new(), base: settings.ollama_base_url.clone() };
-            let v = provider::get(p.as_ref(), &o.tags_url(), &[]).await.map_err(|e| e.to_string())?;
+            let o = ollama::Ollama {
+                model: String::new(),
+                base: settings.ollama_base_url.clone(),
+            };
+            let v = provider::get(p.as_ref(), &o.tags_url(), &[])
+                .await
+                .map_err(|e| e.to_string())?;
             let mut out = Vec::new();
             for (id, size) in ollama::models_from(&v) {
-                let show = provider::post_json(p.as_ref(), &o.show_url(), &[], &serde_json::json!({ "model": id })).await.ok();
-                out.push(ModelInfo { tools: show.as_ref().and_then(ollama::calls_tools), label: size, id });
+                let show = provider::post_json(
+                    p.as_ref(),
+                    &o.show_url(),
+                    &[],
+                    &serde_json::json!({ "model": id }),
+                )
+                .await
+                .ok();
+                out.push(ModelInfo {
+                    tools: show.as_ref().and_then(ollama::calls_tools),
+                    label: size,
+                    id,
+                });
             }
             Ok(out)
         }
@@ -639,14 +876,23 @@ pub async fn ai_test_connection(state: State<'_, AppState>, provider: String) ->
     Ok(match library(&settings, &provider)? {
         None => said,
         Some(lib) => match lib.search("rollback", 1).await {
-            Ok(t) if t.starts_with("The plan library has nothing") => format!("{said}\nPlan library {}: reachable, but it returned nothing for a test search.", lib.service),
+            Ok(t) if t.starts_with("The plan library has nothing") => format!(
+                "{said}\nPlan library {}: reachable, but it returned nothing for a test search.",
+                lib.service
+            ),
             Ok(_) => format!("{said}\nPlan library {}: reachable.", lib.service),
             Err(e) => format!("{said}\nPlan library {}: {e}", lib.service),
         },
     })
 }
 
-fn connected(settings: &AiSettings, provider: &str, model: &str, models: &[ModelInfo], found: Option<&ModelInfo>) -> String {
+fn connected(
+    settings: &AiSettings,
+    provider: &str,
+    model: &str,
+    models: &[ModelInfo],
+    found: Option<&ModelInfo>,
+) -> String {
     match (provider, found) {
         ("ollama", Some(m)) if m.tools == Some(false) => ProviderError::NoTools(format!("Connected, but the Ollama model {model} cannot call tools, which the chat needs. Pull a model that can — {} — and choose it.", ollama::TOOL_MODELS)).to_string(),
         ("snowflake", Some(m)) if m.tools == Some(false) => ProviderError::NoTools(format!("Connected, but Snowflake does not offer tool calls on {model}, which the chat needs. Choose a Claude or OpenAI model.")).to_string(),
@@ -667,19 +913,42 @@ pub struct History {
 
 /// The open project's conversation.
 #[tauri::command(async)]
-pub fn ai_chat_history(state: State<'_, AppState>, ai: State<'_, AiState>, limit: Option<i64>) -> CmdResult<History> {
-    let Some(project) = open_project(&state) else { return Ok(History { rows: Vec::new(), session: Default::default(), running: false }) };
+pub fn ai_chat_history(
+    state: State<'_, AppState>,
+    ai: State<'_, AiState>,
+    limit: Option<i64>,
+) -> CmdResult<History> {
+    let Some(project) = open_project(&state) else {
+        return Ok(History {
+            rows: Vec::new(),
+            session: Default::default(),
+            running: false,
+        });
+    };
     let conn = state.db.lock().map_err(db_err)?;
-    let rows = transcript::list(&conn, &project, limit.unwrap_or(500).clamp(1, 5000)).map_err(db_err)?;
+    let rows =
+        transcript::list(&conn, &project, limit.unwrap_or(500).clamp(1, 5000)).map_err(db_err)?;
     let session = transcript::totals(&conn, &project).map_err(db_err)?;
-    let running = ai.running.lock().map(|r| r.get(&project).is_some_and(|h| !h.inner().is_finished())).unwrap_or(false);
-    Ok(History { rows, session, running })
+    let running = ai
+        .running
+        .lock()
+        .map(|r| r.get(&project).is_some_and(|h| !h.inner().is_finished()))
+        .unwrap_or(false);
+    Ok(History {
+        rows,
+        session,
+        running,
+    })
 }
 
 /// Clears the open project's conversation, or every project's.
 #[tauri::command(async)]
 pub fn ai_chat_clear(state: State<'_, AppState>, all_projects: bool) -> CmdResult<usize> {
-    let project = if all_projects { None } else { Some(open_project(&state).ok_or("Open a project first.")?) };
+    let project = if all_projects {
+        None
+    } else {
+        Some(open_project(&state).ok_or("Open a project first.")?)
+    };
     let conn = state.db.lock().map_err(db_err)?;
     transcript::clear(&conn, project.as_deref()).map_err(db_err)
 }
@@ -699,21 +968,39 @@ pub(crate) struct Ready {
 /// project open, the chat on and agreed to, local only, a question typed.
 /// Only then are a copilot question's lines read from the session; a
 /// refusal before that touches no session.
-pub(crate) fn ready(state: &AppState, text: &str, attachment: Option<&copilot::Attachment>) -> Result<Ready, String> {
+pub(crate) fn ready(
+    state: &AppState,
+    text: &str,
+    attachment: Option<&copilot::Attachment>,
+) -> Result<Ready, String> {
     crate::licence::permit(state, crate::licence::Action::AiChat)?;
-    let project = open_project(state).ok_or("Open a project first: the chat works on the project open in Corelens.")?;
+    let project = open_project(state)
+        .ok_or("Open a project first: the chat works on the project open in Corelens.")?;
     let settings = current(state);
     let which = settings.provider.clone();
     may_send(&settings)?;
     // Built here so a missing key or a chat that is off is said at once.
     let provider = build(&settings, &which)?;
     // A copilot turn searches nothing outside Corelens.
-    let library = if attachment.is_some() { None } else { library(&settings, &which)? };
+    let library = if attachment.is_some() {
+        None
+    } else {
+        library(&settings, &which)?
+    };
     if text.trim().is_empty() {
         return Err("Type a question first.".into());
     }
-    let copilot = attachment.map(|a| copilot::prepare(state, &project, a)).transpose()?;
-    Ok(Ready { project, settings, which, provider, library, copilot })
+    let copilot = attachment
+        .map(|a| copilot::prepare(state, &project, a))
+        .transpose()?;
+    Ok(Ready {
+        project,
+        settings,
+        which,
+        provider,
+        library,
+        copilot,
+    })
 }
 
 /// The most of a question's context that is sent.
@@ -727,13 +1014,21 @@ const ABOUT_CHARS: usize = 500;
 /// part would no longer be what the gate knows it by. A context the gate
 /// cannot make safe is sent as the mark alone. The whole message goes
 /// through the gate again as the turn sends it.
-pub(crate) fn question(text: &str, context: Option<&str>, secrets: &crate::mcp::redact::Secrets) -> String {
+pub(crate) fn question(
+    text: &str,
+    context: Option<&str>,
+    secrets: &crate::mcp::redact::Secrets,
+) -> String {
     use crate::mcp::redact;
     let text = text.trim().to_string();
-    let about = context.map(str::trim).filter(|c| !c.is_empty()).map(|c| match redact::gate(c, secrets) {
-        Ok(clean) => redact::cut(&clean, ABOUT_CHARS).trim_end().to_string(),
-        Err(redact::Withheld) => redact::MARK.to_string(),
-    });
+    let about =
+        context
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| match redact::gate(c, secrets) {
+                Ok(clean) => redact::cut(&clean, ABOUT_CHARS).trim_end().to_string(),
+                Err(redact::Withheld) => redact::MARK.to_string(),
+            });
     match about.filter(|c| !c.is_empty()) {
         Some(c) => format!("[About: {c}]\n{text}"),
         None => text,
@@ -744,7 +1039,10 @@ pub(crate) fn question(text: &str, context: Option<&str>, secrets: &crate::mcp::
 /// short: scrubbed whole first, since a secret cut in two is no longer what
 /// the log's scrub knows it by.
 fn turn_failed(which: &str, error: &str) -> String {
-    format!("a turn on {which} ended with an error: {}", crate::mcp::redact::cut(&crate::applog::scrub(error), 200))
+    format!(
+        "a turn on {which} ended with an error: {}",
+        crate::mcp::redact::cut(&crate::applog::scrub(error), 200)
+    )
 }
 
 /// Sends the engineer's message and runs the turn; what happens arrives on
@@ -753,14 +1051,33 @@ fn turn_failed(which: &str, error: &str) -> String {
 /// of an open terminal session by their numbers, which Rust reads from the
 /// session itself and sends with this question only.
 #[tauri::command]
-pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>, attachment: Option<copilot::Attachment>) -> CmdResult<()> {
+pub async fn ai_chat_send(
+    app: AppHandle,
+    text: String,
+    context: Option<String>,
+    attachment: Option<copilot::Attachment>,
+) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    let Ready { project, settings, which, provider, library, copilot } = ready(state.inner(), &text, attachment.as_ref())?;
-    let message = question(&text, context.as_deref(), &crate::mcp::vault_secrets(state.inner()));
+    let Ready {
+        project,
+        settings,
+        which,
+        provider,
+        library,
+        copilot,
+    } = ready(state.inner(), &text, attachment.as_ref())?;
+    let message = question(
+        &text,
+        context.as_deref(),
+        &crate::mcp::vault_secrets(state.inner()),
+    );
     {
         let ai = app.state::<AiState>();
         let running = ai.running.lock().map_err(|_| "busy")?;
-        if running.get(&project).is_some_and(|h| !h.inner().is_finished()) {
+        if running
+            .get(&project)
+            .is_some_and(|h| !h.inner().is_finished())
+        {
             return Err("A question is still being answered; wait for it, or press Stop.".into());
         }
     }
@@ -782,7 +1099,10 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>,
             emit: &emit_activity,
             changes: Some(hub.inner()),
             emit_change: &emit_change,
-            source: crate::mcp::Source::Chat { provider: which.clone(), model: provider.model().to_string() },
+            source: crate::mcp::Source::Chat {
+                provider: which.clone(),
+                model: provider.model().to_string(),
+            },
             app: Some(app2.clone()),
         };
         let emit = |e: chat::ChatEvent| {
@@ -790,7 +1110,13 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>,
         };
         // Every call is recorded in `provider::record`, this one too.
         let keep_body = |_: &Value| {};
-        let cfg = chat::ChatConfig { provider: provider.as_ref(), max_tool_calls: settings.max_tool_calls, tool_output_chars: settings.tool_output_chars, library, copilot };
+        let cfg = chat::ChatConfig {
+            provider: provider.as_ref(),
+            max_tool_calls: settings.max_tool_calls,
+            tool_output_chars: settings.tool_output_chars,
+            library,
+            copilot,
+        };
         if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
             crate::applog::warn("chat", &turn_failed(&which, &e));
             emit(chat::ChatEvent::Error { message: e });
@@ -807,11 +1133,16 @@ pub async fn ai_chat_send(app: AppHandle, text: String, context: Option<String>,
 #[tauri::command]
 pub async fn ai_chat_stop(app: AppHandle) -> CmdResult<bool> {
     let state = app.state::<AppState>();
-    let Some(project) = open_project(&state) else { return Ok(false) };
+    let Some(project) = open_project(&state) else {
+        return Ok(false);
+    };
     match end_turn(&app, &project) {
         None => Ok(false),
         Some(true) => {
-            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "stopped" }));
+            let _ = app.emit(
+                EVENT,
+                serde_json::json!({ "projectId": project, "kind": "stopped" }),
+            );
             Ok(true)
         }
         // Heard, and said: the answer goes on for as long as the change does.
@@ -832,7 +1163,15 @@ pub fn ai_last_request(provider: String) -> CmdResult<String> {
         Some(b) => {
             let text = serde_json::to_string_pretty(&b).unwrap_or_default();
             if text.len() > 400_000 {
-                format!("{}\n… (cut at 400 000 characters)", &text[..text.char_indices().take_while(|(i, _)| *i < 400_000).last().map(|(i, _)| i).unwrap_or(0)])
+                format!(
+                    "{}\n… (cut at 400 000 characters)",
+                    &text[..text
+                        .char_indices()
+                        .take_while(|(i, _)| *i < 400_000)
+                        .last()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)]
+                )
             } else {
                 text
             }

@@ -34,7 +34,9 @@ impl Date {
         let shape_ok = b.len() == 10
             && b[4] == b'-'
             && b[7] == b'-'
-            && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+            && b.iter()
+                .enumerate()
+                .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
         if !shape_ok {
             return Err(format!("“{text}” is not a date written as YYYY-MM-DD"));
         }
@@ -88,7 +90,11 @@ impl Date {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let days = i64::try_from(secs / 86_400).unwrap_or(0);
-        Date::from_days_since_epoch(days).unwrap_or(Date { year: 1970, month: 1, day: 1 })
+        Date::from_days_since_epoch(days).unwrap_or(Date {
+            year: 1970,
+            month: 1,
+            day: 1,
+        })
     }
 
     /// Whole days from `self` to `later`; negative when `later` is earlier.
@@ -102,7 +108,8 @@ fn days_in_month(year: u16, month: u8) -> u8 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         _ => {
-            let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+            let leap =
+                (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
             if leap {
                 29
             } else {
@@ -142,7 +149,16 @@ mod tests {
         assert!(Date::parse("2027-02-29").is_err());
         assert!(Date::parse("2100-02-29").is_err());
         assert!(Date::parse("2000-02-29").is_ok());
-        for bad in ["2027-13-01", "2027-00-10", "2027-04-31", "27-01-01", "2027/01/01", " 2027-01-01", "2027-1-01", "2027-01-0x"] {
+        for bad in [
+            "2027-13-01",
+            "2027-00-10",
+            "2027-04-31",
+            "27-01-01",
+            "2027/01/01",
+            " 2027-01-01",
+            "2027-1-01",
+            "2027-01-0x",
+        ] {
             assert!(Date::parse(bad).is_err(), "{bad}");
         }
     }

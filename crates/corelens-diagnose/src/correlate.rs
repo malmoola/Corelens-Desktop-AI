@@ -98,7 +98,11 @@ pub struct Causes {
 }
 
 fn value(f: &Finding, field: &str) -> String {
-    let v = if field == "device" { f.device.clone() } else { f.fields.get(field).cloned().unwrap_or_default() };
+    let v = if field == "device" {
+        f.device.clone()
+    } else {
+        f.fields.get(field).cloned().unwrap_or_default()
+    };
     let l = v.to_ascii_lowercase();
     if field.contains("port") || field == "interface" {
         canon_port(&l)
@@ -116,8 +120,15 @@ fn joined(join: &Join, other: &Finding, anchor: &Finding) -> bool {
 
 /// The layers a symptom is about.
 pub fn symptom_layers(causes: &Causes, symptom: Option<&str>) -> BTreeSet<Layer> {
-    let Some(s) = symptom.map(str::to_lowercase) else { return BTreeSet::new() };
-    causes.symptoms.iter().filter(|x| x.words.iter().any(|w| s.contains(&w.to_lowercase()))).flat_map(|x| x.layers.iter().copied()).collect()
+    let Some(s) = symptom.map(str::to_lowercase) else {
+        return BTreeSet::new();
+    };
+    causes
+        .symptoms
+        .iter()
+        .filter(|x| x.words.iter().any(|w| s.contains(&w.to_lowercase())))
+        .flat_map(|x| x.layers.iter().copied())
+        .collect()
 }
 
 /// A cause with the fix id it takes, for the plan.
@@ -129,20 +140,34 @@ pub struct Ranked {
 
 /// The causes these findings point to, most likely first.
 /// `favoured`: the causes the complaint's symptom playbook considers first.
-pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, BTreeSet<String>>, symptom: Option<&str>, favoured: &BTreeSet<String>) -> Vec<Ranked> {
+pub fn correlate(
+    spec: &Causes,
+    findings: &[Finding],
+    passed: &BTreeMap<String, BTreeSet<String>>,
+    symptom: Option<&str>,
+    favoured: &BTreeSet<String>,
+) -> Vec<Ranked> {
     let boost = symptom_layers(spec, symptom);
     let mut out: Vec<Ranked> = Vec::new();
     let mut explained: BTreeSet<String> = BTreeSet::new();
     for c in &spec.causes {
         for anchor in findings.iter().filter(|f| f.check == c.anchor) {
-            if explained.contains(&anchor.id) && out.iter().any(|r| r.cause.findings.contains(&anchor.id)) {
+            if explained.contains(&anchor.id)
+                && out.iter().any(|r| r.cause.findings.contains(&anchor.id))
+            {
                 continue;
             }
             let mut confidence = c.confidence;
             let mut members = vec![anchor.id.clone()];
-            let mut supporting: Vec<String> = anchor.evidence.iter().map(|e| format!("{}: {e}", anchor.device)).collect();
+            let mut supporting: Vec<String> = anchor
+                .evidence
+                .iter()
+                .map(|e| format!("{}: {e}", anchor.device))
+                .collect();
             for e in &c.explains {
-                for other in findings.iter().filter(|f| f.check == e.check && f.id != anchor.id && joined(&e.join, f, anchor)) {
+                for other in findings.iter().filter(|f| {
+                    f.check == e.check && f.id != anchor.id && joined(&e.join, f, anchor)
+                }) {
                     if !members.contains(&other.id) {
                         members.push(other.id.clone());
                         supporting.push(format!("{} — {}", other.device, other.says));
@@ -152,19 +177,34 @@ pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, 
             }
             let mut ruling_out = Vec::new();
             for x in &c.contradicted_by {
-                for other in findings.iter().filter(|f| f.check == x.check && joined(&x.join, f, anchor)) {
+                for other in findings
+                    .iter()
+                    .filter(|f| f.check == x.check && joined(&x.join, f, anchor))
+                {
                     confidence -= x.lowers;
-                    ruling_out.push(format!("Against: {} ({} — {})", fill(&x.says, &anchor.device, &anchor.fields), other.device, other.says));
+                    ruling_out.push(format!(
+                        "Against: {} ({} — {})",
+                        fill(&x.says, &anchor.device, &anchor.fields),
+                        other.device,
+                        other.says
+                    ));
                 }
             }
             for r in &c.rules_out {
-                if passed.get(&anchor.device).is_some_and(|p| p.contains(&r.passed)) {
+                if passed
+                    .get(&anchor.device)
+                    .is_some_and(|p| p.contains(&r.passed))
+                {
                     ruling_out.push(fill(&r.says, &anchor.device, &anchor.fields));
                 }
             }
             let mut by_design = false;
             if let Some(ev) = &c.everywhere {
-                let on: BTreeSet<&str> = findings.iter().filter(|f| f.check == c.anchor).map(|f| f.device.as_str()).collect();
+                let on: BTreeSet<&str> = findings
+                    .iter()
+                    .filter(|f| f.check == c.anchor)
+                    .map(|f| f.device.as_str())
+                    .collect();
                 let passed_on = passed.values().filter(|p| p.contains(&c.anchor)).count();
                 if on.len() >= ev.at_least && passed_on == 0 {
                     confidence -= ev.lowers;
@@ -179,7 +219,16 @@ pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, 
                 confidence += 0.1;
             }
             let confidence = (confidence.clamp(0.05, 0.97) * 100.0).round() / 100.0;
-            let severity = if by_design { crate::playbook::Severity::Info } else { members.iter().filter_map(|id| findings.iter().find(|f| &f.id == id)).map(|f| f.severity).max().unwrap_or(anchor.severity) };
+            let severity = if by_design {
+                crate::playbook::Severity::Info
+            } else {
+                members
+                    .iter()
+                    .filter_map(|id| findings.iter().find(|f| &f.id == id))
+                    .map(|f| f.severity)
+                    .max()
+                    .unwrap_or(anchor.severity)
+            };
             explained.extend(members.iter().cloned());
             out.push(Ranked {
                 cause: Cause {
@@ -203,7 +252,14 @@ pub fn correlate(spec: &Causes, findings: &[Finding], passed: &BTreeMap<String, 
     }
     // A finding explained by a stronger cause is not also the anchor of a
     // weaker one of its own.
-    out.sort_by(|a, b| b.cause.severity.cmp(&a.cause.severity).then(b.cause.confidence.partial_cmp(&a.cause.confidence).unwrap_or(std::cmp::Ordering::Equal)));
+    out.sort_by(|a, b| {
+        b.cause.severity.cmp(&a.cause.severity).then(
+            b.cause
+                .confidence
+                .partial_cmp(&a.cause.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
     let mut kept: Vec<Ranked> = Vec::new();
     for r in out {
         if kept.iter().any(|k| k.cause.findings.contains(&r.anchor.id)) {

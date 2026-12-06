@@ -35,32 +35,71 @@ pub fn heartbeat_links(devices: &[DeviceIn], graph: &mut Graph, ids: &Identities
         if !ids.of_device.contains_key(&d.device_id) {
             continue;
         }
-        for r in d.rows("ha_pair").iter().filter(|r| r.get("kind") == Some("heartbeat")) {
-            let (Some(serial), Some(port)) = (r.get("serial"), r.get("peer_link")) else { continue };
-            let n = |k: &str| r.extra.get(k).and_then(|v| v.as_str()).and_then(|v| v.trim().parse::<u64>().ok());
-            let (Some(rx), Some(tx)) = (n("rx_bytes"), n("tx_bytes")) else { continue };
-            by_serial.entry(serial.to_ascii_uppercase()).or_default().entry(port.to_string()).or_insert(Port { up: r.get("role") == Some("up"), rx, tx, device: d.device_id.clone(), command: r.command.clone() });
+        for r in d
+            .rows("ha_pair")
+            .iter()
+            .filter(|r| r.get("kind") == Some("heartbeat"))
+        {
+            let (Some(serial), Some(port)) = (r.get("serial"), r.get("peer_link")) else {
+                continue;
+            };
+            let n = |k: &str| {
+                r.extra
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+            };
+            let (Some(rx), Some(tx)) = (n("rx_bytes"), n("tx_bytes")) else {
+                continue;
+            };
+            by_serial
+                .entry(serial.to_ascii_uppercase())
+                .or_default()
+                .entry(port.to_string())
+                .or_insert(Port {
+                    up: r.get("role") == Some("up"),
+                    rx,
+                    tx,
+                    device: d.device_id.clone(),
+                    command: r.command.clone(),
+                });
         }
     }
-    let node_of = |serial: &str| graph.nodes.iter().find(|n| n.kind == NodeKind::Collected && n.serials.contains(serial)).map(|n| (n.id.clone(), n.name.clone()));
+    let node_of = |serial: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Collected && n.serials.contains(serial))
+            .map(|n| (n.id.clone(), n.name.clone()))
+    };
     let serials: Vec<&String> = by_serial.keys().collect();
     let mut add = Vec::new();
     let mut done: BTreeSet<(String, String, String)> = BTreeSet::new();
     for (i, a) in serials.iter().enumerate() {
         for b in &serials[i + 1..] {
-            let (Some((na, name_a)), Some((nb, name_b))) = (node_of(a), node_of(b)) else { continue };
+            let (Some((na, name_a)), Some((nb, name_b))) = (node_of(a), node_of(b)) else {
+                continue;
+            };
             if na == nb {
                 continue;
             }
             for (port, pa) in &by_serial[*a] {
-                let Some(pb) = by_serial[*b].get(port) else { continue };
+                let Some(pb) = by_serial[*b].get(port) else {
+                    continue;
+                };
                 if !(pa.up && pb.up && close(pa.tx, pb.rx) && close(pa.rx, pb.tx)) {
                     continue;
                 }
                 if !done.insert((na.clone(), nb.clone(), key(port))) {
                     continue;
                 }
-                let taken = |node: &str| graph.links.iter().any(|l| [&l.a, &l.b].iter().any(|e| e.node == node && e.port.as_deref().is_some_and(|p| key(p) == key(port))));
+                let taken = |node: &str| {
+                    graph.links.iter().any(|l| {
+                        [&l.a, &l.b].iter().any(|e| {
+                            e.node == node && e.port.as_deref().is_some_and(|p| key(p) == key(port))
+                        })
+                    })
+                };
                 if taken(&na) || taken(&nb) {
                     continue;
                 }

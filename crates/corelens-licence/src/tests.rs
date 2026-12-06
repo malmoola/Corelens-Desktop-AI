@@ -54,7 +54,10 @@ fn a_licence_it_issued_verifies() {
     assert_eq!(got.days_left(day("2027-11-16")), 14);
     // A byte-order mark and surrounding whitespace, as an editor may leave them.
     let padded = format!("\u{feff}\n  {file}\n\n");
-    assert_eq!(verify(&padded, &key.verifying_key(), &here(), day("2027-01-15")).unwrap(), sample());
+    assert_eq!(
+        verify(&padded, &key.verifying_key(), &here(), day("2027-01-15")).unwrap(),
+        sample()
+    );
 }
 
 #[test]
@@ -71,7 +74,10 @@ fn it_holds_on_its_expiry_date_and_not_the_day_after() {
         other => panic!("{other:?}"),
     }
     let r = verify(&file, &key.verifying_key(), &here(), day("2028-01-30")).unwrap_err();
-    assert_eq!(r.to_string(), "This licence (LIC-TEST-0001) expired on 2027-11-30, 61 days ago.");
+    assert_eq!(
+        r.to_string(),
+        "This licence (LIC-TEST-0001) expired on 2027-11-30, 61 days ago."
+    );
     // Expired is said only of a genuine licence.
     assert!(verify_signed(&file, &key.verifying_key()).is_ok());
 }
@@ -83,12 +89,22 @@ fn a_changed_payload_is_refused() {
     let envelope: serde_json::Value = serde_json::from_str(&file).unwrap();
     let payload = B64.decode(envelope["payload"].as_str().unwrap()).unwrap();
     let text = String::from_utf8(payload).unwrap();
-    for (from, to) in [("\"seats\":5", "\"seats\":500"), ("2027-11-30", "2037-11-30"), ("\"ai\"", "\"ax\"")] {
+    for (from, to) in [
+        ("\"seats\":5", "\"seats\":500"),
+        ("2027-11-30", "2037-11-30"),
+        ("\"ai\"", "\"ax\""),
+    ] {
         assert!(text.contains(from), "{text}");
         let tampered = text.replace(from, to);
         let mut forged = envelope.clone();
         forged["payload"] = B64.encode(tampered.as_bytes()).into();
-        let r = verify(&forged.to_string(), &key.verifying_key(), &here(), day("2027-01-15")).unwrap_err();
+        let r = verify(
+            &forged.to_string(),
+            &key.verifying_key(),
+            &here(),
+            day("2027-01-15"),
+        )
+        .unwrap_err();
         assert_eq!(r, Refusal::BadSignature, "{from} -> {to}");
     }
     // One bit of the signature flipped.
@@ -96,7 +112,15 @@ fn a_changed_payload_is_refused() {
     sig[10] ^= 1;
     let mut forged = envelope.clone();
     forged["signature"] = B64.encode(&sig).into();
-    assert_eq!(verify(&forged.to_string(), &key.verifying_key(), &here(), day("2027-01-15")), Err(Refusal::BadSignature));
+    assert_eq!(
+        verify(
+            &forged.to_string(),
+            &key.verifying_key(),
+            &here(),
+            day("2027-01-15")
+        ),
+        Err(Refusal::BadSignature)
+    );
 }
 
 #[test]
@@ -108,7 +132,10 @@ fn a_licence_signed_with_another_key_is_refused() {
     assert_eq!(r, Refusal::BadSignature);
     assert!(r.to_string().contains("not issued for this program"), "{r}");
     // Nor is one signed with a throwaway key accepted by the build's own key.
-    assert_eq!(verify(&file, &publisher_key(), &here(), day("2027-01-15")), Err(Refusal::BadSignature));
+    assert_eq!(
+        verify(&file, &publisher_key(), &here(), day("2027-01-15")),
+        Err(Refusal::BadSignature)
+    );
 }
 
 #[test]
@@ -130,7 +157,10 @@ fn a_damaged_file_is_refused_as_unreadable() {
         (&with("format", "something-else".into()), "its format is"),
         (&with("payload", "%%%".into()), "payload is not base64"),
         (&with("signature", "%%%".into()), "signature is not base64"),
-        (&with("signature", B64.encode([1u8; 12]).into()), "12 bytes, not 64"),
+        (
+            &with("signature", B64.encode([1u8; 12]).into()),
+            "12 bytes, not 64",
+        ),
         (&"x".repeat(70 * 1024), "larger than"),
     ];
     for (file, why) in cases {
@@ -147,15 +177,27 @@ fn a_damaged_file_is_refused_as_unreadable() {
         (b"{\"version\":2,\"id\":\"x\"}", "not a version 2 licence"),
     ];
     for (payload, why) in signed_cases {
-        match verify(&file_of(payload, &key), &key.verifying_key(), &here(), day("2027-01-15")) {
+        match verify(
+            &file_of(payload, &key),
+            &key.verifying_key(),
+            &here(),
+            day("2027-01-15"),
+        ) {
             Err(Refusal::Malformed(m)) => assert!(m.contains(why), "{m} / {why}"),
             other => panic!("{why}: {other:?}"),
         }
     }
     // A date that is not a day of the calendar.
     let bad_date = serde_json::to_vec(&sample()).unwrap();
-    let bad_date = String::from_utf8(bad_date).unwrap().replace("2027-11-30", "2027-02-30");
-    match verify(&file_of(bad_date.as_bytes(), &key), &key.verifying_key(), &here(), day("2027-01-15")) {
+    let bad_date = String::from_utf8(bad_date)
+        .unwrap()
+        .replace("2027-11-30", "2027-02-30");
+    match verify(
+        &file_of(bad_date.as_bytes(), &key),
+        &key.verifying_key(),
+        &here(),
+        day("2027-01-15"),
+    ) {
         Err(Refusal::Malformed(m)) => assert!(m.contains("not a day of the calendar"), "{m}"),
         other => panic!("{other:?}"),
     }
@@ -181,11 +223,17 @@ fn signed_fields_that_make_no_licence_are_refused() {
         (|l| l.seats = 0, "at least one seat"),
         (|l| l.seats = MAX_SEATS + 1, "more than one licence grants"),
         (|l| l.customer = "  ".into(), "customer is empty"),
-        (|l| l.customer = " Padded".into(), "begins or ends with a space"),
+        (
+            |l| l.customer = " Padded".into(),
+            "begins or ends with a space",
+        ),
         (|l| l.id = "a\u{7}b".into(), "control character"),
         (|l| l.expiry = day("2026-11-30"), "before it was issued"),
         (|l| l.features = vec!["AI".into()], "lower-case"),
-        (|l| l.features = vec!["ai".into(), "ai".into()], "named twice"),
+        (
+            |l| l.features = vec!["ai".into(), "ai".into()],
+            "named twice",
+        ),
         (|l| l.features = vec!["-x".into()], "lower-case"),
     ];
     for (change, why) in cases {
@@ -212,12 +260,18 @@ fn the_embedded_key_is_a_valid_ed25519_public_key() {
 
 #[test]
 fn a_public_key_that_is_not_one_is_refused() {
-    assert!(parse_public_key("not base64!").unwrap_err().contains("not base64"));
-    assert!(parse_public_key(&B64.encode([7u8; 31])).unwrap_err().contains("31 bytes"));
+    assert!(parse_public_key("not base64!")
+        .unwrap_err()
+        .contains("not base64"));
+    assert!(parse_public_key(&B64.encode([7u8; 31]))
+        .unwrap_err()
+        .contains("31 bytes"));
     // The identity point: small order, would accept forged signatures.
     let mut identity = [0u8; 32];
     identity[0] = 1;
-    assert!(parse_public_key(&B64.encode(identity)).unwrap_err().contains("small order"));
+    assert!(parse_public_key(&B64.encode(identity))
+        .unwrap_err()
+        .contains("small order"));
 }
 
 // ---------------------------------------------------------------- one computer
@@ -226,13 +280,22 @@ fn a_public_key_that_is_not_one_is_refused() {
 fn a_licence_is_accepted_on_the_computer_it_was_issued_for_and_no_other() {
     let key = throwaway_key();
     let file = sign(&sample(), &key).unwrap();
-    assert_eq!(verify(&file, &key.verifying_key(), &here(), day("2027-01-15")).unwrap(), sample());
-    assert_eq!(verify_for(&file, &key.verifying_key(), &here()).unwrap(), sample());
+    assert_eq!(
+        verify(&file, &key.verifying_key(), &here(), day("2027-01-15")).unwrap(),
+        sample()
+    );
+    assert_eq!(
+        verify_for(&file, &key.verifying_key(), &here()).unwrap(),
+        sample()
+    );
     let r = verify(&file, &key.verifying_key(), &elsewhere(), day("2027-01-15")).unwrap_err();
     assert_eq!(r, Refusal::OtherComputer { licence: sample() });
     assert_eq!(r.kind(), "otherComputer");
     let said = r.to_string();
-    assert!(said.contains("issued for another computer") && said.contains(&here().to_string()), "{said}");
+    assert!(
+        said.contains("issued for another computer") && said.contains(&here().to_string()),
+        "{said}"
+    );
     assert!(said.contains("Settings → Licence"), "{said}");
     // Another computer is said before an expiry: no date makes it work here.
     let r = verify(&file, &key.verifying_key(), &elsewhere(), day("2029-01-15")).unwrap_err();
@@ -254,11 +317,19 @@ fn a_licence_of_the_first_format_names_no_computer_and_is_refused() {
     assert_eq!(r, Refusal::Unbound);
     assert_eq!(r.kind(), "unbound");
     assert!(r.to_string().contains("not tied to a computer"), "{r}");
-    assert_eq!(verify_signed(&file, &key.verifying_key()), Err(Refusal::Unbound));
+    assert_eq!(
+        verify_signed(&file, &key.verifying_key()),
+        Err(Refusal::Unbound)
+    );
     // A second-format payload without its machine is not read either.
     let mut v2 = v1.clone();
     v2["version"] = 2.into();
-    match verify(&file_of(&serde_json::to_vec(&v2).unwrap(), &key), &key.verifying_key(), &here(), day("2027-01-15")) {
+    match verify(
+        &file_of(&serde_json::to_vec(&v2).unwrap(), &key),
+        &key.verifying_key(),
+        &here(),
+        day("2027-01-15"),
+    ) {
         Err(Refusal::Malformed(m)) => assert!(m.contains("machine"), "{m}"),
         other => panic!("{other:?}"),
     }
@@ -269,12 +340,19 @@ fn a_machine_field_changed_after_signing_fails_the_signature() {
     let key = throwaway_key();
     let file = sign(&sample(), &key).unwrap();
     let envelope: serde_json::Value = serde_json::from_str(&file).unwrap();
-    let payload = String::from_utf8(B64.decode(envelope["payload"].as_str().unwrap()).unwrap()).unwrap();
+    let payload =
+        String::from_utf8(B64.decode(envelope["payload"].as_str().unwrap()).unwrap()).unwrap();
     let tampered = payload.replace(&here().to_string(), &elsewhere().to_string());
     assert_ne!(tampered, payload);
     let mut forged = envelope.clone();
     forged["payload"] = B64.encode(tampered.as_bytes()).into();
-    let r = verify(&forged.to_string(), &key.verifying_key(), &elsewhere(), day("2027-01-15")).unwrap_err();
+    let r = verify(
+        &forged.to_string(),
+        &key.verifying_key(),
+        &elsewhere(),
+        day("2027-01-15"),
+    )
+    .unwrap_err();
     assert_eq!(r, Refusal::BadSignature);
 }
 
@@ -287,7 +365,12 @@ fn a_machine_field_that_is_no_request_code_makes_no_licence() {
     code.push(if last == '0' { '1' } else { '0' });
     l.machine = code;
     assert!(sign(&l, &key).unwrap_err().contains("mistyped"));
-    match verify(&file_of(&serde_json::to_vec(&l).unwrap(), &key), &key.verifying_key(), &here(), day("2027-01-15")) {
+    match verify(
+        &file_of(&serde_json::to_vec(&l).unwrap(), &key),
+        &key.verifying_key(),
+        &here(),
+        day("2027-01-15"),
+    ) {
         Err(Refusal::Invalid(m)) => assert!(m.contains("request code"), "{m}"),
         other => panic!("{other:?}"),
     }
@@ -301,17 +384,30 @@ fn the_request_code_is_a_one_way_hash_of_the_machine_id_and_reads_back() {
     let code = here();
     let text = code.to_string();
     assert_eq!(text.len(), 32, "{text}");
-    assert_eq!(text.split('-').map(str::len).collect::<Vec<_>>(), [5, 5, 5, 5, 5, 2]);
-    assert!(text.chars().all(|c| c == '-' || "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)), "{text}");
+    assert_eq!(
+        text.split('-').map(str::len).collect::<Vec<_>>(),
+        [5, 5, 5, 5, 5, 2]
+    );
+    assert!(
+        text.chars()
+            .all(|c| c == '-' || "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)),
+        "{text}"
+    );
     assert_eq!(MachineCode::parse(&text).unwrap(), code);
     // As a person may type it: lower case, spaces, no dashes, O for 0, I or L for 1.
     assert_eq!(MachineCode::parse(&text.to_lowercase()).unwrap(), code);
     assert_eq!(MachineCode::parse(&text.replace('-', " ")).unwrap(), code);
     assert_eq!(MachineCode::parse(&text.replace('-', "")).unwrap(), code);
-    assert_eq!(MachineCode::parse(&text.replace('0', "O").replace('1', "l")).unwrap(), code);
+    assert_eq!(
+        MachineCode::parse(&text.replace('0', "O").replace('1', "l")).unwrap(),
+        code
+    );
     // The same id however its case or spacing, and nothing of it in the code.
     let id = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-    assert_eq!(MachineCode::from_os_id(&format!(" {} \n", id.to_uppercase())), code);
+    assert_eq!(
+        MachineCode::from_os_id(&format!(" {} \n", id.to_uppercase())),
+        code
+    );
     assert!(!text.to_lowercase().replace('-', "").contains(&id[..6]));
     assert_ne!(here(), elsewhere());
     // Every value round-trips, the extremes too.
@@ -327,22 +423,37 @@ fn a_request_code_reads_through_the_dashes_mail_and_word_processors_put_in() {
     let text = code.to_string();
     // Hyphen, non-breaking hyphen, figure dash, en and em dash, minus, a
     // soft hyphen, and the zero-width and no-break spaces copying leaves.
-    for dash in ["\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2212}", "\u{00ad}", "\u{200b}", "\u{00a0}", "\u{feff}", "\u{2060}"] {
+    for dash in [
+        "\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2212}", "\u{00ad}",
+        "\u{200b}", "\u{00a0}", "\u{feff}", "\u{2060}",
+    ] {
         let typed = text.replace('-', dash);
         assert_eq!(MachineCode::parse(&typed), Ok(code), "{:?}", dash);
     }
     // A soft hyphen or zero-width space inside a group, as a line break
     // in a rendered page leaves it.
-    let broken = format!("{}\u{00ad}{}\u{200b}{}", &text[..2], &text[2..9], &text[9..]);
+    let broken = format!(
+        "{}\u{00ad}{}\u{200b}{}",
+        &text[..2],
+        &text[2..9],
+        &text[9..]
+    );
     assert_eq!(MachineCode::parse(&broken), Ok(code));
     // Other punctuation is still not part of a code.
-    assert!(MachineCode::parse(&text.replace('-', "_")).unwrap_err().contains("“_”"));
+    assert!(MachineCode::parse(&text.replace('-', "_"))
+        .unwrap_err()
+        .contains("“_”"));
 }
 
 #[test]
 fn the_check_character_catches_every_single_character_typed_wrongly() {
     const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    for code in [here(), elsewhere(), MachineCode::from_bytes([0; 16]), MachineCode::from_bytes([0xff; 16])] {
+    for code in [
+        here(),
+        elsewhere(),
+        MachineCode::from_bytes([0; 16]),
+        MachineCode::from_bytes([0xff; 16]),
+    ] {
         let chars: Vec<char> = code.to_string().replace('-', "").chars().collect();
         for at in 0..chars.len() {
             for c in ALPHABET.chars().filter(|&c| c != chars[at]) {
@@ -350,15 +461,24 @@ fn the_check_character_catches_every_single_character_typed_wrongly() {
                 typo[at] = c;
                 let typo: String = typo.into_iter().collect();
                 let r = MachineCode::parse(&typo);
-                assert!(r.as_ref().is_err_and(|e| e.contains("mistyped")), "{typo}: {r:?}");
+                assert!(
+                    r.as_ref().is_err_and(|e| e.contains("mistyped")),
+                    "{typo}: {r:?}"
+                );
             }
         }
         // A character left out or one too many.
         let whole: String = chars.iter().collect();
-        assert!(MachineCode::parse(&whole[1..]).unwrap_err().contains("has 26"));
-        assert!(MachineCode::parse(&format!("{whole}0")).unwrap_err().contains("has 28"));
+        assert!(MachineCode::parse(&whole[1..])
+            .unwrap_err()
+            .contains("has 26"));
+        assert!(MachineCode::parse(&format!("{whole}0"))
+            .unwrap_err()
+            .contains("has 28"));
     }
-    assert!(MachineCode::parse("ABCDE-FGHIJ-UUUUU").unwrap_err().contains("“U”"));
+    assert!(MachineCode::parse("ABCDE-FGHIJ-UUUUU")
+        .unwrap_err()
+        .contains("“U”"));
     assert!(MachineCode::parse("").unwrap_err().contains("has 0"));
 }
 
@@ -377,11 +497,25 @@ fn a_request_file_carries_the_code_version_date_and_label() {
     // Without a label, none is written.
     let bare = Request::new(here(), "2.24.0", day("2026-12-05"), Some("   ")).unwrap();
     assert!(!bare.to_text().contains("label"));
-    assert!(Request::new(here(), "2.24.0", day("2026-12-05"), Some(&"x".repeat(81))).unwrap_err().contains("longer than 80"));
-    assert!(Request::new(here(), "2.24.0", day("2026-12-05"), Some("a\u{7}b")).unwrap_err().contains("control"));
+    assert!(
+        Request::new(here(), "2.24.0", day("2026-12-05"), Some(&"x".repeat(81)))
+            .unwrap_err()
+            .contains("longer than 80")
+    );
+    assert!(
+        Request::new(here(), "2.24.0", day("2026-12-05"), Some("a\u{7}b"))
+            .unwrap_err()
+            .contains("control")
+    );
     // A request whose code was changed by hand is refused.
     let mut typo = r.clone();
-    typo.code = typo.code.replacen(&typo.code[..1], if &typo.code[..1] == "0" { "1" } else { "0" }, 1);
-    assert!(Request::parse(&typo.to_text()).unwrap_err().contains("mistyped"));
+    typo.code = typo.code.replacen(
+        &typo.code[..1],
+        if &typo.code[..1] == "0" { "1" } else { "0" },
+        1,
+    );
+    assert!(Request::parse(&typo.to_text())
+        .unwrap_err()
+        .contains("mistyped"));
     assert!(Request::parse("{\"format\":\"x\"}").is_err());
 }

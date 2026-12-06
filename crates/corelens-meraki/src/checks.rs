@@ -21,7 +21,9 @@ use serde_json::Value;
 
 use crate::api::DeviceKind;
 use crate::collect::Collected;
-use crate::health::{CheckResult, Code, Detail, Eval, Flags, Profile, Report, Section, Status, DATA_WINDOWS};
+use crate::health::{
+    CheckResult, Code, Detail, Eval, Flags, Profile, Report, Section, Status, DATA_WINDOWS,
+};
 
 /// A cell, with the same em dash the reference script uses for "nothing here".
 fn s(v: Option<&Value>) -> String {
@@ -48,7 +50,8 @@ fn truthy(v: Option<&Value>, name: &str) -> Option<bool> {
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         format!("{n} {one}")
-    } else if one.ends_with("ch") || one.ends_with("sh") || one.ends_with('s') || one.ends_with('x') {
+    } else if one.ends_with("ch") || one.ends_with("sh") || one.ends_with('s') || one.ends_with('x')
+    {
         // "switches", which was written "switchs".
         format!("{n} {one}es")
     } else {
@@ -57,7 +60,9 @@ fn plural(n: usize, one: &str) -> String {
 }
 
 fn array(v: Option<&Value>) -> Vec<&Value> {
-    v.and_then(|x| x.as_array()).map(|a| a.iter().collect()).unwrap_or_default()
+    v.and_then(|x| x.as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default()
 }
 
 fn detail(label: &str, columns: &[&str], rows: Vec<Vec<String>>) -> Detail {
@@ -80,7 +85,11 @@ fn device_status(c: &Collected, p: &Profile) -> Eval {
     let mut flags = Flags::new(p);
     let mut rows = Vec::new();
     for (kind, code, what) in [
-        (DeviceKind::Appliance, Code::DeviceApplianceOffline, "appliance"),
+        (
+            DeviceKind::Appliance,
+            Code::DeviceApplianceOffline,
+            "appliance",
+        ),
         (DeviceKind::Wireless, Code::DeviceApOffline, "access point"),
         (DeviceKind::Switch, Code::DeviceSwitchOffline, "switch"),
     ] {
@@ -106,7 +115,11 @@ fn device_status(c: &Collected, p: &Profile) -> Eval {
     };
     let mut eval = Eval::graded(flags, summary);
     if !rows.is_empty() {
-        eval = eval.showing(detail("Devices not online", &["Kind", "Name", "Model", "Status"], rows));
+        eval = eval.showing(detail(
+            "Devices not online",
+            &["Kind", "Name", "Model", "Status"],
+            rows,
+        ));
         eval = eval.to_do(&[
             "Open the appliance status page and select the device or uplink reported as down.",
             "Confirm the cable to the modem or ISP handoff is seated and the modem shows a link light.",
@@ -141,7 +154,12 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
             if !status.eq_ignore_ascii_case("active") && !status.eq_ignore_ascii_case("ready") {
                 flags.add(Code::UplinkDown);
             }
-            rows.push(vec![interface, status, field(uplink, "ip"), field(uplink, "gateway")]);
+            rows.push(vec![
+                interface,
+                status,
+                field(uplink, "ip"),
+                field(uplink, "gateway"),
+            ]);
         }
     }
 
@@ -151,7 +169,10 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
     let mut degraded = Vec::new();
     let all = array(c.loss_and_latency.as_ref());
     let rows_here: Vec<&Value> = match c.network.as_ref() {
-        Some(n) => all.into_iter().filter(|r| r.get("networkId").and_then(|v| v.as_str()) == Some(n.id.as_str())).collect(),
+        Some(n) => all
+            .into_iter()
+            .filter(|r| r.get("networkId").and_then(|v| v.as_str()) == Some(n.id.as_str()))
+            .collect(),
         None => Vec::new(),
     };
     for row in rows_here {
@@ -172,15 +193,22 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
     } else {
         format!("{} reporting normally.", plural(rows.len(), "uplink"))
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Uplinks", &["Interface", "Status", "Address", "Gateway"], rows));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Uplinks",
+        &["Interface", "Status", "Address", "Gateway"],
+        rows,
+    ));
     if !degraded.is_empty() {
         eval = eval
             .saying(format!(
                 "Judged against {}: loss over {}%, latency over {} ms.",
                 p.label, p.thresholds.loss_pct, p.thresholds.latency_ms
             ))
-            .showing(detail("Below the bar", &["Serial", "Address", "Loss", "Latency"], degraded));
+            .showing(detail(
+                "Below the bar",
+                &["Serial", "Address", "Loss", "Latency"],
+                degraded,
+            ));
     }
     eval
 }
@@ -195,7 +223,10 @@ fn uplinks(c: &Collected, p: &Profile) -> Eval {
 fn loss_and_latency(row: &Value) -> (f64, f64) {
     let over_time = array(row.get("timeSeries"));
     if over_time.is_empty() {
-        return (num(row, "lossPercent").unwrap_or(0.0), num(row, "latencyMs").unwrap_or(0.0));
+        return (
+            num(row, "lossPercent").unwrap_or(0.0),
+            num(row, "latencyMs").unwrap_or(0.0),
+        );
     }
     let mean = |name: &str| {
         let seen: Vec<f64> = over_time.iter().filter_map(|e| num(e, name)).collect();
@@ -236,7 +267,10 @@ fn vpn(c: &Collected, p: &Profile) -> Eval {
     let mut flags = Flags::new(p);
     let mut rows = Vec::new();
     for row in &mine {
-        for peer in array(row.get("merakiVpnPeers")).into_iter().chain(array(row.get("thirdPartyVpnPeers"))) {
+        for peer in array(row.get("merakiVpnPeers"))
+            .into_iter()
+            .chain(array(row.get("thirdPartyVpnPeers")))
+        {
             let reachability = field(peer, "reachability");
             if !reachability.eq_ignore_ascii_case("reachable") {
                 flags.add(Code::VpnPeerUnreachable);
@@ -245,7 +279,10 @@ fn vpn(c: &Collected, p: &Profile) -> Eval {
         }
     }
 
-    let unreachable = rows.iter().filter(|r| !r[1].eq_ignore_ascii_case("reachable")).count();
+    let unreachable = rows
+        .iter()
+        .filter(|r| !r[1].eq_ignore_ascii_case("reachable"))
+        .count();
     let summary = if unreachable > 0 {
         format!("{} not reachable.", plural(unreachable, "VPN peer"))
     } else {
@@ -283,11 +320,17 @@ fn licensing(c: &Collected, p: &Profile) -> Eval {
 
     let summary = match (flags.any(), remaining) {
         (false, _) => "Licensing is in order.".to_string(),
-        (true, Some(days)) if days < 0 => format!("Licensing expired {} ago.", plural((-days) as usize, "day")),
-        (true, Some(days)) => format!("Licensing reports \"{status}\" and expires in {}.", plural(days as usize, "day")),
+        (true, Some(days)) if days < 0 => {
+            format!("Licensing expired {} ago.", plural((-days) as usize, "day"))
+        }
+        (true, Some(days)) => format!(
+            "Licensing reports \"{status}\" and expires in {}.",
+            plural(days as usize, "day")
+        ),
         (true, None) => format!("Licensing reports \"{status}\"."),
     };
-    let mut eval = Eval::graded(flags, summary).showing(detail("Licensing", &["Field", "Value"], rows));
+    let mut eval =
+        Eval::graded(flags, summary).showing(detail("Licensing", &["Field", "Value"], rows));
     if remaining.is_some_and(|d| (d as f64) < p.thresholds.licence_days) {
         eval = eval.saying(format!(
             "This profile warns at {} days.",
@@ -319,7 +362,9 @@ fn days_until_today(text: &str) -> Option<i64> {
 /// Split out from [`days_until_today`] so the arithmetic can be tested against
 /// a fixed "today" instead of the clock.
 fn days_until(text: &str, today_days: i64) -> Option<i64> {
-    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
     let cleaned = text.replace(',', " ");
     let mut words = cleaned.split_whitespace();
     let month_word = words.next()?.to_ascii_lowercase();
@@ -363,7 +408,10 @@ fn threat_protection(c: &Collected, p: &Profile) -> Eval {
             }
             rows.push(vec!["Malware protection (AMP)".into(), mode]);
         }
-        None => rows.push(vec!["Malware protection (AMP)".into(), "not reported".into()]),
+        None => rows.push(vec![
+            "Malware protection (AMP)".into(),
+            "not reported".into(),
+        ]),
     }
 
     match c.intrusion.as_ref() {
@@ -394,8 +442,11 @@ fn threat_protection(c: &Collected, p: &Profile) -> Eval {
     } else {
         "Malware protection and intrusion prevention are both on.".to_string()
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Threat protection", &["Setting", "Value"], rows));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Threat protection",
+        &["Setting", "Value"],
+        rows,
+    ));
     if eval.status != Status::Pass {
         eval = eval.to_do(&[
             "Open Security & SD-WAN > Threat protection.",
@@ -418,7 +469,10 @@ fn security_events(c: &Collected, p: &Profile) -> Eval {
 
     let mut flags = Flags::new(p);
     // `blocked: false` is the interesting one: seen and allowed through.
-    let unblocked: Vec<&Value> = events.iter().filter(|e| e.get("blocked").and_then(|b| b.as_bool()) == Some(false)).collect();
+    let unblocked: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.get("blocked").and_then(|b| b.as_bool()) == Some(false))
+        .collect();
     if !unblocked.is_empty() {
         flags.add(Code::ThreatsUnblocked);
     }
@@ -437,7 +491,10 @@ fn security_events(c: &Collected, p: &Profile) -> Eval {
         .collect();
 
     let summary = if unblocked.is_empty() {
-        format!("{} in the last 7 days, all blocked.", plural(events.len(), "security event"))
+        format!(
+            "{} in the last 7 days, all blocked.",
+            plural(events.len(), "security event")
+        )
     } else {
         format!(
             "{} of {} were not blocked.",
@@ -447,7 +504,11 @@ fn security_events(c: &Collected, p: &Profile) -> Eval {
     };
     let mut eval = Eval::graded(flags, summary);
     if !rows.is_empty() {
-        eval = eval.showing(detail("Not blocked", &["When", "Type", "Message", "Client"], rows));
+        eval = eval.showing(detail(
+            "Not blocked",
+            &["When", "Type", "Message", "Client"],
+            rows,
+        ));
     }
     eval
 }
@@ -472,14 +533,26 @@ fn firewall(c: &Collected, p: &Profile) -> Eval {
             && (dst.eq_ignore_ascii_case("any") || dst == "0.0.0.0/0");
         if any_any {
             flags.add(Code::FwAnyAny);
-            rows.push(vec![policy, src, dst, field(rule, "protocol"), field(rule, "comment")]);
+            rows.push(vec![
+                policy,
+                src,
+                dst,
+                field(rule, "protocol"),
+                field(rule, "comment"),
+            ]);
         }
     }
 
     let summary = if rows.is_empty() {
-        format!("{} configured, none allowing any to any.", plural(rules.len(), "L3 rule"))
+        format!(
+            "{} configured, none allowing any to any.",
+            plural(rules.len(), "L3 rule")
+        )
     } else {
-        format!("{} allow any source to any destination.", plural(rows.len(), "rule"))
+        format!(
+            "{} allow any source to any destination.",
+            plural(rows.len(), "rule")
+        )
     };
     let mut eval = Eval::graded(flags, summary);
     if !rows.is_empty() {
@@ -514,15 +587,21 @@ fn content_filtering(c: &Collected, p: &Profile) -> Eval {
     let rows = vec![
         vec!["Blocked categories".into(), blocked.len().to_string()],
         vec!["Blocked URL patterns".into(), patterns.len().to_string()],
-        vec!["Allowed URL patterns".into(), array(cf.get("allowedUrlPatterns")).len().to_string()],
+        vec![
+            "Allowed URL patterns".into(),
+            array(cf.get("allowedUrlPatterns")).len().to_string(),
+        ],
     ];
     let summary = if blocked.is_empty() {
         "No URL categories are blocked.".to_string()
     } else {
         format!("{} blocked.", plural(blocked.len(), "URL category"))
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Content filtering", &["Setting", "Count"], rows));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Content filtering",
+        &["Setting", "Count"],
+        rows,
+    ));
     if eval.status != Status::Pass {
         eval = eval.to_do(&[
             "Open Security & SD-WAN > Content filtering.",
@@ -545,7 +624,10 @@ fn alerting(c: &Collected, p: &Profile) -> Eval {
     let mut flags = Flags::new(p);
 
     let alerts = array(settings.get("alerts"));
-    let enabled: Vec<&&Value> = alerts.iter().filter(|a| truthy(Some(a), "enabled") == Some(true)).collect();
+    let enabled: Vec<&&Value> = alerts
+        .iter()
+        .filter(|a| truthy(Some(a), "enabled") == Some(true))
+        .collect();
     if enabled.is_empty() {
         flags.add(Code::AlertsMissing);
     }
@@ -555,7 +637,9 @@ fn alerting(c: &Collected, p: &Profile) -> Eval {
     let emails = array(defaults.and_then(|d| d.get("emails")));
     let snmp = truthy(defaults, "snmp") == Some(true);
     let webhooks = array(defaults.and_then(|d| d.get("httpServerIds")));
-    let per_alert = alerts.iter().any(|a| !array(a.get("alertDestinations").and_then(|d| d.get("emails"))).is_empty());
+    let per_alert = alerts
+        .iter()
+        .any(|a| !array(a.get("alertDestinations").and_then(|d| d.get("emails"))).is_empty());
     if emails.is_empty() && !snmp && webhooks.is_empty() && !per_alert {
         flags.add(Code::AlertsNoRecipients);
     }
@@ -564,15 +648,22 @@ fn alerting(c: &Collected, p: &Profile) -> Eval {
         vec!["Alerts enabled".into(), enabled.len().to_string()],
         vec!["Alerts available".into(), alerts.len().to_string()],
         vec!["Default email recipients".into(), emails.len().to_string()],
-        vec!["SNMP destination".into(), if snmp { "yes".into() } else { "no".into() }],
+        vec![
+            "SNMP destination".into(),
+            if snmp { "yes".into() } else { "no".into() },
+        ],
         vec!["Webhook destinations".into(), webhooks.len().to_string()],
     ];
     let summary = if flags.any() {
         "Alerting would not reach anyone.".to_string()
     } else {
-        format!("{} enabled, with somewhere to send them.", plural(enabled.len(), "alert"))
+        format!(
+            "{} enabled, with somewhere to send them.",
+            plural(enabled.len(), "alert")
+        )
     };
-    let mut eval = Eval::graded(flags, summary).showing(detail("Alerting", &["Setting", "Value"], rows));
+    let mut eval =
+        Eval::graded(flags, summary).showing(detail("Alerting", &["Setting", "Value"], rows));
     if flags_had(&eval, Code::AlertsNoRecipients) {
         eval = eval.to_do(&[
             "Open Network-wide > Alerts.",
@@ -597,7 +688,13 @@ fn firmware(c: &Collected, p: &Profile) -> Eval {
     let mut flags = Flags::new(p);
     let mut rows = Vec::new();
 
-    for product in ["appliance", "wireless", "switch", "camera", "cellularGateway"] {
+    for product in [
+        "appliance",
+        "wireless",
+        "switch",
+        "camera",
+        "cellularGateway",
+    ] {
         let Some(p_obj) = f.get("products").and_then(|v| v.get(product)) else {
             continue;
         };
@@ -610,7 +707,10 @@ fn firmware(c: &Collected, p: &Profile) -> Eval {
         // matters is a version newer than the one running.
         let newer: Vec<&&Value> = available
             .iter()
-            .filter(|v| field(v, "shortName") != current && field(v, "releaseType").eq_ignore_ascii_case("stable"))
+            .filter(|v| {
+                field(v, "shortName") != current
+                    && field(v, "releaseType").eq_ignore_ascii_case("stable")
+            })
             .collect();
         if !newer.is_empty() {
             flags.add(Code::FirmwareUpdateAvailable);
@@ -626,8 +726,11 @@ fn firmware(c: &Collected, p: &Profile) -> Eval {
     } else {
         "Every product is on the newest stable firmware offered.".to_string()
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Firmware", &["Product", "Running", "Newer stable"], rows));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Firmware",
+        &["Product", "Running", "Newer stable"],
+        rows,
+    ));
     if eval.status != Status::Pass {
         eval = eval.to_do(&[
             "Open Organization > Firmware upgrades and read the release notes for the version on offer.",
@@ -650,11 +753,16 @@ fn traffic_analysis(c: &Collected, p: &Profile) -> Eval {
         flags.add(Code::TrafficAnalysisDisabled);
     }
     let summary = match mode.as_str() {
-        "disabled" => "Traffic analysis is off, so application visibility is unavailable.".to_string(),
+        "disabled" => {
+            "Traffic analysis is off, so application visibility is unavailable.".to_string()
+        }
         other => format!("Traffic analysis is set to \"{other}\"."),
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Traffic analysis", &["Setting", "Value"], vec![vec!["Mode".into(), mode]]));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Traffic analysis",
+        &["Setting", "Value"],
+        vec![vec!["Mode".into(), mode]],
+    ));
     if eval.status != Status::Pass {
         eval = eval.to_do(&[
             "Open Network-wide > General and set traffic analysis to collect destination hostnames.",
@@ -732,7 +840,11 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
                 errors.push(vec![
                     serial.clone(),
                     id.clone(),
-                    problems.iter().map(|e| s(Some(e))).collect::<Vec<_>>().join(", "),
+                    problems
+                        .iter()
+                        .map(|e| s(Some(e)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                 ]);
             }
 
@@ -744,7 +856,10 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
             }
 
             // Spanning tree holding a port down.
-            let stp_status = port.get("spanningTree").map(|st| field(st, "statuses")).unwrap_or_else(|| "—".into());
+            let stp_status = port
+                .get("spanningTree")
+                .map(|st| field(st, "statuses"))
+                .unwrap_or_else(|| "—".into());
             if stp_status.to_ascii_lowercase().contains("blocking") {
                 flags.add(Code::PortBlocked);
                 blocked.push(vec![serial.clone(), id.clone(), stp_status]);
@@ -771,14 +886,27 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
         }
     }
 
-    let counted: usize = c.port_statuses.iter().map(|(_, v)| array(Some(v)).len()).sum();
+    let counted: usize = c
+        .port_statuses
+        .iter()
+        .map(|(_, v)| array(Some(v)).len())
+        .sum();
     let partial = switches_read(c);
     let summary = if flags.any() {
-        "Some ports are reporting errors, half duplex, blocking, a down uplink or no PoE draw.".to_string()
+        "Some ports are reporting errors, half duplex, blocking, a down uplink or no PoE draw."
+            .to_string()
     } else if let Some((read, of)) = partial {
-        format!("{} across {read} of {} reporting normally; the rest were not read.", plural(counted, "port"), plural(of, "switch"))
+        format!(
+            "{} across {read} of {} reporting normally; the rest were not read.",
+            plural(counted, "port"),
+            plural(of, "switch")
+        )
     } else {
-        format!("{} across {} reporting normally.", plural(counted, "port"), plural(c.port_statuses.len(), "switch"))
+        format!(
+            "{} across {} reporting normally.",
+            plural(counted, "port"),
+            plural(c.port_statuses.len(), "switch")
+        )
     };
 
     let mut eval = Eval::graded(flags, summary);
@@ -798,11 +926,31 @@ fn switch_ports(c: &Collected, p: &Profile) -> Eval {
         ]);
     }
     for (label, columns, rows) in [
-        ("Ports reporting errors", vec!["Switch", "Port", "Errors"], errors),
-        ("Half duplex", vec!["Switch", "Port", "Duplex", "Speed"], duplex),
-        ("Blocked by spanning tree", vec!["Switch", "Port", "State"], blocked),
-        ("Uplink ports not connected", vec!["Switch", "Port", "Status"], uplinks_down),
-        ("PoE ports drawing nothing", vec!["Switch", "Port", "Clients"], dark),
+        (
+            "Ports reporting errors",
+            vec!["Switch", "Port", "Errors"],
+            errors,
+        ),
+        (
+            "Half duplex",
+            vec!["Switch", "Port", "Duplex", "Speed"],
+            duplex,
+        ),
+        (
+            "Blocked by spanning tree",
+            vec!["Switch", "Port", "State"],
+            blocked,
+        ),
+        (
+            "Uplink ports not connected",
+            vec!["Switch", "Port", "Status"],
+            uplinks_down,
+        ),
+        (
+            "PoE ports drawing nothing",
+            vec!["Switch", "Port", "Clients"],
+            dark,
+        ),
     ] {
         if !rows.is_empty() {
             eval = eval.showing(detail(label, &columns, rows));
@@ -842,7 +990,11 @@ fn stacks(c: &Collected, p: &Profile) -> Eval {
     } else {
         format!("{}, every member online.", plural(list.len(), "stack"))
     };
-    Eval::graded(flags, summary).showing(detail("Stack members", &["Stack", "Serial", "Status"], rows))
+    Eval::graded(flags, summary).showing(detail(
+        "Stack members",
+        &["Stack", "Serial", "Status"],
+        rows,
+    ))
 }
 
 /// Spanning tree: is RSTP on, and is the topology settled?
@@ -865,7 +1017,8 @@ fn spanning_tree(c: &Collected, p: &Profile) -> Eval {
         .events_for("switch")
         .iter()
         .filter(|e| {
-            let t = format!("{} {}", field(e, "type"), field(e, "description")).to_ascii_lowercase();
+            let t =
+                format!("{} {}", field(e, "type"), field(e, "description")).to_ascii_lowercase();
             t.contains("stp") || t.contains("spanning") || t.contains("root")
         })
         .count();
@@ -874,16 +1027,24 @@ fn spanning_tree(c: &Collected, p: &Profile) -> Eval {
     }
 
     let rows = vec![
-        vec!["RSTP".into(), match rstp { Some(true) => "enabled".into(), Some(false) => "disabled".into(), None => "not reported".into() }],
+        vec![
+            "RSTP".into(),
+            match rstp {
+                Some(true) => "enabled".into(),
+                Some(false) => "disabled".into(),
+                None => "not reported".into(),
+            },
+        ],
         vec!["Spanning tree events in the log".into(), noisy.to_string()],
     ];
     let summary = if flags.any() {
-        "Spanning tree is either disabled or recalculating more than this profile allows.".to_string()
+        "Spanning tree is either disabled or recalculating more than this profile allows."
+            .to_string()
     } else {
         "RSTP is on and the topology is quiet.".to_string()
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Spanning tree", &["Setting", "Value"], rows));
+    let mut eval =
+        Eval::graded(flags, summary).showing(detail("Spanning tree", &["Setting", "Value"], rows));
     if eval.status != Status::Pass {
         eval = eval.to_do(&[
             "Enable RSTP, and pin the bridge priority so the core switch is the root rather than whichever switch booted first.",
@@ -913,27 +1074,44 @@ fn topology(c: &Collected, p: &Profile) -> Eval {
         let ends = array(link.get("ends"));
         let broken = ends.iter().any(|e| {
             e.get("node")
-                .map(|n| field(n, "derivedId").is_empty() || field(n, "type").eq_ignore_ascii_case("unknown"))
+                .map(|n| {
+                    field(n, "derivedId").is_empty()
+                        || field(n, "type").eq_ignore_ascii_case("unknown")
+                })
                 .unwrap_or(false)
         });
         if broken {
             flags.add(Code::TopologyBrokenLink);
             rows.push(vec![
-                ends.first().map(|e| field(e, "nodeId")).unwrap_or_else(|| "—".into()),
-                ends.get(1).map(|e| field(e, "nodeId")).unwrap_or_else(|| "—".into()),
+                ends.first()
+                    .map(|e| field(e, "nodeId"))
+                    .unwrap_or_else(|| "—".into()),
+                ends.get(1)
+                    .map(|e| field(e, "nodeId"))
+                    .unwrap_or_else(|| "—".into()),
                 last_reported,
             ]);
         }
     }
 
     let summary = if rows.is_empty() {
-        format!("{} mapped, all resolving to known devices.", plural(links.len(), "link"))
+        format!(
+            "{} mapped, all resolving to known devices.",
+            plural(links.len(), "link")
+        )
     } else {
-        format!("{} ending in a device the dashboard cannot identify.", plural(rows.len(), "link"))
+        format!(
+            "{} ending in a device the dashboard cannot identify.",
+            plural(rows.len(), "link")
+        )
     };
     let mut eval = Eval::graded(flags, summary);
     if !rows.is_empty() {
-        eval = eval.showing(detail("Unresolved links", &["End", "End", "Last reported"], rows));
+        eval = eval.showing(detail(
+            "Unresolved links",
+            &["End", "End", "Last reported"],
+            rows,
+        ));
     }
     eval
 }
@@ -950,8 +1128,13 @@ fn event_log(c: &Collected, p: &Profile) -> Eval {
         all.iter()
             .copied()
             .filter(|e| {
-                let text = format!("{} {} {}", field(e, "type"), field(e, "description"), field(e, "category"))
-                    .to_ascii_lowercase();
+                let text = format!(
+                    "{} {} {}",
+                    field(e, "type"),
+                    field(e, "description"),
+                    field(e, "category")
+                )
+                .to_ascii_lowercase();
                 needles.iter().any(|n| text.contains(n))
             })
             .collect()
@@ -969,7 +1152,8 @@ fn event_log(c: &Collected, p: &Profile) -> Eval {
     let denied: Vec<&&Value> = dot1x
         .iter()
         .filter(|e| {
-            let text = format!("{} {}", field(e, "type"), field(e, "description")).to_ascii_lowercase();
+            let text =
+                format!("{} {}", field(e, "type"), field(e, "description")).to_ascii_lowercase();
             text.contains("deny") || text.contains("denied") || text.contains("fail")
         })
         .collect();
@@ -982,7 +1166,11 @@ fn event_log(c: &Collected, p: &Profile) -> Eval {
             .take(8)
             .map(|e| {
                 vec![
-                    field(e, "occurredAt").replace('T', " ").chars().take(19).collect(),
+                    field(e, "occurredAt")
+                        .replace('T', " ")
+                        .chars()
+                        .take(19)
+                        .collect(),
                     field(e, "type"),
                     field(e, "description"),
                     field(e, "deviceName"),
@@ -998,7 +1186,10 @@ fn event_log(c: &Collected, p: &Profile) -> Eval {
     };
     let columns = ["When", "Type", "Description", "Device"];
     let mut eval = Eval::graded(flags, summary);
-    for (label, list) in [("Reboots and failovers", &reboots), ("Power events", &power)] {
+    for (label, list) in [
+        ("Reboots and failovers", &reboots),
+        ("Power events", &power),
+    ] {
         if !list.is_empty() {
             eval = eval.showing(detail(label, &columns, rows(list)));
         }
@@ -1028,7 +1219,11 @@ fn wireless_health(c: &Collected, p: &Profile) -> Eval {
     let total = failures + success;
 
     let mut flags = Flags::new(p);
-    let fail_pct = if total > 0.0 { failures / total * 100.0 } else { 0.0 };
+    let fail_pct = if total > 0.0 {
+        failures / total * 100.0
+    } else {
+        0.0
+    };
     if total > 0.0 && fail_pct > p.thresholds.wifi_fail_pct {
         flags.add(Code::WifiConnFailures);
     }
@@ -1066,8 +1261,15 @@ fn wireless_health(c: &Collected, p: &Profile) -> Eval {
     };
 
     let mut eval = Eval::graded(flags, summary)
-        .saying(format!("This profile's bar is {}%.", p.thresholds.wifi_fail_pct))
-        .showing(detail("Connections over 24 hours", &["Measure", "Value"], rows));
+        .saying(format!(
+            "This profile's bar is {}%.",
+            p.thresholds.wifi_fail_pct
+        ))
+        .showing(detail(
+            "Connections over 24 hours",
+            &["Measure", "Value"],
+            rows,
+        ));
     if !repeat.is_empty() {
         let client_rows: Vec<Vec<String>> = repeat
             .iter()
@@ -1082,7 +1284,11 @@ fn wireless_health(c: &Collected, p: &Profile) -> Eval {
                 ]
             })
             .collect();
-        eval = eval.showing(detail("Clients failing repeatedly", &["Client", "Assoc", "Auth", "DHCP", "DNS"], client_rows));
+        eval = eval.showing(detail(
+            "Clients failing repeatedly",
+            &["Client", "Assoc", "Auth", "DHCP", "DNS"],
+            client_rows,
+        ));
     }
     eval
 }
@@ -1110,7 +1316,11 @@ fn radio_environment(c: &Collected, p: &Profile) -> Eval {
                 worst_non_wifi = worst_non_wifi.max(non_wifi);
             }
         }
-        rows.push(vec![field(ap, "serial"), format!("{worst_total:.0}%"), format!("{worst_non_wifi:.0}%")]);
+        rows.push(vec![
+            field(ap, "serial"),
+            format!("{worst_total:.0}%"),
+            format!("{worst_non_wifi:.0}%"),
+        ]);
     }
 
     if worst_total > p.thresholds.chan_util_pct {
@@ -1132,7 +1342,11 @@ fn radio_environment(c: &Collected, p: &Profile) -> Eval {
             "This profile's bars are {}% total and {}% non-Wi-Fi.",
             p.thresholds.chan_util_pct, p.thresholds.non_wifi_pct
         ))
-        .showing(detail("Busiest sample per access point", &["Access point", "Peak", "Not Wi-Fi"], rows))
+        .showing(detail(
+            "Busiest sample per access point",
+            &["Access point", "Peak", "Not Wi-Fi"],
+            rows,
+        ))
 }
 
 /// Signal: are clients actually in range of something?
@@ -1152,7 +1366,13 @@ fn signal(c: &Collected, p: &Profile) -> Eval {
     let mut flags = Flags::new(p);
     let rssi: Vec<f64> = samples.iter().filter_map(|s| num(s, "rssi")).collect();
     let snr: Vec<f64> = samples.iter().filter_map(|s| num(s, "snr")).collect();
-    let mean = |v: &[f64]| if v.is_empty() { None } else { Some(v.iter().sum::<f64>() / v.len() as f64) };
+    let mean = |v: &[f64]| {
+        if v.is_empty() {
+            None
+        } else {
+            Some(v.iter().sum::<f64>() / v.len() as f64)
+        }
+    };
 
     // −67 dBm is the roaming target the checklist is written against.
     const ROAMING_TARGET_DBM: f64 = -67.0;
@@ -1163,16 +1383,34 @@ fn signal(c: &Collected, p: &Profile) -> Eval {
     }
 
     let rows = vec![
-        vec!["Mean RSSI".into(), mean(&rssi).map(|v| format!("{v:.0} dBm")).unwrap_or_else(|| "—".into())],
-        vec!["Mean SNR".into(), mean(&snr).map(|v| format!("{v:.0} dB")).unwrap_or_else(|| "—".into())],
+        vec![
+            "Mean RSSI".into(),
+            mean(&rssi)
+                .map(|v| format!("{v:.0} dBm"))
+                .unwrap_or_else(|| "—".into()),
+        ],
+        vec![
+            "Mean SNR".into(),
+            mean(&snr)
+                .map(|v| format!("{v:.0} dB"))
+                .unwrap_or_else(|| "—".into()),
+        ],
         vec!["Samples".into(), samples.len().to_string()],
     ];
     let summary = match mean(&rssi) {
-        Some(avg) if avg < ROAMING_TARGET_DBM => format!("Mean client signal is {avg:.0} dBm, below the −67 dBm roaming target."),
-        Some(avg) => format!("Mean client signal is {avg:.0} dBm, at or above the −67 dBm roaming target."),
+        Some(avg) if avg < ROAMING_TARGET_DBM => {
+            format!("Mean client signal is {avg:.0} dBm, below the −67 dBm roaming target.")
+        }
+        Some(avg) => {
+            format!("Mean client signal is {avg:.0} dBm, at or above the −67 dBm roaming target.")
+        }
         None => "No RSSI was reported in the last 24 hours.".to_string(),
     };
-    Eval::graded(flags, summary).showing(detail("Signal over 24 hours", &["Measure", "Value"], rows))
+    Eval::graded(flags, summary).showing(detail(
+        "Signal over 24 hours",
+        &["Measure", "Value"],
+        rows,
+    ))
 }
 
 /// Two readings of one item, as one verdict.
@@ -1267,8 +1505,11 @@ fn devices_of_kind(c: &Collected, p: &Profile, kind: DeviceKind, what: &str, cod
     } else {
         format!("{} of {} not online.", plural(down.len(), what), all.len())
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Devices", &["Name", "Model", "Status", "Address"], rows));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Devices",
+        &["Name", "Model", "Status", "Address"],
+        rows,
+    ));
     if !down.is_empty() {
         eval = eval.to_do(&[
             "Confirm the device has power and that its uplink port is live.",
@@ -1285,7 +1526,13 @@ fn access_point_overview(c: &Collected, p: &Profile) -> Eval {
     if !c.network.as_ref().is_some_and(|n| n.has("wireless")) {
         return Eval::na("No wireless in this network.");
     }
-    devices_of_kind(c, p, DeviceKind::Wireless, "access point", Code::DeviceApOffline)
+    devices_of_kind(
+        c,
+        p,
+        DeviceKind::Wireless,
+        "access point",
+        Code::DeviceApOffline,
+    )
 }
 
 /// Switch item 1.
@@ -1293,7 +1540,13 @@ fn switch_summary(c: &Collected, p: &Profile) -> Eval {
     if !c.network.as_ref().is_some_and(|n| n.has("switch")) {
         return Eval::na("No switches in this network.");
     }
-    devices_of_kind(c, p, DeviceKind::Switch, "switch", Code::DeviceSwitchOffline)
+    devices_of_kind(
+        c,
+        p,
+        DeviceKind::Switch,
+        "switch",
+        Code::DeviceSwitchOffline,
+    )
 }
 
 /// Wireless item 3: each access point's own load.
@@ -1337,8 +1590,11 @@ fn access_point_status(c: &Collected, p: &Profile) -> Eval {
         plural(aps.len(), "access point"),
         plural(total, "client"),
     );
-    Eval::graded(flags, summary)
-        .showing(detail("Access points", &["Name", "Model", "Status", "Clients"], rows))
+    Eval::graded(flags, summary).showing(detail(
+        "Access points",
+        &["Name", "Model", "Status", "Clients"],
+        rows,
+    ))
 }
 
 /// Switch item 5: PoE.
@@ -1358,7 +1614,10 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
         let mut total = 0.0;
         let mut powered = 0usize;
         for port in array(Some(statuses)) {
-            let draw = port.get("powerUsageInWh").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let draw = port
+                .get("powerUsageInWh")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             if draw > 0.0 {
                 powered += 1;
                 total += draw;
@@ -1376,12 +1635,19 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
                 dark.push(vec![serial.clone(), id]);
             }
         }
-        rows.push(vec![serial.clone(), powered.to_string(), format!("{total:.1} W")]);
+        rows.push(vec![
+            serial.clone(),
+            powered.to_string(),
+            format!("{total:.1} W"),
+        ]);
     }
 
     let partial = switches_read(c);
     let summary = if !dark.is_empty() {
-        format!("{} configured for PoE and drawing nothing.", plural(dark.len(), "port"))
+        format!(
+            "{} configured for PoE and drawing nothing.",
+            plural(dark.len(), "port")
+        )
     } else if let Some((read, of)) = partial {
         format!(
             "Every PoE port with something plugged into it is drawing power, on the {read} of {} that were read.",
@@ -1390,8 +1656,11 @@ fn poe(c: &Collected, p: &Profile) -> Eval {
     } else {
         "Every PoE port with something plugged into it is drawing power.".to_string()
     };
-    let mut eval = Eval::graded(flags, summary)
-        .showing(detail("Power drawn per switch", &["Switch", "Ports powered", "Total draw"], rows));
+    let mut eval = Eval::graded(flags, summary).showing(detail(
+        "Power drawn per switch",
+        &["Switch", "Ports powered", "Total draw"],
+        rows,
+    ));
     if let Some((read, of)) = partial {
         eval = eval.saying(format!(
             "Ports were read for {read} of {}. The others were not looked at, so this says nothing about them.",
@@ -1424,11 +1693,19 @@ fn clients(c: &Collected, p: &Profile) -> Eval {
     let mut by_usage: Vec<&Value> = clients.iter().collect();
     let sent = |cl: &Value| {
         cl.get("usage")
-            .and_then(|u| u.get("sent").and_then(|s| s.as_f64()).zip(u.get("recv").and_then(|r| r.as_f64())))
+            .and_then(|u| {
+                u.get("sent")
+                    .and_then(|s| s.as_f64())
+                    .zip(u.get("recv").and_then(|r| r.as_f64()))
+            })
             .map(|(a, b)| a + b)
             .unwrap_or(0.0)
     };
-    by_usage.sort_by(|a, b| sent(b).partial_cmp(&sent(a)).unwrap_or(std::cmp::Ordering::Equal));
+    by_usage.sort_by(|a, b| {
+        sent(b)
+            .partial_cmp(&sent(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     let rows: Vec<Vec<String>> = by_usage
         .iter()
@@ -1445,8 +1722,18 @@ fn clients(c: &Collected, p: &Profile) -> Eval {
         .collect();
 
     let flags = Flags::new(p);
-    Eval::graded(flags, format!("{} seen in the last 24 hours.", plural(clients.len(), "client")))
-        .showing(detail("Busiest clients", &["Client", "Address", "VLAN", "Port", "Usage"], rows))
+    Eval::graded(
+        flags,
+        format!(
+            "{} seen in the last 24 hours.",
+            plural(clients.len(), "client")
+        ),
+    )
+    .showing(detail(
+        "Busiest clients",
+        &["Client", "Address", "VLAN", "Port", "Usage"],
+        rows,
+    ))
 }
 
 /// Every check, in the order they are reported.
@@ -1770,8 +2057,16 @@ pub fn run(collected: &Collected, profile: &Profile) -> Report {
 
     Report {
         taken_at: crate::now_iso8601(),
-        organization: collected.organization.as_ref().map(|o| o.name.clone()).unwrap_or_default(),
-        network: collected.network.as_ref().map(|n| n.name.clone()).unwrap_or_default(),
+        organization: collected
+            .organization
+            .as_ref()
+            .map(|o| o.name.clone())
+            .unwrap_or_default(),
+        network: collected
+            .network
+            .as_ref()
+            .map(|n| n.name.clone())
+            .unwrap_or_default(),
         profile: profile.clone(),
         checks,
         data_windows: DATA_WINDOWS.into(),
@@ -1803,16 +2098,24 @@ mod tests {
     }
 
     fn base(products: &[&str]) -> Collected {
-        Collected { network: Some(network(products)), ..Collected::default() }
+        Collected {
+            network: Some(network(products)),
+            ..Collected::default()
+        }
     }
 
     fn find<'a>(report: &'a Report, id: &str) -> &'a CheckResult {
-        report.checks.iter().find(|c| c.id == id).expect("check exists")
+        report
+            .checks
+            .iter()
+            .find(|c| c.id == id)
+            .expect("check exists")
     }
 
     /// A switch the network has, as the device list names it.
     fn switch(serial: &str) -> crate::api::Device {
-        serde_json::from_value(json!({ "serial": serial, "model": "MS120-8", "networkId": "N_1" })).expect("a device")
+        serde_json::from_value(json!({ "serial": serial, "model": "MS120-8", "networkId": "N_1" }))
+            .expect("a device")
     }
 
     // What could not be read was written down as the run went, "for the
@@ -1855,7 +2158,11 @@ mod tests {
         c.devices.truncate(1);
         let whole = run(&c, &profile("smb"));
         let said = &find(&whole, "sw-ports").eval;
-        assert!(!format!("{} {}", said.summary, said.observations.join(" ")).contains(" of "), "{}", said.summary);
+        assert!(
+            !format!("{} {}", said.summary, said.observations.join(" ")).contains(" of "),
+            "{}",
+            said.summary
+        );
     }
 
     // The loss and latency rows are the whole organisation's. The uplink and
@@ -1864,12 +2171,21 @@ mod tests {
     #[test]
     fn another_networks_loss_is_not_this_networks() {
         let mut c = base(&["appliance"]);
-        c.uplink_statuses = Some(vec![json!({ "networkId": "N_1", "uplinks": [{ "interface": "wan1", "status": "active" }] })]);
+        c.uplink_statuses = Some(vec![
+            json!({ "networkId": "N_1", "uplinks": [{ "interface": "wan1", "status": "active" }] }),
+        ]);
         c.loss_and_latency = Some(json!([
             { "networkId": "N_2", "serial": "Q-0009", "ip": "192.0.2.9", "lossPercent": 40.0, "latencyMs": 10.0 }
         ]));
         let other = uplinks(&c, &profile("smb"));
-        assert!(!other.findings.iter().any(|f| f.code == Code::UplinkDegraded), "{:?}", other.findings);
+        assert!(
+            !other
+                .findings
+                .iter()
+                .any(|f| f.code == Code::UplinkDegraded),
+            "{:?}",
+            other.findings
+        );
 
         // This network's own, in the shape the Dashboard documents: the
         // figures in a list over time, judged on their average.
@@ -1881,7 +2197,11 @@ mod tests {
             ]
         }]));
         let mine = uplinks(&c, &profile("smb"));
-        assert!(mine.findings.iter().any(|f| f.code == Code::UplinkDegraded), "{:?}", mine.findings);
+        assert!(
+            mine.findings.iter().any(|f| f.code == Code::UplinkDegraded),
+            "{:?}",
+            mine.findings
+        );
     }
 
     /// The document's shape, which is what a reader compares against
@@ -1892,14 +2212,28 @@ mod tests {
         let report = run(&base(&["appliance", "wireless", "switch"]), &profile("smb"));
         assert_eq!(report.checks.len(), 26, "the list has twenty-six items");
 
-        let of = |section: Section| report.checks.iter().filter(|c| c.section == section).count();
+        let of = |section: Section| {
+            report
+                .checks
+                .iter()
+                .filter(|c| c.section == section)
+                .count()
+        };
         assert_eq!(of(Section::Firewall), 9);
         assert_eq!(of(Section::Wireless), 7);
         assert_eq!(of(Section::Switching), 10);
 
         for check in &report.checks {
-            assert!(!check.navigation.is_empty(), "{} has nowhere to look", check.id);
-            assert!(!check.checklist.is_empty(), "{} says nothing about what it covers", check.id);
+            assert!(
+                !check.navigation.is_empty(),
+                "{} has nowhere to look",
+                check.id
+            );
+            assert!(
+                !check.checklist.is_empty(),
+                "{} says nothing about what it covers",
+                check.id
+            );
             assert!(!check.title.is_empty());
         }
 
@@ -1939,7 +2273,10 @@ mod tests {
             }
         }
         for banned in ["Corelens", "corelens"] {
-            assert!(!text.contains(banned), "the report names the tool: {banned}");
+            assert!(
+                !text.contains(banned),
+                "the report names the tool: {banned}"
+            );
         }
     }
 
@@ -1954,9 +2291,15 @@ mod tests {
         // action for a regulated one — and **both** get the steps. An advisory
         // is a real finding graded as not urgent, not a finding withheld.
         for (id, expected) in [("smb", Status::Advisory), ("regulated", Status::Attention)] {
-            let e = find(&run(&c, &profile(id)), "mx-firewall-rules").eval.clone();
+            let e = find(&run(&c, &profile(id)), "mx-firewall-rules")
+                .eval
+                .clone();
             assert_eq!(e.status, expected, "under {id}");
-            assert!(e.steps.len() >= 3, "one line is a verdict, not a plan: {:?}", e.steps);
+            assert!(
+                e.steps.len() >= 3,
+                "one line is a verdict, not a plan: {:?}",
+                e.steps
+            );
             // Each step is an instruction, not a heading.
             for step in &e.steps {
                 assert!(step.len() > 20, "too short to act on: {step:?}");
@@ -1985,7 +2328,11 @@ mod tests {
         let c = base(&["appliance"]);
         let report = run(&c, &profile("regulated"));
         let cf = find(&report, "mx-content-filtering");
-        assert_eq!(cf.eval.status, Status::Manual, "unread must not be a pass or a finding");
+        assert_eq!(
+            cf.eval.status,
+            Status::Manual,
+            "unread must not be a pass or a finding"
+        );
         assert!(cf.eval.findings.is_empty());
         assert_eq!(cf.eval.status.label(), "Not reported");
     }
@@ -2003,15 +2350,28 @@ mod tests {
     fn an_offline_switch_is_found_and_named() {
         let mut c = base(&["switch"]);
         c.devices = vec![
-            serde_json::from_value(json!({"serial": "Q1", "model": "MS120-8", "name": "Closet A"})).unwrap(),
-            serde_json::from_value(json!({"serial": "Q2", "model": "MS120-8", "name": "Closet B"})).unwrap(),
+            serde_json::from_value(json!({"serial": "Q1", "model": "MS120-8", "name": "Closet A"}))
+                .unwrap(),
+            serde_json::from_value(json!({"serial": "Q2", "model": "MS120-8", "name": "Closet B"}))
+                .unwrap(),
         ];
-        c.statuses = vec![json!({"serial": "Q1", "status": "online"}), json!({"serial": "Q2", "status": "offline"})];
+        c.statuses = vec![
+            json!({"serial": "Q1", "status": "online"}),
+            json!({"serial": "Q2", "status": "offline"}),
+        ];
 
         let report = run(&c, &profile("smb"));
         let status = find(&report, "mx-device-status");
-        assert_eq!(status.eval.status, Status::Attention, "a device down is an action everywhere");
-        assert!(status.eval.findings.iter().any(|f| f.code == Code::DeviceSwitchOffline));
+        assert_eq!(
+            status.eval.status,
+            Status::Attention,
+            "a device down is an action everywhere"
+        );
+        assert!(status
+            .eval
+            .findings
+            .iter()
+            .any(|f| f.code == Code::DeviceSwitchOffline));
         // And it says which one, rather than a count.
         let rows = &status.eval.details[0].rows;
         assert_eq!(rows.len(), 1);
@@ -2028,12 +2388,26 @@ mod tests {
         let shop = run(&c, &profile("smb"));
         let clinic = run(&c, &profile("healthcare"));
 
-        let (a, b) = (find(&shop, "mx-threat-protection"), find(&clinic, "mx-threat-protection"));
-        assert_eq!(a.eval.summary, b.eval.summary, "the observation must not move");
+        let (a, b) = (
+            find(&shop, "mx-threat-protection"),
+            find(&clinic, "mx-threat-protection"),
+        );
+        assert_eq!(
+            a.eval.summary, b.eval.summary,
+            "the observation must not move"
+        );
         assert_eq!(a.eval.status, Status::Advisory);
         assert_eq!(b.eval.status, Status::Attention);
-        assert!(a.eval.findings.iter().any(|f| f.code == Code::IdsNotPrevention && f.severity == Severity::Advisory));
-        assert!(b.eval.findings.iter().any(|f| f.code == Code::IdsNotPrevention && f.severity == Severity::Action));
+        assert!(a
+            .eval
+            .findings
+            .iter()
+            .any(|f| f.code == Code::IdsNotPrevention && f.severity == Severity::Advisory));
+        assert!(b
+            .eval
+            .findings
+            .iter()
+            .any(|f| f.code == Code::IdsNotPrevention && f.severity == Severity::Action));
     }
 
     #[test]
@@ -2058,9 +2432,15 @@ mod tests {
         c.l3_firewall_rules = Some(json!({"rules": [
             {"policy": "deny", "srcCidr": "any", "destCidr": "any", "protocol": "any", "comment": "default"}
         ]}));
-        let fw = find(&run(&c, &profile("regulated")), "mx-firewall-rules").eval.clone();
+        let fw = find(&run(&c, &profile("regulated")), "mx-firewall-rules")
+            .eval
+            .clone();
         assert_eq!(fw.status, Status::Pass);
-        assert!(fw.summary.contains("none allowing any to any"), "{}", fw.summary);
+        assert!(
+            fw.summary.contains("none allowing any to any"),
+            "{}",
+            fw.summary
+        );
     }
 
     #[test]
@@ -2074,8 +2454,18 @@ mod tests {
         }));
         let report = run(&c, &profile("smb"));
         let a = find(&report, "mx-events-alerts");
-        assert!(a.eval.findings.iter().any(|f| f.code == Code::AlertsNoRecipients));
-        assert!(!a.eval.findings.iter().any(|f| f.code == Code::AlertsMissing), "alerts are enabled");
+        assert!(a
+            .eval
+            .findings
+            .iter()
+            .any(|f| f.code == Code::AlertsNoRecipients));
+        assert!(
+            !a.eval
+                .findings
+                .iter()
+                .any(|f| f.code == Code::AlertsMissing),
+            "alerts are enabled"
+        );
         assert!(!a.eval.steps.is_empty(), "it should say what to do");
     }
 
@@ -2089,7 +2479,9 @@ mod tests {
             "currentVersion": {"shortName": "MS 15.21"},
             "availableVersions": [{"shortName": "MS 15.21", "releaseType": "stable"}]
         }}}));
-        let up_to_date = find(&run(&c, &profile("smb")), "mx-firmware-licensing").eval.clone();
+        let up_to_date = find(&run(&c, &profile("smb")), "mx-firmware-licensing")
+            .eval
+            .clone();
         assert_eq!(up_to_date.status, Status::Pass, "{}", up_to_date.summary);
 
         c.firmware = Some(json!({"products": {"switch": {
@@ -2100,8 +2492,13 @@ mod tests {
                 {"shortName": "MS 17.0", "releaseType": "beta"}
             ]
         }}}));
-        let behind = find(&run(&c, &profile("smb")), "mx-firmware-licensing").eval.clone();
-        assert!(behind.findings.iter().any(|f| f.code == Code::FirmwareUpdateAvailable));
+        let behind = find(&run(&c, &profile("smb")), "mx-firmware-licensing")
+            .eval
+            .clone();
+        assert!(behind
+            .findings
+            .iter()
+            .any(|f| f.code == Code::FirmwareUpdateAvailable));
         // The beta does not count.
         assert_eq!(behind.details[0].rows[0][2], "1");
     }
@@ -2112,15 +2509,22 @@ mod tests {
         c.security_events = Some(vec![
             json!({"ts": "2026-09-20T10:00:00Z", "eventType": "IDS Alert", "blocked": true, "message": "stopped"}),
         ]);
-        let ok = find(&run(&c, &profile("regulated")), "mx-security-center").eval.clone();
+        let ok = find(&run(&c, &profile("regulated")), "mx-security-center")
+            .eval
+            .clone();
         assert_eq!(ok.status, Status::Pass, "{}", ok.summary);
 
         c.security_events = Some(vec![
             json!({"ts": "2026-09-20T10:00:00Z", "eventType": "IDS Alert", "blocked": true, "message": "stopped"}),
             json!({"ts": "2026-09-21T11:00:00Z", "eventType": "IDS Alert", "blocked": false, "message": "allowed", "clientName": "laptop"}),
         ]);
-        let bad = find(&run(&c, &profile("smb")), "mx-security-center").eval.clone();
-        assert!(bad.findings.iter().any(|f| f.code == Code::ThreatsUnblocked));
+        let bad = find(&run(&c, &profile("smb")), "mx-security-center")
+            .eval
+            .clone();
+        assert!(bad
+            .findings
+            .iter()
+            .any(|f| f.code == Code::ThreatsUnblocked));
         assert!(bad.summary.contains("1 event of 2"), "{}", bad.summary);
     }
 
@@ -2128,13 +2532,28 @@ mod tests {
     fn wireless_failures_are_judged_against_the_profile_not_a_fixed_number() {
         // 12% failures: fine for a small business, not for a clinic.
         let mut c = base(&["wireless"]);
-        c.connection_stats = Some(json!({"assoc": 6, "auth": 3, "dhcp": 2, "dns": 1, "success": 88}));
+        c.connection_stats =
+            Some(json!({"assoc": 6, "auth": 3, "dhcp": 2, "dns": 1, "success": 88}));
 
         let shop = find(&run(&c, &profile("smb")), "wifi-health").eval.clone();
-        let clinic = find(&run(&c, &profile("healthcare")), "wifi-health").eval.clone();
-        assert_eq!(shop.status, Status::Pass, "12% is under the SMB bar of 15%: {}", shop.summary);
-        assert_eq!(clinic.status, Status::Attention, "12% is over the healthcare bar of 7%");
-        assert!(clinic.findings.iter().any(|f| f.code == Code::WifiConnFailures));
+        let clinic = find(&run(&c, &profile("healthcare")), "wifi-health")
+            .eval
+            .clone();
+        assert_eq!(
+            shop.status,
+            Status::Pass,
+            "12% is under the SMB bar of 15%: {}",
+            shop.summary
+        );
+        assert_eq!(
+            clinic.status,
+            Status::Attention,
+            "12% is over the healthcare bar of 7%"
+        );
+        assert!(clinic
+            .findings
+            .iter()
+            .any(|f| f.code == Code::WifiConnFailures));
     }
 
     #[test]
@@ -2151,16 +2570,31 @@ mod tests {
             "alerts": [{"type": "gatewayDown", "enabled": true}]
         }));
         c.has_backup = Some(true);
-        assert_eq!(find(&run(&c, &profile("regulated")), "sw-alerts-backup").eval.status, Status::Pass);
+        assert_eq!(
+            find(&run(&c, &profile("regulated")), "sw-alerts-backup")
+                .eval
+                .status,
+            Status::Pass
+        );
 
         c.has_backup = Some(false);
-        let missing = find(&run(&c, &profile("regulated")), "sw-alerts-backup").eval.clone();
-        assert!(missing.findings.iter().any(|f| f.code == Code::BackupMissing));
+        let missing = find(&run(&c, &profile("regulated")), "sw-alerts-backup")
+            .eval
+            .clone();
+        assert!(missing
+            .findings
+            .iter()
+            .any(|f| f.code == Code::BackupMissing));
         assert!(!missing.steps.is_empty());
 
         // And when nobody looked, it says so rather than guessing either way.
         c.has_backup = None;
-        assert_eq!(find(&run(&c, &profile("smb")), "sw-alerts-backup").eval.status, Status::Manual);
+        assert_eq!(
+            find(&run(&c, &profile("smb")), "sw-alerts-backup")
+                .eval
+                .status,
+            Status::Manual
+        );
     }
 
     #[test]
@@ -2168,12 +2602,30 @@ mod tests {
         // 2026-09-23, so the arithmetic can be checked against a fixed today.
         let today = days_from_civil(2026, 9, 23);
         assert_eq!(days_until("Nov 8, 2026 UTC", today), Some(46));
-        assert_eq!(days_until("Sep 23, 2026 UTC", today), Some(0), "today is zero days away");
-        assert_eq!(days_until("Aug 1, 2026", today), Some(-53), "an expired licence is negative");
+        assert_eq!(
+            days_until("Sep 23, 2026 UTC", today),
+            Some(0),
+            "today is zero days away"
+        );
+        assert_eq!(
+            days_until("Aug 1, 2026", today),
+            Some(-53),
+            "an expired licence is negative"
+        );
         // A leap day is a real date and must not be rejected.
-        assert_eq!(days_until("Feb 29, 2028 UTC", today), Some(days_from_civil(2028, 2, 29) - today));
+        assert_eq!(
+            days_until("Feb 29, 2028 UTC", today),
+            Some(days_from_civil(2028, 2, 29) - today)
+        );
         // And anything it cannot read is None, never a guess.
-        for bad in ["", "soon", "Nov 2026", "Xyz 8, 2026", "Nov 99, 2026", "Nov 8, 99"] {
+        for bad in [
+            "",
+            "soon",
+            "Nov 2026",
+            "Xyz 8, 2026",
+            "Nov 99, 2026",
+            "Nov 8, 99",
+        ] {
             assert_eq!(days_until(bad, today), None, "{bad:?} should not parse");
         }
     }
@@ -2197,7 +2649,9 @@ mod tests {
                 m += 1;
             }
             d += target - days_from_civil(y, m, 1);
-            const NAMES: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            const NAMES: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
             format!("{} {d}, {y} UTC", NAMES[(m - 1) as usize])
         };
 
@@ -2211,9 +2665,18 @@ mod tests {
         // 40 days out: past the SMB's 30-day bar, inside the regulated 90.
         c.licenses = Some(json!({"status": "OK", "expirationDate": expires(40)}));
 
-        let smb = find(&run(&c, &profile("smb")), "mx-firmware-licensing").eval.clone();
-        let reg = find(&run(&c, &profile("regulated")), "mx-firmware-licensing").eval.clone();
-        assert_eq!(smb.status, Status::Pass, "40 days is fine at 30: {}", smb.summary);
+        let smb = find(&run(&c, &profile("smb")), "mx-firmware-licensing")
+            .eval
+            .clone();
+        let reg = find(&run(&c, &profile("regulated")), "mx-firmware-licensing")
+            .eval
+            .clone();
+        assert_eq!(
+            smb.status,
+            Status::Pass,
+            "40 days is fine at 30: {}",
+            smb.summary
+        );
         assert!(
             reg.findings.iter().any(|f| f.code == Code::LicenceExpiring),
             "40 days should warn at 90: {}",
@@ -2225,8 +2688,13 @@ mod tests {
     fn a_licence_status_that_is_not_ok_is_a_finding_on_its_own() {
         let mut c = base(&["appliance"]);
         c.licenses = Some(json!({"status": "License Problem"}));
-        let e = find(&run(&c, &profile("smb")), "mx-firmware-licensing").eval.clone();
-        assert!(e.findings.iter().any(|f| f.code == Code::LicenceStatusNotOk));
+        let e = find(&run(&c, &profile("smb")), "mx-firmware-licensing")
+            .eval
+            .clone();
+        assert!(e
+            .findings
+            .iter()
+            .any(|f| f.code == Code::LicenceStatusNotOk));
         assert!(e.summary.contains("License Problem"), "{}", e.summary);
     }
 
@@ -2254,9 +2722,22 @@ mod tests {
         )];
 
         let e = find(&run(&c, &profile("smb")), "sw-ports").eval.clone();
-        assert!(e.findings.iter().any(|f| f.code == Code::PoeDarkPort), "{}", e.summary);
-        let dark = e.details.iter().find(|d| d.label == "PoE ports drawing nothing").expect("the table");
-        assert_eq!(dark.rows.len(), 1, "only the PoE port with no draw: {:?}", dark.rows);
+        assert!(
+            e.findings.iter().any(|f| f.code == Code::PoeDarkPort),
+            "{}",
+            e.summary
+        );
+        let dark = e
+            .details
+            .iter()
+            .find(|d| d.label == "PoE ports drawing nothing")
+            .expect("the table");
+        assert_eq!(
+            dark.rows.len(),
+            1,
+            "only the PoE port with no draw: {:?}",
+            dark.rows
+        );
         assert_eq!(dark.rows[0][1], "1");
     }
 
@@ -2269,8 +2750,14 @@ mod tests {
             "Q1".into(),
             json!([{"portId": "1", "status": "Disconnected", "powerUsageInWh": 0.0}]),
         )];
-        let e = find(&run(&c, &profile("regulated")), "sw-ports").eval.clone();
-        assert!(!e.findings.iter().any(|f| f.code == Code::PoeDarkPort), "{}", e.summary);
+        let e = find(&run(&c, &profile("regulated")), "sw-ports")
+            .eval
+            .clone();
+        assert!(
+            !e.findings.iter().any(|f| f.code == Code::PoeDarkPort),
+            "{}",
+            e.summary
+        );
     }
 
     #[test]
@@ -2284,7 +2771,8 @@ mod tests {
             .iter()
             .filter(|c| {
                 let variant = format!("{c:?}");
-                !source.contains(&format!("Code::{variant})")) && !source.contains(&format!("Code::{variant},"))
+                !source.contains(&format!("Code::{variant})"))
+                    && !source.contains(&format!("Code::{variant},"))
             })
             .map(|c| c.as_str())
             .collect();
@@ -2295,10 +2783,20 @@ mod tests {
     fn a_stack_member_that_is_down_is_named() {
         let mut c = base(&["switch"]);
         c.stacks = Some(json!([{"name": "Core stack", "serials": ["Q1", "Q2"]}]));
-        c.statuses = vec![json!({"serial": "Q1", "status": "online"}), json!({"serial": "Q2", "status": "offline"})];
+        c.statuses = vec![
+            json!({"serial": "Q1", "status": "online"}),
+            json!({"serial": "Q2", "status": "offline"}),
+        ];
         let s = find(&run(&c, &profile("smb")), "sw-detail").eval.clone();
-        assert!(s.findings.iter().any(|f| f.code == Code::SwitchStackMemberDown));
-        assert_eq!(s.details[0].rows.len(), 2, "both members are shown, not just the broken one");
+        assert!(s
+            .findings
+            .iter()
+            .any(|f| f.code == Code::SwitchStackMemberDown));
+        assert_eq!(
+            s.details[0].rows.len(),
+            2,
+            "both members are shown, not just the broken one"
+        );
     }
 
     #[test]

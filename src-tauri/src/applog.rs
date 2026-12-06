@@ -88,7 +88,9 @@ pub fn recent_lines() -> Vec<String> {
     for _ in 0..100 {
         match recent().try_lock() {
             Ok(r) => return r.iter().cloned().collect(),
-            Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner().iter().cloned().collect(),
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                return p.into_inner().iter().cloned().collect()
+            }
             Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
         }
     }
@@ -98,7 +100,10 @@ pub fn recent_lines() -> Vec<String> {
 static VERBOSE_UNTIL: AtomicI64 = AtomicI64::new(0);
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Starts writing under `dir/logs`, and catches panics from here on.
@@ -108,7 +113,15 @@ pub fn init(data_dir: &Path) {
     if let Ok(mut s) = sink().lock() {
         let path = dir.join(FILE_NAME);
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        *s = Some(Sink { file: OpenOptions::new().create(true).append(true).open(&path).ok(), dir, size });
+        *s = Some(Sink {
+            file: OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok(),
+            dir,
+            size,
+        });
     }
     crate::crashreport::set_data_dir(data_dir);
     install_panic_hook();
@@ -116,7 +129,10 @@ pub fn init(data_dir: &Path) {
 
 /// Where the log is written, once [`init`] has run.
 pub fn dir() -> Option<PathBuf> {
-    sink().lock().ok().and_then(|s| s.as_ref().map(|s| s.dir.clone()))
+    sink()
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().map(|s| s.dir.clone()))
 }
 
 /// A secret this process now holds, so that no line can carry it.
@@ -139,7 +155,8 @@ pub fn set_verbose_until(until_ms: i64) {
 
 /// Whether a per-call line would be written now.
 pub fn verbose() -> bool {
-    std::env::var("CORELENS_MCP_DEBUG").as_deref() == Ok("1") || VERBOSE_UNTIL.load(Ordering::Relaxed) > now_ms()
+    std::env::var("CORELENS_MCP_DEBUG").as_deref() == Ok("1")
+        || VERBOSE_UNTIL.load(Ordering::Relaxed) > now_ms()
 }
 
 /// `text` with every remembered secret and every secret shape removed.
@@ -157,7 +174,12 @@ pub fn write(level: Level, area: &str, message: &str) {
     if level == Level::Verbose && !verbose() {
         return;
     }
-    let line = format!("{} {} [{area}] {}\n", crate::mcp::audit_time(now_ms()), level.tag(), scrub(message).replace('\n', " "));
+    let line = format!(
+        "{} {} [{area}] {}\n",
+        crate::mcp::audit_time(now_ms()),
+        level.tag(),
+        scrub(message).replace('\n', " ")
+    );
     if let Ok(mut r) = recent().lock() {
         if r.len() == crate::crashreport::LOG_LINES {
             r.pop_front();
@@ -168,7 +190,11 @@ pub fn write(level: Level, area: &str, message: &str) {
     let Some(s) = guard.as_mut() else { return };
     if s.size + line.len() as u64 > FILE_LIMIT {
         rotate(&s.dir);
-        s.file = OpenOptions::new().create(true).append(true).open(s.dir.join(FILE_NAME)).ok();
+        s.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(s.dir.join(FILE_NAME))
+            .ok();
         s.size = 0;
     }
     if let Some(f) = s.file.as_mut() {
@@ -180,7 +206,13 @@ pub fn write(level: Level, area: &str, message: &str) {
 
 /// `corelens.log` becomes `.1`, `.1` becomes `.2` … and the last is dropped.
 fn rotate(dir: &Path) {
-    let name = |i: usize| if i == 0 { dir.join(FILE_NAME) } else { dir.join(format!("{FILE_NAME}.{i}")) };
+    let name = |i: usize| {
+        if i == 0 {
+            dir.join(FILE_NAME)
+        } else {
+            dir.join(format!("{FILE_NAME}.{i}"))
+        }
+    };
     let _ = std::fs::remove_file(name(FILES_KEPT - 1));
     for i in (0..FILES_KEPT - 1).rev() {
         let _ = std::fs::rename(name(i), name(i + 1));
@@ -235,7 +267,10 @@ const CLIENT_READ_BYTES: usize = 64 * 1024;
 /// or control character survives, so the page cannot forge a line of its
 /// own; the message is scrubbed of secrets, then of what quotes data
 /// (quoted text, addresses), then cut short.
-pub fn client_error(limiter: &crate::ratelimit::RateLimiter, e: &ClientError) -> Result<(), String> {
+pub fn client_error(
+    limiter: &crate::ratelimit::RateLimiter,
+    e: &ClientError,
+) -> Result<(), String> {
     limiter.allow(crate::ratelimit::Job::ClientError)?;
     warn("client", &client_line(e));
     Ok(())
@@ -243,15 +278,31 @@ pub fn client_error(limiter: &crate::ratelimit::RateLimiter, e: &ClientError) ->
 
 fn client_line(e: &ClientError) -> String {
     let place = cut(&one_line(&mask_data(&scrub(head(&e.place, 1024)))), 80);
-    let kind: String = e.kind.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-')).take(40).collect();
-    let kind = if kind.is_empty() { "Error".to_string() } else { kind };
+    let kind: String = e
+        .kind
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '-'))
+        .take(40)
+        .collect();
+    let kind = if kind.is_empty() {
+        "Error".to_string()
+    } else {
+        kind
+    };
     let message = if e.message.len() > CLIENT_READ_BYTES {
         "(a message too long to keep)".to_string()
     } else {
-        cut(&one_line(&mask_data(&scrub(&e.message))), CLIENT_MESSAGE_CHARS)
+        cut(
+            &one_line(&mask_data(&scrub(&e.message))),
+            CLIENT_MESSAGE_CHARS,
+        )
     };
     let frames = frames(head(&e.stack, CLIENT_READ_BYTES));
-    let mut line = if message.is_empty() { format!("{place}: {kind}") } else { format!("{place}: {kind}: {message}") };
+    let mut line = if message.is_empty() {
+        format!("{place}: {kind}")
+    } else {
+        format!("{place}: {kind}: {message}")
+    };
     if !frames.is_empty() {
         line.push_str(" | at ");
         line.push_str(&frames.join(" < "));
@@ -311,9 +362,19 @@ fn mask_data(text: &str) -> String {
     let out = back.replace_all(&out, "`…`");
     let code_name = |s: &str| {
         let mut chars = s.chars();
-        s.len() <= 60 && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$') && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        s.len() <= 60
+            && chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
     };
-    let out = single.replace_all(&out, |c: &regex::Captures| if code_name(&c[2]) { format!("{}'{}'", &c[1], &c[2]) } else { format!("{}'…'", &c[1]) });
+    let out = single.replace_all(&out, |c: &regex::Captures| {
+        if code_name(&c[2]) {
+            format!("{}'{}'", &c[1], &c[2])
+        } else {
+            format!("{}'…'", &c[1])
+        }
+    });
     let out = mac.replace_all(&out, "<address>");
     let out = v4.replace_all(&out, "<address>");
     // IPv6: a run of hex digits, dots and colons with two colons or more.
@@ -354,7 +415,13 @@ fn frames(stack: &str) -> Vec<String> {
             };
             let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
             let keep = parts.len().saturating_sub(2);
-            let file: String = parts[keep..].join("/").chars().filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '/' | '@')).collect();
+            let file: String = parts[keep..]
+                .join("/")
+                .chars()
+                .filter(|ch| {
+                    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-' | '/' | '@')
+                })
+                .collect();
             (!file.is_empty()).then(|| format!("{file}:{}", &c[2]))
         })
         .take(CLIENT_FRAMES)
@@ -372,7 +439,10 @@ fn install_panic_hook() {
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a panic with no message".into());
             let current = std::thread::current();
-            let thread = current.name().map(str::to_string).unwrap_or_else(|| format!("{:?}", current.id()));
+            let thread = current
+                .name()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{:?}", current.id()));
             let panic = crate::crashreport::Panic {
                 thread: &thread,
                 file: info.location().map(|l| l.file()),
@@ -384,8 +454,16 @@ fn install_panic_hook() {
             let clean = crate::crashreport::said(&message);
             eprintln!("corelens-desktop-ai panicked at {at}: {clean}");
             let report = crate::crashreport::on_panic(&panic);
-            let named = report.as_ref().and_then(|p| p.file_name()).map(|n| format!("; crash report {}", n.to_string_lossy())).unwrap_or_default();
-            write(Level::Warn, "panic", &format!("at {at} on thread {thread}: {clean}{named}"));
+            let named = report
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| format!("; crash report {}", n.to_string_lossy()))
+                .unwrap_or_default();
+            write(
+                Level::Warn,
+                "panic",
+                &format!("at {at} on thread {thread}: {clean}{named}"),
+            );
             crate::crashreport::tell_the_person(&thread, report.as_deref());
         }));
     });
@@ -393,11 +471,17 @@ fn install_panic_hook() {
 
 /// Every log file there is, newest first, and their total size.
 pub fn files() -> (Vec<PathBuf>, u64) {
-    let Some(dir) = dir() else { return (Vec::new(), 0) };
+    let Some(dir) = dir() else {
+        return (Vec::new(), 0);
+    };
     let mut out = Vec::new();
     let mut total = 0;
     for i in 0..FILES_KEPT {
-        let p = if i == 0 { dir.join(FILE_NAME) } else { dir.join(format!("{FILE_NAME}.{i}")) };
+        let p = if i == 0 {
+            dir.join(FILE_NAME)
+        } else {
+            dir.join(format!("{FILE_NAME}.{i}"))
+        };
         if let Ok(m) = std::fs::metadata(&p) {
             total += m.len();
             out.push(p);
@@ -421,8 +505,20 @@ pub struct LogInfo {
 pub fn app_log_info() -> LogInfo {
     let (files, total_bytes) = files();
     LogInfo {
-        folder: dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
-        files: files.iter().map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))).collect(),
+        folder: dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        files: files
+            .iter()
+            .map(|p| {
+                (
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                )
+            })
+            .collect(),
         total_bytes,
         limit_bytes: FILE_LIMIT * FILES_KEPT as u64,
         verbose_until_ms: VERBOSE_UNTIL.load(Ordering::Relaxed),
@@ -432,14 +528,29 @@ pub fn app_log_info() -> LogInfo {
 /// *Verbose AI logging*, on for 24 hours from now or off. Remembered so
 /// a restart inside the 24 hours keeps it, and ends by itself after.
 #[tauri::command(async)]
-pub fn app_log_verbose(state: tauri::State<'_, crate::commands::AppState>, on: bool) -> Result<LogInfo, String> {
+pub fn app_log_verbose(
+    state: tauri::State<'_, crate::commands::AppState>,
+    on: bool,
+) -> Result<LogInfo, String> {
     let until = if on { now_ms() + VERBOSE_FOR_MS } else { 0 };
     {
         let conn = state.db.lock().map_err(crate::vault_commands::db_err)?;
-        crate::db::set_setting(&conn, VERBOSE_SETTING, if on { Some(until.to_string()) } else { None }.as_deref()).map_err(crate::vault_commands::db_err)?;
+        crate::db::set_setting(
+            &conn,
+            VERBOSE_SETTING,
+            if on { Some(until.to_string()) } else { None }.as_deref(),
+        )
+        .map_err(crate::vault_commands::db_err)?;
     }
     set_verbose_until(until);
-    info("log", if on { "verbose AI logging turned on for 24 hours" } else { "verbose AI logging turned off" });
+    info(
+        "log",
+        if on {
+            "verbose AI logging turned on for 24 hours"
+        } else {
+            "verbose AI logging turned off"
+        },
+    );
     Ok(app_log_info())
 }
 
@@ -454,7 +565,15 @@ pub(crate) mod tests {
     pub(crate) fn into(dir: &Path) {
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        *sink().lock().unwrap() = Some(Sink { file: OpenOptions::new().create(true).append(true).open(logs.join(FILE_NAME)).ok(), dir: logs, size: 0 });
+        *sink().lock().unwrap() = Some(Sink {
+            file: OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs.join(FILE_NAME))
+                .ok(),
+            dir: logs,
+            size: 0,
+        });
     }
 
     /// The page's lines among everything written. The log is the whole
@@ -482,14 +601,28 @@ pub(crate) mod tests {
         warn("test", "key sk-ant-api03-FIXTUREfixtureFIXTUREfixture and sk-proj-FIXTUREfixtureFIXTUREfixture1234 in an error");
         warn("test", "a hash $9$fixturefixturefixture in a config line");
         let all = everything_written(tmp.path());
-        for s in ["fixture-remembered-secret-777", "sk-ant-api03-FIXTURE", "sk-proj-FIXTURE", "$9$fixture"] {
+        for s in [
+            "fixture-remembered-secret-777",
+            "sk-ant-api03-FIXTURE",
+            "sk-proj-FIXTURE",
+            "$9$fixture",
+        ] {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
-        assert_eq!(all.lines().filter(|l| l.contains(" [test] ")).count(), 3, "{all}");
+        assert_eq!(
+            all.lines().filter(|l| l.contains(" [test] ")).count(),
+            3,
+            "{all}"
+        );
     }
 
     fn client(place: &str, kind: &str, message: &str, stack: &str) -> ClientError {
-        ClientError { place: place.into(), kind: kind.into(), message: message.into(), stack: stack.into() }
+        ClientError {
+            place: place.into(),
+            kind: kind.into(),
+            message: message.into(),
+            stack: stack.into(),
+        }
     }
 
     const STACK: &str = "TypeError: Cannot read properties of null (reading 'host')\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx?t=1700000000000:81:31)\n    at renderWithHooks (http://localhost:1420/node_modules/.vite/deps/chunk-FIXTURE.js?v=abc123:11548:26)\n    at <anonymous>\nrender@tauri://localhost/assets/index-FIXTURE.js:2:4711\n    at file:///home/someone/build/app/main.js:9:1";
@@ -500,12 +633,36 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         into(tmp.path());
         let limiter = crate::ratelimit::RateLimiter::default();
-        client_error(&limiter, &client("The tools", "TypeError", "Cannot read properties of null (reading 'host')", STACK)).unwrap();
+        client_error(
+            &limiter,
+            &client(
+                "The tools",
+                "TypeError",
+                "Cannot read properties of null (reading 'host')",
+                STACK,
+            ),
+        )
+        .unwrap();
         // A message that tries to start a line of its own.
-        client_error(&limiter, &client("window\nINFO [db] forged", "Error", "boom\nINFO forged\r\nWARN [panic] forged\u{2028}INFO forged\u{1b}[2K", "")).unwrap();
+        client_error(
+            &limiter,
+            &client(
+                "window\nINFO [db] forged",
+                "Error",
+                "boom\nINFO forged\r\nWARN [panic] forged\u{2028}INFO forged\u{1b}[2K",
+                "",
+            ),
+        )
+        .unwrap();
         // A long message is cut, a long stack keeps twenty frames.
-        let deep: String = (0..60).map(|i| format!("    at f{i} (http://localhost:1420/src/lib/deep.ts:{i}:1)\n")).collect();
-        client_error(&limiter, &client("promise", "RangeError", &"x".repeat(5000), &deep)).unwrap();
+        let deep: String = (0..60)
+            .map(|i| format!("    at f{i} (http://localhost:1420/src/lib/deep.ts:{i}:1)\n"))
+            .collect();
+        client_error(
+            &limiter,
+            &client("promise", "RangeError", &"x".repeat(5000), &deep),
+        )
+        .unwrap();
         let all = everything_written(tmp.path());
         let lines = client_lines(&all);
         assert_eq!(lines.len(), 3, "{all}");
@@ -515,12 +672,31 @@ pub(crate) mod tests {
             "{}",
             lines[0]
         );
-        assert!(!all.contains("/home/") && !all.contains("localhost") && !all.contains("t=1700000000000"), "{all}");
+        assert!(
+            !all.contains("/home/")
+                && !all.contains("localhost")
+                && !all.contains("t=1700000000000"),
+            "{all}"
+        );
         assert!(lines[1].contains("[client] window INFO [db] forged: Error: boom INFO forged WARN [panic] forged INFO forged"), "{}", lines[1]);
-        assert!(!all.contains('\u{1b}') && !all.contains('\u{2028}') && !all.contains('\r'), "{all:?}");
-        let message = lines[2].split("RangeError: ").nth(1).unwrap().split(" | at ").next().unwrap();
+        assert!(
+            !all.contains('\u{1b}') && !all.contains('\u{2028}') && !all.contains('\r'),
+            "{all:?}"
+        );
+        let message = lines[2]
+            .split("RangeError: ")
+            .nth(1)
+            .unwrap()
+            .split(" | at ")
+            .next()
+            .unwrap();
         assert_eq!(message.chars().count(), CLIENT_MESSAGE_CHARS, "{message}");
-        assert_eq!(lines[2].matches("deep.ts:").count(), CLIENT_FRAMES, "{}", lines[2]);
+        assert_eq!(
+            lines[2].matches("deep.ts:").count(),
+            CLIENT_FRAMES,
+            "{}",
+            lines[2]
+        );
     }
 
     /// The two canaries: every secret shape the scrubber knows and a secret
@@ -534,17 +710,50 @@ pub(crate) mod tests {
         let limiter = crate::ratelimit::RateLimiter::default();
         remember_secret("fixture-page-secret-4242");
         let secrets = "fixture-page-secret-4242 sk-ant-api03-FIXTUREfixtureFIXTUREfixture sk-proj-FIXTUREfixtureFIXTUREfixture1234 $9$fixturefixturefixture -----BEGIN RSA PRIVATE KEY-----\nMIIfixturefixturefixture\n-----END RSA PRIVATE KEY-----";
-        client_error(&limiter, &client(secrets, "Error", secrets, &format!("Error: {secrets}\n    at x (http://localhost:1420/src/a.ts:1:1)"))).unwrap();
+        client_error(
+            &limiter,
+            &client(
+                secrets,
+                "Error",
+                secrets,
+                &format!("Error: {secrets}\n    at x (http://localhost:1420/src/a.ts:1:1)"),
+            ),
+        )
+        .unwrap();
         let reply = "CANARY-HOST-7 uptime is 3 weeks\nInternet 192.0.2.77 0 aabb.cc00.1122 ARPA Vlan10\n2001:db8::77 aa:bb:cc:00:11:22";
         client_error(&limiter, &client("The tools", "SyntaxError", &format!("Unexpected token 'C', \"{reply}\" is not valid JSON"), &format!("SyntaxError: \"{reply}\"\n    at CANARY-HOST-7 (192.0.2.77:22)\n    at parse (http://localhost:1420/src/lib/ipc.ts:40:9)"))).unwrap();
         client_error(&limiter, &client("promise", "Error", "No reply from 192.0.2.77, 2001:db8::77 or fe80::1 at aa-bb-cc-00-11-22; tried 'CANARY-HOST-7' and `CANARY-HOST-7`", "")).unwrap();
         let all = everything_written(tmp.path());
-        for s in ["fixture-page-secret-4242", "sk-ant-api03-FIXTURE", "sk-proj-FIXTURE", "$9$fixture", "MIIfixture", "CANARY", "192.0.2.77", "2001:db8", "fe80", "aabb.cc00", "aa:bb:cc", "aa-bb-cc", "uptime"] {
+        for s in [
+            "fixture-page-secret-4242",
+            "sk-ant-api03-FIXTURE",
+            "sk-proj-FIXTURE",
+            "$9$fixture",
+            "MIIfixture",
+            "CANARY",
+            "192.0.2.77",
+            "2001:db8",
+            "fe80",
+            "aabb.cc00",
+            "aa:bb:cc",
+            "aa-bb-cc",
+            "uptime",
+        ] {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
         assert_eq!(client_lines(&all).len(), 3, "{all}");
-        assert!(all.contains("SyntaxError: Unexpected token 'C', \"…\" is not valid JSON | at lib/ipc.ts:40"), "{all}");
-        assert!(all.contains("No reply from <address>, <address> or <address> at <address>; tried '…' and `…`"), "{all}");
+        assert!(
+            all.contains(
+                "SyntaxError: Unexpected token 'C', \"…\" is not valid JSON | at lib/ipc.ts:40"
+            ),
+            "{all}"
+        );
+        assert!(
+            all.contains(
+                "No reply from <address>, <address> or <address> at <address>; tried '…' and `…`"
+            ),
+            "{all}"
+        );
     }
 
     proptest::proptest! {
@@ -565,7 +774,15 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         into(tmp.path());
         let limiter = crate::ratelimit::RateLimiter::default();
-        let refused = (0..1000).filter(|i| client_error(&limiter, &client("window", "Error", &format!("loop {i}"), STACK)).is_err()).count();
+        let refused = (0..1000)
+            .filter(|i| {
+                client_error(
+                    &limiter,
+                    &client("window", "Error", &format!("loop {i}"), STACK),
+                )
+                .is_err()
+            })
+            .count();
         let all = everything_written(tmp.path());
         // The log is the process's: another test running at the same moment
         // can write a line of its own here, so only the page's lines count.
@@ -588,7 +805,10 @@ pub(crate) mod tests {
         set_verbose_until(now_ms() - 1);
         verbose_with("ai", || "per call, expired".into());
         let all = everything_written(tmp.path());
-        assert!(!all.contains("off") && all.contains("per call, on") && !all.contains("expired"), "{all}");
+        assert!(
+            !all.contains("off") && all.contains("per call, on") && !all.contains("expired"),
+            "{all}"
+        );
         set_verbose_until(0);
     }
 
@@ -601,10 +821,21 @@ pub(crate) mod tests {
         for _ in 0..60 {
             info("bulk", &line);
         }
-        let names: Vec<String> = std::fs::read_dir(tmp.path().join("logs")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = std::fs::read_dir(tmp.path().join("logs"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names.len(), FILES_KEPT, "{names:?}");
-        for e in std::fs::read_dir(tmp.path().join("logs")).unwrap().flatten() {
-            assert!(e.metadata().unwrap().len() <= FILE_LIMIT, "{:?} is over the limit", e.path());
+        for e in std::fs::read_dir(tmp.path().join("logs"))
+            .unwrap()
+            .flatten()
+        {
+            assert!(
+                e.metadata().unwrap().len() <= FILE_LIMIT,
+                "{:?} is over the limit",
+                e.path()
+            );
         }
     }
 }

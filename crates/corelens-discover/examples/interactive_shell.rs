@@ -52,7 +52,10 @@ async fn main() {
     let host = std::env::var("CV_HOST").expect("set CV_HOST");
     let user = std::env::var("CV_USER").expect("set CV_USER");
     let pass = std::env::var("CV_PASS").expect("set CV_PASS");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
     let commands: Vec<String> = std::env::var("CV_CMDS")
         .unwrap_or_else(|_| "show version".into())
         .split(';')
@@ -88,12 +91,20 @@ async fn main() {
 
     // What the device draws before anything is typed: the banner and its
     // prompt. A shell that never says anything is a shell that did not start.
-    let banner = read_until_quiet(&mut shell, Duration::from_millis(1200), Duration::from_secs(15)).await;
+    let banner = read_until_quiet(
+        &mut shell,
+        Duration::from_millis(1200),
+        Duration::from_secs(15),
+    )
+    .await;
     transcript.extend_from_slice(&log.feed(&banner));
     if banner.is_empty() {
         println!("FAIL  the device drew nothing at all — no banner and no prompt");
     } else {
-        println!("ok    the device drew {} bytes before anything was typed", banner.len());
+        println!(
+            "ok    the device drew {} bytes before anything was typed",
+            banner.len()
+        );
         let text = String::from_utf8_lossy(&banner);
         let last = text.lines().last().unwrap_or("").trim().to_string();
         println!("      it is waiting at: {last:?}");
@@ -116,11 +127,20 @@ async fn main() {
         Ok(()) => println!("ok    keepalive sent"),
         Err(e) => println!("FAIL  keepalive: {e}"),
     }
-    let after_keepalive = read_until_quiet(&mut shell, Duration::from_millis(800), Duration::from_secs(4)).await;
+    let after_keepalive = read_until_quiet(
+        &mut shell,
+        Duration::from_millis(800),
+        Duration::from_secs(4),
+    )
+    .await;
     transcript.extend_from_slice(&log.feed(&after_keepalive));
     println!(
         "{}    a keepalive typed nothing into the session ({} bytes back)",
-        if after_keepalive.is_empty() { "ok  " } else { "note" },
+        if after_keepalive.is_empty() {
+            "ok  "
+        } else {
+            "note"
+        },
         after_keepalive.len()
     );
 
@@ -132,7 +152,12 @@ async fn main() {
             println!("FAIL  could not send: {e}");
             break;
         }
-        let mut reply = read_until_quiet(&mut shell, Duration::from_millis(1500), Duration::from_secs(45)).await;
+        let mut reply = read_until_quiet(
+            &mut shell,
+            Duration::from_millis(1500),
+            Duration::from_secs(45),
+        )
+        .await;
         // FortiOS pages long output with a question rather than a pager, and
         // the same is true of its FIPS banner. `Device` answers both for the
         // crawl; a shell is raw, so an interactive session answers them the
@@ -149,7 +174,12 @@ async fn main() {
             if shell.send(answer).await.is_err() {
                 break;
             }
-            let more = read_until_quiet(&mut shell, Duration::from_millis(1200), Duration::from_secs(45)).await;
+            let more = read_until_quiet(
+                &mut shell,
+                Duration::from_millis(1200),
+                Duration::from_secs(45),
+            )
+            .await;
             if more.is_empty() {
                 break;
             }
@@ -163,7 +193,10 @@ async fn main() {
         // keystrokes rather than as a command run for us.
         println!(
             "      the device echoed the command back: {}",
-            lines.first().map(|l| l.contains(command.as_str())).unwrap_or(false)
+            lines
+                .first()
+                .map(|l| l.contains(command.as_str()))
+                .unwrap_or(false)
         );
         for line in lines.iter().take(4) {
             println!("      | {}", line.trim_end());
@@ -189,14 +222,26 @@ async fn main() {
     transcript.extend_from_slice(&log.finish());
     let readable = String::from_utf8_lossy(&transcript).to_string();
     println!("== transcript");
-    println!("ok    {} bytes raw handled, {} bytes readable", transcript.len(), readable.len());
+    println!(
+        "ok    {} bytes raw handled, {} bytes readable",
+        transcript.len(),
+        readable.len()
+    );
     println!(
         "{}    no escape sequences survived into the log",
-        if readable.contains('\u{1b}') { "FAIL" } else { "ok  " }
+        if readable.contains('\u{1b}') {
+            "FAIL"
+        } else {
+            "ok  "
+        }
     );
     println!(
         "{}    no bare carriage returns survived either",
-        if readable.contains('\r') { "FAIL" } else { "ok  " }
+        if readable.contains('\r') {
+            "FAIL"
+        } else {
+            "ok  "
+        }
     );
     if let Ok(path) = std::env::var("CV_LOG") {
         match std::fs::write(&path, &readable) {
