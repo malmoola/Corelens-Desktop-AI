@@ -2,6 +2,21 @@
 
 Newest first.
 
+## 2.24.6 — 2026-12-06
+
+The Rust session engine can now be turned on from Settings.
+
+**Changed**
+- **Settings → Session engines always shows.** In 2.24.5 the page appeared
+  only when Corelens was started in a particular way, so there was nothing to
+  find. At its top is "Let me use the Rust session engine", off by default
+  and kept for this computer; it applies from the next collection, with no
+  restart.
+- **With it on,** each kind of device can be given the Python collector or
+  the Rust session engine, and the Collect panel offers "Compare the two
+  session engines on this run".
+- **With it off,** every kind of device uses the Python collector, as before.
+
 ## 2.24.5 — 2026-12-06
 
 A second way of talking to devices is built in, switched off: nothing

@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-desktop-ai"
-version = "2.24.5"
+version = "2.24.6"
 dependencies = [
  "arboard",
  "backtrace",
