@@ -1014,17 +1014,17 @@ pub async fn propose_step(host: &Host<'_>, project_id: &str, report_id: &str, se
     raw.result.map(|_| id)
 }
 
+/// The steps whose proposal has begun, by report: what a test reads to see
+/// which steps of a plan are still waiting for others to finish.
+#[cfg(test)]
+pub(crate) static PROPOSING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
 /// Proposes every ready step of a report side by side, each waiting for
 /// its own decision; `after` is told of each step once its proposal has
 /// ended. A save is proposed only once every change step before it on the
 /// same device has ended (decided, and if approved, carried out), so that
 /// what the save shows, and is held to, is the configuration those
 /// changes left.
-/// The steps whose proposal has begun, by report: what a test reads to see
-/// which steps of a plan are still waiting for others to finish.
-#[cfg(test)]
-pub(crate) static PROPOSING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
-
 pub(crate) async fn propose_plan(host: &Host<'_>, project_id: &str, report: &Report, after: &(dyn Fn(u32) + Send + Sync)) {
     let ready: Vec<&corelens_diagnose::model::PlanStep> = report.plan.iter().filter(|s| s.status == StepStatus::Ready).collect();
     let report_id = report.id.as_str();
