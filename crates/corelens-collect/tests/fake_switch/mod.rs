@@ -46,34 +46,63 @@ impl server::Handler for FakeSwitch {
         if password == "correct-horse-fixture" {
             Ok(SshAuth::Accept)
         } else {
-            Ok(SshAuth::Reject { proceed_with_methods: None, partial_success: false })
+            Ok(SshAuth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
         }
     }
 
-    async fn channel_open_session(&mut self, _channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
         reply.accept().await;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn pty_request(&mut self, channel: ChannelId, _term: &str, _cw: u32, _rh: u32, _pw: u32, _ph: u32, _modes: &[(russh::Pty, u32)], session: &mut Session) -> Result<(), Self::Error> {
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _cw: u32,
+        _rh: u32,
+        _pw: u32,
+        _ph: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         // paramiko waits for the request's answer; a real device sends one.
         session.channel_success(channel)?;
         Ok(())
     }
 
-    async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         session.data(channel, b"\r\nSW1#".to_vec())?;
         Ok(())
     }
 
-    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         let typed = String::from_utf8_lossy(data).to_string();
         // A console echoes what is typed as it is typed, and runs the line on return.
         session.data(channel, typed.replace('\n', "\r\n").into_bytes())?;
         self.pending.push_str(&typed);
-        let Some(nl) = self.pending.find(['\n', '\r']) else { return Ok(()) };
+        let Some(nl) = self.pending.find(['\n', '\r']) else {
+            return Ok(());
+        };
         let line: String = self.pending.drain(..=nl).collect();
         self.pending = self.pending.trim_start_matches(['\r', '\n']).to_string();
         let command = line.trim();
@@ -163,9 +192,18 @@ pub async fn start_old() -> (u16, Tap) {
 /// A fake switch offering `preferred`, and what it sees.
 pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
     let tap = Tap::default();
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).expect("host key");
-    let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(60)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], preferred, ..Default::default() });
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+        .expect("host key");
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(60)),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![key],
+        preferred,
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = tap.clone();
     tokio::spawn(async move {
@@ -173,10 +211,17 @@ pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
             let config = Arc::clone(&config);
             let seen = seen.clone();
             tokio::spawn(async move {
-                let _ = server::run_stream(config, stream, FakeSwitch { pending: String::new(), tap: seen.clone() }).await;
+                let _ = server::run_stream(
+                    config,
+                    stream,
+                    FakeSwitch {
+                        pending: String::new(),
+                        tap: seen.clone(),
+                    },
+                )
+                .await;
             });
         }
     });
     (port, tap)
 }
-

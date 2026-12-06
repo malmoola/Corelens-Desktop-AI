@@ -37,7 +37,9 @@ pub fn matches(pattern: &str, check: &str) -> bool {
 impl Specialists {
     /// The specialist that owns a check: the first whose pattern matches.
     pub fn owner(&self, check: &str) -> Option<&Specialist> {
-        self.specialists.iter().find(|s| s.checks.iter().any(|p| matches(p, check)))
+        self.specialists
+            .iter()
+            .find(|s| s.checks.iter().any(|p| matches(p, check)))
     }
 
     pub fn get(&self, id: &str) -> Option<&Specialist> {
@@ -52,7 +54,10 @@ impl Specialists {
                 return Err(format!("specialists.yaml: {} twice", s.id));
             }
             if s.checks.is_empty() || s.title.trim().is_empty() {
-                return Err(format!("specialists.yaml: {} needs a title and at least one check pattern", s.id));
+                return Err(format!(
+                    "specialists.yaml: {} needs a title and at least one check pattern",
+                    s.id
+                ));
             }
         }
         Ok(())
@@ -66,7 +71,10 @@ mod tests {
     #[test]
     fn a_pattern_matches_its_prefix_or_the_whole_id() {
         assert!(matches("fw.*", "fw.vpn_down") && matches("x.mtu_mismatch", "x.mtu_mismatch"));
-        assert!(!matches("x.mtu_mismatch", "x.mtu_mismatch_more") && !matches("l3.ospf_*", "l3.bgp_down"));
+        assert!(
+            !matches("x.mtu_mismatch", "x.mtu_mismatch_more")
+                && !matches("l3.ospf_*", "l3.bgp_down")
+        );
     }
 
     /// Every check of every playbook and every analysis has a specialist,
@@ -75,14 +83,39 @@ mod tests {
     #[test]
     fn every_check_has_a_specialist() {
         let lib = crate::Library::load().unwrap();
-        let mut ids: Vec<String> = lib.playbooks.iter().flat_map(|p| p.checks.iter().map(|c| c.id.clone())).collect();
+        let mut ids: Vec<String> = lib
+            .playbooks
+            .iter()
+            .flat_map(|p| p.checks.iter().map(|c| c.id.clone()))
+            .collect();
         ids.extend(lib.analyses.analyses.iter().map(|a| a.id.clone()));
         for id in &ids {
-            assert!(lib.specialists.owner(id).is_some(), "{id} has no specialist");
+            assert!(
+                lib.specialists.owner(id).is_some(),
+                "{id} has no specialist"
+            );
         }
-        assert_eq!(lib.specialists.owner("fw.vpn_down").map(|s| s.id.as_str()), Some("vpn"));
-        assert_eq!(lib.specialists.owner("fw.ha_unhealthy").map(|s| s.id.as_str()), Some("firewall"));
-        assert_eq!(lib.specialists.owner("x.mtu_mismatch").map(|s| s.id.as_str()), Some("switching"));
-        assert_eq!(lib.specialists.owner("l3.ospf_not_full").map(|s| s.id.as_str()), Some("routing"));
+        assert_eq!(
+            lib.specialists.owner("fw.vpn_down").map(|s| s.id.as_str()),
+            Some("vpn")
+        );
+        assert_eq!(
+            lib.specialists
+                .owner("fw.ha_unhealthy")
+                .map(|s| s.id.as_str()),
+            Some("firewall")
+        );
+        assert_eq!(
+            lib.specialists
+                .owner("x.mtu_mismatch")
+                .map(|s| s.id.as_str()),
+            Some("switching")
+        );
+        assert_eq!(
+            lib.specialists
+                .owner("l3.ospf_not_full")
+                .map(|s| s.id.as_str()),
+            Some("routing")
+        );
     }
 }

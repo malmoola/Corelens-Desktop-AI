@@ -104,13 +104,19 @@ impl Table {
             return String::new();
         };
         let (a, b) = self.spans[i];
-        slice(row, a, b, i + 1 == self.spans.len()).trim().to_string()
+        slice(row, a, b, i + 1 == self.spans.len())
+            .trim()
+            .to_string()
     }
 }
 
 fn slice(line: &str, a: usize, b: usize, to_end: bool) -> String {
     let chars: Vec<char> = line.chars().collect();
-    let end = if to_end { chars.len() } else { b.min(chars.len()) };
+    let end = if to_end {
+        chars.len()
+    } else {
+        b.min(chars.len())
+    };
     if a >= chars.len() {
         return String::new();
     }
@@ -188,7 +194,11 @@ pub fn parse_lldp_remote_devices(out: &str) -> Vec<Neighbor> {
                 &local,
                 // The readable port where there is one; `PortId` is often a
                 // MAC, which is no use as a label.
-                if port_descr.is_empty() { &port_id } else { &port_descr },
+                if port_descr.is_empty() {
+                    &port_id
+                } else {
+                    &port_descr
+                },
                 None,
                 &[],
                 Protocol::Lldp,
@@ -306,7 +316,10 @@ pub(crate) fn neighbour_from(
         version: None,
         class,
         discovered_by,
-        vendor: as_mac.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+        vendor: as_mac
+            .as_deref()
+            .and_then(crate::oui::vendor)
+            .map(str::to_string),
         chassis_id: as_mac,
     }
 }
@@ -316,7 +329,11 @@ pub(crate) fn neighbour_from(
 /// — a hostname with spaces would otherwise pass — so this is checked apart.
 fn spaced_mac(raw: &str) -> Option<String> {
     let parts: Vec<&str> = raw.split_whitespace().collect();
-    if parts.len() != 6 || !parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit())) {
+    if parts.len() != 6
+        || !parts
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    {
         return None;
     }
     Some(parts.concat().to_ascii_lowercase())
@@ -416,7 +433,12 @@ pub fn parse_trunks(out: &str) -> Vec<crate::etherchannel::PortChannel> {
             continue;
         }
         let kind = table.cell_nth(row, "Type", 1);
-        let protocol = if kind.eq_ignore_ascii_case("lacp") { "LACP" } else { "-" }.to_string();
+        let protocol = if kind.eq_ignore_ascii_case("lacp") {
+            "LACP"
+        } else {
+            "-"
+        }
+        .to_string();
         match bundles.iter_mut().find(|b| b.name == group) {
             Some(b) => b.members.push(port),
             None => bundles.push(crate::etherchannel::PortChannel {
@@ -450,7 +472,11 @@ pub fn parse_show_ip(out: &str) -> Vec<crate::interfaces::Interface> {
             // Nothing in this table says whether the VLAN is up; an address
             // the switch holds is one it answers on, which is what `up`
             // decides — whether the address is worth probing.
-            Some(crate::interfaces::Interface { name, address: Some(address), up: true })
+            Some(crate::interfaces::Interface {
+                name,
+                address: Some(address),
+                up: true,
+            })
         })
         .collect()
 }
@@ -503,7 +529,13 @@ pub fn parse_interfaces_brief(out: &str) -> Vec<crate::vlans::PortStatus> {
             let (speed, duplex) = match mode.find(|c: char| !c.is_ascii_digit()) {
                 Some(at) if at > 0 => {
                     let d = &mode[at..];
-                    let duplex = if d.starts_with("FD") { "full" } else if d.starts_with("HD") { "half" } else { "" };
+                    let duplex = if d.starts_with("FD") {
+                        "full"
+                    } else if d.starts_with("HD") {
+                        "half"
+                    } else {
+                        ""
+                    };
                     (mode[..at].to_string(), duplex.to_string())
                 }
                 _ => (mode.clone(), String::new()),
@@ -535,7 +567,9 @@ pub fn parse_stacking_detail(out: &str) -> Option<crate::stacking::StackInfo> {
     }
     let mut members: Vec<crate::stacking::StackMember> = Vec::new();
     for line in out.lines() {
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let key = key.trim().to_ascii_lowercase();
         let value = value.trim().to_string();
         let set = |v: &str| (!v.is_empty()).then(|| v.to_string());
@@ -551,7 +585,9 @@ pub fn parse_stacking_detail(out: &str) -> Option<crate::stacking::StackInfo> {
             });
             continue;
         }
-        let Some(m) = members.last_mut() else { continue };
+        let Some(m) = members.last_mut() else {
+            continue;
+        };
         match key.as_str() {
             "mac address" => m.mac = set(&value),
             "model" => m.model = set(&value),
@@ -586,7 +622,9 @@ pub fn parse_system(out: &str) -> System {
     }
     let mut found = System::default();
     for line in out.lines() {
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let value = value.trim();
         if value.is_empty() {
             continue;
@@ -685,14 +723,20 @@ mod tests {
         // these five cells contain spaces and one is empty, so the row would
         // come apart into a different number of pieces every time.
         let (table, rows) = Table::find(LLDP).expect("a table");
-        let phone = rows.iter().find(|r| r.contains("198.51.100.32")).expect("the row");
+        let phone = rows
+            .iter()
+            .find(|r| r.contains("198.51.100.32"))
+            .expect("the row");
         assert_eq!(table.cell(phone, "LocalPort"), "1/5");
         assert_eq!(table.cell(phone, "ChassisId"), "198.51.100.32");
         assert_eq!(table.cell(phone, "PortId"), "aa bb cc 00 11 33");
         assert_eq!(table.cell(phone, "PortDescr"), "WAN PORT");
         assert_eq!(table.cell(phone, "SysName"), "LAB-PHONE-A");
 
-        let bare = rows.iter().find(|r| r.contains("LAB-DESK-7")).expect("the row");
+        let bare = rows
+            .iter()
+            .find(|r| r.contains("LAB-DESK-7"))
+            .expect("the row");
         assert_eq!(table.cell(bare, "PortDescr"), "", "an empty cell is empty");
         assert_eq!(table.cell(bare, "SysName"), "");
     }
@@ -709,13 +753,19 @@ mod tests {
         assert_eq!(switch.chassis_id.as_deref(), Some("aabbcc001122"));
 
         // A row whose chassis is an address: that address is the point of it.
-        let phone = found.iter().find(|n| n.device_id == "LAB-PHONE-A").expect("the phone");
+        let phone = found
+            .iter()
+            .find(|n| n.device_id == "LAB-PHONE-A")
+            .expect("the phone");
         assert_eq!(phone.addresses.len(), 1);
         assert_eq!(phone.addresses[0].ip, "198.51.100.32");
         assert_eq!(phone.remote_interface.as_deref(), Some("WAN PORT"));
 
         // A row with no SysName falls back to what it did advertise.
-        let desk = found.iter().find(|n| n.device_id == "LAB-DESK-7").expect("the desk");
+        let desk = found
+            .iter()
+            .find(|n| n.device_id == "LAB-DESK-7")
+            .expect("the desk");
         assert_eq!(desk.local_interface.as_deref(), Some("1/9"));
         assert!(desk.addresses.is_empty());
     }
@@ -730,7 +780,11 @@ mod tests {
         assert_eq!(first.chassis_id.as_deref(), Some("aabbcc001122"));
         assert_eq!(first.local_interface.as_deref(), Some("1/3"));
         assert_eq!(first.class, DeviceClass::Switch, "S is a switch");
-        assert!(first.platform.as_deref().unwrap().starts_with("Example JX999A"));
+        assert!(first
+            .platform
+            .as_deref()
+            .unwrap()
+            .starts_with("Example JX999A"));
 
         let phone = &found[1];
         assert_eq!(phone.capabilities, vec!["Host", "Phone"]);
@@ -751,7 +805,10 @@ mod tests {
         let found = parse_mac_address_table(MACS);
         assert_eq!(found.len(), 3);
         assert_eq!(found[0].mac, "aabbcc001122");
-        assert_eq!(found[0].port, "Trk1", "a link aggregation, not a physical port");
+        assert_eq!(
+            found[0].port, "Trk1",
+            "a link aggregation, not a physical port"
+        );
         assert_eq!(found[0].vlan.as_deref(), Some("10"));
         assert_eq!(found[2].port, "2/21", "a port on the second stack member");
     }
@@ -805,7 +862,7 @@ mod tests {
         assert!(is_aruba_table(MACS));
         assert!(is_aruba_table(VLANS));
     }
-    // ---------------------------------------------------------------- 
+    // ----------------------------------------------------------------
     // Shapes from a production 2930M-48G-PoE+ stack, every value invented.
 
     const VERSION: &str = "\
@@ -896,8 +953,13 @@ Serial Number    : LAB0000002
     #[test]
     fn the_platform_is_recognised_though_it_never_says_aruba() {
         assert!(is_arubaos_switch(VERSION));
-        assert!(!is_arubaos_switch("Cisco IOS Software, C2960CX Software, Version 15.2(7)E"));
-        assert_eq!(crate::stacking::commands_for(VERSION), &["show stacking detail"]);
+        assert!(!is_arubaos_switch(
+            "Cisco IOS Software, C2960CX Software, Version 15.2(7)E"
+        ));
+        assert_eq!(
+            crate::stacking::commands_for(VERSION),
+            &["show stacking detail"]
+        );
     }
 
     #[test]
@@ -906,8 +968,15 @@ Serial Number    : LAB0000002
         let found = parse_trunks(TRUNKS);
         assert_eq!(found.len(), 2, "{found:#?}");
         let static_ = found.iter().find(|b| b.name == "Trk45").expect("Trk45");
-        assert_eq!(static_.members, vec!["1/45", "2/45"], "a member with no name still counts");
-        assert_eq!(static_.protocol, "-", "a static bundle reads as Cisco's `on`");
+        assert_eq!(
+            static_.members,
+            vec!["1/45", "2/45"],
+            "a member with no name still counts"
+        );
+        assert_eq!(
+            static_.protocol, "-",
+            "a static bundle reads as Cisco's `on`"
+        );
         let lacp = found.iter().find(|b| b.name == "Trk1").expect("Trk1");
         assert_eq!(lacp.protocol, "LACP");
         assert_eq!(lacp.members, vec!["1/48", "2/48"]);
@@ -916,10 +985,19 @@ Serial Number    : LAB0000002
     #[test]
     fn the_switch_s_own_addresses_come_from_show_ip() {
         let found = parse_show_ip(SHOW_IP);
-        let names: Vec<_> = found.iter().map(|i| (i.name.as_str(), i.address.as_deref())).collect();
+        let names: Vec<_> = found
+            .iter()
+            .map(|i| (i.name.as_str(), i.address.as_deref()))
+            .collect();
         // A VLAN with no address, and one still waiting on DHCP, are not
         // addresses to probe.
-        assert_eq!(names, vec![("LabUsers", Some("192.0.2.1")), ("LabData", Some("198.51.100.10"))]);
+        assert_eq!(
+            names,
+            vec![
+                ("LabUsers", Some("192.0.2.1")),
+                ("LabData", Some("198.51.100.10"))
+            ]
+        );
         assert_eq!(default_gateway(SHOW_IP).as_deref(), Some("192.0.2.254"));
         assert_eq!(default_gateway("  Default Gateway :   \n"), None);
     }
@@ -928,11 +1006,19 @@ Serial Number    : LAB0000002
     fn ports_are_read_in_the_words_the_rest_of_the_app_uses() {
         let found = parse_interfaces_brief(PORTS);
         assert_eq!(found.len(), 6);
-        let by = |p: &str| found.iter().find(|x| x.port == p).unwrap_or_else(|| panic!("{p} missing"));
+        let by = |p: &str| {
+            found
+                .iter()
+                .find(|x| x.port == p)
+                .unwrap_or_else(|| panic!("{p} missing"))
+        };
         assert_eq!(by("1/3").status, "connected");
         assert_eq!(by("1/1").status, "notconnect");
         assert_eq!(by("1/12").status, "disabled", "switched off beats down");
-        assert_eq!((by("1/10").speed.as_str(), by("1/10").duplex.as_str()), ("100", "full"));
+        assert_eq!(
+            (by("1/10").speed.as_str(), by("1/10").duplex.as_str()),
+            ("100", "full")
+        );
         // `1/45-Trk45` is port 1/45, in a bundle.
         assert_eq!(by("1/45").status, "notconnect");
         assert_eq!(by("2/48").status, "connected");
@@ -943,12 +1029,24 @@ Serial Number    : LAB0000002
     fn a_stack_is_its_members_with_their_serials() {
         let stack = parse_stacking_detail(STACK).expect("a stack");
         assert_eq!(stack.kind, crate::stacking::StackKind::ArubaStack);
-        assert!(!stack.unverified, "met real hardware — the only family that has");
-        assert!(stack.kind.draws_as_one_node(), "a backplane stack is one switch");
+        assert!(
+            !stack.unverified,
+            "met real hardware — the only family that has"
+        );
+        assert!(
+            stack.kind.draws_as_one_node(),
+            "a backplane stack is one switch"
+        );
         assert_eq!(stack.members.len(), 2);
         let (a, b) = (&stack.members[0], &stack.members[1]);
-        assert_eq!((a.id.as_str(), a.role.as_deref(), a.serial.as_deref()), ("1", Some("Commander"), Some("LAB0000001")));
-        assert_eq!((b.id.as_str(), b.role.as_deref(), b.serial.as_deref()), ("2", Some("Standby"), Some("LAB0000002")));
+        assert_eq!(
+            (a.id.as_str(), a.role.as_deref(), a.serial.as_deref()),
+            ("1", Some("Commander"), Some("LAB0000001"))
+        );
+        assert_eq!(
+            (b.id.as_str(), b.role.as_deref(), b.serial.as_deref()),
+            ("2", Some("Standby"), Some("LAB0000002"))
+        );
         assert_eq!(a.mac.as_deref(), Some("aabbcc-000000"));
         assert_eq!(a.priority.as_deref(), Some("255"));
         // And the dispatcher the crawl uses finds it too.
@@ -958,7 +1056,10 @@ Serial Number    : LAB0000002
     #[test]
     fn a_standalone_switch_or_another_platform_is_not_a_stack() {
         assert!(parse_stacking_detail(" Stacking is disabled.\n").is_none());
-        assert!(parse_stacking_detail("Member ID  Status   Serial No    Model\n0 (FPC 0)  Prsnt  AB12  ex2300\n").is_none());
+        assert!(parse_stacking_detail(
+            "Member ID  Status   Serial No    Model\n0 (FPC 0)  Prsnt  AB12  ex2300\n"
+        )
+        .is_none());
         assert!(parse_trunks(PORTS).is_empty());
         assert!(parse_show_ip(TRUNKS).is_empty());
         assert!(parse_interfaces_brief(SHOW_IP).is_empty());
@@ -1023,7 +1124,10 @@ Serial Number    : LAB0000002
     fn something_that_is_not_this_table_yields_nothing() {
         let cisco = "Cisco IOS Software, Version 15.2(7)E\nSystem Serial Number : FOC0000000A\n";
         let found = parse_system(cisco);
-        assert!(found.serials.is_empty() && found.name.is_none(), "{found:?}");
+        assert!(
+            found.serials.is_empty() && found.name.is_none(),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -1031,6 +1135,9 @@ Serial Number    : LAB0000002
         // `show version` has no model at all, so the stack's own table is
         // where it comes from — every member is the same box.
         let stack = parse_stacking_detail(STACK).expect("a stack");
-        assert_eq!(model_of(&stack).as_deref(), Some("Aruba JL322A 2930M-48G-PoE+ Switch"));
+        assert_eq!(
+            model_of(&stack).as_deref(),
+            Some("Aruba JL322A 2930M-48G-PoE+ Switch")
+        );
     }
 }

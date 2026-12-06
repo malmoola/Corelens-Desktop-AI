@@ -33,7 +33,11 @@ pub struct Reached {
 
 /// The serials in a serial field: one, or a stack's several.
 fn serials_in(text: Option<&str>) -> Vec<String> {
-    text.unwrap_or_default().split([',', ';', ' ', '\t']).map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()).collect()
+    text.unwrap_or_default()
+        .split([',', ';', ' ', '\t'])
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Both name a chassis and none is common to both. A side with no serial
@@ -47,11 +51,23 @@ impl Reached {
     /// the same name, and an address in common or nothing to tell the two
     /// apart. What this sighting adds, an address or a stack member's
     /// serial, is kept with the device it is of.
-    pub fn insert<'a>(&mut self, hostname: &str, serial: Option<&str>, addresses: impl IntoIterator<Item = &'a str>) -> bool {
+    pub fn insert<'a>(
+        &mut self,
+        hostname: &str,
+        serial: Option<&str>,
+        addresses: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
         let serials = serials_in(serial);
-        let addresses: HashSet<String> = addresses.into_iter().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).collect();
+        let addresses: HashSet<String> = addresses
+            .into_iter()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string)
+            .collect();
         let known = self.by_name.entry(hostname.to_string()).or_default();
-        let same = known.iter_mut().find(|k| k.addresses.iter().any(|a| addresses.contains(a)) || !disagree(&k.serials, &serials));
+        let same = known.iter_mut().find(|k| {
+            k.addresses.iter().any(|a| addresses.contains(a)) || !disagree(&k.serials, &serials)
+        });
         match same {
             Some(k) => {
                 k.addresses.extend(addresses);
@@ -74,10 +90,19 @@ impl Reached {
     /// addresses. A name alone is not enough: the neighbour may be another
     /// device of the same name, and only dialling it will say.
     pub fn already<'a>(&self, name: &str, addresses: impl IntoIterator<Item = &'a str>) -> bool {
-        let Some(known) = self.by_name.get(name) else { return false };
-        let addresses: Vec<&str> = addresses.into_iter().map(str::trim).filter(|a| !a.is_empty()).collect();
+        let Some(known) = self.by_name.get(name) else {
+            return false;
+        };
+        let addresses: Vec<&str> = addresses
+            .into_iter()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .collect();
         // With no address to go by, the name is all there is.
-        addresses.is_empty() || known.iter().any(|k| addresses.iter().any(|a| k.addresses.contains(*a)))
+        addresses.is_empty()
+            || known
+                .iter()
+                .any(|k| addresses.iter().any(|a| k.addresses.contains(*a)))
     }
 }
 
@@ -90,13 +115,21 @@ mod tests {
     #[test]
     fn one_device_at_two_addresses_is_one_device() {
         let mut r = Reached::default();
-        assert!(r.insert("CORE-SW1", Some("FAKE0000001"), ["192.0.2.1", "192.0.2.129"]));
+        assert!(r.insert(
+            "CORE-SW1",
+            Some("FAKE0000001"),
+            ["192.0.2.1", "192.0.2.129"]
+        ));
         // Again by its other address, which it listed among its own.
         assert!(!r.insert("CORE-SW1", Some("FAKE0000001"), ["192.0.2.129"]));
         // And by an address it never listed: the serial says it is the same.
         assert!(!r.insert("CORE-SW1", Some("FAKE0000001"), ["198.51.100.1"]));
         // A stack answers with every member's serial; one member's is enough.
-        assert!(!r.insert("CORE-SW1", Some("FAKE0000002, FAKE0000001"), ["198.51.100.9"]));
+        assert!(!r.insert(
+            "CORE-SW1",
+            Some("FAKE0000002, FAKE0000001"),
+            ["198.51.100.9"]
+        ));
         // With no serial read either time, the name is all there is: the same.
         assert!(r.insert("ACCESS-7", None, ["192.0.2.7"]));
         assert!(!r.insert("ACCESS-7", None, ["192.0.2.77"]));
@@ -109,7 +142,10 @@ mod tests {
     fn two_devices_of_one_name_are_two_devices() {
         let mut r = Reached::default();
         assert!(r.insert("Switch", Some("FAKE00000AA"), ["192.0.2.11"]));
-        assert!(r.insert("Switch", Some("FAKE00000BB"), ["192.0.2.12"]), "a different chassis of the same name was taken for the first");
+        assert!(
+            r.insert("Switch", Some("FAKE00000BB"), ["192.0.2.12"]),
+            "a different chassis of the same name was taken for the first"
+        );
         // Each again is each again.
         assert!(!r.insert("Switch", Some("FAKE00000BB"), ["192.0.2.12"]));
         assert!(!r.insert("Switch", Some("FAKE00000AA"), ["192.0.2.11"]));
@@ -126,8 +162,14 @@ mod tests {
         assert!(!r.already("Switch", ["192.0.2.11"]));
         r.insert("Switch", Some("FAKE00000AA"), ["192.0.2.11", "192.0.2.111"]);
         assert!(r.already("Switch", ["192.0.2.11"]));
-        assert!(r.already("Switch", ["192.0.2.111"]), "another address of the device reached");
-        assert!(!r.already("Switch", ["192.0.2.12"]), "another device of the same name was taken as reached");
+        assert!(
+            r.already("Switch", ["192.0.2.111"]),
+            "another address of the device reached"
+        );
+        assert!(
+            !r.already("Switch", ["192.0.2.12"]),
+            "another device of the same name was taken as reached"
+        );
         assert!(!r.already("Other", ["192.0.2.11"]));
         // Nothing to dial it on: the name is all there is.
         assert!(r.already("Switch", []));

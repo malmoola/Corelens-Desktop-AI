@@ -42,8 +42,13 @@ impl Dialect for ArubaOs {
     fn said(&self, command: &str, mode: &Mode) -> Option<Said> {
         let c = command.trim().to_ascii_lowercase();
         match (c.as_str(), mode) {
-            ("no paging", Mode::Privileged) => Some(Said::Setting { reply: String::new(), paging: Some(None) }),
-            ("configure terminal" | "configure t" | "conf t", Mode::Privileged) => Some(Said::Moves(Mode::Config(Vec::new()))),
+            ("no paging", Mode::Privileged) => Some(Said::Setting {
+                reply: String::new(),
+                paging: Some(None),
+            }),
+            ("configure terminal" | "configure t" | "conf t", Mode::Privileged) => {
+                Some(Said::Moves(Mode::Config(Vec::new())))
+            }
             ("exit" | "end", Mode::Config(_)) => Some(Said::Moves(Mode::Privileged)),
             ("disable", Mode::Privileged) => Some(Said::Moves(Mode::Exec)),
             ("exit" | "logout", Mode::Exec | Mode::Privileged) => Some(Said::Ends),

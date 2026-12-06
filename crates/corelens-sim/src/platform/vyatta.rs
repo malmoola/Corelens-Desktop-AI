@@ -39,17 +39,27 @@ pub fn prompt(host: &str, user: &str, configuring: bool) -> String {
 pub fn unknown(command: &str) -> String {
     let words: Vec<&str> = command.split_whitespace().collect();
     // `show` and `set` are known; the word after them is the one refused.
-    let at = usize::from(matches!(words.first(), Some(&"show" | &"set" | &"clear" | &"monitor")) && words.len() > 1);
+    let at = usize::from(
+        matches!(
+            words.first(),
+            Some(&"show" | &"set" | &"clear" | &"monitor")
+        ) && words.len() > 1,
+    );
     let before = words[..at].join(" ");
     let word = words.get(at).copied().unwrap_or_default();
-    let shown = if before.is_empty() { format!("[{word}]") } else { format!("{before} [{word}]") };
+    let shown = if before.is_empty() {
+        format!("[{word}]")
+    } else {
+        format!("{before} [{word}]")
+    };
     format!("\n  Invalid command: {shown}\n\n")
 }
 
 /// The words that set the terminal's length, for each shell.
 pub fn sets_paging(shell: Shell, words: &[&str]) -> Option<Option<usize>> {
     let n = match (shell, words) {
-        (Shell::Edgeos, ["terminal", "length", n]) | (Shell::Vyos, ["set", "terminal", "length", n]) => n,
+        (Shell::Edgeos, ["terminal", "length", n])
+        | (Shell::Vyos, ["set", "terminal", "length", n]) => n,
         _ => return None,
     };
     n.parse::<usize>().ok().map(|n| (n > 0).then_some(n))
@@ -81,16 +91,34 @@ mod tests {
 
     #[test]
     fn a_command_the_shell_does_not_know_names_the_word_it_refused() {
-        assert_eq!(unknown("show nosuch thing"), "\n  Invalid command: show [nosuch]\n\n");
-        assert_eq!(unknown("terminal length 0"), "\n  Invalid command: [terminal]\n\n");
+        assert_eq!(
+            unknown("show nosuch thing"),
+            "\n  Invalid command: show [nosuch]\n\n"
+        );
+        assert_eq!(
+            unknown("terminal length 0"),
+            "\n  Invalid command: [terminal]\n\n"
+        );
     }
 
     #[test]
     fn each_shell_turns_its_pager_off_with_its_own_words() {
-        assert_eq!(sets_paging(Shell::Edgeos, &["set", "terminal", "length", "0"]), None);
-        assert_eq!(sets_paging(Shell::Vyos, &["set", "terminal", "length", "0"]), Some(None));
+        assert_eq!(
+            sets_paging(Shell::Edgeos, &["set", "terminal", "length", "0"]),
+            None
+        );
+        assert_eq!(
+            sets_paging(Shell::Vyos, &["set", "terminal", "length", "0"]),
+            Some(None)
+        );
         assert_eq!(sets_paging(Shell::Vyos, &["terminal", "length", "0"]), None);
-        assert_eq!(sets_paging(Shell::Edgeos, &["terminal", "length", "0"]), Some(None));
-        assert_eq!(sets_paging(Shell::Edgeos, &["terminal", "length", "40"]), Some(Some(40)));
+        assert_eq!(
+            sets_paging(Shell::Edgeos, &["terminal", "length", "0"]),
+            Some(None)
+        );
+        assert_eq!(
+            sets_paging(Shell::Edgeos, &["terminal", "length", "40"]),
+            Some(Some(40))
+        );
     }
 }

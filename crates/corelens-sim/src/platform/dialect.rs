@@ -15,10 +15,17 @@ pub enum Said {
     /// A setting of the session itself, answered in place: what the
     /// device prints for it (often nothing) and, where it sets paging,
     /// what it sets (`Some(None)` off, `Some(Some(n))` every `n` lines).
-    Setting { reply: String, paging: Option<Option<usize>> },
+    Setting {
+        reply: String,
+        paging: Option<Option<usize>>,
+    },
     /// The command asks before it acts and the next line answers: `yes`
     /// is printed after a `y`, `no` after anything else.
-    Asks { question: String, yes: String, no: String },
+    Asks {
+        question: String,
+        yes: String,
+        no: String,
+    },
     /// The session moves to another mode and prints nothing.
     Moves(Mode),
     /// The session ends.

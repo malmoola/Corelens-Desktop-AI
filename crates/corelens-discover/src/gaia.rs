@@ -30,7 +30,8 @@ pub fn serials_of(asset: &str) -> Vec<String> {
         .lines()
         .filter_map(|l| {
             let (k, v) = l.trim().split_once(':')?;
-            (k.trim().eq_ignore_ascii_case("serial number") && !v.trim().is_empty()).then(|| v.trim().to_string())
+            (k.trim().eq_ignore_ascii_case("serial number") && !v.trim().is_empty())
+                .then(|| v.trim().to_string())
         })
         .collect()
 }
@@ -39,7 +40,8 @@ pub fn serials_of(asset: &str) -> Vec<String> {
 pub fn model_of(asset: &str) -> Option<String> {
     asset.lines().find_map(|l| {
         let (k, v) = l.trim().split_once(':')?;
-        (k.trim().eq_ignore_ascii_case("model") && !v.trim().is_empty()).then(|| v.trim().to_ascii_uppercase())
+        (k.trim().eq_ignore_ascii_case("model") && !v.trim().is_empty())
+            .then(|| v.trim().to_ascii_uppercase())
     })
 }
 
@@ -66,9 +68,14 @@ pub fn model_of(asset: &str) -> Option<String> {
 pub fn parse_interfaces_all(out: &str) -> Vec<Interface> {
     let mut found: Vec<Interface> = Vec::new();
     let mut current: Option<(String, bool, bool, Option<String>)> = None;
-    let flush = |current: &mut Option<(String, bool, bool, Option<String>)>, found: &mut Vec<Interface>| {
+    let flush = |current: &mut Option<(String, bool, bool, Option<String>)>,
+                 found: &mut Vec<Interface>| {
         if let Some((name, state, link, Some(address))) = current.take() {
-            found.push(Interface { name, address: Some(address), up: state && link });
+            found.push(Interface {
+                name,
+                address: Some(address),
+                up: state && link,
+            });
         }
     };
     for line in out.lines() {
@@ -78,7 +85,9 @@ pub fn parse_interfaces_all(out: &str) -> Vec<Interface> {
             current = Some((name.trim().to_string(), false, false, None));
             continue;
         }
-        let Some(cur) = current.as_mut() else { continue };
+        let Some(cur) = current.as_mut() else {
+            continue;
+        };
         if let Some(v) = t.strip_prefix("state ") {
             cur.1 = v.trim() == "on";
         } else if let Some(v) = t.strip_prefix("link-state ") {
@@ -107,28 +116,61 @@ mod tests {
 
     #[test]
     fn identity_comes_off_the_banner_and_the_asset_table() {
-        assert_eq!(crate::dialect::family_of(VERSION), crate::dialect::Family::Gaia);
+        assert_eq!(
+            crate::dialect::family_of(VERSION),
+            crate::dialect::Family::Gaia
+        );
         assert_eq!(model_of(ASSET).as_deref(), Some("CHECK POINT 5600"));
         assert_eq!(serials_of(ASSET), ["1234567890"]);
-        assert_eq!(crate::classify::classify(model_of(ASSET).as_deref(), &[], None), crate::types::DeviceClass::Firewall);
+        assert_eq!(
+            crate::classify::classify(model_of(ASSET).as_deref(), &[], None),
+            crate::types::DeviceClass::Firewall
+        );
         assert!(!verified_against_hardware());
     }
 
     #[test]
     fn interfaces_come_off_their_blocks_and_a_down_one_is_down() {
         let got = parse_interfaces_all(INTERFACES);
-        let rows: Vec<(&str, &str, bool)> = got.iter().map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up)).collect();
-        assert_eq!(rows, [("eth0", "203.0.113.2", true), ("eth1", "10.0.0.1", true), ("lo", "127.0.0.1", true)]);
+        let rows: Vec<(&str, &str, bool)> = got
+            .iter()
+            .map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("eth0", "203.0.113.2", true),
+                ("eth1", "10.0.0.1", true),
+                ("lo", "127.0.0.1", true)
+            ]
+        );
     }
 
     #[test]
     fn the_route_and_arp_tables_read_with_the_ordinary_readers() {
         let got = crate::routes::parse_routes(ROUTE);
-        let rows: Vec<(&str, &str, Vec<String>)> = got.iter().map(|r| (r.prefix.as_str(), r.protocol.as_str(), r.next_hops.clone())).collect();
-        assert!(rows.contains(&("0.0.0.0/0", "static", vec!["203.0.113.1".to_string()])), "{rows:?}");
-        assert!(rows.contains(&("10.0.0.0/24", "connected", vec![])), "{rows:?}");
-        assert_eq!(crate::defaultroute::parse_default_route(ROUTE).map(|a| a.to_string()).as_deref(), Some("203.0.113.1"));
+        let rows: Vec<(&str, &str, Vec<String>)> = got
+            .iter()
+            .map(|r| (r.prefix.as_str(), r.protocol.as_str(), r.next_hops.clone()))
+            .collect();
+        assert!(
+            rows.contains(&("0.0.0.0/0", "static", vec!["203.0.113.1".to_string()])),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("10.0.0.0/24", "connected", vec![])),
+            "{rows:?}"
+        );
+        assert_eq!(
+            crate::defaultroute::parse_default_route(ROUTE)
+                .map(|a| a.to_string())
+                .as_deref(),
+            Some("203.0.113.1")
+        );
         let arp = crate::arp::parse_arp_table(ARP);
-        assert_eq!(arp.get("005056aabbcc").map(String::as_str), Some("10.0.0.10"));
+        assert_eq!(
+            arp.get("005056aabbcc").map(String::as_str),
+            Some("10.0.0.10")
+        );
     }
 }

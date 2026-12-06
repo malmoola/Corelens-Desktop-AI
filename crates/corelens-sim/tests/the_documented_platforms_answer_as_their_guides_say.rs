@@ -12,11 +12,22 @@ use corelens_sim::{Console, Journal};
 
 /// A device of `platform` (its name in `network.yaml`).
 fn device(platform: &str, privileged: bool, replies: &[(&str, &str)]) -> Arc<Device> {
-    let spec: DeviceSpec = serde_yaml_ng::from_str(&format!("{{name: SW-1, address: 127.61.9.1, platform: {platform}, privileged: {privileged}}}")).unwrap();
+    let spec: DeviceSpec = serde_yaml_ng::from_str(&format!(
+        "{{name: SW-1, address: 127.61.9.1, platform: {platform}, privileged: {privileged}}}"
+    ))
+    .unwrap();
     Arc::new(Device {
         spec,
-        login: Login { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false },
-        replies: replies.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>(),
+        login: Login {
+            username: "sim".into(),
+            password: "not-a-real-password".into(),
+            enable: Some("not-a-real-enable".into()),
+            enable_asks_user: false,
+        },
+        replies: replies
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>(),
     })
 }
 
@@ -26,7 +37,12 @@ fn console(d: Arc<Device>) -> (Console, Journal) {
 }
 
 fn paging(platform: &str, lines: usize) -> Console {
-    let mut d = (*device(platform, true, &[("show-long", "line 1\nline 2\nline 3\nline 4\nline 5")])).clone();
+    let mut d = (*device(
+        platform,
+        true,
+        &[("show-long", "line 1\nline 2\nline 3\nline 4\nline 5")],
+    ))
+    .clone();
     d.spec.page_lines = Some(lines);
     console(Arc::new(d)).0
 }
@@ -43,13 +59,24 @@ fn aoscx_pages_with_its_help_line_and_no_page_stops_it() {
     let mut c = paging("aoscx", 2);
     assert_eq!(c.prompt(), "SW-1#");
     let first = said(&mut c, "show long\n");
-    assert!(first.ends_with("line 1\r\nline 2\r\n-- MORE --, next page: Space, next line: Enter, quit: Control-C"), "{first:?}");
+    assert!(
+        first.ends_with(
+            "line 1\r\nline 2\r\n-- MORE --, next page: Space, next line: Enter, quit: Control-C"
+        ),
+        "{first:?}"
+    );
     let next = said(&mut c, " ");
-    assert!(next.starts_with("\r\x1b[Kline 3\r\nline 4\r\n-- MORE --"), "{next:?}");
+    assert!(
+        next.starts_with("\r\x1b[Kline 3\r\nline 4\r\n-- MORE --"),
+        "{next:?}"
+    );
     said(&mut c, "q");
     assert!(said(&mut c, "no page\n").ends_with("SW-1#"));
     let whole = said(&mut c, "show long\n");
-    assert!(whole.contains("line 5") && whole.ends_with("SW-1#"), "{whole:?}");
+    assert!(
+        whole.contains("line 5") && whole.ends_with("SW-1#"),
+        "{whole:?}"
+    );
     assert!(said(&mut c, "show nothing\n").contains("Invalid input: nothing"));
 }
 
@@ -68,8 +95,14 @@ fn an_aoscx_operator_enables_with_the_password() {
 fn aoss_waits_on_any_key_before_its_first_prompt() {
     let (mut c, _) = console(device("aoss", true, &[("show-version", "WC.16.11.0021")]));
     let hello = String::from_utf8_lossy(&c.greeting()).into_owned();
-    assert!(hello.ends_with("\x1b[2KPress any key to continue"), "{hello:?}");
-    assert!(!hello.contains("SW-1#"), "no prompt before the key: {hello:?}");
+    assert!(
+        hello.ends_with("\x1b[2KPress any key to continue"),
+        "{hello:?}"
+    );
+    assert!(
+        !hello.contains("SW-1#"),
+        "no prompt before the key: {hello:?}"
+    );
     assert_eq!(said(&mut c, "\n"), "\r\nSW-1# ");
     assert!(said(&mut c, "show version\n").contains("WC.16.11.0021"));
 }
@@ -96,7 +129,9 @@ fn aoss_asks_before_it_logs_out_and_pages_until_no_page() {
     said(&mut c, "configure\n");
     said(&mut c, "hostname SW-2\n");
     said(&mut c, "end\n");
-    assert!(said(&mut c, "logout\n").ends_with("Do you want to save current configuration [y/n/^C]? "));
+    assert!(
+        said(&mut c, "logout\n").ends_with("Do you want to save current configuration [y/n/^C]? ")
+    );
     assert_eq!(said(&mut c, "n"), "n\r\nDo you want to log out [y/n]? ");
     said(&mut c, "y");
     assert!(c.is_closed());
@@ -105,7 +140,8 @@ fn aoss_asks_before_it_logs_out_and_pages_until_no_page() {
     c.greeting();
     said(&mut c, "\n");
     assert!(said(&mut c, "terminal length 0\n").contains("Invalid input: 0"));
-    assert!(said(&mut c, "show long\n").ends_with("-- MORE --, next page: Space, next line: Enter, quit: Control-C"));
+    assert!(said(&mut c, "show long\n")
+        .ends_with("-- MORE --, next page: Space, next line: Enter, quit: Control-C"));
     said(&mut c, "q");
     assert!(said(&mut c, "no page\n").ends_with("SW-1# "));
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1# "));
@@ -123,9 +159,18 @@ fn iosxr_names_its_route_processor_and_pages_as_ios_does() {
     let first = said(&mut c, "show long\n");
     assert!(first.ends_with("line 2\r\n --More-- "), "{first:?}");
     let next = said(&mut c, " ");
-    assert!(next.starts_with(&format!("{0}{1}{0}line 3", "\x08".repeat(10), " ".repeat(10))), "{next:?}");
+    assert!(
+        next.starts_with(&format!(
+            "{0}{1}{0}line 3",
+            "\x08".repeat(10),
+            " ".repeat(10)
+        )),
+        "{next:?}"
+    );
     said(&mut c, "q");
-    assert!(said(&mut c, "terminal length 513\n").contains("% Invalid input detected at '^' marker."));
+    assert!(
+        said(&mut c, "terminal length 513\n").contains("% Invalid input detected at '^' marker.")
+    );
     assert!(said(&mut c, "terminal length 0\n").ends_with("RP/0/RSP0/CPU0:SW-1#"));
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\nRP/0/RSP0/CPU0:SW-1#"));
     assert!(said(&mut c, "configure\n").ends_with("RP/0/RSP0/CPU0:SW-1(config)#"));
@@ -146,7 +191,10 @@ fn the_300_series_pages_until_datadump_and_knows_no_terminal_length() {
     let marker = "More: <space>,  Quit: q or CTRL+Z, One line: <return> ";
     assert!(said(&mut c, "show long\n").ends_with(&format!("line 2\r\n{marker}")));
     let next = said(&mut c, " ");
-    assert!(next.starts_with(&format!("\r{}\rline 3", " ".repeat(marker.len()))), "{next:?}");
+    assert!(
+        next.starts_with(&format!("\r{}\rline 3", " ".repeat(marker.len()))),
+        "{next:?}"
+    );
     said(&mut c, "q");
     said(&mut c, "terminal datadump\n");
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\nSW-1#"));
@@ -173,14 +221,23 @@ fn viptela_pages_until_paginate_false_and_refuses_with_a_caret() {
 /// `--More-- or (q)uit`.
 #[test]
 fn aireos_logs_in_in_the_shell_and_pages_until_paging_is_disabled() {
-    let (mut c, _) = console(device("cisco_wlc_aireos", true, &[("show-long", "line 1\nline 2\nline 3\nline 4\nline 5")]));
+    let (mut c, _) = console(device(
+        "cisco_wlc_aireos",
+        true,
+        &[("show-long", "line 1\nline 2\nline 3\nline 4\nline 5")],
+    ));
     let hello = String::from_utf8_lossy(&c.greeting()).into_owned();
     assert!(hello.ends_with("(Cisco Controller)\r\nUser: "), "{hello:?}");
     assert_eq!(said(&mut c, "sim\n"), "sim\r\nPassword:");
-    assert_eq!(said(&mut c, "wrong\n"), "\r\nUser: ", "a wrong password asks again");
+    assert_eq!(
+        said(&mut c, "wrong\n"),
+        "\r\nUser: ",
+        "a wrong password asks again"
+    );
     said(&mut c, "sim\n");
     assert_eq!(said(&mut c, "not-a-real-password\n"), "\r\n(SW-1) >");
-    assert!(said(&mut c, "show nothing\n").contains("Incorrect Usage. Use the '?' or <TAB> key to list commands."));
+    assert!(said(&mut c, "show nothing\n")
+        .contains("Incorrect Usage. Use the '?' or <TAB> key to list commands."));
     assert!(said(&mut c, "config paging disable\n").ends_with("(SW-1) >"));
     assert!(said(&mut c, "show long\n").ends_with("line 5\r\n(SW-1) >"));
     said(&mut c, "logout\n");

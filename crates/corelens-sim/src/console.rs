@@ -126,7 +126,11 @@ const BANNER_QUESTION: &str = "(Press 'a' to accept):";
 /// the others `ssh -l user host` and `ssh user@host`.
 fn hop_command(p: Platform, command: &str) -> Option<(String, String)> {
     let words: Vec<&str> = command.split_whitespace().collect();
-    let at = |t: &str| t.split_once('@').filter(|(u, h)| !u.is_empty() && !h.is_empty()).map(|(u, h)| (u.to_string(), h.to_string()));
+    let at = |t: &str| {
+        t.split_once('@')
+            .filter(|(u, h)| !u.is_empty() && !h.is_empty())
+            .map(|(u, h)| (u.to_string(), h.to_string()))
+    };
     match (p, words.as_slice()) {
         (Platform::Fortios, ["execute", "ssh", target]) => at(target),
         (Platform::Fortios, _) => None,
@@ -137,7 +141,10 @@ fn hop_command(p: Platform, command: &str) -> Option<(String, String)> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Text as a terminal carries it: CR LF line ends, ending on a line end
@@ -157,7 +164,9 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
     let pattern = pattern.trim().trim_matches('"');
     // Devices read the pattern as a regular expression (IOS's `^router `,
     // `a|b`); one that is not a valid expression is taken literally.
-    let re = regex::Regex::new(pattern).unwrap_or_else(|_| regex::Regex::new(&regex::escape(pattern)).expect("an escaped pattern is valid"));
+    let re = regex::Regex::new(pattern).unwrap_or_else(|_| {
+        regex::Regex::new(&regex::escape(pattern)).expect("an escaped pattern is valid")
+    });
     let hit = |l: &str| re.is_match(l);
     let lines = reply.lines();
     let kept: Vec<&str> = match verb {
@@ -189,12 +198,18 @@ fn filtered(reply: &str, filter: &str) -> Option<String> {
 
 impl Console {
     pub fn new(device: Arc<Device>, user: &str, journal: Journal) -> Console {
-        let mode = if device.spec.privileged { Mode::Privileged } else { Mode::Exec };
+        let mode = if device.spec.privileged {
+            Mode::Privileged
+        } else {
+            Mode::Exec
+        };
         // A platform that takes terminal options on the user name
         // (RouterOS) pages at the rows they set; a shell has no pager,
         // whatever length the device is given.
         let (user, rows) = device.spec.platform.login(user);
-        let page = rows.or(device.spec.page_lines).filter(|n| *n > 0 && device.spec.platform.has_pager());
+        let page = rows
+            .or(device.spec.page_lines)
+            .filter(|n| *n > 0 && device.spec.platform.has_pager());
         Console {
             device,
             user: user.to_string(),
@@ -285,9 +300,17 @@ impl Console {
     }
 
     pub fn prompt(&self) -> String {
-        let user = self.device.spec.prompt_user.clone().unwrap_or_else(|| self.user.clone());
-        let host = self.platform().in_context(&self.device.spec.name, self.context.as_deref());
-        self.platform().prompt_after(&host, &user, &self.mode, self.count)
+        let user = self
+            .device
+            .spec
+            .prompt_user
+            .clone()
+            .unwrap_or_else(|| self.user.clone());
+        let host = self
+            .platform()
+            .in_context(&self.device.spec.name, self.context.as_deref());
+        self.platform()
+            .prompt_after(&host, &user, &self.mode, self.count)
     }
 
     /// What the device prints when the shell opens: its banner, then the
@@ -297,7 +320,13 @@ impl Console {
         if let Some(greeting) = self.documented_greeting() {
             return greeting;
         }
-        let banner = self.device.spec.banner.as_deref().map(crlf).unwrap_or_default();
+        let banner = self
+            .device
+            .spec
+            .banner
+            .as_deref()
+            .map(crlf)
+            .unwrap_or_default();
         if self.device.spec.banner_accept {
             self.awaiting_banner = true;
             return format!("\r\n{banner}{BANNER_QUESTION}").into_bytes();
@@ -337,7 +366,13 @@ impl Console {
             if inner.is_closed() {
                 let address = inner.device.spec.address.clone();
                 self.hop = None;
-                out.extend(format!("\r\nConnection to {address} closed by foreign host.\r\n{}", self.prompt()).into_bytes());
+                out.extend(
+                    format!(
+                        "\r\nConnection to {address} closed by foreign host.\r\n{}",
+                        self.prompt()
+                    )
+                    .into_bytes(),
+                );
             }
             return out;
         }
@@ -408,18 +443,29 @@ impl Console {
         if self.awaiting_enable {
             self.awaiting_enable = false;
             // The password is not echoed.
-            let right = self.device.login.enable.as_deref().is_none_or(|e| e == line);
+            let right = self
+                .device
+                .login
+                .enable
+                .as_deref()
+                .is_none_or(|e| e == line);
             if right {
                 self.mode = Mode::Privileged;
                 return format!("\r\n{}", self.prompt()).into_bytes();
             }
-            let refusal = if self.platform() == Platform::CiscoAsa { "Invalid password" } else { "% Access denied" };
+            let refusal = if self.platform() == Platform::CiscoAsa {
+                "Invalid password"
+            } else {
+                "% Access denied"
+            };
             return format!("\r\n{refusal}\r\n\r\n{}", self.prompt()).into_bytes();
         }
         if let Some((device, user)) = self.hop_to.take() {
             // The password is not echoed, and is the far device's own login.
             if user == device.login.username && line == device.login.password {
-                let mut inner = Console::new(Arc::clone(&device), &user, Arc::clone(&self.journal)).with_effects(Arc::clone(&self.effects)).with_neighbours(Arc::clone(&self.neighbours));
+                let mut inner = Console::new(Arc::clone(&device), &user, Arc::clone(&self.journal))
+                    .with_effects(Arc::clone(&self.effects))
+                    .with_neighbours(Arc::clone(&self.neighbours));
                 if let Some(paged) = &self.paged {
                     inner = inner.with_paged(Arc::clone(paged));
                 }
@@ -463,7 +509,11 @@ impl Console {
             // A question waits on its own line, with no prompt after it.
             return format!("{echo}{}", body.replace('\n', "\r\n")).into_bytes();
         }
-        let whole = format!("{}{}", crlf(&body), self.platform().closing_prompt(self.prompt()));
+        let whole = format!(
+            "{}{}",
+            crlf(&body),
+            self.platform().closing_prompt(self.prompt())
+        );
         match self.page {
             Some(n) if !unpaged && whole.split("\r\n").count() > n + 1 => {
                 let mut lines: Vec<String> = whole.split("\r\n").map(str::to_string).collect();
@@ -473,7 +523,13 @@ impl Console {
                 self.shown = n;
                 self.screen_from = 1;
                 if let Some(Ok(mut p)) = self.paged.as_ref().map(|p| p.lock()) {
-                    p.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered: true, reply: None });
+                    p.push(Asked {
+                        device: self.device.spec.name.clone(),
+                        command: command.to_string(),
+                        at_ms: now_ms(),
+                        answered: true,
+                        reply: None,
+                    });
                 }
                 format!("{echo}{}\r\n{}", lines.join("\r\n"), self.marker()).into_bytes()
             }
@@ -483,7 +539,8 @@ impl Console {
 
     /// The pager's marker for the page on screen.
     fn marker(&self) -> String {
-        self.platform().more(self.screen_from, self.shown, self.total)
+        self.platform()
+            .more(self.screen_from, self.shown, self.total)
     }
 
     /// A key pressed at the pager's marker: the marker is wiped, then the
@@ -529,7 +586,10 @@ impl Console {
             (Platform::CiscoAsa, ["changeto", ..]) => return Some(p.unknown(command)),
             (Platform::Panos, ["set", "system", "setting", "target-vsys", name]) => {
                 let name = (*name != "none").then_some(*name);
-                (name, format!("Session target vsys changed to {}", name.unwrap_or("none")))
+                (
+                    name,
+                    format!("Session target vsys changed to {}", name.unwrap_or("none")),
+                )
             }
             _ => return None,
         };
@@ -556,7 +616,13 @@ impl Console {
     fn record(&self, command: &str, answered: bool) {
         if let Ok(mut j) = self.journal.lock() {
             let reply = self.served.lock().ok().and_then(|mut s| s.take());
-            j.push(Asked { device: self.device.spec.name.clone(), command: command.to_string(), at_ms: now_ms(), answered, reply });
+            j.push(Asked {
+                device: self.device.spec.name.clone(),
+                command: command.to_string(),
+                at_ms: now_ms(),
+                answered,
+                reply,
+            });
         }
     }
 
@@ -564,7 +630,12 @@ impl Console {
     /// takes: the far device's password is asked for next, or the client
     /// says why it cannot connect, in the words a Cisco client uses.
     fn start_hop(&mut self, command: &str, user: &str, address: &str) -> String {
-        let Some(device) = self.neighbours.iter().find(|d| d.spec.address == address || d.spec.name == address).cloned() else {
+        let Some(device) = self
+            .neighbours
+            .iter()
+            .find(|d| d.spec.address == address || d.spec.name == address)
+            .cloned()
+        else {
             self.record(command, false);
             return "% Connection timed out; remote host not responding".into();
         };
@@ -600,7 +671,10 @@ impl Console {
         }
         if p.escalates(command) {
             if self.mode == Mode::Exec {
-                if self.device.login.enable.is_some() && p.enable_asks_password() && self.device.login.enable_asks_user {
+                if self.device.login.enable.is_some()
+                    && p.enable_asks_password()
+                    && self.device.login.enable_asks_user
+                {
                     self.awaiting_enable_user = true;
                 } else if self.device.login.enable.is_some() && p.enable_asks_password() {
                     self.awaiting_enable = true;
@@ -610,7 +684,13 @@ impl Console {
             }
             return String::new();
         }
-        if self.device.spec.refuse.iter().any(|r| r.trim() == command.trim()) {
+        if self
+            .device
+            .spec
+            .refuse
+            .iter()
+            .any(|r| r.trim() == command.trim())
+        {
             self.record(command, false);
             return p.unknown(command);
         }
@@ -637,10 +717,19 @@ impl Console {
                     _ if c.starts_with("edit ") || c.starts_with("config ") => {
                         path.push(c.split_whitespace().nth(1).unwrap_or_default().to_string());
                     }
-                    _ if path.last().map(String::as_str) == Some("console") && c.starts_with("set output ") => {
-                        self.page = if c.ends_with("standard") { None } else { self.device.spec.page_lines.or(Some(p.page_length())) };
+                    _ if path.last().map(String::as_str) == Some("console")
+                        && c.starts_with("set output ") =>
+                    {
+                        self.page = if c.ends_with("standard") {
+                            None
+                        } else {
+                            self.device.spec.page_lines.or(Some(p.page_length()))
+                        };
                     }
-                    _ if !c.starts_with("set ") && !c.starts_with("unset ") && !c.starts_with("append ") => {
+                    _ if !c.starts_with("set ")
+                        && !c.starts_with("unset ")
+                        && !c.starts_with("append ") =>
+                    {
                         // Inside a VDOM or `config global`, reads are
                         // answered as at the top.
                         return self.reply(command);
@@ -676,11 +765,32 @@ impl Console {
             return String::new();
         }
         if p.enters_config(command) {
-            if p != Platform::Fortios && self.mode == Mode::Exec && matches!(p, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) {
+            if p != Platform::Fortios
+                && self.mode == Mode::Exec
+                && matches!(
+                    p,
+                    Platform::CiscoIos
+                        | Platform::CiscoNxos
+                        | Platform::CiscoAsa
+                        | Platform::AristaEos
+                )
+            {
                 return p.unknown(command);
             }
-            let first = if p == Platform::Fortios { command.split_whitespace().last().unwrap_or_default().to_string() } else { String::new() };
-            self.mode = Mode::Config(if first.is_empty() { Vec::new() } else { vec![first] });
+            let first = if p == Platform::Fortios {
+                command
+                    .split_whitespace()
+                    .last()
+                    .unwrap_or_default()
+                    .to_string()
+            } else {
+                String::new()
+            };
+            self.mode = Mode::Config(if first.is_empty() {
+                Vec::new()
+            } else {
+                vec![first]
+            });
             if p == Platform::Fortios {
                 self.configured.push(command.to_string());
             }
@@ -722,13 +832,22 @@ impl Console {
                         return Some(format!("%Error opening {file} (No such file or directory)"));
                     };
                     let now = self.lookup("show running-config");
-                    return Some(contextual_diff(copy.as_deref().unwrap_or(""), now.as_deref().unwrap_or("")));
+                    return Some(contextual_diff(
+                        copy.as_deref().unwrap_or(""),
+                        now.as_deref().unwrap_or(""),
+                    ));
                 }
             }
         }
-        if let Some(dest) = lower.strip_prefix("copy running-config ").or_else(|| lower.strip_prefix("copy system:running-config ")) {
+        if let Some(dest) = lower
+            .strip_prefix("copy running-config ")
+            .or_else(|| lower.strip_prefix("copy system:running-config "))
+        {
             let dest = &c[c.len() - dest.len()..];
-            let file = dest.strip_prefix("flash:").or_else(|| dest.strip_prefix("FLASH:")).filter(|f| !f.is_empty() && !f.contains(' '))?;
+            let file = dest
+                .strip_prefix("flash:")
+                .or_else(|| dest.strip_prefix("FLASH:"))
+                .filter(|f| !f.is_empty() && !f.contains(' '))?;
             self.record(command, true);
             self.awaiting = Some(Awaiting::CopyName(file.to_string()));
             return Some(format!("Destination filename [{file}]? "));
@@ -736,7 +855,13 @@ impl Console {
         if let Some(rest) = lower.strip_prefix("configure replace ") {
             let rest = &c[c.len() - rest.len()..];
             let force = rest.to_ascii_lowercase().ends_with(" force");
-            let file = if force { &rest[..rest.len() - " force".len()] } else { rest }.trim().to_string();
+            let file = if force {
+                &rest[..rest.len() - " force".len()]
+            } else {
+                rest
+            }
+            .trim()
+            .to_string();
             self.record(command, true);
             if !self.effects.has_copy(&device, &file) {
                 return Some(format!("%Error opening {file} (No such file or directory)"));
@@ -790,8 +915,14 @@ impl Console {
                     t => format!("flash:{t}"),
                 };
                 self.effects.copied(&device, &file);
-                let bytes = self.lookup("show running-config").map(|r| r.len()).unwrap_or(0);
-                format!("{bytes} bytes copied in 0.214 secs ({} bytes/sec)", bytes * 1000 / 214)
+                let bytes = self
+                    .lookup("show running-config")
+                    .map(|r| r.len())
+                    .unwrap_or(0);
+                format!(
+                    "{bytes} bytes copied in 0.214 secs ({} bytes/sec)",
+                    bytes * 1000 / 214
+                )
             }
             Awaiting::ReplaceConfirm(file) => {
                 if matches!(typed.to_ascii_lowercase().as_str(), "y" | "yes") {
@@ -821,7 +952,13 @@ impl Console {
     /// The reply to `command` (an alias answered as its command) with the
     /// effects in force laid over the recorded one.
     fn lookup(&self, command: &str) -> Option<String> {
-        let c = self.device.spec.aliases.get(command).map(String::as_str).unwrap_or(command);
+        let c = self
+            .device
+            .spec
+            .aliases
+            .get(command)
+            .map(String::as_str)
+            .unwrap_or(command);
         let key = slug(c);
         let served = |k: &str| {
             if let Ok(mut s) = self.served.lock() {
@@ -829,7 +966,11 @@ impl Console {
             }
         };
         // Inside a context its own reply first, then the device's.
-        if let Some((k, r)) = self.current_context().map(|ctx| in_context(ctx, &key)).and_then(|k| self.device.replies.get(&k).map(|r| (k, r))) {
+        if let Some((k, r)) = self
+            .current_context()
+            .map(|ctx| in_context(ctx, &key))
+            .and_then(|k| self.device.replies.get(&k).map(|r| (k, r)))
+        {
             served(&k);
             return Some(r.clone());
         }
@@ -846,7 +987,13 @@ impl Console {
 
     fn reply(&self, command: &str) -> String {
         let p = self.platform();
-        if self.device.spec.refuse.iter().any(|r| r.trim() == command.trim()) {
+        if self
+            .device
+            .spec
+            .refuse
+            .iter()
+            .any(|r| r.trim() == command.trim())
+        {
             self.record(command, false);
             return p.unknown(command);
         }
@@ -886,7 +1033,12 @@ fn contextual_diff(first: &str, second: &str) -> String {
         for raw in text.lines() {
             let line = raw.trim_end();
             let bare = line.trim();
-            if bare.is_empty() || bare == "!" || bare == "end" || bare.starts_with("Building configuration") || bare.starts_with("Current configuration") {
+            if bare.is_empty()
+                || bare == "!"
+                || bare == "end"
+                || bare.starts_with("Building configuration")
+                || bare.starts_with("Current configuration")
+            {
                 continue;
             }
             if line.starts_with(' ') && !block.is_empty() {
@@ -898,7 +1050,10 @@ fn contextual_diff(first: &str, second: &str) -> String {
         }
         out
     }
-    fn only_in(a: &[(String, Option<String>)], b: &[(String, Option<String>)]) -> Vec<(String, Option<String>)> {
+    fn only_in(
+        a: &[(String, Option<String>)],
+        b: &[(String, Option<String>)],
+    ) -> Vec<(String, Option<String>)> {
         let mut left: Vec<&(String, Option<String>)> = b.iter().collect();
         let mut out = Vec::new();
         for e in a {
@@ -967,14 +1122,22 @@ mod tests {
                 contexts: Vec::new(),
                 transport: Default::default(),
             },
-            login: Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false },
+            login: Login {
+                username: "u".into(),
+                password: "p".into(),
+                enable: Some("not-a-real-enable".into()),
+                enable_asks_user: false,
+            },
             replies,
         })
     }
 
     fn console(platform: Platform, privileged: bool) -> (Console, Journal) {
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
-        (Console::new(device(platform, privileged), "u", Arc::clone(&journal)), journal)
+        (
+            Console::new(device(platform, privileged), "u", Arc::clone(&journal)),
+            journal,
+        )
     }
 
     fn said(c: &mut Console, typed: &str) -> String {
@@ -987,16 +1150,28 @@ mod tests {
     fn a_paging_console_stops_at_more_and_a_space_shows_the_next_page() {
         let mut spec_dev = (*device(Platform::Fortios, true)).clone();
         spec_dev.spec.page_lines = Some(2);
-        spec_dev.replies.insert("get-system-interface".into(), "one\ntwo\nthree\nfour\nfive".into());
+        spec_dev.replies.insert(
+            "get-system-interface".into(),
+            "one\ntwo\nthree\nfour\nfive".into(),
+        );
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let mut c = Console::new(Arc::new(spec_dev), "u", journal);
         let first = said(&mut c, "get system interface\r");
         assert!(first.ends_with("one\r\ntwo\r\n--More-- "), "{first:?}");
-        assert!(!first.contains(&c.prompt()), "no prompt while paging: {first:?}");
+        assert!(
+            !first.contains(&c.prompt()),
+            "no prompt while paging: {first:?}"
+        );
         let second = said(&mut c, " ");
-        assert!(second.contains("three\r\nfour") && second.ends_with("--More-- "), "{second:?}");
+        assert!(
+            second.contains("three\r\nfour") && second.ends_with("--More-- "),
+            "{second:?}"
+        );
         let last = said(&mut c, " ");
-        assert!(last.contains("five") && last.ends_with(&c.prompt()), "{last:?}");
+        assert!(
+            last.contains("five") && last.ends_with(&c.prompt()),
+            "{last:?}"
+        );
         // A key at the prompt is typed again.
         assert_eq!(said(&mut c, "g"), "g");
     }
@@ -1004,7 +1179,10 @@ mod tests {
     #[test]
     fn a_recorded_reply_is_echoed_answered_and_followed_by_the_prompt() {
         let (mut c, journal) = console(Platform::CiscoIos, true);
-        assert_eq!(said(&mut c, "show version\n"), "show version\r\nFake OS 1.0\r\nuptime is 1 day\r\nSW#");
+        assert_eq!(
+            said(&mut c, "show version\n"),
+            "show version\r\nFake OS 1.0\r\nuptime is 1 day\r\nSW#"
+        );
         let j = journal.lock().unwrap();
         assert_eq!(j.len(), 1);
         assert!(j[0].answered && j[0].command == "show version" && j[0].device == "SW");
@@ -1032,25 +1210,43 @@ mod tests {
     fn a_filter_is_applied_to_the_recorded_reply() {
         let (mut c, _) = console(Platform::CiscoIos, true);
         let out = said(&mut c, "show running-config | include mtu\n");
-        assert!(out.contains(" mtu 9000") && !out.contains("hostname"), "{out:?}");
+        assert!(
+            out.contains(" mtu 9000") && !out.contains("hostname"),
+            "{out:?}"
+        );
         let out = said(&mut c, "show running-config | section Gi1/0/2\n");
         assert!(out.contains(" shutdown") && !out.contains("mtu"), "{out:?}");
-        assert!(said(&mut c, "show run\n").contains("hostname SW"), "an alias answers as its command");
+        assert!(
+            said(&mut c, "show run\n").contains("hostname SW"),
+            "an alias answers as its command"
+        );
     }
 
     #[test]
     fn a_filter_is_a_regular_expression_as_the_device_reads_it() {
         let (mut c, _) = console(Platform::CiscoIos, true);
-        let out = said(&mut c, "show running-config | include ^hostname|^interface\n");
-        assert!(out.contains("hostname SW") && out.contains("interface Gi1/0/1") && !out.contains(" mtu"), "{out:?}");
+        let out = said(
+            &mut c,
+            "show running-config | include ^hostname|^interface\n",
+        );
+        assert!(
+            out.contains("hostname SW")
+                && out.contains("interface Gi1/0/1")
+                && !out.contains(" mtu"),
+            "{out:?}"
+        );
         let out = said(&mut c, "show running-config | exclude ^ |^!\n");
-        assert!(out.contains("hostname SW") && !out.contains(" shutdown") && !out.contains("\r\n!"), "{out:?}");
+        assert!(
+            out.contains("hostname SW") && !out.contains(" shutdown") && !out.contains("\r\n!"),
+            "{out:?}"
+        );
     }
 
     #[test]
     fn a_command_the_device_refuses_is_refused_though_its_file_name_is_shared() {
         let mut d = (*device(Platform::CiscoIos, true)).clone();
-        d.replies.insert("show-mac-address-table".into(), "Mac Address Table".into());
+        d.replies
+            .insert("show-mac-address-table".into(), "Mac Address Table".into());
         d.spec.refuse = vec!["show mac-address-table".into()];
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let mut c = Console::new(Arc::new(d), "u", journal);
@@ -1063,18 +1259,38 @@ mod tests {
     /// only the login's own user name leads to the password.
     #[test]
     fn enable_can_ask_for_a_user_name_before_its_password() {
-        for (platform, question) in [(Platform::Aoss, "Username: "), (Platform::RuckusIcx, "User Name:")] {
+        for (platform, question) in [
+            (Platform::Aoss, "Username: "),
+            (Platform::RuckusIcx, "User Name:"),
+        ] {
             let mut d = (*device(platform, false)).clone();
             d.login.enable_asks_user = true;
             let journal: Journal = Arc::new(Mutex::new(Vec::new()));
             let mut c = Console::new(Arc::new(d), "u", Arc::clone(&journal));
             assert!(said(&mut c, "enable\n").ends_with(question), "{platform:?}");
             let refused = said(&mut c, "someone-else\n");
-            assert!(refused.contains("someone-else") && refused.contains("Access denied"), "{platform:?}: the user name is echoed: {refused:?}");
+            assert!(
+                refused.contains("someone-else") && refused.contains("Access denied"),
+                "{platform:?}: the user name is echoed: {refused:?}"
+            );
             said(&mut c, "enable\n");
             assert!(said(&mut c, "u\n").ends_with("Password: "), "{platform:?}");
-            assert!(said(&mut c, "not-a-real-enable\n").trim_end().ends_with('#'), "{platform:?}");
-            let typed: Vec<String> = journal.lock().unwrap().iter().filter_map(|a| a.command.strip_prefix(ENABLE_USER_TYPED).map(str::to_string)).collect();
+            assert!(
+                said(&mut c, "not-a-real-enable\n")
+                    .trim_end()
+                    .ends_with('#'),
+                "{platform:?}"
+            );
+            let typed: Vec<String> = journal
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|a| {
+                    a.command
+                        .strip_prefix(ENABLE_USER_TYPED)
+                        .map(str::to_string)
+                })
+                .collect();
             assert_eq!(typed, ["someone-else", "u"], "{platform:?}");
         }
     }
@@ -1085,7 +1301,10 @@ mod tests {
         assert!(c.greeting().ends_with(b"SW>"));
         assert!(said(&mut c, "enable\n").ends_with("Password: "));
         let refused = said(&mut c, "wrong\n");
-        assert!(refused.contains("Invalid password") && !refused.contains("wrong"), "the password is not echoed: {refused:?}");
+        assert!(
+            refused.contains("Invalid password") && !refused.contains("wrong"),
+            "the password is not echoed: {refused:?}"
+        );
         said(&mut c, "enable\n");
         assert!(said(&mut c, "not-a-real-enable\n").ends_with("SW#"));
     }
@@ -1113,7 +1332,10 @@ mod tests {
     fn panos_puts_the_user_in_its_prompt_and_session_settings_answer_nothing() {
         let (mut c, _) = console(Platform::Panos, true);
         assert!(c.greeting().ends_with(b"u@SW> "));
-        assert_eq!(said(&mut c, "set cli pager off\n"), "set cli pager off\r\nu@SW> ");
+        assert_eq!(
+            said(&mut c, "set cli pager off\n"),
+            "set cli pager off\r\nu@SW> "
+        );
     }
 
     #[test]
@@ -1123,13 +1345,23 @@ mod tests {
         let d = contextual_diff(first, second);
         assert_eq!(d, "Contextual Config Diffs:\ninterface Gi1/0/1\n +shutdown\n+ip route 0.0.0.0 0.0.0.0 192.0.2.1\n", "{d}");
         assert_eq!(contextual_diff(second, first), "Contextual Config Diffs:\ninterface Gi1/0/1\n -shutdown\n-ip route 0.0.0.0 0.0.0.0 192.0.2.1\n");
-        assert_eq!(contextual_diff(first, first), "Contextual Config Diffs:\n", "the same configuration shows nothing");
+        assert_eq!(
+            contextual_diff(first, first),
+            "Contextual Config Diffs:\n",
+            "the same configuration shows nothing"
+        );
     }
 
     fn paging(platform: Platform, lines: usize) -> Console {
         let mut d = (*device(platform, true)).clone();
         d.spec.page_lines = Some(lines);
-        d.replies.insert("show-long".into(), (1..=5).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
+        d.replies.insert(
+            "show-long".into(),
+            (1..=5)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         Console::new(Arc::new(d), "u", Arc::new(Mutex::new(Vec::new())))
     }
 
@@ -1140,12 +1372,16 @@ mod tests {
         let mut d = (*device(Platform::CiscoIos, true)).clone();
         d.spec.page_lines = Some(2);
         d.spec.refuse = vec!["terminal length 0".into()];
-        d.replies.insert("show-long".into(), "one\ntwo\nthree".into());
+        d.replies
+            .insert("show-long".into(), "one\ntwo\nthree".into());
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let mut c = Console::new(Arc::new(d), "u", Arc::clone(&journal));
         assert!(said(&mut c, "terminal length 0\n").contains("Invalid input"));
         assert!(said(&mut c, "show long\n").ends_with("two\r\n --More-- "));
-        assert!(!journal.lock().unwrap()[0].answered, "the refusal is recorded as unanswered");
+        assert!(
+            !journal.lock().unwrap()[0].answered,
+            "the refusal is recorded as unanswered"
+        );
     }
 
     /// Each platform stops at its own marker and wipes it its own way
@@ -1165,12 +1401,21 @@ mod tests {
         for (platform, marker, wipe) in cases {
             let mut c = paging(*platform, 2);
             let first = said(&mut c, "show long\n");
-            assert!(first.ends_with(&format!("line 1\r\nline 2\r\n{marker}")), "{platform:?}: {first:?}");
+            assert!(
+                first.ends_with(&format!("line 1\r\nline 2\r\n{marker}")),
+                "{platform:?}: {first:?}"
+            );
             let second = said(&mut c, " ");
             assert!(second.starts_with(wipe), "{platform:?}: {second:?}");
-            assert!(second.contains("line 3\r\nline 4\r\n"), "{platform:?}: {second:?}");
+            assert!(
+                second.contains("line 3\r\nline 4\r\n"),
+                "{platform:?}: {second:?}"
+            );
             let last = said(&mut c, " ");
-            assert!(last.ends_with(&format!("line 5\r\n{}", c.prompt())), "{platform:?}: {last:?}");
+            assert!(
+                last.ends_with(&format!("line 5\r\n{}", c.prompt())),
+                "{platform:?}: {last:?}"
+            );
         }
         // Less names the lines on screen; Junos says how far through it is.
         let mut pa = paging(Platform::Panos, 2);
@@ -1198,7 +1443,10 @@ mod tests {
             let out = said(&mut c, &format!("{off}\n"));
             assert!(out.ends_with(&c.prompt()), "{platform:?}: {out:?}");
             let whole = said(&mut c, "show long\n");
-            assert!(whole.contains("line 5") && whole.ends_with(&c.prompt()), "{platform:?}: {whole:?}");
+            assert!(
+                whole.contains("line 5") && whole.ends_with(&c.prompt()),
+                "{platform:?}: {whole:?}"
+            );
         }
         let mut c = paging(Platform::CiscoIos, 2);
         said(&mut c, "terminal length 4\n");
@@ -1218,14 +1466,21 @@ mod tests {
         let mut c = paging(Platform::Junos, 2);
         said(&mut c, "show long\n");
         let out = said(&mut c, "q");
-        assert!(out.ends_with(&format!("\r\n{}", c.prompt())) && !out.contains("line 3"), "{out:?}");
+        assert!(
+            out.ends_with(&format!("\r\n{}", c.prompt())) && !out.contains("line 3"),
+            "{out:?}"
+        );
     }
 
     fn with_contexts(platform: Platform, contexts: &[&str]) -> Console {
         let mut d = (*device(platform, true)).clone();
         d.spec.contexts = contexts.iter().map(|c| c.to_string()).collect();
-        d.replies.insert(in_context(contexts[0], "show-route"), format!("route in {}", contexts[0]));
-        d.replies.insert("show-route".into(), "route at the top".into());
+        d.replies.insert(
+            in_context(contexts[0], "show-route"),
+            format!("route in {}", contexts[0]),
+        );
+        d.replies
+            .insert("show-route".into(), "route at the top".into());
         Console::new(Arc::new(d), "u", Arc::new(Mutex::new(Vec::new())))
     }
 
@@ -1235,7 +1490,10 @@ mod tests {
         assert!(said(&mut c, "show route\n").contains("route at the top"));
         assert!(said(&mut c, "changeto context CUST-A\n").ends_with("SW/CUST-A#"));
         assert!(said(&mut c, "show route\n").contains("route in CUST-A"));
-        assert!(said(&mut c, "show version\n").contains("Fake OS"), "a command with no reply in the context is answered as at the top");
+        assert!(
+            said(&mut c, "show version\n").contains("Fake OS"),
+            "a command with no reply in the context is answered as at the top"
+        );
         assert!(said(&mut c, "changeto context CUST-B\n").ends_with("SW/CUST-B#"));
         assert!(said(&mut c, "show route\n").contains("route at the top"));
         assert!(said(&mut c, "changeto context NOPE\n").contains("has not been configured"));
@@ -1249,7 +1507,10 @@ mod tests {
     fn a_palo_alto_targets_a_vsys_it_has_and_answers_from_it() {
         let mut c = with_contexts(Platform::Panos, &["vsys2", "vsys1"]);
         let out = said(&mut c, "set system setting target-vsys vsys2\n");
-        assert!(out.contains("Session target vsys changed to vsys2") && out.ends_with("u@SW(vsys2)> "), "{out:?}");
+        assert!(
+            out.contains("Session target vsys changed to vsys2") && out.ends_with("u@SW(vsys2)> "),
+            "{out:?}"
+        );
         assert!(said(&mut c, "show route\n").contains("route in vsys2"));
         assert!(said(&mut c, "set system setting target-vsys vsys9\n").contains("not a valid vsys"));
         assert!(said(&mut c, "set system setting target-vsys none\n").ends_with("u@SW> "));
@@ -1260,7 +1521,8 @@ mod tests {
     fn a_fortigate_answers_from_the_vdom_it_edits_and_from_global() {
         let mut c = with_contexts(Platform::Fortios, &["root", "BRANCH"]);
         let mut d = (*c.device).clone();
-        d.replies.insert(in_context("global", "show-route"), "route in global".into());
+        d.replies
+            .insert(in_context("global", "show-route"), "route in global".into());
         c.device = Arc::new(d);
         said(&mut c, "config vdom\n");
         assert!(said(&mut c, "edit root\n").ends_with("SW (root) # "));
@@ -1279,9 +1541,16 @@ mod tests {
         let d = Arc::new(d);
         let mut c = Console::new(Arc::clone(&d), "u", Arc::new(Mutex::new(Vec::new())));
         let greeting = String::from_utf8(c.greeting()).unwrap();
-        assert!(greeting.ends_with("Authorised use only\r\n(Press 'a' to accept):") && !greeting.contains("SW # "), "{greeting:?}");
+        assert!(
+            greeting.ends_with("Authorised use only\r\n(Press 'a' to accept):")
+                && !greeting.contains("SW # "),
+            "{greeting:?}"
+        );
         assert!(said(&mut c, "a").ends_with("SW # "));
-        assert!(said(&mut c, "get system status\n").contains("Command fail"), "the key was not typed into a line");
+        assert!(
+            said(&mut c, "get system status\n").contains("Command fail"),
+            "the key was not typed into a line"
+        );
         let mut declined = Console::new(d, "u", Arc::new(Mutex::new(Vec::new())));
         declined.greeting();
         said(&mut declined, "t");
@@ -1305,25 +1574,40 @@ mod tests {
         let mut far = (*device(Platform::CiscoIos, true)).clone();
         far.spec.name = "FAR".into();
         far.spec.address = "127.31.0.2".into();
-        far.replies.insert("show-version".into(), "Far OS 2.0".into());
+        far.replies
+            .insert("show-version".into(), "Far OS 2.0".into());
         let mut telnet_only = far.clone();
         telnet_only.spec.name = "OLD".into();
         telnet_only.spec.address = "127.31.0.3".into();
         telnet_only.spec.transport = crate::network::Reach::Telnet;
-        let neighbours = Arc::new(vec![Arc::clone(&near), Arc::new(far), Arc::new(telnet_only)]);
+        let neighbours = Arc::new(vec![
+            Arc::clone(&near),
+            Arc::new(far),
+            Arc::new(telnet_only),
+        ]);
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let mut c = Console::new(near, "u", Arc::clone(&journal)).with_neighbours(neighbours);
         c.greeting();
         assert!(said(&mut c, "ssh -l u 127.31.0.2\n").ends_with("Password: "));
         let landed = said(&mut c, "p\n");
-        assert_eq!(landed, "\r\n\r\nFAR#", "the password is not echoed and the far prompt is drawn");
+        assert_eq!(
+            landed, "\r\n\r\nFAR#",
+            "the password is not echoed and the far prompt is drawn"
+        );
         assert!(said(&mut c, "show version\n").contains("Far OS 2.0"));
         let back = said(&mut c, "exit\n");
-        assert!(back.contains("closed by foreign host") && back.ends_with("SW#"), "{back:?}");
+        assert!(
+            back.contains("closed by foreign host") && back.ends_with("SW#"),
+            "{back:?}"
+        );
         assert!(!c.is_closed());
         assert!(said(&mut c, "show version\n").contains("Fake OS 1.0"));
         // The far device's journal entry names it.
-        assert!(journal.lock().unwrap().iter().any(|a| a.device == "FAR" && a.command == "show version"));
+        assert!(journal
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.device == "FAR" && a.command == "show version"));
         // A wrong password, an address nobody answers on, and a device that answers only telnet.
         said(&mut c, "ssh u@127.31.0.2\n");
         assert!(said(&mut c, "wrong\n").contains("% Authentication failed"));
@@ -1340,7 +1624,10 @@ mod tests {
         d.spec.page_lines = page_lines;
         let long: Vec<String> = (0..30).map(|i| format!(" {i}  10.0.0.{i}")).collect();
         d.replies.insert("ip-route-print".into(), long.join("\n"));
-        d.replies.insert("system-resource-print".into(), "  version: 7.14.3 (stable)\n platform: MikroTik".into());
+        d.replies.insert(
+            "system-resource-print".into(),
+            "  version: 7.14.3 (stable)\n platform: MikroTik".into(),
+        );
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         Console::new(Arc::new(d), user, journal)
     }
@@ -1351,7 +1638,9 @@ mod tests {
     #[test]
     fn routeros_echoes_twice_and_ends_a_reply_with_its_prompt_drawn_twice() {
         let mut c = routeros("u+cet511w4098h", None);
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("[u@mt-sim] > "));
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("[u@mt-sim] > "));
         let out = said(&mut c, "/system resource print\r\n");
         assert_eq!(out, "/system resource print\r\n[u@mt-sim] > /system resource print\r\n  version: 7.14.3 (stable)\r\n platform: MikroTik\r\n[u@mt-sim] > \r[u@mt-sim] > ");
         assert!(said(&mut c, "show clock\r\n").contains("bad command name show (line 1 column 1)"));
@@ -1369,7 +1658,9 @@ mod tests {
         let mut c = routeros("u", Some(24));
         assert!(said(&mut c, "/ip route print\r\n").ends_with("-- [Q quit|D dump|down]"));
         said(&mut c, "q");
-        assert!(!said(&mut c, "/ip route print without-paging\r\n").contains("-- [Q quit|D dump|down]"));
+        assert!(
+            !said(&mut c, "/ip route print without-paging\r\n").contains("-- [Q quit|D dump|down]")
+        );
     }
 
     // ------------------------------------------- Vyatta shells (documentation)
@@ -1378,8 +1669,11 @@ mod tests {
         let mut d = (*device(platform, true)).clone();
         d.spec.name = "edge-sim".into();
         d.spec.page_lines = Some(24);
-        let long: Vec<String> = (0..30).map(|i| format!("set interfaces ethernet eth{i} disable")).collect();
-        d.replies.insert("show-configuration-commands".into(), long.join("\n"));
+        let long: Vec<String> = (0..30)
+            .map(|i| format!("set interfaces ethernet eth{i} disable"))
+            .collect();
+        d.replies
+            .insert("show-configuration-commands".into(), long.join("\n"));
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         Console::new(Arc::new(d), "u", journal)
     }
@@ -1389,12 +1683,15 @@ mod tests {
     #[test]
     fn edgeos_pages_through_less_until_terminal_length_0() {
         let mut c = vyatta(Platform::UbiquitiEdgeos);
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("u@edge-sim:~$ "));
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("u@edge-sim:~$ "));
         assert!(said(&mut c, "show configuration commands\n").ends_with("\r\n:"));
         assert!(said(&mut c, " ").starts_with("\r\x1b[K"));
         assert!(said(&mut c, "set terminal length 0\n").contains("Invalid command: set [terminal]"));
         said(&mut c, "terminal length 0\n");
-        assert!(said(&mut c, "show configuration commands\n").ends_with("eth29 disable\r\nu@edge-sim:~$ "));
+        assert!(said(&mut c, "show configuration commands\n")
+            .ends_with("eth29 disable\r\nu@edge-sim:~$ "));
     }
 
     /// VyOS's pager is the same `less`, turned off with `set terminal
@@ -1406,7 +1703,8 @@ mod tests {
         assert!(said(&mut c, "show configuration commands\n").ends_with("\r\n:"));
         said(&mut c, "q");
         said(&mut c, "set terminal length 0\n");
-        assert!(said(&mut c, "show configuration commands\n").ends_with("eth29 disable\r\nu@edge-sim:~$ "));
+        assert!(said(&mut c, "show configuration commands\n")
+            .ends_with("eth29 disable\r\nu@edge-sim:~$ "));
     }
 
     // ------------------------------------------- Cumulus Linux (documentation)
@@ -1418,11 +1716,17 @@ mod tests {
         let mut d = (*device(Platform::Cumulus, true)).clone();
         d.spec.name = "leaf-sim".into();
         d.spec.page_lines = Some(4);
-        let long: Vec<String> = (0..30).map(|i| format!("net add interface swp{i} link speed 25000")).collect();
-        d.replies.insert("net-show-configuration-commands".into(), long.join("\n"));
+        let long: Vec<String> = (0..30)
+            .map(|i| format!("net add interface swp{i} link speed 25000"))
+            .collect();
+        d.replies
+            .insert("net-show-configuration-commands".into(), long.join("\n"));
         let mut c = Console::new(Arc::new(d), "u", Arc::new(Mutex::new(Vec::new())));
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("u@leaf-sim:mgmt:~$ "));
-        assert!(said(&mut c, "net show configuration commands\n").ends_with("swp29 link speed 25000\r\nu@leaf-sim:mgmt:~$ "));
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("u@leaf-sim:mgmt:~$ "));
+        assert!(said(&mut c, "net show configuration commands\n")
+            .ends_with("swp29 link speed 25000\r\nu@leaf-sim:mgmt:~$ "));
         assert!(said(&mut c, "nv show system\n").contains("-bash: nv: command not found"));
     }
 
@@ -1436,10 +1740,14 @@ mod tests {
         d.spec.name = "spine-sim".into();
         d.spec.page_lines = Some(4);
         let long: Vec<String> = (0..30).map(|i| format!("Ethernet{i}  up")).collect();
-        d.replies.insert("show-interfaces-status".into(), long.join("\n"));
+        d.replies
+            .insert("show-interfaces-status".into(), long.join("\n"));
         let mut c = Console::new(Arc::new(d), "admin", Arc::new(Mutex::new(Vec::new())));
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("admin@spine-sim:~$ "));
-        assert!(said(&mut c, "show interfaces status\n").ends_with("Ethernet29  up\r\nadmin@spine-sim:~$ "));
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("admin@spine-sim:~$ "));
+        assert!(said(&mut c, "show interfaces status\n")
+            .ends_with("Ethernet29  up\r\nadmin@spine-sim:~$ "));
         assert!(said(&mut c, "show nosuch\n").contains("Error: No such command \"nosuch\"."));
         assert!(said(&mut c, "net show system\n").contains("-bash: net: command not found"));
     }

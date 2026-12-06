@@ -48,7 +48,14 @@ pub struct Plan {
 /// structured output — Junos `| display xml`, EOS and NX-OS `| json` —
 /// from the session's `structured.suffix`, when it declares one.
 pub fn structured_suffix(catalog: &Catalog) -> Option<String> {
-    catalog.session.rest.get("structured")?.get("suffix")?.as_str().map(str::to_string).filter(|s| !s.trim().is_empty())
+    catalog
+        .session
+        .rest
+        .get("structured")?
+        .get("suffix")?
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
 }
 
 /// The command as it is sent: a `parser: json` or `xml` command gains the
@@ -58,7 +65,9 @@ pub fn send_as(catalog: &Catalog, parser: &str, cmd: String) -> String {
     if parser != "json" && parser != "xml" {
         return cmd;
     }
-    let Some(suffix) = structured_suffix(catalog) else { return cmd };
+    let Some(suffix) = structured_suffix(catalog) else {
+        return cmd;
+    };
     if cmd.trim_end().ends_with(suffix.trim()) {
         return cmd;
     }
@@ -76,12 +85,20 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
         let gate = match Gate::parse(&command.gate) {
             Ok(g) => g,
             Err(e) => {
-                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("gate does not parse: {e}") });
+                out.skipped.push(Skipped {
+                    id: command.id.clone(),
+                    cmd: command.cmd.clone(),
+                    reason: format!("gate does not parse: {e}"),
+                });
                 continue;
             }
         };
         if !gate.eval(facts) {
-            out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("gate `{}` is not met", command.gate) });
+            out.skipped.push(Skipped {
+                id: command.id.clone(),
+                cmd: command.cmd.clone(),
+                reason: format!("gate `{}` is not met", command.gate),
+            });
             continue;
         }
         // An `api` command is the API collector's. One with a `cli_parser`
@@ -91,21 +108,39 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
         let parser = match (&*command.parser, &command.cli_parser) {
             ("api", Some(cli)) if !facts.api.contains(&catalog.os) => cli.clone(),
             ("api", Some(_)) => {
-                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, which this run reads the device through".into() });
+                out.skipped.push(Skipped {
+                    id: command.id.clone(),
+                    cmd: command.cmd.clone(),
+                    reason:
+                        "answered by the API collector, which this run reads the device through"
+                            .into(),
+                });
                 continue;
             }
             ("api", None) => {
-                out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "answered by the API collector, not over SSH".into() });
+                out.skipped.push(Skipped {
+                    id: command.id.clone(),
+                    cmd: command.cmd.clone(),
+                    reason: "answered by the API collector, not over SSH".into(),
+                });
                 continue;
             }
             (p, _) => p.to_string(),
         };
         if let Verdict::Refused(reason) = verdict(&command.cmd) {
-            out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("refused by the read-only allowlist: {reason}") });
+            out.skipped.push(Skipped {
+                id: command.id.clone(),
+                cmd: command.cmd.clone(),
+                reason: format!("refused by the read-only allowlist: {reason}"),
+            });
             continue;
         }
         if command.foreach.is_none() && command.cmd.contains('{') {
-            out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: "has a placeholder nothing fills".into() });
+            out.skipped.push(Skipped {
+                id: command.id.clone(),
+                cmd: command.cmd.clone(),
+                reason: "has a placeholder nothing fills".into(),
+            });
             continue;
         }
         let because = gate.names();
@@ -132,17 +167,31 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
                 // context) that the device does not have is not a reason to
                 // skip: a unit with VDOMs off is one VDOM, and the command is
                 // sent once, as the device is.
-                let device_context = catalog.session.contexts.as_ref().map(|c| &c.kind == kind).unwrap_or(false);
+                let device_context = catalog
+                    .session
+                    .contexts
+                    .as_ref()
+                    .map(|c| &c.kind == kind)
+                    .unwrap_or(false);
                 if names.is_empty() && device_context && !command.cmd.contains('{') {
                     push(command.cmd.clone(), None);
                     continue;
                 }
                 if names.is_empty() {
-                    out.skipped.push(Skipped { id: command.id.clone(), cmd: command.cmd.clone(), reason: format!("no {kind} known to expand over") });
+                    out.skipped.push(Skipped {
+                        id: command.id.clone(),
+                        cmd: command.cmd.clone(),
+                        reason: format!("no {kind} known to expand over"),
+                    });
                     continue;
                 }
                 for name in names {
-                    let filled = command.cmd.replace(&format!("{{{kind}}}"), &name).replace("{vr}", &name).replace("{ri}", &name).replace("{ctx}", &name);
+                    let filled = command
+                        .cmd
+                        .replace(&format!("{{{kind}}}"), &name)
+                        .replace("{vr}", &name)
+                        .replace("{ri}", &name)
+                        .replace("{ctx}", &name);
                     push(filled, Some((kind.clone(), name)));
                 }
             }
@@ -159,7 +208,9 @@ pub fn plan(catalog: &Catalog, facts: &Facts) -> Plan {
 /// then describe one moment rather than minutes apart.
 fn forwarding_after_arp(steps: &mut Vec<Step>) {
     let feeds = |s: &Step, t: &str| s.feeds.iter().any(|f| f == t);
-    let Some(last_arp) = steps.iter().rposition(|s| feeds(s, "arp")) else { return };
+    let Some(last_arp) = steps.iter().rposition(|s| feeds(s, "arp")) else {
+        return;
+    };
     let mut before: Vec<Step> = Vec::new();
     let mut macs: Vec<Step> = Vec::new();
     let mut after: Vec<Step> = Vec::new();
@@ -210,20 +261,52 @@ commands:
     /// xml`, EOS and NX-OS `| json` — and no other command is touched.
     #[test]
     fn a_structured_command_is_sent_with_its_suffix() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
         let catalogs = crate::load::load_dir(&dir).unwrap();
         let sent = |os: &str, id: &str| -> String {
             let c = catalogs.iter().find(|c| c.os == os).unwrap();
-            let p = plan(c, &Facts::with_caps(["routing", "switching", "lldp", "vrf", "bgp"]));
-            p.steps.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{os} {id} not planned: {:?}", p.skipped)).cmd.clone()
+            let p = plan(
+                c,
+                &Facts::with_caps(["routing", "switching", "lldp", "vrf", "bgp"]),
+            );
+            p.steps
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("{os} {id} not planned: {:?}", p.skipped))
+                .cmd
+                .clone()
         };
-        assert_eq!(sent("juniper_junos", "show_route"), "show route | display xml");
+        assert_eq!(
+            sent("juniper_junos", "show_route"),
+            "show route | display xml"
+        );
         assert_eq!(sent("cisco_nxos", "show_version"), "show version | json");
         assert_eq!(sent("arista_eos", "show_version"), "show version | json");
-        assert_eq!(sent("cisco_ios", "show_version"), "show version", "a template command is sent as written");
+        assert_eq!(
+            sent("cisco_ios", "show_version"),
+            "show version",
+            "a template command is sent as written"
+        );
         let junos = catalogs.iter().find(|c| c.os == "juniper_junos").unwrap();
-        assert_eq!(send_as(junos, "xml", "show configuration security address-book | display xml".into()), "show configuration security address-book | display xml", "a command that already carries it is not doubled");
-        assert_eq!(send_as(junos, "reader:junos_fbf", "show configuration firewall | display xml".into()), "show configuration firewall | display xml", "a reader's command is sent as written");
+        assert_eq!(
+            send_as(
+                junos,
+                "xml",
+                "show configuration security address-book | display xml".into()
+            ),
+            "show configuration security address-book | display xml",
+            "a command that already carries it is not doubled"
+        );
+        assert_eq!(
+            send_as(
+                junos,
+                "reader:junos_fbf",
+                "show configuration firewall | display xml".into()
+            ),
+            "show configuration firewall | display xml",
+            "a reader's command is sent as written"
+        );
     }
 
     /// An FTD answers the ASA catalog's fingerprint and is opened with the
@@ -233,32 +316,79 @@ commands:
     /// variants themselves.
     #[test]
     fn an_ftd_is_opened_with_the_asa_catalog_s_ftd_session() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
         let catalogs = crate::load::load_dir(&dir).unwrap();
         let asa = catalogs.iter().find(|c| c.os == "cisco_asa").unwrap();
-        let fp = regex::Regex::new(&format!("(?m){}", asa.fingerprint.as_ref().unwrap().match_regex)).unwrap();
+        let fp = regex::Regex::new(&format!(
+            "(?m){}",
+            asa.fingerprint.as_ref().unwrap().match_regex
+        ))
+        .unwrap();
         let ftd = "-------------------[ FTD-1 ]--------------------\nModel                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)\n";
         assert!(fp.is_match(ftd) && fp.is_match("Cisco Firepower Threat Defense for VMware v7.4"));
         let (os, spec) = asa.session_spec_for(ftd);
         assert_eq!(os, "cisco_ftd");
         assert_eq!(spec["prompt_pattern"], r"^>\s?$");
-        assert!(spec.get("privilege_levels").is_none_or(|l| l.as_object().is_some_and(|o| o.is_empty())) && spec.get("default_privilege").is_none_or(|d| d.is_null()));
-        assert_eq!(spec["paging"]["answer_more"], true, "no paging command is sent to an FTD");
-        assert!(spec.get("on_open").is_none_or(|o| o.as_array().is_some_and(|a| a.is_empty())), "nothing is typed on an FTD before its commands");
-        let markers: Vec<&str> = spec["failed_when_contains"].as_array().unwrap().iter().filter_map(|m| m.as_str()).collect();
-        assert!(markers.contains(&"Invalid command:") && markers.contains(&"Syntax error:") && markers.contains(&"% Invalid input detected"), "{markers:?}");
-        let (os, spec) = asa.session_spec_for("Cisco Adaptive Security Appliance Software Version 9.16(4)57\nHardware:   ASA5516");
+        assert!(
+            spec.get("privilege_levels")
+                .is_none_or(|l| l.as_object().is_some_and(|o| o.is_empty()))
+                && spec.get("default_privilege").is_none_or(|d| d.is_null())
+        );
+        assert_eq!(
+            spec["paging"]["answer_more"], true,
+            "no paging command is sent to an FTD"
+        );
+        assert!(
+            spec.get("on_open")
+                .is_none_or(|o| o.as_array().is_some_and(|a| a.is_empty())),
+            "nothing is typed on an FTD before its commands"
+        );
+        let markers: Vec<&str> = spec["failed_when_contains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.as_str())
+            .collect();
+        assert!(
+            markers.contains(&"Invalid command:")
+                && markers.contains(&"Syntax error:")
+                && markers.contains(&"% Invalid input detected"),
+            "{markers:?}"
+        );
+        let (os, spec) = asa.session_spec_for(
+            "Cisco Adaptive Security Appliance Software Version 9.16(4)57\nHardware:   ASA5516",
+        );
         assert_eq!(os, "cisco_asa");
         assert_eq!(spec["default_privilege"], "privilege_exec");
         assert!(spec.get("variants").is_none());
         assert_eq!(asa.session_spec_for("").0, "cisco_asa");
         // A run from a hint names the form itself.
-        assert!(asa.answers_to("cisco_ftd") && asa.answers_to("cisco_asa") && !asa.answers_to("fortios"));
-        assert_eq!(asa.session_spec_as("cisco_ftd").1["prompt_pattern"], r"^>\s?$");
-        assert_eq!(asa.session_spec_as("cisco_asa").1["default_privilege"], "privilege_exec");
+        assert!(
+            asa.answers_to("cisco_ftd")
+                && asa.answers_to("cisco_asa")
+                && !asa.answers_to("fortios")
+        );
+        assert_eq!(
+            asa.session_spec_as("cisco_ftd").1["prompt_pattern"],
+            r"^>\s?$"
+        );
+        assert_eq!(
+            asa.session_spec_as("cisco_asa").1["default_privilege"],
+            "privilege_exec"
+        );
         // A reply read without its session counts every form's refusals.
-        assert!(asa.refusal_markers().any(|m| m == "Invalid command:") && asa.refusal_markers().any(|m| m == "% Invalid input detected"));
-        assert!(crate::load::problems(asa, None).is_empty(), "{:?}", crate::load::problems(asa, None));
+        assert!(
+            asa.refusal_markers().any(|m| m == "Invalid command:")
+                && asa
+                    .refusal_markers()
+                    .any(|m| m == "% Invalid input detected")
+        );
+        assert!(
+            crate::load::problems(asa, None).is_empty(),
+            "{:?}",
+            crate::load::problems(asa, None)
+        );
     }
 
     /// A variant must name another OS, compile, and hold no variants itself.
@@ -269,15 +399,28 @@ commands:
                 "vendor: V\nos: v_os\nname: V\nphase: 1\nsession:\n  prompt_pattern: '^x>$'\n  variants:\n{variant}\ncommands: []\n"
             )
         };
-        let ok = load_str(&base("    - {when: 'Other', os: v_other, session: {prompt_pattern: '^>$'}}")).unwrap();
-        assert!(crate::load::problems(&ok, None).is_empty(), "{:?}", crate::load::problems(&ok, None));
+        let ok = load_str(&base(
+            "    - {when: 'Other', os: v_other, session: {prompt_pattern: '^>$'}}",
+        ))
+        .unwrap();
+        assert!(
+            crate::load::problems(&ok, None).is_empty(),
+            "{:?}",
+            crate::load::problems(&ok, None)
+        );
         assert_eq!(ok.session_spec_for("an Other device").0, "v_other");
         let same = load_str(&base("    - {when: 'Other', os: v_os, session: {}}")).unwrap();
-        assert!(crate::load::problems(&same, None).iter().any(|p| p.contains("names another OS")));
+        assert!(crate::load::problems(&same, None)
+            .iter()
+            .any(|p| p.contains("names another OS")));
         let bad = load_str(&base("    - {when: '(', os: v_other, session: {}}")).unwrap();
-        assert!(crate::load::problems(&bad, None).iter().any(|p| p.contains("does not compile")));
+        assert!(crate::load::problems(&bad, None)
+            .iter()
+            .any(|p| p.contains("does not compile")));
         let nested = load_str(&base("    - {when: 'Other', os: v_other, session: {variants: [{when: 'x', os: v_x, session: {}}]}}")).unwrap();
-        assert!(crate::load::problems(&nested, None).iter().any(|p| p.contains("no variants of its own")));
+        assert!(crate::load::problems(&nested, None)
+            .iter()
+            .any(|p| p.contains("no variants of its own")));
     }
 
     #[test]
@@ -302,8 +445,17 @@ commands:
   - { id: vrf_routes, cmd: 'get router info routing-table vrf {vrf}', gate: always, foreach: vrf, parser: none, feeds: [route], verified: unverified }
 "#).unwrap();
         let p = plan(&catalog, &Facts::default());
-        assert_eq!(p.steps.iter().map(|s| (s.cmd.as_str(), s.context.clone())).collect::<Vec<_>>(), vec![("get router info routing-table all", None)]);
-        assert_eq!(p.skipped.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["vrf_routes"]);
+        assert_eq!(
+            p.steps
+                .iter()
+                .map(|s| (s.cmd.as_str(), s.context.clone()))
+                .collect::<Vec<_>>(),
+            vec![("get router info routing-table all", None)]
+        );
+        assert_eq!(
+            p.skipped.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["vrf_routes"]
+        );
         // With VDOMs, one per VDOM, as before.
         let p = plan(&catalog, &Facts::default().context("vdom", ["root", "dmz"]));
         assert_eq!(p.steps.len(), 2);
@@ -317,37 +469,89 @@ commands:
     /// the API collector asks them, so the table is filled once.
     #[test]
     fn an_api_command_is_asked_over_ssh_only_when_the_api_is_not_read() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
         let catalogs = crate::load::load_dir(&dir).unwrap();
         let fortios = catalogs.iter().find(|c| c.os == "fortios").unwrap();
-        let cli = ["show_firewall_policy", "show_firewall_address", "show_firewall_addrgrp", "show_firewall_vip", "show_firewall_ippool"];
+        let cli = [
+            "show_firewall_policy",
+            "show_firewall_address",
+            "show_firewall_addrgrp",
+            "show_firewall_vip",
+            "show_firewall_ippool",
+        ];
 
         let p = plan(fortios, &Facts::default().role("firewall"));
         for id in cli {
-            let s = p.steps.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is asked over SSH: {:?}", p.skipped));
-            assert_eq!((s.parser.as_str(), s.context.clone()), ("reader:fortios_cli", None), "{id}");
+            let s = p
+                .steps
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("{id} is asked over SSH: {:?}", p.skipped));
+            assert_eq!(
+                (s.parser.as_str(), s.context.clone()),
+                ("reader:fortios_cli", None),
+                "{id}"
+            );
             assert!(s.cmd.starts_with("show firewall "), "{id}: {}", s.cmd);
         }
         // The REST-only commands stay with the API collector.
-        assert!(p.skipped.iter().any(|s| s.id == "monitor_firewall_address_fqdns"), "{:?}", p.skipped);
+        assert!(
+            p.skipped
+                .iter()
+                .any(|s| s.id == "monitor_firewall_address_fqdns"),
+            "{:?}",
+            p.skipped
+        );
         assert!(!p.steps.iter().any(|s| s.parser == "api"));
 
-        let p = plan(fortios, &Facts::default().role("firewall").context("vdom", ["root", "dmz"]));
-        let policy: Vec<Option<(String, String)>> = p.steps.iter().filter(|s| s.id == "show_firewall_policy").map(|s| s.context.clone()).collect();
-        assert_eq!(policy, vec![Some(("vdom".into(), "root".into())), Some(("vdom".into(), "dmz".into()))], "one per enumerated VDOM, no other");
+        let p = plan(
+            fortios,
+            &Facts::default()
+                .role("firewall")
+                .context("vdom", ["root", "dmz"]),
+        );
+        let policy: Vec<Option<(String, String)>> = p
+            .steps
+            .iter()
+            .filter(|s| s.id == "show_firewall_policy")
+            .map(|s| s.context.clone())
+            .collect();
+        assert_eq!(
+            policy,
+            vec![
+                Some(("vdom".into(), "root".into())),
+                Some(("vdom".into(), "dmz".into()))
+            ],
+            "one per enumerated VDOM, no other"
+        );
 
         let mut facts = Facts::default().role("firewall");
         facts.api.insert("fortios".into());
         let p = plan(fortios, &facts);
         for id in cli {
-            assert!(!p.steps.iter().any(|s| s.id == id), "{id} is not asked over SSH as well");
-            let skipped = p.skipped.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is said to be skipped"));
-            assert!(skipped.reason.contains("API collector"), "{}", skipped.reason);
+            assert!(
+                !p.steps.iter().any(|s| s.id == id),
+                "{id} is not asked over SSH as well"
+            );
+            let skipped = p
+                .skipped
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("{id} is said to be skipped"));
+            assert!(
+                skipped.reason.contains("API collector"),
+                "{}",
+                skipped.reason
+            );
         }
         // Another OS's API changes nothing here.
         let mut other = Facts::default().role("firewall");
         other.api.insert("aoscx".into());
-        assert!(plan(fortios, &other).steps.iter().any(|s| s.id == "show_firewall_policy"));
+        assert!(plan(fortios, &other)
+            .steps
+            .iter()
+            .any(|s| s.id == "show_firewall_policy"));
     }
 
     #[test]
@@ -356,16 +560,32 @@ commands:
         let facts = Facts::with_caps(["vrf"]).context("vrf", ["CUST-A", "CUST-B"]);
         let p = plan(&catalog, &facts);
         let cmds: Vec<&str> = p.steps.iter().map(|s| s.cmd.as_str()).collect();
-        assert_eq!(cmds, vec!["show version", "show clock", "show running-config", "show ip route vrf CUST-A", "show ip route vrf CUST-B"]);
+        assert_eq!(
+            cmds,
+            vec![
+                "show version",
+                "show clock",
+                "show running-config",
+                "show ip route vrf CUST-A",
+                "show ip route vrf CUST-B"
+            ]
+        );
         assert_eq!(p.steps[3].context, Some(("vrf".into(), "CUST-A".into())));
         assert_eq!(p.steps[3].because, vec!["cap.vrf"]);
-        let reasons: Vec<(&str, &str)> = p.skipped.iter().map(|s| (s.id.as_str(), s.reason.as_str())).collect();
+        let reasons: Vec<(&str, &str)> = p
+            .skipped
+            .iter()
+            .map(|s| (s.id.as_str(), s.reason.as_str()))
+            .collect();
         assert_eq!(
             reasons,
             vec![
                 ("bgp", "gate `cap.bgp` is not met"),
                 ("api_only", "answered by the API collector, not over SSH"),
-                ("bad", "refused by the read-only allowlist: first word is not a read verb"),
+                (
+                    "bad",
+                    "refused by the read-only allowlist: first word is not a read verb"
+                ),
             ]
         );
     }
@@ -396,14 +616,20 @@ commands:
 "#;
         let p = plan(&load_str(C).unwrap(), &Facts::default());
         let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["version", "ifs", "routes", "arp", "macs", "config"]);
+        assert_eq!(
+            ids,
+            vec!["version", "ifs", "routes", "arp", "macs", "config"]
+        );
     }
 
     #[test]
     fn a_foreach_with_nothing_to_expand_is_skipped_and_says_so() {
         let catalog = load_str(CATALOG).unwrap();
         let p = plan(&catalog, &Facts::with_caps(["vrf"]));
-        assert!(p.skipped.iter().any(|s| s.id == "routes" && s.reason == "no vrf known to expand over"));
+        assert!(p
+            .skipped
+            .iter()
+            .any(|s| s.id == "routes" && s.reason == "no vrf known to expand over"));
         assert!(!p.steps.iter().any(|s| s.id == "routes"));
     }
 

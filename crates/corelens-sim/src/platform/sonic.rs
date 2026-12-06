@@ -35,6 +35,9 @@ mod tests {
     #[test]
     fn click_refuses_an_unknown_show_word_and_bash_an_unknown_program() {
         assert_eq!(unknown("show nosuch"), "Usage: show [OPTIONS] COMMAND [ARGS]...\nTry \"show -h\" for help.\n\nError: No such command \"nosuch\".\n");
-        assert_eq!(unknown("net show system"), "-bash: net: command not found\n");
+        assert_eq!(
+            unknown("net show system"),
+            "-bash: net: command not found\n"
+        );
     }
 }

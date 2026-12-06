@@ -13,12 +13,20 @@ use crate::model::*;
 
 pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identities) {
     for d in devices {
-        let Some(controller) = ids.of_device.get(&d.device_id).cloned() else { continue };
+        let Some(controller) = ids.of_device.get(&d.device_id).cloned() else {
+            continue;
+        };
         for r in d.rows("ap") {
-            let Some(name) = r.get("ap_name") else { continue };
+            let Some(name) = r.get("ap_name") else {
+                continue;
+            };
             let ip = r.get("ap_ip");
             let m = r.get("ap_mac").and_then(mac);
-            let serial = r.extra.get("serial").and_then(|v| v.as_str()).map(str::to_ascii_uppercase);
+            let serial = r
+                .extra
+                .get("serial")
+                .and_then(|v| v.as_str())
+                .map(str::to_ascii_uppercase);
             let id = match ids.find(m.as_deref(), ip, Some(name), serial.as_deref()) {
                 Some(id) if id != controller => id,
                 _ => {
@@ -51,30 +59,46 @@ pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
                 ids.index(&clone);
             }
             // The AP's own LLDP: the switch port it is plugged into.
-            let Some(sw_name) = r.get("nbr_switch") else { continue };
+            let Some(sw_name) = r.get("nbr_switch") else {
+                continue;
+            };
             // The switch by its chassis or address first — a CDP
             // device-id is often not the hostname the switch gave.
-            let sw = ids.find(r.get("nbr_chassis"), r.get("nbr_ip"), Some(sw_name), None).unwrap_or_else(|| {
-                let sid = format!("p-{}", crate::identity::name_key(sw_name));
-                if !graph.nodes.iter().any(|n| n.id == sid) {
-                    let mut node = bare(&sid, sw_name);
-                    node.macs = r.get("nbr_chassis").and_then(mac).into_iter().collect::<BTreeSet<_>>();
-                    node.platform = r.get("nbr_platform").map(str::to_string);
-                    node.model = node.platform.clone();
-                    ids.index(&node);
-                    graph.nodes.push(node);
-                }
-                sid
-            });
+            let sw = ids
+                .find(r.get("nbr_chassis"), r.get("nbr_ip"), Some(sw_name), None)
+                .unwrap_or_else(|| {
+                    let sid = format!("p-{}", crate::identity::name_key(sw_name));
+                    if !graph.nodes.iter().any(|n| n.id == sid) {
+                        let mut node = bare(&sid, sw_name);
+                        node.macs = r
+                            .get("nbr_chassis")
+                            .and_then(mac)
+                            .into_iter()
+                            .collect::<BTreeSet<_>>();
+                        node.platform = r.get("nbr_platform").map(str::to_string);
+                        node.model = node.platform.clone();
+                        ids.index(&node);
+                        graph.nodes.push(node);
+                    }
+                    sid
+                });
             if sw == id {
                 continue;
             }
             let port = r.get("nbr_port").map(canonical);
-            let already = graph.links.iter_mut().find(|l| (l.a.node == sw && l.b.node == id) || (l.a.node == id && l.b.node == sw));
+            let already = graph
+                .links
+                .iter_mut()
+                .find(|l| (l.a.node == sw && l.b.node == id) || (l.a.node == id && l.b.node == sw));
             let evidence = Evidence {
                 device: d.device_id.clone(),
                 command: r.command.clone(),
-                note: format!("{name}'s LLDP, as its controller reports it, sees {sw_name}{}", r.get("nbr_port").map(|p| format!(" on {p}")).unwrap_or_default()),
+                note: format!(
+                    "{name}'s LLDP, as its controller reports it, sees {sw_name}{}",
+                    r.get("nbr_port")
+                        .map(|p| format!(" on {p}"))
+                        .unwrap_or_default()
+                ),
             };
             match already {
                 Some(l) => {
@@ -86,7 +110,10 @@ pub fn access_points(devices: &[DeviceIn], graph: &mut Graph, ids: &mut Identiti
                 }
                 None => graph.links.push(Link {
                     a: End { node: sw, port },
-                    b: End { node: id.clone(), port: r.get("local_port").map(canonical) },
+                    b: End {
+                        node: id.clone(),
+                        port: r.get("local_port").map(canonical),
+                    },
                     kind: LinkKind::Lldp,
                     confidence: 0.7,
                     both_directions: false,

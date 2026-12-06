@@ -56,7 +56,10 @@ fn value_of(c: char) -> Option<u8> {
         'I' | 'L' => '1',
         c => c,
     };
-    ALPHABET.iter().position(|&a| a as char == c).map(|p| p as u8)
+    ALPHABET
+        .iter()
+        .position(|&a| a as char == c)
+        .map(|p| p as u8)
 }
 
 /// What a code's groups may be separated by, or a copy of one may carry:
@@ -122,7 +125,10 @@ impl MachineCode {
         }
         let mut values = Vec::with_capacity(CODE_CHARS);
         for c in text.chars().filter(|&c| !is_separator(c)) {
-            values.push(value_of(c).ok_or_else(|| format!("“{c}” is not a character a request code uses"))?);
+            values.push(
+                value_of(c)
+                    .ok_or_else(|| format!("“{c}” is not a character a request code uses"))?,
+            );
         }
         if values.len() != CODE_CHARS {
             return Err(format!(
@@ -132,11 +138,16 @@ impl MachineCode {
         }
         let (data, check) = values.split_at(DIGITS);
         if check_digit(data) != check[0] {
-            return Err("its characters do not add up to its last one, so one of them was mistyped".into());
+            return Err(
+                "its characters do not add up to its last one, so one of them was mistyped".into(),
+            );
         }
         // 26 digits carry 130 bits; a code's first digit uses only three.
         if data[0] > 7 {
-            return Err("its characters do not add up to a request code, so one of them was mistyped".into());
+            return Err(
+                "its characters do not add up to a request code, so one of them was mistyped"
+                    .into(),
+            );
         }
         let n = data.iter().fold(0u128, |n, &d| (n << 5) | u128::from(d));
         Ok(MachineCode(n.to_be_bytes()))
@@ -188,7 +199,9 @@ pub struct Request {
 /// A label as typed: trimmed, empty as none, and refused when it is long or
 /// holds a control character.
 pub fn clean_label(label: Option<&str>) -> Result<Option<String>, String> {
-    let Some(label) = label.map(str::trim).filter(|l| !l.is_empty()) else { return Ok(None) };
+    let Some(label) = label.map(str::trim).filter(|l| !l.is_empty()) else {
+        return Ok(None);
+    };
     if label.chars().count() > MAX_LABEL {
         return Err(format!("the label is longer than {MAX_LABEL} characters"));
     }
@@ -199,8 +212,19 @@ pub fn clean_label(label: Option<&str>) -> Result<Option<String>, String> {
 }
 
 impl Request {
-    pub fn new(code: MachineCode, version: &str, date: Date, label: Option<&str>) -> Result<Request, String> {
-        Ok(Request { format: REQUEST_FORMAT.into(), code: code.to_string(), version: version.into(), date, label: clean_label(label)? })
+    pub fn new(
+        code: MachineCode,
+        version: &str,
+        date: Date,
+        label: Option<&str>,
+    ) -> Result<Request, String> {
+        Ok(Request {
+            format: REQUEST_FORMAT.into(),
+            code: code.to_string(),
+            version: version.into(),
+            date,
+            label: clean_label(label)?,
+        })
     }
 
     /// The request file's text.
@@ -221,11 +245,16 @@ impl Request {
         if text.len() > 16 * 1024 {
             return Err("it is far larger than a request file".into());
         }
-        let r: Request = serde_json::from_str(text).map_err(|e| format!("it is not a request file ({e})"))?;
+        let r: Request =
+            serde_json::from_str(text).map_err(|e| format!("it is not a request file ({e})"))?;
         if r.format != REQUEST_FORMAT {
-            return Err(format!("its format is “{}”, not “{REQUEST_FORMAT}”", r.format));
+            return Err(format!(
+                "its format is “{}”, not “{REQUEST_FORMAT}”",
+                r.format
+            ));
         }
-        r.machine().map_err(|e| format!("its request code cannot be used: {e}"))?;
+        r.machine()
+            .map_err(|e| format!("its request code cannot be used: {e}"))?;
         clean_label(r.label.as_deref())?;
         Ok(r)
     }

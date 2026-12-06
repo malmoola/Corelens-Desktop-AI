@@ -67,7 +67,10 @@ pub fn isakmp_sa(raw: &str) -> Vec<Value> {
         let t = line.trim();
         let words: Vec<&str> = t.split_whitespace().collect();
         let lower = t.to_ascii_lowercase();
-        if lower.contains("local") && lower.contains("remote") && (lower.contains("conn-id") || lower.starts_with("c-id")) {
+        if lower.contains("local")
+            && lower.contains("remote")
+            && (lower.contains("conn-id") || lower.starts_with("c-id"))
+        {
             layout = Layout::Detail;
             continue;
         }
@@ -75,7 +78,12 @@ pub fn isakmp_sa(raw: &str) -> Vec<Value> {
             layout = Layout::Summary;
             continue;
         }
-        let ips: Vec<usize> = words.iter().enumerate().filter(|(_, w)| w.parse::<std::net::IpAddr>().is_ok()).map(|(i, _)| i).collect();
+        let ips: Vec<usize> = words
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.parse::<std::net::IpAddr>().is_ok())
+            .map(|(i, _)| i)
+            .collect();
         if ips.len() < 2 {
             continue;
         }
@@ -94,8 +102,14 @@ pub fn isakmp_sa(raw: &str) -> Vec<Value> {
                 }
                 let rest = &words[b + 1..];
                 // IOS XE prints a status, an I-VRF before it when there is one.
-                let status_at = rest.iter().position(|w| w.starts_with("ACTIVE") || matches!(*w, "DELETED" | "INACTIVE" | "STALE"));
-                let life_at = rest.iter().position(|w| w.split(':').count() == 3 && w.split(':').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())));
+                let status_at = rest.iter().position(|w| {
+                    w.starts_with("ACTIVE") || matches!(*w, "DELETED" | "INACTIVE" | "STALE")
+                });
+                let life_at = rest.iter().position(|w| {
+                    w.split(':').count() == 3
+                        && w.split(':')
+                            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                });
                 let mut from = 0;
                 if let Some(s) = status_at {
                     if s > 0 {
@@ -114,7 +128,10 @@ pub fn isakmp_sa(raw: &str) -> Vec<Value> {
                         m.insert("capabilities".into(), json!(rest[l + 1..].join(" ")));
                     }
                 }
-                if m.get("status").and_then(Value::as_str).is_some_and(|s| s != "ACTIVE") {
+                if m.get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s != "ACTIVE")
+                {
                     m.insert("state".into(), json!("down"));
                 }
             }
@@ -180,14 +197,26 @@ pub fn ikev2_sa(raw: &str) -> Vec<Value> {
                 if let Some(s) = status {
                     m.insert("ike_state".into(), json!(s));
                 }
-                m.insert("state".into(), json!(if status == Some("READY") { "up" } else { "down" }));
+                m.insert(
+                    "state".into(),
+                    json!(if status == Some("READY") {
+                        "up"
+                    } else {
+                        "down"
+                    }),
+                );
                 out.push(m);
                 continue;
             }
         }
         let Some(last) = out.last_mut() else { continue };
         if let Some(rest) = t.strip_prefix("Life/Active Time:") {
-            let (life, active) = rest.trim().trim_end_matches("sec").trim().split_once('/').unwrap_or(("", ""));
+            let (life, active) = rest
+                .trim()
+                .trim_end_matches("sec")
+                .trim()
+                .split_once('/')
+                .unwrap_or(("", ""));
             if !life.is_empty() {
                 last.insert("lifetime_secs".into(), json!(life.trim()));
                 last.insert("active_secs".into(), json!(active.trim()));
@@ -196,7 +225,9 @@ pub fn ikev2_sa(raw: &str) -> Vec<Value> {
         }
         if t.starts_with("Encr:") {
             for part in t.split(',') {
-                let Some((k, v)) = part.split_once(':') else { continue };
+                let Some((k, v)) = part.split_once(':') else {
+                    continue;
+                };
                 let key = match k.trim() {
                     "Encr" => "encryption",
                     "keysize" => "keysize",
@@ -242,22 +273,52 @@ pub fn ipsec_sa(raw: &str) -> Vec<Value> {
     let mut map_local: Option<String> = None;
     let mut cur: Option<Map<String, Value>> = None;
     let mut statuses: Vec<String> = Vec::new();
-    let finish = |cur: &mut Option<Map<String, Value>>, statuses: &mut Vec<String>, out: &mut Vec<Map<String, Value>>| {
+    let finish = |cur: &mut Option<Map<String, Value>>,
+                  statuses: &mut Vec<String>,
+                  out: &mut Vec<Map<String, Value>>| {
         let Some(mut m) = cur.take() else { return };
-        let spi = m.get("outbound_spi").and_then(Value::as_str).unwrap_or("0x0").to_string();
-        let has_sa = !spi.trim_start_matches("0x").trim_start_matches('0').is_empty();
+        let spi = m
+            .get("outbound_spi")
+            .and_then(Value::as_str)
+            .unwrap_or("0x0")
+            .to_string();
+        let has_sa = !spi
+            .trim_start_matches("0x")
+            .trim_start_matches('0')
+            .is_empty();
         let all_active = statuses.iter().all(|s| s.starts_with("ACTIVE"));
         if let Some(s) = statuses.first() {
             m.insert("sa_status".into(), json!(s));
         }
-        m.insert("state".into(), json!(if has_sa && all_active { "up" } else { "down" }));
+        m.insert(
+            "state".into(),
+            json!(if has_sa && all_active { "up" } else { "down" }),
+        );
         statuses.clear();
         // A tunnel interface names its tunnel; a crypto map's SAs are known by their peer.
-        let iface = m.get("interface").and_then(Value::as_str).unwrap_or("").to_string();
+        let iface = m
+            .get("interface")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let lower = iface.to_ascii_lowercase();
-        let tunnel_if = lower.starts_with("tunnel") || lower.starts_with("virtual-access") || (lower.starts_with("tu") && lower[2..].starts_with(|c: char| c.is_ascii_digit()));
-        let peer = m.get("remote_ip").or_else(|| m.get("current_peer")).and_then(Value::as_str).map(str::to_string);
-        let name = if tunnel_if { Some(iface) } else { peer.or_else(|| m.get("crypto_map").and_then(Value::as_str).map(str::to_string)) };
+        let tunnel_if = lower.starts_with("tunnel")
+            || lower.starts_with("virtual-access")
+            || (lower.starts_with("tu") && lower[2..].starts_with(|c: char| c.is_ascii_digit()));
+        let peer = m
+            .get("remote_ip")
+            .or_else(|| m.get("current_peer"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let name = if tunnel_if {
+            Some(iface)
+        } else {
+            peer.or_else(|| {
+                m.get("crypto_map")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        };
         if let Some(n) = name.filter(|n| !n.is_empty()) {
             m.insert("name".into(), json!(n));
             out.push(m);
@@ -276,10 +337,16 @@ pub fn ipsec_sa(raw: &str) -> Vec<Value> {
             // `Crypto map tag: CMAP, local addr 198.51.100.2`
             let (tag, local) = rest.split_once(',').unwrap_or((rest, ""));
             map_tag = Some(tag.trim().to_string());
-            map_local = local.trim().strip_prefix("local addr").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+            map_local = local
+                .trim()
+                .strip_prefix("local addr")
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty());
             continue;
         }
-        let opens = t.starts_with("protected vrf:") || ((t.starts_with("local  ident") || t.starts_with("local ident")) && cur.as_ref().is_none_or(|c| c.contains_key("local_ident")));
+        let opens = t.starts_with("protected vrf:")
+            || ((t.starts_with("local  ident") || t.starts_with("local ident"))
+                && cur.as_ref().is_none_or(|c| c.contains_key("local_ident")));
         if opens {
             finish(&mut cur, &mut statuses, &mut out);
             let mut m = Map::new();
@@ -301,8 +368,15 @@ pub fn ipsec_sa(raw: &str) -> Vec<Value> {
             if v != "(none)" && !v.is_empty() {
                 m.insert("vrf".into(), json!(v));
             }
-        } else if t.starts_with("local  ident") || t.starts_with("local ident") || t.starts_with("remote ident") {
-            let key = if t.starts_with("remote") { "remote_ident" } else { "local_ident" };
+        } else if t.starts_with("local  ident")
+            || t.starts_with("local ident")
+            || t.starts_with("remote ident")
+        {
+            let key = if t.starts_with("remote") {
+                "remote_ident"
+            } else {
+                "local_ident"
+            };
             if let Some((_, v)) = t.split_once("):") {
                 m.insert(key.into(), json!(v.trim().trim_matches(['(', ')'])));
             }
@@ -314,7 +388,13 @@ pub fn ipsec_sa(raw: &str) -> Vec<Value> {
             // `#pkts encaps: 12045, #pkts encrypt: 12045` and `#send errors 0, #recv errors 0`.
             for part in t.split(',') {
                 let part = part.trim();
-                let Some(n) = part.split_whitespace().last().filter(|n| n.chars().all(|c| c.is_ascii_digit())) else { continue };
+                let Some(n) = part
+                    .split_whitespace()
+                    .last()
+                    .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
+                else {
+                    continue;
+                };
                 let name = part[..part.len() - n.len()].trim().trim_end_matches(':');
                 let k = counter_key(name);
                 if !k.is_empty() {
@@ -324,7 +404,9 @@ pub fn ipsec_sa(raw: &str) -> Vec<Value> {
         } else if t.starts_with("local crypto endpt.:") {
             // `local crypto endpt.: 198.51.100.2, remote crypto endpt.: 192.0.2.10`
             for part in t.split(',') {
-                let Some((k, v)) = part.split_once(':') else { continue };
+                let Some((k, v)) = part.split_once(':') else {
+                    continue;
+                };
                 let v = v.trim();
                 if v.parse::<std::net::IpAddr>().is_err() {
                     continue;
@@ -344,9 +426,13 @@ pub fn ipsec_sa(raw: &str) -> Vec<Value> {
                 m.insert("underlay_interface".into(), json!(idb.trim()));
             }
         } else if let Some(spi) = t.strip_prefix("current outbound spi:") {
-            m.insert("outbound_spi".into(), json!(spi.trim().split('(').next().unwrap_or("").trim()));
+            m.insert(
+                "outbound_spi".into(),
+                json!(spi.trim().split('(').next().unwrap_or("").trim()),
+            );
         } else if let Some(tr) = t.strip_prefix("transform:") {
-            m.entry("transform").or_insert_with(|| json!(tr.trim().trim_end_matches(',').trim()));
+            m.entry("transform")
+                .or_insert_with(|| json!(tr.trim().trim_end_matches(',').trim()));
         } else if let Some(st) = t.strip_prefix("Status:") {
             statuses.push(st.trim().to_string());
         } else if let Some(pfs) = t.strip_prefix("PFS (Y/N):") {
@@ -367,7 +453,11 @@ mod tests {
     use crate::tables::normalise;
 
     fn col(v: &Value, table: &str, c: &str) -> String {
-        normalise(table, v).columns.get(c).cloned().unwrap_or_default()
+        normalise(table, v)
+            .columns
+            .get(c)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Reconstructed from the IOS XE security command reference's
@@ -398,23 +488,59 @@ IPv6 Crypto ISAKMP SA
         assert_eq!(rows.len(), 2, "{rows:#?}");
         // ACTIVE says the SA is held, not that main mode finished: an SA
         // stuck in MM_KEY_EXCH is ACTIVE too, so the row claims no state.
-        assert_eq!((col(&rows[0], "tunnel", "name"), col(&rows[0], "tunnel", "kind"), col(&rows[0], "tunnel", "local_ip"), col(&rows[0], "tunnel", "remote_ip"), col(&rows[0], "tunnel", "state")), ("192.0.2.10".into(), "ike".into(), "198.51.100.2".into(), "192.0.2.10".into(), "ACTIVE".into()));
+        assert_eq!(
+            (
+                col(&rows[0], "tunnel", "name"),
+                col(&rows[0], "tunnel", "kind"),
+                col(&rows[0], "tunnel", "local_ip"),
+                col(&rows[0], "tunnel", "remote_ip"),
+                col(&rows[0], "tunnel", "state")
+            ),
+            (
+                "192.0.2.10".into(),
+                "ike".into(),
+                "198.51.100.2".into(),
+                "192.0.2.10".into(),
+                "ACTIVE".into()
+            )
+        );
         assert_eq!(rows[0].get("state"), None, "{rows:#?}");
         assert_eq!(rows[0]["algorithm"], "aes/sha256/psk/14");
         assert_eq!(rows[0]["lifetime"], "23:59:01");
         assert_eq!(rows[0]["conn_id"], "1001");
-        assert_eq!((rows[1]["ivrf"].as_str(), rows[1]["status"].as_str(), rows[1]["state"].as_str()), (Some("BRANCH"), Some("ACTIVE(deleted)"), Some("down")));
+        assert_eq!(
+            (
+                rows[1]["ivrf"].as_str(),
+                rows[1]["status"].as_str(),
+                rows[1]["state"].as_str()
+            ),
+            (Some("BRANCH"), Some("ACTIVE(deleted)"), Some("down"))
+        );
 
         let old = "f_vrf/i_vrf Conn-id Local           Remote          Encr Hash Auth DH Lifetime Capabilities
 /           1       10.1.1.1        10.2.2.2        des  md5  psk  1  23:58:59
 ";
         let rows = isakmp_sa(old);
         assert_eq!(rows.len(), 1, "{rows:#?}");
-        assert_eq!((rows[0]["local_ip"].as_str(), rows[0]["remote_ip"].as_str(), rows[0].get("state"), rows[0]["algorithm"].as_str()), (Some("10.1.1.1"), Some("10.2.2.2"), None, Some("des/md5/psk/1")));
+        assert_eq!(
+            (
+                rows[0]["local_ip"].as_str(),
+                rows[0]["remote_ip"].as_str(),
+                rows[0].get("state"),
+                rows[0]["algorithm"].as_str()
+            ),
+            (
+                Some("10.1.1.1"),
+                Some("10.2.2.2"),
+                None,
+                Some("des/md5/psk/1")
+            )
+        );
         assert_eq!(col(&rows[0], "tunnel", "state"), "");
 
         // An SA still in main mode, in IOS XE's layout: ACTIVE, and not up.
-        let negotiating = "C-id  Local           Remote          I-VRF  Status Encr Hash   Auth DH Lifetime Cap.
+        let negotiating =
+            "C-id  Local           Remote          I-VRF  Status Encr Hash   Auth DH Lifetime Cap.
 1003  198.51.100.2    192.0.2.30             ACTIVE aes  sha256 psk  14 00:00:00
 ";
         let rows = isakmp_sa(negotiating);
@@ -437,13 +563,33 @@ IPv6 Crypto ISAKMP SA
 ";
         let rows = isakmp_sa(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((rows[0]["ike_dst"].as_str(), rows[0]["ike_src"].as_str(), rows[0]["ike_state"].as_str(), rows[0]["state"].as_str()), (Some("192.0.2.10"), Some("198.51.100.2"), Some("QM_IDLE"), Some("up")));
+        assert_eq!(
+            (
+                rows[0]["ike_dst"].as_str(),
+                rows[0]["ike_src"].as_str(),
+                rows[0]["ike_state"].as_str(),
+                rows[0]["state"].as_str()
+            ),
+            (
+                Some("192.0.2.10"),
+                Some("198.51.100.2"),
+                Some("QM_IDLE"),
+                Some("up")
+            )
+        );
         // Neither end is this router's or the peer's once the row is in
         // the tunnel table either.
         for r in &rows {
-            assert_eq!((col(r, "tunnel", "local_ip"), col(r, "tunnel", "remote_ip")), (String::new(), String::new()), "{r:#?}");
+            assert_eq!(
+                (col(r, "tunnel", "local_ip"), col(r, "tunnel", "remote_ip")),
+                (String::new(), String::new()),
+                "{r:#?}"
+            );
         }
-        assert_eq!((rows[1]["ike_state"].as_str(), rows[1]["state"].as_str()), (Some("MM_NO_STATE"), Some("down")));
+        assert_eq!(
+            (rows[1]["ike_state"].as_str(), rows[1]["state"].as_str()),
+            (Some("MM_NO_STATE"), Some("down"))
+        );
         // Two addresses on a line before either table's header are no SA.
         assert!(isakmp_sa("% peer 192.0.2.10 via 198.51.100.2 is not known\n").is_empty());
     }
@@ -468,9 +614,44 @@ Tunnel-id Local                 Remote                fvrf/ivrf            Statu
 ";
         let rows = ikev2_sa(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((col(&rows[0], "tunnel", "name"), col(&rows[0], "tunnel", "local_ip"), col(&rows[0], "tunnel", "remote_ip"), col(&rows[0], "tunnel", "state")), ("192.0.2.10".into(), "198.51.100.2".into(), "192.0.2.10".into(), "up".into()));
-        assert_eq!((rows[0]["encryption"].as_str(), rows[0]["keysize"].as_str(), rows[0]["dh_group"].as_str(), rows[0]["active_secs"].as_str(), rows[0]["fvrf"].as_str()), (Some("AES-CBC"), Some("256"), Some("14"), Some("4127"), Some("none")));
-        assert_eq!((rows[1]["ike_state"].as_str(), rows[1]["state"].as_str(), rows[1]["remote_ip"].as_str()), (Some("IN-NEG"), Some("down"), Some("203.0.113.77")));
+        assert_eq!(
+            (
+                col(&rows[0], "tunnel", "name"),
+                col(&rows[0], "tunnel", "local_ip"),
+                col(&rows[0], "tunnel", "remote_ip"),
+                col(&rows[0], "tunnel", "state")
+            ),
+            (
+                "192.0.2.10".into(),
+                "198.51.100.2".into(),
+                "192.0.2.10".into(),
+                "up".into()
+            )
+        );
+        assert_eq!(
+            (
+                rows[0]["encryption"].as_str(),
+                rows[0]["keysize"].as_str(),
+                rows[0]["dh_group"].as_str(),
+                rows[0]["active_secs"].as_str(),
+                rows[0]["fvrf"].as_str()
+            ),
+            (
+                Some("AES-CBC"),
+                Some("256"),
+                Some("14"),
+                Some("4127"),
+                Some("none")
+            )
+        );
+        assert_eq!(
+            (
+                rows[1]["ike_state"].as_str(),
+                rows[1]["state"].as_str(),
+                rows[1]["remote_ip"].as_str()
+            ),
+            (Some("IN-NEG"), Some("down"), Some("203.0.113.77"))
+        );
     }
 
     /// Reconstructed from the IOS XE security command reference's
@@ -571,16 +752,69 @@ interface: GigabitEthernet0/0/1
         let rows = ipsec_sa(raw);
         assert_eq!(rows.len(), 3, "{rows:#?}");
         let vti = &rows[0];
-        assert_eq!((col(vti, "tunnel", "name"), col(vti, "tunnel", "kind"), col(vti, "tunnel", "local_ip"), col(vti, "tunnel", "remote_ip"), col(vti, "tunnel", "state")), ("Tunnel10".into(), "ipsec".into(), "198.51.100.2".into(), "192.0.2.10".into(), "up".into()));
-        for (k, v) in [("pkts_encaps", "12045"), ("pkts_decaps", "11873"), ("pkts_compr_failed", "0"), ("send_errors", "0"), ("recv_errors", "2"), ("outbound_spi", "0x9A1B2C3D"), ("transform", "esp-256-aes esp-sha256-hmac"), ("sa_status", "ACTIVE(ACTIVE)"), ("underlay_interface", "GigabitEthernet0/0/0"), ("current_peer", "192.0.2.10")] {
+        assert_eq!(
+            (
+                col(vti, "tunnel", "name"),
+                col(vti, "tunnel", "kind"),
+                col(vti, "tunnel", "local_ip"),
+                col(vti, "tunnel", "remote_ip"),
+                col(vti, "tunnel", "state")
+            ),
+            (
+                "Tunnel10".into(),
+                "ipsec".into(),
+                "198.51.100.2".into(),
+                "192.0.2.10".into(),
+                "up".into()
+            )
+        );
+        for (k, v) in [
+            ("pkts_encaps", "12045"),
+            ("pkts_decaps", "11873"),
+            ("pkts_compr_failed", "0"),
+            ("send_errors", "0"),
+            ("recv_errors", "2"),
+            ("outbound_spi", "0x9A1B2C3D"),
+            ("transform", "esp-256-aes esp-sha256-hmac"),
+            ("sa_status", "ACTIVE(ACTIVE)"),
+            ("underlay_interface", "GigabitEthernet0/0/0"),
+            ("current_peer", "192.0.2.10"),
+        ] {
             assert_eq!(vti[k].as_str(), Some(v), "{k}: {vti:#?}");
         }
         // A crypto map on a physical port is its peer, never the port.
         let up = &rows[1];
-        assert_eq!((col(up, "tunnel", "name"), col(up, "tunnel", "remote_ip"), col(up, "tunnel", "state")), ("198.51.100.77".into(), "198.51.100.77".into(), "up".into()));
-        assert_eq!((up["crypto_map"].as_str(), up["interface"].as_str(), up["local_ident"].as_str(), up["remote_ident"].as_str()), (Some("CMAP"), Some("GigabitEthernet0/0/1"), Some("10.40.0.0/255.255.0.0/0/0"), Some("10.100.0.0/255.255.0.0/0/0")));
+        assert_eq!(
+            (
+                col(up, "tunnel", "name"),
+                col(up, "tunnel", "remote_ip"),
+                col(up, "tunnel", "state")
+            ),
+            ("198.51.100.77".into(), "198.51.100.77".into(), "up".into())
+        );
+        assert_eq!(
+            (
+                up["crypto_map"].as_str(),
+                up["interface"].as_str(),
+                up["local_ident"].as_str(),
+                up["remote_ident"].as_str()
+            ),
+            (
+                Some("CMAP"),
+                Some("GigabitEthernet0/0/1"),
+                Some("10.40.0.0/255.255.0.0/0/0"),
+                Some("10.100.0.0/255.255.0.0/0/0")
+            )
+        );
         let none = &rows[2];
-        assert_eq!((none["name"].as_str(), none["state"].as_str(), none["send_errors"].as_str()), (Some("198.51.100.77"), Some("down"), Some("3")));
+        assert_eq!(
+            (
+                none["name"].as_str(),
+                none["state"].as_str(),
+                none["send_errors"].as_str()
+            ),
+            (Some("198.51.100.77"), Some("down"), Some("3"))
+        );
         assert!(!verified_against_hardware());
     }
 

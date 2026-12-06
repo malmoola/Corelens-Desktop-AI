@@ -257,7 +257,10 @@ impl Settings {
             Parity::Odd => 'O',
             Parity::Even => 'E',
         };
-        format!("{} {}{}{}", self.baud, self.data_bits, parity, self.stop_bits)
+        format!(
+            "{} {}{}{}",
+            self.baud, self.data_bits, parity, self.stop_bits
+        )
     }
 
     /// Refuses what no console speaks, before a port is touched.
@@ -436,17 +439,20 @@ impl Console {
                             ToPort::Bytes(bytes) => {
                                 // Noted before the write, so it is there by the time the bytes are.
                                 #[cfg(test)]
-                                counted.begun_at_write.store(counted.begun.load(Ordering::SeqCst), Ordering::SeqCst);
+                                counted
+                                    .begun_at_write
+                                    .store(counted.begun.load(Ordering::SeqCst), Ordering::SeqCst);
                                 if let Err(e) = port.write_all(&bytes).and_then(|()| port.flush()) {
                                     let _ = tx.blocking_send(Err(e.to_string()));
                                     return;
                                 }
                             }
                             ToPort::Break(done) => {
-                                let held = port.set_break().map_err(|e| e.to_string()).and_then(|()| {
-                                    std::thread::sleep(BREAK);
-                                    port.clear_break().map_err(|e| e.to_string())
-                                });
+                                let held =
+                                    port.set_break().map_err(|e| e.to_string()).and_then(|()| {
+                                        std::thread::sleep(BREAK);
+                                        port.clear_break().map_err(|e| e.to_string())
+                                    });
                                 let _ = done.send(held);
                             }
                         }
@@ -602,7 +608,10 @@ mod tests {
         assert_eq!(ports[0].name, "/dev/ttyUSB0");
         assert!(ports[0].likely_console);
         assert_eq!(ports[0].description, "FT232R USB UART (FTDI)");
-        assert_eq!(chosen(&ports).map(|p| p.name.as_str()), Some("/dev/ttyUSB0"));
+        assert_eq!(
+            chosen(&ports).map(|p| p.name.as_str()),
+            Some("/dev/ttyUSB0")
+        );
         // The rest are still offered, in counting order, and none is likely.
         assert_eq!(ports.len(), 33);
         assert_eq!(ports[1].name, "/dev/ttyS0");
@@ -652,7 +661,10 @@ mod tests {
         assert_eq!(ports.len(), 1);
         assert_eq!(ports[0].name, "/dev/cu.usbserial-0001");
         assert_eq!(ports[0].description, "USB serial adapter (Silicon Labs)");
-        assert_eq!(chosen(&ports).map(|p| p.name.as_str()), Some("/dev/cu.usbserial-0001"));
+        assert_eq!(
+            chosen(&ports).map(|p| p.name.as_str()),
+            Some("/dev/cu.usbserial-0001")
+        );
     }
 
     #[test]
@@ -660,10 +672,18 @@ mod tests {
         let d = |p: RawPort| rank(vec![p])[0].description.clone();
         // A product that names its maker is not said twice.
         assert_eq!(
-            d(usb("COM3", 0x05a6, Some("Cisco USB Console"), Some("Cisco"))),
+            d(usb(
+                "COM3",
+                0x05a6,
+                Some("Cisco USB Console"),
+                Some("Cisco")
+            )),
             "Cisco USB Console"
         );
-        assert_eq!(d(usb("COM3", 0x1a86, Some("  "), None)), "USB serial adapter (WCH)");
+        assert_eq!(
+            d(usb("COM3", 0x1a86, Some("  "), None)),
+            "USB serial adapter (WCH)"
+        );
         assert_eq!(d(usb("COM3", 0xffff, None, None)), "USB serial adapter");
     }
 
@@ -695,7 +715,10 @@ mod tests {
             Settings { stop_bits: 0, ..s },
             Settings { stop_bits: 3, ..s },
         ] {
-            assert!(matches!(bad.check(), Err(ConsoleError::Settings(_))), "{bad:?}");
+            assert!(
+                matches!(bad.check(), Err(ConsoleError::Settings(_))),
+                "{bad:?}"
+            );
             // And the port is never opened: one that does not exist would
             // otherwise say so instead.
             assert!(matches!(
@@ -711,7 +734,10 @@ mod tests {
             panic!("a port that does not exist opened");
         };
         let said = e.to_string();
-        assert!(said.starts_with("/dev/there-is-no-such-port could not be opened: "), "{said}");
+        assert!(
+            said.starts_with("/dev/there-is-no-such-port could not be opened: "),
+            "{said}"
+        );
     }
 
     #[test]
@@ -786,12 +812,16 @@ mod tests {
         async fn every_keystroke_reaches_the_device_at_once() {
             let (mut console, mut device) = pair();
             // Only so that a key never written fails rather than hangs.
-            serialport::SerialPort::set_timeout(&mut device, Duration::from_secs(60)).expect("a timeout on the device's end");
+            serialport::SerialPort::set_timeout(&mut device, Duration::from_secs(60))
+                .expect("a timeout on the device's end");
             // Typed once the console is waiting on the device: its thread
             // has begun a read. The deadline only turns a hang into a failure.
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             while console.reads.begun.load(Ordering::SeqCst) == 0 {
-                assert!(std::time::Instant::now() < deadline, "the console never began to read the port");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the console never began to read the port"
+                );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             for key in b"show version" {
@@ -801,11 +831,20 @@ mod tests {
                 device.read_exact(&mut one).expect("the device hears it");
                 assert_eq!(one[0], *key);
                 let written = console.reads.begun_at_write.load(Ordering::SeqCst);
-                assert!(written <= before + 1, "{:?} waited behind {} reads", *key as char, written - before);
+                assert!(
+                    written <= before + 1,
+                    "{:?} waited behind {} reads",
+                    *key as char,
+                    written - before
+                );
             }
             // What a keystroke can wait is one read: each was short.
-            let longest = Duration::from_micros(console.reads.longest_wait_us.load(Ordering::SeqCst));
-            assert!(longest < Duration::from_millis(60), "a read could block for {longest:?}, and a keystroke wait as long");
+            let longest =
+                Duration::from_micros(console.reads.longest_wait_us.load(Ordering::SeqCst));
+            assert!(
+                longest < Duration::from_millis(60),
+                "a read could block for {longest:?}, and a keystroke wait as long"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread")]

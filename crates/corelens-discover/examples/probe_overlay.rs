@@ -57,8 +57,13 @@ async fn main() {
     let host = std::env::var("CV_HOST").expect("set CV_HOST");
     let user = std::env::var("CV_USER").expect("set CV_USER");
     let pass = std::env::var("CV_PASS").expect("set CV_PASS");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
-    let platform = std::env::var("CV_PLATFORM").unwrap_or_default().to_ascii_lowercase();
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
+    let platform = std::env::var("CV_PLATFORM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
 
     let (vrf_dialect, overlay_dialect) = match platform.as_str() {
         "nxos" => (VrfDialect::Cisco, Some(OverlayDialect::NxOs)),
@@ -78,7 +83,10 @@ async fn main() {
     let mut device = match Device::connect(
         &host,
         &credentials,
-        SshOptions { port, ..SshOptions::default() },
+        SshOptions {
+            port,
+            ..SshOptions::default()
+        },
         store,
         None,
     )
@@ -103,8 +111,14 @@ async fn main() {
     };
 
     // ---------------------------------------------------------------- VRFs
-    println!("\n== VRFs ({vrf_dialect:?}, verified = {})", vrf_dialect.verified_against_hardware());
-    let listing = device.run(vrf_dialect.list_command()).await.unwrap_or_default();
+    println!(
+        "\n== VRFs ({vrf_dialect:?}, verified = {})",
+        vrf_dialect.verified_against_hardware()
+    );
+    let listing = device
+        .run(vrf_dialect.list_command())
+        .await
+        .unwrap_or_default();
     let listing = run(vrf_dialect.list_command(), listing, &mut transcript);
     let vrfs = parse_vrf_list(&listing, vrf_dialect);
     println!("\nparsed: {} VRF(s)", vrfs.len());
@@ -133,14 +147,23 @@ async fn main() {
         let routes = corelens_discover::vrftables::parse_vrf_table(&table);
         println!("\nparsed: {} route(s) in VRF {}", routes.len(), first.name);
         for r in routes.iter().take(8) {
-            println!("  {} via {:?} {} [{}/{}]", r.prefix, r.next_hops, r.protocol,
-                r.distance.unwrap_or(0), r.metric.unwrap_or(0));
+            println!(
+                "  {} via {:?} {} [{}/{}]",
+                r.prefix,
+                r.next_hops,
+                r.protocol,
+                r.distance.unwrap_or(0),
+                r.metric.unwrap_or(0)
+            );
         }
     }
 
     // ------------------------------------------------------------- overlay
     if let Some(dialect) = overlay_dialect {
-        println!("\n== VXLAN / EVPN ({dialect:?}, verified = {})", dialect.verified_against_hardware());
+        println!(
+            "\n== VXLAN / EVPN ({dialect:?}, verified = {})",
+            dialect.verified_against_hardware()
+        );
         for command in dialect.commands() {
             let out = device.run(command).await.unwrap_or_default();
             let out = run(command, out, &mut transcript);
@@ -153,7 +176,10 @@ async fn main() {
                 for one in &s {
                     println!("  VNI {} vlan={:?} kind={:?}", one.vni, one.vlan, one.kind);
                 }
-            } else if command.contains("peer") || command.contains("vtep") || command.contains("end-point") {
+            } else if command.contains("peer")
+                || command.contains("vtep")
+                || command.contains("end-point")
+            {
                 let p = parse_peers(&out);
                 println!("\nparsed: {} peer(s)", p.len());
                 for one in &p {

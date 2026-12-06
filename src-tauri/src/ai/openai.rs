@@ -40,11 +40,22 @@ pub struct OpenAi {
 
 impl OpenAi {
     pub fn headers(&self) -> Vec<(String, String)> {
-        let host = self.base.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").to_ascii_lowercase();
+        let host = self
+            .base
+            .split("://")
+            .nth(1)
+            .unwrap_or("")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if host.ends_with(".azure.com") || host.ends_with(".azure.us") {
             vec![("api-key".into(), self.key.to_string())]
         } else {
-            vec![("authorization".into(), format!("Bearer {}", self.key.as_str()))]
+            vec![(
+                "authorization".into(),
+                format!("Bearer {}", self.key.as_str()),
+            )]
         }
     }
 
@@ -52,9 +63,18 @@ impl OpenAi {
         let mut out = Vec::new();
         for m in &turn.messages {
             match m {
-                Message::User { text } => out.push(json!({ "role": "user", "content": [{ "type": "input_text", "text": text }] })),
-                Message::Assistant { text, calls, native, provider } => match native {
-                    Some(Value::Array(items)) if provider == "openai" => out.extend(items.iter().cloned()),
+                Message::User { text } => out.push(
+                    json!({ "role": "user", "content": [{ "type": "input_text", "text": text }] }),
+                ),
+                Message::Assistant {
+                    text,
+                    calls,
+                    native,
+                    provider,
+                } => match native {
+                    Some(Value::Array(items)) if provider == "openai" => {
+                        out.extend(items.iter().cloned())
+                    }
                     _ => {
                         if !text.is_empty() {
                             out.push(json!({ "role": "assistant", "content": [{ "type": "output_text", "text": text }] }));
@@ -88,7 +108,9 @@ impl OpenAi {
                 }
                 Message::Tools { results } => {
                     for r in results {
-                        out.push(json!({ "role": "tool", "tool_call_id": r.id, "content": r.content }));
+                        out.push(
+                            json!({ "role": "tool", "tool_call_id": r.id, "content": r.content }),
+                        );
                     }
                 }
             }
@@ -148,13 +170,22 @@ impl Provider for OpenAi {
 
     fn error(&self, status: u16, retry_after: Option<u64>, body: &str) -> ProviderError {
         let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-        let code = v["error"]["code"].as_str().or_else(|| v["error"]["type"].as_str()).unwrap_or("").to_string();
+        let code = v["error"]["code"]
+            .as_str()
+            .or_else(|| v["error"]["type"].as_str())
+            .unwrap_or("")
+            .to_string();
         let message = error_message(body);
         match (status, code.as_str()) {
             (401, _) | (_, "invalid_api_key") => ProviderError::BadKey(message),
             (_, "insufficient_quota") | (402, _) => ProviderError::Billing(message),
-            (404, _) | (_, "model_not_found") => ProviderError::ModelNotFound(format!("{} ({message})", self.model)),
-            (429, _) => ProviderError::RateLimited { retry_after, message },
+            (404, _) | (_, "model_not_found") => {
+                ProviderError::ModelNotFound(format!("{} ({message})", self.model))
+            }
+            (429, _) => ProviderError::RateLimited {
+                retry_after,
+                message,
+            },
             (500..=599, _) => ProviderError::Overloaded(message),
             _ => ProviderError::Other(format!("OpenAI answered {status}: {message}")),
         }
@@ -175,34 +206,62 @@ impl StreamParser for ResponsesParser {
     fn feed(&mut self, chunk: &[u8]) -> Result<Vec<Delta>, ProviderError> {
         let mut out = Vec::new();
         for (_, data) in self.sse.feed(chunk) {
-            let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
+            let Ok(ev) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
             match ev["type"].as_str().unwrap_or("") {
                 "response.output_text.delta" => {
                     let d = ev["delta"].as_str().unwrap_or("");
                     self.text.push_str(d);
                     out.push(Delta::Text(d.to_string()));
                 }
-                "response.output_item.added" if ev["item"]["type"] == "function_call" => out.push(Delta::CallStarted(ev["item"]["name"].as_str().unwrap_or("").to_string())),
+                "response.output_item.added" if ev["item"]["type"] == "function_call" => out.push(
+                    Delta::CallStarted(ev["item"]["name"].as_str().unwrap_or("").to_string()),
+                ),
                 // The finished item, which is what goes back next turn (a
                 // reasoning item's encrypted content is complete only here).
                 "response.output_item.done" => self.items.push(ev["item"].clone()),
                 "response.completed" => {
                     let u = &ev["response"]["usage"];
-                    self.usage = Usage { input_tokens: u["input_tokens"].as_u64().unwrap_or(0), output_tokens: u["output_tokens"].as_u64().unwrap_or(0), ..Default::default() };
+                    self.usage = Usage {
+                        input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
+                        output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
+                        ..Default::default()
+                    };
                 }
                 "response.incomplete" => {
                     let u = &ev["response"]["usage"];
-                    self.usage = Usage { input_tokens: u["input_tokens"].as_u64().unwrap_or(0), output_tokens: u["output_tokens"].as_u64().unwrap_or(0), ..Default::default() };
-                    self.incomplete = Some(ev["response"]["incomplete_details"]["reason"].as_str().unwrap_or("incomplete").to_string());
+                    self.usage = Usage {
+                        input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
+                        output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
+                        ..Default::default()
+                    };
+                    self.incomplete = Some(
+                        ev["response"]["incomplete_details"]["reason"]
+                            .as_str()
+                            .unwrap_or("incomplete")
+                            .to_string(),
+                    );
                 }
                 "response.failed" => {
-                    let m = redact::shapes_only(ev["response"]["error"]["message"].as_str().unwrap_or("the response failed"));
+                    let m = redact::shapes_only(
+                        ev["response"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("the response failed"),
+                    );
                     self.failed = Some(ProviderError::Other(m));
                 }
                 "error" => {
-                    let m = redact::shapes_only(ev["message"].as_str().unwrap_or("the stream ended with an error"));
+                    let m = redact::shapes_only(
+                        ev["message"]
+                            .as_str()
+                            .unwrap_or("the stream ended with an error"),
+                    );
                     self.failed = Some(match ev["code"].as_str() {
-                        Some("rate_limit_exceeded") => ProviderError::RateLimited { retry_after: None, message: m },
+                        Some("rate_limit_exceeded") => ProviderError::RateLimited {
+                            retry_after: None,
+                            message: m,
+                        },
                         Some("insufficient_quota") => ProviderError::Billing(m),
                         _ => ProviderError::Other(m),
                     });
@@ -224,7 +283,8 @@ impl StreamParser for ResponsesParser {
             .map(|i| ToolCall {
                 id: i["call_id"].as_str().unwrap_or("").into(),
                 name: i["name"].as_str().unwrap_or("").into(),
-                arguments: serde_json::from_str(i["arguments"].as_str().unwrap_or("{}")).unwrap_or_else(|_| json!({ "__invalid_json": true })),
+                arguments: serde_json::from_str(i["arguments"].as_str().unwrap_or("{}"))
+                    .unwrap_or_else(|_| json!({ "__invalid_json": true })),
             })
             .collect();
         let stop = match self.incomplete.as_deref() {
@@ -234,7 +294,13 @@ impl StreamParser for ResponsesParser {
             None if calls.is_empty() => Stop::EndTurn,
             None => Stop::ToolUse,
         };
-        Ok(TurnResult { text: self.text, calls, native: Some(Value::Array(self.items)), usage: self.usage, stop })
+        Ok(TurnResult {
+            text: self.text,
+            calls,
+            native: Some(Value::Array(self.items)),
+            usage: self.usage,
+            stop,
+        })
     }
 }
 
@@ -271,7 +337,10 @@ impl ChatParser {
             (None, None) => self.calls.len().checked_sub(1),
         };
         let slot = found.unwrap_or_else(|| {
-            self.calls.push(PendingCall { id: id.unwrap_or("").to_string(), ..Default::default() });
+            self.calls.push(PendingCall {
+                id: id.unwrap_or("").to_string(),
+                ..Default::default()
+            });
             self.calls.len() - 1
         });
         if let Some(id) = id {
@@ -285,7 +354,13 @@ impl ChatParser {
 
     /// A fragment of one call: the name is taken once, when the call first
     /// names itself, and never added to; only the arguments are joined.
-    fn fragment(&mut self, slot: usize, name: Option<&str>, arguments: Option<&str>, out: &mut Vec<Delta>) {
+    fn fragment(
+        &mut self,
+        slot: usize,
+        name: Option<&str>,
+        arguments: Option<&str>,
+        out: &mut Vec<Delta>,
+    ) {
         let call = &mut self.calls[slot];
         if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
             if call.name.is_empty() {
@@ -313,19 +388,39 @@ impl StreamParser for ChatParser {
             if data.trim() == "[DONE]" {
                 continue;
             }
-            let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
+            let Ok(ev) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
             if let Some(err) = ev.get("error").filter(|e| !e.is_null()) {
-                return Err(ProviderError::Other(redact::shapes_only(err["message"].as_str().or_else(|| err.as_str()).unwrap_or("the stream ended with an error"))));
+                return Err(ProviderError::Other(redact::shapes_only(
+                    err["message"]
+                        .as_str()
+                        .or_else(|| err.as_str())
+                        .unwrap_or("the stream ended with an error"),
+                )));
             }
             if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
-                self.usage = Usage { input_tokens: u["prompt_tokens"].as_u64().or_else(|| u["input_tokens"].as_u64()).unwrap_or(self.usage.input_tokens), output_tokens: u["completion_tokens"].as_u64().or_else(|| u["output_tokens"].as_u64()).unwrap_or(self.usage.output_tokens), ..Default::default() };
+                self.usage = Usage {
+                    input_tokens: u["prompt_tokens"]
+                        .as_u64()
+                        .or_else(|| u["input_tokens"].as_u64())
+                        .unwrap_or(self.usage.input_tokens),
+                    output_tokens: u["completion_tokens"]
+                        .as_u64()
+                        .or_else(|| u["output_tokens"].as_u64())
+                        .unwrap_or(self.usage.output_tokens),
+                    ..Default::default()
+                };
             }
             // Anthropic's events, which Cortex can pass through for Claude.
             match ev["type"].as_str().unwrap_or("") {
                 "content_block_start" if ev["content_block"]["type"] == "tool_use" => {
                     let b = &ev["content_block"];
                     let slot = self.call_for(b["id"].as_str(), ev["index"].as_u64());
-                    let input = b["input"].as_object().filter(|o| !o.is_empty()).map(|o| Value::Object(o.clone()).to_string());
+                    let input = b["input"]
+                        .as_object()
+                        .filter(|o| !o.is_empty())
+                        .map(|o| Value::Object(o.clone()).to_string());
                     self.fragment(slot, b["name"].as_str(), input.as_deref(), &mut out);
                     continue;
                 }
@@ -364,13 +459,24 @@ impl StreamParser for ChatParser {
                     // name on every fragment, the input in pieces.
                     let slot = self.call_for(d["tool_use_id"].as_str(), None);
                     self.fragment(slot, d["name"].as_str(), d["input"].as_str(), &mut out);
-                } else if let Some(t) = d["content"].as_str().or_else(|| if d["type"] == "text" { d["text"].as_str() } else { None }) {
+                } else if let Some(t) = d["content"].as_str().or_else(|| {
+                    if d["type"] == "text" {
+                        d["text"].as_str()
+                    } else {
+                        None
+                    }
+                }) {
                     self.text.push_str(t);
                     out.push(Delta::Text(t.to_string()));
                 }
                 for tc in d["tool_calls"].as_array().into_iter().flatten() {
                     let slot = self.call_for(tc["id"].as_str(), tc["index"].as_u64());
-                    self.fragment(slot, tc["function"]["name"].as_str(), tc["function"]["arguments"].as_str(), &mut out);
+                    self.fragment(
+                        slot,
+                        tc["function"]["name"].as_str(),
+                        tc["function"]["arguments"].as_str(),
+                        &mut out,
+                    );
                 }
                 if let Some(f) = choice["finish_reason"].as_str() {
                     self.finish = Some(f.to_string());
@@ -387,9 +493,18 @@ impl StreamParser for ChatParser {
             .enumerate()
             // The arguments are read once, whole.
             .map(|(i, c)| ToolCall {
-                id: if c.id.is_empty() { format!("call_{i}") } else { c.id },
+                id: if c.id.is_empty() {
+                    format!("call_{i}")
+                } else {
+                    c.id
+                },
                 name: c.name,
-                arguments: if c.arguments.trim().is_empty() { json!({}) } else { serde_json::from_str(&c.arguments).unwrap_or_else(|_| json!({ "__invalid_json": true })) },
+                arguments: if c.arguments.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&c.arguments)
+                        .unwrap_or_else(|_| json!({ "__invalid_json": true }))
+                },
             })
             .collect();
         let stop = match self.finish.as_deref() {
@@ -399,13 +514,26 @@ impl StreamParser for ChatParser {
             _ if !calls.is_empty() => Stop::ToolUse,
             _ => Stop::EndTurn,
         };
-        Ok(TurnResult { text: self.text, calls, native: None, usage: self.usage, stop })
+        Ok(TurnResult {
+            text: self.text,
+            calls,
+            native: None,
+            usage: self.usage,
+            stop,
+        })
     }
 }
 
 /// The model ids `GET {base}/models` lists, sorted.
 pub fn models_from(v: &Value) -> Vec<(String, String)> {
-    let mut ids: Vec<(String, String)> = v["data"].as_array().map(|a| a.iter().filter_map(|m| Some((m["id"].as_str()?.to_string(), String::new()))).collect()).unwrap_or_default();
+    let mut ids: Vec<(String, String)> = v["data"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| Some((m["id"].as_str()?.to_string(), String::new())))
+                .collect()
+        })
+        .unwrap_or_default();
     ids.sort();
     ids
 }
@@ -419,16 +547,41 @@ mod tests {
             system: "sys".into(),
             messages: vec![
                 Message::User { text: "hi".into() },
-                Message::Assistant { text: String::new(), calls: vec![ToolCall { id: "call_1".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }], native: None, provider: "anthropic".into() },
-                Message::Tools { results: vec![ToolResult { id: "call_1".into(), name: "get_device".into(), content: "ok".into(), is_error: false }] },
+                Message::Assistant {
+                    text: String::new(),
+                    calls: vec![ToolCall {
+                        id: "call_1".into(),
+                        name: "get_device".into(),
+                        arguments: json!({ "target": "SW1" }),
+                    }],
+                    native: None,
+                    provider: "anthropic".into(),
+                },
+                Message::Tools {
+                    results: vec![ToolResult {
+                        id: "call_1".into(),
+                        name: "get_device".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    }],
+                },
             ],
-            tools: vec![ToolDef { name: "get_device".into(), description: "d".into(), schema: json!({ "type": "object" }) }],
+            tools: vec![ToolDef {
+                name: "get_device".into(),
+                description: "d".into(),
+                schema: json!({ "type": "object" }),
+            }],
             max_tokens: 4000,
         }
     }
 
     fn provider(style: Style, base: &str) -> OpenAi {
-        OpenAi { key: zeroize::Zeroizing::new("sk-proj-fixture-key-000000000000".into()), model: "gpt-6-astra".into(), base: base.into(), style }
+        OpenAi {
+            key: zeroize::Zeroizing::new("sk-proj-fixture-key-000000000000".into()),
+            model: "gpt-6-astra".into(),
+            base: base.into(),
+            style,
+        }
     }
 
     #[test]
@@ -437,20 +590,38 @@ mod tests {
         assert_eq!(r.url, "https://api.openai.com/v1/responses");
         assert_eq!(r.body["store"], false);
         assert_eq!(r.body["tools"][0]["type"], "function");
-        assert_eq!(r.body["tools"][0]["name"], "get_device", "flat, not nested under function");
+        assert_eq!(
+            r.body["tools"][0]["name"], "get_device",
+            "flat, not nested under function"
+        );
         assert_eq!(r.body["input"][1]["type"], "function_call");
-        assert_eq!(r.body["input"][2], json!({ "type": "function_call_output", "call_id": "call_1", "output": "ok" }));
-        assert_eq!(r.headers, [("authorization".to_string(), "Bearer sk-proj-fixture-key-000000000000".to_string())]);
+        assert_eq!(
+            r.body["input"][2],
+            json!({ "type": "function_call_output", "call_id": "call_1", "output": "ok" })
+        );
+        assert_eq!(
+            r.headers,
+            [(
+                "authorization".to_string(),
+                "Bearer sk-proj-fixture-key-000000000000".to_string()
+            )]
+        );
         assert!(!r.body.to_string().contains("sk-proj"));
     }
 
     #[test]
     fn a_chat_completions_request_and_an_azure_host_get_their_own_shapes() {
         let r = provider(Style::Chat, "https://lab.openai.azure.com/openai/v1/").request(&turn());
-        assert_eq!(r.url, "https://lab.openai.azure.com/openai/v1/chat/completions");
+        assert_eq!(
+            r.url,
+            "https://lab.openai.azure.com/openai/v1/chat/completions"
+        );
         assert_eq!(r.headers[0].0, "api-key");
         assert_eq!(r.body["messages"][0]["role"], "system");
-        assert_eq!(r.body["messages"][2]["tool_calls"][0]["function"]["arguments"], "{\"target\":\"SW1\"}");
+        assert_eq!(
+            r.body["messages"][2]["tool_calls"][0]["function"]["arguments"],
+            "{\"target\":\"SW1\"}"
+        );
         assert_eq!(r.body["messages"][3]["role"], "tool");
         assert_eq!(r.body["stream_options"]["include_usage"], true);
     }
@@ -477,7 +648,14 @@ mod tests {
         assert_eq!(r.calls[0].arguments, json!({ "target": "SW1" }));
         assert_eq!(r.stop, Stop::ToolUse);
         assert_eq!(r.native.unwrap()[0]["encrypted_content"], "enc");
-        assert_eq!(r.usage, Usage { input_tokens: 50, output_tokens: 9, ..Default::default() });
+        assert_eq!(
+            r.usage,
+            Usage {
+                input_tokens: 50,
+                output_tokens: 9,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
@@ -495,16 +673,58 @@ mod tests {
             p.feed(chunk).unwrap();
         }
         let r = p.finish().unwrap();
-        assert_eq!(r.calls, [ToolCall { id: "call_a".into(), name: "get_device".into(), arguments: json!({ "target": "SW1" }) }]);
-        assert_eq!((r.text.as_str(), r.stop, r.usage), ("Hm", Stop::ToolUse, Usage { input_tokens: 30, output_tokens: 5, ..Default::default() }));
+        assert_eq!(
+            r.calls,
+            [ToolCall {
+                id: "call_a".into(),
+                name: "get_device".into(),
+                arguments: json!({ "target": "SW1" })
+            }]
+        );
+        assert_eq!(
+            (r.text.as_str(), r.stop, r.usage),
+            (
+                "Hm",
+                Stop::ToolUse,
+                Usage {
+                    input_tokens: 30,
+                    output_tokens: 5,
+                    ..Default::default()
+                }
+            )
+        );
     }
 
     #[test]
     fn errors_are_said_in_words() {
         let p = provider(Style::Responses, API);
-        assert!(matches!(p.error(401, None, r#"{"error":{"message":"Incorrect API key provided","code":"invalid_api_key"}}"#), ProviderError::BadKey(_)));
+        assert!(matches!(
+            p.error(
+                401,
+                None,
+                r#"{"error":{"message":"Incorrect API key provided","code":"invalid_api_key"}}"#
+            ),
+            ProviderError::BadKey(_)
+        ));
         assert!(matches!(p.error(429, None, r#"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#), ProviderError::Billing(_)));
-        assert!(matches!(p.error(429, Some(3), r#"{"error":{"message":"Rate limit reached","code":"rate_limit_exceeded"}}"#), ProviderError::RateLimited { retry_after: Some(3), .. }));
-        assert!(matches!(p.error(404, None, r#"{"error":{"message":"The model does not exist","code":"model_not_found"}}"#), ProviderError::ModelNotFound(_)));
+        assert!(matches!(
+            p.error(
+                429,
+                Some(3),
+                r#"{"error":{"message":"Rate limit reached","code":"rate_limit_exceeded"}}"#
+            ),
+            ProviderError::RateLimited {
+                retry_after: Some(3),
+                ..
+            }
+        ));
+        assert!(matches!(
+            p.error(
+                404,
+                None,
+                r#"{"error":{"message":"The model does not exist","code":"model_not_found"}}"#
+            ),
+            ProviderError::ModelNotFound(_)
+        ));
     }
 }

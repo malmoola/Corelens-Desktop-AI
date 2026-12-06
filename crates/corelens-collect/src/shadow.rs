@@ -26,7 +26,10 @@ use sha2::Sha256;
 
 use corelens_catalog::Catalog;
 
-use crate::run::{is_server_kind, open_by_policy, settle, sidecar_parser, CommandOutcome, DeviceRun, RunOptions, Target};
+use crate::run::{
+    is_server_kind, open_by_policy, settle, sidecar_parser, CommandOutcome, DeviceRun, RunOptions,
+    Target,
+};
 use crate::scrub::scrub;
 use crate::session::{guarded_run, CollectorSession};
 use crate::sidecar::{Auth, SidecarError};
@@ -46,13 +49,19 @@ impl ShadowKey {
 
     /// The keyed hash of `text` after its secrets are scrubbed, as hex.
     pub fn hash(&self, text: &str) -> String {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.0).expect("HMAC takes a key of any length");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&self.0).expect("HMAC takes a key of any length");
         mac.update(scrub(text).as_bytes());
-        mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     fn hash_of(&self, text: Option<&str>) -> String {
-        text.map(|t| self.hash(t)).unwrap_or_else(|| ABSENT.to_string())
+        text.map(|t| self.hash(t))
+            .unwrap_or_else(|| ABSENT.to_string())
     }
 }
 
@@ -98,12 +107,26 @@ pub struct DeviceShadow {
 }
 
 /// The first place two outcomes of one command differ, as a locator.
-pub fn compare(cmd: &str, context: Option<&str>, primary: &CommandOutcome, shadow: &CommandOutcome, key: &ShadowKey) -> Option<Locator> {
-    let at = |part: &str, line: usize, a: Option<&str>, b: Option<&str>| Locator { cmd: cmd.to_string(), context: context.map(str::to_string), part: part.to_string(), line: line as u32, primary: key.hash_of(a), shadow: key.hash_of(b) };
+pub fn compare(
+    cmd: &str,
+    context: Option<&str>,
+    primary: &CommandOutcome,
+    shadow: &CommandOutcome,
+    key: &ShadowKey,
+) -> Option<Locator> {
+    let at = |part: &str, line: usize, a: Option<&str>, b: Option<&str>| Locator {
+        cmd: cmd.to_string(),
+        context: context.map(str::to_string),
+        part: part.to_string(),
+        line: line as u32,
+        primary: key.hash_of(a),
+        shadow: key.hash_of(b),
+    };
     if primary.status != shadow.status {
         return Some(at("status", 0, Some(&primary.status), Some(&shadow.status)));
     }
-    let (a, b): (Vec<&str>, Vec<&str>) = (primary.raw.lines().collect(), shadow.raw.lines().collect());
+    let (a, b): (Vec<&str>, Vec<&str>) =
+        (primary.raw.lines().collect(), shadow.raw.lines().collect());
     for i in 0..a.len().max(b.len()) {
         if a.get(i) != b.get(i) {
             return Some(at("text", i + 1, a.get(i).copied(), b.get(i).copied()));
@@ -111,11 +134,23 @@ pub fn compare(cmd: &str, context: Option<&str>, primary: &CommandOutcome, shado
     }
     if primary.rows != shadow.rows {
         let row = |rows: &[Value], i: usize| rows.get(i).map(Value::to_string);
-        let i = (0..primary.rows.len().max(shadow.rows.len())).find(|&i| primary.rows.get(i) != shadow.rows.get(i)).unwrap_or(0);
-        return Some(at("rows", i + 1, row(&primary.rows, i).as_deref(), row(&shadow.rows, i).as_deref()));
+        let i = (0..primary.rows.len().max(shadow.rows.len()))
+            .find(|&i| primary.rows.get(i) != shadow.rows.get(i))
+            .unwrap_or(0);
+        return Some(at(
+            "rows",
+            i + 1,
+            row(&primary.rows, i).as_deref(),
+            row(&shadow.rows, i).as_deref(),
+        ));
     }
     if primary.error != shadow.error {
-        return Some(at("error", 0, primary.error.as_deref(), shadow.error.as_deref()));
+        return Some(at(
+            "error",
+            0,
+            primary.error.as_deref(),
+            shadow.error.as_deref(),
+        ));
     }
     None
 }
@@ -135,9 +170,25 @@ fn was_sent(outcome: &CommandOutcome) -> bool {
 /// one session opened as `primary`'s was, and compare each reply. `conn`
 /// must open its sessions on the other engine; the caller decides that.
 /// Only a device whose first session collected is repeated.
-pub async fn replay<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, primary: &DeviceRun, key: &ShadowKey) -> DeviceShadow {
-    let mut out = DeviceShadow { host: target.host.clone(), os: primary.os.clone().unwrap_or_default(), ..Default::default() };
-    let Some(catalog) = primary.os.as_deref().and_then(|os| catalogs.iter().find(|c| c.os == os)) else {
+pub async fn replay<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    primary: &DeviceRun,
+    key: &ShadowKey,
+) -> DeviceShadow {
+    let mut out = DeviceShadow {
+        host: target.host.clone(),
+        os: primary.os.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    let Some(catalog) = primary
+        .os
+        .as_deref()
+        .and_then(|os| catalogs.iter().find(|c| c.os == os))
+    else {
         out.failure = Some("unrecognised".into());
         return out;
     };
@@ -153,9 +204,27 @@ pub async fn replay<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], tar
         _ => catalog.session_spec_for(&primary.version_text),
     };
     // The key the first session was shown is the one this one must be shown.
-    let known = primary.host_key.clone().or_else(|| target.known_host_key.clone());
-    let mut scratch = DeviceRun { host: target.host.clone(), ..Default::default() };
-    let opened = match open_by_policy(conn, &session, target, &session_os, auth, &spec, options, known.as_deref(), &mut scratch).await {
+    let known = primary
+        .host_key
+        .clone()
+        .or_else(|| target.known_host_key.clone());
+    let mut scratch = DeviceRun {
+        host: target.host.clone(),
+        ..Default::default()
+    };
+    let opened = match open_by_policy(
+        conn,
+        &session,
+        target,
+        &session_os,
+        auth,
+        &spec,
+        options,
+        known.as_deref(),
+        &mut scratch,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(_) => {
             out.failure = Some("engine".into());
@@ -166,18 +235,40 @@ pub async fn replay<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], tar
         out.failure = Some(opened.status.clone());
         return out;
     }
-    let contexts: Vec<String> = opened.extra.get("contexts").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let contexts: Vec<String> = opened
+        .extra
+        .get("contexts")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     if contexts != primary.contexts {
-        out.mismatches.push(Locator { cmd: String::new(), context: None, part: "contexts".into(), line: 0, primary: key.hash(&primary.contexts.join("\n")), shadow: key.hash(&contexts.join("\n")) });
+        out.mismatches.push(Locator {
+            cmd: String::new(),
+            context: None,
+            part: "contexts".into(),
+            line: 0,
+            primary: key.hash(&primary.contexts.join("\n")),
+            shadow: key.hash(&contexts.join("\n")),
+        });
     }
     let has_contexts = catalog.session.contexts.is_some() && !primary.contexts.is_empty();
-    let kind = primary.context_kind.clone().unwrap_or_else(|| "context".into());
+    let kind = primary
+        .context_kind
+        .clone()
+        .unwrap_or_else(|| "context".into());
     let mut current: Option<String> = None;
     let mut gone = false;
     for result in primary.results.iter().filter(|r| was_sent(&r.outcome)) {
         let step = &result.step;
         let wanted: Option<String> = match (&step.context, &step.scope) {
-            (Some((k, name)), _) if k != "vrf" && k != "instance" && !is_server_kind(k) => Some(name.clone()),
+            (Some((k, name)), _) if k != "vrf" && k != "instance" && !is_server_kind(k) => {
+                Some(name.clone())
+            }
             (_, Some(scope)) if scope == "global" && has_contexts => Some("global".into()),
             _ => None,
         };
@@ -187,7 +278,14 @@ pub async fn replay<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], tar
                     Ok(r) if r.status == "ok" => {}
                     Ok(r) => {
                         out.compared += 1;
-                        out.mismatches.push(Locator { cmd: step.cmd.clone(), context: wanted.clone(), part: "status".into(), line: 0, primary: key.hash("ok"), shadow: key.hash(&r.status) });
+                        out.mismatches.push(Locator {
+                            cmd: step.cmd.clone(),
+                            context: wanted.clone(),
+                            part: "status".into(),
+                            line: 0,
+                            primary: key.hash("ok"),
+                            shadow: key.hash(&r.status),
+                        });
                         continue;
                     }
                     Err(e) => {
@@ -199,9 +297,23 @@ pub async fn replay<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], tar
             }
             current = wanted;
         }
-        let also: Vec<String> = catalog.commands.iter().find(|c| c.id == step.id).map(|c| c.also.clone()).unwrap_or_default();
+        let also: Vec<String> = catalog
+            .commands
+            .iter()
+            .find(|c| c.id == step.id)
+            .map(|c| c.also.clone())
+            .unwrap_or_default();
         let parser = sidecar_parser(step, catalog, options);
-        let reply = match guarded_run(conn, &session, &step.cmd, &parser, &also, u64::from(step.timeout) * 1000).await {
+        let reply = match guarded_run(
+            conn,
+            &session,
+            &step.cmd,
+            &parser,
+            &also,
+            u64::from(step.timeout) * 1000,
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => {
                 out.failure = Some("engine".into());
@@ -218,7 +330,13 @@ pub async fn replay<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], tar
             outcome.raw = scrub(&outcome.raw);
         }
         out.compared += 1;
-        if let Some(found) = compare(&step.cmd, current.as_deref(), &result.outcome, &outcome, key) {
+        if let Some(found) = compare(
+            &step.cmd,
+            current.as_deref(),
+            &result.outcome,
+            &outcome,
+            key,
+        ) {
             out.mismatches.push(found);
         }
         if timed_out {
@@ -246,7 +364,11 @@ mod tests {
     }
 
     fn ok(raw: &str) -> CommandOutcome {
-        CommandOutcome { status: "ok".into(), raw: raw.into(), ..Default::default() }
+        CommandOutcome {
+            status: "ok".into(),
+            raw: raw.into(),
+            ..Default::default()
+        }
     }
 
     /// The same reply is no difference; a line that differs is found at its
@@ -254,9 +376,22 @@ mod tests {
     #[test]
     fn a_differing_line_is_located_and_hashed_never_quoted() {
         let k = key(7);
-        assert_eq!(compare("show version", None, &ok("A\nB\n"), &ok("A\nB\n"), &k), None);
-        let found = compare("show version", None, &ok("Hostname SW-FAKE\nuptime 3 weeks\n"), &ok("Hostname SW-FAKE\nuptime 4 weeks\n"), &k).expect("a difference");
-        assert_eq!((found.cmd.as_str(), found.part.as_str(), found.line), ("show version", "text", 2));
+        assert_eq!(
+            compare("show version", None, &ok("A\nB\n"), &ok("A\nB\n"), &k),
+            None
+        );
+        let found = compare(
+            "show version",
+            None,
+            &ok("Hostname SW-FAKE\nuptime 3 weeks\n"),
+            &ok("Hostname SW-FAKE\nuptime 4 weeks\n"),
+            &k,
+        )
+        .expect("a difference");
+        assert_eq!(
+            (found.cmd.as_str(), found.part.as_str(), found.line),
+            ("show version", "text", 2)
+        );
         assert_eq!(found.primary, k.hash("uptime 3 weeks"));
         assert_eq!(found.shadow, k.hash("uptime 4 weeks"));
         assert_ne!(found.primary, found.shadow);
@@ -283,7 +418,10 @@ mod tests {
     #[test]
     fn a_secret_is_scrubbed_before_it_is_hashed() {
         let k = key(3);
-        assert_eq!(k.hash("username admin secret 0 not-a-real-password"), k.hash("username admin secret 0 another-fake-secret"));
+        assert_eq!(
+            k.hash("username admin secret 0 not-a-real-password"),
+            k.hash("username admin secret 0 another-fake-secret")
+        );
     }
 
     /// The status before the text; the rows when the text agrees; the
@@ -291,15 +429,27 @@ mod tests {
     #[test]
     fn status_text_rows_and_error_are_compared_in_that_order() {
         let k = key(4);
-        let timeout = CommandOutcome { status: "timeout".into(), ..Default::default() };
+        let timeout = CommandOutcome {
+            status: "timeout".into(),
+            ..Default::default()
+        };
         let s = compare("show clock", None, &ok("x"), &timeout, &k).unwrap();
         assert_eq!((s.part.as_str(), s.line), ("status", 0));
         let mut a = ok("same");
         let mut b = ok("same");
-        a.rows = vec![serde_json::json!({"vlan": "10"}), serde_json::json!({"vlan": "20"})];
-        b.rows = vec![serde_json::json!({"vlan": "10"}), serde_json::json!({"vlan": "30"})];
+        a.rows = vec![
+            serde_json::json!({"vlan": "10"}),
+            serde_json::json!({"vlan": "20"}),
+        ];
+        b.rows = vec![
+            serde_json::json!({"vlan": "10"}),
+            serde_json::json!({"vlan": "30"}),
+        ];
         let r = compare("show interfaces trunk", Some("root"), &a, &b, &k).unwrap();
-        assert_eq!((r.part.as_str(), r.line, r.context.as_deref()), ("rows", 2, Some("root")));
+        assert_eq!(
+            (r.part.as_str(), r.line, r.context.as_deref()),
+            ("rows", 2, Some("root"))
+        );
         assert!(!serde_json::to_string(&r).unwrap().contains("vlan"));
         let mut e1 = ok("same");
         let mut e2 = ok("same");
@@ -313,7 +463,14 @@ mod tests {
     #[test]
     fn a_locator_passes_the_scrubber_unchanged() {
         let k = key(5);
-        let found = compare("show running-config", None, &ok("hostname A\nsnmp-server community fake-community RO\n"), &ok("hostname A\nsnmp-server community other-fake RO\n"), &k).unwrap();
+        let found = compare(
+            "show running-config",
+            None,
+            &ok("hostname A\nsnmp-server community fake-community RO\n"),
+            &ok("hostname A\nsnmp-server community other-fake RO\n"),
+            &k,
+        )
+        .unwrap();
         let kept = serde_json::to_string(&found).unwrap();
         assert_eq!(scrub(&kept), kept);
         assert!(!kept.contains("fake-community") && !kept.contains("other-fake"));
@@ -323,9 +480,24 @@ mod tests {
     #[test]
     fn only_what_was_sent_is_sent_again() {
         assert!(was_sent(&ok("x")));
-        assert!(was_sent(&CommandOutcome { status: "unsupported".into(), error: Some("Invalid input".into()), ..Default::default() }));
-        assert!(!was_sent(&CommandOutcome { status: "unsupported".into(), error: Some("context not entered".into()), ..Default::default() }));
-        assert!(!was_sent(&CommandOutcome { status: "skipped".into(), ..Default::default() }));
-        assert!(!was_sent(&CommandOutcome { status: "ok".into(), engine: Some("snmp".into()), ..Default::default() }));
+        assert!(was_sent(&CommandOutcome {
+            status: "unsupported".into(),
+            error: Some("Invalid input".into()),
+            ..Default::default()
+        }));
+        assert!(!was_sent(&CommandOutcome {
+            status: "unsupported".into(),
+            error: Some("context not entered".into()),
+            ..Default::default()
+        }));
+        assert!(!was_sent(&CommandOutcome {
+            status: "skipped".into(),
+            ..Default::default()
+        }));
+        assert!(!was_sent(&CommandOutcome {
+            status: "ok".into(),
+            engine: Some("snmp".into()),
+            ..Default::default()
+        }));
     }
 }

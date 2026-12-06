@@ -35,12 +35,17 @@ pub(super) fn unknown() -> String {
 /// is lowercase and trimmed.
 pub(super) fn is_session_command(c: &str) -> bool {
     let size = |rest: &str| rest.parse::<usize>().is_ok_and(|n| n <= 512);
-    c.strip_prefix("terminal length ").is_some_and(size) || c.strip_prefix("terminal width ").is_some_and(size)
+    c.strip_prefix("terminal length ").is_some_and(size)
+        || c.strip_prefix("terminal width ").is_some_and(size)
 }
 
 pub(super) fn sets_paging(words: &[&str]) -> Option<Option<usize>> {
     match words {
-        ["terminal", "length", n] => n.parse::<usize>().ok().filter(|n| *n <= 512).map(|n| (n > 0).then_some(n)),
+        ["terminal", "length", n] => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n <= 512)
+            .map(|n| (n > 0).then_some(n)),
         _ => None,
     }
 }
@@ -57,9 +62,14 @@ mod tests {
     fn the_prompt_names_the_route_processor_and_there_is_no_enable() {
         assert_eq!(prompt("PE-1", &Mode::Privileged), "RP/0/RSP0/CPU0:PE-1#");
         assert_eq!(prompt("PE-1", &Mode::Exec), "RP/0/RSP0/CPU0:PE-1#");
-        assert_eq!(prompt("PE-1", &Mode::Config(Vec::new())), "RP/0/RSP0/CPU0:PE-1(config)#");
+        assert_eq!(
+            prompt("PE-1", &Mode::Config(Vec::new())),
+            "RP/0/RSP0/CPU0:PE-1(config)#"
+        );
         assert_eq!(sets_paging(&["terminal", "length", "0"]), Some(None));
         assert_eq!(sets_paging(&["terminal", "length", "513"]), None);
-        assert!(is_session_command("terminal width 512") && !is_session_command("terminal width 513"));
+        assert!(
+            is_session_command("terminal width 512") && !is_session_command("terminal width 513")
+        );
     }
 }

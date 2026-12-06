@@ -17,7 +17,10 @@ async fn main() {
         .expect("set CV_HOST")
         .parse()
         .expect("CV_HOST must be an IPv4 address");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(443);
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(443);
 
     match certificate_identity(host, port, 3000).await {
         None => println!("{host}:{port} — no certificate (no TLS, or nothing readable)"),

@@ -23,14 +23,24 @@ pub struct Facts {
 
 impl Facts {
     pub fn with_caps<I: IntoIterator<Item = S>, S: Into<String>>(caps: I) -> Self {
-        Facts { caps: caps.into_iter().map(Into::into).collect(), ..Default::default() }
+        Facts {
+            caps: caps.into_iter().map(Into::into).collect(),
+            ..Default::default()
+        }
     }
     pub fn role(mut self, role: &str) -> Self {
         self.role = Some(role.to_string());
         self
     }
-    pub fn context<I: IntoIterator<Item = S>, S: Into<String>>(mut self, kind: &str, names: I) -> Self {
-        self.contexts.insert(kind.to_string(), names.into_iter().map(Into::into).collect());
+    pub fn context<I: IntoIterator<Item = S>, S: Into<String>>(
+        mut self,
+        kind: &str,
+        names: I,
+    ) -> Self {
+        self.contexts.insert(
+            kind.to_string(),
+            names.into_iter().map(Into::into).collect(),
+        );
         self
     }
 }
@@ -55,7 +65,10 @@ impl Gate {
         let mut p = Parser { tokens, pos: 0 };
         let gate = p.or().map_err(|e| GateError(text.into(), e))?;
         if p.pos != p.tokens.len() {
-            return Err(GateError(text.into(), format!("unexpected {:?}", p.tokens[p.pos])));
+            return Err(GateError(
+                text.into(),
+                format!("unexpected {:?}", p.tokens[p.pos]),
+            ));
         }
         Ok(gate)
     }
@@ -65,7 +78,9 @@ impl Gate {
             Gate::Always => true,
             Gate::Cap(c) => facts.caps.contains(c),
             Gate::Role(r) => match facts.role.as_deref() {
-                Some(have) => have == r || (r == "switch" && (have == "access_switch" || have == "l3_switch")),
+                Some(have) => {
+                    have == r || (r == "switch" && (have == "access_switch" || have == "l3_switch"))
+                }
                 None => false,
             },
             Gate::Not(g) => !g.eval(facts),
@@ -130,7 +145,9 @@ fn tokenize(text: &str) -> Result<Vec<Tok>, String> {
             }
             c if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' => {
                 let start = i;
-                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '.' | '-')) {
+                while i < chars.len()
+                    && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '.' | '-'))
+                {
                     i += 1;
                 }
                 out.push(Tok::Ident(chars[start..i].iter().collect()));
@@ -220,28 +237,51 @@ mod tests {
         assert!(!Gate::parse("cap.vrf && cap.ospf").unwrap().eval(&facts));
         assert!(Gate::parse("cap.ospf || cap.bgp").unwrap().eval(&facts));
         assert!(Gate::parse("!cap.vdom").unwrap().eval(&facts));
-        assert!(Gate::parse("(cap.stack || cap.vpc_mlag_vsx) || role.router").unwrap().eval(&facts));
+        assert!(
+            Gate::parse("(cap.stack || cap.vpc_mlag_vsx) || role.router")
+                .unwrap()
+                .eval(&facts)
+        );
         assert!(!Gate::parse("!(cap.vrf || cap.bgp)").unwrap().eval(&facts));
-        assert!(Gate::parse("cap.routing && !cap.advanced_routing").unwrap().eval(&Facts::with_caps(["routing"])));
+        assert!(Gate::parse("cap.routing && !cap.advanced_routing")
+            .unwrap()
+            .eval(&Facts::with_caps(["routing"])));
     }
 
     #[test]
     fn a_switch_role_covers_both_switch_roles() {
-        assert!(Gate::parse("role.switch").unwrap().eval(&Facts::default().role("access_switch")));
-        assert!(Gate::parse("role.switch").unwrap().eval(&Facts::default().role("l3_switch")));
-        assert!(!Gate::parse("role.switch").unwrap().eval(&Facts::default().role("router")));
+        assert!(Gate::parse("role.switch")
+            .unwrap()
+            .eval(&Facts::default().role("access_switch")));
+        assert!(Gate::parse("role.switch")
+            .unwrap()
+            .eval(&Facts::default().role("l3_switch")));
+        assert!(!Gate::parse("role.switch")
+            .unwrap()
+            .eval(&Facts::default().role("router")));
     }
 
     #[test]
     fn a_bad_gate_says_what_is_wrong() {
-        assert!(Gate::parse("cap.vrf &&").unwrap_err().1.contains("expected a term"));
+        assert!(Gate::parse("cap.vrf &&")
+            .unwrap_err()
+            .1
+            .contains("expected a term"));
         assert!(Gate::parse("(cap.vrf").unwrap_err().1.contains("missing )"));
         assert!(Gate::parse("vrf").unwrap_err().1.contains("not always"));
-        assert!(Gate::parse("cap.vrf cap.bgp").unwrap_err().1.contains("unexpected"));
+        assert!(Gate::parse("cap.vrf cap.bgp")
+            .unwrap_err()
+            .1
+            .contains("unexpected"));
     }
 
     #[test]
     fn names_lists_what_the_gate_reads() {
-        assert_eq!(Gate::parse("cap.vrf && !cap.vdom || role.wlc").unwrap().names(), vec!["cap.vrf", "cap.vdom", "role.wlc"]);
+        assert_eq!(
+            Gate::parse("cap.vrf && !cap.vdom || role.wlc")
+                .unwrap()
+                .names(),
+            vec!["cap.vrf", "cap.vdom", "role.wlc"]
+        );
     }
 }

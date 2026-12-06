@@ -30,7 +30,6 @@ pub(crate) const MAX_DEPTH: usize = 100;
 /// as Python reports it.
 const RECURSION: usize = 9993;
 
-
 /// A value as Python holds it after `json.loads`.
 enum Py {
     Null,
@@ -105,7 +104,9 @@ impl Scanner<'_> {
     }
 
     fn word(&self, i: usize, w: &str) -> bool {
-        w.chars().enumerate().all(|(k, c)| self.at(i + k) == Some(c))
+        w.chars()
+            .enumerate()
+            .all(|(k, c)| self.at(i + k) == Some(c))
     }
 
     /// `scan_once_unicode`, with `_parse_object_unicode` and
@@ -161,7 +162,9 @@ impl Scanner<'_> {
             // and each container it closes into the one around it.
             loop {
                 let level = open.len();
-                let Some(top) = open.last_mut() else { return Ok((value, end)) };
+                let Some(top) = open.last_mut() else {
+                    return Ok((value, end));
+                };
                 // The value is at `level + 1`; one past the limit is kept as a marker.
                 if level + 1 > MAX_DEPTH && matches!(value, Py::List(_) | Py::Dict(..)) {
                     value = Py::Deep;
@@ -172,7 +175,9 @@ impl Scanner<'_> {
                         items.push(value);
                         match self.at(i) {
                             Some(']') => {
-                                let Some(Open::List(items)) = open.pop() else { unreachable!() };
+                                let Some(Open::List(items)) = open.pop() else {
+                                    unreachable!()
+                                };
                                 value = Py::List(items);
                                 end = i + 1;
                             }
@@ -180,7 +185,12 @@ impl Scanner<'_> {
                                 idx = self.skip_ws(i + 1);
                                 break;
                             }
-                            _ => return Err(deeper(Stop::Decode("Expecting ',' delimiter", i), level)),
+                            _ => {
+                                return Err(deeper(
+                                    Stop::Decode("Expecting ',' delimiter", i),
+                                    level,
+                                ))
+                            }
                         }
                     }
                     Open::Dict(pairs, at, key) => {
@@ -194,19 +204,28 @@ impl Scanner<'_> {
                         }
                         match self.at(i) {
                             Some('}') => {
-                                let Some(Open::Dict(pairs, ..)) = open.pop() else { unreachable!() };
+                                let Some(Open::Dict(pairs, ..)) = open.pop() else {
+                                    unreachable!()
+                                };
                                 value = Py::Dict(pairs);
                                 end = i + 1;
                             }
                             Some(',') => {
-                                let (next_key, j) = self.key(self.skip_ws(i + 1)).map_err(|e| deeper(e, level))?;
+                                let (next_key, j) = self
+                                    .key(self.skip_ws(i + 1))
+                                    .map_err(|e| deeper(e, level))?;
                                 if let Some(Open::Dict(_, _, key)) = open.last_mut() {
                                     *key = next_key;
                                 }
                                 idx = j;
                                 break;
                             }
-                            _ => return Err(deeper(Stop::Decode("Expecting ',' delimiter", i), level)),
+                            _ => {
+                                return Err(deeper(
+                                    Stop::Decode("Expecting ',' delimiter", i),
+                                    level,
+                                ))
+                            }
                         }
                     }
                 }
@@ -218,7 +237,10 @@ impl Scanner<'_> {
     /// where its value starts.
     fn key(&self, idx: usize) -> Result<(Vec<u32>, usize), Stop> {
         if self.at(idx) != Some('"') {
-            return Err(Stop::Decode("Expecting property name enclosed in double quotes", idx));
+            return Err(Stop::Decode(
+                "Expecting property name enclosed in double quotes",
+                idx,
+            ));
         }
         let (key, next) = self.string(idx + 1)?;
         let i = self.skip_ws(next);
@@ -231,15 +253,25 @@ impl Scanner<'_> {
     /// A value that is not an object or an array.
     fn scalar(&self, idx: usize) -> Result<(Py, usize), Stop> {
         let len = self.len();
-        let Some(c) = self.at(idx) else { return Err(Stop::Nothing(idx)) };
+        let Some(c) = self.at(idx) else {
+            return Err(Stop::Nothing(idx));
+        };
         match c {
             '"' => return self.string(idx + 1).map(|(s, end)| (Py::Str(s), end)),
             'n' if idx + 3 < len && self.word(idx, "null") => return Ok((Py::Null, idx + 4)),
             't' if idx + 3 < len && self.word(idx, "true") => return Ok((Py::Bool(true), idx + 4)),
-            'f' if idx + 4 < len && self.word(idx, "false") => return Ok((Py::Bool(false), idx + 5)),
-            'N' if idx + 2 < len && self.word(idx, "NaN") => return Err(Stop::Hook("json: NaN is not a JSON value".into())),
-            'I' if idx + 7 < len && self.word(idx, "Infinity") => return Err(Stop::Hook("json: Infinity is not a JSON value".into())),
-            '-' if idx + 8 < len && self.word(idx, "-Infinity") => return Err(Stop::Hook("json: -Infinity is not a JSON value".into())),
+            'f' if idx + 4 < len && self.word(idx, "false") => {
+                return Ok((Py::Bool(false), idx + 5))
+            }
+            'N' if idx + 2 < len && self.word(idx, "NaN") => {
+                return Err(Stop::Hook("json: NaN is not a JSON value".into()))
+            }
+            'I' if idx + 7 < len && self.word(idx, "Infinity") => {
+                return Err(Stop::Hook("json: Infinity is not a JSON value".into()))
+            }
+            '-' if idx + 8 < len && self.word(idx, "-Infinity") => {
+                return Err(Stop::Hook("json: -Infinity is not a JSON value".into()))
+            }
             _ => {}
         }
         self.number(idx)
@@ -361,14 +393,20 @@ impl Scanner<'_> {
             let hex = |from: usize, to: usize| -> Result<u32, Stop> {
                 let mut v = 0u32;
                 for c in &self.s[from..to] {
-                    let d = c.to_digit(16).ok_or(Stop::Decode("Invalid \\uXXXX escape", to - 5))?;
+                    let d = c
+                        .to_digit(16)
+                        .ok_or(Stop::Decode("Invalid \\uXXXX escape", to - 5))?;
                     v = (v << 4) | d;
                 }
                 Ok(v)
             };
             let mut u = hex(next, end)?;
             next = end;
-            if (0xd800..=0xdbff).contains(&u) && end + 6 < len && self.s[next] == '\\' && self.s[next + 1] == 'u' {
+            if (0xd800..=0xdbff).contains(&u)
+                && end + 6 < len
+                && self.s[next] == '\\'
+                && self.s[next + 1] == 'u'
+            {
                 end += 6;
                 let low = hex(next + 2, end)?;
                 if (0xdc00..=0xdfff).contains(&low) {
@@ -426,13 +464,24 @@ fn float_repr(f: f64) -> String {
     if (-4..16).contains(&exp) {
         if exp >= 0 {
             let point = exp as usize + 1;
-            let (int, frac) = if digits.len() > point { (digits[..point].to_string(), digits[point..].to_string()) } else { (format!("{digits}{}", "0".repeat(point - digits.len())), "0".to_string()) };
+            let (int, frac) = if digits.len() > point {
+                (digits[..point].to_string(), digits[point..].to_string())
+            } else {
+                (
+                    format!("{digits}{}", "0".repeat(point - digits.len())),
+                    "0".to_string(),
+                )
+            };
             format!("{sign}{int}.{frac}")
         } else {
             format!("{sign}0.{}{digits}", "0".repeat((-exp - 1) as usize))
         }
     } else {
-        let rest = if digits.len() > 1 { format!(".{}", &digits[1..]) } else { String::new() };
+        let rest = if digits.len() > 1 {
+            format!(".{}", &digits[1..])
+        } else {
+            String::new()
+        };
         let e_sign = if exp < 0 { '-' } else { '+' };
         format!("{sign}{}{rest}e{e_sign}{:02}", &digits[..1], exp.abs())
     }
@@ -445,7 +494,11 @@ fn to_value(v: Py) -> Value {
         Py::Bool(b) => Value::Bool(b),
         // The line's digits, read as serde_json reads any number.
         Py::Int(text) => serde_json::from_str(&text).unwrap_or(Value::Null),
-        Py::Float(f) => serde_json::from_str(&float_repr(f)).unwrap_or_else(|_| Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)),
+        Py::Float(f) => serde_json::from_str(&float_repr(f)).unwrap_or_else(|_| {
+            Number::from_f64(f)
+                .map(Value::Number)
+                .unwrap_or(Value::Null)
+        }),
         Py::Str(s) => Value::String(code_points(&s)),
         Py::List(items) => Value::Array(items.into_iter().map(to_value).collect()),
         Py::Dict(pairs) => {
@@ -470,7 +523,13 @@ pub(crate) fn loads(raw: &str) -> Result<Value, String> {
     }
     let chars: Vec<char> = raw.chars().collect();
     let scanner = Scanner { s: &chars };
-    let line = |pos: usize| chars[..pos.min(chars.len())].iter().filter(|c| **c == '\n').count() + 1;
+    let line = |pos: usize| {
+        chars[..pos.min(chars.len())]
+            .iter()
+            .filter(|c| **c == '\n')
+            .count()
+            + 1
+    };
     let fail = |stop: Stop| match stop {
         Stop::Nothing(pos) => format!("json: Expecting value at line {}", line(pos)),
         Stop::Decode(msg, pos) => format!("json: {msg} at line {}", line(pos)),
@@ -494,33 +553,92 @@ mod tests {
 
     #[test]
     fn python_s_messages_and_lines() {
-        assert_eq!(loads("show version"), Err("json: Expecting value at line 1".into()));
-        assert_eq!(loads("{\n  \"a\": 1\n  \"b\": 2\n}"), Err("json: Expecting ',' delimiter at line 3".into()));
-        assert_eq!(loads("{\"a\" 1}"), Err("json: Expecting ':' delimiter at line 1".into()));
-        assert_eq!(loads("{'a': 1}"), Err("json: Expecting property name enclosed in double quotes at line 1".into()));
-        assert_eq!(loads("[1, 2,]"), Err("json: Expecting value at line 1".into()));
-        assert_eq!(loads("{\"a\": 1} trailing"), Err("json: Extra data at line 1".into()));
-        assert_eq!(loads("\"abc"), Err("json: Unterminated string starting at at line 1".into()), "Python's message ends in `at`, and the sidecar adds its own");
-        assert_eq!(loads("\"a\tb\""), Err("json: Invalid control character at at line 1".into()));
-        assert_eq!(loads("\"\\x\""), Err("json: Invalid \\escape at line 1".into()));
-        assert_eq!(loads("\"\\u12\""), Err("json: Invalid \\uXXXX escape at line 1".into()));
+        assert_eq!(
+            loads("show version"),
+            Err("json: Expecting value at line 1".into())
+        );
+        assert_eq!(
+            loads("{\n  \"a\": 1\n  \"b\": 2\n}"),
+            Err("json: Expecting ',' delimiter at line 3".into())
+        );
+        assert_eq!(
+            loads("{\"a\" 1}"),
+            Err("json: Expecting ':' delimiter at line 1".into())
+        );
+        assert_eq!(
+            loads("{'a': 1}"),
+            Err("json: Expecting property name enclosed in double quotes at line 1".into())
+        );
+        assert_eq!(
+            loads("[1, 2,]"),
+            Err("json: Expecting value at line 1".into())
+        );
+        assert_eq!(
+            loads("{\"a\": 1} trailing"),
+            Err("json: Extra data at line 1".into())
+        );
+        assert_eq!(
+            loads("\"abc"),
+            Err("json: Unterminated string starting at at line 1".into()),
+            "Python's message ends in `at`, and the sidecar adds its own"
+        );
+        assert_eq!(
+            loads("\"a\tb\""),
+            Err("json: Invalid control character at at line 1".into())
+        );
+        assert_eq!(
+            loads("\"\\x\""),
+            Err("json: Invalid \\escape at line 1".into())
+        );
+        assert_eq!(
+            loads("\"\\u12\""),
+            Err("json: Invalid \\uXXXX escape at line 1".into())
+        );
         assert_eq!(loads("[NaN]"), Err("json: NaN is not a JSON value".into()));
-        assert_eq!(loads("1e400"), Err("json: number 1e400 is out of range".into()));
-        assert_eq!(loads("[\"\\ud800\"]"), Err("json: a string holds an unpaired surrogate escape".into()));
-        assert_eq!(loads(&format!("{}{}", "[".repeat(101), "]".repeat(101))), Err("json: nested deeper than 100 levels".into()));
+        assert_eq!(
+            loads("1e400"),
+            Err("json: number 1e400 is out of range".into())
+        );
+        assert_eq!(
+            loads("[\"\\ud800\"]"),
+            Err("json: a string holds an unpaired surrogate escape".into())
+        );
+        assert_eq!(
+            loads(&format!("{}{}", "[".repeat(101), "]".repeat(101))),
+            Err("json: nested deeper than 100 levels".into())
+        );
     }
 
     #[test]
     fn values_as_the_sidecar_carries_them_back() {
-        assert_eq!(loads("{\"a\": 1, \"b\": [true, null, -0, -0.0, 1e2, 0.1]}"), Ok(json!({"a": 1, "b": [true, null, 0, -0.0, 100.0, 0.1]})));
+        assert_eq!(
+            loads("{\"a\": 1, \"b\": [true, null, -0, -0.0, 1e2, 0.1]}"),
+            Ok(json!({"a": 1, "b": [true, null, 0, -0.0, 100.0, 0.1]}))
+        );
         assert_eq!(loads("{\"a\": 1, \"a\": 2}"), Ok(json!({"a": 2})));
-        assert_eq!(loads("{\"a\": \"\\ud800\", \"a\": 1}"), Ok(json!({"a": 1})), "the unpaired surrogate is gone before the sidecar checks");
+        assert_eq!(
+            loads("{\"a\": \"\\ud800\", \"a\": 1}"),
+            Ok(json!({"a": 1})),
+            "the unpaired surrogate is gone before the sidecar checks"
+        );
         assert_eq!(loads("\"\\ud83d\\ude00\""), Ok(json!("\u{1f600}")));
     }
 
     #[test]
     fn a_float_is_written_as_python_s_repr() {
-        for (f, repr) in [(0.1, "0.1"), (100000.0, "100000.0"), (1e16, "1e+16"), (1e15, "1000000000000000.0"), (0.0001, "0.0001"), (0.00001, "1e-05"), (-0.0, "-0.0"), (1.5e-7, "1.5e-07"), (5e-324, "5e-324"), (1.7976931348623157e308, "1.7976931348623157e+308"), (123.456, "123.456")] {
+        for (f, repr) in [
+            (0.1, "0.1"),
+            (100000.0, "100000.0"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (-0.0, "-0.0"),
+            (1.5e-7, "1.5e-07"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (123.456, "123.456"),
+        ] {
             assert_eq!(float_repr(f), repr);
         }
     }

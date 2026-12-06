@@ -52,7 +52,13 @@ impl Console {
                 let login = &self.device.login;
                 if user == login.username && typed == login.password {
                     self.quirk = None;
-                    let banner = self.device.spec.banner.as_deref().map(super::crlf).unwrap_or_default();
+                    let banner = self
+                        .device
+                        .spec
+                        .banner
+                        .as_deref()
+                        .map(super::crlf)
+                        .unwrap_or_default();
                     format!("\r\n{banner}{}", self.prompt()).into_bytes()
                 } else {
                     self.quirk = Some(Quirk::Aireos(Waiting::User(String::new())));

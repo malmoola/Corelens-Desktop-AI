@@ -187,7 +187,14 @@ impl TelnetDevice {
         connect_timeout: Duration,
         command_timeout: Duration,
     ) -> Result<Self, SshError> {
-        let mut device = Self::dial(host, port, credentials.username.as_str(), connect_timeout, command_timeout).await?;
+        let mut device = Self::dial(
+            host,
+            port,
+            credentials.username.as_str(),
+            connect_timeout,
+            command_timeout,
+        )
+        .await?;
         device.log_in(credentials).await?;
         // Best effort: a device that refuses it pages instead, which the read
         // loop already answers.
@@ -207,7 +214,14 @@ impl TelnetDevice {
         connect_timeout: Duration,
         login_timeout: Duration,
     ) -> Result<Self, SshError> {
-        let mut device = Self::dial(host, port, credentials.username.as_str(), connect_timeout, login_timeout).await?;
+        let mut device = Self::dial(
+            host,
+            port,
+            credentials.username.as_str(),
+            connect_timeout,
+            login_timeout,
+        )
+        .await?;
         device.log_in(credentials).await?;
         Ok(device)
     }
@@ -222,7 +236,14 @@ impl TelnetDevice {
                 out.push(IAC);
             }
         }
-        self.stream.write_all(&out).await.map_err(|source| SshError::Connect { host: self.host.clone(), port: self.port, source })
+        self.stream
+            .write_all(&out)
+            .await
+            .map_err(|source| SshError::Connect {
+                host: self.host.clone(),
+                port: self.port,
+                source,
+            })
     }
 
     /// The next text the device sends, its negotiation answered and taken
@@ -311,7 +332,11 @@ impl TelnetDevice {
                 // person types into, the question is theirs to answer; the
                 // saved password is not sent to it in clear text.
                 Some(LoginPrompt::Password) if !sent_user && self.window.is_some() => {
-                    crate::say!(crate::debuglog::Area::Telnet, "{}: asked for a password without a user name; left to the person", self.host);
+                    crate::say!(
+                        crate::debuglog::Area::Telnet,
+                        "{}: asked for a password without a user name; left to the person",
+                        self.host
+                    );
                     self.greeting = buffer;
                     return Ok(());
                 }
@@ -398,7 +423,8 @@ impl TelnetDevice {
         // prompt: a read that waits for one waited to its timeout, and left
         // the device at `Password:` to take the next command for the
         // secret. Read to whichever comes, as the SSH session does.
-        let deadline = tokio::time::Instant::now() + self.command_timeout.min(Duration::from_secs(15));
+        let deadline =
+            tokio::time::Instant::now() + self.command_timeout.min(Duration::from_secs(15));
         let mut buffer = String::new();
         // The secret is given once, and only to a line that asks for it.
         let mut given = false;
@@ -415,7 +441,11 @@ impl TelnetDevice {
             if crate::ssh::waits_for_password(&buffer) {
                 // Asked again, the secret was refused; with none to give,
                 // an empty line takes the device back to its prompt.
-                let secret = if given { "" } else { password.map(|p| p.expose()).unwrap_or("") };
+                let secret = if given {
+                    ""
+                } else {
+                    password.map(|p| p.expose()).unwrap_or("")
+                };
                 given = true;
                 self.write_line(secret).await?;
                 buffer.clear();
@@ -456,7 +486,11 @@ impl TelnetDevice {
         // session's: the end of the answer if nothing follows it.
         let mut doubted: Option<Prompt> = None;
         loop {
-            let until = if doubted.is_some() { deadline.min(tokio::time::Instant::now() + crate::ssh::PROMPT_QUIET) } else { deadline };
+            let until = if doubted.is_some() {
+                deadline.min(tokio::time::Instant::now() + crate::ssh::PROMPT_QUIET)
+            } else {
+                deadline
+            };
             match self.read_chunk(until).await {
                 Ok(chunk) => buffer.push_str(&chunk),
                 // Quiet since that line: it was the prompt.
@@ -488,7 +522,9 @@ impl TelnetDevice {
             }
             if let Some(found) = find_prompt(&buffer) {
                 // The echoed command is still in there; the caller strips it.
-                let known: Vec<&Prompt> = std::iter::once(&self.prompt).chain(self.last_prompt.as_ref()).collect();
+                let known: Vec<&Prompt> = std::iter::once(&self.prompt)
+                    .chain(self.last_prompt.as_ref())
+                    .collect();
                 if command.is_none() || crate::cli::prompt_is_own(&found, &known, &buffer) {
                     if command.is_some() {
                         self.last_prompt = Some(found);
@@ -551,7 +587,9 @@ impl TelnetDevice {
     /// Where the reply agrees to tell the device the window's size, the
     /// size, after it.
     fn size_if_agreed(&mut self, reply: &mut Vec<u8>) {
-        let Some((cols, rows)) = self.window else { return };
+        let Some((cols, rows)) = self.window else {
+            return;
+        };
         if reply.chunks(3).any(|c| c == [IAC, WILL, OPT_NAWS]) {
             self.told_size = true;
             reply.extend_from_slice(&window_size(cols, rows));
@@ -620,8 +658,11 @@ impl TelnetShell {
         cols: u32,
         rows: u32,
     ) -> Result<Self, SshError> {
-        let username = credentials.map(|c| c.username.as_str()).unwrap_or("(typed by hand)");
-        let mut device = TelnetDevice::dial(host, port, username, connect_timeout, login_timeout).await?;
+        let username = credentials
+            .map(|c| c.username.as_str())
+            .unwrap_or("(typed by hand)");
+        let mut device =
+            TelnetDevice::dial(host, port, username, connect_timeout, login_timeout).await?;
         device.window = Some(fitted(cols, rows));
         let greeting = match credentials {
             Some(c) => {
@@ -630,7 +671,12 @@ impl TelnetShell {
             }
             None => None,
         };
-        Ok(Self { device, greeting, owed: Vec::new(), after_cr: false })
+        Ok(Self {
+            device,
+            greeting,
+            owed: Vec::new(),
+            after_cr: false,
+        })
     }
 
     /// The next bytes the device sent, or `None` when the session has
@@ -681,16 +727,24 @@ impl TelnetShell {
     async fn write(&mut self, bytes: &[u8]) -> Result<(), SshError> {
         let mut out = std::mem::take(&mut self.owed);
         out.extend_from_slice(bytes);
-        self.device.stream.write_all(&out).await.map_err(|source| SshError::Connect {
-            host: self.device.host.clone(),
-            port: self.device.port,
-            source,
-        })
+        self.device
+            .stream
+            .write_all(&out)
+            .await
+            .map_err(|source| SshError::Connect {
+                host: self.device.host.clone(),
+                port: self.device.port,
+                source,
+            })
     }
 
     /// Keystrokes, as typed.
     pub async fn send(&mut self, bytes: &[u8]) -> Result<(), SshError> {
-        let bytes = if self.after_cr { bytes.strip_prefix(b"\n").unwrap_or(bytes) } else { bytes };
+        let bytes = if self.after_cr {
+            bytes.strip_prefix(b"\n").unwrap_or(bytes)
+        } else {
+            bytes
+        };
         if bytes.is_empty() {
             return Ok(());
         }
@@ -702,7 +756,10 @@ impl TelnetShell {
     /// side of the connection and types nothing, and, where `awake` says
     /// the line is a bare prompt nobody is typing at, a space and a
     /// backspace (see [`crate::awake`]). Returns whether the line was nudged.
-    pub async fn stay_awake(&mut self, awake: &mut crate::awake::KeepAwake) -> Result<bool, SshError> {
+    pub async fn stay_awake(
+        &mut self,
+        awake: &mut crate::awake::KeepAwake,
+    ) -> Result<bool, SshError> {
         self.write(&[IAC, NOP]).await?;
         match awake.nudge() {
             Some(bytes) => {
@@ -734,7 +791,13 @@ impl TelnetShell {
 
 /// A size a device can use: a terminal not laid out yet says zero.
 fn fitted(cols: u32, rows: u32) -> (u16, u16) {
-    let fit = |n: u32, fallback: u16| if n == 0 { fallback } else { n.min(u16::MAX as u32) as u16 };
+    let fit = |n: u32, fallback: u16| {
+        if n == 0 {
+            fallback
+        } else {
+            n.min(u16::MAX as u32) as u16
+        }
+    };
     (fit(cols, 80), fit(rows, 24))
 }
 
@@ -747,10 +810,20 @@ mod tests {
         // What a Cisco sends first: it will echo and suppress go-ahead, and
         // wants a terminal type it is not getting.
         let input = [
-            IAC, WILL, OPT_ECHO,
-            IAC, WILL, OPT_SUPPRESS_GO_AHEAD,
-            IAC, DO, 24, // terminal-type
-            b'U', b's', b'e', b'r', b':',
+            IAC,
+            WILL,
+            OPT_ECHO,
+            IAC,
+            WILL,
+            OPT_SUPPRESS_GO_AHEAD,
+            IAC,
+            DO,
+            24, // terminal-type
+            b'U',
+            b's',
+            b'e',
+            b'r',
+            b':',
         ];
         let (text, reply, partial) = negotiate(&input);
         assert_eq!(String::from_utf8_lossy(&text), "User:");
@@ -758,9 +831,15 @@ mod tests {
         assert_eq!(
             reply,
             vec![
-                IAC, DO, OPT_ECHO,
-                IAC, DO, OPT_SUPPRESS_GO_AHEAD,
-                IAC, WONT, 24,
+                IAC,
+                DO,
+                OPT_ECHO,
+                IAC,
+                DO,
+                OPT_SUPPRESS_GO_AHEAD,
+                IAC,
+                WONT,
+                24,
             ],
             "every request must be answered — a device that asked will wait"
         );
@@ -795,8 +874,14 @@ mod tests {
 
     #[test]
     fn says_the_window_size_with_a_255_doubled() {
-        assert_eq!(window_size(120, 30), vec![IAC, SB, OPT_NAWS, 0, 120, 0, 30, IAC, SE]);
-        assert_eq!(window_size(255, 24), vec![IAC, SB, OPT_NAWS, 0, 255, 255, 0, 24, IAC, SE]);
+        assert_eq!(
+            window_size(120, 30),
+            vec![IAC, SB, OPT_NAWS, 0, 120, 0, 30, IAC, SE]
+        );
+        assert_eq!(
+            window_size(255, 24),
+            vec![IAC, SB, OPT_NAWS, 0, 255, 255, 0, 24, IAC, SE]
+        );
     }
 
     #[test]
@@ -867,8 +952,14 @@ mod tests {
             assert_eq!(login_prompt(said), None, "{said:?}");
         }
         // The line still being written, ending in its colon, is the question.
-        assert_eq!(login_prompt("Never share your password.\r\nUsername: "), Some(LoginPrompt::Username));
-        assert_eq!(login_prompt("User Access Verification\r\n\r\nPassword:"), Some(LoginPrompt::Password));
+        assert_eq!(
+            login_prompt("Never share your password.\r\nUsername: "),
+            Some(LoginPrompt::Username)
+        );
+        assert_eq!(
+            login_prompt("User Access Verification\r\n\r\nPassword:"),
+            Some(LoginPrompt::Password)
+        );
     }
 
     #[test]

@@ -125,12 +125,7 @@ pub async fn probe_dns(
     .await;
 
     match res {
-        Err(_) => ProbeResult::failed(
-            probe_id,
-            now_ms,
-            Outcome::Timeout,
-            "DNS lookup timed out",
-        ),
+        Err(_) => ProbeResult::failed(probe_id, now_ms, Outcome::Timeout, "DNS lookup timed out"),
         Ok(Err(e)) => ProbeResult::failed(
             probe_id,
             now_ms,
@@ -158,9 +153,7 @@ pub async fn probe_dns(
                         rtt_ms: Some(rtt),
                         summary: format!("Resolved to {joined}, expected {want}"),
                         resolved,
-                        error_message: Some(format!(
-                            "Resolved to {joined}, expected {want}"
-                        )),
+                        error_message: Some(format!("Resolved to {joined}, expected {want}")),
                     };
                 }
             }

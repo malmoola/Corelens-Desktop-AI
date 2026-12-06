@@ -47,15 +47,27 @@ pub struct PortStatus {
     pub media: String,
 }
 
-pub const COMMANDS: &[&str] = &["show vlan brief", "show interfaces trunk", "show interfaces status"];
+pub const COMMANDS: &[&str] = &[
+    "show vlan brief",
+    "show interfaces trunk",
+    "show interfaces status",
+];
 
 /// The same three questions as the platform spells them: the VLAN list, the
 /// trunks, and every port's status. NX-OS says `show interface …` and
 /// rejects the plural; everything else that reads these is asked as IOS is.
 pub fn commands_for(family: crate::dialect::Family) -> [&'static str; 3] {
     match family {
-        crate::dialect::Family::CiscoNxOs => ["show vlan brief", "show interface trunk", "show interface status"],
-        _ => ["show vlan brief", "show interfaces trunk", "show interfaces status"],
+        crate::dialect::Family::CiscoNxOs => [
+            "show vlan brief",
+            "show interface trunk",
+            "show interface status",
+        ],
+        _ => [
+            "show vlan brief",
+            "show interfaces trunk",
+            "show interfaces status",
+        ],
     }
 }
 
@@ -107,18 +119,28 @@ pub fn parse_vlan_brief(output: &str) -> Vec<Vlan> {
         if f.len() < 3 {
             continue;
         }
-        let Ok(id) = f[0].parse::<u16>() else { continue };
+        let Ok(id) = f[0].parse::<u16>() else {
+            continue;
+        };
         // Name, status, then ports. The status column is one word.
         let name = f[1].to_string();
         let status = f[2].to_string();
         let ports = split_ports(&f[3..].join(" "));
-        out.push(Vlan { id, name, status, ports });
+        out.push(Vlan {
+            id,
+            name,
+            status,
+            ports,
+        });
     }
     out
 }
 
 fn split_ports(text: &str) -> Vec<String> {
-    text.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+    text.split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 /// Parses `show interfaces trunk`: each trunk with its native VLAN and the
@@ -177,8 +199,16 @@ pub fn parse_trunks(output: &str) -> Vec<PortVlans> {
     native
         .into_iter()
         .map(|(port, vlan)| {
-            let trunk_vlans = active.remove(&port).or_else(|| allowed.remove(&port)).unwrap_or_default();
-            PortVlans { port, mode: "trunk".into(), vlan, trunk_vlans }
+            let trunk_vlans = active
+                .remove(&port)
+                .or_else(|| allowed.remove(&port))
+                .unwrap_or_default();
+            PortVlans {
+                port,
+                mode: "trunk".into(),
+                vlan,
+                trunk_vlans,
+            }
         })
         .collect()
 }
@@ -194,8 +224,18 @@ pub fn parse_interface_status(output: &str) -> Vec<PortStatus> {
         }
         if line.starts_with("Port") && line.contains("Status") && line.contains("Vlan") {
             let find = |name: &str| line.find(name);
-            cols = match (find("Port"), find("Name"), find("Status"), find("Vlan"), find("Duplex"), find("Speed"), find("Type")) {
-                (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f), Some(g)) => Some([a, b, c, d, e, f, g]),
+            cols = match (
+                find("Port"),
+                find("Name"),
+                find("Status"),
+                find("Vlan"),
+                find("Duplex"),
+                find("Speed"),
+                find("Type"),
+            ) {
+                (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f), Some(g)) => {
+                    Some([a, b, c, d, e, f, g])
+                }
                 _ => None,
             };
             continue;
@@ -209,7 +249,11 @@ pub fn parse_interface_status(output: &str) -> Vec<PortStatus> {
         // their headers in places, so they are read as words after the name.
         let name_end = c[2].min(line.len());
         let description = line.get(c[1]..name_end).unwrap_or("").trim().to_string();
-        let rest: Vec<&str> = line.get(name_end..).unwrap_or("").split_whitespace().collect();
+        let rest: Vec<&str> = line
+            .get(name_end..)
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
         if rest.len() < 4 {
             continue;
         }
@@ -233,11 +277,26 @@ pub fn port_vlans(status: &[PortStatus], trunks: &[PortVlans]) -> Vec<PortVlans>
         if let Some(t) = trunks.iter().find(|t| t.port == s.port) {
             out.push(t.clone());
         } else if s.vlan == "trunk" {
-            out.push(PortVlans { port: s.port.clone(), mode: "trunk".into(), vlan: None, trunk_vlans: Vec::new() });
+            out.push(PortVlans {
+                port: s.port.clone(),
+                mode: "trunk".into(),
+                vlan: None,
+                trunk_vlans: Vec::new(),
+            });
         } else if let Ok(v) = s.vlan.parse::<u16>() {
-            out.push(PortVlans { port: s.port.clone(), mode: "access".into(), vlan: Some(v), trunk_vlans: Vec::new() });
+            out.push(PortVlans {
+                port: s.port.clone(),
+                mode: "access".into(),
+                vlan: Some(v),
+                trunk_vlans: Vec::new(),
+            });
         } else {
-            out.push(PortVlans { port: s.port.clone(), mode: "routed".into(), vlan: None, trunk_vlans: Vec::new() });
+            out.push(PortVlans {
+                port: s.port.clone(),
+                mode: "routed".into(),
+                vlan: None,
+                trunk_vlans: Vec::new(),
+            });
         }
     }
     out
@@ -298,7 +357,15 @@ Gi0/11                       notconnect   1            auto   auto Not Present
         assert_eq!(v.len(), 5);
         assert_eq!(v[0].id, 1);
         assert_eq!(v[0].ports.len(), 9);
-        assert_eq!(v[1], Vlan { id: 8, name: "STAFF".into(), status: "active".into(), ports: vec![] });
+        assert_eq!(
+            v[1],
+            Vlan {
+                id: 8,
+                name: "STAFF".into(),
+                status: "active".into(),
+                ports: vec![]
+            }
+        );
         assert_eq!(v[3].ports, vec!["Gi0/2"]);
         assert_eq!(v[4].status, "act/unsup");
     }

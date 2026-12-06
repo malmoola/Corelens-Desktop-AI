@@ -43,7 +43,10 @@ pub struct Engine {
 impl Engine {
     /// `dir` holds `<name>.textfsm` — `resources/templates/ntc`.
     pub fn new(dir: impl Into<PathBuf>) -> Engine {
-        Engine { dir: dir.into(), cache: Mutex::new(HashMap::new()) }
+        Engine {
+            dir: dir.into(),
+            cache: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -58,10 +61,15 @@ impl Engine {
             return Ok(Arc::clone(t));
         }
         let path = self.dir.join(format!("{name}.textfsm"));
-        let text = std::fs::read_to_string(&path).map_err(|_| format!("textfsm: no template {name}"))?;
-        let fsm = TextFSM::from_string(&text).map_err(|e| format!("textfsm: {name}: template error: {e}"))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|_| format!("textfsm: no template {name}"))?;
+        let fsm = TextFSM::from_string(&text)
+            .map_err(|e| format!("textfsm: {name}: template error: {e}"))?;
         let fsm = Arc::new(fsm);
-        self.cache.lock().map_err(|e| e.to_string())?.insert(name.to_string(), Arc::clone(&fsm));
+        self.cache
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(name.to_string(), Arc::clone(&fsm));
         Ok(fsm)
     }
 
@@ -72,9 +80,17 @@ impl Engine {
         fsm.reset();
         let mut header: Vec<String> = fsm.parser.values.keys().map(|k| k.to_lowercase()).collect();
         header.sort();
-        let mut keys: Vec<String> = fsm.parser.values.keys().filter(|k| fsm.is_key_value(k) == Some(true)).map(|k| k.to_lowercase()).collect();
+        let mut keys: Vec<String> = fsm
+            .parser
+            .values
+            .keys()
+            .filter(|k| fsm.is_key_value(k) == Some(true))
+            .map(|k| k.to_lowercase())
+            .collect();
         keys.sort();
-        let records = fsm.parse_string(raw, Some(DataRecordConversion::LowercaseKeys)).map_err(|e| format!("textfsm: {name}: {e}"))?;
+        let records = fsm
+            .parse_string(raw, Some(DataRecordConversion::LowercaseKeys))
+            .map_err(|e| format!("textfsm: {name}: {e}"))?;
         let rows = records
             .into_iter()
             .map(|r| {
@@ -90,7 +106,11 @@ impl Engine {
 
     /// Rows for `raw` under `name`, extended by each of `also` in turn.
     pub fn parse(&self, name: &str, also: &[String], raw: &str) -> Result<Vec<Row>, String> {
-        let Parsed { mut header, keys, mut rows } = self.one(name, raw)?;
+        let Parsed {
+            mut header,
+            keys,
+            mut rows,
+        } = self.one(name, raw)?;
         for extra in also {
             let extra = extra.strip_prefix("textfsm:").unwrap_or(extra);
             let other = self.one(extra, raw)?;
@@ -103,15 +123,27 @@ impl Engine {
 fn to_json(v: &textfsm_rs::Value) -> Value {
     match v {
         textfsm_rs::Value::Single(s) => Value::String(s.clone()),
-        textfsm_rs::Value::List(l) => Value::Array(l.iter().map(|s| Value::String(s.clone())).collect()),
+        textfsm_rs::Value::List(l) => {
+            Value::Array(l.iter().map(|s| Value::String(s.clone())).collect())
+        }
     }
 }
 
 /// `TextTable.extend`: the columns `other` has and `rows` lacks are added
 /// (empty), then filled from the first `other` row whose key columns
 /// equal this row's — or, with no keys, from the row at the same position.
-fn extend(header: &mut Vec<String>, rows: &mut [Row], keys: &[String], other_header: &[String], other_rows: &[Row]) {
-    let new: Vec<String> = other_header.iter().filter(|c| !header.contains(c)).cloned().collect();
+fn extend(
+    header: &mut Vec<String>,
+    rows: &mut [Row],
+    keys: &[String],
+    other_header: &[String],
+    other_rows: &[Row],
+) {
+    let new: Vec<String> = other_header
+        .iter()
+        .filter(|c| !header.contains(c))
+        .cloned()
+        .collect();
     if new.is_empty() {
         return;
     }
@@ -124,15 +156,30 @@ fn extend(header: &mut Vec<String>, rows: &mut [Row], keys: &[String], other_hea
     if keys.is_empty() {
         for (row, other) in rows.iter_mut().zip(other_rows) {
             for c in &new {
-                row.insert(c.clone(), other.get(c).cloned().unwrap_or(Value::String(String::new())));
+                row.insert(
+                    c.clone(),
+                    other
+                        .get(c)
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                );
             }
         }
         return;
     }
     for row in rows.iter_mut() {
-        if let Some(other) = other_rows.iter().find(|o| keys.iter().all(|k| row.get(k) == o.get(k))) {
+        if let Some(other) = other_rows
+            .iter()
+            .find(|o| keys.iter().all(|k| row.get(k) == o.get(k)))
+        {
             for c in &new {
-                row.insert(c.clone(), other.get(c).cloned().unwrap_or(Value::String(String::new())));
+                row.insert(
+                    c.clone(),
+                    other
+                        .get(c)
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                );
             }
         }
     }
@@ -149,8 +196,14 @@ pub fn also_from_index(ntc_dir: &Path) -> Result<BTreeMap<String, Vec<String>>, 
         if line.is_empty() || line.starts_with('#') || line.starts_with("Template,") {
             continue;
         }
-        let Some(first_cell) = line.split(',').next() else { continue };
-        let names: Vec<String> = first_cell.trim().split(':').map(|t| t.trim().trim_end_matches(".textfsm").to_string()).collect();
+        let Some(first_cell) = line.split(',').next() else {
+            continue;
+        };
+        let names: Vec<String> = first_cell
+            .trim()
+            .split(':')
+            .map(|t| t.trim().trim_end_matches(".textfsm").to_string())
+            .collect();
         if let Some((first, rest)) = names.split_first() {
             out.entry(first.clone()).or_insert_with(|| rest.to_vec());
         }
@@ -169,7 +222,8 @@ pub struct Index {
 
 impl Index {
     pub fn load(ntc_dir: &Path) -> Result<Index, String> {
-        let text = std::fs::read_to_string(ntc_dir.join("index")).map_err(|e| format!("index: {e}"))?;
+        let text =
+            std::fs::read_to_string(ntc_dir.join("index")).map_err(|e| format!("index: {e}"))?;
         let mut rows = Vec::new();
         for line in text.lines() {
             let line = line.trim();
@@ -180,9 +234,14 @@ impl Index {
             if cells.len() < 4 {
                 continue;
             }
-            let templates: Vec<String> = cells[0].split(':').map(|t| t.trim().trim_end_matches(".textfsm").to_string()).collect();
-            let platform = fancy_regex::Regex::new(&format!("^(?:{})", cells[2])).map_err(|e| format!("index platform {}: {e}", cells[2]))?;
-            let command = fancy_regex::Regex::new(&format!("^(?:{})", expand_completion(cells[3]))).map_err(|e| format!("index command {}: {e}", cells[3]))?;
+            let templates: Vec<String> = cells[0]
+                .split(':')
+                .map(|t| t.trim().trim_end_matches(".textfsm").to_string())
+                .collect();
+            let platform = fancy_regex::Regex::new(&format!("^(?:{})", cells[2]))
+                .map_err(|e| format!("index platform {}: {e}", cells[2]))?;
+            let command = fancy_regex::Regex::new(&format!("^(?:{})", expand_completion(cells[3])))
+                .map_err(|e| format!("index command {}: {e}", cells[3]))?;
             rows.push((platform, command, templates));
         }
         Ok(Index { rows })
@@ -191,7 +250,9 @@ impl Index {
     pub fn lookup(&self, platform: &str, command: &str) -> Option<&[String]> {
         self.rows
             .iter()
-            .find(|(p, c, _)| p.is_match(platform).unwrap_or(false) && c.is_match(command).unwrap_or(false))
+            .find(|(p, c, _)| {
+                p.is_match(platform).unwrap_or(false) && c.is_match(command).unwrap_or(false)
+            })
             .map(|(_, _, t)| t.as_slice())
     }
 }
@@ -249,51 +310,108 @@ mod tests {
     /// the template and the line of input it stopped at.
     #[test]
     fn an_error_action_is_worded_as_python_textfsm_words_it() {
-        let dir = std::env::temp_dir().join(format!("corelens-textfsm-error-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("corelens-textfsm-error-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("plain.textfsm"), "Value A (\\S+)\n\nStart\n  ^a ${A} -> Record\n  ^. -> Error\n").unwrap();
-        std::fs::write(dir.join("said.textfsm"), "Value A (\\S+)\n\nStart\n  ^a ${A} -> Record\n  ^. -> Error \"not an a line\"\n").unwrap();
+        std::fs::write(
+            dir.join("plain.textfsm"),
+            "Value A (\\S+)\n\nStart\n  ^a ${A} -> Record\n  ^. -> Error\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("said.textfsm"),
+            "Value A (\\S+)\n\nStart\n  ^a ${A} -> Record\n  ^. -> Error \"not an a line\"\n",
+        )
+        .unwrap();
         let e = Engine::new(&dir);
-        assert_eq!(e.parse("plain", &[], "a 1\nb 2\n").unwrap_err(), "textfsm: plain: State Error raised. Rule Line: 5. Input Line: b 2");
-        assert_eq!(e.parse("said", &[], "a 1\nb 2\n").unwrap_err(), "textfsm: said: Error: \"not an a line\". Rule Line: 5. Input Line: b 2.");
+        assert_eq!(
+            e.parse("plain", &[], "a 1\nb 2\n").unwrap_err(),
+            "textfsm: plain: State Error raised. Rule Line: 5. Input Line: b 2"
+        );
+        assert_eq!(
+            e.parse("said", &[], "a 1\nb 2\n").unwrap_err(),
+            "textfsm: said: Error: \"not an a line\". Rule Line: 5. Input Line: b 2."
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_missing_template_and_a_path_are_errors_not_panics() {
         let e = Engine::new(ntc());
-        assert!(e.parse("no_such_template", &[], "x").unwrap_err().contains("no template"));
-        assert!(e.parse("../index", &[], "x").unwrap_err().contains("bare template name"));
+        assert!(e
+            .parse("no_such_template", &[], "x")
+            .unwrap_err()
+            .contains("no template"));
+        assert!(e
+            .parse("../index", &[], "x")
+            .unwrap_err()
+            .contains("bare template name"));
     }
 
     #[test]
     fn extend_joins_on_keys_and_by_position_without_them() {
         let mut header = vec!["a".to_string(), "k".to_string()];
-        let mut rows: Vec<Row> = vec![json!({"k": "1", "a": "x"}).as_object().unwrap().clone(), json!({"k": "2", "a": "y"}).as_object().unwrap().clone()];
-        let other: Vec<Row> = vec![json!({"k": "2", "b": "two"}).as_object().unwrap().clone(), json!({"k": "1", "b": "one"}).as_object().unwrap().clone()];
-        extend(&mut header, &mut rows, &["k".into()], &["b".into(), "k".into()], &other);
+        let mut rows: Vec<Row> = vec![
+            json!({"k": "1", "a": "x"}).as_object().unwrap().clone(),
+            json!({"k": "2", "a": "y"}).as_object().unwrap().clone(),
+        ];
+        let other: Vec<Row> = vec![
+            json!({"k": "2", "b": "two"}).as_object().unwrap().clone(),
+            json!({"k": "1", "b": "one"}).as_object().unwrap().clone(),
+        ];
+        extend(
+            &mut header,
+            &mut rows,
+            &["k".into()],
+            &["b".into(), "k".into()],
+            &other,
+        );
         assert_eq!(rows[0]["b"], "one");
         assert_eq!(rows[1]["b"], "two");
         let mut header2 = vec!["a".to_string()];
         let mut rows2: Vec<Row> = vec![json!({"a": "x"}).as_object().unwrap().clone()];
-        extend(&mut header2, &mut rows2, &[], &["c".into()], &[json!({"c": "first"}).as_object().unwrap().clone()]);
+        extend(
+            &mut header2,
+            &mut rows2,
+            &[],
+            &["c".into()],
+            &[json!({"c": "first"}).as_object().unwrap().clone()],
+        );
         assert_eq!(rows2[0]["c"], "first");
     }
 
     #[test]
     fn the_index_names_the_templates_joined_after_the_first() {
         let also = also_from_index(&ntc()).unwrap();
-        assert_eq!(also["cisco_ios_show_switch_detail"], vec!["cisco_ios_show_switch_detail_stack_ports"]);
+        assert_eq!(
+            also["cisco_ios_show_switch_detail"],
+            vec!["cisco_ios_show_switch_detail_stack_ports"]
+        );
         assert!(also["cisco_ios_show_ip_arp"].is_empty());
     }
 
     #[test]
     fn the_index_resolves_commands_as_clitable_does() {
-        assert_eq!(expand_completion("sh[[ow]] ver[[sion]]"), "sh(o(w)?)? ver(s(i(o(n)?)?)?)?");
+        assert_eq!(
+            expand_completion("sh[[ow]] ver[[sion]]"),
+            "sh(o(w)?)? ver(s(i(o(n)?)?)?)?"
+        );
         let idx = Index::load(&ntc()).unwrap();
-        assert_eq!(idx.lookup("cisco_ios", "sh ver").unwrap(), ["cisco_ios_show_version"]);
-        assert_eq!(idx.lookup("cisco_ftd", "show arp").unwrap(), ["cisco_asa_show_arp"]);
-        assert_eq!(idx.lookup("cisco_ios", "show switch detail").unwrap(), ["cisco_ios_show_switch_detail", "cisco_ios_show_switch_detail_stack_ports"]);
+        assert_eq!(
+            idx.lookup("cisco_ios", "sh ver").unwrap(),
+            ["cisco_ios_show_version"]
+        );
+        assert_eq!(
+            idx.lookup("cisco_ftd", "show arp").unwrap(),
+            ["cisco_asa_show_arp"]
+        );
+        assert_eq!(
+            idx.lookup("cisco_ios", "show switch detail").unwrap(),
+            [
+                "cisco_ios_show_switch_detail",
+                "cisco_ios_show_switch_detail_stack_ports"
+            ]
+        );
         assert!(idx.lookup("cisco_ios", "show nothing-like-this").is_none());
     }
 }

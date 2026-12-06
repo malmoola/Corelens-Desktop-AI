@@ -54,8 +54,9 @@ impl Protocol {
 /// the four hundred phones". It is deliberately coarse. Finer distinctions
 /// (which switch model, which IOS train) belong on the device record, not in a
 /// filter people have to reason about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum DeviceClass {
     Router,
@@ -165,11 +166,19 @@ pub struct Evidence {
 
 impl Evidence {
     pub fn now(source: &str) -> Evidence {
-        Evidence { source: source.to_string(), seen_by: None, seen_at_ms: Some(now_ms()), detail: String::new() }
+        Evidence {
+            source: source.to_string(),
+            seen_by: None,
+            seen_at_ms: Some(now_ms()),
+            detail: String::new(),
+        }
     }
 
     pub fn from_device(source: &str, seen_by: &str) -> Evidence {
-        Evidence { seen_by: Some(seen_by.to_string()), ..Evidence::now(source) }
+        Evidence {
+            seen_by: Some(seen_by.to_string()),
+            ..Evidence::now(source)
+        }
     }
 
     pub fn saying(mut self, detail: impl AsRef<str>) -> Evidence {
@@ -231,7 +240,10 @@ impl DeviceAddress {
     pub fn is_loopback_interface(&self) -> bool {
         self.interface
             .as_deref()
-            .map(|i| i.to_ascii_lowercase().starts_with("loopback") || i.to_ascii_lowercase().starts_with("lo"))
+            .map(|i| {
+                i.to_ascii_lowercase().starts_with("loopback")
+                    || i.to_ascii_lowercase().starts_with("lo")
+            })
             .unwrap_or(false)
     }
 
@@ -272,7 +284,10 @@ impl AddressPreference {
             addresses.iter().find(|a| {
                 a.interface
                     .as_deref()
-                    .map(|i| i.to_ascii_lowercase().starts_with(&name.to_ascii_lowercase()))
+                    .map(|i| {
+                        i.to_ascii_lowercase()
+                            .starts_with(&name.to_ascii_lowercase())
+                    })
                     .unwrap_or(false)
             })
         };
@@ -282,9 +297,10 @@ impl AddressPreference {
         match self {
             AddressPreference::Loopback => loopback().or_else(management).or(addresses.first()),
             AddressPreference::Management => management().or_else(loopback).or(addresses.first()),
-            AddressPreference::Interface { name } => {
-                named(name).or_else(management).or_else(loopback).or(addresses.first())
-            }
+            AddressPreference::Interface { name } => named(name)
+                .or_else(management)
+                .or_else(loopback)
+                .or(addresses.first()),
             AddressPreference::First => addresses.first(),
         }
     }
@@ -388,10 +404,12 @@ mod tests {
             "192.168.1.5"
         );
         assert_eq!(
-            AddressPreference::Interface { name: "Vlan999".into() }
-                .choose(&only)
-                .unwrap()
-                .ip,
+            AddressPreference::Interface {
+                name: "Vlan999".into()
+            }
+            .choose(&only)
+            .unwrap()
+            .ip,
             "192.168.1.5"
         );
     }
@@ -403,9 +421,15 @@ mod tests {
 
     #[test]
     fn loopback_detection_does_not_match_unrelated_interfaces() {
-        assert!(DeviceAddress::new("1.1.1.1").on("Loopback0").is_loopback_interface());
-        assert!(DeviceAddress::new("1.1.1.1").on("lo0").is_loopback_interface());
-        assert!(!DeviceAddress::new("1.1.1.1").on("Vlan10").is_loopback_interface());
+        assert!(DeviceAddress::new("1.1.1.1")
+            .on("Loopback0")
+            .is_loopback_interface());
+        assert!(DeviceAddress::new("1.1.1.1")
+            .on("lo0")
+            .is_loopback_interface());
+        assert!(!DeviceAddress::new("1.1.1.1")
+            .on("Vlan10")
+            .is_loopback_interface());
         assert!(!DeviceAddress::new("1.1.1.1").is_loopback_interface());
     }
 

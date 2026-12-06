@@ -68,10 +68,22 @@ pub fn traceroute_args(target: &Target, wait_secs: u32) -> Vec<String> {
     let t = target.as_str();
     if cfg!(windows) {
         // tracert.exe: -h max hops, -w per-probe wait in milliseconds.
-        vec!["-h".into(), MAX_HOPS.to_string(), "-w".into(), (wait_secs * 1000).to_string(), t]
+        vec![
+            "-h".into(),
+            MAX_HOPS.to_string(),
+            "-w".into(),
+            (wait_secs * 1000).to_string(),
+            t,
+        ]
     } else {
         // Linux/macOS traceroute: -m max hops, -w per-probe wait in seconds.
-        vec!["-m".into(), MAX_HOPS.to_string(), "-w".into(), wait_secs.to_string(), t]
+        vec![
+            "-m".into(),
+            MAX_HOPS.to_string(),
+            "-w".into(),
+            wait_secs.to_string(),
+            t,
+        ]
     }
 }
 
@@ -115,7 +127,10 @@ fn parse_hop_body(body: &str) -> Vec<TracerouteProbe> {
     while i < tokens.len() {
         let t = tokens[i];
         if t == "*" {
-            probes.push(TracerouteProbe { host: current_host.clone(), rtt_ms: None });
+            probes.push(TracerouteProbe {
+                host: current_host.clone(),
+                rtt_ms: None,
+            });
             i += 1;
             continue;
         }
@@ -124,7 +139,10 @@ fn parse_hop_body(body: &str) -> Vec<TracerouteProbe> {
             // (not seen in practice, but cheap to guard) treat it as a host
             // token instead of misreading it as a probe.
             if tokens.get(i + 1) == Some(&"ms") {
-                probes.push(TracerouteProbe { host: current_host.clone(), rtt_ms: Some(rtt) });
+                probes.push(TracerouteProbe {
+                    host: current_host.clone(),
+                    rtt_ms: Some(rtt),
+                });
                 i += 2;
                 continue;
             }
@@ -166,9 +184,14 @@ pub fn parse_traceroute_output(stdout: &str) -> Vec<TracerouteHop> {
         let trimmed = line.trim_start();
         let mut split = trimmed.splitn(2, char::is_whitespace);
         let Some(first) = split.next() else { continue };
-        let Ok(hop) = first.parse::<u32>() else { continue };
+        let Ok(hop) = first.parse::<u32>() else {
+            continue;
+        };
         let body = split.next().unwrap_or("").trim_start();
-        hops.push(TracerouteHop { hop, probes: parse_hop_body(body) });
+        hops.push(TracerouteHop {
+            hop,
+            probes: parse_hop_body(body),
+        });
     }
     hops
 }
@@ -189,7 +212,11 @@ pub async fn run_traceroute(raw_target: &str, timeout_ms: u64) -> Result<Tracero
         }
     }
     let wait_secs = 2u32;
-    let program = if cfg!(windows) { "tracert.exe" } else { "traceroute" };
+    let program = if cfg!(windows) {
+        "tracert.exe"
+    } else {
+        "traceroute"
+    };
     let mut cmd = Command::new(program);
     cmd.args(traceroute_args(&target, wait_secs))
         .stdin(Stdio::null())
@@ -224,12 +251,20 @@ pub async fn run_traceroute(raw_target: &str, timeout_ms: u64) -> Result<Tracero
 fn result_from(target: &str, run: &BoundedRun, program: &str) -> Result<TracerouteResult, String> {
     let hops = parse_traceroute_output(&run.stdout);
     if !hops.is_empty() {
-        return Ok(TracerouteResult { target: target.to_string(), hops, complete: run.complete });
+        return Ok(TracerouteResult {
+            target: target.to_string(),
+            hops,
+            complete: run.complete,
+        });
     }
     if !run.complete {
         return Err("traceroute did not finish within the timeout".to_string());
     }
-    let detail = if !run.stderr.trim().is_empty() { run.stderr.trim() } else { run.stdout.trim() };
+    let detail = if !run.stderr.trim().is_empty() {
+        run.stderr.trim()
+    } else {
+        run.stdout.trim()
+    };
     if detail.is_empty() {
         Err(format!("{program} produced no output"))
     } else {
@@ -321,11 +356,14 @@ async fn bounded(mut child: tokio::process::Child, wall: Duration) -> BoundedRun
     // A short grace period for whatever was in flight when the child stopped,
     // then take what there is either way.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let taken = |sink: &Arc<Mutex<String>>| {
-        sink.lock().map(|held| held.clone()).unwrap_or_default()
-    };
+    let taken =
+        |sink: &Arc<Mutex<String>>| sink.lock().map(|held| held.clone()).unwrap_or_default();
 
-    BoundedRun { stdout: taken(&out), stderr: taken(&err), complete }
+    BoundedRun {
+        stdout: taken(&out),
+        stderr: taken(&err),
+        complete,
+    }
 }
 
 /// What a trace sent from this program came to: its hops, or why there are
@@ -338,13 +376,20 @@ fn socket_trace_answer(result: TracerouteResult) -> Result<TracerouteResult, Str
     if !result.hops.is_empty() {
         return Ok(result);
     }
-    Err(if result.complete { "Host name could not be resolved" } else { "traceroute did not finish within the timeout" }.to_string())
+    Err(if result.complete {
+        "Host name could not be resolved"
+    } else {
+        "traceroute did not finish within the timeout"
+    }
+    .to_string())
 }
 
 /// Whether anything on the way answered. Hops of nothing but lost probes
 /// say no more about the path than no hops at all.
 pub fn answered(t: &TracerouteResult) -> bool {
-    t.hops.iter().any(|h| h.probes.iter().any(|p| p.host.is_some()))
+    t.hops
+        .iter()
+        .any(|h| h.probes.iter().any(|p| p.host.is_some()))
 }
 
 #[cfg(test)]
@@ -356,22 +401,68 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_trace_that_sent_nothing_says_why() {
-        let none = |complete| TracerouteResult { target: "core.example".into(), hops: Vec::new(), complete };
-        assert_eq!(socket_trace_answer(none(true)).unwrap_err(), "Host name could not be resolved");
-        assert_eq!(socket_trace_answer(none(false)).unwrap_err(), "traceroute did not finish within the timeout");
+        let none = |complete| TracerouteResult {
+            target: "core.example".into(),
+            hops: Vec::new(),
+            complete,
+        };
+        assert_eq!(
+            socket_trace_answer(none(true)).unwrap_err(),
+            "Host name could not be resolved"
+        );
+        assert_eq!(
+            socket_trace_answer(none(false)).unwrap_err(),
+            "traceroute did not finish within the timeout"
+        );
         // Hops, even silent ones and even cut short, are the answer.
-        let silent = TracerouteResult { target: "192.0.2.9".into(), hops: vec![TracerouteHop { hop: 1, probes: vec![TracerouteProbe { host: None, rtt_ms: None }; 3] }], complete: false };
+        let silent = TracerouteResult {
+            target: "192.0.2.9".into(),
+            hops: vec![TracerouteHop {
+                hop: 1,
+                probes: vec![
+                    TracerouteProbe {
+                        host: None,
+                        rtt_ms: None
+                    };
+                    3
+                ],
+            }],
+            complete: false,
+        };
         let kept = socket_trace_answer(silent).expect("hops are an answer");
         assert!(kept.hops.len() == 1 && !kept.complete, "{kept:?}");
     }
 
     #[test]
     fn a_trace_where_nothing_answered_is_not_counted_as_read() {
-        let silent = |hop| TracerouteHop { hop, probes: vec![TracerouteProbe { host: None, rtt_ms: None }; 3] };
-        let mut t = TracerouteResult { target: "192.0.2.9".into(), hops: (1..=30).map(silent).collect(), complete: true };
-        assert!(!answered(&t), "thirty hops of stars say nothing about the path");
-        assert!(!answered(&TracerouteResult { target: "192.0.2.9".into(), hops: Vec::new(), complete: true }));
-        t.hops[4].probes[1] = TracerouteProbe { host: Some("198.51.100.1".into()), rtt_ms: Some(3.0) };
+        let silent = |hop| TracerouteHop {
+            hop,
+            probes: vec![
+                TracerouteProbe {
+                    host: None,
+                    rtt_ms: None
+                };
+                3
+            ],
+        };
+        let mut t = TracerouteResult {
+            target: "192.0.2.9".into(),
+            hops: (1..=30).map(silent).collect(),
+            complete: true,
+        };
+        assert!(
+            !answered(&t),
+            "thirty hops of stars say nothing about the path"
+        );
+        assert!(!answered(&TracerouteResult {
+            target: "192.0.2.9".into(),
+            hops: Vec::new(),
+            complete: true
+        }));
+        t.hops[4].probes[1] = TracerouteProbe {
+            host: Some("198.51.100.1".into()),
+            rtt_ms: Some(3.0),
+        };
         assert!(answered(&t), "one router answering is a path read");
     }
 
@@ -433,7 +524,10 @@ mod tests {
         assert_eq!(hops.len(), 3);
         assert_eq!(hops[1].hop, 2);
         assert_eq!(hops[1].probes.len(), 3);
-        assert!(hops[1].probes.iter().all(|p| p.host.is_none() && p.rtt_ms.is_none()));
+        assert!(hops[1]
+            .probes
+            .iter()
+            .all(|p| p.host.is_none() && p.rtt_ms.is_none()));
     }
 
     /// Real output, `traceroute` to a public resolver — a middle hop (an ECMP path)
@@ -453,7 +547,10 @@ mod tests {
             Some("lag-19.hcr01.example.net (198.51.100.19)")
         );
         assert_eq!(probes[0].rtt_ms, Some(23.859));
-        assert_eq!(probes[1].host, probes[0].host, "second probe repeats the same router");
+        assert_eq!(
+            probes[1].host, probes[0].host,
+            "second probe repeats the same router"
+        );
         assert_eq!(probes[1].rtt_ms, Some(23.836));
         assert_eq!(
             probes[2].host.as_deref(),
@@ -491,7 +588,10 @@ mod tests {
         assert!(hops[1].probes.iter().all(|p| p.rtt_ms.is_none()));
         assert_eq!(hops[2].hop, 9);
         assert_eq!(hops[3].hop, 10);
-        assert_eq!(hops[3].probes[0].host.as_deref(), Some("resolver.example.net (203.0.113.53)"));
+        assert_eq!(
+            hops[3].probes[0].host.as_deref(),
+            Some("resolver.example.net (203.0.113.53)")
+        );
     }
 
     /// The regression this was raised for. A run killed at the
@@ -522,7 +622,10 @@ mod tests {
         let child = cmd.spawn().expect("spawn");
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
         while !printed.exists() {
-            assert!(std::time::Instant::now() < deadline, "the shell never printed its hops");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shell never printed its hops"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
@@ -537,7 +640,12 @@ mod tests {
         );
         // The whole point: the output survived the kill.
         let hops = parse_traceroute_output(&run.stdout);
-        assert_eq!(hops.len(), 2, "lost the output of a killed child: {:?}", run.stdout);
+        assert_eq!(
+            hops.len(),
+            2,
+            "lost the output of a killed child: {:?}",
+            run.stdout
+        );
         assert_eq!(hops[0].probes[0].host.as_deref(), Some("a (10.0.0.1)"));
     }
 
@@ -553,19 +661,26 @@ mod tests {
             stderr: String::new(),
             complete: false,
         };
-        let r = result_from("example.com", &cut_short, "traceroute").expect("hops beat the deadline");
+        let r =
+            result_from("example.com", &cut_short, "traceroute").expect("hops beat the deadline");
         assert_eq!(r.target, "example.com");
         assert_eq!(r.hops.len(), 3);
         assert!(!r.complete, "it must still say the path was cut short");
-        assert_eq!(r.hops[0].probes[0].host.as_deref(), Some("_gateway (192.168.77.1)"));
+        assert_eq!(
+            r.hops[0].probes[0].host.as_deref(),
+            Some("_gateway (192.168.77.1)")
+        );
     }
 
     /// Cut short with nothing to show is the one case where the deadline is
     /// the story.
     #[test]
     fn cut_short_with_no_hops_still_reports_the_timeout() {
-        let nothing =
-            BoundedRun { stdout: String::new(), stderr: String::new(), complete: false };
+        let nothing = BoundedRun {
+            stdout: String::new(),
+            stderr: String::new(),
+            complete: false,
+        };
         let err = result_from("example.com", &nothing, "traceroute").expect_err("no hops");
         assert!(err.contains("did not finish"), "{err}");
     }
@@ -597,7 +712,11 @@ mod tests {
     }
 
     async fn traceroute_available() -> bool {
-        let program = if cfg!(windows) { "tracert.exe" } else { "traceroute" };
+        let program = if cfg!(windows) {
+            "tracert.exe"
+        } else {
+            "traceroute"
+        };
         Command::new(program)
             .arg(if cfg!(windows) { "-?" } else { "--version" })
             .stdin(Stdio::null())
@@ -614,7 +733,9 @@ mod tests {
             eprintln!("skipping: no traceroute/tracert binary on this machine");
             return;
         }
-        let result = run_traceroute("127.0.0.1", 10_000).await.expect("run_traceroute");
+        let result = run_traceroute("127.0.0.1", 10_000)
+            .await
+            .expect("run_traceroute");
         assert!(!result.hops.is_empty());
         assert!(result.hops[0].probes.iter().any(|p| p.rtt_ms.is_some()));
     }
@@ -630,7 +751,10 @@ mod tests {
         // the timeout, never hang for the caller.
         let result = run_traceroute("192.0.2.1", 8_000).await;
         match result {
-            Ok(r) => assert!(r.hops.iter().any(|h| h.probes.iter().all(|p| p.rtt_ms.is_none()))),
+            Ok(r) => assert!(r
+                .hops
+                .iter()
+                .any(|h| h.probes.iter().all(|p| p.rtt_ms.is_none()))),
             Err(e) => assert!(!e.is_empty()),
         }
     }

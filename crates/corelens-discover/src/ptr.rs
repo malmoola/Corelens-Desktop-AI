@@ -59,12 +59,22 @@ where
 
     let mut found = 0;
     for d in &mut result.devices {
-        if let Some(n) = d.address.parse::<IpAddr>().ok().and_then(|ip| names.get(&ip)) {
+        if let Some(n) = d
+            .address
+            .parse::<IpAddr>()
+            .ok()
+            .and_then(|ip| names.get(&ip))
+        {
             d.dns_name = Some(n.clone());
             found += 1;
         }
         for a in d.attached.iter_mut().filter(|a| a.hostname.is_none()) {
-            if let Some(n) = a.address.as_deref().and_then(|t| t.parse::<IpAddr>().ok()).and_then(|ip| names.get(&ip)) {
+            if let Some(n) = a
+                .address
+                .as_deref()
+                .and_then(|t| t.parse::<IpAddr>().ok())
+                .and_then(|ip| names.get(&ip))
+            {
                 a.hostname = Some(n.clone());
                 found += 1;
             }
@@ -161,8 +171,15 @@ mod tests {
         let d = &result.devices[0];
         assert_eq!(found, 2);
         assert_eq!(d.dns_name.as_deref(), Some("sw1.example.test"));
-        assert_eq!(d.attached[0].hostname.as_deref(), Some("desk-12.example.test"));
-        assert_eq!(d.attached[1].hostname.as_deref(), Some("PRINTER-3F"), "a name the device gave is kept");
+        assert_eq!(
+            d.attached[0].hostname.as_deref(),
+            Some("desk-12.example.test")
+        );
+        assert_eq!(
+            d.attached[1].hostname.as_deref(),
+            Some("PRINTER-3F"),
+            "a name the device gave is kept"
+        );
         assert_eq!(d.attached[2].hostname, None);
         assert_eq!(d.attached[3].hostname, None, "no PTR record, no name");
     }
@@ -172,15 +189,24 @@ mod tests {
     /// another ten times that, whatever else the machine is doing.
     #[tokio::test(start_paused = true)]
     async fn looks_up_a_chunk_at_the_same_time() {
-        let devices: Vec<CrawledDevice> = (1..=10).map(|i| device(&format!("192.0.2.{i}"), vec![])).collect();
-        let mut result = CrawlResult { devices, ..Default::default() };
+        let devices: Vec<CrawledDevice> = (1..=10)
+            .map(|i| device(&format!("192.0.2.{i}"), vec![]))
+            .collect();
+        let mut result = CrawlResult {
+            devices,
+            ..Default::default()
+        };
         let started = tokio::time::Instant::now();
         enrich_names(&mut result, |_| async {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             None
         })
         .await;
-        assert!(started.elapsed() < std::time::Duration::from_millis(1_000), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1_000),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

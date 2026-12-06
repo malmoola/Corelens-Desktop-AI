@@ -37,9 +37,18 @@ impl Dialect for Exos {
 
     fn said(&self, command: &str, _mode: &Mode) -> Option<Said> {
         match command.trim().to_ascii_lowercase().as_str() {
-            "disable clipaging" => Some(Said::Setting { reply: String::new(), paging: Some(None) }),
-            "enable clipaging" => Some(Said::Setting { reply: String::new(), paging: Some(Some(self.page_length())) }),
-            "disable cli prompting" | "enable cli prompting" => Some(Said::Setting { reply: String::new(), paging: None }),
+            "disable clipaging" => Some(Said::Setting {
+                reply: String::new(),
+                paging: Some(None),
+            }),
+            "enable clipaging" => Some(Said::Setting {
+                reply: String::new(),
+                paging: Some(Some(self.page_length())),
+            }),
+            "disable cli prompting" | "enable cli prompting" => Some(Said::Setting {
+                reply: String::new(),
+                paging: None,
+            }),
             "exit" | "logout" | "quit" => Some(Said::Ends),
             _ => None,
         }

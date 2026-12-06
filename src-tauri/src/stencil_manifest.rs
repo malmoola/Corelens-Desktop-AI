@@ -183,14 +183,20 @@ pub fn load(dir: &Path) -> Result<Option<Manifest>, String> {
         return Ok(None);
     };
     let text = std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{name}: {e}"))?;
-    parse(&text, |file| dir.join(file).is_file()).map(Some).map_err(|e| format!("{name}: {e}"))
+    parse(&text, |file| dir.join(file).is_file())
+        .map(Some)
+        .map_err(|e| format!("{name}: {e}"))
 }
 
 fn text(field: &str, value: &Option<String>, max: usize) -> Result<Option<String>, String> {
     match value.as_deref().map(str::trim) {
         None | Some("") => Ok(None),
-        Some(v) if v.chars().count() > max => Err(format!("{field} is longer than {max} characters")),
-        Some(v) if v.chars().any(char::is_control) => Err(format!("{field} contains a control character")),
+        Some(v) if v.chars().count() > max => {
+            Err(format!("{field} is longer than {max} characters"))
+        }
+        Some(v) if v.chars().any(char::is_control) => {
+            Err(format!("{field} contains a control character"))
+        }
         Some(v) => Ok(Some(v.to_string())),
     }
 }
@@ -211,7 +217,10 @@ pub fn parse(text_in: &str, exists: impl Fn(&str) -> bool) -> Result<Manifest, S
     text("name", &raw.name, MAX_TEXT)?;
     text("source", &raw.source, MAX_LONG_TEXT)?;
     if raw.shapes.len() > MAX_SHAPES {
-        return Err(format!("{} shapes is more than the {MAX_SHAPES} a library holds", raw.shapes.len()));
+        return Err(format!(
+            "{} shapes is more than the {MAX_SHAPES} a library holds",
+            raw.shapes.len()
+        ));
     }
 
     let classes: HashSet<&str> = CLASSES.iter().copied().collect();
@@ -222,8 +231,15 @@ pub fn parse(text_in: &str, exists: impl Fn(&str) -> bool) -> Result<Manifest, S
         if file.is_empty() {
             return Err(format!("shape {}: file is required", i + 1));
         }
-        if file.contains('/') || file.contains('\\') || file == "." || file == ".." || file.contains('\0') {
-            return Err(at("file must be a plain file name in the manifest's own folder".into()));
+        if file.contains('/')
+            || file.contains('\\')
+            || file == "."
+            || file == ".."
+            || file.contains('\0')
+        {
+            return Err(at(
+                "file must be a plain file name in the manifest's own folder".into(),
+            ));
         }
         if file.len() > 255 {
             return Err(at("file name is too long".into()));
@@ -328,9 +344,14 @@ mod tests {
 
     #[test]
     fn refuses_unknown_fields_anywhere() {
-        assert!(refused(r#"{"corelensStencils":1,"licence":"x","shapes":[],"extra":1}"#).contains("extra"));
-        assert!(refused(r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","colour":"red"}]}"#)
-            .contains("colour"));
+        assert!(
+            refused(r#"{"corelensStencils":1,"licence":"x","shapes":[],"extra":1}"#)
+                .contains("extra")
+        );
+        assert!(refused(
+            r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","colour":"red"}]}"#
+        )
+        .contains("colour"));
     }
 
     #[test]
@@ -341,14 +362,19 @@ mod tests {
     #[test]
     fn requires_a_licence_statement() {
         assert!(refused(r#"{"corelensStencils":1,"shapes":[]}"#).contains("licence"));
-        assert!(refused(r#"{"corelensStencils":1,"licence":"   ","shapes":[]}"#).contains("licence is required"));
+        assert!(
+            refused(r#"{"corelensStencils":1,"licence":"   ","shapes":[]}"#)
+                .contains("licence is required")
+        );
     }
 
     #[test]
     fn refuses_a_file_outside_the_folder() {
         for f in ["../x.svg", "sub/x.svg", "..\\x.svg", "..", "/etc/passwd"] {
-            let t = format!(r#"{{"corelensStencils":1,"licence":"x","shapes":[{{"file":{}}}]}}"#,
-                serde_json::to_string(f).unwrap());
+            let t = format!(
+                r#"{{"corelensStencils":1,"licence":"x","shapes":[{{"file":{}}}]}}"#,
+                serde_json::to_string(f).unwrap()
+            );
             assert!(refused(&t).contains("plain file name"), "{f}");
         }
     }
@@ -357,15 +383,20 @@ mod tests {
     fn refuses_a_missing_or_repeated_file() {
         let t = r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"gone.svg"}]}"#;
         assert!(parse(t, |_| false).unwrap_err().contains("no such file"));
-        let t = r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg"},{"file":"a.svg"}]}"#;
+        let t =
+            r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg"},{"file":"a.svg"}]}"#;
         assert!(refused(t).contains("listed twice"));
     }
 
     #[test]
     fn refuses_an_unknown_class_and_names_it() {
-        let t = r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","class":"toaster"}]}"#;
+        let t =
+            r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","class":"toaster"}]}"#;
         let e = refused(t);
-        assert!(e.contains("toaster") && e.contains("shape 1 (a.svg)"), "{e}");
+        assert!(
+            e.contains("toaster") && e.contains("shape 1 (a.svg)"),
+            "{e}"
+        );
         // A plain drawing shape is not a device class.
         let t = r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","class":"rectangle"}]}"#;
         assert!(refused(t).contains("rectangle"));
@@ -373,7 +404,8 @@ mod tests {
 
     #[test]
     fn refuses_numbers_out_of_range_and_a_naming_without_the_number() {
-        let base = |shape: &str| format!(r#"{{"corelensStencils":1,"licence":"x","shapes":[{shape}]}}"#);
+        let base =
+            |shape: &str| format!(r#"{{"corelensStencils":1,"licence":"x","shapes":[{shape}]}}"#);
         assert!(refused(&base(r#"{"file":"a.svg","ports":5000}"#)).contains("ports"));
         assert!(refused(&base(r#"{"file":"a.svg","ports":-1}"#)).contains("valid manifest"));
         assert!(refused(&base(r#"{"file":"a.svg","rackUnits":61}"#)).contains("rackUnits"));
@@ -382,7 +414,8 @@ mod tests {
 
     #[test]
     fn refuses_control_characters_in_text() {
-        let t = r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","vendor":"AB"}]}"#;
+        let t =
+            r#"{"corelensStencils":1,"licence":"x","shapes":[{"file":"a.svg","vendor":"AB"}]}"#;
         assert!(refused(t).contains("control character"));
     }
 
@@ -403,18 +436,37 @@ mod tests {
             r#"{"coreviewStencils":1,"name":"Old","licence":"x","shapes":[{"file":"a.svg","class":"router"}]}"#,
         )
         .unwrap();
-        assert!(load(dir.path()).unwrap().expect("read").get("a.svg").is_some(), "the old manifest describes a.svg");
+        assert!(
+            load(dir.path())
+                .unwrap()
+                .expect("read")
+                .get("a.svg")
+                .is_some(),
+            "the old manifest describes a.svg"
+        );
 
         std::fs::write(
             dir.path().join(MANIFEST_FILE),
             r#"{"corelensStencils":1,"name":"New","licence":"x","shapes":[]}"#,
         )
         .unwrap();
-        assert!(load(dir.path()).unwrap().expect("read").get("a.svg").is_none(), "the current manifest, which does not, wins");
+        assert!(
+            load(dir.path())
+                .unwrap()
+                .expect("read")
+                .get("a.svg")
+                .is_none(),
+            "the current manifest, which does not, wins"
+        );
 
         std::fs::remove_file(dir.path().join(MANIFEST_FILE)).unwrap();
         std::fs::write(dir.path().join(PREVIOUS_MANIFEST_FILES[0]), "{").unwrap();
-        assert!(load(dir.path()).unwrap_err().starts_with(PREVIOUS_MANIFEST_FILES[0]), "a refusal names the file it read");
+        assert!(
+            load(dir.path())
+                .unwrap_err()
+                .starts_with(PREVIOUS_MANIFEST_FILES[0]),
+            "a refusal names the file it read"
+        );
     }
 
     #[test]

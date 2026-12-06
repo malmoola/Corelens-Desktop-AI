@@ -45,20 +45,23 @@ pub fn parse_etherchannel_summary(text: &str) -> Vec<PortChannel> {
         }
         let fields: Vec<&str> = trimmed.split_whitespace().collect();
         // A bundle row leads with the numeric group id.
-        if fields.first().is_some_and(|f| f.chars().all(|c| c.is_ascii_digit())) {
+        if fields
+            .first()
+            .is_some_and(|f| f.chars().all(|c| c.is_ascii_digit()))
+        {
             if fields.len() < 2 {
                 continue;
             }
-            let name = fields[1]
-                .split('(')
-                .next()
-                .unwrap_or(fields[1])
-                .to_string();
+            let name = fields[1].split('(').next().unwrap_or(fields[1]).to_string();
             let protocol = fields.get(2).unwrap_or(&"-").to_string();
             // `skip`, not `[3..]`: a row cut short has no members, and must
             // not panic.
             let members = fields.iter().skip(3).filter_map(|p| member(p)).collect();
-            out.push(PortChannel { name, protocol, members });
+            out.push(PortChannel {
+                name,
+                protocol,
+                members,
+            });
         } else if let Some(last) = out.last_mut() {
             // Continuation: more member ports for the bundle above.
             last.members.extend(fields.iter().filter_map(|p| member(p)));
@@ -96,7 +99,10 @@ pub fn parse_nxos_port_channel_summary(text: &str) -> Vec<PortChannel> {
             continue;
         }
         let fields: Vec<&str> = trimmed.split_whitespace().collect();
-        if fields.first().is_some_and(|f| f.chars().all(|c| c.is_ascii_digit())) {
+        if fields
+            .first()
+            .is_some_and(|f| f.chars().all(|c| c.is_ascii_digit()))
+        {
             let Some(named) = fields.get(1) else { continue };
             let name = named.split('(').next().unwrap_or(named).to_string();
             let protocol = match fields.get(3) {
@@ -105,7 +111,11 @@ pub fn parse_nxos_port_channel_summary(text: &str) -> Vec<PortChannel> {
                 None => "-".to_string(),
             };
             let members = fields.iter().skip(4).filter_map(|p| member(p)).collect();
-            out.push(PortChannel { name, protocol, members });
+            out.push(PortChannel {
+                name,
+                protocol,
+                members,
+            });
         } else if let Some(last) = out.last_mut() {
             last.members.extend(fields.iter().filter_map(|p| member(p)));
         }
@@ -183,7 +193,10 @@ Group  Port-channel  Protocol    Ports
 ";
         let got = parse_etherchannel_summary(text);
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].members, vec!["Gi1/0/1", "Gi1/0/2", "Gi1/0/3", "Gi1/0/4"]);
+        assert_eq!(
+            got[0].members,
+            vec!["Gi1/0/1", "Gi1/0/2", "Gi1/0/3", "Gi1/0/4"]
+        );
         assert_eq!(got[1].name, "Po2");
         assert_eq!(got[1].protocol, "-");
         assert_eq!(got[1].members, vec!["Gi1/0/5"]);

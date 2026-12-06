@@ -35,7 +35,11 @@ pub(super) fn is_session_command(starts: &dyn Fn(&str) -> bool) -> bool {
 /// `terminal length <0-512>`.
 pub(super) fn sets_paging(words: &[&str]) -> Option<Option<usize>> {
     match words {
-        ["terminal", "length", n] => n.parse::<usize>().ok().filter(|n| *n <= 512).map(|n| (n > 0).then_some(n)),
+        ["terminal", "length", n] => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n <= 512)
+            .map(|n| (n > 0).then_some(n)),
         _ => None,
     }
 }
@@ -55,12 +59,33 @@ mod tests {
     use crate::Console;
 
     fn console(page_lines: Option<usize>) -> Console {
-        let mut spec: DeviceSpec = serde_yaml_ng::from_str("{name: OS10-1, address: 127.31.0.10, platform: dell_os10}").unwrap();
+        let mut spec: DeviceSpec =
+            serde_yaml_ng::from_str("{name: OS10-1, address: 127.31.0.10, platform: dell_os10}")
+                .unwrap();
         spec.page_lines = page_lines;
         let mut replies = BTreeMap::new();
-        replies.insert("show-version".to_string(), (1..=6).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
-        let login = Login { username: "u".into(), password: "p".into(), enable: None, enable_asks_user: false };
-        Console::new(Arc::new(Device { spec, login, replies }), "u", Arc::new(Mutex::new(Vec::new())))
+        replies.insert(
+            "show-version".to_string(),
+            (1..=6)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let login = Login {
+            username: "u".into(),
+            password: "p".into(),
+            enable: None,
+            enable_asks_user: false,
+        };
+        Console::new(
+            Arc::new(Device {
+                spec,
+                login,
+                replies,
+            }),
+            "u",
+            Arc::new(Mutex::new(Vec::new())),
+        )
     }
 
     fn said(c: &mut Console, typed: &str) -> String {
@@ -72,7 +97,9 @@ mod tests {
     #[test]
     fn exec_at_login_its_refusal_and_its_pager() {
         let mut c = console(Some(4));
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("OS10-1#"));
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("OS10-1#"));
         assert!(said(&mut c, "show foo\r").contains("% Error: Unrecognized command.\r\nOS10-1#"));
         assert!(said(&mut c, "show version\r").ends_with("--more--"));
         assert!(said(&mut c, "q").ends_with("OS10-1#"));

@@ -47,17 +47,25 @@ fn slug(command: &str) -> String {
 }
 
 fn arg(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
 }
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (Some(host), Some(user), Some(out)) = (arg(&args, "--host"), arg(&args, "--user"), arg(&args, "--out")) else {
+    let (Some(host), Some(user), Some(out)) = (
+        arg(&args, "--host"),
+        arg(&args, "--user"),
+        arg(&args, "--out"),
+    ) else {
         eprintln!("usage: capture --host <addr> --user <name> --out <dir> [--port 22] [--os <catalog>] [--enable] [--unverified] [--vrf <name>] [command…]");
         std::process::exit(2);
     };
-    let port: u16 = arg(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(22);
+    let port: u16 = arg(&args, "--port")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
     let os_arg = arg(&args, "--os");
     let vrf = arg(&args, "--vrf");
     let unverified = args.iter().any(|a| a == "--unverified");
@@ -85,21 +93,44 @@ async fn main() {
 
     // An installed tree can be named instead of the repository's, so
     // CI can prove the installed catalogs and templates are the ones used.
-    let catalog_dir = std::env::var("CORELENS_CATALOG_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("resources/catalog"));
+    let catalog_dir = std::env::var("CORELENS_CATALOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| repo().join("resources/catalog"));
     let catalogs = load_dir(&catalog_dir).expect("the catalogs load");
-    let templates = std::env::var("CORELENS_TEMPLATES_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("resources/templates/ntc"));
+    let templates = std::env::var("CORELENS_TEMPLATES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| repo().join("resources/templates/ntc"));
     let location = match std::env::var("CORELENS_SIDECAR_PYTHON") {
-        Ok(python) => SidecarLocation { python: PathBuf::from(python), cwd: std::env::var("CORELENS_SIDECAR_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("sidecar")), templates_dir: templates },
+        Ok(python) => SidecarLocation {
+            python: PathBuf::from(python),
+            cwd: std::env::var("CORELENS_SIDECAR_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| repo().join("sidecar")),
+            templates_dir: templates,
+        },
         Err(_) => {
             let venv = repo().join("sidecar/.venv/bin/python");
             if !venv.exists() {
                 eprintln!("no sidecar: make sidecar/.venv (sidecar/README.md) or set CORELENS_SIDECAR_PYTHON");
                 std::process::exit(2);
             }
-            SidecarLocation { python: venv, cwd: repo().join("sidecar"), templates_dir: templates }
+            SidecarLocation {
+                python: venv,
+                cwd: repo().join("sidecar"),
+                templates_dir: templates,
+            }
         }
     };
-    let auth = Auth { username: user, password, enable: if enable { std::env::var("CORELENS_CAPTURE_ENABLE").ok() } else { None }, private_key: None };
+    let auth = Auth {
+        username: user,
+        password,
+        enable: if enable {
+            std::env::var("CORELENS_CAPTURE_ENABLE").ok()
+        } else {
+            None
+        },
+        private_key: None,
+    };
     let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
 
     // Which catalog: named, or fingerprinted through a generic session. The
@@ -109,14 +140,32 @@ async fn main() {
     let os = match os_arg {
         Some(os) => os,
         None => {
-            let r = sidecar.open("fp", &host, port, "generic", &auth, &json!({}), 8000, 20000, None, "ssh", &[]).await.expect("open");
+            let r = sidecar
+                .open(
+                    "fp",
+                    &host,
+                    port,
+                    "generic",
+                    &auth,
+                    &json!({}),
+                    8000,
+                    20000,
+                    None,
+                    "ssh",
+                    &[],
+                )
+                .await
+                .expect("open");
             if r.status != "ok" {
                 eprintln!("{host}: {}: {}", r.status, r.error.unwrap_or_default());
                 std::process::exit(1);
             }
             let mut found = None;
             for probe in probes(&catalogs) {
-                let reply = sidecar.run("fp", &probe, "none", &[], 20000).await.expect("run");
+                let reply = sidecar
+                    .run("fp", &probe, "none", &[], 20000)
+                    .await
+                    .expect("run");
                 if reply.status == "ok" && !is_refusal(&reply.raw) {
                     if let Some(id) = identify(&catalogs, &probe, &reply.raw) {
                         answer = id.answer;
@@ -133,10 +182,13 @@ async fn main() {
             os
         }
     };
-    let catalog = catalogs.iter().find(|c| c.answers_to(&os)).unwrap_or_else(|| {
-        eprintln!("no catalog named {os}");
-        std::process::exit(2);
-    });
+    let catalog = catalogs
+        .iter()
+        .find(|c| c.answers_to(&os))
+        .unwrap_or_else(|| {
+            eprintln!("no catalog named {os}");
+            std::process::exit(2);
+        });
     eprintln!("{host}: {os}");
 
     let mut commands: Vec<String> = Vec::new();
@@ -147,10 +199,19 @@ async fn main() {
         commands.push(p.cmd.clone());
     }
     if unverified {
-        for c in catalog.commands.iter().filter(|c| c.verified == corelens_catalog::Verified::Unverified) {
+        for c in catalog
+            .commands
+            .iter()
+            .filter(|c| c.verified == corelens_catalog::Verified::Unverified)
+        {
             if c.cmd.contains('{') {
                 match &vrf {
-                    Some(v) => commands.push(c.cmd.replace("{vrf}", v).replace("{vr}", v).replace("{ri}", v)),
+                    Some(v) => commands.push(
+                        c.cmd
+                            .replace("{vrf}", v)
+                            .replace("{vr}", v)
+                            .replace("{ri}", v),
+                    ),
                     None => eprintln!("skipping {} (needs --vrf)", c.cmd),
                 }
             } else {
@@ -161,9 +222,28 @@ async fn main() {
     commands.extend(extra);
     commands.dedup();
 
-    let (session_os, session_spec): (String, Value) = if answer.is_empty() { catalog.session_spec_as(&os) } else { catalog.session_spec_for(&answer) };
+    let (session_os, session_spec): (String, Value) = if answer.is_empty() {
+        catalog.session_spec_as(&os)
+    } else {
+        catalog.session_spec_for(&answer)
+    };
     // First contact is trusted here, as `ssh` does; the fingerprint is printed to compare by hand.
-    let r = sidecar.open("s", &host, port, &session_os, &auth, &session_spec, 8000, 20000, None, "ssh", &[]).await.expect("open");
+    let r = sidecar
+        .open(
+            "s",
+            &host,
+            port,
+            &session_os,
+            &auth,
+            &session_spec,
+            8000,
+            20000,
+            None,
+            "ssh",
+            &[],
+        )
+        .await
+        .expect("open");
     if let Some(k) = r.extra.get("host_key").and_then(|v| v.as_str()) {
         eprintln!("{host}: host key {k}");
     }
@@ -180,8 +260,17 @@ async fn main() {
             continue;
         }
         // The catalog's parser for this command, so a run proves parsing as well as transport.
-        let parser = catalog.commands.iter().find(|c| &c.cmd == cmd).map(|c| c.parser.clone()).filter(|p| p.starts_with("textfsm:")).unwrap_or_else(|| "none".into());
-        let reply = sidecar.run("s", cmd, &parser, &[], 60000).await.expect("run");
+        let parser = catalog
+            .commands
+            .iter()
+            .find(|c| &c.cmd == cmd)
+            .map(|c| c.parser.clone())
+            .filter(|p| p.starts_with("textfsm:"))
+            .unwrap_or_else(|| "none".into());
+        let reply = sidecar
+            .run("s", cmd, &parser, &[], 60000)
+            .await
+            .expect("run");
         let path = dir.join(format!("{}.txt", slug(cmd)));
         // These files leave the machine (they come to be turned into fixtures), so
         // every reply is scrubbed of configuration secrets and the login's own
@@ -195,7 +284,12 @@ async fn main() {
         }
         std::fs::write(&path, &text).expect("write");
         n += 1;
-        eprintln!("{:<12} {cmd}  → {} ({} rows)", reply.status, path.display(), reply.rows.len());
+        eprintln!(
+            "{:<12} {cmd}  → {} ({} rows)",
+            reply.status,
+            path.display(),
+            reply.rows.len()
+        );
     }
     let _ = sidecar.close("s").await;
     sidecar.quit().await;

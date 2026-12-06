@@ -21,5 +21,8 @@ pub mod adapt;
 pub mod cite;
 pub mod queries;
 
-pub use adapt::{adapt, analyse, device_name, Adapted, Analysed, Outcome, Source, State, DIAGRAM, NEEDS_PREVIOUS, NOT_KEPT, TABLE_MAP};
+pub use adapt::{
+    adapt, analyse, device_name, Adapted, Analysed, Outcome, Source, State, DIAGRAM,
+    NEEDS_PREVIOUS, NOT_KEPT, TABLE_MAP,
+};
 pub use queries::{ask, Answer, Fact, Gap, Query, Run, QUERIES};

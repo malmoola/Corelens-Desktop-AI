@@ -29,7 +29,12 @@ async fn main() {
     while i < args.len() {
         match args[i].as_str() {
             "--scenario" => scenario = args.get(i + 1).cloned(),
-            "--port" => port = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or_else(|| usage()),
+            "--port" => {
+                port = args
+                    .get(i + 1)
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or_else(|| usage())
+            }
             "--list" => {
                 list = true;
                 i += 1;
@@ -65,18 +70,28 @@ async fn main() {
             std::process::exit(1)
         })
     });
-    let sim = Simulator::start(&net, scenario.as_ref(), port).await.unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1)
-    });
-    println!("{} ({} source), port {}", net.spec.name, net.spec.source, sim.port());
+    let sim = Simulator::start(&net, scenario.as_ref(), port)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        });
+    println!(
+        "{} ({} source), port {}",
+        net.spec.name,
+        net.spec.source,
+        sim.port()
+    );
     if let Some(s) = &scenario {
         println!("scenario {}: {}", s.name, s.fault);
         for (effect, why) in sim.effects_left_out() {
             println!("  effect {effect} left out: {why}");
         }
     }
-    println!("login {} / {}", net.spec.login.username, net.spec.login.password);
+    println!(
+        "login {} / {}",
+        net.spec.login.username, net.spec.login.password
+    );
     for (name, addr) in sim.listening() {
         println!("  {name:<20} {}", addr.ip());
     }

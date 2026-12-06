@@ -32,7 +32,10 @@ pub(super) fn prompt(host: &str, mode: &Mode) -> String {
 /// The CLI names the word it could not read; the last one is as good a
 /// stand-in as any for a command the simulator has no reply to.
 pub(super) fn unknown(command: &str) -> String {
-    format!("Invalid input: {}\n", command.split_whitespace().last().unwrap_or(command))
+    format!(
+        "Invalid input: {}\n",
+        command.split_whitespace().last().unwrap_or(command)
+    )
 }
 
 /// `page` and `no page` (the session's paging), answered with nothing.

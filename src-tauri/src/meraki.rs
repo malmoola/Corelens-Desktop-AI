@@ -36,7 +36,11 @@ fn key_of(state: &AppState, credential_id: &str) -> CmdResult<String> {
         let conn = state.db.lock().map_err(db_err)?;
         // Another project's API key, or another workspace's, is refused
         // here, where it is opened.
-        let owner = crate::db::may_use_credential(&conn, crate::commands::open_project(state).as_deref(), credential_id)?;
+        let owner = crate::db::may_use_credential(
+            &conn,
+            crate::commands::open_project(state).as_deref(),
+            credential_id,
+        )?;
         crate::db::credential_of(&conn, &owner, credential_id)
             .map_err(db_err)?
             .ok_or("That saved credential no longer exists.")?
@@ -75,7 +79,10 @@ pub async fn meraki_networks(
     organization_id: String,
 ) -> CmdResult<Vec<Network>> {
     let client = client_for(&state, &credential_id, "meraki networks")?;
-    client.networks(&organization_id).await.map_err(|e| e.to_string())
+    client
+        .networks(&organization_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The grading profiles, from Rust rather than written out again in the page.
@@ -99,7 +106,11 @@ pub struct BackupWritten {
 
 /// Where a Meraki backup is filed: beside the device backups, under the
 /// organisation's name, stamped like everything else.
-fn backup_path(root: &std::path::Path, organization: &str, stamp: &str) -> CmdResult<std::path::PathBuf> {
+fn backup_path(
+    root: &std::path::Path,
+    organization: &str,
+    stamp: &str,
+) -> CmdResult<std::path::PathBuf> {
     let folder = corelens_discover::backup::safe_component(&format!("Meraki {organization}"))
         .ok_or("That organisation name cannot be used as a folder name.")?;
     let file = corelens_discover::backup::safe_component(&format!("{stamp}.json"))
@@ -129,7 +140,10 @@ pub async fn meraki_backup(
     // This project's folder.
     let root = {
         let conn = state.db.lock().map_err(db_err)?;
-        crate::db::project_settings(&conn, &project_id).map_err(db_err)?.get("backupFolder").cloned()
+        crate::db::project_settings(&conn, &project_id)
+            .map_err(db_err)?
+            .get("backupFolder")
+            .cloned()
     }
     .ok_or("Choose a backup folder for this project before backing anything up.")?;
     let root = std::path::PathBuf::from(root);
@@ -147,8 +161,14 @@ pub async fn meraki_backup(
         .find(|o| o.id == organization_id)
         .ok_or("That organisation is not one this key can see.")?;
 
-    let all = client.networks(&organization_id).await.map_err(|e| e.to_string())?;
-    let chosen: Vec<Network> = all.into_iter().filter(|n| network_ids.contains(&n.id)).collect();
+    let all = client
+        .networks(&organization_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let chosen: Vec<Network> = all
+        .into_iter()
+        .filter(|n| network_ids.contains(&n.id))
+        .collect();
     if chosen.is_empty() {
         return Err("None of the chosen networks are in that organisation.".into());
     }
@@ -162,17 +182,15 @@ pub async fn meraki_backup(
         _ = token.cancelled() => return Err("The Meraki backup was stopped before anything was written.".into()),
     };
     progress.set("Writing", chosen.len() as u64, Some(chosen.len() as u64));
-    let (read, asked) = taken
-        .networks
-        .iter()
-        .fold((0, 0), |(r, a), n| {
-            let (nr, na) = n.read_count();
-            (r + nr, a + na)
-        });
+    let (read, asked) = taken.networks.iter().fold((0, 0), |(r, a), n| {
+        let (nr, na) = n.read_count();
+        (r + nr, a + na)
+    });
 
     let path = backup_path(&root, &organization.name, &stamp)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
     let json = serde_json::to_string_pretty(&taken).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
@@ -198,9 +216,17 @@ fn has_backup(root: Option<&std::path::Path>, organization: &str, network: &str)
     let dir = root.join(folder);
     let entries = std::fs::read_dir(&dir).ok()?;
     for entry in entries.flatten() {
-        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
-        let Ok(taken) = serde_json::from_str::<backup::Backup>(&text) else { continue };
-        if taken.networks.iter().any(|n| n.network.id == network || n.network.name == network) {
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(taken) = serde_json::from_str::<backup::Backup>(&text) else {
+            continue;
+        };
+        if taken
+            .networks
+            .iter()
+            .any(|n| n.network.id == network || n.network.name == network)
+        {
             return Some(true);
         }
     }
@@ -220,7 +246,10 @@ pub async fn meraki_health_check(
     crate::commands::not_another_project(&state, &project_id)?;
     let root = {
         let conn = state.db.lock().map_err(db_err)?;
-        crate::db::project_settings(&conn, &project_id).map_err(db_err)?.get("backupFolder").cloned()
+        crate::db::project_settings(&conn, &project_id)
+            .map_err(db_err)?
+            .get("backupFolder")
+            .cloned()
     };
 
     let ticket = state.jobs.start(crate::jobs::Kind::Meraki)?;
@@ -247,7 +276,11 @@ pub async fn meraki_health_check(
         collected = client.collect(&organization, &network, |phase| progress.set(format!("Reading {phase}"), 0, None)) => collected,
         _ = token.cancelled() => return Err("The Meraki health check was stopped.".into()),
     };
-    collected.has_backup = has_backup(root.as_deref().map(std::path::Path::new), &organization.name, &network.id);
+    collected.has_backup = has_backup(
+        root.as_deref().map(std::path::Path::new),
+        &organization.name,
+        &network.id,
+    );
 
     let profile = health::profile(profile.as_deref().unwrap_or(health::DEFAULT_PROFILE));
     Ok(checks::run(&collected, &profile))
@@ -285,11 +318,16 @@ pub async fn meraki_discover(
         .find(|o| o.id == organization_id)
         .ok_or("That organisation is not one this key can see.")?;
 
-    let all = client.networks(&organization_id).await.map_err(|e| e.to_string())?;
+    let all = client
+        .networks(&organization_id)
+        .await
+        .map_err(|e| e.to_string())?;
     let chosen: Vec<Network> = if network_ids.is_empty() {
         all
     } else {
-        all.into_iter().filter(|n| network_ids.contains(&n.id)).collect()
+        all.into_iter()
+            .filter(|n| network_ids.contains(&n.id))
+            .collect()
     };
     if chosen.is_empty() {
         return Err("None of the chosen networks are in that organisation.".into());
@@ -350,7 +388,11 @@ fn as_crawl_result(found: corelens_meraki::discover::Found) -> Discovered {
             let addresses: Vec<DeviceAddress> = d
                 .address
                 .iter()
-                .map(|ip| DeviceAddress { ip: ip.clone(), interface: None, is_management: true })
+                .map(|ip| DeviceAddress {
+                    ip: ip.clone(),
+                    interface: None,
+                    is_management: true,
+                })
                 .collect();
             // Its own end of every link the estate reported.
             let neighbors: Vec<Neighbor> = found
@@ -408,17 +450,36 @@ fn as_crawl_result(found: corelens_meraki::discover::Found) -> Discovered {
                 dns_name: None,
                 // The Dashboard's word for every one of these.
                 evidence: corelens_discover::types::EvidenceMap::from([
-                    ("hostname".to_string(), corelens_discover::types::Evidence::now("meraki:dashboard")),
-                    ("class".to_string(), corelens_discover::types::Evidence::now("meraki:dashboard").saying(&d.kind)),
-                    ("platform".to_string(), corelens_discover::types::Evidence::now("meraki:dashboard")),
-                    ("addresses".to_string(), corelens_discover::types::Evidence::now("meraki:dashboard")),
-                    ("serial".to_string(), corelens_discover::types::Evidence::now("meraki:dashboard")),
+                    (
+                        "hostname".to_string(),
+                        corelens_discover::types::Evidence::now("meraki:dashboard"),
+                    ),
+                    (
+                        "class".to_string(),
+                        corelens_discover::types::Evidence::now("meraki:dashboard").saying(&d.kind),
+                    ),
+                    (
+                        "platform".to_string(),
+                        corelens_discover::types::Evidence::now("meraki:dashboard"),
+                    ),
+                    (
+                        "addresses".to_string(),
+                        corelens_discover::types::Evidence::now("meraki:dashboard"),
+                    ),
+                    (
+                        "serial".to_string(),
+                        corelens_discover::types::Evidence::now("meraki:dashboard"),
+                    ),
                 ]),
             }
         })
         .collect();
 
-    Discovered { devices, links: found.links.len(), notes: found.notes.clone() }
+    Discovered {
+        devices,
+        links: found.links.len(),
+        notes: found.notes.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -432,19 +493,31 @@ mod tests {
         assert!(path.starts_with(root));
         // `safe_component` hyphenates, so the folder is what it makes of it —
         // asserted as it really is rather than as it reads in the source.
-        assert!(path.to_string_lossy().contains("Meraki-Contoso-Ltd"), "{}", path.display());
+        assert!(
+            path.to_string_lossy().contains("Meraki-Contoso-Ltd"),
+            "{}",
+            path.display()
+        );
 
         // An organisation name is a customer's own string and reaches here
         // from the API, not from a list Corelens wrote.
         // A refusal is a fine answer; landing outside the folder is not.
         for hostile in ["../../etc", "..", "/etc/passwd", "a/../../b"] {
             if let Ok(p) = backup_path(root, hostile, "2026-09-23T101500") {
-                assert!(p.starts_with(root), "escaped with {hostile:?}: {}", p.display());
+                assert!(
+                    p.starts_with(root),
+                    "escaped with {hostile:?}: {}",
+                    p.display()
+                );
             }
         }
         // And the same for the stamp.
         if let Ok(p) = backup_path(root, "Contoso", "../../../evil") {
-            assert!(p.starts_with(root), "escaped via the stamp: {}", p.display());
+            assert!(
+                p.starts_with(root),
+                "escaped via the stamp: {}",
+                p.display()
+            );
         }
     }
 
@@ -460,14 +533,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let folder = root.join(
-            corelens_discover::backup::safe_component("Meraki Contoso").expect("a usable folder name"),
+            corelens_discover::backup::safe_component("Meraki Contoso")
+                .expect("a usable folder name"),
         );
         std::fs::create_dir_all(&folder).expect("folder");
 
         let taken = backup::Backup {
             taken_at: "2026-09-23T00:00:00Z".into(),
             taken_by: "Corelens".into(),
-            organization: Organization { id: "1".into(), name: "Contoso".into(), url: None },
+            organization: Organization {
+                id: "1".into(),
+                name: "Contoso".into(),
+                url: None,
+            },
             networks: vec![backup::NetworkBackup {
                 network: Network {
                     id: "N_1".into(),
@@ -492,10 +570,26 @@ mod tests {
         )
         .expect("write");
 
-        assert_eq!(has_backup(Some(root), "Contoso", "N_1"), Some(true), "by id");
-        assert_eq!(has_backup(Some(root), "Contoso", "HQ"), Some(true), "by name");
-        assert_eq!(has_backup(Some(root), "Contoso", "N_2"), Some(false), "a network not in it");
-        assert_eq!(has_backup(Some(root), "Someone Else", "N_1"), None, "no folder at all");
+        assert_eq!(
+            has_backup(Some(root), "Contoso", "N_1"),
+            Some(true),
+            "by id"
+        );
+        assert_eq!(
+            has_backup(Some(root), "Contoso", "HQ"),
+            Some(true),
+            "by name"
+        );
+        assert_eq!(
+            has_backup(Some(root), "Contoso", "N_2"),
+            Some(false),
+            "a network not in it"
+        );
+        assert_eq!(
+            has_backup(Some(root), "Someone Else", "N_1"),
+            None,
+            "no folder at all"
+        );
     }
 
     /// The mapping is where a discovery quietly goes wrong — a device
@@ -539,26 +633,50 @@ mod tests {
         assert_eq!(out.notes.len(), 1, "what could not be read travels with it");
 
         // Each kind draws as the right thing rather than a grey box.
-        let class = |name: &str| out.devices.iter().find(|d| d.hostname == name).expect(name).class;
+        let class = |name: &str| {
+            out.devices
+                .iter()
+                .find(|d| d.hostname == name)
+                .expect(name)
+                .class
+        };
         assert_eq!(class("Core switch"), DeviceClass::Switch);
         assert_eq!(class("Front desk AP"), DeviceClass::AccessPoint);
         assert_eq!(class("Gateway"), DeviceClass::Firewall);
 
         // Nothing was logged into, and it says so.
-        assert!(out.devices.iter().all(|d| matches!(d.reached_by, corelens_discover::crawl::ReachedBy::Reported)));
+        assert!(out
+            .devices
+            .iter()
+            .all(|d| matches!(d.reached_by, corelens_discover::crawl::ReachedBy::Reported)));
 
         // The link appears from both ends, named by hostname rather than by a
         // serial nobody recognises, with each end's own port.
-        let core = out.devices.iter().find(|d| d.hostname == "Core switch").expect("core");
+        let core = out
+            .devices
+            .iter()
+            .find(|d| d.hostname == "Core switch")
+            .expect("core");
         assert_eq!(core.neighbors.len(), 1);
         assert_eq!(core.neighbors[0].device_id, "Front desk AP");
         assert_eq!(core.neighbors[0].local_interface.as_deref(), Some("12"));
-        assert_eq!(core.neighbors[0].remote_interface.as_deref(), Some("wired0"));
+        assert_eq!(
+            core.neighbors[0].remote_interface.as_deref(),
+            Some("wired0")
+        );
 
-        let ap = out.devices.iter().find(|d| d.hostname == "Front desk AP").expect("ap");
+        let ap = out
+            .devices
+            .iter()
+            .find(|d| d.hostname == "Front desk AP")
+            .expect("ap");
         assert_eq!(ap.neighbors.len(), 1, "a cable is seen from both ends");
         assert_eq!(ap.neighbors[0].device_id, "Core switch");
-        assert_eq!(ap.neighbors[0].local_interface.as_deref(), Some("wired0"), "its own port, not the switch's");
+        assert_eq!(
+            ap.neighbors[0].local_interface.as_deref(),
+            Some("wired0"),
+            "its own port, not the switch's"
+        );
 
         // A device the dashboard gave no address is still a device.
         assert_eq!(ap.address, "");
@@ -566,14 +684,25 @@ mod tests {
         assert_eq!(ap.serial.as_deref(), Some("Q2"));
 
         // And the gateway is on nothing, because nothing reported a link to it.
-        let gw = out.devices.iter().find(|d| d.hostname == "Gateway").expect("gw");
-        assert!(gw.neighbors.is_empty(), "a link nobody reported is not invented");
+        let gw = out
+            .devices
+            .iter()
+            .find(|d| d.hostname == "Gateway")
+            .expect("gw");
+        assert!(
+            gw.neighbors.is_empty(),
+            "a link nobody reported is not invented"
+        );
     }
 
     #[test]
     fn the_profiles_the_page_offers_come_from_one_place() {
         let from_command = meraki_profiles();
         assert_eq!(from_command.len(), 4);
-        assert_eq!(from_command, health::profiles(), "the command must not build its own list");
+        assert_eq!(
+            from_command,
+            health::profiles(),
+            "the command must not build its own list"
+        );
     }
 }

@@ -208,7 +208,22 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
     let p = platform_hint.to_ascii_lowercase();
     // A firewall, a router or a controller has no stack to ask about,
     // and Comware's IRF has no parser yet.
-    if ["pan-os", "cisco asa", "gaia", "comware", "huawei", "routeros", "vyatta", "aireos", "aruba controller", "cumulus", "sonic"].iter().any(|h| p.contains(h)) {
+    if [
+        "pan-os",
+        "cisco asa",
+        "gaia",
+        "comware",
+        "huawei",
+        "routeros",
+        "vyatta",
+        "aireos",
+        "aruba controller",
+        "cumulus",
+        "sonic",
+    ]
+    .iter()
+    .any(|h| p.contains(h))
+    {
         return &[];
     }
     if p.contains("aruba") || p.contains("aos-cx") || p.contains("hpe") || p.contains("hp ") {
@@ -225,7 +240,11 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
         // with *different* tables, which is why there is a parser each.
         // StackWise Virtual answers neither of the first two: it has its own
         // command, and omitting it is how a 9500 pair would go unnoticed.
-        &["show switch", "show stackwise-virtual", "show switch virtual"]
+        &[
+            "show switch",
+            "show stackwise-virtual",
+            "show switch virtual",
+        ]
     }
 }
 
@@ -238,7 +257,12 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
 pub fn probe_commands_for(platform_hint: &str) -> &'static [&'static str] {
     let p = platform_hint.to_ascii_lowercase();
     if p.contains("aruba") || p.contains("aos-cx") || p.contains("hpe") || p.contains("hp ") {
-        &["show vsf", "show vsf topology", "show vsx status", "show vsx status config-sync"]
+        &[
+            "show vsf",
+            "show vsf topology",
+            "show vsx status",
+            "show vsx status config-sync",
+        ]
     } else if p.contains("junos") || p.contains("juniper") || p.contains("ex2") || p.contains("ex3")
     {
         &["show virtual-chassis", "show virtual-chassis status"]
@@ -376,7 +400,9 @@ pub fn parse_show_switch_virtual(output: &str) -> Option<StackInfo> {
     let mut local = StackMember::new("");
     let mut peer = StackMember::new("");
     for line in output.lines() {
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let key = key.trim().to_ascii_lowercase();
         let value = value.trim();
         if value.is_empty() {
@@ -412,7 +438,11 @@ pub fn parse_show_switch_virtual(output: &str) -> Option<StackInfo> {
         return None;
     }
     let mut info = StackInfo::new(kind, members);
-    info.peer = if peer.id.is_empty() { None } else { Some(peer.id) };
+    info.peer = if peer.id.is_empty() {
+        None
+    } else {
+        Some(peer.id)
+    };
     Some(info)
 }
 
@@ -507,7 +537,9 @@ pub fn parse_fastpath_stack(output: &str) -> Option<StackInfo> {
     for line in output.lines() {
         let t = line.trim();
         let fields: Vec<&str> = t.split_whitespace().collect();
-        let Some(first) = fields.first() else { continue };
+        let Some(first) = fields.first() else {
+            continue;
+        };
         if !first.chars().all(|c| c.is_ascii_digit()) || fields.len() < 3 {
             continue;
         }
@@ -559,7 +591,9 @@ pub fn parse_vsf(output: &str) -> Option<StackInfo> {
     // Block form: "Member ID : 1" / "MAC Address : .." / "Type : .." / "Status : .."
     let mut current: Option<StackMember> = None;
     for line in output.lines() {
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let k = key.trim().to_ascii_lowercase();
         let v = value.trim();
         match k.as_str() {
@@ -595,7 +629,9 @@ pub fn parse_vsf(output: &str) -> Option<StackInfo> {
     if members.is_empty() {
         for line in output.lines() {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let Some(first) = fields.first() else { continue };
+            let Some(first) = fields.first() else {
+                continue;
+            };
             if !first.chars().all(|c| c.is_ascii_digit()) || fields.len() < 2 {
                 continue;
             }
@@ -634,7 +670,9 @@ pub fn parse_vsf_topology(output: &str) -> Option<StackInfo> {
         return None;
     }
     let lower = output.to_ascii_lowercase();
-    if !lower.contains("mstr") && !lower.contains("master") && !lower.contains("cndtr")
+    if !lower.contains("mstr")
+        && !lower.contains("master")
+        && !lower.contains("cndtr")
         && !lower.contains("conductor")
     {
         return None;
@@ -647,7 +685,9 @@ pub fn parse_vsf_topology(output: &str) -> Option<StackInfo> {
         }
         for cell in line.split('|') {
             let c = cell.trim();
-            if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()) && !ids.contains(&c.to_string())
+            if !c.is_empty()
+                && c.chars().all(|ch| ch.is_ascii_digit())
+                && !ids.contains(&c.to_string())
             {
                 ids.push(c.to_string());
             }
@@ -662,7 +702,11 @@ pub fn parse_vsf_topology(output: &str) -> Option<StackInfo> {
         .enumerate()
         .map(|(i, id)| {
             let mut m = StackMember::new(id);
-            m.role = Some(if i == 0 { "conductor".into() } else { "standby".into() });
+            m.role = Some(if i == 0 {
+                "conductor".into()
+            } else {
+                "standby".into()
+            });
             m
         })
         .collect();
@@ -742,7 +786,13 @@ pub fn parse_vsx_status(output: &str) -> Option<StackInfo> {
     // The table states the peer's role outright; inferring it is only the
     // fallback for the key/value form that does not.
     peer.role = peer_role.or_else(|| {
-        role.map(|r| if r == "primary" { "secondary".into() } else { "primary".into() })
+        role.map(|r| {
+            if r == "primary" {
+                "secondary".into()
+            } else {
+                "primary".into()
+            }
+        })
     });
 
     let mut info = StackInfo::new(StackKind::Vsx, vec![local, peer]);
@@ -770,7 +820,9 @@ pub fn parse_virtual_chassis(output: &str) -> Option<StackInfo> {
     for line in output.lines() {
         let t = line.trim();
         let fields: Vec<&str> = t.split_whitespace().collect();
-        let Some(first) = fields.first() else { continue };
+        let Some(first) = fields.first() else {
+            continue;
+        };
         if !first.chars().all(|c| c.is_ascii_digit()) || fields.len() < 4 {
             continue;
         }
@@ -919,7 +971,10 @@ Local switch operational role: Virtual Switch Active
 Peer switch number           : 2
 Peer switch operational role : Virtual Switch Standby
 ";
-        assert_eq!(parse_show_switch_virtual(doc).expect("parsed").kind, StackKind::Vss);
+        assert_eq!(
+            parse_show_switch_virtual(doc).expect("parsed").kind,
+            StackKind::Vss
+        );
     }
 
     /// Shaped from the picture of an 8360's output.
@@ -999,19 +1054,33 @@ Switch  Stackwise Virtual Link  Ports
 2       1                       HundredGigE2/0/25
 ";
         // The Cisco stack parser must refuse it outright.
-        assert_eq!(parse_show_switch(real_shape), None, "read an SVL table as a stack");
+        assert_eq!(
+            parse_show_switch(real_shape),
+            None,
+            "read an SVL table as a stack"
+        );
 
         let s = parse_any(real_shape).expect("recognised");
         assert_eq!(s.kind, StackKind::StackWiseVirtual);
         assert_eq!(s.members.len(), 2);
-        assert!(!s.kind.draws_as_one_node(), "a chassis pair must not be one node");
-        assert!(s.inter_switch_link.as_deref().unwrap_or("").contains("HundredGigE1/0/25"));
+        assert!(
+            !s.kind.draws_as_one_node(),
+            "a chassis pair must not be one node"
+        );
+        assert!(s
+            .inter_switch_link
+            .as_deref()
+            .unwrap_or("")
+            .contains("HundredGigE1/0/25"));
     }
 
     /// A switch that could pair and has not is not a pair.
     #[test]
     fn stackwise_virtual_disabled_is_not_a_pair() {
-        assert_eq!(parse_stackwise_virtual("Stackwise Virtual : Disabled\n"), None);
+        assert_eq!(
+            parse_stackwise_virtual("Stackwise Virtual : Disabled\n"),
+            None
+        );
     }
 
     /// IOS 12.2 on a 3750 says Master/Member where IOS-XE says
@@ -1044,7 +1113,10 @@ Switch#   Role    Mac Address     Priority Version  State
         let s = parse_any(cisco).expect("a Cisco stack");
         assert_eq!(s.kind, StackKind::StackWise);
         assert_eq!(s.members.len(), 2, "{:?}", s.members);
-        assert_eq!(s.members[0].id, "1", "the active member, whose row begins with a star");
+        assert_eq!(
+            s.members[0].id, "1",
+            "the active member, whose row begins with a star"
+        );
         assert!(s.is_really_stacked());
 
         let dell = "\
@@ -1054,7 +1126,10 @@ SW    Status     Status   Model ID   Model ID   Status  Version
 1     Mgmt Sw             N2048      N2048      OK      6.5.1.1
 2     Stack Mbr  Oper Stby N2048P    N2048P     OK      6.5.1.1
 ";
-        assert_eq!(parse_any(dell).expect("a Dell stack").kind, StackKind::VendorStack);
+        assert_eq!(
+            parse_any(dell).expect("a Dell stack").kind,
+            StackKind::VendorStack
+        );
 
         // And the two that used to take them still take their own.
         let junos = "\
@@ -1062,7 +1137,10 @@ Member ID  Status   Serial No    Model        Mixed Role
 0 (FPC 0)  Prsnt    AB1234567890 ex4300-48t   NW   Master*
 1 (FPC 1)  Prsnt    AB1234567891 ex4300-48t   NW   Backup
 ";
-        assert_eq!(parse_any(junos).expect("a Virtual Chassis").kind, StackKind::VirtualChassis);
+        assert_eq!(
+            parse_any(junos).expect("a Virtual Chassis").kind,
+            StackKind::VirtualChassis
+        );
         let vsf = "\
 Mbr MAC Address         Type    Status
 --- ------------------- ------- -----------
@@ -1081,7 +1159,11 @@ SW    Status     Status   Model ID   Model ID   Status  Version
 1     Mgmt Sw             N2048      N2048      OK      6.5.1.1
 2     Stack Mbr  Oper Stby N2048P    N2048P     OK      6.5.1.1
 ";
-        assert_eq!(parse_show_switch(doc), None, "Cisco parser claimed a Dell table");
+        assert_eq!(
+            parse_show_switch(doc),
+            None,
+            "Cisco parser claimed a Dell table"
+        );
         let s = parse_fastpath_stack(doc).expect("parsed");
         assert_eq!(s.kind, StackKind::VendorStack);
         assert_eq!(s.members.len(), 2);
@@ -1184,7 +1266,9 @@ Member ID  Status  Serial No     Model        Mixed Route VC    Mstr  Role     N
         // invisible to a crawl.
         assert!(commands_for("Catalyst 9500").contains(&"show stackwise-virtual"));
         assert!(commands_for("Junos 21.4 ex4300").contains(&"show virtual-chassis"));
-        assert!(commands_for("FortiSwitch-224E").iter().any(|c| c.contains("switch-controller")));
+        assert!(commands_for("FortiSwitch-224E")
+            .iter()
+            .any(|c| c.contains("switch-controller")));
         assert!(commands_for("WS-C2960CX-8PC-L").contains(&"show switch"));
         assert!(commands_for("Dell N3048").contains(&"show switch"));
         // A chassis pair answers the virtual form and not the plain one, so a
@@ -1215,7 +1299,10 @@ Member ID  Status  Serial No     Model        Mixed Route VC    Mstr  Role     N
             StackKind::VendorStack,
             StackKind::FortiLinkStack,
         ] {
-            assert!(!k.verified_against_hardware(), "{k:?} claims hardware it has not met");
+            assert!(
+                !k.verified_against_hardware(),
+                "{k:?} claims hardware it has not met"
+            );
         }
     }
 }

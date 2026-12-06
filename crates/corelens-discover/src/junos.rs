@@ -39,7 +39,10 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
     out.lines().find_map(|l| {
         let t = l.trim();
         let (k, v) = t.split_once(':')?;
-        k.trim().eq_ignore_ascii_case(label).then(|| v.trim()).filter(|v| !v.is_empty())
+        k.trim()
+            .eq_ignore_ascii_case(label)
+            .then(|| v.trim())
+            .filter(|v| !v.is_empty())
     })
 }
 
@@ -99,7 +102,11 @@ pub fn parse_interfaces_terse(out: &str) -> Vec<Interface> {
         if address.parse::<std::net::Ipv4Addr>().is_err() {
             continue;
         }
-        found.push(Interface { name: f[0].to_string(), address: Some(address), up });
+        found.push(Interface {
+            name: f[0].to_string(),
+            address: Some(address),
+            up,
+        });
     }
     found
 }
@@ -117,7 +124,10 @@ pub fn parse_interfaces_terse(out: &str) -> Vec<Interface> {
 /// concerned. A row with no system name is named by its chassis id.
 pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| l.contains("Local Interface") && l.contains("Chassis Id")) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| l.contains("Local Interface") && l.contains("Chassis Id"))
+    else {
         return Vec::new();
     };
     lines[at + 1..]
@@ -130,7 +140,10 @@ pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
             let local = f[0].to_string();
             let chassis = f[2].to_string();
             let remote_port = f[3].to_string();
-            let name = f.get(4).map(|s| s.to_string()).filter(|s| !s.is_empty() && s != "-");
+            let name = f
+                .get(4)
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty() && s != "-");
             let device_id = name.unwrap_or_else(|| chassis.clone());
             let mac = normalise_mac(&chassis);
             Some(Neighbor {
@@ -145,7 +158,10 @@ pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
                 version: None,
                 class: DeviceClass::Unknown,
                 discovered_by: Protocol::Lldp,
-                vendor: mac.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+                vendor: mac
+                    .as_deref()
+                    .and_then(crate::oui::vendor)
+                    .map(str::to_string),
                 chassis_id: mac,
             })
         })
@@ -173,19 +189,35 @@ pub fn parse_switching_table(out: &str) -> Vec<MacEntry> {
     let mut found = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let Some(at) = f.iter().position(|w| normalise_mac(w).is_some() && w.contains(':')) else {
+        let Some(at) = f
+            .iter()
+            .position(|w| normalise_mac(w).is_some() && w.contains(':'))
+        else {
             continue;
         };
         if at == 0 {
             continue;
         }
-        let Some(mac) = normalise_mac(f[at]) else { continue };
+        let Some(mac) = normalise_mac(f[at]) else {
+            continue;
+        };
         let port = f[at + 1..]
             .iter()
-            .find(|w| w.contains('/') || w.starts_with("ae") || w.starts_with("irb") || w.starts_with("et-") || w.starts_with("xe-") || w.starts_with("ge-"))
+            .find(|w| {
+                w.contains('/')
+                    || w.starts_with("ae")
+                    || w.starts_with("irb")
+                    || w.starts_with("et-")
+                    || w.starts_with("xe-")
+                    || w.starts_with("ge-")
+            })
             .map(|w| w.trim_end_matches(".0").to_string());
         let Some(port) = port else { continue };
-        found.push(MacEntry { mac, port, vlan: Some(f[at - 1].to_string()) });
+        found.push(MacEntry {
+            mac,
+            port,
+            vlan: Some(f[at - 1].to_string()),
+        });
     }
     found
 }
@@ -210,7 +242,11 @@ pub fn parse_lacp_interfaces(out: &str) -> Vec<PortChannel> {
     for line in out.lines() {
         let t = line.trim();
         if let Some(name) = t.strip_prefix("Aggregated interface:") {
-            out_channels.push(PortChannel { name: name.trim().to_string(), protocol: "LACP".into(), members: Vec::new() });
+            out_channels.push(PortChannel {
+                name: name.trim().to_string(),
+                protocol: "LACP".into(),
+                members: Vec::new(),
+            });
             continue;
         }
         let f: Vec<&str> = t.split_whitespace().collect();
@@ -244,23 +280,50 @@ mod tests {
         assert_eq!(model_of(VERSION).as_deref(), Some("EX4300-48T"));
         assert_eq!(hostname_of(VERSION).as_deref(), Some("core-ex1"));
         assert_eq!(serials_of(HARDWARE), ["PE3717190123"]);
-        assert_eq!(crate::classify::classify(model_of(VERSION).as_deref(), &[], None), DeviceClass::Switch);
-        assert_eq!(crate::classify::classify(Some("SRX345"), &[], None), DeviceClass::Firewall);
-        assert!(!verified_against_hardware(), "says so until it has met a device");
+        assert_eq!(
+            crate::classify::classify(model_of(VERSION).as_deref(), &[], None),
+            DeviceClass::Switch
+        );
+        assert_eq!(
+            crate::classify::classify(Some("SRX345"), &[], None),
+            DeviceClass::Firewall
+        );
+        assert!(
+            !verified_against_hardware(),
+            "says so until it has met a device"
+        );
     }
 
     #[test]
     fn addresses_come_off_the_inet_units_and_a_down_link_is_down() {
         let got = parse_interfaces_terse(TERSE);
-        let names: Vec<(&str, &str, bool)> = got.iter().map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up)).collect();
-        assert_eq!(names, [("ge-0/0/0.0", "10.1.1.1", true), ("ge-0/0/1.0", "10.1.2.1", false), ("irb.100", "192.168.100.1", true), ("lo0.0", "10.255.0.1", true)]);
+        let names: Vec<(&str, &str, bool)> = got
+            .iter()
+            .map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("ge-0/0/0.0", "10.1.1.1", true),
+                ("ge-0/0/1.0", "10.1.2.1", false),
+                ("irb.100", "192.168.100.1", true),
+                ("lo0.0", "10.255.0.1", true)
+            ]
+        );
     }
 
     #[test]
     fn neighbours_come_off_the_lldp_table_and_a_nameless_one_is_its_chassis() {
         let got = parse_lldp_neighbors(LLDP);
         assert_eq!(got.len(), 3);
-        assert_eq!((got[0].short_name.as_str(), got[0].local_interface.as_deref(), got[0].remote_interface.as_deref()), ("leaf1", Some("ge-0/0/1"), Some("Ethernet1")));
+        assert_eq!(
+            (
+                got[0].short_name.as_str(),
+                got[0].local_interface.as_deref(),
+                got[0].remote_interface.as_deref()
+            ),
+            ("leaf1", Some("ge-0/0/1"), Some("Ethernet1"))
+        );
         assert_eq!(got[1].short_name, "core-qfx");
         assert_eq!(got[1].chassis_id.as_deref(), Some("2c6bf5001122"));
         assert_eq!(got[2].device_id, "00:50:56:00:00:07");
@@ -273,11 +336,21 @@ mod tests {
     fn the_switching_table_and_the_lacp_members_are_read() {
         let macs = parse_switching_table(SWITCHING);
         assert_eq!(macs.len(), 2);
-        assert_eq!((macs[0].mac.as_str(), macs[0].port.as_str(), macs[0].vlan.as_deref()), ("005056aabbcc", "ge-0/0/3", Some("v100")));
+        assert_eq!(
+            (
+                macs[0].mac.as_str(),
+                macs[0].port.as_str(),
+                macs[0].vlan.as_deref()
+            ),
+            ("005056aabbcc", "ge-0/0/3", Some("v100"))
+        );
         assert_eq!(macs[1].port, "ae0");
         let lacp = parse_lacp_interfaces(LACP);
         assert_eq!(lacp.len(), 1);
-        assert_eq!((lacp[0].name.as_str(), lacp[0].protocol.as_str()), ("ae0", "LACP"));
+        assert_eq!(
+            (lacp[0].name.as_str(), lacp[0].protocol.as_str()),
+            ("ae0", "LACP")
+        );
         assert_eq!(lacp[0].members, ["ge-0/0/10", "ge-0/0/11"]);
     }
 }

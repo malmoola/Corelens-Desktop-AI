@@ -28,7 +28,8 @@ pub fn load_str(text: &str) -> Result<Catalog, CatalogError> {
 }
 
 pub fn load_file(path: &Path) -> Result<Catalog, CatalogError> {
-    let text = std::fs::read_to_string(path).map_err(|e| CatalogError::Read(path.to_path_buf(), e))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| CatalogError::Read(path.to_path_buf(), e))?;
     serde_yaml_ng::from_str(&text).map_err(|e| CatalogError::Yaml(path.display().to_string(), e))
 }
 
@@ -64,16 +65,25 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
     if let Some(fp) = &catalog.fingerprint {
         check_regex("fingerprint", &fp.match_regex, &mut out);
         if let Verdict::Refused(r) = verdict(&fp.probe) {
-            out.push(format!("{os}: fingerprint probe {:?} refused: {r}", fp.probe));
+            out.push(format!(
+                "{os}: fingerprint probe {:?} refused: {r}",
+                fp.probe
+            ));
         }
     }
     for hint in &catalog.role_hint {
-        check_regex(&format!("role_hint {}", hint.role), &hint.match_regex, &mut out);
+        check_regex(
+            &format!("role_hint {}", hint.role),
+            &hint.match_regex,
+            &mut out,
+        );
     }
     for (role, flags) in &catalog.role_defaults {
         for f in flags {
             if !FLAGS.contains(&f.as_str()) {
-                out.push(format!("{os}: role_defaults.{role}: {f:?} is not a capability flag"));
+                out.push(format!(
+                    "{os}: role_defaults.{role}: {f:?} is not a capability flag"
+                ));
             }
         }
     }
@@ -89,31 +99,54 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
     }
     if let Some(v) = &catalog.session_verified {
         if v != "unverified" && v != "lab" {
-            out.push(format!("{os}: session_verified {v:?} is not unverified or lab"));
+            out.push(format!(
+                "{os}: session_verified {v:?} is not unverified or lab"
+            ));
         }
     }
     if let Some(p) = &catalog.session.prompt_pattern {
         check_fancy("session.prompt_pattern", p, &mut out);
     }
     for (name, lvl) in &catalog.session.privilege_levels {
-        check_fancy(&format!("session.privilege_levels.{name}"), &lvl.pattern, &mut out);
+        check_fancy(
+            &format!("session.privilege_levels.{name}"),
+            &lvl.pattern,
+            &mut out,
+        );
         if let Some(p) = &lvl.escalate_prompt {
-            check_fancy(&format!("session.privilege_levels.{name}.escalate_prompt"), p, &mut out);
+            check_fancy(
+                &format!("session.privilege_levels.{name}.escalate_prompt"),
+                p,
+                &mut out,
+            );
         }
     }
     for v in &catalog.session.variants {
         check_regex(&format!("session.variants {}", v.os), &v.when, &mut out);
         if v.os.trim().is_empty() || v.os == *os {
-            out.push(format!("{os}: session.variants: a variant names another OS for its session"));
+            out.push(format!(
+                "{os}: session.variants: a variant names another OS for its session"
+            ));
         }
         if !v.session.variants.is_empty() {
-            out.push(format!("{os}: session.variants {}: a variant has no variants of its own", v.os));
+            out.push(format!(
+                "{os}: session.variants {}: a variant has no variants of its own",
+                v.os
+            ));
         }
         if let Some(p) = &v.session.prompt_pattern {
-            check_fancy(&format!("session.variants {} prompt_pattern", v.os), p, &mut out);
+            check_fancy(
+                &format!("session.variants {} prompt_pattern", v.os),
+                p,
+                &mut out,
+            );
         }
         for (name, lvl) in &v.session.privilege_levels {
-            check_fancy(&format!("session.variants {} privilege_levels.{name}", v.os), &lvl.pattern, &mut out);
+            check_fancy(
+                &format!("session.variants {} privilege_levels.{name}", v.os),
+                &lvl.pattern,
+                &mut out,
+            );
         }
     }
     if let Some(c) = &catalog.session.contexts {
@@ -122,7 +155,9 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             check_regex("session.contexts.list", &l.match_regex, &mut out);
         }
         if c.enter.is_empty() || c.leave.is_empty() {
-            out.push(format!("{os}: session.contexts needs enter and leave steps"));
+            out.push(format!(
+                "{os}: session.contexts needs enter and leave steps"
+            ));
         }
     }
     for probe in &catalog.caps_probe {
@@ -130,7 +165,10 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             out.push(format!("{os}: probe id {:?} repeats", probe.id));
         }
         if let Verdict::Refused(r) = verdict(&probe.cmd) {
-            out.push(format!("{os}: probe {:?} refused by the allowlist: {r}", probe.cmd));
+            out.push(format!(
+                "{os}: probe {:?} refused by the allowlist: {r}",
+                probe.cmd
+            ));
         }
         if let Some(g) = &probe.gate {
             if let Err(e) = Gate::parse(g) {
@@ -139,13 +177,23 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
         }
         for (flag, re) in &probe.flags {
             if !FLAGS.contains(&flag.as_str()) {
-                out.push(format!("{os}: probe {}: {flag:?} is not a capability flag", probe.id));
+                out.push(format!(
+                    "{os}: probe {}: {flag:?} is not a capability flag",
+                    probe.id
+                ));
             }
             // Flag rules may use look-around (`^vrf context (?!management)`), so they are fancy regexes.
-            check_fancy(&format!("probe {} flag {flag}", probe.id), &format!("(?m){re}"), &mut out);
+            check_fancy(
+                &format!("probe {} flag {flag}", probe.id),
+                &format!("(?m){re}"),
+                &mut out,
+            );
         }
     }
-    for (kind, list) in [("command", &catalog.commands), ("live_path", &catalog.live_path)] {
+    for (kind, list) in [
+        ("command", &catalog.commands),
+        ("live_path", &catalog.live_path),
+    ] {
         for c in list {
             if !ids.insert(format!("{kind}:{}", c.id)) {
                 out.push(format!("{os}: {kind} id {:?} repeats", c.id));
@@ -157,16 +205,25 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             // is sent over SSH only when it has a `cli_parser`.
             if c.parser != "api" || c.cli_parser.is_some() {
                 if let Verdict::Refused(r) = verdict(&c.cmd) {
-                    out.push(format!("{os}: {kind} {:?} refused by the allowlist: {r}", c.cmd));
+                    out.push(format!(
+                        "{os}: {kind} {:?} refused by the allowlist: {r}",
+                        c.cmd
+                    ));
                 }
             }
             if let Some(cli) = &c.cli_parser {
                 if c.parser != "api" {
-                    out.push(format!("{os}: {kind} {}: cli_parser on a command whose parser is not api", c.id));
+                    out.push(format!(
+                        "{os}: {kind} {}: cli_parser on a command whose parser is not api",
+                        c.id
+                    ));
                 }
                 match cli.parse::<Parser>() {
                     Err(e) => out.push(format!("{os}: {kind} {} cli_parser: {e}", c.id)),
-                    Ok(Parser::Api) => out.push(format!("{os}: {kind} {}: cli_parser is api, which is no way to read SSH", c.id)),
+                    Ok(Parser::Api) => out.push(format!(
+                        "{os}: {kind} {}: cli_parser is api, which is no way to read SSH",
+                        c.id
+                    )),
                     Ok(Parser::TextFsm(name)) => {
                         if let Some(dir) = templates {
                             if !dir.join(format!("{name}.textfsm")).exists() {
@@ -177,16 +234,25 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
                     Ok(_) => {}
                 }
                 if c.cmd.starts_with('/') || (c.cmd.contains('{') && c.foreach.is_none()) {
-                    out.push(format!("{os}: {kind} {}: cli_parser on a command that is no CLI command ({:?})", c.id, c.cmd));
+                    out.push(format!(
+                        "{os}: {kind} {}: cli_parser on a command that is no CLI command ({:?})",
+                        c.id, c.cmd
+                    ));
                 }
             }
             // The other form is sent too, so it is held to the same rule.
             if let Some(alt) = &c.fallback {
                 if let Verdict::Refused(r) = verdict(alt) {
-                    out.push(format!("{os}: {kind} {} fallback {alt:?} refused by the allowlist: {r}", c.id));
+                    out.push(format!(
+                        "{os}: {kind} {} fallback {alt:?} refused by the allowlist: {r}",
+                        c.id
+                    ));
                 }
                 if c.foreach.is_none() && alt.contains('{') {
-                    out.push(format!("{os}: {kind} {}: fallback has a placeholder nothing fills", c.id));
+                    out.push(format!(
+                        "{os}: {kind} {}: fallback has a placeholder nothing fills",
+                        c.id
+                    ));
                 }
             }
             match c.parser() {
@@ -194,7 +260,11 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
                 Ok(Parser::TextFsm(name)) => {
                     if let Some(dir) = templates {
                         if !dir.join(format!("{name}.textfsm")).exists() {
-                            out.push(format!("{os}: {kind} {}: template {name}.textfsm is not under {}", c.id, dir.display()));
+                            out.push(format!(
+                                "{os}: {kind} {}: template {name}.textfsm is not under {}",
+                                c.id,
+                                dir.display()
+                            ));
                         }
                     }
                 }
@@ -209,7 +279,11 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
                     Ok(Parser::TextFsm(name)) => {
                         if let Some(dir) = templates {
                             if !dir.join(format!("{name}.textfsm")).exists() {
-                                out.push(format!("{os}: {kind} {}: template {name}.textfsm is not under {}", c.id, dir.display()));
+                                out.push(format!(
+                                    "{os}: {kind} {}: template {name}.textfsm is not under {}",
+                                    c.id,
+                                    dir.display()
+                                ));
                             }
                         }
                     }
@@ -227,19 +301,47 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             // A placeholder over SSH must be filled by a foreach, or the device is
             // sent the braces. Live-path lookups are filled by the path
             // builder, API paths by the API collector.
-            if kind == "command" && c.ssh_parser() != "api" && c.foreach.is_none() && c.cmd.contains('{') {
+            if kind == "command"
+                && c.ssh_parser() != "api"
+                && c.foreach.is_none()
+                && c.cmd.contains('{')
+            {
                 out.push(format!("{os}: {kind} {}: {:?} has a placeholder but no foreach, so it would be sent with the braces in", c.id, c.cmd));
             }
             if let Some(f) = &c.foreach {
-                if !["vrf", "vdom", "vsys", "context", "instance", "radius_server", "tacacs_server"].contains(&f.as_str()) {
+                if ![
+                    "vrf",
+                    "vdom",
+                    "vsys",
+                    "context",
+                    "instance",
+                    "radius_server",
+                    "tacacs_server",
+                ]
+                .contains(&f.as_str())
+                {
                     out.push(format!("{os}: {kind} {}: foreach {f:?} is not vrf|vdom|vsys|context|instance|radius_server|tacacs_server", c.id));
                 }
-                if !c.cmd.contains(&format!("{{{f}}}")) && !c.cmd.contains("{vr}") && !c.cmd.contains("{ri}") && !c.cmd.contains("{ctx}") && f != "vdom" {
-                    out.push(format!("{os}: {kind} {}: foreach {f} but the command has no {{{f}}} placeholder", c.id));
+                if !c.cmd.contains(&format!("{{{f}}}"))
+                    && !c.cmd.contains("{vr}")
+                    && !c.cmd.contains("{ri}")
+                    && !c.cmd.contains("{ctx}")
+                    && f != "vdom"
+                {
+                    out.push(format!(
+                        "{os}: {kind} {}: foreach {f} but the command has no {{{f}}} placeholder",
+                        c.id
+                    ));
                 }
             }
-            if c.verified == crate::schema::Verified::Unverified && c.parser != "none" && kind == "command" {
-                out.push(format!("{os}: {kind} {}: unverified yet claims parser {}", c.id, c.parser));
+            if c.verified == crate::schema::Verified::Unverified
+                && c.parser != "none"
+                && kind == "command"
+            {
+                out.push(format!(
+                    "{os}: {kind} {}: unverified yet claims parser {}",
+                    c.id, c.parser
+                ));
             }
         }
     }
@@ -270,10 +372,29 @@ mod tests {
                 continue; // a phase-2 shell with nothing yet
             }
             // A kernel's routes (`fib`) are a Linux box's routing table.
-            let feeds = |t: &str| c.commands.iter().any(|cmd| cmd.feeds.iter().any(|f| f == t || (t == "route" && f == "fib")));
-            let roles: BTreeSet<&str> = c.role_hint.iter().map(|r| r.role.as_str()).chain(c.role_defaults.keys().map(String::as_str)).collect();
-            let flags: BTreeSet<&str> = c.caps_probe.iter().flat_map(|p| p.flags.keys().map(String::as_str)).chain(c.role_defaults.values().flatten().map(String::as_str)).collect();
-            let routes = roles.iter().any(|r| matches!(*r, "router" | "l3_switch" | "firewall")) || flags.contains("routing");
+            let feeds = |t: &str| {
+                c.commands.iter().any(|cmd| {
+                    cmd.feeds
+                        .iter()
+                        .any(|f| f == t || (t == "route" && f == "fib"))
+                })
+            };
+            let roles: BTreeSet<&str> = c
+                .role_hint
+                .iter()
+                .map(|r| r.role.as_str())
+                .chain(c.role_defaults.keys().map(String::as_str))
+                .collect();
+            let flags: BTreeSet<&str> = c
+                .caps_probe
+                .iter()
+                .flat_map(|p| p.flags.keys().map(String::as_str))
+                .chain(c.role_defaults.values().flatten().map(String::as_str))
+                .collect();
+            let routes = roles
+                .iter()
+                .any(|r| matches!(*r, "router" | "l3_switch" | "firewall"))
+                || flags.contains("routing");
             let mut need: Vec<&str> = Vec::new();
             if routes {
                 need.extend(["route", "ip_address", "arp", "interface"]);
@@ -303,10 +424,27 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let new: Vec<&String> = holes.iter().filter(|h| !known.contains(h.as_str())).collect();
-        assert!(new.is_empty(), "{} new holes in the routing matrix:\n{}", new.len(), new.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
-        let closed: Vec<&&str> = known.iter().filter(|k| !holes.iter().any(|h| h == *k)).collect();
-        assert!(closed.is_empty(), "closed since, strike them from the list: {closed:?}");
+        let new: Vec<&String> = holes
+            .iter()
+            .filter(|h| !known.contains(h.as_str()))
+            .collect();
+        assert!(
+            new.is_empty(),
+            "{} new holes in the routing matrix:\n{}",
+            new.len(),
+            new.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let closed: Vec<&&str> = known
+            .iter()
+            .filter(|k| !holes.iter().any(|h| h == *k))
+            .collect();
+        assert!(
+            closed.is_empty(),
+            "closed since, strike them from the list: {closed:?}"
+        );
     }
 
     #[test]
@@ -319,7 +457,12 @@ mod tests {
         for c in &catalogs {
             all.extend(problems(c, Some(&templates)));
         }
-        assert!(all.is_empty(), "{} problems:\n{}", all.len(), all.join("\n"));
+        assert!(
+            all.is_empty(),
+            "{} problems:\n{}",
+            all.len(),
+            all.join("\n")
+        );
     }
 
     /// Every OS names its session engine and the Rust engine's session
@@ -330,9 +473,19 @@ mod tests {
     fn every_os_is_on_the_sidecar_and_its_rust_session_is_unverified() {
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
         for c in &catalogs {
-            assert_eq!(c.session_engine.as_deref(), Some("sidecar"), "{}: session_engine is written out, and is sidecar", c.os);
+            assert_eq!(
+                c.session_engine.as_deref(),
+                Some("sidecar"),
+                "{}: session_engine is written out, and is sidecar",
+                c.os
+            );
             assert_eq!(c.session_engine(), "sidecar", "{}", c.os);
-            assert_eq!(c.session_verified.as_deref(), Some("unverified"), "{}: session_verified is written out, and is unverified", c.os);
+            assert_eq!(
+                c.session_verified.as_deref(),
+                Some("unverified"),
+                "{}: session_verified is written out, and is unverified",
+                c.os
+            );
             assert!(!c.rust_session_met_hardware(), "{}", c.os);
         }
     }
@@ -344,16 +497,46 @@ mod tests {
     fn the_session_engine_and_its_verification_take_only_their_own_words() {
         let base = "vendor: X\nos: x_os\nname: X\nphase: 2\nsession: {}\n";
         let quiet: Catalog = serde_yaml_ng::from_str(base).unwrap();
-        assert_eq!((quiet.session_engine(), quiet.rust_session_met_hardware()), ("sidecar", false));
-        assert!(problems(&quiet, None).is_empty(), "{:?}", problems(&quiet, None));
-        let rust: Catalog = serde_yaml_ng::from_str(&format!("{base}session_engine: rust\nsession_verified: lab\n")).unwrap();
-        assert_eq!((rust.session_engine(), rust.rust_session_met_hardware()), ("rust", true));
-        assert!(problems(&rust, None).is_empty(), "{:?}", problems(&rust, None));
-        for (key, word) in [("session_engine", "python"), ("session_engine", "Rust"), ("session_verified", "docs"), ("session_verified", "verified"), ("session_verified", "simulator")] {
+        assert_eq!(
+            (quiet.session_engine(), quiet.rust_session_met_hardware()),
+            ("sidecar", false)
+        );
+        assert!(
+            problems(&quiet, None).is_empty(),
+            "{:?}",
+            problems(&quiet, None)
+        );
+        let rust: Catalog = serde_yaml_ng::from_str(&format!(
+            "{base}session_engine: rust\nsession_verified: lab\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            (rust.session_engine(), rust.rust_session_met_hardware()),
+            ("rust", true)
+        );
+        assert!(
+            problems(&rust, None).is_empty(),
+            "{:?}",
+            problems(&rust, None)
+        );
+        for (key, word) in [
+            ("session_engine", "python"),
+            ("session_engine", "Rust"),
+            ("session_verified", "docs"),
+            ("session_verified", "verified"),
+            ("session_verified", "simulator"),
+        ] {
             let bad: Catalog = serde_yaml_ng::from_str(&format!("{base}{key}: {word}\n")).unwrap();
             let found = problems(&bad, None);
-            assert!(found.iter().any(|p| p.contains(key) && p.contains(word)), "{key}: {word} is refused: {found:?}");
-            assert_eq!(bad.session_engine(), "sidecar", "a word not understood leaves the sidecar in place");
+            assert!(
+                found.iter().any(|p| p.contains(key) && p.contains(word)),
+                "{key}: {word} is refused: {found:?}"
+            );
+            assert_eq!(
+                bad.session_engine(),
+                "sidecar",
+                "a word not understood leaves the sidecar in place"
+            );
             assert!(!bad.rust_session_met_hardware());
         }
     }
@@ -361,8 +544,24 @@ mod tests {
     #[test]
     fn the_phase_one_platforms_are_all_present_with_a_fingerprint() {
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-        for os in ["cisco_ios", "cisco_nxos", "cisco_iosxr", "arista_eos", "juniper_junos", "fortios", "panos", "aoscx", "aoss", "cisco_asa", "cisco_wlc_aireos", "meraki"] {
-            let c = catalogs.iter().find(|c| c.os == os).unwrap_or_else(|| panic!("no catalog for {os}"));
+        for os in [
+            "cisco_ios",
+            "cisco_nxos",
+            "cisco_iosxr",
+            "arista_eos",
+            "juniper_junos",
+            "fortios",
+            "panos",
+            "aoscx",
+            "aoss",
+            "cisco_asa",
+            "cisco_wlc_aireos",
+            "meraki",
+        ] {
+            let c = catalogs
+                .iter()
+                .find(|c| c.os == os)
+                .unwrap_or_else(|| panic!("no catalog for {os}"));
             assert_eq!(c.phase, 1, "{os} is a phase-1 platform");
             if os != "meraki" {
                 assert!(c.fingerprint.is_some(), "{os} has no fingerprint");
@@ -384,7 +583,10 @@ commands:
 "#;
         let c = load_str(text).unwrap();
         let p = problems(&c, None);
-        assert!(p.iter().any(|m| m.contains("refused by the allowlist")), "{p:?}");
+        assert!(
+            p.iter().any(|m| m.contains("refused by the allowlist")),
+            "{p:?}"
+        );
     }
 
     /// A CLI reading of an API command is held to what any SSH command
@@ -408,10 +610,25 @@ commands:
         let p = problems(&c, None);
         let about = |id: &str| p.iter().filter(|m| m.contains(id)).count();
         assert_eq!(about(" ok"), 0, "{p:?}");
-        assert!(p.iter().any(|m| m.contains("\"config firewall policy\" refused by the allowlist")), "{p:?}");
-        assert!(p.iter().any(|m| m.contains("not_api: cli_parser on a command whose parser is not api")), "{p:?}");
-        assert!(p.iter().any(|m| m.contains("api_again: cli_parser is api")), "{p:?}");
-        assert!(p.iter().any(|m| m.contains("a_path: cli_parser on a command that is no CLI command")), "{p:?}");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("\"config firewall policy\" refused by the allowlist")),
+            "{p:?}"
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("not_api: cli_parser on a command whose parser is not api")),
+            "{p:?}"
+        );
+        assert!(
+            p.iter().any(|m| m.contains("api_again: cli_parser is api")),
+            "{p:?}"
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("a_path: cli_parser on a command that is no CLI command")),
+            "{p:?}"
+        );
     }
 
     #[test]

@@ -19,7 +19,8 @@ use crate::tables::rows_from_xml;
 /// A reply the XML API, or a CLI asked for XML, gave.
 fn as_xml(raw: &str) -> Option<Vec<Value>> {
     let t = raw.trim_start();
-    t.starts_with('<').then(|| rows_from_xml(t).unwrap_or_default())
+    t.starts_with('<')
+        .then(|| rows_from_xml(t).unwrap_or_default())
 }
 
 /// Every table in a reply printed as a header over a rule of dashes (or of
@@ -29,7 +30,9 @@ fn tables(raw: &str) -> Vec<Vec<Map<String, Value>>> {
     let lines: Vec<&str> = raw.lines().collect();
     let rule = |l: &str| {
         let t = l.trim();
-        !t.is_empty() && t.chars().all(|c| c == '-' || c == '=' || c == ' ') && t.chars().any(|c| c == '-' || c == '=')
+        !t.is_empty()
+            && t.chars().all(|c| c == '-' || c == '=' || c == ' ')
+            && t.chars().any(|c| c == '-' || c == '=')
     };
     let mut out = Vec::new();
     let mut i = 0;
@@ -39,7 +42,10 @@ fn tables(raw: &str) -> Vec<Vec<Map<String, Value>>> {
             continue;
         }
         let spans = rule_spans(&lines[i + 1].replace('=', "-"));
-        let names: Vec<String> = cells_by_spans(lines[i], &spans).iter().map(|h| h.to_ascii_lowercase()).collect();
+        let names: Vec<String> = cells_by_spans(lines[i], &spans)
+            .iter()
+            .map(|h| h.to_ascii_lowercase())
+            .collect();
         let mut rows = Vec::new();
         let mut j = i + 2;
         while j < lines.len() && !lines[j].trim().is_empty() && !rule(lines[j]) {
@@ -60,7 +66,11 @@ fn tables(raw: &str) -> Vec<Vec<Map<String, Value>>> {
 }
 
 fn cell<'a>(row: &'a Map<String, Value>, names: &[&str]) -> Option<&'a str> {
-    names.iter().find_map(|n| row.get(*n).and_then(Value::as_str).filter(|v| !v.is_empty() && *v != "N/A"))
+    names.iter().find_map(|n| {
+        row.get(*n)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty() && *v != "N/A")
+    })
 }
 
 /// Each `entry` of an XML answer that sits inside no other entry, as one
@@ -73,10 +83,15 @@ fn xml_entries(raw: &str) -> Option<Vec<Map<String, Value>>> {
     if !t.starts_with('<') {
         return None;
     }
-    let Ok(doc) = roxmltree::Document::parse(t.trim_end()) else { return Some(Vec::new()) };
+    let Ok(doc) = roxmltree::Document::parse(t.trim_end()) else {
+        return Some(Vec::new());
+    };
     let is_entry = |n: &roxmltree::Node| n.is_element() && n.has_tag_name("entry");
     let mut out = Vec::new();
-    for e in doc.descendants().filter(|n| is_entry(n) && !n.ancestors().skip(1).any(|a| is_entry(&a))) {
+    for e in doc
+        .descendants()
+        .filter(|n| is_entry(n) && !n.ancestors().skip(1).any(|a| is_entry(&a)))
+    {
         let mut m = Map::new();
         xml_leaves(e, "", &mut m);
         out.push(m);
@@ -128,7 +143,12 @@ fn push_leaf(out: &mut Map<String, Value>, key: String, value: &str) {
 /// The rows of a reply: the XML API's entries, or every table of the
 /// CLI's text by its header words.
 fn rows_of(raw: &str) -> Vec<Map<String, Value>> {
-    xml_entries(raw).unwrap_or_else(|| tables(&raw.replace("\r\n", "\n")).into_iter().flatten().collect())
+    xml_entries(raw).unwrap_or_else(|| {
+        tables(&raw.replace("\r\n", "\n"))
+            .into_iter()
+            .flatten()
+            .collect()
+    })
 }
 
 /// `to` from the first of `from` the row has.
@@ -148,7 +168,14 @@ fn without_port(v: &str) -> &str {
         return v;
     }
     match v.rsplit_once([':', '/']) {
-        Some((a, p)) if p.chars().all(|c| c.is_ascii_digit()) && a.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok() => a.trim_matches(['[', ']']),
+        Some((a, p))
+            if p.chars().all(|c| c.is_ascii_digit())
+                && a.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok() =>
+        {
+            a.trim_matches(['[', ']'])
+        }
         _ => v,
     }
 }
@@ -168,7 +195,18 @@ fn without_id(v: &str) -> &str {
 /// The readers whose XML branch gives the API's answer the keys their
 /// text branch gives, which the XML API collector may therefore ask.
 pub fn reads_api_xml(reader: &str) -> bool {
-    matches!(reader, "panos_routing_interface" | "panos_vpn_tunnel" | "panos_vpn_flow" | "panos_vpn_ipsec_sa" | "panos_vpn_ike_sa" | "panos_vpn_gateway" | "panos_vlan_all" | "panos_ospf_neighbor" | "panos_bgp_peer")
+    matches!(
+        reader,
+        "panos_routing_interface"
+            | "panos_vpn_tunnel"
+            | "panos_vpn_flow"
+            | "panos_vpn_ipsec_sa"
+            | "panos_vpn_ike_sa"
+            | "panos_vpn_gateway"
+            | "panos_vlan_all"
+            | "panos_ospf_neighbor"
+            | "panos_bgp_peer"
+    )
 }
 
 /// `show routing fib`: each virtual router's forwarding entries, read by
@@ -185,7 +223,11 @@ pub fn routing_fib(raw: &str) -> Vec<Value> {
     for section in raw.split("virtual-router name:").skip(1) {
         let vr = section.lines().next().unwrap_or("").trim().to_string();
         for row in tables(section).into_iter().flatten() {
-            let (Some(dst), Some(iface)) = (cell(&row, &["destination"]), cell(&row, &["interface"])) else { continue };
+            let (Some(dst), Some(iface)) =
+                (cell(&row, &["destination"]), cell(&row, &["interface"]))
+            else {
+                continue;
+            };
             if !dst.contains('/') {
                 continue;
             }
@@ -193,7 +235,14 @@ pub fn routing_fib(raw: &str) -> Vec<Value> {
             let mut m = Map::new();
             m.insert("virtual_router".into(), json!(vr));
             m.insert("destination".into(), json!(dst));
-            m.insert("nexthop".into(), json!(if nh == "0.0.0.0" || nh == "::" { "attached" } else { nh }));
+            m.insert(
+                "nexthop".into(),
+                json!(if nh == "0.0.0.0" || nh == "::" {
+                    "attached"
+                } else {
+                    nh
+                }),
+            );
             m.insert("interface".into(), json!(iface));
             if let Some(f) = cell(&row, &["flags"]) {
                 m.insert("fib_flags".into(), json!(f));
@@ -214,13 +263,29 @@ pub fn routing_fib(raw: &str) -> Vec<Value> {
 pub fn routing_interface(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for row in rows_of(raw) {
-        let Some(name) = cell(&row, &["name"]) else { continue };
+        let Some(name) = cell(&row, &["name"]) else {
+            continue;
+        };
         let mut m = Map::new();
         m.insert("name".into(), json!(name));
-        if let Some(a) = cell(&row, &["address", "ip address", "addr", "addr_member", "ip"]).filter(|a| a.contains('/')) {
+        if let Some(a) = cell(
+            &row,
+            &["address", "ip address", "addr", "addr_member", "ip"],
+        )
+        .filter(|a| a.contains('/'))
+        {
             m.insert("address".into(), json!(a));
         }
-        if let Some(vr) = cell(&row, &["virtual-router", "forwarding", "fwd", "vr", "virtual_router"]) {
+        if let Some(vr) = cell(
+            &row,
+            &[
+                "virtual-router",
+                "forwarding",
+                "fwd",
+                "vr",
+                "virtual_router",
+            ],
+        ) {
             m.insert("vrf".into(), json!(vr.trim_start_matches("vr:")));
         }
         if let Some(z) = cell(&row, &["zone"]) {
@@ -238,11 +303,23 @@ pub fn routing_interface(raw: &str) -> Vec<Value> {
 pub fn vpn_tunnel(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for row in rows_of(raw) {
-        let Some(name) = cell(&row, &["name"]) else { continue };
+        let Some(name) = cell(&row, &["name"]) else {
+            continue;
+        };
         let mut m = Map::new();
         m.insert("name".into(), json!(name));
         m.insert("kind".into(), json!("ipsec"));
-        copy(&row, &mut m, &[(&["tnid", "id"], "tunnel_id"), (&["gateway", "gw"], "gateway"), (&["local proxy ip"], "local_proxy"), (&["remote proxy ip"], "remote_proxy"), (&["proposals"], "proposals")]);
+        copy(
+            &row,
+            &mut m,
+            &[
+                (&["tnid", "id"], "tunnel_id"),
+                (&["gateway", "gw"], "gateway"),
+                (&["local proxy ip"], "local_proxy"),
+                (&["remote proxy ip"], "remote_proxy"),
+                (&["proposals"], "proposals"),
+            ],
+        );
         for (side, to) in [("tsi", "local_proxy"), ("tsr", "remote_proxy")] {
             if let Some(ip) = cell(&row, &[&format!("{side}_ip")]) {
                 let prefix = cell(&row, &[&format!("{side}_prefix")]).unwrap_or("32");
@@ -260,7 +337,9 @@ pub fn vpn_tunnel(raw: &str) -> Vec<Value> {
 pub fn vpn_flow(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for row in rows_of(raw) {
-        let Some(name) = cell(&row, &["name"]) else { continue };
+        let Some(name) = cell(&row, &["name"]) else {
+            continue;
+        };
         let mut m = Map::new();
         m.insert("name".into(), json!(name));
         m.insert("kind".into(), json!("ipsec"));
@@ -306,9 +385,21 @@ pub fn vpn_ipsec_sa(raw: &str) -> Vec<Value> {
         if let Some(g) = gateway {
             m.insert("gateway".into(), json!(g));
         }
-        copy(&row, &mut m, &[(&["peer-address", "peerip", "peer_ip"], "remote_ip"), (&["algorithm"], "algorithm"), (&["tnid", "tid"], "tunnel_id"), (&["remain-time(sec)", "remain"], "remaining_secs")]);
+        copy(
+            &row,
+            &mut m,
+            &[
+                (&["peer-address", "peerip", "peer_ip"], "remote_ip"),
+                (&["algorithm"], "algorithm"),
+                (&["tnid", "tid"], "tunnel_id"),
+                (&["remain-time(sec)", "remain"], "remaining_secs"),
+            ],
+        );
         if !m.contains_key("algorithm") {
-            let parts: Vec<&str> = ["proto", "enc", "hash"].iter().filter_map(|k| cell(&row, &[k])).collect();
+            let parts: Vec<&str> = ["proto", "enc", "hash"]
+                .iter()
+                .filter_map(|k| cell(&row, &[k]))
+                .collect();
             if !parts.is_empty() {
                 m.insert("algorithm".into(), json!(parts.join("/")));
             }
@@ -322,9 +413,14 @@ pub fn vpn_ipsec_sa(raw: &str) -> Vec<Value> {
 /// firewall lists is one it holds, so no word, or a number (IKEv1's state
 /// code), is established too.
 fn ike_up(state: Option<&str>) -> bool {
-    let Some(s) = state.map(str::trim).filter(|s| !s.is_empty()) else { return true };
+    let Some(s) = state.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
     let l = s.to_ascii_lowercase();
-    s.chars().all(|c| c.is_ascii_digit()) || ["established", "mature", "ready", "active", "up"].iter().any(|w| l.starts_with(w))
+    s.chars().all(|c| c.is_ascii_digit())
+        || ["established", "mature", "ready", "active", "up"]
+            .iter()
+            .any(|w| l.starts_with(w))
 }
 
 /// `show vpn ike-sa`: each IKE security association, by its gateway's
@@ -341,15 +437,34 @@ pub fn vpn_ike_sa(raw: &str) -> Vec<Value> {
         None => {
             // Which table a row is in decides its IKE version: the
             // phase-1 table prints a `V` column, the IKEv2 one a child count.
-            tables(&text).into_iter().flatten().filter(|r| r.contains_key("peer-address") && !r.contains_key("tunnel")).map(|r| {
-                let v = if r.contains_key("child") || r.contains_key("sn") { Some("v2") } else { None };
-                (r, v)
-            }).collect()
+            tables(&text)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.contains_key("peer-address") && !r.contains_key("tunnel"))
+                .map(|r| {
+                    let v = if r.contains_key("child") || r.contains_key("sn") {
+                        Some("v2")
+                    } else {
+                        None
+                    };
+                    (r, v)
+                })
+                .collect()
         }
     };
     for (row, version) in rows {
-        let Some(name) = cell(&row, &["gateway name", "name", "gateway", "gw", "gateway_name"]) else { continue };
-        let Some(peer) = cell(&row, &["peer-address", "peer", "peerip", "peer_ip", "peer_address"]) else { continue };
+        let Some(name) = cell(
+            &row,
+            &["gateway name", "name", "gateway", "gw", "gateway_name"],
+        ) else {
+            continue;
+        };
+        let Some(peer) = cell(
+            &row,
+            &["peer-address", "peer", "peerip", "peer_ip", "peer_address"],
+        ) else {
+            continue;
+        };
         let mut m = Map::new();
         m.insert("name".into(), json!(name));
         m.insert("kind".into(), json!("ike"));
@@ -390,15 +505,49 @@ pub fn vpn_gateway(raw: &str) -> Vec<Value> {
     for row in rows_of(raw) {
         let Some(name) = cell(&row, &["name"]) else {
             // An entry's second line: its two ends' IDs.
-            let Some(Value::Object(last)) = out.last_mut() else { continue };
-            for (from, ip_key, id_key, type_key) in [(&["peer-address/id", "peer-address"][..], "remote_ip", "peer_id", "peer_id_type"), (&["local address/id", "local-address"][..], "local_ip", "local_id", "local_id_type")] {
-                let Some((kind, value)) = cell(&row, from).and_then(|v| v.trim().strip_prefix('(')?.strip_suffix(')')?.split_once(':')) else { continue };
+            let Some(Value::Object(last)) = out.last_mut() else {
+                continue;
+            };
+            for (from, ip_key, id_key, type_key) in [
+                (
+                    &["peer-address/id", "peer-address"][..],
+                    "remote_ip",
+                    "peer_id",
+                    "peer_id_type",
+                ),
+                (
+                    &["local address/id", "local-address"][..],
+                    "local_ip",
+                    "local_id",
+                    "local_id_type",
+                ),
+            ] {
+                let Some((kind, value)) = cell(&row, from).and_then(|v| {
+                    v.trim()
+                        .strip_prefix('(')?
+                        .strip_suffix(')')?
+                        .split_once(':')
+                }) else {
+                    continue;
+                };
                 if last.contains_key(ip_key) || value.trim().is_empty() {
                     continue;
                 }
                 let was = last.insert(id_key.into(), json!(value.trim()));
-                if let Some(word) = was.as_ref().and_then(Value::as_str).filter(|w| *w != value.trim()) {
-                    last.insert((if id_key == "peer_id" { "peer_type" } else { "local_type" }).into(), json!(word));
+                if let Some(word) = was
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .filter(|w| *w != value.trim())
+                {
+                    last.insert(
+                        (if id_key == "peer_id" {
+                            "peer_type"
+                        } else {
+                            "local_type"
+                        })
+                        .into(),
+                        json!(word),
+                    );
                 }
                 last.insert(type_key.into(), json!(kind.trim()));
             }
@@ -407,8 +556,42 @@ pub fn vpn_gateway(raw: &str) -> Vec<Value> {
         let mut m = Map::new();
         m.insert("name".into(), json!(name));
         m.insert("kind".into(), json!("ike"));
-        copy(&row, &mut m, &[(&["gwid", "id"], "gateway_id"), (&["protocol", "version", "ike_version"], "ike_version"), (&["proposals", "proposal"], "proposals"), (&["auth", "authentication"], "auth")]);
-        for (from, ip_to, id_to) in [(&["peer-address/id", "peer-address", "peer_ip", "peerip", "peer_address", "peer"][..], "remote_ip", "peer_id"), (&["local address/id", "local-address", "local_ip", "localip", "local_address", "local"][..], "local_ip", "local_id")] {
+        copy(
+            &row,
+            &mut m,
+            &[
+                (&["gwid", "id"], "gateway_id"),
+                (&["protocol", "version", "ike_version"], "ike_version"),
+                (&["proposals", "proposal"], "proposals"),
+                (&["auth", "authentication"], "auth"),
+            ],
+        );
+        for (from, ip_to, id_to) in [
+            (
+                &[
+                    "peer-address/id",
+                    "peer-address",
+                    "peer_ip",
+                    "peerip",
+                    "peer_address",
+                    "peer",
+                ][..],
+                "remote_ip",
+                "peer_id",
+            ),
+            (
+                &[
+                    "local address/id",
+                    "local-address",
+                    "local_ip",
+                    "localip",
+                    "local_address",
+                    "local",
+                ][..],
+                "local_ip",
+                "local_id",
+            ),
+        ] {
             if let Some(v) = cell(&row, from) {
                 let a = without_port(v);
                 m.insert((if is_ip(a) { ip_to } else { id_to }).into(), json!(a));
@@ -431,9 +614,36 @@ pub fn vlan_all(raw: &str) -> Vec<Value> {
     let mut found: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
     if let Some(entries) = xml_entries(&text) {
         for e in entries {
-            let Some(name) = cell(&e, &["name"]) else { continue };
-            let members = cell(&e, &["members_member", "member", "members", "interface_member", "interface", "interfaces"]).map(|v| v.split(", ").map(str::to_string).collect()).unwrap_or_default();
-            found.push((name.to_string(), members, cell(&e, &["vif", "virtual_interface", "virtual_interface_member", "vlan_interface"]).map(str::to_string)));
+            let Some(name) = cell(&e, &["name"]) else {
+                continue;
+            };
+            let members = cell(
+                &e,
+                &[
+                    "members_member",
+                    "member",
+                    "members",
+                    "interface_member",
+                    "interface",
+                    "interfaces",
+                ],
+            )
+            .map(|v| v.split(", ").map(str::to_string).collect())
+            .unwrap_or_default();
+            found.push((
+                name.to_string(),
+                members,
+                cell(
+                    &e,
+                    &[
+                        "vif",
+                        "virtual_interface",
+                        "virtual_interface_member",
+                        "vlan_interface",
+                    ],
+                )
+                .map(str::to_string),
+            ));
         }
     } else {
         let lines: Vec<&str> = text.lines().collect();
@@ -443,14 +653,17 @@ pub fn vlan_all(raw: &str) -> Vec<Value> {
         });
         if let Some(h) = header {
             let lower = lines[h].to_ascii_lowercase();
-            let vif = lower.find("virtual interface").or_else(|| lower.find("vlan interface"));
+            let vif = lower
+                .find("virtual interface")
+                .or_else(|| lower.find("vlan interface"));
             let iface = lower.find("interface").filter(|i| Some(*i) != vif);
             if let Some(iface) = iface {
                 let mut st = vec![0, iface];
                 st.extend(vif);
                 for line in &lines[h + 1..] {
                     let t = line.trim();
-                    if t.is_empty() || is_rule(line) || t.to_ascii_lowercase().starts_with("total") {
+                    if t.is_empty() || is_rule(line) || t.to_ascii_lowercase().starts_with("total")
+                    {
                         continue;
                     }
                     let c = cells(line, &st);
@@ -461,7 +674,11 @@ pub fn vlan_all(raw: &str) -> Vec<Value> {
                         }
                         continue;
                     }
-                    found.push((c[0].clone(), member.into_iter().collect(), c.get(2).filter(|v| !v.is_empty()).cloned()));
+                    found.push((
+                        c[0].clone(),
+                        member.into_iter().collect(),
+                        c.get(2).filter(|v| !v.is_empty()).cloned(),
+                    ));
                 }
             }
         }
@@ -469,9 +686,19 @@ pub fn vlan_all(raw: &str) -> Vec<Value> {
     found
         .into_iter()
         .map(|(name, members, vif)| {
-            let number = vif.as_deref().and_then(|v| v.to_ascii_lowercase().strip_prefix("vlan.").map(str::to_string)).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            let number = vif
+                .as_deref()
+                .and_then(|v| {
+                    v.to_ascii_lowercase()
+                        .strip_prefix("vlan.")
+                        .map(str::to_string)
+                })
+                .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
             let mut m = Map::new();
-            m.insert("vlan_id".into(), json!(number.unwrap_or_else(|| name.clone())));
+            m.insert(
+                "vlan_id".into(),
+                json!(number.unwrap_or_else(|| name.clone())),
+            );
             m.insert("name".into(), json!(name));
             if !members.is_empty() {
                 m.insert("interfaces".into(), json!(members.join(",")));
@@ -494,7 +721,9 @@ fn kv_blocks(raw: &str, starts: &[&str], carry: &[&str]) -> Vec<Map<String, Valu
     let mut out = Vec::new();
     let mut cur = Map::new();
     let mut kept: Map<String, Value> = Map::new();
-    let finish = |cur: &mut Map<String, Value>, kept: &Map<String, Value>, out: &mut Vec<Map<String, Value>>| {
+    let finish = |cur: &mut Map<String, Value>,
+                  kept: &Map<String, Value>,
+                  out: &mut Vec<Map<String, Value>>| {
         if cur.keys().any(|k| !carry.contains(&k.as_str())) {
             let mut m = std::mem::take(cur);
             for (k, v) in kept {
@@ -513,9 +742,12 @@ fn kv_blocks(raw: &str, starts: &[&str], carry: &[&str]) -> Vec<Map<String, Valu
             finish(&mut cur, &kept, &mut out);
             continue;
         }
-        let Some((k, v)) = t.split_once(':') else { continue };
+        let Some((k, v)) = t.split_once(':') else {
+            continue;
+        };
         let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        let opens_carry = carry.contains(&k.as_str()) && cur.keys().any(|c| !carry.contains(&c.as_str()));
+        let opens_carry =
+            carry.contains(&k.as_str()) && cur.keys().any(|c| !carry.contains(&c.as_str()));
         if (starts.contains(&k.as_str()) && cur.contains_key(&k)) || opens_carry {
             finish(&mut cur, &kept, &mut out);
         }
@@ -535,10 +767,19 @@ fn kv_blocks(raw: &str, starts: &[&str], carry: &[&str]) -> Vec<Map<String, Valu
 /// Reconstructed from the PAN-OS CLI and XML API documentation, not from
 /// a captured firewall.
 pub fn ospf_neighbor(raw: &str) -> Vec<Value> {
-    let rows = xml_entries(raw).unwrap_or_else(|| kv_blocks(raw, &["virtual router", "neighbor address"], &["virtual router"]));
+    let rows = xml_entries(raw).unwrap_or_else(|| {
+        kv_blocks(
+            raw,
+            &["virtual router", "neighbor address"],
+            &["virtual router"],
+        )
+    });
     let mut out = Vec::new();
     for row in rows {
-        let (id, ip) = (cell(&row, &["neighbor router id", "neighbor_router_id"]), cell(&row, &["neighbor address", "neighbor_address"]));
+        let (id, ip) = (
+            cell(&row, &["neighbor router id", "neighbor_router_id"]),
+            cell(&row, &["neighbor address", "neighbor_address"]),
+        );
         if id.is_none() && ip.is_none() {
             continue;
         }
@@ -556,13 +797,23 @@ pub fn ospf_neighbor(raw: &str) -> Vec<Value> {
                 (&["status", "state"], "state"),
                 (&["area id", "area_id", "area"], "area"),
                 (&["virtual router", "virtual_router", "vr"], "vrf"),
-                (&["neighbor priority", "neighbor_priority", "priority"], "priority"),
+                (
+                    &["neighbor priority", "neighbor_priority", "priority"],
+                    "priority",
+                ),
                 (&["lifetime remain", "lifetime_remain"], "dead_secs"),
                 (&["type"], "type"),
-                (&["local address binding", "local_address_binding"], "local_address"),
+                (
+                    &["local address binding", "local_address_binding"],
+                    "local_address",
+                ),
             ],
         );
-        if let Some(vrf) = m.get("vrf").and_then(Value::as_str).map(|v| without_id(v).to_string()) {
+        if let Some(vrf) = m
+            .get("vrf")
+            .and_then(Value::as_str)
+            .map(|v| without_id(v).to_string())
+        {
             m.insert("vrf".into(), json!(vrf));
         }
         out.push(Value::Object(m));
@@ -578,7 +829,10 @@ pub fn bgp_peer(raw: &str) -> Vec<Value> {
     let rows = xml_entries(raw).unwrap_or_else(|| kv_blocks(raw, &["peer"], &["virtual router"]));
     let mut out = Vec::new();
     for row in rows {
-        let (id, addr) = (cell(&row, &["peer router id", "peer_router_id"]), cell(&row, &["peer address", "peer_address"]));
+        let (id, addr) = (
+            cell(&row, &["peer router id", "peer_router_id"]),
+            cell(&row, &["peer address", "peer_address"]),
+        );
         if id.is_none() && addr.is_none() {
             continue;
         }
@@ -599,12 +853,22 @@ pub fn bgp_peer(raw: &str) -> Vec<Value> {
                 (&["peer", "name"], "peer_name"),
                 (&["peer group", "peer_group", "group"], "peer_group"),
                 (&["status duration", "status_duration"], "uptime"),
-                (&["incoming accepted", "prefix_counter_entry_incoming_accepted"], "prefixes_received"),
+                (
+                    &[
+                        "incoming accepted",
+                        "prefix_counter_entry_incoming_accepted",
+                    ],
+                    "prefixes_received",
+                ),
                 (&["last error", "last_error"], "last_error"),
             ],
         );
         for k in ["vrf", "peer_name", "peer_group"] {
-            if let Some(v) = m.get(k).and_then(Value::as_str).map(|v| without_id(v).to_string()) {
+            if let Some(v) = m
+                .get(k)
+                .and_then(Value::as_str)
+                .map(|v| without_id(v).to_string())
+            {
                 m.insert(k.into(), json!(v));
             }
         }
@@ -647,19 +911,30 @@ pub fn ha_state(raw: &str) -> Vec<Value> {
         if line.starts_with("  ") && !line.starts_with("    ") && t.ends_with(':') {
             current = None;
         }
-        let Some((k, v)) = t.split_once(':') else { continue };
+        let Some((k, v)) = t.split_once(':') else {
+            continue;
+        };
         let (k, v) = (k.trim(), v.trim());
         if k == "Mode" && mode.is_none() && !v.is_empty() {
             mode = Some(v.to_string());
         }
-        let Some(m) = current.map(|i| &mut members[i]) else { continue };
+        let Some(m) = current.map(|i| &mut members[i]) else {
+            continue;
+        };
         if v.is_empty() {
             continue;
         }
         match k {
             // `active (last 5 days)`
             "State" => {
-                m.insert("role".into(), json!(v.split_whitespace().next().unwrap_or(v).to_ascii_lowercase()));
+                m.insert(
+                    "role".into(),
+                    json!(v
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or(v)
+                        .to_ascii_lowercase()),
+                );
             }
             "Priority" => {
                 m.insert("priority".into(), json!(v));
@@ -700,13 +975,20 @@ pub fn pbf_rules(raw: &str) -> Vec<Value> {
     }
     let mut out = Vec::new();
     for row in tables(&raw.replace("\r\n", "\n")).into_iter().flatten() {
-        let Some(name) = cell(&row, &["rule", "name"]) else { continue };
+        let Some(name) = cell(&row, &["rule", "name"]) else {
+            continue;
+        };
         let mut m = Map::new();
         m.insert("rule_name".into(), json!(name));
         if let Some(id) = cell(&row, &["id"]) {
             m.insert("seq".into(), json!(id));
         }
-        for (from, to) in [("rule state", "state"), ("action", "action"), ("egress if/vsys", "egress"), ("nexthop", "next_hop")] {
+        for (from, to) in [
+            ("rule state", "state"),
+            ("action", "action"),
+            ("egress if/vsys", "egress"),
+            ("nexthop", "next_hop"),
+        ] {
             if let Some(v) = cell(&row, &[from]) {
                 m.insert(to.into(), json!(v));
             }
@@ -752,8 +1034,21 @@ mod tests {
         let rows = ha_state(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
         let n: Vec<_> = rows.iter().map(|r| normalise("ha_pair", r)).collect();
-        assert_eq!((n[0].columns["kind"].as_str(), n[0].columns["member"].as_str(), n[0].columns["role"].as_str()), ("ha", "local", "active"));
-        assert_eq!((n[1].columns["member"].as_str(), n[1].columns["role"].as_str()), ("peer", "passive"));
+        assert_eq!(
+            (
+                n[0].columns["kind"].as_str(),
+                n[0].columns["member"].as_str(),
+                n[0].columns["role"].as_str()
+            ),
+            ("ha", "local", "active")
+        );
+        assert_eq!(
+            (
+                n[1].columns["member"].as_str(),
+                n[1].columns["role"].as_str()
+            ),
+            ("peer", "passive")
+        );
         assert_eq!(rows[1]["mgmt_ip"], "192.0.2.11");
         assert_eq!(rows[1]["connection"], "up");
         assert_eq!(rows[0]["mode"], "active-passive");
@@ -777,7 +1072,15 @@ id      name                                                         state   mon
         let rows = vpn_flow(flow);
         assert_eq!(rows.len(), 1, "{rows:#?}");
         let n = normalise("tunnel", &rows[0]);
-        assert_eq!((n.columns["name"].as_str(), n.columns["state"].as_str(), n.columns["local_ip"].as_str(), n.columns["remote_ip"].as_str()), ("TUN-HQ", "active", "203.0.113.10", "198.51.100.1"));
+        assert_eq!(
+            (
+                n.columns["name"].as_str(),
+                n.columns["state"].as_str(),
+                n.columns["local_ip"].as_str(),
+                n.columns["remote_ip"].as_str()
+            ),
+            ("TUN-HQ", "active", "203.0.113.10", "198.51.100.1")
+        );
         assert_eq!(rows[0]["tunnel_interface"], "tunnel.1");
         let sa = "GwID/client IP  TnID   Peer-Address           Tunnel(Gateway)                                Algorithm          SPI(in)  SPI(out) life(Sec/KB)             remain-time(Sec)
 --------------  ----   ------------           ---------------                                ---------          -------  -------- ------------             ----------------
@@ -787,7 +1090,20 @@ Show IPSec SA: Total 1 tunnels found. 1 ipsec sa found.
 ";
         let rows = vpn_ipsec_sa(sa);
         assert_eq!(rows.len(), 1, "{rows:#?}");
-        assert_eq!((rows[0]["name"].as_str(), rows[0]["gateway"].as_str(), rows[0]["remote_ip"].as_str(), rows[0]["state"].as_str()), (Some("TUN-HQ"), Some("GW-HQ"), Some("198.51.100.1"), Some("up")));
+        assert_eq!(
+            (
+                rows[0]["name"].as_str(),
+                rows[0]["gateway"].as_str(),
+                rows[0]["remote_ip"].as_str(),
+                rows[0]["state"].as_str()
+            ),
+            (
+                Some("TUN-HQ"),
+                Some("GW-HQ"),
+                Some("198.51.100.1"),
+                Some("up")
+            )
+        );
         let tunnel = "TnID    Name                                                    Gateway                           Local Proxy IP              Ptl:Port   Remote Proxy IP             Ptl:Port   Proposals
 ------- ----                                                    -------                           --------------              --------   ---------------             --------   ---------
 5       TUN-HQ                                                  GW-HQ                             0.0.0.0/0                   0/0        0.0.0.0/0                   0/0        ESP tunnel  <PROP-1>
@@ -796,7 +1112,14 @@ Show IPSec tunnel config: Total 1 tunnels found.
 ";
         let rows = vpn_tunnel(tunnel);
         assert_eq!(rows.len(), 1, "{rows:#?}");
-        assert_eq!((rows[0]["name"].as_str(), rows[0]["gateway"].as_str(), rows[0]["tunnel_id"].as_str()), (Some("TUN-HQ"), Some("GW-HQ"), Some("5")));
+        assert_eq!(
+            (
+                rows[0]["name"].as_str(),
+                rows[0]["gateway"].as_str(),
+                rows[0]["tunnel_id"].as_str()
+            ),
+            (Some("TUN-HQ"), Some("GW-HQ"), Some("5"))
+        );
     }
 
     /// A firewall with no tunnel prints each table's header and no row,
@@ -822,7 +1145,11 @@ Show IPSec SA: Total 0 tunnels found. 0 ipsec sa found.
 
 Show IPSec tunnel config: Total 0 tunnels found.
 ";
-        assert!(vpn_flow(flow).is_empty() && vpn_ipsec_sa(sa).is_empty() && vpn_tunnel(tunnel).is_empty());
+        assert!(
+            vpn_flow(flow).is_empty()
+                && vpn_ipsec_sa(sa).is_empty()
+                && vpn_tunnel(tunnel).is_empty()
+        );
         let gateway = "GwID   Name                           Peer-Address/ID                     Local Address/ID                    Protocol  Proposals
 ----   ----                           ---------------                     ----------------                    --------  ---------
 
@@ -842,12 +1169,23 @@ TO-ISP2    1     Active     Forward  ethernet1/4     198.51.100.65
         let rows = pbf_rules(raw);
         assert_eq!(rows.len(), 1, "{rows:#?}");
         let n = normalise("policy_route", &rows[0]);
-        assert_eq!((n.columns["seq"].as_str(), n.columns["action_if"].as_str(), n.columns["action_nh"].as_str()), ("1", "ethernet1/4", "198.51.100.65"));
+        assert_eq!(
+            (
+                n.columns["seq"].as_str(),
+                n.columns["action_if"].as_str(),
+                n.columns["action_nh"].as_str()
+            ),
+            ("1", "ethernet1/4", "198.51.100.65")
+        );
         assert_eq!(n.extra["rule_name"], "TO-ISP2");
     }
 
     fn col(v: &Value, table: &str, c: &str) -> String {
-        normalise(table, v).columns.get(c).cloned().unwrap_or_default()
+        normalise(table, v)
+            .columns
+            .get(c)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Reconstructed from the PAN-OS CLI documentation, not from a
@@ -885,14 +1223,56 @@ GW-HQ                                                5        TUN-HQ            
 Show IKEv2 SA: Total 1 gateways found. 1 ike sa found, 0 error.
 ";
         let rows = vpn_ike_sa(raw);
-        assert_eq!(rows.len(), 2, "the phase-1 and IKEv2 SAs, not their children: {rows:#?}");
+        assert_eq!(
+            rows.len(),
+            2,
+            "the phase-1 and IKEv2 SAs, not their children: {rows:#?}"
+        );
         let v1 = &rows[0];
-        assert_eq!((col(v1, "tunnel", "name"), col(v1, "tunnel", "kind"), col(v1, "tunnel", "remote_ip"), col(v1, "tunnel", "state")), ("GW-BRANCH".into(), "ike".into(), "198.51.100.40".into(), "up".into()));
-        assert_eq!((v1["ike_version"].as_str(), v1["algorithm"].as_str(), v1["mode"].as_str()), (Some("v1"), Some("PSK/DH2/A128/SHA1"), Some("Main")));
+        assert_eq!(
+            (
+                col(v1, "tunnel", "name"),
+                col(v1, "tunnel", "kind"),
+                col(v1, "tunnel", "remote_ip"),
+                col(v1, "tunnel", "state")
+            ),
+            (
+                "GW-BRANCH".into(),
+                "ike".into(),
+                "198.51.100.40".into(),
+                "up".into()
+            )
+        );
+        assert_eq!(
+            (
+                v1["ike_version"].as_str(),
+                v1["algorithm"].as_str(),
+                v1["mode"].as_str()
+            ),
+            (Some("v1"), Some("PSK/DH2/A128/SHA1"), Some("Main"))
+        );
         let v2 = &rows[1];
-        assert_eq!((v2["name"].as_str(), v2["remote_ip"].as_str(), v2["ike_version"].as_str(), v2["ike_state"].as_str(), v2["state"].as_str()), (Some("GW-HQ"), Some("192.0.2.30"), Some("v2"), Some("Established"), Some("up")));
+        assert_eq!(
+            (
+                v2["name"].as_str(),
+                v2["remote_ip"].as_str(),
+                v2["ike_version"].as_str(),
+                v2["ike_state"].as_str(),
+                v2["state"].as_str()
+            ),
+            (
+                Some("GW-HQ"),
+                Some("192.0.2.30"),
+                Some("v2"),
+                Some("Established"),
+                Some("up")
+            )
+        );
         assert_eq!(v2["established"], "Dec.02 08:12:40");
-        assert!(vpn_ike_sa("There is no IKEv1 phase-1 SA found.\n\nThere is no IKEv2 SA found.\n").is_empty());
+        assert!(
+            vpn_ike_sa("There is no IKEv1 phase-1 SA found.\n\nThere is no IKEv2 SA found.\n")
+                .is_empty()
+        );
         // An SA still negotiating is not up.
         let nego = raw.replace("Established\n", "Init\n");
         assert_eq!(vpn_ike_sa(&nego)[1]["state"], "down");
@@ -914,11 +1294,31 @@ Show IKE gateway config: Total 2 gateways found.
 ";
         let rows = vpn_gateway(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((col(&rows[0], "tunnel", "name"), col(&rows[0], "tunnel", "local_ip"), col(&rows[0], "tunnel", "remote_ip"), col(&rows[0], "tunnel", "kind")), ("GW-HQ".into(), "203.0.113.10".into(), "192.0.2.30".into(), "ike".into()));
+        assert_eq!(
+            (
+                col(&rows[0], "tunnel", "name"),
+                col(&rows[0], "tunnel", "local_ip"),
+                col(&rows[0], "tunnel", "remote_ip"),
+                col(&rows[0], "tunnel", "kind")
+            ),
+            (
+                "GW-HQ".into(),
+                "203.0.113.10".into(),
+                "192.0.2.30".into(),
+                "ike".into()
+            )
+        );
         assert_eq!(rows[0]["ike_version"], "IKEv2");
         // A dynamic peer is known by the ID on the entry's second line.
         assert_eq!(rows[1].get("remote_ip"), None);
-        assert_eq!((rows[1]["peer_id"].as_str(), rows[1]["peer_id_type"].as_str(), rows[1]["peer_type"].as_str()), (Some("branch.example.net"), Some("fqdn"), Some("dynamic")));
+        assert_eq!(
+            (
+                rows[1]["peer_id"].as_str(),
+                rows[1]["peer_id_type"].as_str(),
+                rows[1]["peer_type"].as_str()
+            ),
+            (Some("branch.example.net"), Some("fqdn"), Some("dynamic"))
+        );
         assert_eq!(rows[1]["local_ip"], "203.0.113.10");
         // A fixed peer's ID is its address, which is already its remote end.
         assert_eq!(rows[0].get("peer_id"), None);
@@ -939,11 +1339,32 @@ VL-PRINTERS              ethernet1/7
 ";
         let rows = vlan_all(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((col(&rows[0], "vlan", "vlan_id"), col(&rows[0], "vlan", "name"), col(&rows[0], "vlan", "ports")), ("30".into(), "VL-LAB".into(), "ethernet1/5.30,ethernet1/6.30".into()));
-        assert_eq!((col(&rows[1], "vlan", "vlan_id"), col(&rows[1], "vlan", "ports")), ("VL-PRINTERS".into(), "ethernet1/7".into()));
+        assert_eq!(
+            (
+                col(&rows[0], "vlan", "vlan_id"),
+                col(&rows[0], "vlan", "name"),
+                col(&rows[0], "vlan", "ports")
+            ),
+            (
+                "30".into(),
+                "VL-LAB".into(),
+                "ethernet1/5.30,ethernet1/6.30".into()
+            )
+        );
+        assert_eq!(
+            (
+                col(&rows[1], "vlan", "vlan_id"),
+                col(&rows[1], "vlan", "ports")
+            ),
+            ("VL-PRINTERS".into(), "ethernet1/7".into())
+        );
         assert!(vlan_all("").is_empty() && vlan_all("total vlans shown: 0\n").is_empty());
         let xml = "<response status=\"success\"><result><entry name=\"VL-LAB\"><vif>vlan.30</vif><members><member>ethernet1/5.30</member><member>ethernet1/6.30</member></members></entry></result></response>";
-        assert_eq!(vlan_all(xml), rows[..1].to_vec(), "the API's answer is the same VLAN");
+        assert_eq!(
+            vlan_all(xml),
+            rows[..1].to_vec(),
+            "the API's answer is the same VLAN"
+        );
     }
 
     /// Reconstructed from the PAN-OS CLI documentation, not from a
@@ -981,10 +1402,26 @@ VL-PRINTERS              ethernet1/7
         let rows = ospf_neighbor(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
         let n = normalise("routing_neighbor", &rows[0]);
-        assert_eq!((n.columns["neighbor_id"].as_str(), n.columns["neighbor_ip"].as_str(), n.columns["state"].as_str(), n.columns["area_or_as"].as_str(), n.columns["vrf"].as_str()), ("10.255.60.2", "10.60.0.2", "full", "0.0.0.0", "default"));
-        assert_eq!((rows[1]["state"].as_str(), rows[1]["area"].as_str()), (Some("exstart"), Some("0.0.0.1")));
+        assert_eq!(
+            (
+                n.columns["neighbor_id"].as_str(),
+                n.columns["neighbor_ip"].as_str(),
+                n.columns["state"].as_str(),
+                n.columns["area_or_as"].as_str(),
+                n.columns["vrf"].as_str()
+            ),
+            ("10.255.60.2", "10.60.0.2", "full", "0.0.0.0", "default")
+        );
+        assert_eq!(
+            (rows[1]["state"].as_str(), rows[1]["area"].as_str()),
+            (Some("exstart"), Some("0.0.0.1"))
+        );
         let xml = "<response status=\"success\"><result><entry><virtual-router>default</virtual-router><neighbor-address>10.60.0.2</neighbor-address><local-address-binding>0.0.0.0</local-address-binding><type>dynamic</type><status>full</status><neighbor-router-id>10.255.60.2</neighbor-router-id><area-id>0.0.0.0</area-id><neighbor-priority>1</neighbor-priority><lifetime-remain>35</lifetime-remain></entry></result></response>";
-        assert_eq!(ospf_neighbor(xml), rows[..1].to_vec(), "the API's answer is the same neighbour");
+        assert_eq!(
+            ospf_neighbor(xml),
+            rows[..1].to_vec(),
+            "the API's answer is the same neighbour"
+        );
     }
 
     /// Reconstructed from the PAN-OS CLI documentation, not from a
@@ -1027,13 +1464,53 @@ VL-PRINTERS              ethernet1/7
         let rows = bgp_peer(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
         let n = normalise("routing_neighbor", &rows[0]);
-        assert_eq!((n.columns["neighbor_id"].as_str(), n.columns["neighbor_ip"].as_str(), n.columns["state"].as_str(), n.columns["area_or_as"].as_str(), n.columns["vrf"].as_str()), ("198.51.100.1", "198.51.100.1", "Established", "64500", "default"));
-        assert_eq!((rows[0]["peer_name"].as_str(), rows[0]["peer_group"].as_str(), rows[0]["prefixes_received"].as_str(), rows[0]["local_address"].as_str()), (Some("ISP-A"), Some("ISP"), Some("3"), Some("198.51.100.2")));
-        assert_eq!((rows[1]["state"].as_str(), rows[1]["vrf"].as_str(), rows[1]["last_error"].as_str()), (Some("Idle"), Some("default"), Some("Hold Timer Expired")));
+        assert_eq!(
+            (
+                n.columns["neighbor_id"].as_str(),
+                n.columns["neighbor_ip"].as_str(),
+                n.columns["state"].as_str(),
+                n.columns["area_or_as"].as_str(),
+                n.columns["vrf"].as_str()
+            ),
+            (
+                "198.51.100.1",
+                "198.51.100.1",
+                "Established",
+                "64500",
+                "default"
+            )
+        );
+        assert_eq!(
+            (
+                rows[0]["peer_name"].as_str(),
+                rows[0]["peer_group"].as_str(),
+                rows[0]["prefixes_received"].as_str(),
+                rows[0]["local_address"].as_str()
+            ),
+            (Some("ISP-A"), Some("ISP"), Some("3"), Some("198.51.100.2"))
+        );
+        assert_eq!(
+            (
+                rows[1]["state"].as_str(),
+                rows[1]["vrf"].as_str(),
+                rows[1]["last_error"].as_str()
+            ),
+            (Some("Idle"), Some("default"), Some("Hold Timer Expired"))
+        );
         let xml = "<response status=\"success\"><result><entry peer=\"ISP-A\" vr=\"default\"><peer-group>ISP</peer-group><peer-router-id>198.51.100.1</peer-router-id><remote-as>64500</remote-as><status>Established</status><status-duration>353</status-duration><peer-address>198.51.100.1:179</peer-address><local-address>198.51.100.2:52011</local-address><prefix-counter><entry afi-safi=\"bgpAfiIpv4-unicast\"><incoming-total>3</incoming-total><incoming-accepted>3</incoming-accepted></entry></prefix-counter></entry></result></response>";
         let api = bgp_peer(xml);
         assert_eq!(api.len(), 1, "{api:#?}");
-        for k in ["neighbor_id", "neighbor_ip", "state", "remote_as", "vrf", "peer_name", "peer_group", "prefixes_received", "local_address"] {
+        for k in [
+            "neighbor_id",
+            "neighbor_ip",
+            "state",
+            "remote_as",
+            "vrf",
+            "peer_name",
+            "peer_group",
+            "prefixes_received",
+            "local_address",
+        ] {
             assert_eq!(api[0][k], rows[0][k], "{k}");
         }
     }
@@ -1066,8 +1543,24 @@ VIRTUAL ROUTER: vr-dmz (id 2)
     peer address:               192.0.2.65:179
 ";
         let rows = bgp_peer(raw);
-        let vr: Vec<(&str, &str)> = rows.iter().map(|r| (r["peer_name"].as_str().unwrap_or(""), r["vrf"].as_str().unwrap_or(""))).collect();
-        assert_eq!(vr, vec![("ISP-A", "default"), ("ISP-B", "default"), ("DMZ-1", "vr-dmz")], "{rows:#?}");
+        let vr: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["peer_name"].as_str().unwrap_or(""),
+                    r["vrf"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            vr,
+            vec![
+                ("ISP-A", "default"),
+                ("ISP-B", "default"),
+                ("DMZ-1", "vr-dmz")
+            ],
+            "{rows:#?}"
+        );
     }
 
     /// Reconstructed from the PAN-OS CLI documentation, not from a
@@ -1092,8 +1585,24 @@ VIRTUAL ROUTER: vr-dmz (id 2)
   area id:                      0.0.0.1
 ";
         let rows = ospf_neighbor(raw);
-        let vr: Vec<(&str, &str)> = rows.iter().map(|r| (r["neighbor_ip"].as_str().unwrap_or(""), r["vrf"].as_str().unwrap_or(""))).collect();
-        assert_eq!(vr, vec![("10.60.0.2", "default"), ("10.60.0.6", "default"), ("192.0.2.66", "vr-dmz")], "{rows:#?}");
+        let vr: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["neighbor_ip"].as_str().unwrap_or(""),
+                    r["vrf"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            vr,
+            vec![
+                ("10.60.0.2", "default"),
+                ("10.60.0.6", "default"),
+                ("192.0.2.66", "vr-dmz")
+            ],
+            "{rows:#?}"
+        );
     }
 
     /// The XML API's answers to the VPN commands, in the shapes of its
@@ -1105,24 +1614,96 @@ VIRTUAL ROUTER: vr-dmz (id 2)
         let rows = vpn_flow(flow);
         assert_eq!(rows.len(), 1, "{rows:#?}");
         let n = normalise("tunnel", &rows[0]);
-        assert_eq!((n.columns["name"].as_str(), n.columns["state"].as_str(), n.columns["local_ip"].as_str(), n.columns["remote_ip"].as_str()), ("TUN-HQ", "active", "203.0.113.10", "198.51.100.1"));
-        assert_eq!((rows[0]["tunnel_interface"].as_str(), rows[0]["monitor"].as_str(), rows[0]["tunnel_id"].as_str()), (Some("tunnel.1"), Some("up"), Some("5")));
+        assert_eq!(
+            (
+                n.columns["name"].as_str(),
+                n.columns["state"].as_str(),
+                n.columns["local_ip"].as_str(),
+                n.columns["remote_ip"].as_str()
+            ),
+            ("TUN-HQ", "active", "203.0.113.10", "198.51.100.1")
+        );
+        assert_eq!(
+            (
+                rows[0]["tunnel_interface"].as_str(),
+                rows[0]["monitor"].as_str(),
+                rows[0]["tunnel_id"].as_str()
+            ),
+            (Some("tunnel.1"), Some("up"), Some("5"))
+        );
         let sa = "<response status=\"success\"><result><ntun>1</ntun><nsa>1</nsa><entries><entry><gwid>1</gwid><tid>5</tid><peerip>198.51.100.1</peerip><name>TUN-HQ</name><gateway>GW-HQ</gateway><remain>2811</remain><life>3600</life><proto>ESP</proto><enc>A128</enc><hash>SHA256</hash><i_spi>9A1B2C3D</i_spi><o_spi>4E5F6A7B</o_spi></entry></entries></result></response>";
         let rows = vpn_ipsec_sa(sa);
-        assert_eq!((rows[0]["name"].as_str(), rows[0]["gateway"].as_str(), rows[0]["remote_ip"].as_str(), rows[0]["state"].as_str(), rows[0]["algorithm"].as_str()), (Some("TUN-HQ"), Some("GW-HQ"), Some("198.51.100.1"), Some("up"), Some("ESP/A128/SHA256")));
+        assert_eq!(
+            (
+                rows[0]["name"].as_str(),
+                rows[0]["gateway"].as_str(),
+                rows[0]["remote_ip"].as_str(),
+                rows[0]["state"].as_str(),
+                rows[0]["algorithm"].as_str()
+            ),
+            (
+                Some("TUN-HQ"),
+                Some("GW-HQ"),
+                Some("198.51.100.1"),
+                Some("up"),
+                Some("ESP/A128/SHA256")
+            )
+        );
         let tunnel = "<response status=\"success\"><result><ntun>1</ntun><entries><entry><id>5</id><name>TUN-HQ</name><gw>GW-HQ</gw><TSi_ip>0.0.0.0</TSi_ip><TSi_prefix>0</TSi_prefix><TSr_ip>0.0.0.0</TSr_ip><TSr_prefix>0</TSr_prefix><proto>ESP</proto></entry></entries></result></response>";
         let rows = vpn_tunnel(tunnel);
-        assert_eq!((rows[0]["name"].as_str(), rows[0]["gateway"].as_str(), rows[0]["tunnel_id"].as_str(), rows[0]["local_proxy"].as_str()), (Some("TUN-HQ"), Some("GW-HQ"), Some("5"), Some("0.0.0.0/0")));
+        assert_eq!(
+            (
+                rows[0]["name"].as_str(),
+                rows[0]["gateway"].as_str(),
+                rows[0]["tunnel_id"].as_str(),
+                rows[0]["local_proxy"].as_str()
+            ),
+            (Some("TUN-HQ"), Some("GW-HQ"), Some("5"), Some("0.0.0.0/0"))
+        );
         let ike = "<response status=\"success\"><result><entry><gwid>1</gwid><name>GW-HQ</name><peer>192.0.2.30</peer><role>Init</role><algo>PSK/DH14/A256/SHA256</algo><created>Dec.02 08:12:40</created><stat>Established</stat><version>v2</version></entry></result></response>";
         let rows = vpn_ike_sa(ike);
-        assert_eq!((rows[0]["name"].as_str(), rows[0]["remote_ip"].as_str(), rows[0]["state"].as_str(), rows[0]["ike_version"].as_str()), (Some("GW-HQ"), Some("192.0.2.30"), Some("up"), Some("v2")));
+        assert_eq!(
+            (
+                rows[0]["name"].as_str(),
+                rows[0]["remote_ip"].as_str(),
+                rows[0]["state"].as_str(),
+                rows[0]["ike_version"].as_str()
+            ),
+            (Some("GW-HQ"), Some("192.0.2.30"), Some("up"), Some("v2"))
+        );
         let gw = "<response status=\"success\"><result><entries><entry><gwid>1</gwid><name>GW-HQ</name><local-ip>203.0.113.10</local-ip><peer-ip>192.0.2.30</peer-ip><version>IKEv2</version></entry></entries></result></response>";
         let rows = vpn_gateway(gw);
-        assert_eq!((rows[0]["name"].as_str(), rows[0]["local_ip"].as_str(), rows[0]["remote_ip"].as_str(), rows[0]["ike_version"].as_str()), (Some("GW-HQ"), Some("203.0.113.10"), Some("192.0.2.30"), Some("IKEv2")));
-        for r in ["panos_vpn_flow", "panos_vpn_ipsec_sa", "panos_vpn_tunnel", "panos_vpn_ike_sa", "panos_vpn_gateway", "panos_vlan_all", "panos_ospf_neighbor", "panos_bgp_peer", "panos_routing_interface"] {
+        assert_eq!(
+            (
+                rows[0]["name"].as_str(),
+                rows[0]["local_ip"].as_str(),
+                rows[0]["remote_ip"].as_str(),
+                rows[0]["ike_version"].as_str()
+            ),
+            (
+                Some("GW-HQ"),
+                Some("203.0.113.10"),
+                Some("192.0.2.30"),
+                Some("IKEv2")
+            )
+        );
+        for r in [
+            "panos_vpn_flow",
+            "panos_vpn_ipsec_sa",
+            "panos_vpn_tunnel",
+            "panos_vpn_ike_sa",
+            "panos_vpn_gateway",
+            "panos_vlan_all",
+            "panos_ospf_neighbor",
+            "panos_bgp_peer",
+            "panos_routing_interface",
+        ] {
             assert!(reads_api_xml(r), "{r}");
         }
-        assert!(!reads_api_xml("panos_routing_fib"), "its XML is not mapped to its text's keys");
+        assert!(
+            !reads_api_xml("panos_routing_fib"),
+            "its XML is not mapped to its text's keys"
+        );
     }
 
     /// A reply in XML, as the API answers, is read as XML.

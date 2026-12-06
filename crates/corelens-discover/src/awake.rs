@@ -44,7 +44,12 @@ pub struct KeepAwake {
 
 impl KeepAwake {
     pub fn new(enabled: bool) -> Self {
-        KeepAwake { enabled, line: Vec::new(), escape: Escape::None, typed: false }
+        KeepAwake {
+            enabled,
+            line: Vec::new(),
+            escape: Escape::None,
+            typed: false,
+        }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -145,7 +150,13 @@ mod tests {
 
     #[test]
     fn a_bare_prompt_is_nudged_with_a_space_and_a_backspace() {
-        for prompt in ["\r\nLEAF-05#", "\r\nLEAF-05(config-if)#", "\r\nrouter>", "\r\nFGT-1 # ", "\r\nadmin@host:~$ "] {
+        for prompt in [
+            "\r\nLEAF-05#",
+            "\r\nLEAF-05(config-if)#",
+            "\r\nrouter>",
+            "\r\nFGT-1 # ",
+            "\r\nadmin@host:~$ ",
+        ] {
             assert_eq!(after(prompt.as_bytes()).nudge(), Some(NUDGE), "{prompt:?}");
         }
     }

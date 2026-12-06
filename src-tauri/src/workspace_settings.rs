@@ -71,9 +71,16 @@ pub const ALLOWED_NOTICE: &str = "mcpAllowedNotice";
 /// never on a database created by this version, which runs no step.
 pub fn schema_28(conn: &Connection) -> rusqlite::Result<()> {
     table(conn)?;
-    let any: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM workspace_settings WHERE key = ?1 AND value = '1')", params![MCP_ALLOWED], |r| r.get(0))?;
+    let any: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM workspace_settings WHERE key = ?1 AND value = '1')",
+        params![MCP_ALLOWED],
+        |r| r.get(0),
+    )?;
     if any {
-        conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, '1')", params![ALLOWED_NOTICE])?;
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, '1')",
+            params![ALLOWED_NOTICE],
+        )?;
     }
     Ok(())
 }
@@ -88,9 +95,15 @@ pub fn allowing(conn: &Connection) -> rusqlite::Result<Vec<crate::workspaces::Wo
 
 /// Every setting one workspace has stored. A key with nothing stored is
 /// absent: off, or no folder.
-pub fn settings_of(conn: &Connection, workspace: &str) -> rusqlite::Result<HashMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT key, value FROM workspace_settings WHERE workspace_id = ?1")?;
-    let rows = stmt.query_map(params![workspace], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+pub fn settings_of(
+    conn: &Connection,
+    workspace: &str,
+) -> rusqlite::Result<HashMap<String, String>> {
+    let mut stmt =
+        conn.prepare("SELECT key, value FROM workspace_settings WHERE workspace_id = ?1")?;
+    let rows = stmt.query_map(params![workspace], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     let mut out: HashMap<String, String> = rows.collect::<rusqlite::Result<_>>()?;
     // A key from a later version, read by this one, is not this one's.
     out.retain(|k, _| WORKSPACE_KEYS.contains(&k.as_str()));
@@ -99,7 +112,12 @@ pub fn settings_of(conn: &Connection, workspace: &str) -> rusqlite::Result<HashM
 
 /// One workspace's value of one key, if it has one.
 pub fn value_of(conn: &Connection, workspace: &str, key: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT value FROM workspace_settings WHERE workspace_id = ?1 AND key = ?2", params![workspace, key], |r| r.get(0)).optional()
+    conn.query_row(
+        "SELECT value FROM workspace_settings WHERE workspace_id = ?1 AND key = ?2",
+        params![workspace, key],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Whether a switch of this tier is on in a workspace.
@@ -119,7 +137,9 @@ fn normalise(key: &str, value: Option<&str>) -> Result<Option<String>, String> {
         },
         LIBRARY_FOLDER => match value {
             None => Ok(None),
-            Some(p) if p.chars().any(char::is_control) || !std::path::Path::new(p).is_dir() => Err("That is not a folder Corelens can open.".into()),
+            Some(p) if p.chars().any(char::is_control) || !std::path::Path::new(p).is_dir() => {
+                Err("That is not a folder Corelens can open.".into())
+            }
             Some(p) => Ok(Some(p.to_string())),
         },
         _ => Err(format!("{key} is not a workspace setting.")),
@@ -129,7 +149,12 @@ fn normalise(key: &str, value: Option<&str>) -> Result<Option<String>, String> {
 /// Writes one of a workspace's settings, or clears it. An unknown key, a
 /// value the key cannot hold or a workspace that is gone is refused, and
 /// nothing is written.
-pub fn set(conn: &Connection, workspace: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+pub fn set(
+    conn: &Connection,
+    workspace: &str,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
     if !WORKSPACE_KEYS.contains(&key) {
         return Err(format!("{key} is not a workspace setting."));
     }
@@ -143,7 +168,10 @@ pub fn set(conn: &Connection, workspace: &str, key: &str, value: Option<&str>) -
              ON CONFLICT(workspace_id, key) DO UPDATE SET value = excluded.value",
             params![workspace, key, v],
         ),
-        None => conn.execute("DELETE FROM workspace_settings WHERE workspace_id = ?1 AND key = ?2", params![workspace, key]),
+        None => conn.execute(
+            "DELETE FROM workspace_settings WHERE workspace_id = ?1 AND key = ?2",
+            params![workspace, key],
+        ),
     }
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -151,13 +179,19 @@ pub fn set(conn: &Connection, workspace: &str, key: &str, value: Option<&str>) -
 
 /// Removes every setting of a workspace, as deleting it does.
 pub fn forget(conn: &Connection, workspace: &str) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM workspace_settings WHERE workspace_id = ?1", params![workspace])
+    conn.execute(
+        "DELETE FROM workspace_settings WHERE workspace_id = ?1",
+        params![workspace],
+    )
 }
 
 /// Removes the settings of workspaces that are gone.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     table(conn)?;
-    conn.execute("DELETE FROM workspace_settings WHERE workspace_id NOT IN (SELECT id FROM workspaces)", [])
+    conn.execute(
+        "DELETE FROM workspace_settings WHERE workspace_id NOT IN (SELECT id FROM workspaces)",
+        [],
+    )
 }
 
 /// The open project's workspace's value of `key`; none on the start
@@ -199,7 +233,12 @@ pub fn get_for(state: &AppState, workspace: &str) -> CmdResult<HashMap<String, S
 
 /// Writes one of a workspace's settings for the page and returns them
 /// all. This computer's settings are never touched.
-pub fn set_for(state: &AppState, workspace: &str, key: &str, value: Option<&str>) -> CmdResult<HashMap<String, String>> {
+pub fn set_for(
+    state: &AppState,
+    workspace: &str,
+    key: &str,
+    value: Option<&str>,
+) -> CmdResult<HashMap<String, String>> {
     if !WORKSPACE_KEYS.contains(&key) {
         return Err(format!("{key} is not a workspace setting."));
     }
@@ -261,7 +300,10 @@ mod tests {
     fn a_workspace_key_is_written_read_and_cleared() {
         let c = mem();
         let ws = workspaces::create(&c, "Example Corp").unwrap();
-        assert!(settings_of(&c, &ws.id).unwrap().is_empty(), "a new workspace has nothing set: local only and the bridge off");
+        assert!(
+            settings_of(&c, &ws.id).unwrap().is_empty(),
+            "a new workspace has nothing set: local only and the bridge off"
+        );
         assert!(!is_on(&c, &ws.id, MCP_ALLOWED).unwrap());
 
         set(&c, &ws.id, LOCAL_ONLY, Some("1")).unwrap();
@@ -278,13 +320,35 @@ mod tests {
         set(&c, &ws.id, LOCAL_ONLY, Some("0")).unwrap();
         set(&c, &ws.id, MCP_ALLOWED, None).unwrap();
         set(&c, &ws.id, LIBRARY_FOLDER, Some("  ")).unwrap();
-        assert!(settings_of(&c, &ws.id).unwrap().is_empty(), "off and empty are cleared, not stored");
+        assert!(
+            settings_of(&c, &ws.id).unwrap().is_empty(),
+            "off and empty are cleared, not stored"
+        );
 
-        assert!(set(&c, &ws.id, LOCAL_ONLY, Some("yes")).unwrap_err().contains("on (1) or off (0)"));
-        assert!(set(&c, &ws.id, LIBRARY_FOLDER, Some(&docs.join("missing").to_string_lossy())).unwrap_err().contains("not a folder"));
-        assert!(settings_of(&c, &ws.id).unwrap().is_empty(), "a refused value writes nothing");
-        assert!(set(&c, "gone", LOCAL_ONLY, Some("1")).unwrap_err().contains("no longer exists"));
-        assert_eq!(c.query_row("SELECT count(*) FROM workspace_settings", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(set(&c, &ws.id, LOCAL_ONLY, Some("yes"))
+            .unwrap_err()
+            .contains("on (1) or off (0)"));
+        assert!(set(
+            &c,
+            &ws.id,
+            LIBRARY_FOLDER,
+            Some(&docs.join("missing").to_string_lossy())
+        )
+        .unwrap_err()
+        .contains("not a folder"));
+        assert!(
+            settings_of(&c, &ws.id).unwrap().is_empty(),
+            "a refused value writes nothing"
+        );
+        assert!(set(&c, "gone", LOCAL_ONLY, Some("1"))
+            .unwrap_err()
+            .contains("no longer exists"));
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM workspace_settings", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&docs);
     }
 
@@ -293,13 +357,28 @@ mod tests {
     #[test]
     fn an_unknown_key_is_refused() {
         let state = state_with(mem());
-        for key in ["aiProvider", "mcpEnabled", "backupFolder", "welcomeSeen", "", "aiLocalOnly "] {
+        for key in [
+            "aiProvider",
+            "mcpEnabled",
+            "backupFolder",
+            "welcomeSeen",
+            "",
+            "aiLocalOnly ",
+        ] {
             let err = set_for(&state, UNASSIGNED, key, Some("1")).unwrap_err();
             assert!(err.contains("not a workspace setting"), "{key}: {err}");
         }
         let c = state.db.lock().unwrap();
-        assert_eq!(c.query_row("SELECT count(*) FROM workspace_settings", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-        assert!(db::all_settings(&c).unwrap().is_empty(), "nor anything in this computer's settings");
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM workspace_settings", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(
+            db::all_settings(&c).unwrap().is_empty(),
+            "nor anything in this computer's settings"
+        );
     }
 
     /// The open project's workspace is what `workspace_setting` reads; the
@@ -319,10 +398,18 @@ mod tests {
 
         open(&state, Some("pa"), Some(&a.id));
         assert_eq!(workspace_setting(&state, LOCAL_ONLY).as_deref(), Some("1"));
-        assert_eq!(workspace_setting(&state, MCP_ALLOWED), None, "B's switch is not A's");
+        assert_eq!(
+            workspace_setting(&state, MCP_ALLOWED),
+            None,
+            "B's switch is not A's"
+        );
         assert_eq!(get_for(&state, &a.id).unwrap()[LOCAL_ONLY], "1");
-        assert!(get_for(&state, &b.id).unwrap_err().contains("other than the open project's"));
-        assert!(set_for(&state, &b.id, MCP_ALLOWED, None).unwrap_err().contains("other than the open project's"));
+        assert!(get_for(&state, &b.id)
+            .unwrap_err()
+            .contains("other than the open project's"));
+        assert!(set_for(&state, &b.id, MCP_ALLOWED, None)
+            .unwrap_err()
+            .contains("other than the open project's"));
         assert_eq!(get_for(&state, &a.id).unwrap().len(), 1);
 
         open(&state, Some("pb"), Some(&b.id));
@@ -332,7 +419,9 @@ mod tests {
         assert_eq!(after.len(), 2, "the write returns the workspace's settings");
 
         open(&state, None, None);
-        assert!(get_for(&state, "gone").unwrap_err().contains("no longer exists"));
+        assert!(get_for(&state, "gone")
+            .unwrap_err()
+            .contains("no longer exists"));
     }
 
     /// No workspace write reaches this computer's settings: the app's
@@ -353,12 +442,29 @@ mod tests {
             }
             let before = db::all_settings(&state.db.lock().unwrap()).unwrap();
             let docs = folder();
-            for (key, value) in [(LOCAL_ONLY, Some("1")), (MCP_ALLOWED, Some("1")), (LIBRARY_FOLDER, Some(docs.to_str().unwrap())), (LOCAL_ONLY, None), (MCP_ALLOWED, Some("0")), (LIBRARY_FOLDER, None)] {
+            for (key, value) in [
+                (LOCAL_ONLY, Some("1")),
+                (MCP_ALLOWED, Some("1")),
+                (LIBRARY_FOLDER, Some(docs.to_str().unwrap())),
+                (LOCAL_ONLY, None),
+                (MCP_ALLOWED, Some("0")),
+                (LIBRARY_FOLDER, None),
+            ] {
                 set_for(&state, &ws.id, key, value).unwrap();
-                assert_eq!(db::all_settings(&state.db.lock().unwrap()).unwrap(), before, "{key} = {value:?} changed an app setting");
+                assert_eq!(
+                    db::all_settings(&state.db.lock().unwrap()).unwrap(),
+                    before,
+                    "{key} = {value:?} changed an app setting"
+                );
             }
             set_for(&state, &ws.id, LOCAL_ONLY, Some("1")).unwrap();
-            assert_eq!(db::all_settings(&state.db.lock().unwrap()).unwrap().get(LOCAL_ONLY).map(String::as_str), app_local_only);
+            assert_eq!(
+                db::all_settings(&state.db.lock().unwrap())
+                    .unwrap()
+                    .get(LOCAL_ONLY)
+                    .map(String::as_str),
+                app_local_only
+            );
             set_for(&state, &ws.id, LOCAL_ONLY, None).unwrap();
             let _ = std::fs::remove_dir_all(&docs);
         }
@@ -375,7 +481,10 @@ mod tests {
         db::save_project_into(&c, &project("pa"), None, Some(&ws.id)).unwrap();
         let mut all = db::all_settings(&c).unwrap();
         all.extend(db::project_settings(&c, "pa").unwrap());
-        assert!(!all.contains_key(LOCAL_ONLY) && !all.contains_key(MCP_ALLOWED), "{all:?}");
+        assert!(
+            !all.contains_key(LOCAL_ONLY) && !all.contains_key(MCP_ALLOWED),
+            "{all:?}"
+        );
     }
 
     fn project(id: &str) -> db::ProjectPackage {
@@ -411,14 +520,22 @@ mod tests {
         }
         db::save_project_into(&c, &project("pa"), None, Some(&going.id)).unwrap();
         workspaces::delete(&c, &data, &going.id).unwrap();
-        let n = |ws: &str| -> i64 { c.query_row("SELECT count(*) FROM workspace_settings WHERE workspace_id = ?1", params![ws], |r| r.get(0)).unwrap() };
+        let n = |ws: &str| -> i64 {
+            c.query_row(
+                "SELECT count(*) FROM workspace_settings WHERE workspace_id = ?1",
+                params![ws],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
         assert_eq!(n(&going.id), 0);
         assert_eq!(n(&staying.id), 2);
         assert_eq!(n(UNASSIGNED), 2);
 
         // A workspace removed under the rows' feet, as an earlier failure
         // could leave it.
-        c.execute("DELETE FROM workspaces WHERE id = ?1", params![staying.id]).unwrap();
+        c.execute("DELETE FROM workspaces WHERE id = ?1", params![staying.id])
+            .unwrap();
         assert_eq!(n(&staying.id), 2);
         db::purge_orphans(&c).unwrap();
         assert_eq!(n(&staying.id), 0);
@@ -436,7 +553,12 @@ mod tests {
     fn a_new_database_starts_with_nothing_set() {
         let c = mem();
         assert!(settings_of(&c, UNASSIGNED).unwrap().is_empty());
-        assert_eq!(c.query_row("SELECT count(*) FROM workspace_settings", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM workspace_settings", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     /// A key a later version stores is left alone and never handed out.

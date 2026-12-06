@@ -77,13 +77,21 @@ fn kind_word(kind: DeviceKind) -> &'static str {
 }
 
 /// The devices of one network, as found devices.
-pub fn devices_of(network: &Network, devices: &[Device], status_of: impl Fn(&str) -> Option<String>) -> Vec<FoundDevice> {
+pub fn devices_of(
+    network: &Network,
+    devices: &[Device],
+    status_of: impl Fn(&str) -> Option<String>,
+) -> Vec<FoundDevice> {
     devices
         .iter()
         .map(|d| FoundDevice {
             // A device with no name is still a device; its serial is the only
             // thing it is certain to have, and drawing it as "" would lose it.
-            name: d.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| d.serial.clone()),
+            name: d
+                .name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| d.serial.clone()),
             serial: d.serial.clone(),
             model: d.model.clone(),
             mac: d.mac.clone(),
@@ -109,7 +117,9 @@ pub fn links_of(topology: &Value) -> Vec<FoundLink> {
     };
     let mut out = Vec::new();
     for link in links {
-        let Some(ends) = link.get("ends").and_then(|e| e.as_array()) else { continue };
+        let Some(ends) = link.get("ends").and_then(|e| e.as_array()) else {
+            continue;
+        };
         if ends.len() < 2 {
             continue;
         }
@@ -127,7 +137,9 @@ pub fn links_of(topology: &Value) -> Vec<FoundLink> {
                 .and_then(|p| p.as_str())
                 .map(str::to_string)
         };
-        let (Some(a), Some(b)) = (serial_of(&ends[0]), serial_of(&ends[1])) else { continue };
+        let (Some(a), Some(b)) = (serial_of(&ends[0]), serial_of(&ends[1])) else {
+            continue;
+        };
         if a == b {
             continue;
         }
@@ -142,14 +154,22 @@ pub fn links_of(topology: &Value) -> Vec<FoundLink> {
     out.sort_by(|x, y| {
         let key = |l: &FoundLink| {
             let (a, b) = (l.from_serial.clone(), l.to_serial.clone());
-            if a <= b { (a, b) } else { (b, a) }
+            if a <= b {
+                (a, b)
+            } else {
+                (b, a)
+            }
         };
         key(x).cmp(&key(y))
     });
     out.dedup_by(|x, y| {
         let key = |l: &FoundLink| {
             let (a, b) = (l.from_serial.clone(), l.to_serial.clone());
-            if a <= b { (a, b) } else { (b, a) }
+            if a <= b {
+                (a, b)
+            } else {
+                (b, a)
+            }
         };
         key(x) == key(y)
     });
@@ -178,7 +198,9 @@ impl Client {
             )
             .await
             .unwrap_or_else(|e| {
-                found.notes.push(format!("Device statuses could not be read: {e}"));
+                found
+                    .notes
+                    .push(format!("Device statuses could not be read: {e}"));
                 Vec::new()
             });
         let status_of = |serial: &str| -> Option<String> {
@@ -194,15 +216,23 @@ impl Client {
             progress(i, networks.len(), &network.name);
 
             match self.devices(&network.id).await {
-                Ok(devices) => found.devices.extend(devices_of(network, &devices, status_of)),
-                Err(e) => found.notes.push(format!("{}: devices could not be read: {e}", network.name)),
-            }
-
-            match self.get::<Value>(&format!("/networks/{}/topology/linkLayer", network.id), &[]).await {
-                Ok(topology) => found.links.extend(links_of(&topology)),
+                Ok(devices) => found
+                    .devices
+                    .extend(devices_of(network, &devices, status_of)),
                 Err(e) => found
                     .notes
-                    .push(format!("{}: the topology could not be read, so its links are not drawn: {e}", network.name)),
+                    .push(format!("{}: devices could not be read: {e}", network.name)),
+            }
+
+            match self
+                .get::<Value>(&format!("/networks/{}/topology/linkLayer", network.id), &[])
+                .await
+            {
+                Ok(topology) => found.links.extend(links_of(&topology)),
+                Err(e) => found.notes.push(format!(
+                    "{}: the topology could not be read, so its links are not drawn: {e}",
+                    network.name
+                )),
             }
         }
 
@@ -234,7 +264,9 @@ mod tests {
             {"serial": "Q3", "model": "MX68"}
         ]))
         .expect("devices");
-        let found = devices_of(&network(), &devices, |s| (s == "Q1").then(|| "online".to_string()));
+        let found = devices_of(&network(), &devices, |s| {
+            (s == "Q1").then(|| "online".to_string())
+        });
 
         assert_eq!(found[0].name, "Closet A");
         assert_eq!(found[0].kind, "switch");

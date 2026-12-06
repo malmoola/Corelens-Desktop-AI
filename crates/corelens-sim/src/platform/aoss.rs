@@ -41,7 +41,10 @@ pub(super) fn prompt(host: &str, mode: &Mode) -> String {
 
 /// The word it could not read, named as the CLI names it.
 pub(super) fn unknown(command: &str) -> String {
-    format!("Invalid input: {}\n", command.split_whitespace().last().unwrap_or(command))
+    format!(
+        "Invalid input: {}\n",
+        command.split_whitespace().last().unwrap_or(command)
+    )
 }
 
 /// `no page`, `page` and the terminal's length and width, answered with
@@ -49,7 +52,10 @@ pub(super) fn unknown(command: &str) -> String {
 /// paging stays as it was. `c` is lowercase and trimmed.
 pub(super) fn is_session_command(c: &str) -> bool {
     let number = |rest: &str| rest.parse::<usize>().is_ok_and(|n| n > 0);
-    c == "page" || c == "no page" || c.strip_prefix("terminal width ").is_some_and(number) || c.strip_prefix("terminal length ").is_some_and(number)
+    c == "page"
+        || c == "no page"
+        || c.strip_prefix("terminal width ").is_some_and(number)
+        || c.strip_prefix("terminal length ").is_some_and(number)
 }
 
 pub(super) fn sets_paging(words: &[&str], length: usize) -> Option<Option<usize>> {
@@ -74,8 +80,17 @@ mod tests {
         assert_eq!(prompt("SW", &Mode::Privileged), "SW# ");
         assert_eq!(prompt("SW", &Mode::Exec), "SW> ");
         assert_eq!(sets_paging(&["no", "page"], 24), Some(None));
-        assert_eq!(sets_paging(&["terminal", "length", "40"], 24), Some(Some(40)));
-        assert_eq!(sets_paging(&["terminal", "length", "0"], 24), None, "a length of 0 is not one the switch takes");
-        assert!(!is_session_command("terminal length 0") && is_session_command("terminal width 511"));
+        assert_eq!(
+            sets_paging(&["terminal", "length", "40"], 24),
+            Some(Some(40))
+        );
+        assert_eq!(
+            sets_paging(&["terminal", "length", "0"], 24),
+            None,
+            "a length of 0 is not one the switch takes"
+        );
+        assert!(
+            !is_session_command("terminal length 0") && is_session_command("terminal width 511")
+        );
     }
 }

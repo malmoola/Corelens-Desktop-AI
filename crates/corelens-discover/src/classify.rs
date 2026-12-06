@@ -23,7 +23,12 @@ use crate::types::DeviceClass;
 fn catalyst_9000_model(s: &str) -> bool {
     s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
         let b = w.as_bytes();
-        b.len() >= 5 && b[0] == b'C' && b[1] == b'9' && (b'2'..=b'6').contains(&b[2]) && b[3].is_ascii_digit() && b[4].is_ascii_digit()
+        b.len() >= 5
+            && b[0] == b'C'
+            && b[1] == b'9'
+            && (b'2'..=b'6').contains(&b[2])
+            && b[3].is_ascii_digit()
+            && b[4].is_ascii_digit()
     })
 }
 
@@ -32,7 +37,11 @@ fn catalyst_9000_model(s: &str) -> bool {
 /// `capabilities` are the raw words: CDP's "Router Switch IGMP", or LLDP's
 /// "Bridge Router" / "W" / "Station Only" depending on how the platform
 /// renders them.
-pub fn classify(platform: Option<&str>, capabilities: &[String], version: Option<&str>) -> DeviceClass {
+pub fn classify(
+    platform: Option<&str>,
+    capabilities: &[String],
+    version: Option<&str>,
+) -> DeviceClass {
     let platform_up = platform.unwrap_or("").to_ascii_uppercase();
     let version_up = version.unwrap_or("").to_ascii_uppercase();
 
@@ -63,7 +72,10 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
 
     // Wireless controllers, before the AIR- access point rule below.
     // Aruba's controllers by their model numbers.
-    const WLC: [&str; 10] = ["AIR-CT", "C9800", "AIRCT", "WLC", "VWLC", "WISM", "ARUBA70", "ARUBA72", "ARUBA90", "ARUBA92"];
+    const WLC: [&str; 10] = [
+        "AIR-CT", "C9800", "AIRCT", "WLC", "VWLC", "WISM", "ARUBA70", "ARUBA72", "ARUBA90",
+        "ARUBA92",
+    ];
     if WLC.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::WirelessController);
     }
@@ -73,8 +85,17 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // "Capabilities: Switch Host", so without the model rule it classifies as a
     // switch and the crawler tries to log into an access point.
     const AP: [&str; 11] = [
-        "AIR-", "AIR ", "C9105", "C9115", "C9120", "C9130",
-        "FORTIAP", "UAP-", "MERAKI MR", "IAP-", "AP-U",
+        "AIR-",
+        "AIR ",
+        "C9105",
+        "C9115",
+        "C9120",
+        "C9130",
+        "FORTIAP",
+        "UAP-",
+        "MERAKI MR",
+        "IAP-",
+        "AP-U",
     ];
     if AP.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::AccessPoint);
@@ -83,13 +104,28 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // Firewalls. FPR is Firepower; ASA covers the 5500 series.
     // Juniper's SRX; A Check Point gateway names itself by
     // its appliance number and the word.
-    const FW: [&str; 10] = ["ASA", "FPR", "FIREPOWER", "PALO ALTO", "PA-", "FORTIGATE", "SONICWALL", "SRX", "CHECK POINT", "CHECKPOINT"];
+    const FW: [&str; 10] = [
+        "ASA",
+        "FPR",
+        "FIREPOWER",
+        "PALO ALTO",
+        "PA-",
+        "FORTIGATE",
+        "SONICWALL",
+        "SRX",
+        "CHECK POINT",
+        "CHECKPOINT",
+    ];
     if FW.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::Firewall);
     }
     // A UniFi OS gateway — a UDM-SE describes itself as
     // Debian on Ubiquiti's `ui-alpine` kernel; the models say it too.
-    if s.contains("UI-ALPINE") || ["UDM-", "UDM PRO", "UXG-", "UDR"].iter().any(|p| s.starts_with(p) || s.contains(&format!(" {p}"))) {
+    if s.contains("UI-ALPINE")
+        || ["UDM-", "UDM PRO", "UXG-", "UDR"]
+            .iter()
+            .any(|p| s.starts_with(p) || s.contains(&format!(" {p}")))
+    {
         return Some(DeviceClass::Firewall);
     }
 
@@ -97,7 +133,9 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // whole name, `SEP` and twelve hex digits. Anywhere in a string
     // it was a kernel built in September ("SMP Wed Sep 30").
     const PHONE: [&str; 4] = ["IP PHONE", "CP-", "TELEPRESENCE", "DX80"];
-    let sep_name = s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() == 15 && w.starts_with("SEP") && w[3..].chars().all(|c| c.is_ascii_hexdigit()));
+    let sep_name = s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+        w.len() == 15 && w.starts_with("SEP") && w[3..].chars().all(|c| c.is_ascii_hexdigit())
+    });
     if sep_name || PHONE.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::Phone);
     }
@@ -115,7 +153,9 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
 
     // Routers. ISR/ASR/CSR are router families; "CISCO29" style covers the
     // older bare-numeric platform strings.
-    const ROUTER: [&str; 8] = ["ISR", "ASR", "CSR", "C8000", "C8200", "C8300", "CISCO19", "CISCO29"];
+    const ROUTER: [&str; 8] = [
+        "ISR", "ASR", "CSR", "C8000", "C8200", "C8300", "CISCO19", "CISCO29",
+    ];
     if ROUTER.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::Router);
     }
@@ -124,18 +164,41 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     const SWITCH: [&str; 30] = [
         // And the Catalyst 9600 core (`C9606R`, `C9600X-…`,
         // `C9600-LC-…`), which drew as Unknown on a real estate.
-        "WS-C", "C9200", "C9300", "C9400", "C9500", "C9600", "C9606", "N9K", "N5K", "N7K",
+        "WS-C",
+        "C9200",
+        "C9300",
+        "C9400",
+        "C9500",
+        "C9600",
+        "C9606",
+        "N9K",
+        "N5K",
+        "N7K",
         // Seen on a real network: Fortinet and Ubiquiti switches, which
         // advertise a bare Bridge capability and would otherwise be Unknown.
-        "FORTISWITCH", "UBNT-US", "USW-",
+        "FORTISWITCH",
+        "UBNT-US",
+        "USW-",
         // Older Catalyst families, which name themselves by number rather than
         // with a WS- prefix in a version banner. A real C2960CX classified as
         // Unknown without these.
-        "C2960", "C3560", "C3650", "C3750", "C3850", "C1000", "CBS350",
+        "C2960",
+        "C3560",
+        "C3650",
+        "C3750",
+        "C3850",
+        "C1000",
+        "CBS350",
         // Juniper's switches, by their model prefixes.
-        "EX2300", "EX3400", "EX4", "EX9", "QFX",
+        "EX2300",
+        "EX3400",
+        "EX4",
+        "EX9",
+        "QFX",
         // Arista's, and its virtual one.
-        "DCS-", "CCS-", "VEOS",
+        "DCS-",
+        "CCS-",
+        "VEOS",
         // An Aruba CX product name ends in HPE's abbreviation —
         // "JL727A 6200F 48G CL4 4SFP+370W Swch", from a real 6200F.
         " SWCH",
@@ -158,8 +221,7 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // would otherwise fill the diagram with switches: `R740` is a server.
     const DELL: [&str; 10] = [
         // Data centre: S-series leaves, Z-series spines, the MX blade fabric.
-        "S4048", "S4128", "S4148", "S5212", "S5248", "S5232", "Z9100", "Z9432",
-        "MX9116", "MX5108",
+        "S4048", "S4128", "S4148", "S5212", "S5248", "S5232", "Z9100", "Z9432", "MX9116", "MX5108",
     ];
     if DELL.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::Switch);
@@ -186,7 +248,9 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // FortiAP saying "Switch" is an access point, and stays one.
     //
     // A whole word, so "switchboard" is not a switch.
-    if s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "SWITCH") {
+    if s.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "SWITCH")
+    {
         return Some(DeviceClass::Switch);
     }
 
@@ -258,31 +322,88 @@ pub fn class_from_vendor(vendor: &str) -> Option<DeviceClass> {
     let has = |needles: &[&str]| needles.iter().any(|n| v.contains(n));
 
     // Hypervisors: the card belongs to a virtual machine.
-    if has(&["VMWARE", "PROXMOX", "XENSOURCE", "QEMU", "PARALLELS", "NUTANIX", "ORACLE VIRTUALBOX", "VIRTUALBOX"]) {
+    if has(&[
+        "VMWARE",
+        "PROXMOX",
+        "XENSOURCE",
+        "QEMU",
+        "PARALLELS",
+        "NUTANIX",
+        "ORACLE VIRTUALBOX",
+        "VIRTUALBOX",
+    ]) {
         return Some(DeviceClass::Server);
     }
     // Cameras. Each of these makes cameras and essentially nothing else that
     // turns up on an access port.
-    if has(&["AXIS COMMUNICATION", "HIKVISION", "DAHUA", "VIVOTEK", "MOBOTIX", "ARLO", "WYZE"]) {
+    if has(&[
+        "AXIS COMMUNICATION",
+        "HIKVISION",
+        "DAHUA",
+        "VIVOTEK",
+        "MOBOTIX",
+        "ARLO",
+        "WYZE",
+    ]) {
         return Some(DeviceClass::Camera);
     }
     // Printers. Note the absence of Hewlett Packard, Canon and Epson, which
     // all make other things that appear on networks.
-    if has(&["LEXMARK", "KYOCERA", "ZEBRA TECHNOLOGIES", "BROTHER INDUSTRIES", "RICOH", "SATO CORPORATION"]) {
+    if has(&[
+        "LEXMARK",
+        "KYOCERA",
+        "ZEBRA TECHNOLOGIES",
+        "BROTHER INDUSTRIES",
+        "RICOH",
+        "SATO CORPORATION",
+    ]) {
         return Some(DeviceClass::Printer);
     }
     // Desk phones.
-    if has(&["POLYCOM", "YEALINK", "GRANDSTREAM", "SNOM", "AVAYA", "MITEL"]) {
+    if has(&[
+        "POLYCOM",
+        "YEALINK",
+        "GRANDSTREAM",
+        "SNOM",
+        "AVAYA",
+        "MITEL",
+    ]) {
         return Some(DeviceClass::Phone);
     }
     // Personal computers, phones, consoles and the vast middle of the internet
     // of things. None of these makes infrastructure.
     if has(&[
-        "APPLE", "SAMSUNG", "GOOGLE", "AMAZON", "MICROSOFT", "SONY", "LG ELECTRONICS",
-        "NINTENDO", "ROKU", "SONOS", "RING", "NEST LABS", "ESPRESSIF", "RASPBERRY PI",
-        "TUYA", "SHENZHEN BILIAN", "AZUREWAVE", "LITEON", "LITE-ON", "MURATA",
-        "TEXAS INSTRUMENTS", "GIGA-BYTE", "ASUSTEK", "MSI", "HUAWEI DEVICE",
-        "XIAOMI", "ONEPLUS", "MOTOROLA MOBILITY", "FITBIT", "GARMIN", "BOSE",
+        "APPLE",
+        "SAMSUNG",
+        "GOOGLE",
+        "AMAZON",
+        "MICROSOFT",
+        "SONY",
+        "LG ELECTRONICS",
+        "NINTENDO",
+        "ROKU",
+        "SONOS",
+        "RING",
+        "NEST LABS",
+        "ESPRESSIF",
+        "RASPBERRY PI",
+        "TUYA",
+        "SHENZHEN BILIAN",
+        "AZUREWAVE",
+        "LITEON",
+        "LITE-ON",
+        "MURATA",
+        "TEXAS INSTRUMENTS",
+        "GIGA-BYTE",
+        "ASUSTEK",
+        "MSI",
+        "HUAWEI DEVICE",
+        "XIAOMI",
+        "ONEPLUS",
+        "MOTOROLA MOBILITY",
+        "FITBIT",
+        "GARMIN",
+        "BOSE",
     ]) {
         return Some(DeviceClass::Endpoint);
     }
@@ -302,25 +423,48 @@ mod tests {
         for s in ["N12\u{800}", "N\u{800}123", "N123\u{e9}", "N\u{1F600}"] {
             assert_eq!(super::from_platform(s), None, "{s:?}");
         }
-        assert_eq!(super::from_platform("N1524P"), Some(super::DeviceClass::Switch));
-        assert_eq!(super::from_platform("N1"), None, "a short name is not the series");
+        assert_eq!(
+            super::from_platform("N1524P"),
+            Some(super::DeviceClass::Switch)
+        );
+        assert_eq!(
+            super::from_platform("N1"),
+            None,
+            "a short name is not the series"
+        );
     }
 
     /// The last-resort classifier, and the makers it must refuse.
     #[test]
     fn a_hypervisor_oui_is_a_server() {
-        for v in ["VMware, Inc.", "Proxmox Server Solutions GmbH", "XenSource, Inc."] {
+        for v in [
+            "VMware, Inc.",
+            "Proxmox Server Solutions GmbH",
+            "XenSource, Inc.",
+        ] {
             assert_eq!(class_from_vendor(v), Some(DeviceClass::Server), "{v}");
         }
     }
 
     #[test]
     fn makers_of_one_kind_of_thing_name_that_kind() {
-        assert_eq!(class_from_vendor("AXIS COMMUNICATIONS AB"), Some(DeviceClass::Camera));
-        assert_eq!(class_from_vendor("Lexmark International"), Some(DeviceClass::Printer));
+        assert_eq!(
+            class_from_vendor("AXIS COMMUNICATIONS AB"),
+            Some(DeviceClass::Camera)
+        );
+        assert_eq!(
+            class_from_vendor("Lexmark International"),
+            Some(DeviceClass::Printer)
+        );
         assert_eq!(class_from_vendor("Polycom"), Some(DeviceClass::Phone));
-        assert_eq!(class_from_vendor("Apple, Inc."), Some(DeviceClass::Endpoint));
-        assert_eq!(class_from_vendor("Raspberry Pi Foundation"), Some(DeviceClass::Endpoint));
+        assert_eq!(
+            class_from_vendor("Apple, Inc."),
+            Some(DeviceClass::Endpoint)
+        );
+        assert_eq!(
+            class_from_vendor("Raspberry Pi Foundation"),
+            Some(DeviceClass::Endpoint)
+        );
     }
 
     /// The point of the whole exercise: a maker that builds more than one kind
@@ -329,9 +473,17 @@ mod tests {
     #[test]
     fn a_maker_of_several_kinds_of_thing_says_nothing() {
         for v in [
-            "Hewlett Packard", "Hewlett Packard Enterprise", "Cisco Systems, Inc",
-            "Canon Inc.", "Seiko Epson Corporation", "Ubiquiti Inc", "Netgear",
-            "Fortinet, Inc.", "Juniper Networks", "Dell Inc.", "Intel Corporate",
+            "Hewlett Packard",
+            "Hewlett Packard Enterprise",
+            "Cisco Systems, Inc",
+            "Canon Inc.",
+            "Seiko Epson Corporation",
+            "Ubiquiti Inc",
+            "Netgear",
+            "Fortinet, Inc.",
+            "Juniper Networks",
+            "Dell Inc.",
+            "Intel Corporate",
         ] {
             assert_eq!(class_from_vendor(v), None, "{v} must stay unknown");
         }
@@ -346,7 +498,10 @@ mod tests {
 
     #[test]
     fn matching_ignores_case_and_punctuation_around_the_name() {
-        assert_eq!(class_from_vendor("apple, inc."), Some(DeviceClass::Endpoint));
+        assert_eq!(
+            class_from_vendor("apple, inc."),
+            Some(DeviceClass::Endpoint)
+        );
         assert_eq!(class_from_vendor("VMWARE, INC."), Some(DeviceClass::Server));
     }
 
@@ -381,7 +536,11 @@ mod tests {
     #[test]
     fn an_isr_is_a_router() {
         assert_eq!(
-            classify(Some("ISR4331/K9"), &caps("Router Source-Route-Bridge"), None),
+            classify(
+                Some("ISR4331/K9"),
+                &caps("Router Source-Route-Bridge"),
+                None
+            ),
             DeviceClass::Router
         );
     }
@@ -395,7 +554,11 @@ mod tests {
             DeviceClass::AccessPoint
         );
         assert_eq!(
-            classify(Some("AIR-AP3802I-B-K9"), &caps("Trans-Bridge Source-Route-Bridge"), None),
+            classify(
+                Some("AIR-AP3802I-B-K9"),
+                &caps("Trans-Bridge Source-Route-Bridge"),
+                None
+            ),
             DeviceClass::AccessPoint
         );
     }
@@ -409,14 +572,23 @@ mod tests {
             classify(Some("FortiAP-U431F"), &caps("Switch Host"), None),
             DeviceClass::AccessPoint
         );
-        assert_eq!(classify(Some("UAP-AC-PRO"), &caps("Bridge"), None), DeviceClass::AccessPoint);
+        assert_eq!(
+            classify(Some("UAP-AC-PRO"), &caps("Bridge"), None),
+            DeviceClass::AccessPoint
+        );
     }
 
     #[test]
     fn non_cisco_switches_are_recognised_by_model() {
         // A Ubiquiti switch seen over LLDP advertises only "B".
-        assert_eq!(classify(Some("UBNT-USL8L"), &caps("B"), None), DeviceClass::Switch);
-        assert_eq!(classify(Some("FortiSwitch-124F"), &caps(""), None), DeviceClass::Switch);
+        assert_eq!(
+            classify(Some("UBNT-USL8L"), &caps("B"), None),
+            DeviceClass::Switch
+        );
+        assert_eq!(
+            classify(Some("FortiSwitch-124F"), &caps(""), None),
+            DeviceClass::Switch
+        );
     }
 
     #[test]
@@ -439,21 +611,36 @@ mod tests {
             DeviceClass::Phone
         );
         // LLDP-MED from a third-party handset: no useful platform string.
-        assert_eq!(classify(None, &caps("Telephone Bridge"), None), DeviceClass::Phone);
+        assert_eq!(
+            classify(None, &caps("Telephone Bridge"), None),
+            DeviceClass::Phone
+        );
     }
 
     #[test]
     fn firewalls_are_recognised_across_vendors() {
-        assert_eq!(classify(Some("ASA5525"), &caps(""), None), DeviceClass::Firewall);
-        assert_eq!(classify(Some("FPR-2110"), &caps(""), None), DeviceClass::Firewall);
-        assert_eq!(classify(Some("PA-3220"), &caps("Router"), None), DeviceClass::Firewall);
+        assert_eq!(
+            classify(Some("ASA5525"), &caps(""), None),
+            DeviceClass::Firewall
+        );
+        assert_eq!(
+            classify(Some("FPR-2110"), &caps(""), None),
+            DeviceClass::Firewall
+        );
+        assert_eq!(
+            classify(Some("PA-3220"), &caps("Router"), None),
+            DeviceClass::Firewall
+        );
     }
 
     #[test]
     fn a_device_that_bridges_and_routes_is_a_switch() {
         // Every layer-3 switch advertises both. Calling them routers turns a
         // rack of leaves into a rack of routers on the diagram.
-        assert_eq!(classify(None, &caps("Bridge Router"), None), DeviceClass::Switch);
+        assert_eq!(
+            classify(None, &caps("Bridge Router"), None),
+            DeviceClass::Switch
+        );
         assert_eq!(classify(None, &caps("B R"), None), DeviceClass::Switch);
         // Routing without bridging is a router.
         assert_eq!(classify(None, &caps("Router"), None), DeviceClass::Router);
@@ -474,7 +661,10 @@ mod tests {
 
     #[test]
     fn a_workstation_is_an_endpoint() {
-        assert_eq!(classify(None, &caps("Station Only"), None), DeviceClass::Endpoint);
+        assert_eq!(
+            classify(None, &caps("Station Only"), None),
+            DeviceClass::Endpoint
+        );
         assert_eq!(classify(None, &caps("Host"), None), DeviceClass::Endpoint);
     }
 
@@ -482,7 +672,11 @@ mod tests {
     fn the_version_string_is_a_last_resort() {
         // Some platforms advertise no model at all.
         assert_eq!(
-            classify(None, &[], Some("Cisco Nexus Operating System (NX-OS) Software")),
+            classify(
+                None,
+                &[],
+                Some("Cisco Nexus Operating System (NX-OS) Software")
+            ),
             DeviceClass::Switch
         );
     }
@@ -491,7 +685,10 @@ mod tests {
     fn nothing_useful_yields_unknown_rather_than_a_guess() {
         // A wrong class is worse than an honest one: it makes a filter lie.
         assert_eq!(classify(None, &[], None), DeviceClass::Unknown);
-        assert_eq!(classify(Some(""), &caps("IGMP"), None), DeviceClass::Unknown);
+        assert_eq!(
+            classify(Some(""), &caps("IGMP"), None),
+            DeviceClass::Unknown
+        );
     }
     /// A real 2930M reported
     /// `Aruba JL322A 2930M-48G-PoE+ Switch` and was drawn as a generic
@@ -502,22 +699,52 @@ mod tests {
     /// neighbour of the same model was not followed.
     #[test]
     fn a_catalyst_9400_chassis_is_a_switch() {
-        for model in ["C9410R", "C9404R", "C9407R", "cisco C9410R (X86) processor", "C9300X-48HX", "C9200L-24P-4G"] {
-            assert_eq!(classify(Some(model), &[], None), DeviceClass::Switch, "{model}");
+        for model in [
+            "C9410R",
+            "C9404R",
+            "C9407R",
+            "cisco C9410R (X86) processor",
+            "C9300X-48HX",
+            "C9200L-24P-4G",
+        ] {
+            assert_eq!(
+                classify(Some(model), &[], None),
+                DeviceClass::Switch,
+                "{model}"
+            );
         }
         // The controller and the access points share the prefix and keep
         // their own kinds.
-        assert_eq!(classify(Some("C9800-40-K9"), &[], None), DeviceClass::WirelessController);
-        assert_eq!(classify(Some("C9120AXI-B"), &[], None), DeviceClass::AccessPoint);
+        assert_eq!(
+            classify(Some("C9800-40-K9"), &[], None),
+            DeviceClass::WirelessController
+        );
+        assert_eq!(
+            classify(Some("C9120AXI-B"), &[], None),
+            DeviceClass::AccessPoint
+        );
     }
 
     #[test]
     fn a_catalyst_9600_is_a_switch() {
-        for model in ["C9606R", "C9600X-LC-32CD", "C9600-LC-48YL", "cisco C9606R (X86) processor"] {
-            assert_eq!(classify(Some(model), &[], None), DeviceClass::Switch, "{model}");
+        for model in [
+            "C9606R",
+            "C9600X-LC-32CD",
+            "C9600-LC-48YL",
+            "cisco C9606R (X86) processor",
+        ] {
+            assert_eq!(
+                classify(Some(model), &[], None),
+                DeviceClass::Switch,
+                "{model}"
+            );
         }
         // The rest of the 9000 range still classifies, and a 9800 is still a controller.
-        for (model, class) in [("C9300X-12Y", DeviceClass::Switch), ("C9500-48Y4C", DeviceClass::Switch), ("C9800-CL", DeviceClass::WirelessController)] {
+        for (model, class) in [
+            ("C9300X-12Y", DeviceClass::Switch),
+            ("C9500-48Y4C", DeviceClass::Switch),
+            ("C9800-CL", DeviceClass::WirelessController),
+        ] {
             assert_eq!(classify(Some(model), &[], None), class, "{model}");
         }
     }
@@ -529,7 +756,11 @@ mod tests {
             "Aruba JL693A 2930F-24G-PoE+ Switch",
             "HP 5406Rzl2 Switch",
         ] {
-            assert_eq!(classify(Some(model), &[], None), DeviceClass::Switch, "{model}");
+            assert_eq!(
+                classify(Some(model), &[], None),
+                DeviceClass::Switch,
+                "{model}"
+            );
         }
     }
 
@@ -538,8 +769,18 @@ mod tests {
     /// the description alone was Unknown.
     #[test]
     fn an_aruba_cx_described_as_hpe_anw_is_a_switch() {
-        assert_eq!(classify(None, &[], Some("HPE ANW JL727A  ML.10.18.1002")), DeviceClass::Switch);
-        assert_eq!(classify(None, &caps("Bridge Router"), Some("HPE ANW JL727A  ML.10.18.1002")), DeviceClass::Switch);
+        assert_eq!(
+            classify(None, &[], Some("HPE ANW JL727A  ML.10.18.1002")),
+            DeviceClass::Switch
+        );
+        assert_eq!(
+            classify(
+                None,
+                &caps("Bridge Router"),
+                Some("HPE ANW JL727A  ML.10.18.1002")
+            ),
+            DeviceClass::Switch
+        );
     }
 
     /// A UDM-SE, as an SN2010 heard it over LLDP. Its
@@ -547,12 +788,28 @@ mod tests {
     #[test]
     fn a_build_date_in_september_is_not_a_phone_and_a_unifi_gateway_is_a_firewall() {
         let udm = "Debian GNU/Linux 13 (trixie) Linux 4.19.152-ui-alpine #4.19.152 SMP Wed Sep 30 07:53:38 CST 2026 aarch64";
-        assert_eq!(classify(None, &caps("Bridge Router"), Some(udm)), DeviceClass::Firewall);
+        assert_eq!(
+            classify(None, &caps("Bridge Router"), Some(udm)),
+            DeviceClass::Firewall
+        );
         // The collector hands the description over as the platform.
-        assert_eq!(classify(Some(udm), &caps("Bridge Router"), None), DeviceClass::Firewall);
-        assert_eq!(classify(None, &caps("Bridge"), Some("Linux 6.1 SMP Tue Sep 12 2026")), DeviceClass::Switch);
-        assert_eq!(classify(Some("SEP00112233AABB"), &[], None), DeviceClass::Phone, "a Cisco phone's own name still is");
-        assert_eq!(classify(Some("Cisco IP Phone 8851"), &[], None), DeviceClass::Phone);
+        assert_eq!(
+            classify(Some(udm), &caps("Bridge Router"), None),
+            DeviceClass::Firewall
+        );
+        assert_eq!(
+            classify(None, &caps("Bridge"), Some("Linux 6.1 SMP Tue Sep 12 2026")),
+            DeviceClass::Switch
+        );
+        assert_eq!(
+            classify(Some("SEP00112233AABB"), &[], None),
+            DeviceClass::Phone,
+            "a Cisco phone's own name still is"
+        );
+        assert_eq!(
+            classify(Some("Cisco IP Phone 8851"), &[], None),
+            DeviceClass::Phone
+        );
     }
 
     #[test]
@@ -560,11 +817,23 @@ mod tests {
         // A FortiAP advertises "Switch" among its capabilities, and plenty of
         // gear has the word in a description. The specific rules run first and
         // must keep winning.
-        assert_eq!(classify(Some("FortiAP-231F Switch"), &[], None), DeviceClass::AccessPoint);
-        assert_eq!(classify(Some("AIR-CT5520 switch"), &[], None), DeviceClass::WirelessController);
-        assert_eq!(classify(Some("PA-440 switch"), &[], None), DeviceClass::Firewall);
+        assert_eq!(
+            classify(Some("FortiAP-231F Switch"), &[], None),
+            DeviceClass::AccessPoint
+        );
+        assert_eq!(
+            classify(Some("AIR-CT5520 switch"), &[], None),
+            DeviceClass::WirelessController
+        );
+        assert_eq!(
+            classify(Some("PA-440 switch"), &[], None),
+            DeviceClass::Firewall
+        );
         // And a word on its own is not a model.
-        assert_eq!(classify(Some("switchboard"), &[], None), DeviceClass::Unknown);
+        assert_eq!(
+            classify(Some("switchboard"), &[], None),
+            DeviceClass::Unknown
+        );
     }
     /// Dell's campus and data-centre lines, which named themselves by
     /// model and matched nothing: an S5248F-ON is a leaf switch and a Z9432F
@@ -573,14 +842,27 @@ mod tests {
     fn dell_switches_are_switches_campus_and_data_centre_alike() {
         for model in [
             // Data centre: S-series leaves, Z-series spines, MX blade fabric.
-            "S4048-ON", "S4148F-ON", "S5248F-ON", "S5232F-ON", "Z9100-ON", "Z9432F-ON",
-            "MX9116n Fabric Switching Engine", "MX5108n Ethernet Switch",
+            "S4048-ON",
+            "S4148F-ON",
+            "S5248F-ON",
+            "S5232F-ON",
+            "Z9100-ON",
+            "Z9432F-ON",
+            "MX9116n Fabric Switching Engine",
+            "MX5108n Ethernet Switch",
             // Campus: N-series and the PowerConnect it replaced.
-            "N3048EP-ON", "N2048", "N1148T-ON", "PowerConnect 5548",
+            "N3048EP-ON",
+            "N2048",
+            "N1148T-ON",
+            "PowerConnect 5548",
             // Force10, which is where the S-series came from.
             "Force10 S4810",
         ] {
-            assert_eq!(classify(Some(model), &[], None), DeviceClass::Switch, "{model}");
+            assert_eq!(
+                classify(Some(model), &[], None),
+                DeviceClass::Switch,
+                "{model}"
+            );
         }
     }
 
@@ -588,7 +870,10 @@ mod tests {
     fn a_dell_server_is_not_a_dell_switch() {
         // The same estate is full of PowerEdge, and "R740" must not become a
         // switch because it starts with a letter and a number.
-        assert_ne!(classify(Some("PowerEdge R740"), &[], None), DeviceClass::Switch);
+        assert_ne!(
+            classify(Some("PowerEdge R740"), &[], None),
+            DeviceClass::Switch
+        );
         assert_ne!(classify(Some("iDRAC9"), &[], None), DeviceClass::Switch);
     }
 }

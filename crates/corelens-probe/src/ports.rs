@@ -69,17 +69,66 @@ pub struct OpenPort {
 /// beyond the common eighteen — the IANA registry's names, not anything
 /// observed on any network. What normally listens there, never what does.
 pub const KNOWN_SERVICES: &[(u16, &str)] = &[
-    (20, "FTP-data"), (25, "SMTP"), (49, "TACACS+"), (67, "DHCP"), (69, "TFTP"), (88, "Kerberos"),
-    (110, "POP3"), (111, "rpcbind"), (123, "NTP"), (143, "IMAP"), (161, "SNMP"), (162, "SNMP-trap"),
-    (179, "BGP"), (389, "LDAP"), (427, "SLP"), (465, "SMTPS"), (500, "IKE"), (514, "syslog"),
-    (520, "RIP"), (546, "DHCPv6"), (587, "Submission"), (631, "IPP"), (636, "LDAPS"), (830, "NETCONF"),
-    (873, "rsync"), (902, "VMware"), (993, "IMAPS"), (995, "POP3S"), (1080, "SOCKS"), (1194, "OpenVPN"),
-    (1433, "MSSQL"), (1521, "Oracle"), (1723, "PPTP"), (1812, "RADIUS"), (1813, "RADIUS-acct"), (1883, "MQTT"),
-    (2049, "NFS"), (2181, "ZooKeeper"), (2375, "Docker"), (2379, "etcd"), (3128, "Squid"), (5000, "HTTP-5000"),
-    (5060, "SIP"), (5061, "SIPS"), (5222, "XMPP"), (5601, "Kibana"), (5672, "AMQP"), (5985, "WinRM"),
-    (5986, "WinRM-HTTPS"), (6379, "Redis"), (6443, "Kubernetes"), (8000, "HTTP-8000"), (8081, "HTTP-8081"),
-    (8291, "Winbox"), (8728, "RouterOS-API"), (8883, "MQTTS"), (9090, "Prometheus"), (9200, "Elasticsearch"),
-    (10000, "Webmin"), (27017, "MongoDB"),
+    (20, "FTP-data"),
+    (25, "SMTP"),
+    (49, "TACACS+"),
+    (67, "DHCP"),
+    (69, "TFTP"),
+    (88, "Kerberos"),
+    (110, "POP3"),
+    (111, "rpcbind"),
+    (123, "NTP"),
+    (143, "IMAP"),
+    (161, "SNMP"),
+    (162, "SNMP-trap"),
+    (179, "BGP"),
+    (389, "LDAP"),
+    (427, "SLP"),
+    (465, "SMTPS"),
+    (500, "IKE"),
+    (514, "syslog"),
+    (520, "RIP"),
+    (546, "DHCPv6"),
+    (587, "Submission"),
+    (631, "IPP"),
+    (636, "LDAPS"),
+    (830, "NETCONF"),
+    (873, "rsync"),
+    (902, "VMware"),
+    (993, "IMAPS"),
+    (995, "POP3S"),
+    (1080, "SOCKS"),
+    (1194, "OpenVPN"),
+    (1433, "MSSQL"),
+    (1521, "Oracle"),
+    (1723, "PPTP"),
+    (1812, "RADIUS"),
+    (1813, "RADIUS-acct"),
+    (1883, "MQTT"),
+    (2049, "NFS"),
+    (2181, "ZooKeeper"),
+    (2375, "Docker"),
+    (2379, "etcd"),
+    (3128, "Squid"),
+    (5000, "HTTP-5000"),
+    (5060, "SIP"),
+    (5061, "SIPS"),
+    (5222, "XMPP"),
+    (5601, "Kibana"),
+    (5672, "AMQP"),
+    (5985, "WinRM"),
+    (5986, "WinRM-HTTPS"),
+    (6379, "Redis"),
+    (6443, "Kubernetes"),
+    (8000, "HTTP-8000"),
+    (8081, "HTTP-8081"),
+    (8291, "Winbox"),
+    (8728, "RouterOS-API"),
+    (8883, "MQTTS"),
+    (9090, "Prometheus"),
+    (9200, "Elasticsearch"),
+    (10000, "Webmin"),
+    (27017, "MongoDB"),
 ];
 
 /// The registered name for a port number, where this knows one.
@@ -97,7 +146,10 @@ pub fn ports_to_scan(chosen: &[u16]) -> Vec<(u16, &'static str)> {
     if chosen.is_empty() {
         return COMMON_PORTS.to_vec();
     }
-    chosen.iter().map(|p| (*p, service_for(*p).unwrap_or(""))).collect()
+    chosen
+        .iter()
+        .map(|p| (*p, service_for(*p).unwrap_or("")))
+        .collect()
 }
 
 /// Tries every port at once and reports those that answered, in order.
@@ -140,7 +192,10 @@ pub async fn scan(
 /// nothing for the far end to log beyond a connection that opened and closed.
 pub async fn is_open(ip: Ipv4Addr, port: u16, timeout_ms: u64) -> bool {
     let addr = SocketAddr::from((ip, port));
-    matches!(timeout(Duration::from_millis(timeout_ms), TcpStream::connect(addr)).await, Ok(Ok(_)))
+    matches!(
+        timeout(Duration::from_millis(timeout_ms), TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
 }
 
 #[cfg(test)]
@@ -153,7 +208,10 @@ mod tests {
         let mut sorted = numbers.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(numbers, sorted, "COMMON_PORTS must be sorted with no duplicates");
+        assert_eq!(
+            numbers, sorted,
+            "COMMON_PORTS must be sorted with no duplicates"
+        );
     }
 
     #[test]
@@ -169,7 +227,9 @@ mod tests {
     /// would make this test fail on a machine that happens to be using it.
     #[tokio::test]
     async fn finds_a_real_listener_and_not_a_closed_port() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let open_port = listener.local_addr().expect("addr").port();
         // Bound and never listening: the port stays this test's while it
         // runs, so no other program can be handed it, and a connection to
@@ -178,8 +238,14 @@ mod tests {
         held.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
         let closed = held.local_addr().expect("addr").port();
         let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
-        assert!(is_open(ip, open_port, 1_000).await, "a bound port must be found");
-        assert!(!is_open(ip, closed, 1_000).await, "a port nothing listens on must not");
+        assert!(
+            is_open(ip, open_port, 1_000).await,
+            "a bound port must be found"
+        );
+        assert!(
+            !is_open(ip, closed, 1_000).await,
+            "a port nothing listens on must not"
+        );
         drop(held);
     }
 
@@ -187,13 +253,21 @@ mod tests {
     /// with nothing listening.
     #[tokio::test]
     async fn scans_a_list_and_returns_what_answered() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let open_port = listener.local_addr().expect("addr").port();
         let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
         let permits = Arc::new(Semaphore::new(8));
 
         let found = scan(ip, &[(open_port, "Test")], 1_000, Arc::clone(&permits)).await;
-        assert_eq!(found, vec![OpenPort { port: open_port, service: "Test".into() }]);
+        assert_eq!(
+            found,
+            vec![OpenPort {
+                port: open_port,
+                service: "Test".into()
+            }]
+        );
 
         // Permits are returned, so a second scan is not starved by the first.
         assert_eq!(permits.available_permits(), 8);

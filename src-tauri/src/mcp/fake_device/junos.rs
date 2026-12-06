@@ -17,8 +17,17 @@ pub(super) fn junos_commit_log(commits: &[Commit], left: Option<Duration>) -> St
             Some(left) if Some(n) == newest => left.as_secs().div_ceil(60),
             _ => e.minutes,
         };
-        let note = if e.confirmed { format!(" commit confirmed, rollback in {minutes}mins") } else { String::new() };
-        out.push_str(&format!("{}   {at} by {} via {}{note}\r\n", commits.len() - 1 - n, e.user, e.via));
+        let note = if e.confirmed {
+            format!(" commit confirmed, rollback in {minutes}mins")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "{}   {at} by {} via {}{note}\r\n",
+            commits.len() - 1 - n,
+            e.user,
+            e.via
+        ));
         if let Some(comment) = &e.comment {
             out.push_str(&format!("    {comment}\r\n"));
         }
@@ -47,8 +56,14 @@ pub(super) fn junos_running() -> Vec<String> {
 /// the hierarchy the words before them.
 pub(super) fn junos_compare(active: &[String], candidate: &[String]) -> String {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    let removed = active.iter().filter(|l| !candidate.contains(l)).map(|l| ('-', l));
-    let added = candidate.iter().filter(|l| !active.contains(l)).map(|l| ('+', l));
+    let removed = active
+        .iter()
+        .filter(|l| !candidate.contains(l))
+        .map(|l| ('-', l));
+    let added = candidate
+        .iter()
+        .filter(|l| !active.contains(l))
+        .map(|l| ('+', l));
     for (mark, line) in removed.chain(added) {
         let words: Vec<&str> = line.trim_start_matches("set ").split_whitespace().collect();
         let cut = words.len().saturating_sub(2);
@@ -61,7 +76,11 @@ pub(super) fn junos_compare(active: &[String], candidate: &[String]) -> String {
     }
     let mut out = String::new();
     for (path, lines) in groups {
-        out.push_str(&if path.is_empty() { "[edit]\r\n".to_string() } else { format!("[edit {path}]\r\n") });
+        out.push_str(&if path.is_empty() {
+            "[edit]\r\n".to_string()
+        } else {
+            format!("[edit {path}]\r\n")
+        });
         for l in lines {
             out.push_str(&format!("{l}\r\n"));
         }

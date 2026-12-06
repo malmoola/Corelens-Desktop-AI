@@ -11,10 +11,17 @@ use crate::playbook::{Depth, FixKind, Layer, Severity};
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Scope {
     Project,
-    Site { site: String },
-    Devices { devices: Vec<String> },
+    Site {
+        site: String,
+    },
+    Devices {
+        devices: Vec<String>,
+    },
     /// Between two endpoints: a device's name or an address.
-    Path { src: String, dst: String },
+    Path {
+        src: String,
+        dst: String,
+    },
 }
 
 impl Scope {
@@ -29,7 +36,9 @@ impl Scope {
                 d.dedup();
                 format!("devices:{}", d.join(","))
             }
-            Scope::Path { src, dst } => format!("path:{}>{}", src.to_lowercase(), dst.to_lowercase()),
+            Scope::Path { src, dst } => {
+                format!("path:{}>{}", src.to_lowercase(), dst.to_lowercase())
+            }
         }
     }
 
@@ -38,7 +47,9 @@ impl Scope {
             Scope::Project => "the whole project".into(),
             Scope::Site { site } => format!("site {site}"),
             Scope::Devices { devices } if devices.len() == 1 => devices[0].clone(),
-            Scope::Devices { devices } => format!("{} devices ({})", devices.len(), devices.join(", ")),
+            Scope::Devices { devices } => {
+                format!("{} devices ({})", devices.len(), devices.join(", "))
+            }
             Scope::Path { src, dst } => format!("the path from {src} to {dst}"),
         }
     }
@@ -419,8 +430,23 @@ impl Asked {
             .flat_map(|d| {
                 d.outputs
                     .iter()
-                    .filter(|o| o.text.is_some() || !o.error.as_deref().is_some_and(|e| e.starts_with("not asked")))
-                    .map(|o| Asked { device: d.name.clone(), command: o.command.clone(), at_ms: o.at_ms, error: if o.text.is_some() { None } else { o.error.clone() } })
+                    .filter(|o| {
+                        o.text.is_some()
+                            || !o
+                                .error
+                                .as_deref()
+                                .is_some_and(|e| e.starts_with("not asked"))
+                    })
+                    .map(|o| Asked {
+                        device: d.name.clone(),
+                        command: o.command.clone(),
+                        at_ms: o.at_ms,
+                        error: if o.text.is_some() {
+                            None
+                        } else {
+                            o.error.clone()
+                        },
+                    })
             })
             .collect()
     }

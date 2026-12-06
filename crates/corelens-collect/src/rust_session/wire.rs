@@ -38,7 +38,9 @@ impl SessionStep {
         if VOCABULARY.is_match(step) {
             Ok(SessionStep(step.to_string()))
         } else {
-            Err(format!("session step {step:?} is outside the session vocabulary"))
+            Err(format!(
+                "session step {step:?} is outside the session vocabulary"
+            ))
         }
     }
 
@@ -140,7 +142,17 @@ mod tests {
         ] {
             assert!(SessionStep::new(ok).is_ok(), "{ok:?}");
         }
-        for refused in ["configure terminal", "reload", "write memory", "edit root\nset x", "changeto context a b", "enable secret 0 x", "/quit", "copy run start", "no page please"] {
+        for refused in [
+            "configure terminal",
+            "reload",
+            "write memory",
+            "edit root\nset x",
+            "changeto context a b",
+            "enable secret 0 x",
+            "/quit",
+            "copy run start",
+            "no page please",
+        ] {
             assert!(SessionStep::new(refused).is_err(), "{refused:?}");
         }
     }

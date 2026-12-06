@@ -156,10 +156,22 @@ impl Lines {
 /// One telnet connection to `device`: the login, then the console until
 /// the session ends or the client goes away. A device a scenario says
 /// refuses logins refuses every one.
-pub(crate) async fn serve(mut stream: TcpStream, device: Arc<Device>, shared: Shared, refuse: bool) {
+pub(crate) async fn serve(
+    mut stream: TcpStream,
+    device: Arc<Device>,
+    shared: Shared,
+    refuse: bool,
+) {
     let index = {
-        let Ok(mut l) = shared.logins.lock() else { return };
-        l.push(TelnetLogin { device: device.spec.name.clone(), user: None, password_given: false, accepted: false });
+        let Ok(mut l) = shared.logins.lock() else {
+            return;
+        };
+        l.push(TelnetLogin {
+            device: device.spec.name.clone(),
+            user: None,
+            password_given: false,
+            accepted: false,
+        });
         l.len() - 1
     };
     let note = |f: &dyn Fn(&mut TelnetLogin)| {
@@ -170,30 +182,52 @@ pub(crate) async fn serve(mut stream: TcpStream, device: Arc<Device>, shared: Sh
         }
     };
     // The server echoes and needs no go-ahead, as a vty says.
-    if stream.write_all(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SUPPRESS_GO_AHEAD]).await.is_err() {
+    if stream
+        .write_all(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SUPPRESS_GO_AHEAD])
+        .await
+        .is_err()
+    {
         return;
     }
-    if stream.write_all(b"\r\nUser Access Verification\r\n\r\n").await.is_err() {
+    if stream
+        .write_all(b"\r\nUser Access Verification\r\n\r\n")
+        .await
+        .is_err()
+    {
         return;
     }
-    let mut lines = Lines { stream, incoming: Incoming::default(), text: Vec::new(), skip_lf: false };
+    let mut lines = Lines {
+        stream,
+        incoming: Incoming::default(),
+        text: Vec::new(),
+        skip_lf: false,
+    };
     let mut user = None;
     for _ in 0..LOGIN_TRIES {
         if lines.stream.write_all(b"Username: ").await.is_err() {
             return;
         }
-        let Some(name) = lines.line(true).await else { return };
+        let Some(name) = lines.line(true).await else {
+            return;
+        };
         note(&|e| e.user = Some(name.clone()));
         if lines.stream.write_all(b"Password: ").await.is_err() {
             return;
         }
-        let Some(password) = lines.line(false).await else { return };
+        let Some(password) = lines.line(false).await else {
+            return;
+        };
         note(&|e| e.password_given = true);
         if !refuse && name == device.login.username && password == device.login.password {
             user = Some(name);
             break;
         }
-        if lines.stream.write_all(b"% Login invalid\r\n\r\n").await.is_err() {
+        if lines
+            .stream
+            .write_all(b"% Login invalid\r\n\r\n")
+            .await
+            .is_err()
+        {
             return;
         }
     }
@@ -202,8 +236,16 @@ pub(crate) async fn serve(mut stream: TcpStream, device: Arc<Device>, shared: Sh
         return;
     };
     note(&|e| e.accepted = true);
-    let mut console = Console::new(Arc::clone(&device), &user, Arc::clone(&shared.journal)).with_effects(Arc::clone(&shared.effects)).with_paged(Arc::clone(&shared.paged)).with_neighbours(Arc::clone(&shared.neighbours));
-    let Lines { mut stream, mut incoming, mut text, skip_lf } = lines;
+    let mut console = Console::new(Arc::clone(&device), &user, Arc::clone(&shared.journal))
+        .with_effects(Arc::clone(&shared.effects))
+        .with_paged(Arc::clone(&shared.paged))
+        .with_neighbours(Arc::clone(&shared.neighbours));
+    let Lines {
+        mut stream,
+        mut incoming,
+        mut text,
+        skip_lf,
+    } = lines;
     if skip_lf && text.first() == Some(&b'\n') {
         text.remove(0);
     }

@@ -38,11 +38,17 @@ impl Dialect for Comware {
     }
 
     fn said(&self, command: &str, mode: &Mode) -> Option<Said> {
-        let words: Vec<String> = command.split_whitespace().map(str::to_ascii_lowercase).collect();
+        let words: Vec<String> = command
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let config = matches!(mode, Mode::Config(_));
         match words.as_slice() {
-            ["screen-length", "disable"] if !config => Some(Said::Setting { reply: String::new(), paging: Some(None) }),
+            ["screen-length", "disable"] if !config => Some(Said::Setting {
+                reply: String::new(),
+                paging: Some(None),
+            }),
             ["system-view"] if !config => Some(Said::Moves(Mode::Config(Vec::new()))),
             ["quit"] | ["return"] if config => Some(Said::Moves(Mode::Privileged)),
             ["quit"] => Some(Said::Ends),

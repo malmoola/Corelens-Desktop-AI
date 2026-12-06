@@ -77,7 +77,9 @@ pub fn collected(network: &str) -> Vec<DeviceIn> {
             for c in catalog.commands.iter().filter(|c| !c.cmd.contains('{')) {
                 let parser = c.ssh_parser().to_string();
                 let sent = corelens_catalog::plan::send_as(catalog, &parser, c.cmd.clone());
-                let Some(raw) = d.replies.get(&slug(&sent)) else { continue };
+                let Some(raw) = d.replies.get(&slug(&sent)) else {
+                    continue;
+                };
                 let rows: Vec<Value> = if let Some(t) = parser.strip_prefix("textfsm:") {
                     let a = also.get(t).cloned().unwrap_or_default();
                     match engine.parse(t, &a, raw) {
@@ -97,23 +99,57 @@ pub fn collected(network: &str) -> Vec<DeviceIn> {
                     continue;
                 };
                 seq += 1;
-                let step = corelens_catalog::Step { id: c.id.clone(), cmd: sent.clone(), gate: c.gate.clone(), because: vec![], parser, feeds: c.feeds.clone(), weight: c.weight(), timeout: c.timeout(), verified: c.verified, context: None, scope: None };
-                stored.extend(corelens_collect::tables::rows_for_step(&step, &rows).into_iter().map(|n| ((step.id.clone(), sent.clone(), seq), n)));
+                let step = corelens_catalog::Step {
+                    id: c.id.clone(),
+                    cmd: sent.clone(),
+                    gate: c.gate.clone(),
+                    because: vec![],
+                    parser,
+                    feeds: c.feeds.clone(),
+                    weight: c.weight(),
+                    timeout: c.timeout(),
+                    verified: c.verified,
+                    context: None,
+                    scope: None,
+                };
+                stored.extend(
+                    corelens_collect::tables::rows_for_step(&step, &rows)
+                        .into_iter()
+                        .map(|n| ((step.id.clone(), sent.clone(), seq), n)),
+                );
             }
-            corelens_collect::tables::across_commands(&mut stored, |s: &(String, String, i64)| s.0.as_str());
+            corelens_collect::tables::across_commands(&mut stored, |s: &(String, String, i64)| {
+                s.0.as_str()
+            });
             let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
             for ((step, cmd, seq), n) in stored {
                 let mut columns = n.columns;
                 columns.insert("_cmd".into(), cmd);
                 let mut extra = n.extra;
                 extra.insert("_seq".into(), seq.into());
-                tables.entry(n.table).or_default().push(Row { command: step, columns, extra, at: Some(at) });
+                tables.entry(n.table).or_default().push(Row {
+                    command: step,
+                    columns,
+                    extra,
+                    at: Some(at),
+                });
             }
-            DeviceIn { device_id: d.spec.name.to_ascii_lowercase(), host: d.spec.address.clone(), os: Some(os.into()), role: None, prompt: format!("{}#", d.spec.name), version_text: String::new(), tables }
+            DeviceIn {
+                device_id: d.spec.name.to_ascii_lowercase(),
+                host: d.spec.address.clone(),
+                os: Some(os.into()),
+                role: None,
+                prompt: format!("{}#", d.spec.name),
+                version_text: String::new(),
+                tables,
+            }
         })
         .collect()
 }
 
 pub fn device<'a>(devices: &'a [DeviceIn], id: &str) -> &'a DeviceIn {
-    devices.iter().find(|d| d.device_id == id).unwrap_or_else(|| panic!("no {id}"))
+    devices
+        .iter()
+        .find(|d| d.device_id == id)
+        .unwrap_or_else(|| panic!("no {id}"))
 }

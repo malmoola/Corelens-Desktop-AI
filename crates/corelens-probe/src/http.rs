@@ -67,7 +67,10 @@ const MAX_BODY_BYTES: usize = 65_536;
 /// socket after its response is exactly the "reading is done" signal —
 /// there is no `Content-Length`/chunked framing to parse for a check this
 /// simple.
-pub(crate) async fn read_capped<S: AsyncRead + Unpin>(stream: &mut S, cap: usize) -> std::io::Result<Vec<u8>> {
+pub(crate) async fn read_capped<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    cap: usize,
+) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     while buf.len() < cap {
@@ -82,7 +85,9 @@ pub(crate) async fn read_capped<S: AsyncRead + Unpin>(stream: &mut S, cap: usize
 
 /// Shared with `banner`, which asks the same one question.
 pub(crate) fn request_line(host: &str, path: &str) -> String {
-    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Corelens\r\nConnection: close\r\n\r\n")
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Corelens\r\nConnection: close\r\n\r\n"
+    )
 }
 
 /// Timeout-bounded HTTP GET. `port` defaults to 80.
@@ -135,8 +140,17 @@ pub async fn probe_http(
         Ok(Ok(s)) => s,
     };
 
-    finish_http_exchange(probe_id, &mut stream, &host, &path, expected_body, deadline, started, now_ms)
-        .await
+    finish_http_exchange(
+        probe_id,
+        &mut stream,
+        &host,
+        &path,
+        expected_body,
+        deadline,
+        started,
+        now_ms,
+    )
+    .await
 }
 
 /// Timeout-bounded HTTPS GET. `port` defaults to 443. `ignore_cert_errors`
@@ -211,7 +225,12 @@ pub async fn probe_https(
     let connector = TlsConnector::from(tls_config(ignore_cert_errors));
     let mut stream = match timeout(deadline, connector.connect(server_name, tcp)).await {
         Err(_) => {
-            return ProbeResult::failed(probe_id, now_ms, Outcome::Timeout, "TLS handshake timed out")
+            return ProbeResult::failed(
+                probe_id,
+                now_ms,
+                Outcome::Timeout,
+                "TLS handshake timed out",
+            )
         }
         Ok(Err(e)) => {
             return ProbeResult::failed(
@@ -224,8 +243,17 @@ pub async fn probe_https(
         Ok(Ok(s)) => s,
     };
 
-    finish_http_exchange(probe_id, &mut stream, &host, &path, expected_body, deadline, started, now_ms)
-        .await
+    finish_http_exchange(
+        probe_id,
+        &mut stream,
+        &host,
+        &path,
+        expected_body,
+        deadline,
+        started,
+        now_ms,
+    )
+    .await
 }
 
 /// The part `probe_http` and `probe_https` share once they have a connected
@@ -246,7 +274,10 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let request = request_line(host, path);
-    if timeout(deadline, stream.write_all(request.as_bytes())).await.is_err() {
+    if timeout(deadline, stream.write_all(request.as_bytes()))
+        .await
+        .is_err()
+    {
         return ProbeResult::failed(probe_id, now_ms, Outcome::Timeout, "Request timed out");
     }
 
@@ -259,7 +290,9 @@ where
                 "Waiting for a response timed out",
             )
         }
-        Ok(Err(e)) => return ProbeResult::failed(probe_id, now_ms, Outcome::OsError, &e.to_string()),
+        Ok(Err(e)) => {
+            return ProbeResult::failed(probe_id, now_ms, Outcome::OsError, &e.to_string())
+        }
         Ok(Ok(l)) => l,
     };
 
@@ -416,7 +449,10 @@ mod tests {
     fn parses_a_status_line() {
         assert_eq!(parse_status_line("HTTP/1.1 200 OK\r\n"), Some(200));
         assert_eq!(parse_status_line("HTTP/1.0 404 Not Found"), Some(404));
-        assert_eq!(parse_status_line("HTTP/1.1 301 Moved Permanently"), Some(301));
+        assert_eq!(
+            parse_status_line("HTTP/1.1 301 Moved Permanently"),
+            Some(301)
+        );
     }
 
     #[test]
@@ -460,10 +496,21 @@ mod tests {
                 .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                 .await;
         });
-        let result = probe_http("p1", &addr.ip().to_string(), Some(addr.port() as u32), None, None, 2000, 0)
-            .await;
+        let result = probe_http(
+            "p1",
+            &addr.ip().to_string(),
+            Some(addr.port() as u32),
+            None,
+            None,
+            2000,
+            0,
+        )
+        .await;
         assert_eq!(result.outcome, Outcome::Success);
-        assert_eq!(result.summary, format!("HTTP 204, {:.0} ms", result.rtt_ms.unwrap()));
+        assert_eq!(
+            result.summary,
+            format!("HTTP 204, {:.0} ms", result.rtt_ms.unwrap())
+        );
     }
 
     #[tokio::test]
@@ -479,8 +526,16 @@ mod tests {
                 .write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n")
                 .await;
         });
-        let result = probe_http("p1", &addr.ip().to_string(), Some(addr.port() as u32), None, None, 2000, 0)
-            .await;
+        let result = probe_http(
+            "p1",
+            &addr.ip().to_string(),
+            Some(addr.port() as u32),
+            None,
+            None,
+            2000,
+            0,
+        )
+        .await;
         assert_eq!(result.outcome, Outcome::HttpError);
         assert_eq!(result.summary, "HTTP 503");
     }
@@ -498,7 +553,9 @@ mod tests {
             let mut buf = [0u8; 1024];
             let _ = sock.read(&mut buf).await;
             let _ = sock
-                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<h1>Under maintenance</h1>")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<h1>Under maintenance</h1>",
+                )
                 .await;
         });
         let result = probe_http(
@@ -552,8 +609,16 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let result = probe_http("p1", &addr.ip().to_string(), Some(addr.port() as u32), None, None, 3000, 0)
-            .await;
+        let result = probe_http(
+            "p1",
+            &addr.ip().to_string(),
+            Some(addr.port() as u32),
+            None,
+            None,
+            3000,
+            0,
+        )
+        .await;
         assert_eq!(result.outcome, Outcome::Refused);
     }
 }

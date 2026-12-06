@@ -45,7 +45,11 @@ pub(super) fn is_session_command(starts: &dyn Fn(&str) -> bool) -> bool {
 /// answered as unknown) outside it.
 pub(super) fn sets_paging(words: &[&str]) -> Option<Option<usize>> {
     match words {
-        ["terminal", "length", n] => n.parse::<usize>().ok().filter(|n| (5..=999).contains(n)).map(Some),
+        ["terminal", "length", n] => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (5..=999).contains(n))
+            .map(Some),
         _ => None,
     }
 }
@@ -67,12 +71,34 @@ mod tests {
     use crate::Console;
 
     fn console(page_lines: Option<usize>) -> Console {
-        let mut spec: DeviceSpec = serde_yaml_ng::from_str("{name: ONYX-1, address: 127.31.0.9, platform: onyx, privileged: false}").unwrap();
+        let mut spec: DeviceSpec = serde_yaml_ng::from_str(
+            "{name: ONYX-1, address: 127.31.0.9, platform: onyx, privileged: false}",
+        )
+        .unwrap();
         spec.page_lines = page_lines;
         let mut replies = BTreeMap::new();
-        replies.insert("show-version".to_string(), (1..=6).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
-        let login = Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false };
-        Console::new(Arc::new(Device { spec, login, replies }), "u", Arc::new(Mutex::new(Vec::new())))
+        replies.insert(
+            "show-version".to_string(),
+            (1..=6)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let login = Login {
+            username: "u".into(),
+            password: "p".into(),
+            enable: Some("not-a-real-enable".into()),
+            enable_asks_user: false,
+        };
+        Console::new(
+            Arc::new(Device {
+                spec,
+                login,
+                replies,
+            }),
+            "u",
+            Arc::new(Mutex::new(Vec::new())),
+        )
     }
 
     fn said(c: &mut Console, typed: &str) -> String {
@@ -84,7 +110,9 @@ mod tests {
     #[test]
     fn enable_needs_no_password_and_the_prompt_carries_the_ha_state() {
         let mut c = console(None);
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("ONYX-1 [standalone: master] > "));
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("ONYX-1 [standalone: master] > "));
         let out = said(&mut c, "enable\r");
         assert!(!out.contains("Password"), "{out:?}");
         assert!(out.ends_with("ONYX-1 [standalone: master] # "), "{out:?}");
@@ -99,12 +127,21 @@ mod tests {
         let out = said(&mut c, "show version\r");
         assert!(out.ends_with("lines 1-4 "), "{out:?}");
         let rest = said(&mut c, " ");
-        assert!(rest.starts_with("\r\x1b[K"), "the marker is wiped: {rest:?}");
+        assert!(
+            rest.starts_with("\r\x1b[K"),
+            "the marker is wiped: {rest:?}"
+        );
         let mut c = console(Some(4));
         let refused = said(&mut c, "terminal length 0\r");
-        assert!(refused.contains("% Unrecognized command \"terminal\"."), "{refused:?}");
+        assert!(
+            refused.contains("% Unrecognized command \"terminal\"."),
+            "{refused:?}"
+        );
         said(&mut c, "terminal length 999\r");
-        assert!(said(&mut c, "show version\r").ends_with("line 6\r\nONYX-1 [standalone: master] > "));
-        assert!(said(&mut c, "foo bar\r").contains("% Unrecognized command \"foo\".\r\nType \"?\" for help."));
+        assert!(
+            said(&mut c, "show version\r").ends_with("line 6\r\nONYX-1 [standalone: master] > ")
+        );
+        assert!(said(&mut c, "foo bar\r")
+            .contains("% Unrecognized command \"foo\".\r\nType \"?\" for help."));
     }
 }

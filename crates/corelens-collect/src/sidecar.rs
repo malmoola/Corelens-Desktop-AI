@@ -125,15 +125,38 @@ fn inherited_env() -> Vec<(String, String)> {
 /// and find its files, nothing that could carry a secret.
 fn inherited_from(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     let keep: &[&str] = if cfg!(windows) {
-        &["PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"]
+        &[
+            "PATH",
+            "SYSTEMROOT",
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "COMSPEC",
+            "PATHEXT",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ]
     } else if cfg!(target_os = "linux") {
         // An interpreter installed without administrator rights finds its
         // own shared library through the library path.
-        &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LD_LIBRARY_PATH"]
+        &[
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "LD_LIBRARY_PATH",
+        ]
     } else {
         &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"]
     };
-    keep.iter().filter_map(|k| get(k).map(|v| ((*k).to_string(), v))).collect()
+    keep.iter()
+        .filter_map(|k| get(k).map(|v| ((*k).to_string(), v)))
+        .collect()
 }
 
 pub struct Sidecar {
@@ -185,7 +208,8 @@ impl Sidecar {
         // its last lines are kept only until the sidecar has answered, to
         // say why it did not start. Nothing after that is kept.
         let stderr = child.stderr.take().expect("piped stderr");
-        let early: Arc<Mutex<Option<VecDeque<String>>>> = Arc::new(Mutex::new(Some(VecDeque::new())));
+        let early: Arc<Mutex<Option<VecDeque<String>>>> =
+            Arc::new(Mutex::new(Some(VecDeque::new())));
         let keep = early.clone();
         let stderr_reader = tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
@@ -207,14 +231,18 @@ impl Sidecar {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 if value.get("event").is_some() {
                     if let Ok(ev) = serde_json::from_value::<Event>(value) {
                         let _ = event_tx.send(ev);
                     }
                     continue;
                 }
-                let Ok(reply) = serde_json::from_value::<Reply>(value) else { continue };
+                let Ok(reply) = serde_json::from_value::<Reply>(value) else {
+                    continue;
+                };
                 let id = reply.id.as_u64();
                 if let Some(id) = id {
                     if let Some(tx) = reader_pending.lock().unwrap().remove(&id) {
@@ -225,7 +253,15 @@ impl Sidecar {
             // The process went away: every waiter learns it.
             reader_pending.lock().unwrap().clear();
         });
-        let mut sidecar = Sidecar { child, stdin, next_id: AtomicU64::new(1), pending, events, hello: None, reply_slack: REPLY_SLACK };
+        let mut sidecar = Sidecar {
+            child,
+            stdin,
+            next_id: AtomicU64::new(1),
+            pending,
+            events,
+            hello: None,
+            reply_slack: REPLY_SLACK,
+        };
         let hello = match sidecar
             .request(json!({"op": "hello", "protocol": 1, "templates_dir": location.templates_dir.to_string_lossy()}), Duration::from_secs(10))
             .await
@@ -242,7 +278,9 @@ impl Sidecar {
         };
         *early.lock().unwrap() = None;
         if hello.status != "ok" {
-            return Err(SidecarError::Protocol(hello.error.unwrap_or_else(|| "hello failed".into())));
+            return Err(SidecarError::Protocol(
+                hello.error.unwrap_or_else(|| "hello failed".into()),
+            ));
         }
         sidecar.hello = Some(hello);
         Ok(sidecar)
@@ -265,9 +303,13 @@ impl Sidecar {
         body["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
-        let mut line = serde_json::to_string(&body).map_err(|e| SidecarError::Protocol(e.to_string()))?;
+        let mut line =
+            serde_json::to_string(&body).map_err(|e| SidecarError::Protocol(e.to_string()))?;
         line.push('\n');
-        self.stdin.write_all(line.as_bytes()).await.map_err(|_| SidecarError::Closed)?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|_| SidecarError::Closed)?;
         self.stdin.flush().await.map_err(|_| SidecarError::Closed)?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(reply)) => Ok(reply),
@@ -285,7 +327,20 @@ impl Sidecar {
     /// mismatch. `None` is first contact; the reply's `host_key` is then the
     /// key to remember.
     #[allow(clippy::too_many_arguments)] // one request, every field of it
-    pub async fn open(&mut self, session: &str, host: &str, port: u16, os: &str, auth: &Auth, session_spec: &Value, connect_ms: u64, auth_ms: u64, known_host_key: Option<&str>, transport: &str, via: &[ViaHop]) -> Result<Reply, SidecarError> {
+    pub async fn open(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
         let mut body = json!({
             "op": "open", "session": session, "host": host, "port": port, "os": os,
             "auth": auth, "session_spec": session_spec,
@@ -300,40 +355,78 @@ impl Sidecar {
         if hops > 0 {
             body["via"] = json!(via);
         }
-        self.request(body, Duration::from_millis((connect_ms + auth_ms) * (hops + 1) + 30_000)).await
+        self.request(
+            body,
+            Duration::from_millis((connect_ms + auth_ms) * (hops + 1) + 30_000),
+        )
+        .await
     }
 
     /// Send one command. It goes through `session::guarded_run`, the
     /// read-only guard every engine sits behind: one the allowlist refuses
     /// is answered `refused` without a byte written to the process —
     /// whatever built it, catalog or not.
-    pub async fn run(&mut self, session: &str, cmd: &str, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
+    pub async fn run(
+        &mut self,
+        session: &str,
+        cmd: &str,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
         crate::session::guarded_run(self, session, cmd, parser, also, timeout_ms).await
     }
 
     /// The `run` request for a command the guard has passed.
-    async fn run_allowed(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
+    async fn run_allowed(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
         let body = json!({"op": "run", "session": session, "cmd": cmd.as_str(), "parser": parser, "also": also, "timeout_ms": timeout_ms});
-        self.request(body, Duration::from_millis(timeout_ms) + self.reply_slack).await
+        self.request(body, Duration::from_millis(timeout_ms) + self.reply_slack)
+            .await
     }
 
-    pub async fn switch(&mut self, session: &str, kind: &str, name: Option<&str>) -> Result<Reply, SidecarError> {
-        let body = json!({"op": "switch", "session": session, "context": {"kind": kind, "name": name}});
+    pub async fn switch(
+        &mut self,
+        session: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
+        let body =
+            json!({"op": "switch", "session": session, "context": {"kind": kind, "name": name}});
         self.request(body, Duration::from_secs(45)).await
     }
 
-    pub async fn parse(&mut self, os: &str, cmd: &str, parser: &str, also: &[String], raw: &str) -> Result<Reply, SidecarError> {
+    pub async fn parse(
+        &mut self,
+        os: &str,
+        cmd: &str,
+        parser: &str,
+        also: &[String],
+        raw: &str,
+    ) -> Result<Reply, SidecarError> {
         let body = json!({"op": "parse", "os": os, "cmd": cmd, "parser": parser, "also": also, "raw": raw});
         self.request(body, Duration::from_secs(60)).await
     }
 
     pub async fn close(&mut self, session: &str) -> Result<Reply, SidecarError> {
-        self.request(json!({"op": "close", "session": session}), Duration::from_secs(45)).await
+        self.request(
+            json!({"op": "close", "session": session}),
+            Duration::from_secs(45),
+        )
+        .await
     }
 
     /// Ask it to quit, then make sure it did.
     pub async fn quit(mut self) {
-        let _ = self.request(json!({"op": "quit"}), Duration::from_secs(10)).await;
+        let _ = self
+            .request(json!({"op": "quit"}), Duration::from_secs(10))
+            .await;
         let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
         let _ = self.child.kill().await;
     }
@@ -349,15 +442,55 @@ impl Sidecar {
 }
 
 impl CollectorSession for Sidecar {
-    async fn open(&mut self, session: &str, host: &str, port: u16, os: &str, auth: &Auth, session_spec: &Value, connect_ms: u64, auth_ms: u64, known_host_key: Option<&str>, transport: &str, via: &[ViaHop]) -> Result<Reply, SidecarError> {
-        Sidecar::open(self, session, host, port, os, auth, session_spec, connect_ms, auth_ms, known_host_key, transport, via).await
+    async fn open(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
+        Sidecar::open(
+            self,
+            session,
+            host,
+            port,
+            os,
+            auth,
+            session_spec,
+            connect_ms,
+            auth_ms,
+            known_host_key,
+            transport,
+            via,
+        )
+        .await
     }
 
-    async fn run(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
-        self.run_allowed(session, cmd, parser, also, timeout_ms).await
+    async fn run(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
+        self.run_allowed(session, cmd, parser, also, timeout_ms)
+            .await
     }
 
-    async fn switch(&mut self, session: &str, kind: &str, name: Option<&str>) -> Result<Reply, SidecarError> {
+    async fn switch(
+        &mut self,
+        session: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
         Sidecar::switch(self, session, kind, name).await
     }
 
@@ -374,7 +507,9 @@ impl StartSession for SidecarLocation {
     type Session = Sidecar;
 
     async fn start(&self) -> Result<Sidecar, String> {
-        Sidecar::spawn(self).await.map_err(|e| format!("the sidecar could not be started: {e}"))
+        Sidecar::spawn(self)
+            .await
+            .map_err(|e| format!("the sidecar could not be started: {e}"))
     }
 }
 
@@ -400,6 +535,9 @@ mod tests {
             assert!(names.contains(&"LD_LIBRARY_PATH"), "{names:?}");
         }
         assert!(names.contains(&"PATH") || cfg!(windows), "{names:?}");
-        assert!(!names.contains(&"AWS_SECRET_ACCESS_KEY") && !names.contains(&"SSH_AUTH_SOCK"), "{names:?}");
+        assert!(
+            !names.contains(&"AWS_SECRET_ACCESS_KEY") && !names.contains(&"SSH_AUTH_SOCK"),
+            "{names:?}"
+        );
     }
 }

@@ -33,7 +33,10 @@ pub fn system(raw: &str) -> Vec<Value> {
         m.insert("hostname".into(), json!(v));
     }
     if let Some(v) = dotted(raw, "Build") {
-        m.insert("os_version".into(), json!(v.trim_start_matches("Cumulus Linux").trim()));
+        m.insert(
+            "os_version".into(),
+            json!(v.trim_start_matches("Cumulus Linux").trim()),
+        );
     }
     if let Some(v) = dotted(raw, "Product Name").or_else(|| dotted(raw, "Model")) {
         m.insert("model".into(), json!(v));
@@ -74,7 +77,10 @@ pub fn nv_system(raw: &str) -> Vec<Value> {
                 m.insert("hostname".into(), json!(value));
             }
             "build" => {
-                m.insert("os_version".into(), json!(value.trim_start_matches("Cumulus Linux").trim()));
+                m.insert(
+                    "os_version".into(),
+                    json!(value.trim_start_matches("Cumulus Linux").trim()),
+                );
             }
             "uptime" => {
                 m.insert("uptime".into(), json!(value));
@@ -92,7 +98,12 @@ pub fn nv_system(raw: &str) -> Vec<Value> {
 /// a neighbour's name and port, no address or chassis.
 pub fn lldp(raw: &str) -> Vec<Value> {
     let lines: Vec<&str> = raw.lines().collect();
-    let Some(h) = lines.iter().position(|l| l.contains("LocalPort") && l.contains("RemoteHost")) else { return Vec::new() };
+    let Some(h) = lines
+        .iter()
+        .position(|l| l.contains("LocalPort") && l.contains("RemoteHost"))
+    else {
+        return Vec::new();
+    };
     lines[h + 1..]
         .iter()
         .filter(|l| !is_rule(l) && !l.trim().is_empty())
@@ -187,7 +198,12 @@ pub fn clag(raw: &str) -> Vec<Value> {
 /// `net show vrf`: `VRF  Table` — the name and its kernel table.
 pub fn vrf(raw: &str) -> Vec<Value> {
     let lines: Vec<&str> = raw.lines().collect();
-    let Some(h) = lines.iter().position(|l| l.trim_start().starts_with("VRF") && l.contains("Table")) else { return Vec::new() };
+    let Some(h) = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("VRF") && l.contains("Table"))
+    else {
+        return Vec::new();
+    };
     lines[h + 1..]
         .iter()
         .filter(|l| !is_rule(l) && !l.trim().is_empty())
@@ -206,27 +222,62 @@ mod tests {
     #[test]
     fn identity_comes_off_net_show_system() {
         let raw = "Hostname......... leaf01\nBuild............ Cumulus Linux 4.4.0\nUptime........... 5 days, 3:44:41.690000\n\nModel............ Mlnx X86 MSN2010\nMemory........... 8GB\nDisk............. 14.9GB\nVendor Name...... Mellanox\nPart Number...... MSN2010-CB2F\nBase MAC Address. 00:00:5E:00:53:01\nSerial Number.... MT0000EXAMPLE\nProduct Name..... MSN2010\n";
-        assert_eq!(system(raw), vec![json!({"vendor": "NVIDIA", "hostname": "leaf01", "os_version": "4.4.0", "model": "MSN2010", "serial": "MT0000EXAMPLE", "base_mac": "00:00:5e:00:53:01", "uptime": "5 days, 3:44:41.690000"})]);
+        assert_eq!(
+            system(raw),
+            vec![
+                json!({"vendor": "NVIDIA", "hostname": "leaf01", "os_version": "4.4.0", "model": "MSN2010", "serial": "MT0000EXAMPLE", "base_mac": "00:00:5e:00:53:01", "uptime": "5 days, 3:44:41.690000"})
+            ]
+        );
     }
 
     #[test]
     fn nvue_system_gives_hostname_and_build() {
         let raw = "          operational          applied  pending  description\n--------  -------------------  -------  -------  ------------------------------\nhostname  leaf01                                 Static hostname for the switch\nbuild     Cumulus Linux 5.5.0                    system build version\nuptime    6 days, 22:03:49                       system uptime\ntimezone  Etc/UTC                                system time zone\n";
-        assert_eq!(nv_system(raw), vec![json!({"vendor": "NVIDIA", "hostname": "leaf01", "os_version": "5.5.0", "uptime": "6 days, 22:03:49"})]);
+        assert_eq!(
+            nv_system(raw),
+            vec![
+                json!({"vendor": "NVIDIA", "hostname": "leaf01", "os_version": "5.5.0", "uptime": "6 days, 22:03:49"})
+            ]
+        );
     }
 
     #[test]
     fn lldp_bonds_clag_and_vrf_tables() {
         let n = lldp("LocalPort  Speed  Mode       RemoteHost  RemotePort\n---------  -----  ---------  ----------  ----------\neth0       1G     Mgmt       oob-mgmt    swp10\nswp51      1G     Default    spine01     swp1\n");
-        assert_eq!(n, vec![json!({"local_interface": "eth0", "neighbor_name": "oob-mgmt", "neighbor_interface": "swp10"}), json!({"local_interface": "swp51", "neighbor_name": "spine01", "neighbor_interface": "swp1"})]);
+        assert_eq!(
+            n,
+            vec![
+                json!({"local_interface": "eth0", "neighbor_name": "oob-mgmt", "neighbor_interface": "swp10"}),
+                json!({"local_interface": "swp51", "neighbor_name": "spine01", "neighbor_interface": "swp1"})
+            ]
+        );
         let b = bonds("    Name     Speed   MTU   Mode     Summary\n--  -------  ------  ----  -------  ----------------------------------\nUP  bond01   2G      9216  802.3ad  Bond Members: swp1(UP), swp2(UP)\nUP  peerlink 20G     9216  802.3ad  Bond Members: swp49(UP), swp50(UP)\n");
-        assert_eq!(b[0], json!({"name": "bond01", "protocol": "LACP", "members": "swp1, swp2", "state": "up"}));
+        assert_eq!(
+            b[0],
+            json!({"name": "bond01", "protocol": "LACP", "members": "swp1, swp2", "state": "up"})
+        );
         assert_eq!(b[1]["members"], "swp49, swp50");
         let c = clag("The peer is alive\n     Our Priority, ID, and Role: 32768 00:00:5e:00:53:5e primary\n    Peer Priority, ID, and Role: 32768 00:00:5E:00:53:5F secondary\n          Peer Interface and IP: peerlink.4094 fe80::200:5eff:fe00:535f (linklocal)\n                      Backup IP: 192.0.2.12 (active)\n                     System MAC: 00:00:5e:00:53:94\n\nCLAG Interfaces\nOur Interface      Peer Interface     CLAG Id   Conflicts              Proto-Down Reason\n----------------   ----------------   -------   --------------------   -----------------\n           bond01   bond01             1         -                      -\n           bond02   -                  2         -                      -\n");
         assert_eq!(c.len(), 2);
-        assert_eq!(c[0], json!({"member": "this", "mac": "00:00:5e:00:53:5e", "role": "primary", "peer_link": "peerlink.4094", "peer_address": "192.0.2.12", "system_mac": "00:00:5e:00:53:94", "peer_state": "The peer is alive", "bonds": "bond01, bond02"}));
-        assert_eq!((c[1]["member"].as_str(), c[1]["mac"].as_str(), c[1]["role"].as_str()), (Some("peer"), Some("00:00:5e:00:53:5f"), Some("secondary")));
+        assert_eq!(
+            c[0],
+            json!({"member": "this", "mac": "00:00:5e:00:53:5e", "role": "primary", "peer_link": "peerlink.4094", "peer_address": "192.0.2.12", "system_mac": "00:00:5e:00:53:94", "peer_state": "The peer is alive", "bonds": "bond01, bond02"})
+        );
+        assert_eq!(
+            (
+                c[1]["member"].as_str(),
+                c[1]["mac"].as_str(),
+                c[1]["role"].as_str()
+            ),
+            (Some("peer"), Some("00:00:5e:00:53:5f"), Some("secondary"))
+        );
         let v = vrf("VRF              Table\n---------------- -----\nmgmt             1001\nvrf-red          1002\n");
-        assert_eq!(v, vec![json!({"name": "mgmt", "table": "1001"}), json!({"name": "vrf-red", "table": "1002"})]);
+        assert_eq!(
+            v,
+            vec![
+                json!({"name": "mgmt", "table": "1001"}),
+                json!({"name": "vrf-red", "table": "1002"})
+            ]
+        );
     }
 }

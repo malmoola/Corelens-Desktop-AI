@@ -107,21 +107,44 @@ fn delivered(e: &Ending) -> bool {
 
 /// A firewall on the branch whose policy could not be decided.
 fn undecided(p: &Path) -> Option<&Hop> {
-    p.hops.iter().find(|h| h.firewall.as_ref().is_some_and(|f| f.verdict == FwVerdict::Undetermined))
+    p.hops.iter().find(|h| {
+        h.firewall
+            .as_ref()
+            .is_some_and(|f| f.verdict == FwVerdict::Undetermined)
+    })
 }
 
 /// How a branch ends, in words.
 fn ending_words(e: &Ending) -> String {
     match e {
-        Ending::Delivered { device: Some(d), .. } => format!("delivered at {d}"),
-        Ending::Delivered { endpoint: Some(p), .. } => format!("delivered on {} {}", p.switch, p.port),
+        Ending::Delivered {
+            device: Some(d), ..
+        } => format!("delivered at {d}"),
+        Ending::Delivered {
+            endpoint: Some(p), ..
+        } => format!("delivered on {} {}", p.switch, p.port),
         Ending::Delivered { .. } => "delivered".into(),
-        Ending::Dropped { at, reason } => format!("dropped at {at}: {}", reason.trim_end_matches('.')),
-        Ending::Denied { at, policy: Some(p) } => format!("denied at {at} by {p}"),
+        Ending::Dropped { at, reason } => {
+            format!("dropped at {at}: {}", reason.trim_end_matches('.'))
+        }
+        Ending::Denied {
+            at,
+            policy: Some(p),
+        } => format!("denied at {at} by {p}"),
         Ending::Denied { at, policy: None } => format!("denied at {at}"),
-        Ending::Unmanaged { at, next_hop, .. } => format!("leaves the collected network at {at} for {next_hop}"),
-        Ending::Insufficient { at: Some(at), reason } => format!("cannot be followed past {at}: {}", reason.trim_end_matches('.')),
-        Ending::Insufficient { at: None, reason } => format!("cannot be followed: {}", reason.trim_end_matches('.')),
+        Ending::Unmanaged { at, next_hop, .. } => {
+            format!("leaves the collected network at {at} for {next_hop}")
+        }
+        Ending::Insufficient {
+            at: Some(at),
+            reason,
+        } => format!(
+            "cannot be followed past {at}: {}",
+            reason.trim_end_matches('.')
+        ),
+        Ending::Insufficient { at: None, reason } => {
+            format!("cannot be followed: {}", reason.trim_end_matches('.'))
+        }
         Ending::Loop { at } => format!("loops at {at}"),
     }
 }
@@ -132,41 +155,76 @@ fn branch_words(pair: &Pair, p: &Path) -> String {
     if by.is_empty() {
         format!("{} → {}: {}", pair.from, pair.to, ending_words(&p.ending))
     } else {
-        format!("{} → {} by {}: {}", pair.from, pair.to, by.join(" → "), ending_words(&p.ending))
+        format!(
+            "{} → {} by {}: {}",
+            pair.from,
+            pair.to,
+            by.join(" → "),
+            ending_words(&p.ending)
+        )
     }
 }
 
 fn labels(reps: &[Representative]) -> String {
-    reps.iter().map(Representative::label).collect::<Vec<_>>().join(", ")
+    reps.iter()
+        .map(Representative::label)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl Over<'_> {
     fn net(&self) -> &Net {
-        self.net.get_or_init(|| Net::build(&self.run.devices, &self.graph))
+        self.net
+            .get_or_init(|| Net::build(&self.run.devices, &self.graph))
     }
 
     /// A path kind's verdict over the run.
     pub fn path(&self, kind: PathKind, flow: &Flow<'_>, via: Option<&Via>) -> Judged {
         let mut notes = Vec::new();
-        let none = |verdict: Verdict| Judged { verdict, representatives: Vec::new(), notes: Vec::new() };
+        let none = |verdict: Verdict| Judged {
+            verdict,
+            representatives: Vec::new(),
+            notes: Vec::new(),
+        };
         let from = match self.expand(flow.from) {
             Ok(r) => r,
             Err(why) => return none(unjudged(why, Vec::new())),
         };
         let to = match self.expand(flow.to) {
             Ok(r) => r,
-            Err(why) => return Judged { verdict: unjudged(why, Vec::new()), representatives: from, notes },
+            Err(why) => {
+                return Judged {
+                    verdict: unjudged(why, Vec::new()),
+                    representatives: from,
+                    notes,
+                }
+            }
         };
         let mut representatives = from.clone();
         representatives.extend(to.iter().cloned());
         if let Some(Via::Device(d)) = via {
             if self.device(d).is_none() {
-                return Judged { verdict: unjudged(format!("Run {} has no device called {d}. Its devices: {}.", self.run.id, self.names.join(", ")), Vec::new()), representatives, notes };
+                return Judged {
+                    verdict: unjudged(
+                        format!(
+                            "Run {} has no device called {d}. Its devices: {}.",
+                            self.run.id,
+                            self.names.join(", ")
+                        ),
+                        Vec::new(),
+                    ),
+                    representatives,
+                    notes,
+                };
             }
         }
         for e in [flow.from, flow.to] {
             if matches!(e, Endpoint::Vlan(_) | Endpoint::Prefix(_)) {
-                let used: Vec<&str> = representatives.iter().filter(|r| r.stands_for == e.words()).map(|r| r.target.as_str()).collect();
+                let used: Vec<&str> = representatives
+                    .iter()
+                    .filter(|r| r.stands_for == e.words())
+                    .map(|r| r.target.as_str())
+                    .collect();
                 notes.push(format!("{} is traced as {}: its interface addresses and at most {HOSTS_PER_PREFIX} hosts the ARP tables place in it.", e.words(), used.join(", ")));
             }
         }
@@ -193,11 +251,26 @@ impl Over<'_> {
                         notes.push(w.clone());
                     }
                 }
-                pairs.push(Pair { from: f.label(), to: t.label(), trace });
+                pairs.push(Pair {
+                    from: f.label(),
+                    to: t.label(),
+                    trace,
+                });
             }
         }
         if pairs.is_empty() {
-            return Judged { verdict: unjudged(format!("{} and {} stand for the same address, so there is nothing to trace.", flow.from.words(), flow.to.words()), Vec::new()), representatives, notes };
+            return Judged {
+                verdict: unjudged(
+                    format!(
+                        "{} and {} stand for the same address, so there is nothing to trace.",
+                        flow.from.words(),
+                        flow.to.words()
+                    ),
+                    Vec::new(),
+                ),
+                representatives,
+                notes,
+            };
         }
         if let Some(p) = pairs.iter().find(|p| p.trace.truncated) {
             return Judged { verdict: unjudged(format!("{} → {} has more branches than are followed, so not every branch could be judged.", p.from, p.to), Vec::new()), representatives, notes };
@@ -206,39 +279,93 @@ impl Over<'_> {
         let verdict = match kind {
             PathKind::Reachable => self.reachable(&pairs, &passed_for),
             PathKind::Isolated => self.isolated(&pairs, &passed_for),
-            PathKind::OnlyThrough => self.only_through(&pairs, via.expect("only_through names what it crosses"), &passed_for),
+            PathKind::OnlyThrough => self.only_through(
+                &pairs,
+                via.expect("only_through names what it crosses"),
+                &passed_for,
+            ),
         };
-        Judged { verdict, representatives, notes }
+        Judged {
+            verdict,
+            representatives,
+            notes,
+        }
     }
 
     fn reachable(&self, pairs: &[Pair], passed_for: &str) -> Verdict {
-        let branches = || pairs.iter().flat_map(|p| p.trace.paths.iter().map(move |b| (p, b)));
+        let branches = || {
+            pairs
+                .iter()
+                .flat_map(|p| p.trace.paths.iter().map(move |b| (p, b)))
+        };
         let failures: Vec<Failure> = branches()
             .filter(|(_, b)| matches!(b.ending, Ending::Dropped { .. } | Ending::Denied { .. }))
             .map(|(p, b)| {
                 // With something marked down, the trace knows only the
                 // routes each device held when collected.
-                let says = if !self.what_if.is_empty() && matches!(b.ending, Ending::Dropped { .. }) { format!("{}. No path in the collected routes; a routing protocol may find one.", branch_words(p, b)) } else { format!("{}.", branch_words(p, b)) };
+                let says = if !self.what_if.is_empty() && matches!(b.ending, Ending::Dropped { .. })
+                {
+                    format!(
+                        "{}. No path in the collected routes; a routing protocol may find one.",
+                        branch_words(p, b)
+                    )
+                } else {
+                    format!("{}.", branch_words(p, b))
+                };
                 self.failure(b, says)
             })
             .collect();
         if !failures.is_empty() {
             return Verdict::Fail { failures };
         }
-        let open: Vec<String> = branches().filter(|(_, b)| !delivered(&b.ending)).map(|(p, b)| branch_words(p, b)).collect();
+        let open: Vec<String> = branches()
+            .filter(|(_, b)| !delivered(&b.ending))
+            .map(|(p, b)| branch_words(p, b))
+            .collect();
         if !open.is_empty() {
-            return unjudged(format!("Not every branch could be followed to its end: {}.", open.join("; ")), Vec::new());
+            return unjudged(
+                format!(
+                    "Not every branch could be followed to its end: {}.",
+                    open.join("; ")
+                ),
+                Vec::new(),
+            );
         }
-        let unsure: Vec<String> = branches().filter_map(|(p, b)| undecided(b).map(|h| format!("{} → {}: {} decides, and whether it allows the flow is not known", p.from, p.to, h.device))).collect();
+        let unsure: Vec<String> = branches()
+            .filter_map(|(p, b)| {
+                undecided(b).map(|h| {
+                    format!(
+                        "{} → {}: {} decides, and whether it allows the flow is not known",
+                        p.from, p.to, h.device
+                    )
+                })
+            })
+            .collect();
         if !unsure.is_empty() {
-            return unjudged(format!("Every branch is delivered, but a firewall's policy could not be decided: {}.", unsure.join("; ")), Vec::new());
+            return unjudged(
+                format!(
+                    "Every branch is delivered, but a firewall's policy could not be decided: {}.",
+                    unsure.join("; ")
+                ),
+                Vec::new(),
+            );
         }
-        Verdict::Pass { says: format!("{passed_for}: every branch is delivered."), evidence: self.evidence(pairs) }
+        Verdict::Pass {
+            says: format!("{passed_for}: every branch is delivered."),
+            evidence: self.evidence(pairs),
+        }
     }
 
     fn isolated(&self, pairs: &[Pair], passed_for: &str) -> Verdict {
-        let branches = || pairs.iter().flat_map(|p| p.trace.paths.iter().map(move |b| (p, b)));
-        let failures: Vec<Failure> = branches().filter(|(_, b)| delivered(&b.ending) && undecided(b).is_none()).map(|(p, b)| self.failure(b, format!("{}.", branch_words(p, b)))).collect();
+        let branches = || {
+            pairs
+                .iter()
+                .flat_map(|p| p.trace.paths.iter().map(move |b| (p, b)))
+        };
+        let failures: Vec<Failure> = branches()
+            .filter(|(_, b)| delivered(&b.ending) && undecided(b).is_none())
+            .map(|(p, b)| self.failure(b, format!("{}.", branch_words(p, b))))
+            .collect();
         if !failures.is_empty() {
             return Verdict::Fail { failures };
         }
@@ -250,12 +377,22 @@ impl Over<'_> {
                 _ => true,
             })
             .map(|(p, b)| match undecided(b) {
-                Some(h) if delivered(&b.ending) => format!("{} ({} decides, and whether it allows the flow is not known)", branch_words(p, b), h.device),
+                Some(h) if delivered(&b.ending) => format!(
+                    "{} ({} decides, and whether it allows the flow is not known)",
+                    branch_words(p, b),
+                    h.device
+                ),
                 _ => branch_words(p, b),
             })
             .collect();
         if !open.is_empty() {
-            return unjudged(format!("Not every branch is denied or dropped at a collected device: {}.", open.join("; ")), Vec::new());
+            return unjudged(
+                format!(
+                    "Not every branch is denied or dropped at a collected device: {}.",
+                    open.join("; ")
+                ),
+                Vec::new(),
+            );
         }
         let dropped = branches().any(|(_, b)| matches!(b.ending, Ending::Dropped { .. }));
         let says = if dropped {
@@ -263,39 +400,69 @@ impl Over<'_> {
         } else {
             format!("{passed_for}: every branch is denied by a firewall.")
         };
-        Verdict::Pass { says, evidence: self.evidence(pairs) }
+        Verdict::Pass {
+            says,
+            evidence: self.evidence(pairs),
+        }
     }
 
     fn only_through(&self, pairs: &[Pair], via: &Via, passed_for: &str) -> Verdict {
         let crosses = |b: &Path| match via {
             Via::Device(d) => {
                 let k = name_key(d);
-                b.hops.iter().any(|h| name_key(&h.device) == k || h.l2.iter().any(|l| name_key(&l.device) == k))
+                b.hops.iter().any(|h| {
+                    name_key(&h.device) == k || h.l2.iter().any(|l| name_key(&l.device) == k)
+                })
             }
             Via::Zone(z) => {
                 let z = z.trim().to_ascii_lowercase();
-                b.hops.iter().filter_map(|h| h.firewall.as_ref()).any(|f| [&f.zone_in, &f.zone_out].iter().any(|x| x.as_deref().is_some_and(|x| x.trim().to_ascii_lowercase() == z)))
+                b.hops.iter().filter_map(|h| h.firewall.as_ref()).any(|f| {
+                    [&f.zone_in, &f.zone_out].iter().any(|x| {
+                        x.as_deref()
+                            .is_some_and(|x| x.trim().to_ascii_lowercase() == z)
+                    })
+                })
             }
         };
         let failures: Vec<Failure> = pairs
             .iter()
             .flat_map(|p| p.trace.paths.iter().map(move |b| (p, b)))
             .filter(|(_, b)| delivered(&b.ending) && !crosses(b))
-            .map(|(p, b)| self.failure(b, format!("{}, without crossing {}.", branch_words(p, b), via.words())))
+            .map(|(p, b)| {
+                self.failure(
+                    b,
+                    format!("{}, without crossing {}.", branch_words(p, b), via.words()),
+                )
+            })
             .collect();
         if !failures.is_empty() {
             return Verdict::Fail { failures };
         }
-        let none: Vec<&Pair> = pairs.iter().filter(|p| !p.trace.paths.iter().any(|b| delivered(&b.ending))).collect();
+        let none: Vec<&Pair> = pairs
+            .iter()
+            .filter(|p| !p.trace.paths.iter().any(|b| delivered(&b.ending)))
+            .collect();
         if none.len() == pairs.len() {
-            let how: Vec<String> = pairs.iter().flat_map(|p| p.trace.paths.iter().map(move |b| branch_words(p, b))).collect();
+            let how: Vec<String> = pairs
+                .iter()
+                .flat_map(|p| p.trace.paths.iter().map(move |b| branch_words(p, b)))
+                .collect();
             return unjudged(format!("No branch delivered in the collected routes, so whether the flow crosses {} cannot be said: {}.", via.words(), how.join("; ")), Vec::new());
         }
         if !none.is_empty() {
-            let how: Vec<String> = none.iter().flat_map(|p| p.trace.paths.iter().map(move |b| branch_words(p, b))).collect();
+            let how: Vec<String> = none
+                .iter()
+                .flat_map(|p| p.trace.paths.iter().map(move |b| branch_words(p, b)))
+                .collect();
             return unjudged(format!("Every delivered branch crosses {}, but some representatives have no branch delivered in the collected routes: {}.", via.words(), how.join("; ")), Vec::new());
         }
-        Verdict::Pass { says: format!("{passed_for}: every delivered branch, equal-cost branches included, crosses {}.", via.words()), evidence: self.evidence(pairs) }
+        Verdict::Pass {
+            says: format!(
+                "{passed_for}: every delivered branch, equal-cost branches included, crosses {}.",
+                via.words()
+            ),
+            evidence: self.evidence(pairs),
+        }
     }
 
     /// A branch as a failure on the first device it names.
@@ -304,11 +471,22 @@ impl Over<'_> {
             Ending::Dropped { at, .. } | Ending::Denied { at, .. } => at.clone(),
             _ => b.hops.first().map(|h| h.device.clone()).unwrap_or_default(),
         };
-        Failure { device, says, cites: dedup(b.hops.iter().flat_map(|h| self.hop_cites(h)).collect()) }
+        Failure {
+            device,
+            says,
+            cites: dedup(b.hops.iter().flat_map(|h| self.hop_cites(h)).collect()),
+        }
     }
 
     fn evidence(&self, pairs: &[Pair]) -> Vec<Cite> {
-        dedup(pairs.iter().flat_map(|p| &p.trace.paths).flat_map(|b| &b.hops).flat_map(|h| self.hop_cites(h)).collect())
+        dedup(
+            pairs
+                .iter()
+                .flat_map(|p| &p.trace.paths)
+                .flat_map(|b| &b.hops)
+                .flat_map(|h| self.hop_cites(h))
+                .collect(),
+        )
     }
 
     /// The rows one hop was read from: the route each lookup matched, the
@@ -316,7 +494,9 @@ impl Over<'_> {
     /// the MAC table of each switch between it and the next.
     fn hop_cites(&self, h: &Hop) -> Vec<Cite> {
         let mut out = Vec::new();
-        let Some(i) = self.device(&h.device) else { return out };
+        let Some(i) = self.device(&h.device) else {
+            return out;
+        };
         for m in h.matched.iter().chain(&h.via) {
             let step = m.command.strip_prefix("fib:").unwrap_or(&m.command);
             let d = &self.run.devices[i];
@@ -336,11 +516,23 @@ impl Over<'_> {
         }
         // Delivered to the device's own address: the row that says it holds it.
         if h.decision == Decision::Local {
-            out.extend(self.rows_where(i, "ip_address", |r| r.get("ip").and_then(|ip| ip.split('/').next()).is_some_and(|ip| ip.trim() == h.dst)).into_iter().take(1));
+            out.extend(
+                self.rows_where(i, "ip_address", |r| {
+                    r.get("ip")
+                        .and_then(|ip| ip.split('/').next())
+                        .is_some_and(|ip| ip.trim() == h.dst)
+                })
+                .into_iter()
+                .take(1),
+            );
         }
         if let Some(nh) = &h.next_hop {
             if h.next_hop_mac.is_some() {
-                out.extend(self.rows_where(i, "arp", |r| r.get("ip").is_some_and(|ip| ip.trim() == nh)).into_iter().take(1));
+                out.extend(
+                    self.rows_where(i, "arp", |r| r.get("ip").is_some_and(|ip| ip.trim() == nh))
+                        .into_iter()
+                        .take(1),
+                );
             }
         }
         if h.firewall.is_some() {

@@ -41,17 +41,46 @@ mod tests {
     /// piped command answered whole, and no pager.
     #[test]
     fn powershell_prompts_refuses_and_never_pages() {
-        let spec: DeviceSpec = serde_yaml_ng::from_str("{name: WIN-1, address: 127.31.0.13, platform: windows, page_lines: 2}").unwrap();
+        let spec: DeviceSpec = serde_yaml_ng::from_str(
+            "{name: WIN-1, address: 127.31.0.13, platform: windows, page_lines: 2}",
+        )
+        .unwrap();
         let mut replies = BTreeMap::new();
-        replies.insert("get-netadapter-convertto-json".to_string(), "[\n{\n}\n]".to_string());
-        let login = Login { username: "sim".into(), password: "p".into(), enable: None, enable_asks_user: false };
-        let mut c = Console::new(Arc::new(Device { spec, login, replies }), "sim", Arc::new(Mutex::new(Vec::new())));
-        assert!(String::from_utf8(c.greeting()).unwrap().ends_with("PS C:\\Users\\sim> "));
+        replies.insert(
+            "get-netadapter-convertto-json".to_string(),
+            "[\n{\n}\n]".to_string(),
+        );
+        let login = Login {
+            username: "sim".into(),
+            password: "p".into(),
+            enable: None,
+            enable_asks_user: false,
+        };
+        let mut c = Console::new(
+            Arc::new(Device {
+                spec,
+                login,
+                replies,
+            }),
+            "sim",
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        assert!(String::from_utf8(c.greeting())
+            .unwrap()
+            .ends_with("PS C:\\Users\\sim> "));
         let said = |c: &mut Console, t: &str| String::from_utf8(c.input(t.as_bytes())).unwrap();
         let refused = said(&mut c, "show version\r");
-        assert!(refused.contains("show : The term 'show' is not recognized as the name of a cmdlet"), "{refused:?}");
-        assert!(refused.contains("CommandNotFoundException\r\n"), "{refused:?}");
-        assert!(said(&mut c, "Get-NetAdapter | ConvertTo-Json\r").ends_with("]\r\nPS C:\\Users\\sim> "));
+        assert!(
+            refused.contains("show : The term 'show' is not recognized as the name of a cmdlet"),
+            "{refused:?}"
+        );
+        assert!(
+            refused.contains("CommandNotFoundException\r\n"),
+            "{refused:?}"
+        );
+        assert!(
+            said(&mut c, "Get-NetAdapter | ConvertTo-Json\r").ends_with("]\r\nPS C:\\Users\\sim> ")
+        );
         said(&mut c, "exit\r");
         assert!(c.is_closed());
     }

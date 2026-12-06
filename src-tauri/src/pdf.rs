@@ -57,7 +57,9 @@ pub fn svgs_to_pdf(svgs: &[String]) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("page {} could not be written as PDF: {e}", i + 1))?;
         let mut map = HashMap::new();
         let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(|| alloc.bump()));
-        let svg_id = *map.get(&svg_ref).ok_or("the drawing lost its reference while being placed")?;
+        let svg_id = *map
+            .get(&svg_ref)
+            .ok_or("the drawing lost its reference while being placed")?;
         pdf.extend(&chunk);
 
         let (w, h) = (tree.size().width(), tree.size().height());
@@ -71,18 +73,27 @@ pub fn svgs_to_pdf(svgs: &[String]) -> Result<Vec<u8>, String> {
         page.resources().x_objects().pair(Name(b"D0"), svg_id);
         page.finish();
         let mut content = Content::new();
-        content.transform([w, 0.0, 0.0, h, 0.0, 0.0]).x_object(Name(b"D0"));
+        content
+            .transform([w, 0.0, 0.0, h, 0.0, 0.0])
+            .x_object(Name(b"D0"));
         pdf.stream(content_id, &content.finish());
     }
     pdf.catalog(catalog_id).pages(page_tree_id);
-    pdf.pages(page_tree_id).kids(page_ids.iter().copied()).count(page_ids.len() as i32);
+    pdf.pages(page_tree_id)
+        .kids(page_ids.iter().copied())
+        .count(page_ids.len() as i32);
     Ok(pdf.finish())
 }
 
 /// Serif faces, in preference order: Times New Roman, which a label set in
 /// serif names first, then the open faces drawn to its measure.
 const SERIF: [&str; 6] = [
-    "Times New Roman", "Liberation Serif", "Tinos", "DejaVu Serif", "Noto Serif", "Georgia",
+    "Times New Roman",
+    "Liberation Serif",
+    "Tinos",
+    "DejaVu Serif",
+    "Noto Serif",
+    "Georgia",
 ];
 
 /// Bind `sans-serif` and friends to a family the machine has, so text is
@@ -91,12 +102,19 @@ pub(crate) fn resolve_generic_families(options: &mut svg2pdf::usvg::Options) {
     // In preference order: what the app's own stack asks for, then the
     // dependable open families, then whatever the machine does have.
     const SANS: [&str; 8] = [
-        "Segoe UI Variable", "Segoe UI", "Inter", "Noto Sans",
-        "DejaVu Sans", "Liberation Sans", "Arial", "Tuffy",
+        "Segoe UI Variable",
+        "Segoe UI",
+        "Inter",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Arial",
+        "Tuffy",
     ];
     let db = options.fontdb_mut();
     let has = |db: &svg2pdf::usvg::fontdb::Database, name: &str| {
-        db.faces().any(|f| f.families.iter().any(|(fam, _)| fam == name))
+        db.faces()
+            .any(|f| f.families.iter().any(|(fam, _)| fam == name))
     };
     let sans = SANS
         .iter()
@@ -112,13 +130,25 @@ pub(crate) fn resolve_generic_families(options: &mut svg2pdf::usvg::Options) {
     // family cannot be found is dropped, not substituted. Every generic family
     // is bound: a monospace face where there is one, the sans otherwise.
     const MONO: [&str; 8] = [
-        "Cascadia Mono", "Consolas", "SF Mono", "Menlo",
-        "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Courier New",
+        "Cascadia Mono",
+        "Consolas",
+        "SF Mono",
+        "Menlo",
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Noto Sans Mono",
+        "Courier New",
     ];
-    let mono = MONO.iter().find(|name| has(db, name)).map(|s| s.to_string());
+    let mono = MONO
+        .iter()
+        .find(|name| has(db, name))
+        .map(|s| s.to_string());
     // A label set in a serif face asks for `serif` last: a serif face where
     // the machine has one, so it is not drawn in the sans.
-    let serif = SERIF.iter().find(|name| has(db, name)).map(|s| s.to_string());
+    let serif = SERIF
+        .iter()
+        .find(|name| has(db, name))
+        .map(|s| s.to_string());
     if let Some(family) = sans {
         db.set_sans_serif_family(family.clone());
         db.set_serif_family(serif.unwrap_or_else(|| family.clone()));
@@ -148,24 +178,46 @@ mod tests {
         let bytes = svg_to_pdf(DIAGRAM).expect("convert");
         // A PDF is identified by its header and ends with the EOF marker;
         // anything else is a file that will not open.
-        assert!(bytes.starts_with(b"%PDF-"), "not a PDF: {:?}", &bytes[..8.min(bytes.len())]);
+        assert!(
+            bytes.starts_with(b"%PDF-"),
+            "not a PDF: {:?}",
+            &bytes[..8.min(bytes.len())]
+        );
         let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(32)..]).to_string();
         assert!(tail.contains("%%EOF"), "no EOF marker: {tail}");
         // Vector, not a bitmap of the page: an image XObject would be far
         // larger than the handful of paths this diagram holds.
-        assert!(bytes.len() > 400, "suspiciously small: {} bytes", bytes.len());
+        assert!(
+            bytes.len() > 400,
+            "suspiciously small: {} bytes",
+            bytes.len()
+        );
     }
 
     /// Every page of a project in one document, each at its own size.
     #[test]
     fn several_diagrams_make_one_pdf_of_several_pages() {
-        let portrait = DIAGRAM.replace(r#"width="842" height="595" viewBox="0 0 842 595""#, r#"width="595" height="842" viewBox="0 0 595 842""#);
+        let portrait = DIAGRAM.replace(
+            r#"width="842" height="595" viewBox="0 0 842 595""#,
+            r#"width="595" height="842" viewBox="0 0 595 842""#,
+        );
         let bytes = svgs_to_pdf(&[DIAGRAM.to_string(), portrait]).expect("convert");
         assert!(bytes.starts_with(b"%PDF-"));
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("/Count 2"), "two pages in the tree");
-        assert_eq!(text.matches("/Type /Page\n").count() + text.matches("/Type /Page\r").count() + text.matches("/Type /Page/").count() + text.matches("/Type /Page ").count(), 2, "{}", &text[..text.len().min(2000)]);
-        assert!(text.contains("/MediaBox [0 0 842 595]") && text.contains("/MediaBox [0 0 595 842]"), "each page keeps its own size");
+        assert_eq!(
+            text.matches("/Type /Page\n").count()
+                + text.matches("/Type /Page\r").count()
+                + text.matches("/Type /Page/").count()
+                + text.matches("/Type /Page ").count(),
+            2,
+            "{}",
+            &text[..text.len().min(2000)]
+        );
+        assert!(
+            text.contains("/MediaBox [0 0 842 595]") && text.contains("/MediaBox [0 0 595 842]"),
+            "each page keeps its own size"
+        );
         assert!(svgs_to_pdf(&[]).is_err());
     }
 
@@ -176,7 +228,11 @@ mod tests {
     #[ignore]
     fn svg_pages_from_a_folder() {
         let dir = std::path::PathBuf::from(std::env::var("CV_SVG_DIR").expect("CV_SVG_DIR"));
-        let svgs: Vec<String> = (1..).map(|n| dir.join(format!("page{n}.svg"))).take_while(|p| p.exists()).map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        let svgs: Vec<String> = (1..)
+            .map(|n| dir.join(format!("page{n}.svg")))
+            .take_while(|p| p.exists())
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
         let bytes = svgs_to_pdf(&svgs).expect("convert");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains(&format!("/Count {}", svgs.len())));
@@ -189,7 +245,10 @@ mod tests {
         let bytes = svg_to_pdf(DIAGRAM).expect("convert");
         let text = String::from_utf8_lossy(&bytes);
         // 842x595 at 72 dpi is the A4 landscape box the SVG asked for.
-        assert!(text.contains("842") && text.contains("595"), "page box missing");
+        assert!(
+            text.contains("842") && text.contains("595"),
+            "page box missing"
+        );
     }
 
     /// A diagram shaped the way `renderDiagramSvg` emits one — title block,
@@ -263,14 +322,22 @@ mod text_check {
     /// silently left out of every PDF.
     #[test]
     fn monospace_text_reaches_the_page_too() {
-        for family in ["ui-monospace, SFMono-Regular, Menlo, monospace", "serif", "Some Font Nobody Has"] {
+        for family in [
+            "ui-monospace, SFMono-Regular, Menlo, monospace",
+            "serif",
+            "Some Font Nobody Has",
+        ] {
             let svg = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100"><text x="10" y="50" font-family="{family}" font-size="20" fill="#000000">192.0.2.10</text></svg>"##
             );
             let bytes = svg_to_pdf(&svg).expect("convert");
             let text = String::from_utf8_lossy(&bytes);
             let has_paths = text.contains(" m\n") || text.contains(" l\n") || text.contains(" c\n");
-            assert!(has_paths || text.contains("/Font"), "text in {family:?} vanished: {} bytes", bytes.len());
+            assert!(
+                has_paths || text.contains("/Font"),
+                "text in {family:?} vanished: {} bytes",
+                bytes.len()
+            );
         }
     }
     /// `serif` is bound to a serif face where the machine has one, so a
@@ -283,7 +350,10 @@ mod text_check {
         options.fontdb_mut().load_system_fonts();
         resolve_generic_families(&mut options);
         let db = options.fontdb_mut();
-        let has = |name: &str| db.faces().any(|f| f.families.iter().any(|(fam, _)| fam == name));
+        let has = |name: &str| {
+            db.faces()
+                .any(|f| f.families.iter().any(|(fam, _)| fam == name))
+        };
         let serif = db.family_name(&Family::Serif).to_string();
         match SERIF.iter().find(|name| has(name)) {
             Some(first) => assert_eq!(&serif, first),
@@ -292,6 +362,12 @@ mod text_check {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100"><text x="10" y="50" font-family="'Times New Roman', 'Liberation Serif', Times, serif" font-size="20" fill="#000000">CORE-SW1</text></svg>"##;
         let bytes = svg_to_pdf(svg).expect("pdf");
         let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains(" m\n") || text.contains(" l\n") || text.contains(" c\n") || text.contains("/Font"), "the serif label vanished");
+        assert!(
+            text.contains(" m\n")
+                || text.contains(" l\n")
+                || text.contains(" c\n")
+                || text.contains("/Font"),
+            "the serif label vanished"
+        );
     }
 }

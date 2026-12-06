@@ -12,7 +12,10 @@
 
 use proptest::prelude::*;
 
-use crate::{arp, cdp, counters, defaultroute, etherchannel, fortios, interfaces, lldp, mac_table, pathcheck, routes, seeds, stacking, stp, uptime, vlans, walkfile};
+use crate::{
+    arp, cdp, counters, defaultroute, etherchannel, fortios, interfaces, lldp, mac_table,
+    pathcheck, routes, seeds, stacking, stp, uptime, vlans, walkfile,
+};
 
 const CDP: &str = "\
 -------------------------
@@ -207,7 +210,23 @@ fn run_all(text: &str) {
     let _ = walkfile::read_walk(text, Some("192.0.2.1"));
 }
 
-const SAMPLES: &[&str] = &[CDP, LLDP, ROUTES, STP, VLAN_BRIEF, TRUNKS, STATUS, COUNTERS, MAC_TABLE, ARP, INTERFACES, PING, ETHERCHANNEL, FORTI_STATUS, WALK];
+const SAMPLES: &[&str] = &[
+    CDP,
+    LLDP,
+    ROUTES,
+    STP,
+    VLAN_BRIEF,
+    TRUNKS,
+    STATUS,
+    COUNTERS,
+    MAC_TABLE,
+    ARP,
+    INTERFACES,
+    PING,
+    ETHERCHANNEL,
+    FORTI_STATUS,
+    WALK,
+];
 
 /// A sample mangled the ways a live session mangles output.
 #[derive(Debug, Clone)]
@@ -225,7 +244,9 @@ fn mangle(sample: &str, how: &Mangle) -> String {
     match how {
         Mangle::Truncate(i) => {
             let chars: Vec<char> = sample.chars().collect();
-            return chars[..at(*i, chars.len() + 1).min(chars.len())].iter().collect();
+            return chars[..at(*i, chars.len() + 1).min(chars.len())]
+                .iter()
+                .collect();
         }
         Mangle::DropLine(i) => {
             if !lines.is_empty() {
@@ -249,8 +270,14 @@ fn mangle(sample: &str, how: &Mangle) -> String {
             // swallowed mid-line.
             if lines.len() >= 2 {
                 let (a, b) = (at(*i, lines.len()), at(*j, lines.len()));
-                let left: String = lines[a].chars().take(lines[a].chars().count() / 2).collect();
-                let right: String = lines[b].chars().skip(lines[b].chars().count() / 2).collect();
+                let left: String = lines[a]
+                    .chars()
+                    .take(lines[a].chars().count() / 2)
+                    .collect();
+                let right: String = lines[b]
+                    .chars()
+                    .skip(lines[b].chars().count() / 2)
+                    .collect();
                 lines[a] = format!("{left}{right}");
             }
         }
@@ -283,8 +310,13 @@ fn every_sample_is_read_by_its_parser() {
     assert_eq!(arp::parse_arp_table(ARP).len(), 2);
     assert!(!interfaces::parse_ip_interface_brief(INTERFACES).is_empty());
     assert!(pathcheck::parse_ios_ping(PING).is_some());
-    assert_eq!(etherchannel::parse_etherchannel_summary(ETHERCHANNEL).len(), 1);
-    assert!(fortios::parse_system_status(FORTI_STATUS).hostname.is_some());
+    assert_eq!(
+        etherchannel::parse_etherchannel_summary(ETHERCHANNEL).len(),
+        1
+    );
+    assert!(fortios::parse_system_status(FORTI_STATUS)
+        .hostname
+        .is_some());
     assert!(walkfile::read_walk(WALK, None).device.is_some());
 }
 

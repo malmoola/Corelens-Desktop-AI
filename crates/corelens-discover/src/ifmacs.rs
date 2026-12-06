@@ -40,23 +40,44 @@ fn header(line: &str) -> Option<String> {
         return None;
     }
     if let Some(rest) = t.strip_prefix("Physical interface: ") {
-        return rest.split([',', ' ']).next().filter(|s| !s.is_empty()).map(str::to_string);
+        return rest
+            .split([',', ' '])
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
     }
     let rest = t.strip_prefix("Interface ").unwrap_or(t);
     let name = rest.split([' ', ',']).next()?;
     // `X is up`, `X "nameif", is up`, `X is administratively down`.
     let after = rest[name.len()..].trim_start();
-    let after = if after.starts_with('"') { after.splitn(3, '"').nth(2).unwrap_or("").trim_start_matches(',').trim_start() } else { after };
+    let after = if after.starts_with('"') {
+        after
+            .splitn(3, '"')
+            .nth(2)
+            .unwrap_or("")
+            .trim_start_matches(',')
+            .trim_start()
+    } else {
+        after
+    };
     (after.starts_with("is ") && !name.is_empty()).then(|| name.to_string())
 }
 
 /// The address a detail line gives, if it gives one.
 fn address(line: &str) -> Option<String> {
     let l = line.trim();
-    for key in ["address is ", "address: ", "MAC address ", "Current address: "] {
+    for key in [
+        "address is ",
+        "address: ",
+        "MAC address ",
+        "Current address: ",
+    ] {
         if let Some(at) = l.find(key) {
             // `Hardware: …, address: X` on NX-OS; never the `(bia …)` after it.
-            let raw = l[at + key.len()..].split([' ', ',', '(']).next().unwrap_or("");
+            let raw = l[at + key.len()..]
+                .split([' ', ',', '('])
+                .next()
+                .unwrap_or("");
             if let Some(mac) = normalise_mac(raw) {
                 return Some(mac);
             }
@@ -77,7 +98,10 @@ pub fn parse_interface_macs(out: &str) -> Vec<OwnMac> {
         }
         if let (Some(port), Some(mac)) = (&current, address(line)) {
             if !found.iter().any(|f: &OwnMac| &f.port == port) {
-                found.push(OwnMac { port: port.clone(), mac });
+                found.push(OwnMac {
+                    port: port.clone(),
+                    mac,
+                });
             }
         }
     }
@@ -97,8 +121,14 @@ mod tests {
         assert_eq!(
             parse_interface_macs(out),
             vec![
-                OwnMac { port: "GigabitEthernet0/1".into(), mac: "005056a10001".into() },
-                OwnMac { port: "GigabitEthernet0/2".into(), mac: "005056a10002".into() },
+                OwnMac {
+                    port: "GigabitEthernet0/1".into(),
+                    mac: "005056a10001".into()
+                },
+                OwnMac {
+                    port: "GigabitEthernet0/2".into(),
+                    mac: "005056a10002".into()
+                },
             ]
         );
     }
@@ -106,7 +136,13 @@ mod tests {
     #[test]
     fn nxos_writes_address_with_a_colon() {
         let out = "Ethernet1/1 is up\nadmin state is up, Dedicated Interface\n  Hardware: 1000/10000 Ethernet, address: 0022.bdf8.0001 (bia 0022.bdf8.0001)\n  MTU 9216 bytes\n";
-        assert_eq!(parse_interface_macs(out), vec![OwnMac { port: "Ethernet1/1".into(), mac: "0022bdf80001".into() }]);
+        assert_eq!(
+            parse_interface_macs(out),
+            vec![OwnMac {
+                port: "Ethernet1/1".into(),
+                mac: "0022bdf80001".into()
+            }]
+        );
     }
 
     #[test]
@@ -114,14 +150,26 @@ mod tests {
         let out = "Interface Ethernet1/1 \"outside\", is up, line protocol is up\n  Hardware is EtherSVI, BW 1000 Mbps, DLY 10 usec\n\tMAC address 00a6.cafe.0001, MTU 1500\n\tIP address 192.0.2.10, subnet mask 255.255.255.0\nInterface Ethernet1/2 \"inside\", is up, line protocol is up\n\tMAC address 00a6.cafe.0002, MTU 1500\nInterface Management1/1 \"diagnostic\", is up, line protocol is up\n\tMAC address 00a6.cafe.00ff, MTU 1500\n";
         let got = parse_interface_macs(out);
         assert_eq!(got.len(), 3);
-        assert_eq!(got[0], OwnMac { port: "Ethernet1/1".into(), mac: "00a6cafe0001".into() });
+        assert_eq!(
+            got[0],
+            OwnMac {
+                port: "Ethernet1/1".into(),
+                mac: "00a6cafe0001".into()
+            }
+        );
         assert_eq!(got[1].port, "Ethernet1/2");
     }
 
     #[test]
     fn junos_reads_the_current_address() {
         let out = "Physical interface: ge-0/0/0, Enabled, Physical link is Up\n  Interface index: 148, SNMP ifIndex: 526\n  Current address: 00:05:86:71:1a:01, Hardware address: 00:05:86:71:1a:01\n";
-        assert_eq!(parse_interface_macs(out), vec![OwnMac { port: "ge-0/0/0".into(), mac: "000586711a01".into() }]);
+        assert_eq!(
+            parse_interface_macs(out),
+            vec![OwnMac {
+                port: "ge-0/0/0".into(),
+                mac: "000586711a01".into()
+            }]
+        );
     }
 
     #[test]

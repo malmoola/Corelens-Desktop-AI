@@ -24,8 +24,16 @@ use tokio_util::sync::CancellationToken;
 /// set, `CV_COMMUNITY` adds a v2c community as well rather than instead.
 fn snmp_list_from_env() -> Vec<SnmpAuth> {
     let mut all: Vec<SnmpAuth> = snmp_from_env().into_iter().collect();
-    if let (Some(SnmpAuth::V3 { username, auth_protocol, auth_password, privacy_password, .. }), Ok(p2)) =
-        (all.first().cloned(), std::env::var("CV_V3_PRIV2"))
+    if let (
+        Some(SnmpAuth::V3 {
+            username,
+            auth_protocol,
+            auth_password,
+            privacy_password,
+            ..
+        }),
+        Ok(p2),
+    ) = (all.first().cloned(), std::env::var("CV_V3_PRIV2"))
     {
         if let Some(privacy) = PrivKind::parse(&p2) {
             all.push(SnmpAuth::V3 {
@@ -52,11 +60,15 @@ fn snmp_from_env() -> Option<SnmpAuth> {
             username,
             auth_protocol: AuthKind::parse(&std::env::var("CV_V3_AUTH").unwrap_or_default())?,
             auth_password: std::env::var("CV_V3_AUTH_PASS").ok()?,
-            privacy: std::env::var("CV_V3_PRIV").ok().and_then(|p| PrivKind::parse(&p)),
+            privacy: std::env::var("CV_V3_PRIV")
+                .ok()
+                .and_then(|p| PrivKind::parse(&p)),
             privacy_password: std::env::var("CV_V3_PRIV_PASS").unwrap_or_default(),
         });
     }
-    std::env::var("CV_COMMUNITY").ok().map(|community| SnmpAuth::V2c { community })
+    std::env::var("CV_COMMUNITY")
+        .ok()
+        .map(|community| SnmpAuth::V2c { community })
 }
 
 #[tokio::main]
@@ -126,7 +138,10 @@ async fn main() {
         &seed,
         credentials.clone(),
         CrawlOptions {
-            filter: DiscoveryFilter { subnets, ..Default::default() },
+            filter: DiscoveryFilter {
+                subnets,
+                ..Default::default()
+            },
             fallback_credentials: fallbacks,
             max_hops: 3,
             ssh: ssh.clone(),
@@ -147,7 +162,12 @@ async fn main() {
             d.address,
             format!("{:?}", d.reached_by),
             d.class,
-            d.platform.as_deref().unwrap_or("").chars().take(46).collect::<String>()
+            d.platform
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .take(46)
+                .collect::<String>()
         );
         // So a live run shows whether either found
         // anything rather than leaving it to be guessed at.
@@ -158,9 +178,17 @@ async fn main() {
             println!(
                 "      {} ({}), {} member(s), draws as {}",
                 stack.kind.label(),
-                if stack.unverified { "parser unverified" } else { "verified" },
+                if stack.unverified {
+                    "parser unverified"
+                } else {
+                    "verified"
+                },
                 stack.members.len(),
-                if stack.kind.draws_as_one_node() { "one node" } else { "separate chassis" },
+                if stack.kind.draws_as_one_node() {
+                    "one node"
+                } else {
+                    "separate chassis"
+                },
             );
         }
         for n in &d.neighbors {
@@ -192,7 +220,12 @@ async fn main() {
 
     println!("\n--- seen but not visited ---");
     for n in &result.not_visited {
-        println!("  {:<22} [{:?}] {}", n.short_name, n.class, n.address().unwrap_or(""));
+        println!(
+            "  {:<22} [{:?}] {}",
+            n.short_name,
+            n.class,
+            n.address().unwrap_or("")
+        );
     }
     println!("\n--- failures ---");
     for f in &result.failures {
@@ -204,13 +237,21 @@ async fn main() {
         let targets: Vec<BackupTarget> = result
             .devices
             .iter()
-            .map(|d| BackupTarget { address: d.address.clone(), name: d.hostname.clone(), commands: Vec::new(), site: String::new() })
+            .map(|d| BackupTarget {
+                address: d.address.clone(),
+                name: d.hostname.clone(),
+                commands: Vec::new(),
+                site: String::new(),
+            })
             .collect();
         let (btx, mut brx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
             while let Some(e) = brx.recv().await {
                 if let corelens_discover::capture::BackupEvent::Saved(s) = e {
-                    println!("  saved {} ({} bytes, unchanged={})", s.path, s.bytes, s.unchanged);
+                    println!(
+                        "  saved {} ({} bytes, unchanged={})",
+                        s.path, s.bytes, s.unchanged
+                    );
                 } else if let corelens_discover::capture::BackupEvent::Failed(f) = e {
                     println!("  FAILED {} — {}", f.name, f.reason);
                 }

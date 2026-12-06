@@ -17,8 +17,8 @@ use corelens_diagnose::model::Output;
 use corelens_diagnose::playbook::{Depth, PathValues, Playbook};
 use corelens_discover::dialect::{family_of, identifies, Family, VERSION_COMMANDS};
 use corelens_discover::hostkeys::HostKeyStore;
-use corelens_discover::types::DeviceClass;
 use corelens_discover::ssh::{connect_first_accepted, Credentials, SshOptions};
+use corelens_discover::types::DeviceClass;
 
 use crate::mcp::show;
 
@@ -107,12 +107,23 @@ pub async fn collect(
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
 ) -> Collected {
     let lib = corelens_diagnose::Library::embedded();
-    let options = SshOptions { port, connect_timeout: CONNECT, command_timeout: COMMAND, ..SshOptions::default() };
-    progress(0, 0, "logging in");
-    let (mut session, which) = match connect_first_accepted(address, logins, options, store, None).await {
-        Ok(s) => s,
-        Err(e) => return Collected { unreachable: Some(show::explain(address, port, &e)), ..Default::default() },
+    let options = SshOptions {
+        port,
+        connect_timeout: CONNECT,
+        command_timeout: COMMAND,
+        ..SshOptions::default()
     };
+    progress(0, 0, "logging in");
+    let (mut session, which) =
+        match connect_first_accepted(address, logins, options, store, None).await {
+            Ok(s) => s,
+            Err(e) => {
+                return Collected {
+                    unreachable: Some(show::explain(address, port, &e)),
+                    ..Default::default()
+                }
+            }
+        };
     // The answer that identified the device, and the spelling it answered.
     let mut version = String::new();
     let mut identified_by = "";
@@ -136,18 +147,31 @@ pub async fn collect(
         session.close().await;
         return Collected { unreachable: Some(format!("{label} ({address}) answered, but its platform is not one Corelens has a diagnose playbook for.")), ..Default::default() };
     };
-    let class = if version.is_empty() { String::new() } else { class_of(family, &version) };
+    let class = if version.is_empty() {
+        String::new()
+    } else {
+        class_of(family, &version)
+    };
     let Some(pb) = lib.playbook(platform) else {
         session.close().await;
-        return Collected { platform: platform.into(), unreachable: Some(format!("Corelens has no diagnose playbook for {platform}.")), ..Default::default() };
+        return Collected {
+            platform: platform.into(),
+            unreachable: Some(format!("Corelens has no diagnose playbook for {platform}.")),
+            ..Default::default()
+        };
     };
     // The configuration commands need privilege where a platform has enable.
-    if matches!(family, Family::CiscoIos | Family::CiscoNxOs | Family::CiscoAsa) && !session.prompt.enabled {
+    if matches!(
+        family,
+        Family::CiscoIos | Family::CiscoNxOs | Family::CiscoAsa
+    ) && !session.prompt.enabled
+    {
         let enable = logins.get(which).and_then(|c| c.enable_password.clone());
         let _ = session.enable(enable.as_ref()).await;
     }
     let narrowed = specialists.map(|ids| lib.commands_for_specialists(pb, ids));
-    let plan: Vec<(String, String)> = narrow(plan(pb, depth, path), asked_before, only, narrowed.as_ref());
+    let plan: Vec<(String, String)> =
+        narrow(plan(pb, depth, path), asked_before, only, narrowed.as_ref());
     let (plan, over) = within_budget(plan, asked_before.len(), budget);
     let total = plan.len();
     let mut outputs = Vec::new();
@@ -158,7 +182,10 @@ pub async fn collect(
     for (i, (id, line)) in plan.into_iter().enumerate() {
         progress(i, total, &line);
         let (answer, at_ms) = if let Some(why) = &ended {
-            (Err(format!("not asked: the session ended before it ({why})")), 0)
+            (
+                Err(format!("not asked: the session ended before it ({why})")),
+                0,
+            )
         } else if let Some(a) = asked.get(&line) {
             a.clone()
         } else if !version.is_empty() && line.eq_ignore_ascii_case(identified_by) {
@@ -167,7 +194,10 @@ pub async fn collect(
         } else if let Err(why) = show::precheck(&line) {
             (Err(why), 0)
         } else {
-            let a = session.run(&line).await.map_err(|e| show::explain(address, port, &e));
+            let a = session
+                .run(&line)
+                .await
+                .map_err(|e| show::explain(address, port, &e));
             if let Err(e) = &a {
                 ended = Some(e.clone());
             }
@@ -179,20 +209,51 @@ pub async fn collect(
             Ok(t) => (Some(t.replace("\r\n", "\n")), None),
             Err(e) => (None, Some(e)),
         };
-        outputs.push(Output { command_id: id, command: line, text, error, at_ms });
+        outputs.push(Output {
+            command_id: id,
+            command: line,
+            text,
+            error,
+            at_ms,
+        });
     }
     for (id, line) in over {
-        outputs.push(Output { command_id: id, command: line, text: None, error: Some(format!("not asked: over this run's budget of {} commands per device", budget.unwrap_or_default())), at_ms: 0 });
+        outputs.push(Output {
+            command_id: id,
+            command: line,
+            text: None,
+            error: Some(format!(
+                "not asked: over this run's budget of {} commands per device",
+                budget.unwrap_or_default()
+            )),
+            at_ms: 0,
+        });
     }
     progress(total, total, "done");
     session.close().await;
-    Collected { platform: platform.into(), outputs, unreachable: None, class }
+    Collected {
+        platform: platform.into(),
+        outputs,
+        unreachable: None,
+        class,
+    }
 }
 
 /// The plan a stage sends: not what was answered before, and only the ids
 /// asked for and the focused specialists' commands, in the playbook's order.
-pub fn narrow(plan: Planned, asked_before: &BTreeSet<String>, only: Option<&BTreeSet<String>>, specialists: Option<&BTreeSet<String>>) -> Planned {
-    plan.into_iter().filter(|(id, line)| !asked_before.contains(line) && only.is_none_or(|o| o.contains(id)) && specialists.is_none_or(|n| n.contains(id))).collect()
+pub fn narrow(
+    plan: Planned,
+    asked_before: &BTreeSet<String>,
+    only: Option<&BTreeSet<String>>,
+    specialists: Option<&BTreeSet<String>>,
+) -> Planned {
+    plan.into_iter()
+        .filter(|(id, line)| {
+            !asked_before.contains(line)
+                && only.is_none_or(|o| o.contains(id))
+                && specialists.is_none_or(|n| n.contains(id))
+        })
+        .collect()
 }
 
 /// Commands as (check id, line), in the order they are sent.
@@ -201,8 +262,14 @@ pub type Planned = Vec<(String, String)>;
 /// The commands that fit what is left of a device's budget, in the
 /// playbook's order, and the ones that do not. A command two checks read
 /// counts once.
-pub fn within_budget(plan: Vec<(String, String)>, already: usize, budget: Option<usize>) -> (Planned, Planned) {
-    let Some(budget) = budget else { return (plan, Vec::new()) };
+pub fn within_budget(
+    plan: Vec<(String, String)>,
+    already: usize,
+    budget: Option<usize>,
+) -> (Planned, Planned) {
+    let Some(budget) = budget else {
+        return (plan, Vec::new());
+    };
     let mut left = budget.saturating_sub(already);
     let mut lines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let (mut keep, mut over) = (Vec::new(), Vec::new());
@@ -223,7 +290,9 @@ pub fn within_budget(plan: Vec<(String, String)>, already: usize, budget: Option
 /// The commands, in order, as they are sent; a path command whose values
 /// it cannot take is left out.
 pub fn plan(pb: &Playbook, depth: Depth, path: Option<&PathValues>) -> Vec<(String, String)> {
-    pb.commands_for(depth, path.is_some()).filter_map(|c| c.line(path).map(|l| (c.id.clone(), l))).collect()
+    pb.commands_for(depth, path.is_some())
+        .filter_map(|c| c.line(path).map(|l| (c.id.clone(), l)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -231,20 +300,35 @@ mod tests {
     use super::*;
 
     fn p(v: &[(&str, &str)]) -> Vec<(String, String)> {
-        v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     #[test]
     fn a_budget_keeps_the_playbook_s_first_commands_and_counts_a_shared_one_once() {
-        let plan = p(&[("a", "show one"), ("b", "show two"), ("b2", "show two"), ("c", "show three"), ("d", "show four")]);
+        let plan = p(&[
+            ("a", "show one"),
+            ("b", "show two"),
+            ("b2", "show two"),
+            ("c", "show three"),
+            ("d", "show four"),
+        ]);
         let (keep, over) = within_budget(plan.clone(), 0, Some(2));
-        assert_eq!(keep, p(&[("a", "show one"), ("b", "show two"), ("b2", "show two")]));
+        assert_eq!(
+            keep,
+            p(&[("a", "show one"), ("b", "show two"), ("b2", "show two")])
+        );
         assert_eq!(over, p(&[("c", "show three"), ("d", "show four")]));
         // A later stage counts what the device already answered.
         let (keep, over) = within_budget(plan.clone(), 3, Some(4));
         assert_eq!(keep.len(), 1);
         assert_eq!(over.len(), 4);
-        assert_eq!(within_budget(plan.clone(), 9, None).0, plan, "no budget, no limit");
+        assert_eq!(
+            within_budget(plan.clone(), 9, None).0,
+            plan,
+            "no budget, no limit"
+        );
     }
 
     /// A stage asked for some ids sends those, in the playbook's order, and
@@ -253,18 +337,28 @@ mod tests {
     fn only_the_ids_asked_for_are_sent_in_the_playbook_s_order() {
         let lib = corelens_diagnose::Library::embedded();
         let ios = lib.playbook("cisco_ios").unwrap();
-        let only: BTreeSet<String> = ["poe_budget", "aaa", "poe"].iter().map(|s| s.to_string()).collect();
+        let only: BTreeSet<String> = ["poe_budget", "aaa", "poe"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let none = BTreeSet::new();
         let planned = narrow(plan(ios, Depth::Full, None), &none, Some(&only), None);
         let ids: Vec<&str> = planned.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["poe", "poe_budget", "aaa"]);
         let (keep, over) = within_budget(planned.clone(), 0, Some(2));
-        assert_eq!((keep.len(), over.len()), (3, 0), "show power inline counts once");
+        assert_eq!(
+            (keep.len(), over.len()),
+            (3, 0),
+            "show power inline counts once"
+        );
         let (keep, over) = within_budget(planned, 1, Some(2));
         assert_eq!((keep.len(), over), (2, p(&[("aaa", "show aaa servers")])));
         // An answered line is not asked again.
         let asked: BTreeSet<String> = ["show aaa servers".to_string()].into();
-        assert_eq!(narrow(plan(ios, Depth::Full, None), &asked, Some(&only), None).len(), 2);
+        assert_eq!(
+            narrow(plan(ios, Depth::Full, None), &asked, Some(&only), None).len(),
+            2
+        );
     }
 
     /// Every family with a playbook is the family its platform names.
@@ -272,7 +366,8 @@ mod tests {
     fn a_platform_names_its_family_back() {
         let lib = corelens_diagnose::Library::embedded();
         for pb in &lib.playbooks {
-            let f = family_for(&pb.platform).unwrap_or_else(|| panic!("{} has no family", pb.platform));
+            let f =
+                family_for(&pb.platform).unwrap_or_else(|| panic!("{} has no family", pb.platform));
             assert_eq!(ntc_platform(f), Some(pb.platform.as_str()));
         }
         assert!(family_for("arista_eos").is_none());

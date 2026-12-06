@@ -29,8 +29,8 @@ use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use tauri::State;
 
-use super::{ledger, redact, store, ChangeStatus};
 use super::*;
+use super::{ledger, redact, store, ChangeStatus};
 use crate::commands::{open_project, AppState};
 use crate::db;
 use crate::vault_commands::db_err;
@@ -89,17 +89,37 @@ fn form(ticket: &str, change_type: &str, window: &str) -> Result<(String, String
     if !change_type.is_empty() && !CLASSES.contains(&change_type) {
         return Err("change_type is standard, normal or emergency.".into());
     }
-    if [ticket, window].iter().any(|s| s.chars().any(char::is_control)) {
+    if [ticket, window]
+        .iter()
+        .any(|s| s.chars().any(char::is_control))
+    {
         return Err("the ticket and the window are one line of text each.".into());
     }
-    Ok((ticket.to_string(), change_type.to_string(), window.to_string()))
+    Ok((
+        ticket.to_string(),
+        change_type.to_string(),
+        window.to_string(),
+    ))
 }
 
 impl Request {
     /// What a proposer gave, checked for its form.
-    pub fn as_proposed(ticket: Option<&str>, change_type: Option<&str>, window: Option<&str>) -> Result<Self, String> {
-        let (ticket, change_type, window) = form(ticket.unwrap_or(""), change_type.unwrap_or(""), window.unwrap_or(""))?;
-        Ok(Request { ticket, change_type, window, by: BY_PROPOSER.into() })
+    pub fn as_proposed(
+        ticket: Option<&str>,
+        change_type: Option<&str>,
+        window: Option<&str>,
+    ) -> Result<Self, String> {
+        let (ticket, change_type, window) = form(
+            ticket.unwrap_or(""),
+            change_type.unwrap_or(""),
+            window.unwrap_or(""),
+        )?;
+        Ok(Request {
+            ticket,
+            change_type,
+            window,
+            by: BY_PROPOSER.into(),
+        })
     }
 
     /// The same through the gate: a ticket field is free text a model
@@ -114,9 +134,20 @@ impl Request {
     /// What the engineer set or confirmed: theirs where they changed
     /// anything or ticked that it is right, the proposer's otherwise.
     pub fn edited(&self, edit: &Edit, secrets: &redact::Secrets) -> Request {
-        let Ok((ticket, change_type, window)) = form(&edit.ticket, &edit.change_type, &edit.window) else { return self.clone() };
-        let next = Request { ticket, change_type, window, by: BY_ENGINEER.into() }.gated(secrets);
-        let same = next.ticket == self.ticket && next.change_type == self.change_type && next.window == self.window;
+        let Ok((ticket, change_type, window)) = form(&edit.ticket, &edit.change_type, &edit.window)
+        else {
+            return self.clone();
+        };
+        let next = Request {
+            ticket,
+            change_type,
+            window,
+            by: BY_ENGINEER.into(),
+        }
+        .gated(secrets);
+        let same = next.ticket == self.ticket
+            && next.change_type == self.change_type
+            && next.window == self.window;
         if same && !edit.confirmed {
             self.clone()
         } else {
@@ -153,7 +184,13 @@ fn keyed(vault_key: &[u8], text: &str) -> Option<String> {
     let key = derive.finalize().into_bytes();
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).ok()?;
     mac.update(text.as_bytes());
-    Some(mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect())
+    Some(
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 /// Keeps the keyed fingerprint of a device's configuration, as read for a
@@ -162,7 +199,9 @@ fn keyed(vault_key: &[u8], text: &str) -> Option<String> {
 /// nothing.
 pub fn keep_fingerprint(state: &AppState, project_id: &str, change: &str, seq: u32, running: &str) {
     let hmac = {
-        let Ok(guard) = state.vault_key.lock() else { return };
+        let Ok(guard) = state.vault_key.lock() else {
+            return;
+        };
         let Some(key) = guard.as_ref() else { return };
         keyed(&corelens_discover::vault::key_bytes(key), running)
     };
@@ -176,18 +215,29 @@ pub fn keep_fingerprint(state: &AppState, project_id: &str, change: &str, seq: u
         .map_err(|e| e.to_string())
     });
     if let Err(e) = kept {
-        crate::applog::warn("change", &format!("change {change}: the configuration fingerprint was not kept: {e}"));
+        crate::applog::warn(
+            "change",
+            &format!("change {change}: the configuration fingerprint was not kept: {e}"),
+        );
     }
 }
 
 /// The keyed fingerprint kept on this computer for a device of a change.
 #[cfg(test)]
 pub fn local_fingerprint(conn: &Connection, change: &str, seq: u32) -> Option<String> {
-    conn.query_row("SELECT hmac FROM change_fingerprints WHERE change_id = ?1 AND seq = ?2", params![change, seq], |r| r.get(0)).ok()
+    conn.query_row(
+        "SELECT hmac FROM change_fingerprints WHERE change_id = ?1 AND seq = ?2",
+        params![change, seq],
+        |r| r.get(0),
+    )
+    .ok()
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// One record of the chain.
@@ -210,7 +260,15 @@ pub(crate) fn load(conn: &Connection, chain: &str) -> rusqlite::Result<Vec<Rec>>
     let mut q = conn.prepare("SELECT l.seq, l.at_ms, l.kind, l.actor, b.body FROM ledger l LEFT JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 ORDER BY l.seq")?;
     let rows = q.query_map(params![chain], |r| {
         let body: Option<String> = r.get(4)?;
-        Ok(Rec { seq: r.get(0)?, at_ms: r.get(1)?, kind: r.get(2)?, actor: r.get(3)?, body: body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or(Value::Null) })
+        Ok(Rec {
+            seq: r.get(0)?,
+            at_ms: r.get(1)?,
+            kind: r.get(2)?,
+            actor: r.get(3)?,
+            body: body
+                .and_then(|b| serde_json::from_str(&b).ok())
+                .unwrap_or(Value::Null),
+        })
     })?;
     rows.collect()
 }
@@ -226,7 +284,10 @@ fn of<'a>(recs: &'a [&'a Rec], kind: &'a str) -> impl Iterator<Item = &'a &'a Re
 /// A chain no checkpoint has signed yet is not refused here.
 fn signed_intact(conn: &Connection, chain: &str) -> Result<(), String> {
     use crate::mcp::ledger_sign::{self, Problem};
-    let pinned: Vec<String> = ledger_sign::current_fingerprint(conn).map_err(|e| e.to_string())?.into_iter().collect();
+    let pinned: Vec<String> = ledger_sign::current_fingerprint(conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
     let found = ledger_sign::verify(conn, chain, &pinned).map_err(|e| e.to_string())?;
     let why = match found.problem {
         Some(Problem::Rewritten { seq, .. }) => format!("record {seq} is not the one a signed checkpoint holds there, so the chain was rewritten"),
@@ -250,8 +311,16 @@ pub fn read_sha256(text: &str) -> Value {
 
 /// The record of change `id`, made from its ledger records; an error says
 /// why none is made.
-pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Secrets, now: i64) -> Result<Value, String> {
-    let stored = store::get(conn, id).map_err(|e| e.to_string())?.ok_or("There is no such change.")?;
+pub fn build(
+    conn: &Connection,
+    project_id: &str,
+    id: &str,
+    secrets: &redact::Secrets,
+    now: i64,
+) -> Result<Value, String> {
+    let stored = store::get(conn, id)
+        .map_err(|e| e.to_string())?
+        .ok_or("There is no such change.")?;
     if stored.project_id.as_deref() != Some(project_id) {
         return Err("That change belongs to a project other than the one that is open.".into());
     }
@@ -273,24 +342,84 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
     let decision = mine.iter().find(|r| r.kind == "change.decision");
     let mut mismatch: Vec<String> = Vec::new();
     if proposed.actor != stored.proposer {
-        mismatch.push(format!("who proposed it (ledger: {}, change list: {})", proposed.actor, stored.proposer));
+        mismatch.push(format!(
+            "who proposed it (ledger: {}, change list: {})",
+            proposed.actor, stored.proposer
+        ));
     }
-    if shown.body["reason"].as_str() != Some(redact::gate(&stored.reason, secrets).unwrap_or_else(|_| redact::MARK.to_string()).as_str()) {
+    if shown.body["reason"].as_str()
+        != Some(
+            redact::gate(&stored.reason, secrets)
+                .unwrap_or_else(|_| redact::MARK.to_string())
+                .as_str(),
+        )
+    {
         mismatch.push("why".into());
     }
-    let ledger_devices: Vec<(String, String)> = shown.body["targets"].as_array().map(|a| a.iter().map(|t| (t["device"].as_str().unwrap_or("").to_string(), t["address"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
-    let stored_devices: Vec<(String, String)> = stored.targets.iter().map(|t| (t.device.clone(), t.address.clone())).collect();
+    let ledger_devices: Vec<(String, String)> = shown.body["targets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|t| {
+                    (
+                        t["device"].as_str().unwrap_or("").to_string(),
+                        t["address"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let stored_devices: Vec<(String, String)> = stored
+        .targets
+        .iter()
+        .map(|t| (t.device.clone(), t.address.clone()))
+        .collect();
     if ledger_devices != stored_devices {
         mismatch.push("which devices".into());
     }
-    let ledger_lines: Vec<Vec<String>> = shown.body["targets"].as_array().map(|a| a.iter().map(|t| t["commands"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()).collect()).unwrap_or_default();
-    let stored_lines: Vec<Vec<String>> = stored.targets.iter().map(|t| super::gate_lines(&t.commands, secrets)).collect();
+    let ledger_lines: Vec<Vec<String>> = shown.body["targets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|t| {
+                    t["commands"]
+                        .as_array()
+                        .map(|l| {
+                            l.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let stored_lines: Vec<Vec<String>> = stored
+        .targets
+        .iter()
+        .map(|t| super::gate_lines(&t.commands, secrets))
+        .collect();
     if ledger_lines != stored_lines {
         mismatch.push("which lines".into());
     }
     match decision {
-        Some(d) if stored.decided_by.is_empty() || d.body["decidedBy"].as_str() != Some(stored.decided_by.as_str()) => mismatch.push("who decided".into()),
-        None if !matches!(stored.status, ChangeStatus::Pending | ChangeStatus::Interrupted | ChangeStatus::Denied | ChangeStatus::TimedOut | ChangeStatus::Withdrawn) => mismatch.push("a decision the change list shows and the ledger does not".into()),
+        Some(d)
+            if stored.decided_by.is_empty()
+                || d.body["decidedBy"].as_str() != Some(stored.decided_by.as_str()) =>
+        {
+            mismatch.push("who decided".into())
+        }
+        None if !matches!(
+            stored.status,
+            ChangeStatus::Pending
+                | ChangeStatus::Interrupted
+                | ChangeStatus::Denied
+                | ChangeStatus::TimedOut
+                | ChangeStatus::Withdrawn
+        ) =>
+        {
+            mismatch.push("a decision the change list shows and the ledger does not".into())
+        }
         _ => {}
     }
     if !mismatch.is_empty() {
@@ -303,7 +432,12 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
         .filter(|r| r.kind == "change.shown" && r.body["parent"]["id"] == id)
         .filter_map(|r| r.body["change"].as_str().map(str::to_string))
         .collect();
-    let family: Vec<&Rec> = all.iter().filter(|r| r.body["change"] == id || child_ids.iter().any(|c| r.body["change"] == c.as_str())).collect();
+    let family: Vec<&Rec> = all
+        .iter()
+        .filter(|r| {
+            r.body["change"] == id || child_ids.iter().any(|c| r.body["change"] == c.as_str())
+        })
+        .collect();
     let through = family.last().map(|r| r.seq).unwrap_or(0);
 
     let exchanges = |recs: &[&Rec]| -> Vec<Value> {
@@ -311,10 +445,18 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
             .map(|r| json!({ "seq": r.seq, "atMs": r.at_ms, "clock": "computed", "step": r.body["step"], "device": r.body["device"], "address": r.body["address"], "command": r.body["command"], "answers": r.body["answers"], "reply": r.body["reply"], "error": r.body["error"] }))
             .collect()
     };
-    let listed = |recs: &[&Rec], kinds: &[&str]| -> Vec<Value> { recs.iter().filter(|r| kinds.contains(&r.kind.as_str())).map(|r| r.json()).collect() };
+    let listed = |recs: &[&Rec], kinds: &[&str]| -> Vec<Value> {
+        recs.iter()
+            .filter(|r| kinds.contains(&r.kind.as_str()))
+            .map(|r| r.json())
+            .collect()
+    };
 
     let finished = of(&mine, "change.finished").last();
-    let targets = shown.body["targets"].as_array().cloned().unwrap_or_default();
+    let targets = shown.body["targets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let devices: Vec<Value> = targets
         .iter()
         .map(|t| {
@@ -360,8 +502,12 @@ pub fn build(conn: &Connection, project_id: &str, id: &str, secrets: &redact::Se
         })
         .collect();
 
-    let fingerprint = crate::mcp::ledger_sign::current_fingerprint(conn).map_err(|e| e.to_string())?;
-    let name = db::load_project(conn, project_id).map_err(|e| e.to_string())?.map(|p| p.meta.name).unwrap_or_default();
+    let fingerprint =
+        crate::mcp::ledger_sign::current_fingerprint(conn).map_err(|e| e.to_string())?;
+    let name = db::load_project(conn, project_id)
+        .map_err(|e| e.to_string())?
+        .map(|p| p.meta.name)
+        .unwrap_or_default();
     let record = json!({
         "format": "corelens-change-record",
         "version": 1,
@@ -421,17 +567,40 @@ fn when(ms: i64) -> String {
 }
 
 fn lines_of(v: &Value) -> String {
-    v.as_array().map(|a| a.iter().map(|x| format!("{}\n", text(x))).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| a.iter().map(|x| format!("{}\n", text(x))).collect())
+        .unwrap_or_default()
 }
 
 /// The record as the Markdown the PDF is laid out from.
 pub fn markdown(r: &Value) -> String {
     let mut o = String::new();
-    o.push_str(&format!("# Change record {} - {}\n\n", text(&r["change"]["id"]), text(&r["project"]["name"])));
-    o.push_str(&format!("Made {} from the project's ledger. {}\n\n", when(r["generatedMs"].as_i64().unwrap_or(0)), text(&r["times"])));
+    o.push_str(&format!(
+        "# Change record {} - {}\n\n",
+        text(&r["change"]["id"]),
+        text(&r["project"]["name"])
+    ));
+    o.push_str(&format!(
+        "Made {} from the project's ledger. {}\n\n",
+        when(r["generatedMs"].as_i64().unwrap_or(0)),
+        text(&r["times"])
+    ));
     o.push_str("## Request\n\n");
-    o.push_str(&format!("- Reason: {}\n- Ticket: {}\n- Class: {}\n- Window: {}\n- Given by: {}\n", text(&r["change"]["reason"]), text(&r["request"]["ticket"]), text(&r["request"]["changeType"]), text(&r["request"]["window"]), text(&r["request"]["by"])));
-    o.push_str(&format!("- Requester: {} ({})\n- Proposed: {}\n- Final state: {}\n\n", text(&r["requester"]["proposer"]), text(&r["requester"]["source"]), when(r["change"]["proposedMs"].as_i64().unwrap_or(0)), text(&r["change"]["finalState"])));
+    o.push_str(&format!(
+        "- Reason: {}\n- Ticket: {}\n- Class: {}\n- Window: {}\n- Given by: {}\n",
+        text(&r["change"]["reason"]),
+        text(&r["request"]["ticket"]),
+        text(&r["request"]["changeType"]),
+        text(&r["request"]["window"]),
+        text(&r["request"]["by"])
+    ));
+    o.push_str(&format!(
+        "- Requester: {} ({})\n- Proposed: {}\n- Final state: {}\n\n",
+        text(&r["requester"]["proposer"]),
+        text(&r["requester"]["source"]),
+        when(r["change"]["proposedMs"].as_i64().unwrap_or(0)),
+        text(&r["change"]["finalState"])
+    ));
     o.push_str("## Approval\n\n");
     let a = &r["approver"];
     if a.is_null() {
@@ -440,23 +609,49 @@ pub fn markdown(r: &Value) -> String {
         o.push_str(&format!("- Decided by: {} (OS account {}) at {}\n- Approved devices (numbers): {}\n- Name typed for: {}\n- Note: {}\n\n", text(&a["decidedBy"]), text(&a["osAccount"]), when(a["atMs"].as_i64().unwrap_or(0)), text(&a["approvedSeqs"]), text(&a["nameTypedFor"]), text(&a["note"])));
     }
     for d in r["devices"].as_array().into_iter().flatten() {
-        o.push_str(&format!("## Device {} ({}, {})\n\n", text(&d["device"]), text(&d["address"]), text(&d["platform"])));
+        o.push_str(&format!(
+            "## Device {} ({}, {})\n\n",
+            text(&d["device"]),
+            text(&d["address"]),
+            text(&d["platform"])
+        ));
         o.push_str(&format!("- Risk: {} - {}\n- Configuration before, SHA-256 of the redacted snapshot: {}\n- Configuration after, SHA-256 of the redacted read: {}\n- Outcome: {} - {}\n\n", text(&d["risk"]), text(&d["summary"]), hash_or_none(&d["configBeforeSha256"]), hash_or_none(&d["configAfterSha256"]), text(&d["outcome"]["status"]), text(&d["outcome"]["message"])));
-        o.push_str(&format!("### Lines approved\n\n```text\n{}```\n\n", fence(&lines_of(&d["commands"]))));
-        o.push_str(&format!("### Predicted diff\n\n```text\n{}```\n\n", fence(&text(&d["predictedDiff"]))));
-        o.push_str(&format!("### Actual diff\n\n```text\n{}```\n\n", fence(&text(&d["actualDiff"]))));
+        o.push_str(&format!(
+            "### Lines approved\n\n```text\n{}```\n\n",
+            fence(&lines_of(&d["commands"]))
+        ));
+        o.push_str(&format!(
+            "### Predicted diff\n\n```text\n{}```\n\n",
+            fence(&text(&d["predictedDiff"]))
+        ));
+        o.push_str(&format!(
+            "### Actual diff\n\n```text\n{}```\n\n",
+            fence(&text(&d["actualDiff"]))
+        ));
         if !d["timer"].is_null() {
-            o.push_str(&format!("### Device timer\n\n- {}\n- Confirm by: {}\n\n", text(&d["timer"]), d["confirmByMs"].as_i64().map(when).unwrap_or_default()));
+            o.push_str(&format!(
+                "### Device timer\n\n- {}\n- Confirm by: {}\n\n",
+                text(&d["timer"]),
+                d["confirmByMs"].as_i64().map(when).unwrap_or_default()
+            ));
         }
         if !d["blastRadius"].is_null() {
-            o.push_str(&format!("### Blast radius (cited)\n\n```text\n{}\n```\n\n", fence(&serde_json::to_string_pretty(&d["blastRadius"]).unwrap_or_default())));
+            o.push_str(&format!(
+                "### Blast radius (cited)\n\n```text\n{}\n```\n\n",
+                fence(&serde_json::to_string_pretty(&d["blastRadius"]).unwrap_or_default())
+            ));
         }
     }
     let section = |o: &mut String, title: &str, rows: &Value| {
         if let Some(rows) = rows.as_array().filter(|a| !a.is_empty()) {
             o.push_str(&format!("## {title}\n\n"));
             for x in rows {
-                o.push_str(&format!("- {} {} {}\n", when(x["atMs"].as_i64().unwrap_or(0)), text(&x["kind"]), fence(&text(&x["body"]).replace('\n', " "))));
+                o.push_str(&format!(
+                    "- {} {} {}\n",
+                    when(x["atMs"].as_i64().unwrap_or(0)),
+                    text(&x["kind"]),
+                    fence(&text(&x["body"]).replace('\n', " "))
+                ));
             }
             o.push('\n');
         }
@@ -467,8 +662,19 @@ pub fn markdown(r: &Value) -> String {
     section(&mut o, "Read-back", &r["readBack"]);
     let sent = |o: &mut String, rows: &Value| {
         for x in rows.as_array().into_iter().flatten() {
-            let said = if x["error"].is_null() { text(&x["reply"]) } else { format!("error: {}", text(&x["error"])) };
-            o.push_str(&format!("{} {} {}\n> {}\n{}\n", when(x["atMs"].as_i64().unwrap_or(0)), text(&x["step"]), text(&x["device"]), fence(&text(&x["command"])), fence(said.trim_end())));
+            let said = if x["error"].is_null() {
+                text(&x["reply"])
+            } else {
+                format!("error: {}", text(&x["error"]))
+            };
+            o.push_str(&format!(
+                "{} {} {}\n> {}\n{}\n",
+                when(x["atMs"].as_i64().unwrap_or(0)),
+                text(&x["step"]),
+                text(&x["device"]),
+                fence(&text(&x["command"])),
+                fence(said.trim_end())
+            ));
         }
     };
     o.push_str("## Every command and reply\n\n```text\n");
@@ -510,18 +716,29 @@ pub fn json_bytes(record: &Value) -> Result<Vec<u8>, String> {
 /// The record's bytes in `format`, with the hash of exactly those bytes,
 /// which is appended to the ledger before they are handed over: an export
 /// the ledger could not record is not made.
-pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> Result<Vec<u8>, String> {
+pub fn export(
+    state: &AppState,
+    project_id: &str,
+    id: &str,
+    format: Format,
+) -> Result<Vec<u8>, String> {
     let chain = ledger::project_chain(project_id);
     // Before the head is signed: a checkpoint of a rewritten chain with
     // this computer's key would vouch for it.
     {
-        let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database is busy".to_string())?;
         signed_intact(&conn, &chain)?;
     }
     super::super::ledger_sign::checkpoint_logged(state, &chain, "export");
     let secrets = crate::mcp::vault_secrets(state);
     let (record, fingerprint) = {
-        let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database is busy".to_string())?;
         let record = build(&conn, project_id, id, &secrets, now_ms())?;
         let fingerprint = record["ledger"]["signingKeyFingerprint"].clone();
         (record, fingerprint)
@@ -530,12 +747,22 @@ pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> R
         Format::Json => json_bytes(&record)?,
         Format::Pdf => {
             let md = ledger::gated(Value::String(markdown(&record)), &secrets);
-            crate::diagnose::pdf::markdown_pdf_for(md.as_str().unwrap_or_default(), "change record")?
+            crate::diagnose::pdf::markdown_pdf_for(
+                md.as_str().unwrap_or_default(),
+                "change record",
+            )?
         }
     };
     let mut body = Map::new();
     body.insert("change".into(), json!(id));
-    body.insert("format".into(), json!(if format == Format::Json { "json" } else { "pdf" }));
+    body.insert(
+        "format".into(),
+        json!(if format == Format::Json {
+            "json"
+        } else {
+            "pdf"
+        }),
+    );
     body.insert("sha256".into(), json!(ledger::sha256_hex(&bytes)));
     body.insert("length".into(), json!(bytes.len()));
     body.insert("throughSeq".into(), record["ledger"]["throughSeq"].clone());
@@ -549,25 +776,42 @@ pub fn export(state: &AppState, project_id: &str, id: &str, format: Format) -> R
 /// The open project's change `id` as a change-board record, JSON or PDF.
 /// Reading only: it contacts no device.
 #[tauri::command(async)]
-pub fn change_record_export(state: State<'_, AppState>, id: String, format: String) -> CmdResult<Vec<u8>> {
+pub fn change_record_export(
+    state: State<'_, AppState>,
+    id: String,
+    format: String,
+) -> CmdResult<Vec<u8>> {
     let format = Format::parse(&format)?;
     let project = open_project(&state).ok_or("Open the project whose change you want first.")?;
     // The change is looked up first, so a wrong id leaves no checkpoint.
     {
         let conn = state.db.lock().map_err(db_err)?;
-        store::get(&conn, &id).map_err(db_err)?.ok_or("There is no such change.")?;
+        store::get(&conn, &id)
+            .map_err(db_err)?
+            .ok_or("There is no such change.")?;
     }
     export(&state, &project, &id, format)
 }
 
 /// The one-line outcome a model reads, per device.
 pub fn summary(c: &Change) -> String {
-    let mut out = format!("Change {} ({}): {}.", c.id, kind_words(c.kind), describe_status(c.status));
+    let mut out = format!(
+        "Change {} ({}): {}.",
+        c.id,
+        kind_words(c.kind),
+        describe_status(c.status)
+    );
     if !c.note.is_empty() {
         out.push_str(&format!(" {}", c.note));
     }
     for t in &c.targets {
-        out.push_str(&format!("\n- {} ({}): {}. {}", t.device, t.platform_name, describe_target(t.status), t.message));
+        out.push_str(&format!(
+            "\n- {} ({}): {}. {}",
+            t.device,
+            t.platform_name,
+            describe_target(t.status),
+            t.message
+        ));
         let read = checks_for_model(t);
         if !read.is_empty() {
             out.push_str(&format!(
@@ -600,7 +844,10 @@ pub(super) fn checks_for_model(t: &Target) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(k, v)| {
-            let row = k.checked_sub(offset).and_then(|r| rows.get(r)).filter(|r| r.command == v.command);
+            let row = k
+                .checked_sub(offset)
+                .and_then(|r| rows.get(r))
+                .filter(|r| r.command == v.command);
             let output: String = v.output.lines().take(60).collect::<Vec<_>>().join("\n");
             json!({
                 "device": row.map(|r| r.device.as_str()).unwrap_or(t.device.as_str()),
@@ -632,7 +879,9 @@ pub fn describe_target(s: TargetStatus) -> &'static str {
         TargetStatus::Denied => "denied; nothing was sent",
         TargetStatus::NotRun => "approved, not reached: the batch stopped before it",
         TargetStatus::Running => "running",
-        TargetStatus::PushFailed => "the push did not go through; what follows says why and what was left",
+        TargetStatus::PushFailed => {
+            "the push did not go through; what follows says why and what was left"
+        }
         TargetStatus::Verified => "pushed and verified",
         TargetStatus::VerifyFailed => "pushed, and a check failed; rollback is offered",
         TargetStatus::DeviceRollingBack => "waiting for the device to roll itself back",
@@ -683,7 +932,16 @@ pub(crate) fn for_export(mut c: Change, secrets: &redact::Secrets) -> Change {
 pub fn export_md(project: &str, changes: &[Change]) -> String {
     let mut out = format!("# Configuration changes — {project}\n\nEvery change an AI assistant proposed through Corelens Desktop AI, what the engineer decided, and what happened. Passwords, keys and community strings are removed. Oldest first; {} change(s).\n\n", changes.len());
     for c in changes {
-        out.push_str(&format!("## {} — change {} ({})\n\n- Proposed by: {} ({})\n- Reason: {}\n- Status: {}\n", when(c.created_ms), c.id, kind_words(c.kind), c.proposer, c.source, c.reason.replace('\n', " "), describe_status(c.status)));
+        out.push_str(&format!(
+            "## {} — change {} ({})\n\n- Proposed by: {} ({})\n- Reason: {}\n- Status: {}\n",
+            when(c.created_ms),
+            c.id,
+            kind_words(c.kind),
+            c.proposer,
+            c.source,
+            c.reason.replace('\n', " "),
+            describe_status(c.status)
+        ));
         if let Some(p) = &c.parent {
             out.push_str(&format!("- About: change {}, device {}\n", p.id, p.seq + 1));
         }
@@ -695,30 +953,68 @@ pub fn export_md(project: &str, changes: &[Change]) -> String {
         }
         out.push('\n');
         for t in &c.targets {
-            out.push_str(&format!("### {} ({}, {})\n\n- Risk: {:?} — {}\n- Outcome: {} — {}\n", t.device, t.address, t.platform_name, t.assessment.class, t.assessment.summary, describe_target(t.status), t.message));
+            out.push_str(&format!(
+                "### {} ({}, {})\n\n- Risk: {:?} — {}\n- Outcome: {} — {}\n",
+                t.device,
+                t.address,
+                t.platform_name,
+                t.assessment.class,
+                t.assessment.summary,
+                describe_target(t.status),
+                t.message
+            ));
             for h in &t.assessment.hard_blocks {
-                out.push_str(&format!("- Hard block: `{}` — {}\n", h.command.replace('`', "'"), h.risk));
+                out.push_str(&format!(
+                    "- Hard block: `{}` — {}\n",
+                    h.command.replace('`', "'"),
+                    h.risk
+                ));
             }
             out.push_str("\nCommands:\n\n```text\n");
             for l in &t.commands {
                 out.push_str(&format!("{l}\n"));
             }
             out.push_str("```\n\n");
-            let diffs = if t.actual.is_empty() { &t.predicted } else { &t.actual };
+            let diffs = if t.actual.is_empty() {
+                &t.predicted
+            } else {
+                &t.actual
+            };
             if !diffs.is_empty() {
-                out.push_str(&format!("{}:\n\n```diff\n{}```\n\n", if t.actual.is_empty() { "Predicted diff" } else { "Diff after the push" }, diff::render(diffs).replace("```", "'''")));
+                out.push_str(&format!(
+                    "{}:\n\n```diff\n{}```\n\n",
+                    if t.actual.is_empty() {
+                        "Predicted diff"
+                    } else {
+                        "Diff after the push"
+                    },
+                    diff::render(diffs).replace("```", "'''")
+                ));
             }
-            for (title, ex) in [("Push", &t.push), ("Rollback", &t.rollback), ("Read back after the timer", &t.read_back)] {
+            for (title, ex) in [
+                ("Push", &t.push),
+                ("Rollback", &t.rollback),
+                ("Read back after the timer", &t.read_back),
+            ] {
                 if !ex.is_empty() {
                     out.push_str(&format!("{title}:\n\n```text\n"));
                     for e in ex {
-                        out.push_str(&format!("> {}\n{}\n", e.command, e.output.trim_end().replace("```", "'''")));
+                        out.push_str(&format!(
+                            "> {}\n{}\n",
+                            e.command,
+                            e.output.trim_end().replace("```", "'''")
+                        ));
                     }
                     out.push_str("```\n\n");
                 }
             }
             for v in &t.verification {
-                out.push_str(&format!("Verify `{}`: {}\n\n```text\n{}\n```\n\n", v.command.replace('`', "'"), if v.ok { "ok" } else { "FAILED" }, v.output.trim_end().replace("```", "'''")));
+                out.push_str(&format!(
+                    "Verify `{}`: {}\n\n```text\n{}\n```\n\n",
+                    v.command.replace('`', "'"),
+                    if v.ok { "ok" } else { "FAILED" },
+                    v.output.trim_end().replace("```", "'''")
+                ));
             }
         }
     }
@@ -728,7 +1024,11 @@ pub fn export_md(project: &str, changes: &[Change]) -> String {
 pub(super) fn csv_field(s: &str) -> String {
     let s = s.replace('\n', " ");
     // A cell that a spreadsheet would read as a formula is quoted as text.
-    let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s };
+    let s = if s.starts_with(['=', '+', '-', '@']) {
+        format!("'{s}")
+    } else {
+        s
+    };
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
@@ -754,7 +1054,13 @@ pub fn export_csv(changes: &[Change]) -> String {
                 format!("{:?}", t.status),
                 t.message.clone(),
             ];
-            out.push_str(&row.iter().map(String::as_str).map(csv_field).collect::<Vec<_>>().join(","));
+            out.push_str(
+                &row.iter()
+                    .map(String::as_str)
+                    .map(csv_field)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
             out.push('\n');
         }
     }
@@ -766,8 +1072,13 @@ mod tests {
     use super::*;
 
     fn fingerprints(c: &Connection) -> Vec<String> {
-        let mut q = c.prepare("SELECT change_id FROM change_fingerprints ORDER BY change_id").unwrap();
-        q.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        let mut q = c
+            .prepare("SELECT change_id FROM change_fingerprints ORDER BY change_id")
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 
     fn fingerprint(c: &Connection, change: &str, project: &str, created_ms: i64) {
@@ -782,11 +1093,19 @@ mod tests {
     fn a_fingerprint_goes_with_its_project_and_with_its_change() {
         let c = Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&c);
-        c.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        c.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
         fingerprint(&c, "c-gone-project", "p-deleted", 1);
         fingerprint(&c, "c-kept", "p1", 1);
         crate::db::purge_orphans(&c).unwrap();
-        assert_eq!(fingerprints(&c), ["c-kept"], "the deleted project's fingerprint is swept");
+        assert_eq!(
+            fingerprints(&c),
+            ["c-kept"],
+            "the deleted project's fingerprint is swept"
+        );
         // c-kept has no change row: the retention takes an old fingerprint
         // whose change is gone, and leaves a new one, which may belong to
         // a proposal still reading its devices.

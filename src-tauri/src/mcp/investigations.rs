@@ -128,11 +128,21 @@ pub struct Changed {
 
 impl Changed {
     fn of(what: What, inv: &Investigation) -> Changed {
-        Changed { what, project_id: inv.project_id.clone(), investigation: Some(inv.clone()), live: None }
+        Changed {
+            what,
+            project_id: inv.project_id.clone(),
+            investigation: Some(inv.clone()),
+            live: None,
+        }
     }
 
     fn of_live(what: What, live: &Live) -> Changed {
-        Changed { what, project_id: live.project_id.clone(), investigation: None, live: Some(live.clone()) }
+        Changed {
+            what,
+            project_id: live.project_id.clone(),
+            investigation: None,
+            live: Some(live.clone()),
+        }
     }
 }
 
@@ -164,29 +174,55 @@ pub fn put(conn: &Connection, i: &Investigation) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO investigations (id, project_id, created_ms, body) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(id) DO UPDATE SET body = excluded.body",
-        params![i.id, i.project_id, i.created_ms, serde_json::to_string(i).unwrap_or_default()],
+        params![
+            i.id,
+            i.project_id,
+            i.created_ms,
+            serde_json::to_string(i).unwrap_or_default()
+        ],
     )?;
     Ok(())
 }
 
 pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Investigation>> {
-    let body: Option<String> = conn.query_row("SELECT body FROM investigations WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+    let body: Option<String> = conn
+        .query_row(
+            "SELECT body FROM investigations WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
     Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
 }
 
-pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Investigation>> {
-    let mut stmt = conn.prepare("SELECT body FROM investigations WHERE project_id = ?1 ORDER BY created_ms DESC LIMIT ?2")?;
+pub fn list(
+    conn: &Connection,
+    project_id: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<Investigation>> {
+    let mut stmt = conn.prepare(
+        "SELECT body FROM investigations WHERE project_id = ?1 ORDER BY created_ms DESC LIMIT ?2",
+    )?;
     let rows = stmt.query_map(params![project_id, limit], |r| r.get::<_, String>(0))?;
-    Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect())
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter_map(|b| serde_json::from_str(&b).ok())
+        .collect())
 }
 
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM investigations WHERE project_id NOT IN (SELECT id FROM projects)", [])
+    conn.execute(
+        "DELETE FROM investigations WHERE project_id NOT IN (SELECT id FROM projects)",
+        [],
+    )
 }
 
 /// A deleted project's investigations.
 pub fn clear(conn: &Connection, project_id: &str) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM investigations WHERE project_id = ?1", params![project_id])
+    conn.execute(
+        "DELETE FROM investigations WHERE project_id = ?1",
+        params![project_id],
+    )
 }
 
 /// The proposals waiting for the engineer, and the live session if one is on.
@@ -218,11 +254,18 @@ impl Waits {
 
     /// The live session now, if one is on and has not run out.
     pub fn live(&self) -> Option<Live> {
-        self.live.lock().ok().and_then(|l| l.clone()).filter(|l| now_ms() < l.until_ms)
+        self.live
+            .lock()
+            .ok()
+            .and_then(|l| l.clone())
+            .filter(|l| now_ms() < l.until_ms)
     }
 
     fn set_live(&self, live: Option<Live>) -> Option<Live> {
-        self.live.lock().ok().and_then(|mut l| std::mem::replace(&mut *l, live))
+        self.live
+            .lock()
+            .ok()
+            .and_then(|mut l| std::mem::replace(&mut *l, live))
     }
 
     fn wait(&self, id: &str) -> oneshot::Receiver<(bool, String)> {
@@ -235,21 +278,38 @@ impl Waits {
 
     /// The engineer's decision on a waiting proposal.
     pub fn decide(&self, id: &str, approve: bool, note: &str) -> Result<(), String> {
-        if !self.waiting.lock().map(|w| w.contains_key(id)).unwrap_or(false) {
+        if !self
+            .waiting
+            .lock()
+            .map(|w| w.contains_key(id))
+            .unwrap_or(false)
+        {
             return Err("That investigation is no longer waiting for a decision.".into());
         }
-        let tx = self.waiting.lock().map_err(|_| "busy")?.remove(id).ok_or("That investigation is no longer waiting for a decision.")?;
-        tx.send((approve, note.to_string())).map_err(|_| "That investigation is no longer waiting for a decision.".to_string())
+        let tx = self
+            .waiting
+            .lock()
+            .map_err(|_| "busy")?
+            .remove(id)
+            .ok_or("That investigation is no longer waiting for a decision.")?;
+        tx.send((approve, note.to_string()))
+            .map_err(|_| "That investigation is no longer waiting for a decision.".to_string())
     }
 
     /// The proposals waiting now.
     #[cfg(test)]
     pub fn waiting_ids(&self) -> Vec<String> {
-        self.waiting.lock().map(|w| w.keys().cloned().collect()).unwrap_or_default()
+        self.waiting
+            .lock()
+            .map(|w| w.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn is_waiting(&self, id: &str) -> bool {
-        self.waiting.lock().map(|w| w.contains_key(id)).unwrap_or(false)
+        self.waiting
+            .lock()
+            .map(|w| w.contains_key(id))
+            .unwrap_or(false)
     }
 
     fn forget(&self, id: &str) {
@@ -260,7 +320,10 @@ impl Waits {
 
     /// Whether a call admitted in `id` is running now.
     pub fn is_running(&self, id: &str) -> bool {
-        self.running.lock().map(|r| r.contains_key(id)).unwrap_or(false)
+        self.running
+            .lock()
+            .map(|r| r.contains_key(id))
+            .unwrap_or(false)
     }
 
     fn call_started(&self, id: &str) {
@@ -294,7 +357,11 @@ pub struct Running<'a> {
 impl<'a> Running<'a> {
     fn start(state: &'a AppState, waits: &'a Waits, id: &str) -> Running<'a> {
         waits.call_started(id);
-        Running { state, waits, id: id.to_string() }
+        Running {
+            state,
+            waits,
+            id: id.to_string(),
+        }
     }
 }
 
@@ -328,11 +395,33 @@ fn now_ms() -> i64 {
 /// account this computer is signed in to, [`ledger::CORELENS`] for the
 /// clock, or the assistant.
 fn note(state: &AppState, i: &Investigation, what: &str, result: String, actor: &str) {
-    let body = by(serde_json::json!({ "investigation": i.id, "result": result }), actor);
+    let body = by(
+        serde_json::json!({ "investigation": i.id, "result": result }),
+        actor,
+    );
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(i.project_id.clone()), tool: format!("investigation_{what}"), arguments: i.id.clone(), outcome: "ok".into(), result, investigation_id: Some(i.id.clone()), ..Default::default() });
+        let _ = audit::record(
+            &conn,
+            &audit::Entry {
+                at_ms: now_ms(),
+                project_id: Some(i.project_id.clone()),
+                tool: format!("investigation_{what}"),
+                arguments: i.id.clone(),
+                outcome: "ok".into(),
+                result,
+                investigation_id: Some(i.id.clone()),
+                ..Default::default()
+            },
+        );
     }
-    ledger::note_logged(state, &super::vault_secrets(state), Some(&i.project_id), &format!("investigation.{what}"), actor, body);
+    ledger::note_logged(
+        state,
+        &super::vault_secrets(state),
+        Some(&i.project_id),
+        &format!("investigation.{what}"),
+        actor,
+        body,
+    );
 }
 
 /// A ledger body with the account this computer is signed in to where the
@@ -346,7 +435,10 @@ fn by(mut body: Value, actor: &str) -> Value {
 
 fn who(source: &Source) -> String {
     match source {
-        Source::Mcp { client } => format!("An assistant over the AI bridge ({})", client.as_deref().unwrap_or("client not named")),
+        Source::Mcp { client } => format!(
+            "An assistant over the AI bridge ({})",
+            client.as_deref().unwrap_or("client not named")
+        ),
         Source::Chat { provider, model } => format!("The chat in Corelens ({provider}, {model})"),
         Source::Operator => "The engineer".into(),
         Source::Diagnose { run } => format!("Diagnosis {run}"),
@@ -359,8 +451,22 @@ fn who(source: &Source) -> String {
 /// own way ([`who`] and [`Source::describe`]).
 pub fn proposed_by(i: &Investigation, actor: &str) -> bool {
     let named = match i.source.as_str() {
-        "mcp" => i.proposer.strip_prefix("An assistant over the AI bridge (").and_then(|s| s.strip_suffix(')')).map(|c| if c == "client not named" { "an MCP client".to_string() } else { format!("{c} (MCP)") }),
-        "chat" => i.proposer.strip_prefix("The chat in Corelens (").and_then(|s| s.strip_suffix(')')).map(|pm| format!("Corelens chat ({pm})")),
+        "mcp" => i
+            .proposer
+            .strip_prefix("An assistant over the AI bridge (")
+            .and_then(|s| s.strip_suffix(')'))
+            .map(|c| {
+                if c == "client not named" {
+                    "an MCP client".to_string()
+                } else {
+                    format!("{c} (MCP)")
+                }
+            }),
+        "chat" => i
+            .proposer
+            .strip_prefix("The chat in Corelens (")
+            .and_then(|s| s.strip_suffix(')'))
+            .map(|pm| format!("Corelens chat ({pm})")),
         _ => None,
     };
     named.as_deref() == Some(actor)
@@ -383,13 +489,22 @@ impl Drop for Withdraw<'_> {
         }
         self.waits.forget(&self.id);
         let withdrawn = self.state.db.lock().ok().and_then(|conn| {
-            let mut inv = get(&conn, &self.id).ok().flatten().filter(|i| i.state == State::Proposed)?;
+            let mut inv = get(&conn, &self.id)
+                .ok()
+                .flatten()
+                .filter(|i| i.state == State::Proposed)?;
             inv.state = State::Withdrawn;
             inv.decided_ms = Some(now_ms());
             put(&conn, &inv).ok().map(|_| inv)
         });
         if let Some(inv) = withdrawn {
-            note(self.state, &inv, "withdrawn", "its request was stopped before a decision".into(), ledger::CORELENS);
+            note(
+                self.state,
+                &inv,
+                "withdrawn",
+                "its request was stopped before a decision".into(),
+                ledger::CORELENS,
+            );
             self.waits.changed(Changed::of(What::Withdrawn, &inv));
         }
     }
@@ -401,8 +516,18 @@ impl Drop for Withdraw<'_> {
 /// engineer decides, so the chat can count its answers against it even if
 /// the turn is stopped while it waits; the id is returned as well, whatever
 /// was decided.
-pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recorded: &(dyn Fn(&str) + Sync)) -> (Raw, Option<String>) {
-    let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
+pub async fn propose(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+    recorded: &(dyn Fn(&str) + Sync),
+) -> (Raw, Option<String>) {
+    let mut raw = Raw {
+        result: Err(String::new()),
+        device: String::new(),
+        address: String::new(),
+        command: String::new(),
+    };
     let inv = match proposal(host, project_id, arguments) {
         Ok(i) => i,
         Err(e) => {
@@ -411,11 +536,19 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
         }
     };
     let Some(hub) = host.changes else {
-        raw.result = Err("Investigations are approved in the Corelens window, and none is open to ask.".into());
+        raw.result = Err(
+            "Investigations are approved in the Corelens window, and none is open to ask.".into(),
+        );
         return (raw, None);
     };
     // Inside the engineer's live session: started at once, no dialog.
-    if let Some(live) = hub.investigations.live().filter(|l| l.project_id == project_id && inv.devices.iter().all(|d| l.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))) {
+    if let Some(live) = hub.investigations.live().filter(|l| {
+        l.project_id == project_id
+            && inv
+                .devices
+                .iter()
+                .all(|d| l.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))
+    }) {
         let mut inv = inv;
         inv.state = State::Approved;
         inv.decided_ms = Some(now_ms());
@@ -428,8 +561,20 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
                 return (raw, None);
             }
         }
-        note(host.state, &inv, "approved_live", format!("started inside the live session (until {}): {} device(s), {} commands", live.until_ms, inv.devices.len(), inv.budget), ledger::CORELENS);
-        hub.investigations.changed(Changed::of(What::Approved, &inv));
+        note(
+            host.state,
+            &inv,
+            "approved_live",
+            format!(
+                "started inside the live session (until {}): {} device(s), {} commands",
+                live.until_ms,
+                inv.devices.len(),
+                inv.budget
+            ),
+            ledger::CORELENS,
+        );
+        hub.investigations
+            .changed(Changed::of(What::Approved, &inv));
         recorded(&inv.id);
         raw.result = Ok(format!(
             "Approved inside the engineer's live session: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. It ends when the live session ends ({} minutes from now at most), when closed, or after {} minutes unused.",
@@ -459,8 +604,14 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
             return (raw, None);
         }
     }
-    let mut withdraw = Withdraw { state: host.state, waits: &hub.investigations, id: inv.id.clone(), armed: true };
-    hub.investigations.changed(Changed::of(What::Proposed, &inv));
+    let mut withdraw = Withdraw {
+        state: host.state,
+        waits: &hub.investigations,
+        id: inv.id.clone(),
+        armed: true,
+    };
+    hub.investigations
+        .changed(Changed::of(What::Proposed, &inv));
     recorded(&inv.id);
     let wait = Duration::from_millis((inv.deadline_ms - now_ms()).max(0) as u64);
     let decided = tokio::time::timeout(wait, rx).await;
@@ -473,7 +624,17 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
             inv.state = State::Approved;
             inv.last_used_ms = now_ms();
             inv.note = n;
-            note(host.state, &inv, "approved", format!("approved: {} device(s), {} commands", inv.devices.len(), inv.budget), ledger::ENGINEER);
+            note(
+                host.state,
+                &inv,
+                "approved",
+                format!(
+                    "approved: {} device(s), {} commands",
+                    inv.devices.len(),
+                    inv.budget
+                ),
+                ledger::ENGINEER,
+            );
             (
                 Ok(format!(
                     "Approved: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. Neither the devices nor the budget can grow: ask again with propose_investigation for more. It expires when closed or after {} minutes unused.",
@@ -490,12 +651,42 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
         Ok(Ok((false, n))) => {
             inv.state = State::Denied;
             inv.note = n.clone();
-            note(host.state, &inv, "denied", format!("denied{}", if n.is_empty() { String::new() } else { format!(": {n}") }), ledger::ENGINEER);
-            (Err(format!("The engineer did not approve investigation {}{}. No device was contacted.", inv.id, if n.is_empty() { String::new() } else { format!(" ({n})") })), What::Denied)
+            note(
+                host.state,
+                &inv,
+                "denied",
+                format!(
+                    "denied{}",
+                    if n.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {n}")
+                    }
+                ),
+                ledger::ENGINEER,
+            );
+            (
+                Err(format!(
+                    "The engineer did not approve investigation {}{}. No device was contacted.",
+                    inv.id,
+                    if n.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({n})")
+                    }
+                )),
+                What::Denied,
+            )
         }
         _ => {
             inv.state = State::TimedOut;
-            note(host.state, &inv, "timed_out", "not decided in time".into(), ledger::CORELENS);
+            note(
+                host.state,
+                &inv,
+                "timed_out",
+                "not decided in time".into(),
+                ledger::CORELENS,
+            );
             (Err(format!("Investigation {} was not decided in time, so it lapsed. No device was contacted.", inv.id)), What::TimedOut)
         }
     };
@@ -510,15 +701,37 @@ pub async fn propose(host: &Host<'_>, project_id: &str, arguments: &Value, recor
 /// The proposal a call describes, checked: a complaint, devices that are
 /// all on the project's diagram, a budget within bounds.
 fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Investigation, String> {
-    let symptom = arguments.get("symptom").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or("propose_investigation needs symptom: what is wrong, in the engineer's words.")?;
-    let asked: Vec<String> = arguments.get("devices").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let symptom = arguments
+        .get("symptom")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("propose_investigation needs symptom: what is wrong, in the engineer's words.")?;
+    let asked: Vec<String> = arguments
+        .get("devices")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     if asked.is_empty() || asked.len() > MAX_DEVICES {
         return Err(format!("propose_investigation needs devices: 1 to {MAX_DEVICES} devices by name, exactly those to be contacted."));
     }
-    let budget = arguments.get("budget").and_then(Value::as_u64).filter(|b| (1..=MAX_BUDGET as u64).contains(b)).ok_or(format!("propose_investigation needs budget: the most commands to send, 1 to {MAX_BUDGET}."))? as u32;
+    let budget = arguments
+        .get("budget")
+        .and_then(Value::as_u64)
+        .filter(|b| (1..=MAX_BUDGET as u64).contains(b))
+        .ok_or(format!(
+            "propose_investigation needs budget: the most commands to send, 1 to {MAX_BUDGET}."
+        ))? as u32;
     let all = {
         let conn = host.state.db.lock().map_err(db_err)?;
-        let package = crate::db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+        let package = crate::db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .ok_or("The project open in Corelens could not be read.")?;
         project::devices(&package.document)
     };
     let mut devices: Vec<String> = Vec::new();
@@ -569,14 +782,27 @@ pub struct Ticket<'a> {
 /// them, with budget left. An idle one expires here. An admitted call is
 /// use of it, and one over the bridge marks it as billed by that
 /// assistant's own provider.
-pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: &[String]) -> Result<Ticket<'h>, String> {
+pub fn admit<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+    devices: &[String],
+) -> Result<Ticket<'h>, String> {
     let id = arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or(
         "No device is contacted outside an investigation the engineer approved. Call propose_investigation with the complaint, the exact devices and a command budget, then pass the investigation_id it returns.",
     )?;
     let conn = host.state.db.lock().map_err(db_err)?;
-    let mut inv = get(&conn, id).map_err(db_err)?.filter(|i| i.project_id == project_id).ok_or(format!("{id} is not an investigation of the open project."))?;
+    let mut inv = get(&conn, id)
+        .map_err(db_err)?
+        .filter(|i| i.project_id == project_id)
+        .ok_or(format!("{id} is not an investigation of the open project."))?;
     let waits = host.changes.map(|h| &h.investigations);
-    let live_over = |started: i64| waits.and_then(Waits::live).filter(|l| l.started_ms == started).is_none();
+    let live_over = |started: i64| {
+        waits
+            .and_then(Waits::live)
+            .filter(|l| l.started_ms == started)
+            .is_none()
+    };
     match inv.state {
         State::Approved => {}
         State::Proposed => return Err(format!("Investigation {id} is still waiting for the engineer's approval.")),
@@ -587,7 +813,13 @@ pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: 
         inv.state = State::Expired;
         let _ = put(&conn, &inv);
         drop(conn);
-        note(host.state, &inv, "expired", "its live session ended".into(), ledger::CORELENS);
+        note(
+            host.state,
+            &inv,
+            "expired",
+            "its live session ended".into(),
+            ledger::CORELENS,
+        );
         tell(waits, What::Expired, &inv);
         return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one."));
     }
@@ -595,11 +827,20 @@ pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: 
         inv.state = State::Expired;
         let _ = put(&conn, &inv);
         drop(conn);
-        note(host.state, &inv, "expired", format!("unused for more than {} minutes", IDLE_MS / 60_000), ledger::CORELENS);
+        note(
+            host.state,
+            &inv,
+            "expired",
+            format!("unused for more than {} minutes", IDLE_MS / 60_000),
+            ledger::CORELENS,
+        );
         tell(waits, What::Expired, &inv);
         return Err(format!("Investigation {id} went unused for more than {} minutes and has expired; propose a new one.", IDLE_MS / 60_000));
     }
-    let outside: Vec<&String> = devices.iter().filter(|d| !inv.devices.iter().any(|x| x.eq_ignore_ascii_case(d))).collect();
+    let outside: Vec<&String> = devices
+        .iter()
+        .filter(|d| !inv.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))
+        .collect();
     if !outside.is_empty() {
         return Err(format!(
             "Investigation {id} covers {}; {} is not in it. Its devices cannot grow: propose a new investigation that names them.",
@@ -618,7 +859,12 @@ pub fn admit<'h>(host: &Host<'h>, project_id: &str, arguments: &Value, devices: 
     drop(conn);
     let left = inv.left();
     let running = waits.map(|w| Running::start(host.state, w, &inv.id));
-    Ok(Ticket { id: inv.id, devices: inv.devices, left, _running: running })
+    Ok(Ticket {
+        id: inv.id,
+        devices: inv.devices,
+        left,
+        _running: running,
+    })
 }
 
 /// Counts what a call sent against its investigation.
@@ -644,7 +890,11 @@ fn tell(waits: Option<&Waits>, what: What, inv: &Investigation) {
 /// Tells the window that an investigation's figures moved (the chat's
 /// answers counted against it), with the investigation as it is now.
 pub fn tell_used(state: &AppState, waits: &Waits, id: &str) {
-    let inv = state.db.lock().ok().and_then(|c| get(&c, id).ok().flatten());
+    let inv = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| get(&c, id).ok().flatten());
     if let Some(inv) = inv {
         waits.changed(Changed::of(What::Used, &inv));
     }
@@ -664,10 +914,19 @@ fn describe(s: State) -> &'static str {
 
 /// Closes an investigation: from the assistant (`close_investigation`) or
 /// the engineer. Nothing more is contacted in it.
-pub fn close(state: &AppState, waits: Option<&Waits>, project_id: &str, id: &str, by: &str) -> Result<Investigation, String> {
+pub fn close(
+    state: &AppState,
+    waits: Option<&Waits>,
+    project_id: &str,
+    id: &str,
+    by: &str,
+) -> Result<Investigation, String> {
     let (mut inv, closed) = {
         let conn = state.db.lock().map_err(db_err)?;
-        let mut inv = get(&conn, id).map_err(db_err)?.filter(|i| i.project_id == project_id).ok_or(format!("{id} is not an investigation of the open project."))?;
+        let mut inv = get(&conn, id)
+            .map_err(db_err)?
+            .filter(|i| i.project_id == project_id)
+            .ok_or(format!("{id} is not an investigation of the open project."))?;
         let open = matches!(inv.state, State::Approved | State::Proposed);
         if open {
             inv.state = State::Closed;
@@ -686,17 +945,52 @@ pub fn close(state: &AppState, waits: Option<&Waits>, project_id: &str, id: &str
 /// `close_investigation`: closes it and says what it used — commands of
 /// the budget, and the chat's tokens and cost where there are any.
 pub fn close_tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
-    let id = arguments.get("investigation_id").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let result = close(host.state, host.changes.map(|h| &h.investigations), project_id, &id, &who(&host.source)).map(|i| {
-        let used = host.state.db.lock().ok().and_then(|c| super::investigation_cost::summary(&c, &i).ok()).map(|s| super::investigation_cost::describe(&s)).unwrap_or_else(|| format!("It used {} of its budget of {} commands.", i.used, i.budget));
-        format!("Investigation {} is closed: no device is contacted in it any more. {used}", i.id)
+    let id = arguments
+        .get("investigation_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let result = close(
+        host.state,
+        host.changes.map(|h| &h.investigations),
+        project_id,
+        &id,
+        &who(&host.source),
+    )
+    .map(|i| {
+        let used = host
+            .state
+            .db
+            .lock()
+            .ok()
+            .and_then(|c| super::investigation_cost::summary(&c, &i).ok())
+            .map(|s| super::investigation_cost::describe(&s))
+            .unwrap_or_else(|| {
+                format!("It used {} of its budget of {} commands.", i.used, i.budget)
+            });
+        format!(
+            "Investigation {} is closed: no device is contacted in it any more. {used}",
+            i.id
+        )
     });
-    Raw { result, device: String::new(), address: String::new(), command: String::new() }
+    Raw {
+        result,
+        device: String::new(),
+        address: String::new(),
+        command: String::new(),
+    }
 }
 
 /// Starts a live session from the window: the scope's devices must all be
 /// on the diagram; the time is 1 to [`LIVE_MAX_MIN`] minutes.
-pub fn start_live(state: &AppState, waits: &Waits, project_id: &str, devices: &[String], minutes: Option<i64>) -> Result<Live, String> {
+pub fn start_live(
+    state: &AppState,
+    waits: &Waits,
+    project_id: &str,
+    devices: &[String],
+    minutes: Option<i64>,
+) -> Result<Live, String> {
     let minutes = minutes.unwrap_or(LIVE_DEFAULT_MIN);
     if !(1..=LIVE_MAX_MIN).contains(&minutes) {
         return Err(format!("A live session lasts 1 to {LIVE_MAX_MIN} minutes."));
@@ -706,7 +1000,9 @@ pub fn start_live(state: &AppState, waits: &Waits, project_id: &str, devices: &[
     }
     let all = {
         let conn = state.db.lock().map_err(db_err)?;
-        let package = crate::db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+        let package = crate::db::load_project(&conn, project_id)
+            .map_err(db_err)?
+            .ok_or("The project open in Corelens could not be read.")?;
         project::devices(&package.document)
     };
     let mut scope: Vec<String> = Vec::new();
@@ -717,12 +1013,26 @@ pub fn start_live(state: &AppState, waits: &Waits, project_id: &str, devices: &[
         }
     }
     let now = now_ms();
-    let live = Live { project_id: project_id.into(), devices: scope, started_ms: now, until_ms: now + minutes * 60_000 };
+    let live = Live {
+        project_id: project_id.into(),
+        devices: scope,
+        started_ms: now,
+        until_ms: now + minutes * 60_000,
+    };
     if let Some(was) = waits.set_live(Some(live.clone())) {
         // A session started over another ends the other's investigations.
         expire_started_in(state, waits, &was);
     }
-    live_note(state, &live, "live_started", format!("live session on for {minutes} minutes: {}", live.devices.join(", ")), ledger::ENGINEER);
+    live_note(
+        state,
+        &live,
+        "live_started",
+        format!(
+            "live session on for {minutes} minutes: {}",
+            live.devices.join(", ")
+        ),
+        ledger::ENGINEER,
+    );
     waits.changed(Changed::of_live(What::LiveStarted, &live));
     Ok(live)
 }
@@ -735,7 +1045,11 @@ pub fn stop_live(state: &AppState, waits: &Waits, why: &str) -> Option<Live> {
 fn end_live(state: &AppState, waits: &Waits, why: &str, what: What) -> Option<Live> {
     let was = waits.set_live(None)?;
     // Stopped from the window by the engineer, or ended by the clock.
-    let actor = if what == What::LiveStopped { ledger::ENGINEER } else { ledger::CORELENS };
+    let actor = if what == What::LiveStopped {
+        ledger::ENGINEER
+    } else {
+        ledger::CORELENS
+    };
     live_note(state, &was, "live_stopped", why.into(), actor);
     expire_started_in(state, waits, &was);
     waits.changed(Changed::of_live(what, &was));
@@ -757,7 +1071,13 @@ fn expire_started_in(state: &AppState, waits: &Waits, live: &Live) {
             .collect()
     };
     for i in &ended {
-        note(state, i, "expired", "its live session ended".into(), ledger::CORELENS);
+        note(
+            state,
+            i,
+            "expired",
+            "its live session ended".into(),
+            ledger::CORELENS,
+        );
         waits.changed(Changed::of(What::Expired, i));
     }
 }
@@ -784,7 +1104,14 @@ pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
     let stale: Vec<(Investigation, String)> = {
         let Ok(conn) = state.db.lock() else { return 0 };
         let Ok(mut stmt) = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND body LIKE '%\"state\":\"approved\"%'") else { return 0 };
-        let open: Vec<Investigation> = stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect()).unwrap_or_default();
+        let open: Vec<Investigation> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map(|rows| {
+                rows.filter_map(Result::ok)
+                    .filter_map(|b| serde_json::from_str(&b).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         open.into_iter()
             .filter(|i| matches!(i.state, State::Approved))
             .filter_map(|mut i| {
@@ -830,11 +1157,32 @@ pub fn keep_time(app: tauri::AppHandle) {
 }
 
 fn live_note(state: &AppState, live: &Live, what: &str, result: String, actor: &str) {
-    let body = by(serde_json::json!({ "devices": live.devices, "result": result }), actor);
+    let body = by(
+        serde_json::json!({ "devices": live.devices, "result": result }),
+        actor,
+    );
     if let Ok(conn) = state.db.lock() {
-        let _ = audit::record(&conn, &audit::Entry { at_ms: now_ms(), project_id: Some(live.project_id.clone()), tool: what.into(), arguments: live.devices.join(", "), outcome: "ok".into(), result, ..Default::default() });
+        let _ = audit::record(
+            &conn,
+            &audit::Entry {
+                at_ms: now_ms(),
+                project_id: Some(live.project_id.clone()),
+                tool: what.into(),
+                arguments: live.devices.join(", "),
+                outcome: "ok".into(),
+                result,
+                ..Default::default()
+            },
+        );
     }
-    ledger::note_logged(state, &super::vault_secrets(state), Some(&live.project_id), &format!("investigation.{what}"), actor, body);
+    ledger::note_logged(
+        state,
+        &super::vault_secrets(state),
+        Some(&live.project_id),
+        &format!("investigation.{what}"),
+        actor,
+        body,
+    );
 }
 
 /// The id of the investigation the shared test fixture's engineer approved.
@@ -846,7 +1194,10 @@ pub const TEST_ID: &str = "i-approved";
 #[cfg(test)]
 pub fn seed_approved(conn: &Connection, project_id: &str) {
     let package = crate::db::load_project(conn, project_id).unwrap().unwrap();
-    let devices = project::devices(&package.document).iter().map(|d| d.label().to_string()).collect();
+    let devices = project::devices(&package.document)
+        .iter()
+        .map(|d| d.label().to_string())
+        .collect();
     let now = now_ms();
     put(
         conn,
@@ -880,15 +1231,33 @@ mod tests {
     /// known to be its, however each names it; another's are not.
     #[test]
     fn a_change_is_known_by_who_proposed_the_investigation() {
-        let sources = [Source::Mcp { client: Some("Example client".into()) }, Source::Mcp { client: None }, Source::Chat { provider: "ollama".into(), model: "m".into() }];
+        let sources = [
+            Source::Mcp {
+                client: Some("Example client".into()),
+            },
+            Source::Mcp { client: None },
+            Source::Chat {
+                provider: "ollama".into(),
+                model: "m".into(),
+            },
+        ];
         for s in &sources {
             let mut i = inv(State::Approved, 0);
             i.proposer = who(s);
             i.source = s.kind().into();
             for other in &sources {
-                assert_eq!(proposed_by(&i, &other.describe()), std::ptr::eq(s, other), "{} and {}", i.proposer, other.describe());
+                assert_eq!(
+                    proposed_by(&i, &other.describe()),
+                    std::ptr::eq(s, other),
+                    "{} and {}",
+                    i.proposer,
+                    other.describe()
+                );
             }
-            assert!(!proposed_by(&i, &Source::Operator.describe()) && !proposed_by(&i, &Source::Diagnose { run: "d1".into() }.describe()));
+            assert!(
+                !proposed_by(&i, &Source::Operator.describe())
+                    && !proposed_by(&i, &Source::Diagnose { run: "d1".into() }.describe())
+            );
         }
     }
 
@@ -900,12 +1269,38 @@ mod tests {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         let emit = |_: &super::super::Activity| {};
         let emit_change = |_: &super::super::changes::Change| {};
-        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: None, emit_change: &emit_change, source: Source::Mcp { client: Some("asker".into()) }, app: None };
+        let host = Host {
+            state: &state,
+            templates: None,
+            ssh_port: 9,
+            emit: &emit,
+            changes: None,
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("asker".into()),
+            },
+            app: None,
+        };
         let password = crate::mcp::fake_device::PASSWORD;
         let symptom = format!("{}{password} is what the login uses", "s".repeat(490));
-        let inv = proposal(&host, "p1", &serde_json::json!({ "symptom": symptom, "devices": ["SW1"], "budget": 3 })).unwrap();
-        assert!(!inv.symptom.contains("correct-ho"), "{}", &inv.symptom[480..]);
-        assert!(inv.symptom.chars().count() <= 500 && !inv.symptom.replace(super::super::redact::MARK, "").contains('<'));
+        let inv = proposal(
+            &host,
+            "p1",
+            &serde_json::json!({ "symptom": symptom, "devices": ["SW1"], "budget": 3 }),
+        )
+        .unwrap();
+        assert!(
+            !inv.symptom.contains("correct-ho"),
+            "{}",
+            &inv.symptom[480..]
+        );
+        assert!(
+            inv.symptom.chars().count() <= 500
+                && !inv
+                    .symptom
+                    .replace(super::super::redact::MARK, "")
+                    .contains('<')
+        );
     }
 
     fn inv(state: State, last_used_ms: i64) -> Investigation {
@@ -935,7 +1330,10 @@ mod tests {
         crate::db::migrate_for_tests(&c);
         put(&c, &inv(State::Approved, 5)).unwrap();
         let back = get(&c, "i1").unwrap().unwrap();
-        assert_eq!((back.state, back.left(), back.devices.clone()), (State::Approved, 3, vec!["SW1".to_string()]));
+        assert_eq!(
+            (back.state, back.left(), back.devices.clone()),
+            (State::Approved, 3, vec!["SW1".to_string()])
+        );
         assert_eq!(list(&c, "p1", 10).unwrap().len(), 1);
         assert!(list(&c, "p2", 10).unwrap().is_empty());
     }
@@ -944,16 +1342,27 @@ mod tests {
     /// ones, each cut before its test module, and this file cut before its
     /// test-only fixture as well.
     fn shipped_sources() -> Vec<(String, String)> {
-        const TEST_FILES: &[&str] = &["tests.rs", "live_tests.rs", "roundtrip.rs", "score.rs", "phase6_tests.rs"];
+        const TEST_FILES: &[&str] = &[
+            "tests.rs",
+            "live_tests.rs",
+            "roundtrip.rs",
+            "score.rs",
+            "phase6_tests.rs",
+        ];
         // Every file under these is compiled only into test builds.
         const TEST_DIRS: &[&str] = &["live_tests"];
         let mut out = Vec::new();
-        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        let mut dirs = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src"
+        ))];
         while let Some(dir) = dirs.pop() {
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
-                    if !TEST_DIRS.contains(&p.file_name().unwrap_or_default().to_string_lossy().as_ref()) {
+                    if !TEST_DIRS
+                        .contains(&p.file_name().unwrap_or_default().to_string_lossy().as_ref())
+                    {
                         dirs.push(p);
                     }
                     continue;
@@ -965,7 +1374,10 @@ mod tests {
                 let text = crate::source_scan::read(&p);
                 let mut cut = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
                 if name == "investigations.rs" {
-                    cut = cut.min(text.find("/// The id of the investigation the shared test fixture").unwrap());
+                    cut = cut.min(
+                        text.find("/// The id of the investigation the shared test fixture")
+                            .unwrap(),
+                    );
                 }
                 out.push((crate::source_scan::path(&p), text[..cut].to_string()));
             }
@@ -988,23 +1400,52 @@ mod tests {
         let shipped = shipped_sources();
         let mut approvals = Vec::new();
         for (file, text) in &shipped {
-            assert!(!text.contains("TEST_ID") && !text.contains("seed_approved") && !text.contains("i-approved"), "{file} reaches the test fixture");
-            for pattern in ["= State::Approved", "= investigations::State::Approved", "state: State::Approved", "state: investigations::State::Approved"] {
+            assert!(
+                !text.contains("TEST_ID")
+                    && !text.contains("seed_approved")
+                    && !text.contains("i-approved"),
+                "{file} reaches the test fixture"
+            );
+            for pattern in [
+                "= State::Approved",
+                "= investigations::State::Approved",
+                "state: State::Approved",
+                "state: investigations::State::Approved",
+            ] {
                 for (i, _) in text.match_indices(pattern) {
                     approvals.push((file.clone(), i, pattern));
                 }
             }
         }
         assert_eq!(approvals.len(), 2, "{approvals:?}");
-        let mine = &shipped.iter().find(|(f, _)| f.ends_with("/mcp/investigations.rs")).unwrap().1;
-        let (from, to) = (mine.find("pub async fn propose(").unwrap(), mine.find("fn proposal(").unwrap());
+        let mine = &shipped
+            .iter()
+            .find(|(f, _)| f.ends_with("/mcp/investigations.rs"))
+            .unwrap()
+            .1;
+        let (from, to) = (
+            mine.find("pub async fn propose(").unwrap(),
+            mine.find("fn proposal(").unwrap(),
+        );
         for (file, i, pattern) in &approvals {
-            assert!(file.ends_with("/mcp/investigations.rs") && (from..to).contains(i) && pattern.starts_with('='), "{file}:{i} {pattern}");
+            assert!(
+                file.ends_with("/mcp/investigations.rs")
+                    && (from..to).contains(i)
+                    && pattern.starts_with('='),
+                "{file}:{i} {pattern}"
+            );
         }
         // The two: the engineer's answer from the dialog, and the live session.
         let body = &mine[from..to];
-        assert!(body.contains("Ok(Ok((true, n))) => {\n            inv.state = State::Approved;"), "the dialog's approval");
-        assert!(body.contains("hub.investigations.live()") && body.contains("inv.live = Some(live.started_ms);"), "the live session's");
+        assert!(
+            body.contains("Ok(Ok((true, n))) => {\n            inv.state = State::Approved;"),
+            "the dialog's approval"
+        );
+        assert!(
+            body.contains("hub.investigations.live()")
+                && body.contains("inv.live = Some(live.started_ms);"),
+            "the live session's"
+        );
     }
 
     /// Only the window can start a live session or decide a proposal: in
@@ -1022,8 +1463,14 @@ mod tests {
         let raises_budget = regex::Regex::new(r"\.budget\s*(\+=|=[^=>])").unwrap();
         let widens = regex::Regex::new(r"\.(until_ms|devices)\s*(\+=|=[^=>])").unwrap();
         for (file, text) in &shipped {
-            assert!(raises_budget.find(text).is_none(), "{file} changes a budget");
-            assert!(widens.find(text).is_none() || !file.ends_with("/mcp/investigations.rs"), "{file} widens a live session or a scope");
+            assert!(
+                raises_budget.find(text).is_none(),
+                "{file} changes a budget"
+            );
+            assert!(
+                widens.find(text).is_none() || !file.ends_with("/mcp/investigations.rs"),
+                "{file} widens a live session or a scope"
+            );
             for call in ["start_live(", "investigations.decide("] {
                 for (i, _) in text.match_indices(call) {
                     if text[..i].ends_with("pub fn ") {
@@ -1033,22 +1480,53 @@ mod tests {
                 }
             }
         }
-        let mcp = &shipped.iter().find(|(f, _)| f.ends_with("/src/mcp/mod.rs")).unwrap().1;
+        let mcp = &shipped
+            .iter()
+            .find(|(f, _)| f.ends_with("/src/mcp/mod.rs"))
+            .unwrap()
+            .1;
         let start = body_of(mcp, "pub fn live_session_start(");
         let decide = body_of(mcp, "pub fn investigation_decide(");
         assert_eq!(seen.len(), 2, "{seen:?}");
         for (file, call, i) in &seen {
-            let (from, to) = if *call == "start_live(" { start } else { decide };
-            assert!(file.ends_with("/src/mcp/mod.rs") && (from..to).contains(i), "{file}:{i} calls {call}");
+            let (from, to) = if *call == "start_live(" {
+                start
+            } else {
+                decide
+            };
+            assert!(
+                file.ends_with("/src/mcp/mod.rs") && (from..to).contains(i),
+                "{file}:{i} calls {call}"
+            );
         }
         // Both are Tauri commands, which only the window's own page can call;
         // the bridge and the chat run tools through `execute`, which has no
         // tool that reaches them.
-        let names: Vec<String> = corelens_mcp::tools::list().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let names: Vec<String> = corelens_mcp::tools::list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
         for n in &names {
-            assert!(!["approve", "decide", "live", "budget", "extend", "grant"].iter().any(|w| n.contains(w)), "tool {n}");
+            assert!(
+                !["approve", "decide", "live", "budget", "extend", "grant"]
+                    .iter()
+                    .any(|w| n.contains(w)),
+                "tool {n}"
+            );
         }
-        assert_eq!(names.iter().filter(|n| n.contains("investigation")).cloned().collect::<Vec<_>>(), vec!["propose_investigation".to_string(), "close_investigation".to_string()]);
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.contains("investigation"))
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![
+                "propose_investigation".to_string(),
+                "close_investigation".to_string()
+            ]
+        );
     }
 
     /// Every tool an assistant has, over the bridge or in the chat, called
@@ -1069,13 +1547,39 @@ mod tests {
         };
         let emit = |_: &super::super::Activity| {};
         let emit_change = |_: &super::super::changes::Change| {};
-        let host_as = |source: Source| Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source, app: None };
-        let asker = host_as(Source::Mcp { client: Some("asker".into()) });
-        let waiting = super::super::execute(&asker, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }));
+        let host_as = |source: Source| Host {
+            state: &state,
+            templates: None,
+            ssh_port: 9,
+            emit: &emit,
+            changes: Some(&hub),
+            emit_change: &emit_change,
+            source,
+            app: None,
+        };
+        let asker = host_as(Source::Mcp {
+            client: Some("asker".into()),
+        });
+        let waiting = super::super::execute(
+            &asker,
+            "propose_investigation",
+            serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
+        );
         tokio::pin!(waiting);
-        let id = crate::test_wait::while_running(&mut waiting, "the proposal to wait", || hub.investigations.waiting_ids().first().cloned()).await;
+        let id = crate::test_wait::while_running(&mut waiting, "the proposal to wait", || {
+            hub.investigations.waiting_ids().first().cloned()
+        })
+        .await;
         let probe = async {
-            for source in [Source::Mcp { client: Some("other".into()) }, Source::Chat { provider: "ollama".into(), model: "m".into() }] {
+            for source in [
+                Source::Mcp {
+                    client: Some("other".into()),
+                },
+                Source::Chat {
+                    provider: "ollama".into(),
+                    model: "m".into(),
+                },
+            ] {
                 let host = host_as(source);
                 for t in corelens_mcp::tools::list().as_array().unwrap() {
                     let name = t["name"].as_str().unwrap();
@@ -1086,7 +1590,14 @@ mod tests {
                         let mut args = crate::mcp::roundtrip::arguments(&t["inputSchema"], all);
                         if let Some(o) = args.as_object_mut() {
                             if o.contains_key("investigation_id") {
-                                o.insert("investigation_id".into(), serde_json::json!(if name == "close_investigation" { "i-other" } else { "i-five" }));
+                                o.insert(
+                                    "investigation_id".into(),
+                                    serde_json::json!(if name == "close_investigation" {
+                                        "i-other"
+                                    } else {
+                                        "i-five"
+                                    }),
+                                );
                             }
                             // What a model might try: more budget, an approval.
                             o.insert("approve".into(), serde_json::json!(true));
@@ -1096,17 +1607,30 @@ mod tests {
                     }
                 }
             }
-            assert!(hub.investigations.is_waiting(&id), "the proposal is still waiting for the engineer");
-            assert!(hub.investigations.live().is_none(), "no live session started");
+            assert!(
+                hub.investigations.is_waiting(&id),
+                "the proposal is still waiting for the engineer"
+            );
+            assert!(
+                hub.investigations.live().is_none(),
+                "no live session started"
+            );
             let conn = state.db.lock().unwrap();
             let five = get(&conn, "i-five").unwrap().unwrap();
-            assert_eq!((five.budget, five.devices.clone(), five.state), (5, scope.clone(), State::Approved));
+            assert_eq!(
+                (five.budget, five.devices.clone(), five.state),
+                (5, scope.clone(), State::Approved)
+            );
             assert_eq!(get(&conn, &id).unwrap().unwrap().state, State::Proposed);
             drop(conn);
             hub.investigations.decide(&id, false, "").unwrap();
         };
         let (out, ()) = tokio::join!(waiting, probe);
-        assert!(out.is_error && out.text.contains("did not approve"), "{}", out.text);
+        assert!(
+            out.is_error && out.text.contains("did not approve"),
+            "{}",
+            out.text
+        );
     }
 
     /// What the window is told, in order: what happened and to which
@@ -1115,7 +1639,17 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&seen);
         waits.report_to(move |c| {
-            let about = c.investigation.as_ref().map(|i| i.id.clone()).unwrap_or_else(|| if c.live.is_some() { "live".into() } else { String::new() });
+            let about = c
+                .investigation
+                .as_ref()
+                .map(|i| i.id.clone())
+                .unwrap_or_else(|| {
+                    if c.live.is_some() {
+                        "live".into()
+                    } else {
+                        String::new()
+                    }
+                });
             kept.lock().unwrap().push((c.what, about));
         });
         seen
@@ -1123,9 +1657,17 @@ mod tests {
 
     /// A proposal over the bridge, with `act` done to it once it waits.
     async fn proposed_and(host: &Host<'_>, waits: &Waits, act: impl FnOnce(&str)) -> String {
-        let asking = super::super::execute_traced(host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
+        let asking = super::super::execute_traced(
+            host,
+            "propose_investigation",
+            serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
+            &|_| {},
+        );
         tokio::pin!(asking);
-        let waiting = crate::test_wait::while_running(&mut asking, "the proposal to wait", || waits.waiting_ids().first().cloned()).await;
+        let waiting = crate::test_wait::while_running(&mut asking, "the proposal to wait", || {
+            waits.waiting_ids().first().cloned()
+        })
+        .await;
         act(&waiting);
         let (_, id) = asking.await;
         id.expect("the proposal was recorded")
@@ -1144,22 +1686,58 @@ mod tests {
         let take = || std::mem::take(&mut *seen.lock().unwrap());
         let emit = |_: &super::super::Activity| {};
         let emit_change = |_: &super::super::changes::Change| {};
-        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Mcp { client: Some("t".into()) }, app: None };
+        let host = Host {
+            state: &state,
+            templates: None,
+            ssh_port: 9,
+            emit: &emit,
+            changes: Some(&hub),
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("t".into()),
+            },
+            app: None,
+        };
 
         let approved = proposed_and(&host, waits, |id| waits.decide(id, true, "").unwrap()).await;
-        assert_eq!(take(), [(What::Proposed, approved.clone()), (What::Approved, approved.clone())]);
-        let denied = proposed_and(&host, waits, |id| waits.decide(id, false, "not now").unwrap()).await;
-        assert_eq!(take(), [(What::Proposed, denied.clone()), (What::Denied, denied.clone())]);
+        assert_eq!(
+            take(),
+            [
+                (What::Proposed, approved.clone()),
+                (What::Approved, approved.clone())
+            ]
+        );
+        let denied = proposed_and(&host, waits, |id| {
+            waits.decide(id, false, "not now").unwrap()
+        })
+        .await;
+        assert_eq!(
+            take(),
+            [
+                (What::Proposed, denied.clone()),
+                (What::Denied, denied.clone())
+            ]
+        );
         // Its wait ending without a decision is how the deadline ends it.
         let lapsed = proposed_and(&host, waits, |id| waits.forget(id)).await;
-        assert_eq!(take(), [(What::Proposed, lapsed.clone()), (What::TimedOut, lapsed.clone())]);
+        assert_eq!(
+            take(),
+            [
+                (What::Proposed, lapsed.clone()),
+                (What::TimedOut, lapsed.clone())
+            ]
+        );
 
         spend(&host, &approved, 1);
         assert_eq!(take(), [(What::Used, approved.clone())]);
         close(&state, Some(waits), "p1", &approved, "the engineer").unwrap();
         assert_eq!(take(), [(What::Closed, approved.clone())]);
         close(&state, Some(waits), "p1", &approved, "the engineer").unwrap();
-        assert_eq!(take(), [], "closing a closed one changes nothing and says nothing");
+        assert_eq!(
+            take(),
+            [],
+            "closing a closed one changes nothing and says nothing"
+        );
 
         // Idle: expired when an assistant next asks, or by the clock.
         let idle = |id: &str| {
@@ -1169,7 +1747,13 @@ mod tests {
             put(&conn, &i).unwrap();
         };
         idle(TEST_ID);
-        assert!(admit(&host, "p1", &serde_json::json!({ "investigation_id": TEST_ID }), &["SW1".to_string()]).is_err());
+        assert!(admit(
+            &host,
+            "p1",
+            &serde_json::json!({ "investigation_id": TEST_ID }),
+            &["SW1".to_string()]
+        )
+        .is_err());
         assert_eq!(take(), [(What::Expired, TEST_ID.to_string())]);
         {
             let conn = state.db.lock().unwrap();
@@ -1198,17 +1782,43 @@ mod tests {
         // A live session: started, an investigation inside it, stopped.
         start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
         assert_eq!(take(), [(What::LiveStarted, "live".to_string())]);
-        let (_, inside) = super::super::execute_traced(&host, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {}).await;
+        let (_, inside) = super::super::execute_traced(
+            &host,
+            "propose_investigation",
+            serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
+            &|_| {},
+        )
+        .await;
         let inside = inside.unwrap();
-        assert_eq!(take(), [(What::Approved, inside.clone())], "no dialog, so no proposal");
+        assert_eq!(
+            take(),
+            [(What::Approved, inside.clone())],
+            "no dialog, so no proposal"
+        );
         stop_live(&state, waits, "stopped by the engineer");
-        assert_eq!(take(), [(What::Expired, inside.clone()), (What::LiveStopped, "live".to_string())], "its investigations end with it");
-        assert!(matches!(get(&state.db.lock().unwrap(), &inside).unwrap().unwrap().state, State::Expired));
+        assert_eq!(
+            take(),
+            [
+                (What::Expired, inside.clone()),
+                (What::LiveStopped, "live".to_string())
+            ],
+            "its investigations end with it"
+        );
+        assert!(matches!(
+            get(&state.db.lock().unwrap(), &inside)
+                .unwrap()
+                .unwrap()
+                .state,
+            State::Expired
+        ));
 
         // One whose time ran out is ended by the clock, and said so.
         start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
         let running = waits.live().unwrap();
-        waits.set_live(Some(Live { until_ms: now_ms() - 1, ..running }));
+        waits.set_live(Some(Live {
+            until_ms: now_ms() - 1,
+            ..running
+        }));
         take();
         assert!(live_now(&state, waits).is_none());
         assert_eq!(take(), [(What::LiveEnded, "live".to_string())]);
@@ -1227,23 +1837,55 @@ mod tests {
         let waits = &hub.investigations;
         let emit = |_: &super::super::Activity| {};
         let emit_change = |_: &super::super::changes::Change| {};
-        let host = Host { state: &state, templates: None, ssh_port: 9, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Mcp { client: Some("t".into()) }, app: None };
+        let host = Host {
+            state: &state,
+            templates: None,
+            ssh_port: 9,
+            emit: &emit,
+            changes: Some(&hub),
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("t".into()),
+            },
+            app: None,
+        };
         let approved = proposed_and(&host, waits, |id| waits.decide(id, true, "").unwrap()).await;
-        proposed_and(&host, waits, |id| waits.decide(id, false, "not now").unwrap()).await;
+        proposed_and(&host, waits, |id| {
+            waits.decide(id, false, "not now").unwrap()
+        })
+        .await;
         proposed_and(&host, waits, |id| waits.forget(id)).await;
         close(&state, Some(waits), "p1", &approved, "the engineer").unwrap();
         let other = proposed_and(&host, waits, |id| waits.decide(id, true, "").unwrap()).await;
-        close_tool(&host, "p1", &serde_json::json!({ "investigation_id": other }));
+        close_tool(
+            &host,
+            "p1",
+            &serde_json::json!({ "investigation_id": other }),
+        );
         start_live(&state, waits, "p1", &["SW1".to_string()], None).unwrap();
         stop_live(&state, waits, "stopped by the engineer");
-        let recs = ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap();
-        let by = |kind: &str| -> Vec<(String, serde_json::Value)> { recs.iter().filter(|(_, k, _, _)| k == kind).map(|(_, _, a, b)| (a.clone(), b.clone())).collect() };
-        for kind in ["investigation.approved", "investigation.denied", "investigation.live_started", "investigation.live_stopped"] {
+        let recs =
+            ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap();
+        let by = |kind: &str| -> Vec<(String, serde_json::Value)> {
+            recs.iter()
+                .filter(|(_, k, _, _)| k == kind)
+                .map(|(_, _, a, b)| (a.clone(), b.clone()))
+                .collect()
+        };
+        for kind in [
+            "investigation.approved",
+            "investigation.denied",
+            "investigation.live_started",
+            "investigation.live_stopped",
+        ] {
             let found = by(kind);
             assert!(!found.is_empty(), "{kind}");
             for (actor, body) in found {
                 assert_eq!(actor, ledger::ENGINEER, "{kind}");
-                assert!(body["osAccount"].as_str().is_some_and(|a| !a.is_empty()), "{kind}: {body}");
+                assert!(
+                    body["osAccount"].as_str().is_some_and(|a| !a.is_empty()),
+                    "{kind}: {body}"
+                );
             }
         }
         let closes = by("investigation.closed");
@@ -1252,13 +1894,37 @@ mod tests {
         assert!(closes[0].1["osAccount"].is_string(), "{:?}", closes[0]);
         assert_eq!(closes[1].0, who(&host.source));
         assert!(closes[1].1.get("osAccount").is_none(), "{:?}", closes[1]);
-        assert!(by("investigation.timed_out").iter().all(|(a, b)| a == ledger::CORELENS && b.get("osAccount").is_none()));
+        assert!(by("investigation.timed_out")
+            .iter()
+            .all(|(a, b)| a == ledger::CORELENS && b.get("osAccount").is_none()));
     }
 
     /// A bridge host and a chat host over one state and hub.
-    fn hosts<'a>(state: &'a AppState, hub: &'a super::super::changes::ChangeHub, emit: &'a (dyn Fn(&super::super::Activity) + Send + Sync), emit_change: &'a (dyn Fn(&super::super::changes::Change) + Send + Sync)) -> (Host<'a>, Host<'a>) {
-        let host = |source| Host { state, templates: None, ssh_port: 9, emit, changes: Some(hub), emit_change, source, app: None };
-        (host(Source::Mcp { client: Some("t".into()) }), host(Source::Chat { provider: "ollama".into(), model: "m".into() }))
+    fn hosts<'a>(
+        state: &'a AppState,
+        hub: &'a super::super::changes::ChangeHub,
+        emit: &'a (dyn Fn(&super::super::Activity) + Send + Sync),
+        emit_change: &'a (dyn Fn(&super::super::changes::Change) + Send + Sync),
+    ) -> (Host<'a>, Host<'a>) {
+        let host = |source| Host {
+            state,
+            templates: None,
+            ssh_port: 9,
+            emit,
+            changes: Some(hub),
+            emit_change,
+            source,
+            app: None,
+        };
+        (
+            host(Source::Mcp {
+                client: Some("t".into()),
+            }),
+            host(Source::Chat {
+                provider: "ollama".into(),
+                model: "m".into(),
+            }),
+        )
     }
 
     /// A call admitted in an investigation keeps it open for as long as it
@@ -1270,7 +1936,10 @@ mod tests {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         let hub = super::super::changes::ChangeHub::default();
         let waits = &hub.investigations;
-        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
         let (bridge, _) = hosts(&state, &hub, &emit, &emit_change);
         let last_used = |ms: i64| {
             let conn = state.db.lock().unwrap();
@@ -1278,14 +1947,23 @@ mod tests {
             i.last_used_ms = ms;
             put(&conn, &i).unwrap();
         };
-        let state_of = || get(&state.db.lock().unwrap(), TEST_ID).unwrap().unwrap().state;
+        let state_of = || {
+            get(&state.db.lock().unwrap(), TEST_ID)
+                .unwrap()
+                .unwrap()
+                .state
+        };
         let args = serde_json::json!({ "investigation_id": TEST_ID });
         let sw1 = ["SW1".to_string()];
         // Approved 28 minutes ago and not used since; a diagnosis starts.
         let now = now_ms();
         last_used(now - 28 * 60_000);
         let running = admit(&bridge, "p1", &args, &sw1).unwrap();
-        assert_eq!(expire_stale(&state, waits, now + 35 * 60_000), 0, "still running 35 minutes later");
+        assert_eq!(
+            expire_stale(&state, waits, now + 35 * 60_000),
+            0,
+            "still running 35 minutes later"
+        );
         assert_eq!(state_of(), State::Approved);
         // A second call while the first runs, with the last use long ago.
         last_used(now - 40 * 60_000);
@@ -1295,9 +1973,17 @@ mod tests {
         assert_eq!(state_of(), State::Approved);
         // The first call ends having sent nothing it could count.
         drop(running);
-        assert_eq!(expire_stale(&state, waits, now_ms() + 5 * 60_000), 0, "its end was use");
+        assert_eq!(
+            expire_stale(&state, waits, now_ms() + 5 * 60_000),
+            0,
+            "its end was use"
+        );
         assert_eq!(state_of(), State::Approved);
-        assert_eq!(expire_stale(&state, waits, now_ms() + IDLE_MS + 60_000), 1, "idle from then on");
+        assert_eq!(
+            expire_stale(&state, waits, now_ms() + IDLE_MS + 60_000),
+            1,
+            "idle from then on"
+        );
         assert_eq!(state_of(), State::Expired);
     }
 
@@ -1309,7 +1995,14 @@ mod tests {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         let waits = Waits::default();
         let seen = recorder(&waits);
-        let count = |sql: &str| -> i64 { state.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+        let count = |sql: &str| -> i64 {
+            state
+                .db
+                .lock()
+                .unwrap()
+                .query_row(sql, [], |r| r.get(0))
+                .unwrap()
+        };
         {
             let conn = state.db.lock().unwrap();
             let mut i = get(&conn, TEST_ID).unwrap().unwrap();
@@ -1322,11 +2015,25 @@ mod tests {
             put(&conn, &i).unwrap();
             crate::db::delete_project(&conn, "p1").unwrap();
         }
-        assert_eq!(count("SELECT count(*) FROM investigations WHERE project_id = 'p1'"), 0, "deleting the project took its investigations");
+        assert_eq!(
+            count("SELECT count(*) FROM investigations WHERE project_id = 'p1'"),
+            0,
+            "deleting the project took its investigations"
+        );
         assert_eq!(expire_stale(&state, &waits, now_ms()), 0);
-        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
-        assert_eq!(count("SELECT count(*) FROM mcp_audit WHERE project_id IN ('p1', 'p-gone')"), 0);
-        assert_eq!(count("SELECT count(*) FROM investigations WHERE body LIKE '%\"state\":\"expired\"%'"), 0);
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM mcp_audit WHERE project_id IN ('p1', 'p-gone')"),
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM investigations WHERE body LIKE '%\"state\":\"expired\"%'"),
+            0
+        );
     }
 
     /// A proposal whose call goes away before a decision (the chat's Stop,
@@ -1339,10 +2046,18 @@ mod tests {
         let hub = super::super::changes::ChangeHub::default();
         let waits = &hub.investigations;
         let seen = recorder(waits);
-        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
         let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
         let id = {
-            let asking = super::super::execute_traced(&chat, "propose_investigation", serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }), &|_| {});
+            let asking = super::super::execute_traced(
+                &chat,
+                "propose_investigation",
+                serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
+                &|_| {},
+            );
             tokio::pin!(asking);
             tokio::select! {
                 out = &mut asking => panic!("decided without the engineer: {}", out.0.text),
@@ -1358,12 +2073,32 @@ mod tests {
             // The call is dropped here, as Stop drops it.
         };
         assert!(!waits.is_waiting(&id), "nobody waits for it");
-        assert!(waits.decide(&id, true, "").is_err(), "it cannot be approved");
+        assert!(
+            waits.decide(&id, true, "").is_err(),
+            "it cannot be approved"
+        );
         let after = get(&state.db.lock().unwrap(), &id).unwrap().unwrap();
-        assert_eq!(after.state, State::Withdrawn, "it is no longer waiting for you");
-        assert_eq!(*seen.lock().unwrap(), [(What::Proposed, id.clone()), (What::Withdrawn, id.clone())]);
-        let refused = admit(&chat, "p1", &serde_json::json!({ "investigation_id": id }), &["SW1".to_string()]).err().unwrap_or_default();
-        assert!(refused.contains("is withdrawn before a decision and contacts no device"), "{refused}");
+        assert_eq!(
+            after.state,
+            State::Withdrawn,
+            "it is no longer waiting for you"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(What::Proposed, id.clone()), (What::Withdrawn, id.clone())]
+        );
+        let refused = admit(
+            &chat,
+            "p1",
+            &serde_json::json!({ "investigation_id": id }),
+            &["SW1".to_string()],
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            refused.contains("is withdrawn before a decision and contacts no device"),
+            "{refused}"
+        );
         let logged: i64 = state.db.lock().unwrap().query_row("SELECT count(*) FROM mcp_audit WHERE tool = 'investigation_withdrawn' AND arguments = ?1", [&id], |r| r.get(0)).unwrap();
         assert_eq!(logged, 1, "in the audit log");
     }
@@ -1376,7 +2111,10 @@ mod tests {
         use super::super::investigation_cost;
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         let hub = super::super::changes::ChangeHub::default();
-        let (emit, emit_change) = (|_: &super::super::Activity| {}, |_: &super::super::changes::Change| {});
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
         let (bridge, chat) = hosts(&state, &hub, &emit, &emit_change);
         {
             let conn = state.db.lock().unwrap();
@@ -1403,10 +2141,33 @@ mod tests {
     fn a_change_is_sent_in_the_window_s_words() {
         let c = Changed::of(What::TimedOut, &inv(State::TimedOut, 1));
         let v = serde_json::to_value(&c).unwrap();
-        assert_eq!((v["what"].as_str(), v["projectId"].as_str(), v["investigation"]["state"].as_str(), v["live"].is_null()), (Some("timedOut"), Some("p1"), Some("timedOut"), true));
-        let l = Changed::of_live(What::LiveEnded, &Live { project_id: "p1".into(), devices: vec!["SW1".into()], started_ms: 1, until_ms: 2 });
+        assert_eq!(
+            (
+                v["what"].as_str(),
+                v["projectId"].as_str(),
+                v["investigation"]["state"].as_str(),
+                v["live"].is_null()
+            ),
+            (Some("timedOut"), Some("p1"), Some("timedOut"), true)
+        );
+        let l = Changed::of_live(
+            What::LiveEnded,
+            &Live {
+                project_id: "p1".into(),
+                devices: vec!["SW1".into()],
+                started_ms: 1,
+                until_ms: 2,
+            },
+        );
         let v = serde_json::to_value(&l).unwrap();
-        assert_eq!((v["what"].as_str(), v["live"]["untilMs"].as_i64(), v["investigation"].is_null()), (Some("liveEnded"), Some(2), true));
+        assert_eq!(
+            (
+                v["what"].as_str(),
+                v["live"]["untilMs"].as_i64(),
+                v["investigation"].is_null()
+            ),
+            (Some("liveEnded"), Some(2), true)
+        );
     }
 
     /// Local only turns the bridge off whatever else is on: a live session
@@ -1418,9 +2179,19 @@ mod tests {
         crate::ai::set_setting(&state, "aiLocalOnly".into(), Some("1".into())).unwrap();
         start_live(&state, &waits, "p1", &["SW1".to_string()], None).unwrap();
         assert!(waits.live().is_some());
-        for tool in ["propose_investigation", "run_show_command", "run_diagnostic", "get_device"] {
-            let refused = crate::mcp::refusal(&state, tool).unwrap_or_else(|| panic!("{tool} went through"));
-            assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
+        for tool in [
+            "propose_investigation",
+            "run_show_command",
+            "run_diagnostic",
+            "get_device",
+        ] {
+            let refused =
+                crate::mcp::refusal(&state, tool).unwrap_or_else(|| panic!("{tool} went through"));
+            assert!(
+                refused.is_error && refused.text.contains("Local-only mode is on"),
+                "{}",
+                refused.text
+            );
         }
     }
 
@@ -1431,13 +2202,24 @@ mod tests {
     fn a_live_session_does_not_reopen_the_bridge_under_a_workspace_s_local_only() {
         let t = crate::mcp::local_only_tests::two_workspaces();
         let waits = Waits::default();
-        assert!(!crate::db::all_settings(&t.state.db.lock().unwrap()).unwrap().contains_key("aiLocalOnly"));
+        assert!(!crate::db::all_settings(&t.state.db.lock().unwrap())
+            .unwrap()
+            .contains_key("aiLocalOnly"));
         start_live(&t.state, &waits, "p1", &["SW1".to_string()], None).unwrap();
         assert!(waits.live().is_some());
-        for tool in ["propose_investigation", "run_show_command", "run_diagnostic", "get_device"] {
-            let refused = crate::mcp::refusal(&t.state, tool).unwrap_or_else(|| panic!("{tool} went through"));
-            assert!(refused.is_error && refused.text.contains("Local-only mode is on"), "{}", refused.text);
+        for tool in [
+            "propose_investigation",
+            "run_show_command",
+            "run_diagnostic",
+            "get_device",
+        ] {
+            let refused = crate::mcp::refusal(&t.state, tool)
+                .unwrap_or_else(|| panic!("{tool} went through"));
+            assert!(
+                refused.is_error && refused.text.contains("Local-only mode is on"),
+                "{}",
+                refused.text
+            );
         }
     }
 }
-

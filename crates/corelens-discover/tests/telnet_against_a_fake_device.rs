@@ -34,9 +34,15 @@ async fn fake_switch(accept: bool) -> u16 {
         // Options first, exactly as a Cisco opens.
         socket
             .write_all(&[
-                IAC, WILL, OPT_ECHO,
-                IAC, WILL, OPT_SGA,
-                IAC, DO, OPT_TERMINAL_TYPE,
+                IAC,
+                WILL,
+                OPT_ECHO,
+                IAC,
+                WILL,
+                OPT_SGA,
+                IAC,
+                DO,
+                OPT_TERMINAL_TYPE,
             ])
             .await
             .unwrap();
@@ -101,14 +107,25 @@ async fn fake_switch(accept: bool) -> u16 {
                 // A configuration in two pieces, the first ending on a line
                 // that reads like a prompt; the rest follows a moment later.
                 "show running-config" => {
-                    socket.write_all(b"show running-config\r\n!\r\nbanner motd ^\r\nBuilding-2#\r\n").await.unwrap();
+                    socket
+                        .write_all(b"show running-config\r\n!\r\nbanner motd ^\r\nBuilding-2#\r\n")
+                        .await
+                        .unwrap();
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    socket.write_all(b"^\r\ninterface Vlan10\r\n!\r\nend\r\nSW-TELNET>").await.unwrap();
+                    socket
+                        .write_all(b"^\r\ninterface Vlan10\r\n!\r\nend\r\nSW-TELNET>")
+                        .await
+                        .unwrap();
                     continue;
                 }
                 // A session the device ends part-way through an answer.
                 "show startup-config" => {
-                    socket.write_all(b"show startup-config\r\n!\r\nversion 15.2\r\ninterface Vlan10\r\n").await.unwrap();
+                    socket
+                        .write_all(
+                            b"show startup-config\r\n!\r\nversion 15.2\r\ninterface Vlan10\r\n",
+                        )
+                        .await
+                        .unwrap();
                     return;
                 }
                 other => format!("% Unknown command: {other}\r\n"),
@@ -148,7 +165,10 @@ async fn logs_in_over_telnet_and_runs_a_command() {
     assert_eq!(device.hostname(), "SW-TELNET");
     assert!(!device.prompt.enabled, "a telnet login lands in user mode");
 
-    let out = device.run("show version").await.expect("the command should run");
+    let out = device
+        .run("show version")
+        .await
+        .expect("the command should run");
     assert!(out.contains("Cisco IOS Software"), "got: {out:?}");
     // The echoed command must not be in the output.
     assert!(!out.starts_with("show version"), "the echo leaked: {out:?}");
@@ -162,22 +182,52 @@ async fn logs_in_over_telnet_and_runs_a_command() {
 #[tokio::test]
 async fn enable_over_telnet_answers_the_password_it_is_asked_for() {
     let port = fake_switch(true).await;
-    let mut device = TelnetDevice::connect("127.0.0.1", port, &creds(), Duration::from_secs(5), Duration::from_secs(5)).await.expect("login should succeed");
+    let mut device = TelnetDevice::connect(
+        "127.0.0.1",
+        port,
+        &creds(),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("login should succeed");
     assert!(!device.prompt.enabled);
-    let enabled = device.enable(creds().enable_password.as_ref()).await.expect("enable should not fail");
-    assert!(enabled && device.prompt.enabled, "the device should be in privileged mode: {:?}", device.prompt);
+    let enabled = device
+        .enable(creds().enable_password.as_ref())
+        .await
+        .expect("enable should not fail");
+    assert!(
+        enabled && device.prompt.enabled,
+        "the device should be in privileged mode: {:?}",
+        device.prompt
+    );
 }
 
 #[tokio::test]
 async fn a_configuration_is_read_past_a_line_that_only_looks_like_a_prompt() {
     let port = fake_switch(true).await;
-    let mut device = TelnetDevice::connect("127.0.0.1", port, &creds(), Duration::from_secs(5), Duration::from_secs(5))
-        .await
-        .expect("the session should establish");
+    let mut device = TelnetDevice::connect(
+        "127.0.0.1",
+        port,
+        &creds(),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the session should establish");
 
-    let config = device.run("show running-config").await.expect("the command should run");
-    assert!(config.contains("interface Vlan10"), "stopped early: {config:?}");
-    assert!(config.trim().ends_with("end"), "did not reach the end: {config:?}");
+    let config = device
+        .run("show running-config")
+        .await
+        .expect("the command should run");
+    assert!(
+        config.contains("interface Vlan10"),
+        "stopped early: {config:?}"
+    );
+    assert!(
+        config.trim().ends_with("end"),
+        "did not reach the end: {config:?}"
+    );
     // Nothing of it is left to arrive in front of the next answer.
     let version = device.run("show version").await.unwrap();
     assert!(version.starts_with("Cisco IOS Software"), "{version:?}");
@@ -188,12 +238,25 @@ async fn a_configuration_is_read_past_a_line_that_only_looks_like_a_prompt() {
 #[tokio::test]
 async fn a_session_that_closes_part_way_through_an_answer_says_so() {
     let port = fake_switch(true).await;
-    let mut device = TelnetDevice::connect("127.0.0.1", port, &creds(), Duration::from_secs(5), Duration::from_secs(5))
-        .await
-        .expect("the session should establish");
+    let mut device = TelnetDevice::connect(
+        "127.0.0.1",
+        port,
+        &creds(),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the session should establish");
 
-    let said = device.run("show startup-config").await.expect_err("a part of an answer is not an answer").to_string();
-    assert!(said.contains("closed the session") && said.contains("show startup-config"), "{said}");
+    let said = device
+        .run("show startup-config")
+        .await
+        .expect_err("a part of an answer is not an answer")
+        .to_string();
+    assert!(
+        said.contains("closed the session") && said.contains("show startup-config"),
+        "{said}"
+    );
 
     device.close().await;
 }
@@ -240,5 +303,11 @@ async fn nothing_listening_fails_quickly() {
     .await
     .map(|_| ())
     .expect_err("there is nothing there");
-    assert!(matches!(err, SshError::Connect { .. } | SshError::ConnectTimeout { .. }), "{err}");
+    assert!(
+        matches!(
+            err,
+            SshError::Connect { .. } | SshError::ConnectTimeout { .. }
+        ),
+        "{err}"
+    );
 }

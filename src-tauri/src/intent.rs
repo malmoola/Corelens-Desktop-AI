@@ -58,7 +58,11 @@ fn times_of(source: &str) -> &'static str {
 /// A collection run as the checks read it: every device's rows with their
 /// command, log line, time and hash, and why each table a device holds no
 /// row of is empty.
-pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[corelens_catalog::Catalog]) -> Result<corelens_intent::Run, String> {
+pub(crate) fn run_input(
+    conn: &Connection,
+    run: &cdb::RunSummary,
+    catalogs: &[corelens_catalog::Catalog],
+) -> Result<corelens_intent::Run, String> {
     let devices = cdb::query_input(conn, &run.id).map_err(db_err)?;
     let summaries = cdb::list_devices(conn, &run.id).map_err(db_err)?;
     let mut coverage = std::collections::BTreeMap::new();
@@ -69,20 +73,41 @@ pub(crate) fn run_input(conn: &Connection, run: &cdb::RunSummary, catalogs: &[co
             if !d.rows(table).is_empty() {
                 continue;
             }
-            let c = crate::cite::coverage_of(&run.source, run.started_ms, 0, &log, summary, table, catalogs)?;
+            let c = crate::cite::coverage_of(
+                &run.source,
+                run.started_ms,
+                0,
+                &log,
+                summary,
+                table,
+                catalogs,
+            )?;
             coverage.insert((d.device_id.clone(), (*table).to_string()), c);
         }
     }
-    let source = if run.source == "import" { corelens_intent::RunSource::Import } else { corelens_intent::RunSource::Live };
-    Ok(corelens_intent::Run { id: run.id.clone(), source, started_ms: run.started_ms, devices, coverage })
+    let source = if run.source == "import" {
+        corelens_intent::RunSource::Import
+    } else {
+        corelens_intent::RunSource::Live
+    };
+    Ok(corelens_intent::Run {
+        id: run.id.clone(),
+        source,
+        started_ms: run.started_ms,
+        devices,
+        coverage,
+    })
 }
 
 fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
-        None => crate::collection::repo_root().map(|r| r.join("resources/catalog")).filter(|p| p.exists()),
+        None => crate::collection::repo_root()
+            .map(|r| r.join("resources/catalog"))
+            .filter(|p| p.exists()),
     };
-    dir.and_then(|d| corelens_catalog::load_dir(&d).ok()).unwrap_or_default()
+    dir.and_then(|d| corelens_catalog::load_dir(&d).ok())
+        .unwrap_or_default()
 }
 
 /// A verdict made safe to show or send: each value cleaned of what its
@@ -128,7 +153,11 @@ pub fn transitions(before: &[Evaluated], after: &[Evaluated]) -> Vec<Transition>
         .iter()
         .filter_map(|a| {
             let b = before.iter().find(|b| b.id == a.id)?;
-            (word(a) != word(b)).then(|| Transition { id: a.id.clone(), from: word(b).into(), to: word(a).into() })
+            (word(a) != word(b)).then(|| Transition {
+                id: a.id.clone(),
+                from: word(b).into(),
+                to: word(a).into(),
+            })
         })
         .collect()
 }
@@ -151,10 +180,21 @@ pub struct Judged {
 }
 
 fn run_of(conn: &Connection, project_id: &str, id: &str) -> Result<cdb::RunSummary, String> {
-    cdb::list_runs(conn, project_id).map_err(db_err)?.into_iter().find(|r| r.id == id.trim()).ok_or_else(|| format!("{} is not a collection run of the open project.", id.trim()))
+    cdb::list_runs(conn, project_id)
+        .map_err(db_err)?
+        .into_iter()
+        .find(|r| r.id == id.trim())
+        .ok_or_else(|| format!("{} is not a collection run of the open project.", id.trim()))
 }
 
-fn judge(state: &AppState, app: Option<&tauri::AppHandle>, project_id: &str, run_id: &str, assertions: &[Assertion], against: Option<&str>) -> Result<Judged, String> {
+fn judge(
+    state: &AppState,
+    app: Option<&tauri::AppHandle>,
+    project_id: &str,
+    run_id: &str,
+    assertions: &[Assertion],
+    against: Option<&str>,
+) -> Result<Judged, String> {
     let catalogs = catalogs_for(app);
     let secrets = crate::mcp::vault_secrets(state);
     let (run, earlier) = {
@@ -162,18 +202,33 @@ fn judge(state: &AppState, app: Option<&tauri::AppHandle>, project_id: &str, run
         let summary = run_of(&conn, project_id, run_id)?;
         let run = run_input(&conn, &summary, &catalogs)?;
         let earlier = match against.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => Some(run_input(&conn, &run_of(&conn, project_id, id)?, &catalogs)?),
+            Some(id) => Some(run_input(
+                &conn,
+                &run_of(&conn, project_id, id)?,
+                &catalogs,
+            )?),
             None => None,
         };
         (run, earlier)
     };
     let now = corelens_intent::evaluate(&run, assertions);
-    let changed = earlier.as_ref().map(|e| transitions(&corelens_intent::evaluate(e, assertions), &now)).unwrap_or_default();
+    let changed = earlier
+        .as_ref()
+        .map(|e| transitions(&corelens_intent::evaluate(e, assertions), &now))
+        .unwrap_or_default();
     Ok(Judged {
         run: run.id.clone(),
-        source: if run.source == corelens_intent::RunSource::Import { "import".into() } else { "live".into() },
+        source: if run.source == corelens_intent::RunSource::Import {
+            "import".into()
+        } else {
+            "live".into()
+        },
         started_ms: run.started_ms,
-        times: times_of(if run.source == corelens_intent::RunSource::Import { "import" } else { "live" }),
+        times: times_of(if run.source == corelens_intent::RunSource::Import {
+            "import"
+        } else {
+            "live"
+        }),
         results: now.iter().map(|e| safe(e, &secrets)).collect(),
         against: earlier.map(|e| e.id),
         transitions: changed,
@@ -184,22 +239,47 @@ fn judge(state: &AppState, app: Option<&tauri::AppHandle>, project_id: &str, run
 /// with `against`, what changed since that earlier run. Reads only what
 /// the runs hold: no device is asked and no model is used.
 #[tauri::command(async)]
-pub fn intent_evaluate(app: tauri::AppHandle, state: State<'_, AppState>, project_id: String, run_id: String, assertions: Value, against: Option<String>) -> Result<Judged, String> {
+pub fn intent_evaluate(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    run_id: String,
+    assertions: Value,
+    against: Option<String>,
+) -> Result<Judged, String> {
     crate::commands::not_another_project(&state, &project_id)?;
     let doc = corelens_intent::Document::from_value(&assertions)?;
-    judge(&state, Some(&app), &project_id, &run_id, &doc.assertions, against.as_deref())
+    judge(
+        &state,
+        Some(&app),
+        &project_id,
+        &run_id,
+        &doc.assertions,
+        against.as_deref(),
+    )
 }
 
 /// A collection or an import of `project_id` finished as `run_id`: the
 /// page is asked to judge it against the judgeable run before it. Nothing
 /// is judged or kept here.
-pub fn run_finished(app: &tauri::AppHandle, state: &AppState, epoch: u64, project_id: &str, run_id: &str) {
+pub fn run_finished(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    epoch: u64,
+    project_id: &str,
+    run_id: &str,
+) {
     let runs = match state.db.lock() {
         Ok(conn) => cdb::list_runs(&conn, project_id).unwrap_or_default(),
         Err(_) => return,
     };
     if let Some(previous) = previous_of(&runs, run_id) {
-        crate::commands::emit_in(app, epoch, EVENT, json!({ "projectId": project_id, "runId": run_id, "previous": previous }));
+        crate::commands::emit_in(
+            app,
+            epoch,
+            EVENT,
+            json!({ "projectId": project_id, "runId": run_id, "previous": previous }),
+        );
     }
 }
 
@@ -211,7 +291,12 @@ fn previous_of(runs: &[cdb::RunSummary], run_id: &str) -> Option<Option<String>>
     if runs[at].status != "finished" || !judgeable(&runs[at]) {
         return None;
     }
-    Some(runs.iter().filter(|r| r.id != run_id && r.started_ms <= runs[at].started_ms).find(|r| judgeable(r)).map(|r| r.id.clone()))
+    Some(
+        runs.iter()
+            .filter(|r| r.id != run_id && r.started_ms <= runs[at].started_ms)
+            .find(|r| judgeable(r))
+            .map(|r| r.id.clone()),
+    )
 }
 
 // ------------------------------------------------------------ drafts
@@ -247,13 +332,22 @@ pub fn intent_drafts(state: State<'_, AppState>, project_id: String) -> Result<V
 }
 
 pub(crate) fn drafts_of(state: &AppState, project_id: &str) -> Vec<Draft> {
-    state.drafts.0.lock().map(|d| d.get(project_id).cloned().unwrap_or_default()).unwrap_or_default()
+    state
+        .drafts
+        .0
+        .lock()
+        .map(|d| d.get(project_id).cloned().unwrap_or_default())
+        .unwrap_or_default()
 }
 
 /// A draft no longer offered: the engineer added it to the document, or
 /// discarded it.
 #[tauri::command(async)]
-pub fn intent_draft_discard(state: State<'_, AppState>, project_id: String, id: String) -> Result<(), String> {
+pub fn intent_draft_discard(
+    state: State<'_, AppState>,
+    project_id: String,
+    id: String,
+) -> Result<(), String> {
     crate::commands::not_another_project(&state, &project_id)?;
     if let Ok(mut d) = state.drafts.0.lock() {
         if let Some(list) = d.get_mut(&project_id) {
@@ -282,7 +376,9 @@ struct IntentArgs {
 /// The assertions as the document was last saved, and when.
 fn saved(state: &AppState, project_id: &str) -> Result<(corelens_intent::Document, i64), String> {
     let conn = state.db.lock().map_err(db_err)?;
-    let package = crate::db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
+    let package = crate::db::load_project(&conn, project_id)
+        .map_err(db_err)?
+        .ok_or("The project open in Corelens could not be read.")?;
     let doc = match package.document.get("assertions") {
         None | Some(Value::Null) => corelens_intent::Document::default(),
         Some(v) => corelens_intent::Document::from_value(v)?,
@@ -335,12 +431,20 @@ fn names_in(check: &Check) -> Vec<String> {
 
 /// The `intents` tool: `list` and `evaluate` the saved assertions, or
 /// `draft` one for the engineer to add.
-pub(crate) fn intents_tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<String, String> {
+pub(crate) fn intents_tool(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+) -> Result<String, String> {
     let a: IntentArgs = crate::mcp::tools::args("intents", arguments)?;
     let state = host.state;
     match a.op.as_str() {
         "list" => {
-            if a.run.is_some() || a.ids.is_some() || a.assertion.is_some() || a.investigation_id.is_some() {
+            if a.run.is_some()
+                || a.ids.is_some()
+                || a.assertion.is_some()
+                || a.investigation_id.is_some()
+            {
                 return Err("intents: list takes nothing else.".into());
             }
             let (doc, at) = saved(state, project_id)?;
@@ -355,7 +459,14 @@ pub(crate) fn intents_tool(host: &Host<'_>, project_id: &str, arguments: &Value)
             let mut chosen = doc.assertions;
             if let Some(ids) = &a.ids {
                 if let Some(missing) = ids.iter().find(|id| !chosen.iter().any(|x| &x.id == *id)) {
-                    return Err(format!("intents: no saved assertion has the id {missing}. Its ids: {}.", chosen.iter().map(|x| x.id.as_str()).collect::<Vec<_>>().join(", ")));
+                    return Err(format!(
+                        "intents: no saved assertion has the id {missing}. Its ids: {}.",
+                        chosen
+                            .iter()
+                            .map(|x| x.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
                 }
                 chosen.retain(|x| ids.contains(&x.id));
             }
@@ -364,10 +475,15 @@ pub(crate) fn intents_tool(host: &Host<'_>, project_id: &str, arguments: &Value)
             }
             let run = chosen_run(state, project_id, a.run.as_deref())?;
             let judged = judge(state, host.app.as_ref(), project_id, &run, &chosen, None)?;
-            fitted(json!({ "savedAt": at, "saved": crate::mcp::audit_time(at), "note": UNSAVED, "run": judged.run, "source": judged.source, "times": judged.times, "results": judged.results }), ANSWER_CHARS)
+            fitted(
+                json!({ "savedAt": at, "saved": crate::mcp::audit_time(at), "note": UNSAVED, "run": judged.run, "source": judged.source, "times": judged.times, "results": judged.results }),
+                ANSWER_CHARS,
+            )
         }
         "draft" => draft(host, project_id, a),
-        other => Err(format!("intents: op is list, evaluate or draft, not \"{other}\".")),
+        other => Err(format!(
+            "intents: op is list, evaluate or draft, not \"{other}\"."
+        )),
     }
 }
 
@@ -402,12 +518,21 @@ fn fitted(mut out: Value, budget: usize) -> Result<String, String> {
             shrunk |= trim_lists(r, share);
         }
         if !shrunk {
-            let Some(results) = out.get_mut("results").and_then(Value::as_array_mut) else { break };
+            let Some(results) = out.get_mut("results").and_then(Value::as_array_mut) else {
+                break;
+            };
             if results.len() <= 1 {
                 break;
             }
-            let left: Vec<String> = results.drain(results.len() / 2..).filter_map(|r| r.get("id").and_then(Value::as_str).map(String::from)).collect();
-            let mut all = out.get("notShown").and_then(Value::as_array).cloned().unwrap_or_default();
+            let left: Vec<String> = results
+                .drain(results.len() / 2..)
+                .filter_map(|r| r.get("id").and_then(Value::as_str).map(String::from))
+                .collect();
+            let mut all = out
+                .get("notShown")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             all.splice(0..0, left.into_iter().map(Value::String));
             out["notShown"] = Value::Array(all);
         }
@@ -425,7 +550,9 @@ fn fitted(mut out: Value, budget: usize) -> Result<String, String> {
 /// length, keeping at least one entry of each; whether any got shorter.
 fn trim_lists(r: &mut Value, share: f64) -> bool {
     let mut shrunk = false;
-    let Some(o) = r.as_object_mut() else { return false };
+    let Some(o) = r.as_object_mut() else {
+        return false;
+    };
     if let Some(failures) = o.get_mut("failures").and_then(Value::as_array_mut) {
         for f in failures.iter_mut() {
             if let Some(fo) = f.as_object_mut() {
@@ -440,7 +567,9 @@ fn trim_lists(r: &mut Value, share: f64) -> bool {
 }
 
 fn trim_one(o: &mut serde_json::Map<String, Value>, key: &str, share: f64) -> bool {
-    let Some(list) = o.get_mut(key).and_then(Value::as_array_mut) else { return false };
+    let Some(list) = o.get_mut(key).and_then(Value::as_array_mut) else {
+        return false;
+    };
     let len = list.len();
     let keep = (((len as f64) * share * 0.9) as usize).max(1);
     if keep >= len {
@@ -461,14 +590,23 @@ fn draft(host: &Host<'_>, project_id: &str, a: IntentArgs) -> Result<String, Str
     if a.ids.is_some() || a.run.is_some() {
         return Err("intents: draft takes assertion and investigation_id; it is judged over the newest run.".into());
     }
-    let ticket = if matches!(host.source, crate::mcp::Source::Mcp { .. } | crate::mcp::Source::Chat { .. }) {
+    let ticket = if matches!(
+        host.source,
+        crate::mcp::Source::Mcp { .. } | crate::mcp::Source::Chat { .. }
+    ) {
         let args = json!({ "investigation_id": a.investigation_id });
         Some(crate::mcp::investigations::admit(host, project_id, &args, &[]).map_err(|e| format!("An assistant drafts an assertion only inside an investigation the engineer approved. {e}"))?)
     } else {
         None
     };
-    let mut raw = a.assertion.ok_or("intents: draft needs assertion: the typed assertion, with its kind.")?;
-    let kind = raw.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut raw = a
+        .assertion
+        .ok_or("intents: draft needs assertion: the typed assertion, with its kind.")?;
+    let kind = raw
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if !corelens_intent::KINDS.contains(&kind.as_str()) {
         return Err(format!("intents: the kind \"{kind}\" is not one Corelens judges. The kinds and their fields: {KIND_GUIDE}"));
     }
@@ -497,8 +635,19 @@ fn draft(host: &Host<'_>, project_id: &str, a: IntentArgs) -> Result<String, Str
     let evaluated = over.judge(&assertion);
     let secrets = crate::mcp::vault_secrets(state);
     let shown = safe(&evaluated, &secrets);
-    let typed = ledger::gated(serde_json::to_value(&assertion).map_err(|e| e.to_string())?, &secrets);
-    let d = Draft { id: id.clone(), project_id: project_id.to_string(), assertion: typed.clone(), evaluated: shown.clone(), run: run.id.clone(), drafted_by: host.source.describe(), at_ms: crate::db::now_ms() };
+    let typed = ledger::gated(
+        serde_json::to_value(&assertion).map_err(|e| e.to_string())?,
+        &secrets,
+    );
+    let d = Draft {
+        id: id.clone(),
+        project_id: project_id.to_string(),
+        assertion: typed.clone(),
+        evaluated: shown.clone(),
+        run: run.id.clone(),
+        drafted_by: host.source.describe(),
+        at_ms: crate::db::now_ms(),
+    };
     if let Ok(mut all) = state.drafts.0.lock() {
         let list = all.entry(project_id.to_string()).or_default();
         list.push(d);

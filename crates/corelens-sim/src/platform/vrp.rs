@@ -40,7 +40,10 @@ impl Dialect for Vrp {
     }
 
     fn said(&self, command: &str, mode: &Mode) -> Option<Said> {
-        let words: Vec<String> = command.split_whitespace().map(str::to_ascii_lowercase).collect();
+        let words: Vec<String> = command
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let config = matches!(mode, Mode::Config(_));
         match words.as_slice() {

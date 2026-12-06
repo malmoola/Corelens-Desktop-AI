@@ -44,8 +44,11 @@ pub fn second_echo(prompt: &str, line: &str) -> String {
 /// `sim+cet511w4098h` is `sim`, 4098 rows. A name with no `+`, or with
 /// anything but letters and digits after it, is the name itself.
 pub fn login(user: &str) -> (&str, Option<usize>) {
-    let Some((name, options)) = user.split_once('+') else { return (user, None) };
-    if name.is_empty() || options.is_empty() || !options.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    let Some((name, options)) = user.split_once('+') else {
+        return (user, None);
+    };
+    if name.is_empty() || options.is_empty() || !options.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
         return (user, None);
     }
     // A number is followed by the letter it is for: `511w`, `4098h`.
@@ -69,8 +72,16 @@ pub fn login(user: &str) -> (&str, Option<usize>) {
 pub fn unknown(command: &str) -> String {
     let trimmed = command.trim_start();
     let column = command.len() - trimmed.len() + 1;
-    let word = trimmed.trim_start_matches('/').split(|c: char| c == '/' || c.is_whitespace()).next().unwrap_or_default();
-    let column = if trimmed.starts_with('/') { column + 1 } else { column };
+    let word = trimmed
+        .trim_start_matches('/')
+        .split(|c: char| c == '/' || c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    let column = if trimmed.starts_with('/') {
+        column + 1
+    } else {
+        column
+    };
     format!("bad command name {word} (line 1 column {column})\n")
 }
 
@@ -80,7 +91,10 @@ pub fn is_logout(command: &str) -> bool {
 
 /// A `print` asked to page nothing: the command without the argument.
 pub fn without_paging(command: &str) -> Option<&str> {
-    command.trim_end().strip_suffix(" without-paging").map(str::trim_end)
+    command
+        .trim_end()
+        .strip_suffix(" without-paging")
+        .map(str::trim_end)
 }
 
 pub const MORE: &str = "-- [Q quit|D dump|down]";
@@ -100,13 +114,22 @@ mod tests {
 
     #[test]
     fn an_unknown_command_is_refused_with_its_first_word_and_column() {
-        assert_eq!(unknown("show version"), "bad command name show (line 1 column 1)\n");
-        assert_eq!(unknown("/nosuch print"), "bad command name nosuch (line 1 column 2)\n");
+        assert_eq!(
+            unknown("show version"),
+            "bad command name show (line 1 column 1)\n"
+        );
+        assert_eq!(
+            unknown("/nosuch print"),
+            "bad command name nosuch (line 1 column 2)\n"
+        );
     }
 
     #[test]
     fn without_paging_is_taken_off_the_command() {
-        assert_eq!(without_paging("/ip route print without-paging"), Some("/ip route print"));
+        assert_eq!(
+            without_paging("/ip route print without-paging"),
+            Some("/ip route print")
+        );
         assert_eq!(without_paging("/ip route print"), None);
     }
 }

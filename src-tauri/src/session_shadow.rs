@@ -98,7 +98,12 @@ fn passing(text: &str) -> String {
 
 /// A status word as an engine gives it, or `error` for anything that is not one.
 fn status_word(word: &str) -> String {
-    if !word.is_empty() && word.len() <= 32 && word.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ' ') {
+    if !word.is_empty()
+        && word.len() <= 32
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '_' || c == ' ')
+    {
         word.to_string()
     } else {
         "error".to_string()
@@ -107,7 +112,9 @@ fn status_word(word: &str) -> String {
 
 /// A hash as a locator holds it: hex, or `absent`.
 fn hash_word(h: &str) -> String {
-    if h == corelens_collect::shadow::ABSENT || (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())) {
+    if h == corelens_collect::shadow::ABSENT
+        || (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+    {
         h.to_string()
     } else {
         WITHHELD.to_string()
@@ -115,14 +122,24 @@ fn hash_word(h: &str) -> String {
 }
 
 /// Keep one device's shadow under its run.
-pub fn write(conn: &Connection, run_id: &str, device_id: &str, found: &DeviceShadow, keyed_by: &str, at_ms: i64) -> rusqlite::Result<()> {
+pub fn write(
+    conn: &Connection,
+    run_id: &str,
+    device_id: &str,
+    found: &DeviceShadow,
+    keyed_by: &str,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT OR REPLACE INTO session_shadow_devices (run_id, device_id, host, os, primary_engine, shadow_engine, compared, mismatches, failure, keyed_by, at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![run_id, device_id, passing(&found.host), passing(&found.os), found.primary, found.shadow, found.compared as i64, found.mismatches.len() as i64, found.failure.as_deref().map(status_word), keyed_by, at_ms],
     )?;
-    tx.execute("DELETE FROM session_shadow_mismatches WHERE run_id = ?1 AND device_id = ?2", params![run_id, device_id])?;
+    tx.execute(
+        "DELETE FROM session_shadow_mismatches WHERE run_id = ?1 AND device_id = ?2",
+        params![run_id, device_id],
+    )?;
     for (seq, m) in found.mismatches.iter().enumerate() {
         tx.execute(
             "INSERT INTO session_shadow_mismatches (run_id, device_id, seq, cmd, context, part, line, primary_hash, shadow_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -169,7 +186,18 @@ pub fn period(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<V
            FROM per_run GROUP BY os ORDER BY os",
     )?;
     let rows = stmt.query_map(params![project_id], |r| {
-        Ok(PeriodLine { os: r.get(0)?, runs: r.get(1)?, clean_runs: r.get(2)?, mismatched_runs: r.get(3)?, failed_runs: r.get(4)?, devices: r.get(5)?, commands: r.get(6)?, mismatches: r.get(7)?, first_ms: r.get(8)?, last_ms: r.get(9)? })
+        Ok(PeriodLine {
+            os: r.get(0)?,
+            runs: r.get(1)?,
+            clean_runs: r.get(2)?,
+            mismatched_runs: r.get(3)?,
+            failed_runs: r.get(4)?,
+            devices: r.get(5)?,
+            commands: r.get(6)?,
+            mismatches: r.get(7)?,
+            first_ms: r.get(8)?,
+            last_ms: r.get(9)?,
+        })
     })?;
     rows.collect()
 }
@@ -251,8 +279,14 @@ pub fn run_key(state: &AppState) -> (ShadowKey, &'static str) {
 /// A person's engine per OS: only `rust` and `sidecar` are read back.
 pub fn chosen(conn: &Connection) -> BTreeMap<String, String> {
     let all = crate::db::all_settings(conn).unwrap_or_default();
-    let parsed: BTreeMap<String, String> = all.get(ENGINES_KEY).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
-    parsed.into_iter().filter(|(_, e)| e == "rust" || e == "sidecar").collect()
+    let parsed: BTreeMap<String, String> = all
+        .get(ENGINES_KEY)
+        .and_then(|v| serde_json::from_str(v).ok())
+        .unwrap_or_default();
+    parsed
+        .into_iter()
+        .filter(|(_, e)| e == "rust" || e == "sidecar")
+        .collect()
 }
 
 /// One OS as Settings lists it.
@@ -277,7 +311,11 @@ pub struct OsEngine {
 
 /// Every OS with a session to carry (not the Dashboard API), as Settings
 /// lists it, each on the engine `switch` gives it.
-pub fn engines(catalogs: &[Catalog], chosen: &BTreeMap<String, String>, switch: Switch) -> Vec<OsEngine> {
+pub fn engines(
+    catalogs: &[Catalog],
+    chosen: &BTreeMap<String, String>,
+    switch: Switch,
+) -> Vec<OsEngine> {
     let choice = switch.choice(catalogs, chosen);
     let environment = switch == Switch::Rust;
     let mut out: Vec<OsEngine> = catalogs
@@ -290,7 +328,11 @@ pub fn engines(catalogs: &[Catalog], chosen: &BTreeMap<String, String>, switch: 
             catalog: c.session_engine(),
             chosen: chosen.get(&c.os).cloned(),
             engine: choice.for_os(&c.os).name(),
-            rust_session: if c.rust_session_met_hardware() { "lab" } else { "unverified" },
+            rust_session: if c.rust_session_met_hardware() {
+                "lab"
+            } else {
+                "unverified"
+            },
             environment,
         })
         .collect();
@@ -317,13 +359,23 @@ pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
 
 /// Choose the engine for one OS: `rust`, `sidecar`, or nothing for its
 /// catalog's own. A choice equal to the catalog's is not kept.
-pub fn set_engine(conn: &Connection, catalogs: &[Catalog], os: &str, engine: Option<&str>) -> CmdResult<()> {
-    let Some(catalog) = catalogs.iter().find(|c| c.os == os && c.fingerprint.is_some()) else {
+pub fn set_engine(
+    conn: &Connection,
+    catalogs: &[Catalog],
+    os: &str,
+    engine: Option<&str>,
+) -> CmdResult<()> {
+    let Some(catalog) = catalogs
+        .iter()
+        .find(|c| c.os == os && c.fingerprint.is_some())
+    else {
         return Err(format!("There is no OS {os:?} to choose an engine for."));
     };
     if let Some(e) = engine {
         if e != "rust" && e != "sidecar" {
-            return Err(format!("{e:?} is not a session engine; it is rust or sidecar."));
+            return Err(format!(
+                "{e:?} is not a session engine; it is rust or sidecar."
+            ));
         }
     }
     let mut all = chosen(conn);
@@ -335,12 +387,21 @@ pub fn set_engine(conn: &Connection, catalogs: &[Catalog], os: &str, engine: Opt
             all.remove(os);
         }
     }
-    let value = if all.is_empty() { None } else { Some(serde_json::to_string(&all).unwrap_or_default()) };
+    let value = if all.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&all).unwrap_or_default())
+    };
     crate::db::set_setting(conn, ENGINES_KEY, value.as_deref()).map_err(db_err)
 }
 
 #[tauri::command(async)]
-pub fn session_engine_set(app: AppHandle, state: State<'_, AppState>, os: String, engine: Option<String>) -> CmdResult<Vec<OsEngine>> {
+pub fn session_engine_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    os: String,
+    engine: Option<String>,
+) -> CmdResult<Vec<OsEngine>> {
     let catalogs = crate::collection::load_catalogs(&app)?;
     let switch = Switch::from_env();
     switch_allows(switch, "Choosing a session engine")?;
@@ -350,7 +411,10 @@ pub fn session_engine_set(app: AppHandle, state: State<'_, AppState>, os: String
 }
 
 #[tauri::command(async)]
-pub fn session_shadow_report(state: State<'_, AppState>, project_id: Option<String>) -> CmdResult<Vec<PeriodLine>> {
+pub fn session_shadow_report(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> CmdResult<Vec<PeriodLine>> {
     let conn = state.db.lock().map_err(db_err)?;
     period(&conn, project_id.as_deref().filter(|p| !p.is_empty())).map_err(db_err)
 }
@@ -373,9 +437,26 @@ pub fn session_shadow_clear(state: State<'_, AppState>) -> CmdResult<usize> {
 pub(crate) fn everything_kept(c: &Connection) -> String {
     let mut out = String::new();
     for table in ["session_shadow_devices", "session_shadow_mismatches"] {
-        let cols: Vec<String> = c.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-        let sql = format!("SELECT {} FROM {table}", cols.iter().map(|c| format!("COALESCE(CAST({c} AS TEXT), '')")).collect::<Vec<_>>().join(" || char(31) || "));
-        for row in c.prepare(&sql).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap() {
+        let cols: Vec<String> = c
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let sql = format!(
+            "SELECT {} FROM {table}",
+            cols.iter()
+                .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+                .collect::<Vec<_>>()
+                .join(" || char(31) || ")
+        );
+        for row in c
+            .prepare(&sql)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+        {
             out.push_str(&row.unwrap());
             out.push('\n');
         }
@@ -396,11 +477,27 @@ mod tests {
     }
 
     fn catalogs() -> Vec<Catalog> {
-        corelens_catalog::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog")).unwrap()
+        corelens_catalog::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog"),
+        )
+        .unwrap()
     }
 
-    fn found(host: &str, os: &str, mismatches: Vec<Locator>, failure: Option<&str>) -> DeviceShadow {
-        DeviceShadow { host: host.into(), os: os.into(), primary: "sidecar".into(), shadow: "rust".into(), compared: 40, mismatches, failure: failure.map(Into::into) }
+    fn found(
+        host: &str,
+        os: &str,
+        mismatches: Vec<Locator>,
+        failure: Option<&str>,
+    ) -> DeviceShadow {
+        DeviceShadow {
+            host: host.into(),
+            os: os.into(),
+            primary: "sidecar".into(),
+            shadow: "rust".into(),
+            compared: 40,
+            mismatches,
+            failure: failure.map(Into::into),
+        }
     }
 
     /// Two replies that differ, compared as a shadow compares them, kept,
@@ -409,23 +506,54 @@ mod tests {
     #[test]
     fn no_reply_text_is_in_the_shadow_store() {
         let c = db();
-        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live")
+            .unwrap();
         let first = "FAKE-SW-1 uptime is 3 weeks, 2 days\nusername admin secret 0 not-a-real-password\nSystem serial number FAKE0001X\n";
         let second = "FAKE-SW-1 uptime is 3 weeks, 3 days\nusername admin secret 0 not-a-real-password\nSystem serial number FAKE0001X\n";
-        let a = corelens_collect::CommandOutcome { status: "ok".into(), raw: first.into(), ..Default::default() };
-        let b = corelens_collect::CommandOutcome { status: "ok".into(), raw: second.into(), ..Default::default() };
+        let a = corelens_collect::CommandOutcome {
+            status: "ok".into(),
+            raw: first.into(),
+            ..Default::default()
+        };
+        let b = corelens_collect::CommandOutcome {
+            status: "ok".into(),
+            raw: second.into(),
+            ..Default::default()
+        };
         let key = ShadowKey::new([1; 32]);
         let m = compare("show version", None, &a, &b, &key).unwrap();
-        write(&c, "run-1", "dev-1", &found("192.0.2.1", "cisco_ios", vec![m], None), "run", 1_796_000_000_000).unwrap();
+        write(
+            &c,
+            "run-1",
+            "dev-1",
+            &found("192.0.2.1", "cisco_ios", vec![m], None),
+            "run",
+            1_796_000_000_000,
+        )
+        .unwrap();
         let kept = everything_kept(&c);
-        assert!(kept.contains("show version") && kept.contains(&key.hash("FAKE-SW-1 uptime is 3 weeks, 2 days")), "{kept}");
+        assert!(
+            kept.contains("show version")
+                && kept.contains(&key.hash("FAKE-SW-1 uptime is 3 weeks, 2 days")),
+            "{kept}"
+        );
         for line in first.lines().chain(second.lines()) {
             assert!(!kept.contains(line), "{line:?} is in the store: {kept}");
         }
-        for word in ["FAKE-SW-1", "uptime", "not-a-real-password", "FAKE0001X", "weeks"] {
+        for word in [
+            "FAKE-SW-1",
+            "uptime",
+            "not-a-real-password",
+            "FAKE0001X",
+            "weeks",
+        ] {
             assert!(!kept.contains(word), "{word} is in the store: {kept}");
         }
-        assert_eq!(scrub(&kept), kept, "what is kept passes the scrubber unchanged");
+        assert_eq!(
+            scrub(&kept),
+            kept,
+            "what is kept passes the scrubber unchanged"
+        );
         // The export holds what the store holds and no more.
         let exported = export(&c, 1).unwrap();
         for word in ["FAKE-SW-1", "uptime", "not-a-real-password", "FAKE0001X"] {
@@ -440,12 +568,41 @@ mod tests {
     #[test]
     fn only_words_numbers_and_hashes_are_kept() {
         let c = db();
-        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
-        let odd = Locator { cmd: "snmp-server community fake-community RO".into(), context: None, part: "text".into(), line: 3, primary: "FAKE-SW-1#".into(), shadow: corelens_collect::shadow::ABSENT.into() };
-        write(&c, "run-1", "dev-1", &found("192.0.2.1", "cisco_ios", vec![odd], Some("Login incorrect for FAKE-SW-1")), "run", 1).unwrap();
+        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live")
+            .unwrap();
+        let odd = Locator {
+            cmd: "snmp-server community fake-community RO".into(),
+            context: None,
+            part: "text".into(),
+            line: 3,
+            primary: "FAKE-SW-1#".into(),
+            shadow: corelens_collect::shadow::ABSENT.into(),
+        };
+        write(
+            &c,
+            "run-1",
+            "dev-1",
+            &found(
+                "192.0.2.1",
+                "cisco_ios",
+                vec![odd],
+                Some("Login incorrect for FAKE-SW-1"),
+            ),
+            "run",
+            1,
+        )
+        .unwrap();
         let kept = everything_kept(&c);
-        assert!(!kept.contains("fake-community") && !kept.contains("FAKE-SW-1") && !kept.contains("Login incorrect"), "{kept}");
-        assert!(kept.contains(WITHHELD) && kept.contains("absent") && kept.contains("error"), "{kept}");
+        assert!(
+            !kept.contains("fake-community")
+                && !kept.contains("FAKE-SW-1")
+                && !kept.contains("Login incorrect"),
+            "{kept}"
+        );
+        assert!(
+            kept.contains(WITHHELD) && kept.contains("absent") && kept.contains("error"),
+            "{kept}"
+        );
     }
 
     /// The compare period counts runs per OS, each run once per OS: with no
@@ -455,36 +612,125 @@ mod tests {
     fn the_compare_period_counts_runs_per_os() {
         let c = db();
         let key = ShadowKey::new([2; 32]);
-        let diff = compare("show clock", None, &corelens_collect::CommandOutcome { status: "ok".into(), raw: "a".into(), ..Default::default() }, &corelens_collect::CommandOutcome { status: "ok".into(), raw: "b".into(), ..Default::default() }, &key).unwrap();
+        let diff = compare(
+            "show clock",
+            None,
+            &corelens_collect::CommandOutcome {
+                status: "ok".into(),
+                raw: "a".into(),
+                ..Default::default()
+            },
+            &corelens_collect::CommandOutcome {
+                status: "ok".into(),
+                raw: "b".into(),
+                ..Default::default()
+            },
+            &key,
+        )
+        .unwrap();
         for (run, project) in [("r1", "p1"), ("r2", "p1"), ("r3", "p1"), ("r4", "p2")] {
             crate::collection_db::open_run(&c, run, project, "x", false, None, "live").unwrap();
         }
         // r1: two IOS devices, both clean; an ASA clean.
-        write(&c, "r1", "d1", &found("192.0.2.1", "cisco_ios", vec![], None), "vault", 10).unwrap();
-        write(&c, "r1", "d2", &found("192.0.2.2", "cisco_ios", vec![], None), "vault", 11).unwrap();
-        write(&c, "r1", "d3", &found("192.0.2.3", "cisco_asa", vec![], None), "vault", 12).unwrap();
+        write(
+            &c,
+            "r1",
+            "d1",
+            &found("192.0.2.1", "cisco_ios", vec![], None),
+            "vault",
+            10,
+        )
+        .unwrap();
+        write(
+            &c,
+            "r1",
+            "d2",
+            &found("192.0.2.2", "cisco_ios", vec![], None),
+            "vault",
+            11,
+        )
+        .unwrap();
+        write(
+            &c,
+            "r1",
+            "d3",
+            &found("192.0.2.3", "cisco_asa", vec![], None),
+            "vault",
+            12,
+        )
+        .unwrap();
         // r2: one IOS device differs.
-        write(&c, "r2", "d1", &found("192.0.2.1", "cisco_ios", vec![diff.clone()], None), "vault", 20).unwrap();
-        write(&c, "r2", "d2", &found("192.0.2.2", "cisco_ios", vec![], None), "vault", 21).unwrap();
+        write(
+            &c,
+            "r2",
+            "d1",
+            &found("192.0.2.1", "cisco_ios", vec![diff.clone()], None),
+            "vault",
+            20,
+        )
+        .unwrap();
+        write(
+            &c,
+            "r2",
+            "d2",
+            &found("192.0.2.2", "cisco_ios", vec![], None),
+            "vault",
+            21,
+        )
+        .unwrap();
         // r3: an IOS device's second session ended early.
-        write(&c, "r3", "d1", &found("192.0.2.1", "cisco_ios", vec![], Some("timeout")), "run", 30).unwrap();
+        write(
+            &c,
+            "r3",
+            "d1",
+            &found("192.0.2.1", "cisco_ios", vec![], Some("timeout")),
+            "run",
+            30,
+        )
+        .unwrap();
         // r4, another project: clean.
-        write(&c, "r4", "d9", &found("192.0.2.9", "cisco_ios", vec![], None), "run", 40).unwrap();
+        write(
+            &c,
+            "r4",
+            "d9",
+            &found("192.0.2.9", "cisco_ios", vec![], None),
+            "run",
+            40,
+        )
+        .unwrap();
         let all = period(&c, None).unwrap();
         let ios = all.iter().find(|l| l.os == "cisco_ios").unwrap();
-        assert_eq!((ios.runs, ios.clean_runs, ios.mismatched_runs, ios.failed_runs, ios.devices, ios.mismatches), (4, 2, 1, 1, 6, 1));
+        assert_eq!(
+            (
+                ios.runs,
+                ios.clean_runs,
+                ios.mismatched_runs,
+                ios.failed_runs,
+                ios.devices,
+                ios.mismatches
+            ),
+            (4, 2, 1, 1, 6, 1)
+        );
         assert_eq!((ios.first_ms, ios.last_ms), (10, 40));
         let asa = all.iter().find(|l| l.os == "cisco_asa").unwrap();
         assert_eq!((asa.runs, asa.clean_runs, asa.mismatched_runs), (1, 1, 0));
         let p2 = period(&c, Some("p2")).unwrap();
         assert_eq!(p2.len(), 1);
-        assert_eq!((p2[0].os.as_str(), p2[0].runs, p2[0].clean_runs), ("cisco_ios", 1, 1));
+        assert_eq!(
+            (p2[0].os.as_str(), p2[0].runs, p2[0].clean_runs),
+            ("cisco_ios", 1, 1)
+        );
         // A run deleted takes its shadows with it.
-        c.execute("DELETE FROM collection_runs WHERE id = 'r4'", []).unwrap();
+        c.execute("DELETE FROM collection_runs WHERE id = 'r4'", [])
+            .unwrap();
         assert!(period(&c, Some("p2")).unwrap().is_empty());
         assert_eq!(clear(&c).unwrap(), 6);
         assert!(period(&c, None).unwrap().is_empty());
-        let n: i64 = c.query_row("SELECT count(*) FROM session_shadow_mismatches", [], |r| r.get(0)).unwrap();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM session_shadow_mismatches", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!(n, 0);
     }
 
@@ -498,24 +744,50 @@ mod tests {
         let catalogs = catalogs();
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert!(listed.len() >= 29, "{}", listed.len());
-        assert!(listed.iter().all(|e| e.engine == "sidecar" && e.catalog == "sidecar" && e.rust_session == "unverified" && e.chosen.is_none()));
-        assert!(!listed.iter().any(|e| e.os == "meraki"), "the Dashboard API has no session");
+        assert!(listed.iter().all(|e| e.engine == "sidecar"
+            && e.catalog == "sidecar"
+            && e.rust_session == "unverified"
+            && e.chosen.is_none()));
+        assert!(
+            !listed.iter().any(|e| e.os == "meraki"),
+            "the Dashboard API has no session"
+        );
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         let asa = listed.iter().find(|e| e.os == "cisco_asa").unwrap();
-        assert_eq!((asa.engine, asa.chosen.as_deref(), asa.rust_session), ("rust", Some("rust"), "unverified"), "the Rust engine chosen is still unverified");
-        assert!(listed.iter().filter(|e| e.os != "cisco_asa").all(|e| e.engine == "sidecar"));
+        assert_eq!(
+            (asa.engine, asa.chosen.as_deref(), asa.rust_session),
+            ("rust", Some("rust"), "unverified"),
+            "the Rust engine chosen is still unverified"
+        );
+        assert!(listed
+            .iter()
+            .filter(|e| e.os != "cisco_asa")
+            .all(|e| e.engine == "sidecar"));
         assert!(set_engine(&c, &catalogs, "cisco_asa", Some("python")).is_err());
         assert!(set_engine(&c, &catalogs, "nonesuch", Some("rust")).is_err());
         assert!(set_engine(&c, &catalogs, "meraki", Some("rust")).is_err());
         set_engine(&c, &catalogs, "cisco_asa", Some("sidecar")).unwrap();
-        assert!(chosen(&c).is_empty(), "the catalog's own engine is no choice to keep");
+        assert!(
+            chosen(&c).is_empty(),
+            "the catalog's own engine is no choice to keep"
+        );
         assert_eq!(crate::db::all_settings(&c).unwrap().get(ENGINES_KEY), None);
         // A setting written by something else is read only for its engines.
-        crate::db::set_setting(&c, ENGINES_KEY, Some(r#"{"cisco_ios":"rust","panos":"turbo"}"#)).unwrap();
-        assert_eq!(chosen(&c), [("cisco_ios".to_string(), "rust".to_string())].into());
+        crate::db::set_setting(
+            &c,
+            ENGINES_KEY,
+            Some(r#"{"cisco_ios":"rust","panos":"turbo"}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            chosen(&c),
+            [("cisco_ios".to_string(), "rust".to_string())].into()
+        );
         // The environment moves every OS, and Settings says so.
-        assert!(engines(&catalogs, &BTreeMap::new(), Switch::Rust).iter().all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
+        assert!(engines(&catalogs, &BTreeMap::new(), Switch::Rust)
+            .iter()
+            .all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
     }
 
     /// With the switch off, the default, a choice kept in Settings moves
@@ -526,9 +798,18 @@ mod tests {
         let catalogs = catalogs();
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
         let listed = engines(&catalogs, &chosen(&c), Switch::Off);
-        assert!(listed.iter().all(|e| e.engine == "sidecar" && !e.environment), "an OS moved with the switch off");
-        assert!(switch_allows(Switch::Off, "Choosing a session engine").unwrap_err().contains("CORELENS_SESSION_ENGINE=choose"));
-        assert!(switch_allows(Switch::Choose, "x").is_ok() && switch_allows(Switch::Rust, "x").is_ok());
+        assert!(
+            listed
+                .iter()
+                .all(|e| e.engine == "sidecar" && !e.environment),
+            "an OS moved with the switch off"
+        );
+        assert!(switch_allows(Switch::Off, "Choosing a session engine")
+            .unwrap_err()
+            .contains("CORELENS_SESSION_ENGINE=choose"));
+        assert!(
+            switch_allows(Switch::Choose, "x").is_ok() && switch_allows(Switch::Rust, "x").is_ok()
+        );
     }
 
     /// The vault's key gives the same locators each time it is open; with

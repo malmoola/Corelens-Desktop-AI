@@ -209,7 +209,10 @@ pub fn open(key: &VaultKey, sealed: &SealedSecret) -> Result<String, VaultError>
         return Err(VaultError::Corrupt);
     }
     let plain = cipher(key)
-        .decrypt(XNonce::from_slice(&sealed.nonce), sealed.ciphertext.as_ref())
+        .decrypt(
+            XNonce::from_slice(&sealed.nonce),
+            sealed.ciphertext.as_ref(),
+        )
         .map_err(|_| VaultError::WrongPassphrase)?;
     String::from_utf8(plain).map_err(|_| VaultError::Corrupt)
 }
@@ -237,9 +240,14 @@ pub fn seal_under_passphrase(passphrase: &str, text: &str) -> Result<PassphraseS
 /// [`VaultError::WrongPassphrase`]; a right one over text that was changed,
 /// cut or swapped is [`VaultError::Corrupt`]. The text is zeroed when it is
 /// dropped.
-pub fn open_under_passphrase(passphrase: &str, s: &PassphraseSealed) -> Result<zeroize::Zeroizing<String>, VaultError> {
+pub fn open_under_passphrase(
+    passphrase: &str,
+    s: &PassphraseSealed,
+) -> Result<zeroize::Zeroizing<String>, VaultError> {
     let key = unlock(passphrase, &s.header)?;
-    open(&key, &s.sealed).map(zeroize::Zeroizing::new).map_err(|_| VaultError::Corrupt)
+    open(&key, &s.sealed)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| VaultError::Corrupt)
 }
 
 /// What a workspace's key is bound to when it is wrapped, beside the
@@ -268,11 +276,21 @@ fn wrap_aad(workspace: &str) -> Vec<u8> {
 /// `data` sealed under the vault's key, bound to `workspace`: what the
 /// database keeps of a workspace's key. Opens only with the vault's key
 /// and only for that workspace.
-pub fn wrap_key(vault: &VaultKey, data: &VaultKey, workspace: &str) -> Result<SealedSecret, VaultError> {
+pub fn wrap_key(
+    vault: &VaultKey,
+    data: &VaultKey,
+    workspace: &str,
+) -> Result<SealedSecret, VaultError> {
     use chacha20poly1305::aead::Payload;
     let nonce = random(NONCE_LEN)?;
     let ciphertext = cipher(vault)
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &data.0, aad: &wrap_aad(workspace) })
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &data.0,
+                aad: &wrap_aad(workspace),
+            },
+        )
         .map_err(|_| VaultError::Corrupt)?;
     Ok(SealedSecret { nonce, ciphertext })
 }
@@ -280,17 +298,30 @@ pub fn wrap_key(vault: &VaultKey, data: &VaultKey, workspace: &str) -> Result<Se
 /// A workspace's key, unwrapped with the vault's. A wrong vault key, a
 /// changed row, or a key wrapped for another workspace is refused as
 /// damage: none of them is a passphrase to type again.
-pub fn unwrap_key(vault: &VaultKey, wrapped: &SealedSecret, workspace: &str) -> Result<VaultKey, VaultError> {
+pub fn unwrap_key(
+    vault: &VaultKey,
+    wrapped: &SealedSecret,
+    workspace: &str,
+) -> Result<VaultKey, VaultError> {
     use chacha20poly1305::aead::Payload;
     if wrapped.nonce.len() != NONCE_LEN {
         return Err(VaultError::Corrupt);
     }
     let plain = zeroize::Zeroizing::new(
         cipher(vault)
-            .decrypt(XNonce::from_slice(&wrapped.nonce), Payload { msg: &wrapped.ciphertext, aad: &wrap_aad(workspace) })
+            .decrypt(
+                XNonce::from_slice(&wrapped.nonce),
+                Payload {
+                    msg: &wrapped.ciphertext,
+                    aad: &wrap_aad(workspace),
+                },
+            )
             .map_err(|_| VaultError::Corrupt)?,
     );
-    let mut raw: [u8; KEY_LEN] = plain.as_slice().try_into().map_err(|_| VaultError::Corrupt)?;
+    let mut raw: [u8; KEY_LEN] = plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| VaultError::Corrupt)?;
     let key = VaultKey(raw);
     raw.zeroize();
     Ok(key)
@@ -319,7 +350,10 @@ mod tests {
         let plain = open(&source, &from_them).unwrap();
         let ours = seal(&importing, &plain).unwrap();
 
-        assert_eq!(open(&importing, &ours).unwrap(), "not-a-real-secret-fixture");
+        assert_eq!(
+            open(&importing, &ours).unwrap(),
+            "not-a-real-secret-fixture"
+        );
         // Resealing produces different bytes, so the file's ciphertext is not
         // simply copied into the local database.
         assert_ne!(ours.ciphertext, from_them.ciphertext);
@@ -351,10 +385,22 @@ mod tests {
         let (header, key) = create(PASSPHRASE).unwrap();
         let sealed = seal(&key, "hunter2-the-password").unwrap();
 
-        let bytes = [header.salt, header.verifier, sealed.nonce, sealed.ciphertext].concat();
+        let bytes = [
+            header.salt,
+            header.verifier,
+            sealed.nonce,
+            sealed.ciphertext,
+        ]
+        .concat();
         let haystack = String::from_utf8_lossy(&bytes);
-        assert!(!haystack.contains("hunter2"), "the secret is in the stored form");
-        assert!(!haystack.contains(PASSPHRASE), "the passphrase is in the stored form");
+        assert!(
+            !haystack.contains("hunter2"),
+            "the secret is in the stored form"
+        );
+        assert!(
+            !haystack.contains(PASSPHRASE),
+            "the passphrase is in the stored form"
+        );
     }
 
     #[test]
@@ -453,14 +499,23 @@ mod tests {
         // the vault is gone.
         let (mut header, _) = create(PASSPHRASE).unwrap();
         header.verifier.truncate(4);
-        assert_eq!(unlock(PASSPHRASE, &header).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(
+            unlock(PASSPHRASE, &header).unwrap_err(),
+            VaultError::Corrupt
+        );
     }
 
     #[test]
     fn secrets_with_awkward_characters_survive() {
         // Real device passwords contain these.
         let (_, key) = create(PASSPHRASE).unwrap();
-        for secret in ["not-a-real-secret-fixture", "p@$$ w/ spaces", "unicode ✓ é", "", "\n\t"] {
+        for secret in [
+            "not-a-real-secret-fixture",
+            "p@$$ w/ spaces",
+            "unicode ✓ é",
+            "",
+            "\n\t",
+        ] {
             let sealed = seal(&key, secret).unwrap();
             assert_eq!(open(&key, &sealed).unwrap(), secret, "failed on {secret:?}");
         }
@@ -482,18 +537,41 @@ mod tests {
         // The data key is not the vault key: neither opens the other's.
         assert!(open(&vault_key, &sealed).is_err());
 
-        assert_eq!(unwrap_key(&other_vault, &wrapped, "ws-a").map(|_| ()).unwrap_err(), VaultError::Corrupt);
-        assert_eq!(unwrap_key(&vault_key, &wrapped, "ws-b").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(
+            unwrap_key(&other_vault, &wrapped, "ws-a")
+                .map(|_| ())
+                .unwrap_err(),
+            VaultError::Corrupt
+        );
+        assert_eq!(
+            unwrap_key(&vault_key, &wrapped, "ws-b")
+                .map(|_| ())
+                .unwrap_err(),
+            VaultError::Corrupt
+        );
         let mut changed = wrapped.clone();
         changed.ciphertext[0] ^= 1;
-        assert_eq!(unwrap_key(&vault_key, &changed, "ws-a").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(
+            unwrap_key(&vault_key, &changed, "ws-a")
+                .map(|_| ())
+                .unwrap_err(),
+            VaultError::Corrupt
+        );
         let mut cut = wrapped.clone();
         cut.nonce.truncate(3);
-        assert_eq!(unwrap_key(&vault_key, &cut, "ws-a").map(|_| ()).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(
+            unwrap_key(&vault_key, &cut, "ws-a")
+                .map(|_| ())
+                .unwrap_err(),
+            VaultError::Corrupt
+        );
 
         let raw = key_bytes(&data);
         let stored = [wrapped.nonce.clone(), wrapped.ciphertext.clone()].concat();
-        assert!(!stored.windows(raw.len()).any(|w| w == raw.as_slice()), "the wrapped form holds the key");
+        assert!(
+            !stored.windows(raw.len()).any(|w| w == raw.as_slice()),
+            "the wrapped form holds the key"
+        );
         // Two fresh keys are two keys.
         assert_ne!(key_bytes(&new_data_key().unwrap()), raw);
         assert_eq!(format!("{data:?}"), "VaultKey(***)");
@@ -501,25 +579,52 @@ mod tests {
 
     #[test]
     fn text_sealed_under_its_own_passphrase_opens_only_with_it_and_only_unchanged() {
-        let s = seal_under_passphrase("an export passphrase here", "fixture text, not a secret").unwrap();
-        assert_eq!(open_under_passphrase("an export passphrase here", &s).unwrap().as_str(), "fixture text, not a secret");
-        assert_eq!(open_under_passphrase("some other passphrase", &s).unwrap_err(), VaultError::WrongPassphrase);
-        assert_eq!(seal_under_passphrase("short", "x").unwrap_err(), VaultError::PassphraseTooShort(MIN_PASSPHRASE));
+        let s = seal_under_passphrase("an export passphrase here", "fixture text, not a secret")
+            .unwrap();
+        assert_eq!(
+            open_under_passphrase("an export passphrase here", &s)
+                .unwrap()
+                .as_str(),
+            "fixture text, not a secret"
+        );
+        assert_eq!(
+            open_under_passphrase("some other passphrase", &s).unwrap_err(),
+            VaultError::WrongPassphrase
+        );
+        assert_eq!(
+            seal_under_passphrase("short", "x").unwrap_err(),
+            VaultError::PassphraseTooShort(MIN_PASSPHRASE)
+        );
 
         let mut changed = s.clone();
         let last = changed.sealed.ciphertext.len() - 1;
         changed.sealed.ciphertext[last] ^= 1;
-        assert_eq!(open_under_passphrase("an export passphrase here", &changed).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(
+            open_under_passphrase("an export passphrase here", &changed).unwrap_err(),
+            VaultError::Corrupt
+        );
         let mut cut = s.clone();
         cut.sealed.ciphertext.truncate(4);
-        assert_eq!(open_under_passphrase("an export passphrase here", &cut).unwrap_err(), VaultError::Corrupt);
+        assert_eq!(
+            open_under_passphrase("an export passphrase here", &cut).unwrap_err(),
+            VaultError::Corrupt
+        );
         // Another file's text under the same passphrase has another salt,
         // so another key: it is not taken for this one's.
         let other = seal_under_passphrase("an export passphrase here", "other text").unwrap();
-        let swapped = PassphraseSealed { header: s.header.clone(), sealed: other.sealed };
-        assert_eq!(open_under_passphrase("an export passphrase here", &swapped).unwrap_err(), VaultError::Corrupt);
+        let swapped = PassphraseSealed {
+            header: s.header.clone(),
+            sealed: other.sealed,
+        };
+        assert_eq!(
+            open_under_passphrase("an export passphrase here", &swapped).unwrap_err(),
+            VaultError::Corrupt
+        );
         let mut salted = s.clone();
         salted.header.salt[0] ^= 1;
-        assert_eq!(open_under_passphrase("an export passphrase here", &salted).unwrap_err(), VaultError::WrongPassphrase);
+        assert_eq!(
+            open_under_passphrase("an export passphrase here", &salted).unwrap_err(),
+            VaultError::WrongPassphrase
+        );
     }
 }

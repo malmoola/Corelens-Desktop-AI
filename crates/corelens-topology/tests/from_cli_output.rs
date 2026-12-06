@@ -16,17 +16,33 @@ fn engine() -> Engine {
 }
 
 fn rows(template: &str, command: &str, feeds: &[&str], raw: &str) -> Vec<(String, Row)> {
-    let parsed: Vec<serde_json::Value> = engine().parse(template, &[], raw).unwrap().into_iter().map(serde_json::Value::Object).collect();
-    assert!(!parsed.is_empty(), "{template} read nothing from its input");
-    normalise_all(&feeds.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &parsed)
+    let parsed: Vec<serde_json::Value> = engine()
+        .parse(template, &[], raw)
+        .unwrap()
         .into_iter()
-        .map(|mut n| {
-            if n.table == "neighbor" {
-                n.columns.insert("proto".into(), "cdp".into());
-            }
-            (n.table.clone(), Row { command: command.into(), columns: n.columns, extra: n.extra, at: None })
-        })
-        .collect()
+        .map(serde_json::Value::Object)
+        .collect();
+    assert!(!parsed.is_empty(), "{template} read nothing from its input");
+    normalise_all(
+        &feeds.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &parsed,
+    )
+    .into_iter()
+    .map(|mut n| {
+        if n.table == "neighbor" {
+            n.columns.insert("proto".into(), "cdp".into());
+        }
+        (
+            n.table.clone(),
+            Row {
+                command: command.into(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            },
+        )
+    })
+    .collect()
 }
 
 fn cdp(peer: &str, ip: &str, local: &str, remote: &str) -> String {
@@ -61,23 +77,105 @@ Group  Port-channel  Protocol    Ports
 
 fn switch(id: &str, host: &str, name: &str, cdp_text: &str) -> DeviceIn {
     let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-    tables.entry("device".into()).or_default().push(Row { command: "show_version".into(), columns: [("hostname".to_string(), name.to_string())].into_iter().collect(), extra: Default::default(), at: None });
-    for (t, r) in rows("cisco_ios_show_cdp_neighbors_detail", "show_cdp_neighbors_detail", &["neighbor"], cdp_text).into_iter().chain(rows("cisco_ios_show_etherchannel_summary", "show_etherchannel_summary", &["lag"], ETHERCHANNEL)) {
+    tables.entry("device".into()).or_default().push(Row {
+        command: "show_version".into(),
+        columns: [("hostname".to_string(), name.to_string())]
+            .into_iter()
+            .collect(),
+        extra: Default::default(),
+        at: None,
+    });
+    for (t, r) in rows(
+        "cisco_ios_show_cdp_neighbors_detail",
+        "show_cdp_neighbors_detail",
+        &["neighbor"],
+        cdp_text,
+    )
+    .into_iter()
+    .chain(rows(
+        "cisco_ios_show_etherchannel_summary",
+        "show_etherchannel_summary",
+        &["lag"],
+        ETHERCHANNEL,
+    )) {
         tables.entry(t).or_default().push(r);
     }
-    DeviceIn { device_id: id.into(), host: host.into(), os: Some("cisco_ios".into()), role: Some("switch".into()), prompt: format!("{name}#"), version_text: String::new(), tables }
+    DeviceIn {
+        device_id: id.into(),
+        host: host.into(),
+        os: Some("cisco_ios".into()),
+        role: Some("switch".into()),
+        prompt: format!("{name}#"),
+        version_text: String::new(),
+        tables,
+    }
 }
 
 #[test]
 fn ios_output_through_the_real_templates_builds_one_cable_and_one_bundle() {
-    let a_text = [cdp("SW-B", "192.0.2.2", "GigabitEthernet1/0/1", "GigabitEthernet1/0/2"), cdp("SW-B", "192.0.2.2", "GigabitEthernet1/0/23", "GigabitEthernet1/0/23"), cdp("SW-B", "192.0.2.2", "GigabitEthernet1/0/24", "GigabitEthernet1/0/24")].concat();
-    let b_text = [cdp("SW-A", "192.0.2.1", "GigabitEthernet1/0/2", "GigabitEthernet1/0/1"), cdp("SW-A", "192.0.2.1", "GigabitEthernet1/0/23", "GigabitEthernet1/0/23"), cdp("SW-A", "192.0.2.1", "GigabitEthernet1/0/24", "GigabitEthernet1/0/24")].concat();
-    let devices = vec![switch("a", "192.0.2.1", "SW-A", &a_text), switch("b", "192.0.2.2", "SW-B", &b_text)];
-    assert_eq!(devices[0].rows("neighbor").len(), 3, "the CDP template read three neighbours");
-    assert_eq!(devices[0].rows("neighbor")[0].get("rem_mgmt_ip"), Some("192.0.2.2"));
+    let a_text = [
+        cdp(
+            "SW-B",
+            "192.0.2.2",
+            "GigabitEthernet1/0/1",
+            "GigabitEthernet1/0/2",
+        ),
+        cdp(
+            "SW-B",
+            "192.0.2.2",
+            "GigabitEthernet1/0/23",
+            "GigabitEthernet1/0/23",
+        ),
+        cdp(
+            "SW-B",
+            "192.0.2.2",
+            "GigabitEthernet1/0/24",
+            "GigabitEthernet1/0/24",
+        ),
+    ]
+    .concat();
+    let b_text = [
+        cdp(
+            "SW-A",
+            "192.0.2.1",
+            "GigabitEthernet1/0/2",
+            "GigabitEthernet1/0/1",
+        ),
+        cdp(
+            "SW-A",
+            "192.0.2.1",
+            "GigabitEthernet1/0/23",
+            "GigabitEthernet1/0/23",
+        ),
+        cdp(
+            "SW-A",
+            "192.0.2.1",
+            "GigabitEthernet1/0/24",
+            "GigabitEthernet1/0/24",
+        ),
+    ]
+    .concat();
+    let devices = vec![
+        switch("a", "192.0.2.1", "SW-A", &a_text),
+        switch("b", "192.0.2.2", "SW-B", &b_text),
+    ];
+    assert_eq!(
+        devices[0].rows("neighbor").len(),
+        3,
+        "the CDP template read three neighbours"
+    );
+    assert_eq!(
+        devices[0].rows("neighbor")[0].get("rem_mgmt_ip"),
+        Some("192.0.2.2")
+    );
     assert_eq!(devices[0].rows("lag")[0].get("name"), Some("Po1"));
     let g = build(&devices);
-    assert_eq!(g.nodes.len(), 2, "{:?}", g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
+    assert_eq!(
+        g.nodes.len(),
+        2,
+        "{:?}",
+        g.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
     assert_eq!(g.links.len(), 2, "one cable and one bundle: {:#?}", g.links);
     let cable = g.links.iter().find(|l| l.bundle.is_none()).unwrap();
     assert!(cable.both_directions && cable.confidence == 1.0);
@@ -95,20 +193,79 @@ fn ios_output_through_the_real_templates_builds_one_cable_and_one_bundle() {
 #[test]
 fn a_stackwise_virtual_pair_is_one_switch_of_two_members() {
     let svl = "Stackwise Virtual Configuration:\n--------------------------------\nStackwise Virtual : Enabled\nDomain Number : 10\n\nSwitch  Stackwise Virtual Link  Ports\n------  ----------------------  ------\n1       1                       TenGigabitEthernet1/0/47\n                                TenGigabitEthernet1/0/48\n2       1                       TenGigabitEthernet2/0/47\n                                TenGigabitEthernet2/0/48\n";
-    let svl_rows: Vec<Row> = normalise_all(&["ha_pair".to_string()], &corelens_collect::readers::read("ios_stackwise_virtual", svl).unwrap()).into_iter().map(|n| Row { command: "show_stackwise_virtual".into(), columns: n.columns, extra: n.extra, at: None }).collect();
+    let svl_rows: Vec<Row> = normalise_all(
+        &["ha_pair".to_string()],
+        &corelens_collect::readers::read("ios_stackwise_virtual", svl).unwrap(),
+    )
+    .into_iter()
+    .map(|n| Row {
+        command: "show_stackwise_virtual".into(),
+        columns: n.columns,
+        extra: n.extra,
+        at: None,
+    })
+    .collect();
     assert_eq!(svl_rows.len(), 2);
-    let member = |id: &str, role: &str, serial: &str| Row { command: "show_switch".into(), columns: [("member", id), ("role", role), ("serial", serial), ("model", "C9500-48Y4C")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: Default::default(), at: None };
+    let member = |id: &str, role: &str, serial: &str| Row {
+        command: "show_switch".into(),
+        columns: [
+            ("member", id),
+            ("role", role),
+            ("serial", serial),
+            ("model", "C9500-48Y4C"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect(),
+        extra: Default::default(),
+        at: None,
+    };
     for svl_first in [true, false] {
-        let switch_rows = vec![member("1", "active", "FAKESVL0001"), member("2", "standby", "FAKESVL0002")];
-        let ha: Vec<Row> = if svl_first { svl_rows.iter().cloned().chain(switch_rows).collect() } else { switch_rows.into_iter().chain(svl_rows.iter().cloned()).collect() };
+        let switch_rows = vec![
+            member("1", "active", "FAKESVL0001"),
+            member("2", "standby", "FAKESVL0002"),
+        ];
+        let ha: Vec<Row> = if svl_first {
+            svl_rows.iter().cloned().chain(switch_rows).collect()
+        } else {
+            switch_rows
+                .into_iter()
+                .chain(svl_rows.iter().cloned())
+                .collect()
+        };
         let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
-        tables.insert("device".into(), vec![Row { command: "show_version".into(), columns: [("hostname".to_string(), "CORE-SVL".to_string())].into_iter().collect(), extra: Default::default(), at: None }]);
+        tables.insert(
+            "device".into(),
+            vec![Row {
+                command: "show_version".into(),
+                columns: [("hostname".to_string(), "CORE-SVL".to_string())]
+                    .into_iter()
+                    .collect(),
+                extra: Default::default(),
+                at: None,
+            }],
+        );
         tables.insert("ha_pair".into(), ha);
-        let g = build(&[DeviceIn { device_id: "core".into(), host: "192.0.2.10".into(), os: Some("cisco_ios".into()), role: Some("switch".into()), prompt: "CORE-SVL#".into(), version_text: String::new(), tables }]);
+        let g = build(&[DeviceIn {
+            device_id: "core".into(),
+            host: "192.0.2.10".into(),
+            os: Some("cisco_ios".into()),
+            role: Some("switch".into()),
+            prompt: "CORE-SVL#".into(),
+            version_text: String::new(),
+            tables,
+        }]);
         let n = &g.nodes[0];
-        assert_eq!(n.stack_kind.as_deref(), Some("svl"), "svl first: {svl_first}");
+        assert_eq!(
+            n.stack_kind.as_deref(),
+            Some("svl"),
+            "svl first: {svl_first}"
+        );
         assert_eq!(n.members.len(), 2, "{:#?}", n.members);
-        assert_eq!((n.members[0].role.as_deref(), n.members[0].serial.as_deref()), (Some("active"), Some("FAKESVL0001")));
+        assert_eq!(
+            (n.members[0].role.as_deref(), n.members[0].serial.as_deref()),
+            (Some("active"), Some("FAKESVL0001"))
+        );
         assert!(n.serials.contains("FAKESVL0002"));
     }
 }

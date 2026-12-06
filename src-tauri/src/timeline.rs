@@ -56,7 +56,11 @@ struct Watched {
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// The identity a device is followed by across runs: its hostname, lower
@@ -81,7 +85,11 @@ fn watched(v: &Value) -> Watched {
                 .filter_map(|n| {
                     let who = text(n, "shortName").or_else(|| text(n, "deviceId"))?;
                     let local = text(n, "localInterface").unwrap_or_default();
-                    Some(if local.is_empty() { who } else { format!("{who} on {local}") })
+                    Some(if local.is_empty() {
+                        who
+                    } else {
+                        format!("{who} on {local}")
+                    })
                 })
                 .collect()
         })
@@ -89,10 +97,16 @@ fn watched(v: &Value) -> Watched {
     let evidence = v
         .get("evidence")
         .and_then(Value::as_object)
-        .map(|m| m.iter().filter_map(|(k, e)| text(e, "source").map(|s| (k.clone(), s))).collect())
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, e)| text(e, "source").map(|s| (k.clone(), s)))
+                .collect()
+        })
         .unwrap_or_default();
     Watched {
-        name: text(v, "hostname").or_else(|| text(v, "address")).unwrap_or_default(),
+        name: text(v, "hostname")
+            .or_else(|| text(v, "address"))
+            .unwrap_or_default(),
         class: text(v, "class"),
         platform: text(v, "platform"),
         version: text(v, "version"),
@@ -108,7 +122,9 @@ fn watched(v: &Value) -> Watched {
 /// Every change across the runs, oldest run first, devices in name order
 /// within a run. `only` narrows it to one device by name or address.
 pub fn timeline(runs: &[Run<'_>], only: Option<&str>) -> Vec<TimelineEntry> {
-    let wanted = only.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let wanted = only
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let mut out = Vec::new();
     let mut previous: BTreeMap<String, Watched> = BTreeMap::new();
     let mut first = true;
@@ -119,14 +135,20 @@ pub fn timeline(runs: &[Run<'_>], only: Option<&str>) -> Vec<TimelineEntry> {
                 current.insert(k, watched(d));
             }
         }
-        let entry = |device: &Watched, field: &str, was: Option<String>, now: Option<String>| TimelineEntry {
-            run_id: run.id.to_string(),
-            taken_at: run.taken_at,
-            device: device.name.clone(),
-            field: field.to_string(),
-            was,
-            now,
-            source: device.evidence.get(field).cloned().or_else(|| device.reached_by.clone()),
+        let entry = |device: &Watched, field: &str, was: Option<String>, now: Option<String>| {
+            TimelineEntry {
+                run_id: run.id.to_string(),
+                taken_at: run.taken_at,
+                device: device.name.clone(),
+                field: field.to_string(),
+                was,
+                now,
+                source: device
+                    .evidence
+                    .get(field)
+                    .cloned()
+                    .or_else(|| device.reached_by.clone()),
+            }
         };
         if !first {
             for (k, gone) in &previous {
@@ -168,7 +190,12 @@ pub fn timeline(runs: &[Run<'_>], only: Option<&str>) -> Vec<TimelineEntry> {
             if let (Some(a), Some(b)) = (was.uptime, now.uptime) {
                 // Less uptime in a later run means it restarted in between.
                 if b < a {
-                    out.push(entry(now, "restarted", Some(format!("{a}s")), Some(format!("{b}s"))));
+                    out.push(entry(
+                        now,
+                        "restarted",
+                        Some(format!("{a}s")),
+                        Some(format!("{b}s")),
+                    ));
                 }
             }
         }
@@ -213,37 +240,108 @@ mod tests {
     #[test]
     fn changes_are_written_against_the_run_they_happened_in_with_their_source() {
         let r1 = vec![
-            dev("CORE", "192.0.2.1", json!({"neighbors": [{"shortName": "ACCESS-1", "localInterface": "Gi1/0/1"}]})),
+            dev(
+                "CORE",
+                "192.0.2.1",
+                json!({"neighbors": [{"shortName": "ACCESS-1", "localInterface": "Gi1/0/1"}]}),
+            ),
             dev("ACCESS-1", "192.0.2.11", json!({})),
         ];
         let r2 = vec![
-            dev("CORE", "192.0.2.1", json!({
-                "version": "15.2(7)E8", "uptimeSeconds": 40,
-                "neighbors": [{"shortName": "ACCESS-2", "localInterface": "Gi1/0/1"}],
-                "evidence": {"version": {"source": "ssh:show version"}, "uptime": {"source": "snmp:sysUpTime"}},
-            })),
+            dev(
+                "CORE",
+                "192.0.2.1",
+                json!({
+                    "version": "15.2(7)E8", "uptimeSeconds": 40,
+                    "neighbors": [{"shortName": "ACCESS-2", "localInterface": "Gi1/0/1"}],
+                    "evidence": {"version": {"source": "ssh:show version"}, "uptime": {"source": "snmp:sysUpTime"}},
+                }),
+            ),
             dev("ACCESS-2", "192.0.2.12", json!({"reachedBy": "reported"})),
         ];
         let runs = [
-            Run { id: "run-1", taken_at: 100, devices: &r1 },
-            Run { id: "run-2", taken_at: 200, devices: &r2 },
+            Run {
+                id: "run-1",
+                taken_at: 100,
+                devices: &r1,
+            },
+            Run {
+                id: "run-2",
+                taken_at: 200,
+                devices: &r2,
+            },
         ];
         let got = timeline(&runs, None);
-        type Brief = (String, String, Option<String>, Option<String>, Option<String>);
-        let brief: Vec<Brief> =
-            got.iter().map(|e| (e.device.clone(), e.field.clone(), e.was.clone(), e.now.clone(), e.source.clone())).collect();
+        type Brief = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let brief: Vec<Brief> = got
+            .iter()
+            .map(|e| {
+                (
+                    e.device.clone(),
+                    e.field.clone(),
+                    e.was.clone(),
+                    e.now.clone(),
+                    e.source.clone(),
+                )
+            })
+            .collect();
         assert_eq!(
             brief,
             vec![
-                ("ACCESS-1".into(), "disappeared".into(), Some("ACCESS-1".into()), None, Some("ssh".into())),
-                ("ACCESS-2".into(), "appeared".into(), None, Some("ACCESS-2".into()), Some("reported".into())),
-                ("CORE".into(), "version".into(), Some("15.2(7)E4".into()), Some("15.2(7)E8".into()), Some("ssh:show version".into())),
-                ("CORE".into(), "neighbour".into(), Some("ACCESS-1 on Gi1/0/1".into()), None, Some("ssh".into())),
-                ("CORE".into(), "neighbour".into(), None, Some("ACCESS-2 on Gi1/0/1".into()), Some("ssh".into())),
-                ("CORE".into(), "restarted".into(), Some("1000s".into()), Some("40s".into()), Some("ssh".into())),
+                (
+                    "ACCESS-1".into(),
+                    "disappeared".into(),
+                    Some("ACCESS-1".into()),
+                    None,
+                    Some("ssh".into())
+                ),
+                (
+                    "ACCESS-2".into(),
+                    "appeared".into(),
+                    None,
+                    Some("ACCESS-2".into()),
+                    Some("reported".into())
+                ),
+                (
+                    "CORE".into(),
+                    "version".into(),
+                    Some("15.2(7)E4".into()),
+                    Some("15.2(7)E8".into()),
+                    Some("ssh:show version".into())
+                ),
+                (
+                    "CORE".into(),
+                    "neighbour".into(),
+                    Some("ACCESS-1 on Gi1/0/1".into()),
+                    None,
+                    Some("ssh".into())
+                ),
+                (
+                    "CORE".into(),
+                    "neighbour".into(),
+                    None,
+                    Some("ACCESS-2 on Gi1/0/1".into()),
+                    Some("ssh".into())
+                ),
+                (
+                    "CORE".into(),
+                    "restarted".into(),
+                    Some("1000s".into()),
+                    Some("40s".into()),
+                    Some("ssh".into())
+                ),
             ]
         );
-        assert!(got.iter().all(|e| e.run_id == "run-2" && e.taken_at == 200), "every change is in the second run");
+        assert!(
+            got.iter().all(|e| e.run_id == "run-2" && e.taken_at == 200),
+            "every change is in the second run"
+        );
         // The first run seeds the timeline and says nothing appeared.
         assert!(timeline(&runs[..1], None).is_empty());
         // Narrowed to one device, by name however it is cased.
@@ -258,18 +356,51 @@ mod tests {
         // A device reached over SNMP the second time reports no version; that
         // is a gap in the reading, not a downgrade.
         let r1 = vec![dev("CORE", "192.0.2.1", json!({}))];
-        let r2 = vec![dev("CORE", "192.0.2.1", json!({"version": null, "platform": null, "reachedBy": "snmp"}))];
-        let runs = [Run { id: "a", taken_at: 1, devices: &r1 }, Run { id: "b", taken_at: 2, devices: &r2 }];
+        let r2 = vec![dev(
+            "CORE",
+            "192.0.2.1",
+            json!({"version": null, "platform": null, "reachedBy": "snmp"}),
+        )];
+        let runs = [
+            Run {
+                id: "a",
+                taken_at: 1,
+                devices: &r1,
+            },
+            Run {
+                id: "b",
+                taken_at: 2,
+                devices: &r2,
+            },
+        ];
         assert!(timeline(&runs, None).is_empty());
     }
 
     #[test]
     fn a_device_with_no_name_is_followed_by_its_address() {
-        let r1 = vec![json!({"hostname": "", "address": "192.0.2.9", "class": "unknown", "addresses": [{"ip": "192.0.2.9"}]})];
-        let r2 = vec![json!({"hostname": "", "address": "192.0.2.9", "class": "printer", "addresses": [{"ip": "192.0.2.9"}]})];
-        let runs = [Run { id: "a", taken_at: 1, devices: &r1 }, Run { id: "b", taken_at: 2, devices: &r2 }];
+        let r1 = vec![
+            json!({"hostname": "", "address": "192.0.2.9", "class": "unknown", "addresses": [{"ip": "192.0.2.9"}]}),
+        ];
+        let r2 = vec![
+            json!({"hostname": "", "address": "192.0.2.9", "class": "printer", "addresses": [{"ip": "192.0.2.9"}]}),
+        ];
+        let runs = [
+            Run {
+                id: "a",
+                taken_at: 1,
+                devices: &r1,
+            },
+            Run {
+                id: "b",
+                taken_at: 2,
+                devices: &r2,
+            },
+        ];
         let got = timeline(&runs, None);
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].device.as_str(), got[0].field.as_str()), ("192.0.2.9", "class"));
+        assert_eq!(
+            (got[0].device.as_str(), got[0].field.as_str()),
+            ("192.0.2.9", "class")
+        );
     }
 }

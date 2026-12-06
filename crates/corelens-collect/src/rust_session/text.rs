@@ -12,8 +12,12 @@ use std::sync::LazyLock;
 use fancy_regex::Regex;
 
 /// scrapli's pattern for a terminal code, taken out of every chunk read.
-static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> =
-    LazyLock::new(|| regex::bytes::Regex::new(r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))").expect("a fixed pattern"));
+static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(
+        r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))",
+    )
+    .expect("a fixed pattern")
+});
 
 /// A pager's marker where a reply stops for a key: IOS's and EOS's
 /// ` --More-- `, `-- More --`, `--more--` as OS10 draws it, the ASA's
@@ -28,13 +32,18 @@ static MORE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A terminal code, and one that is not the erase-line code (kept while
 /// a paged reply is read: after a marker it is the marker's wipe).
-static ANSI: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("a fixed pattern"));
-static ANSI_BUT_ERASE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-JL-Za-z]").expect("a fixed pattern"));
+static ANSI: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("a fixed pattern"));
+static ANSI_BUT_ERASE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-JL-Za-z]").expect("a fixed pattern"));
 
 /// Where a marker was taken out (its width between NULs) and what erases
 /// it once the key is pressed: backspaces, spaces and backspaces; an
 /// erase-line code; or spaces as wide as the marker.
-static WIPE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\x00(\d+)\x00(?:\x08+ +\x08+|\r?\x1b\[K|\r?( *)\r?)").expect("a fixed pattern"));
+static WIPE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\x00(\d+)\x00(?:\x08+ +\x08+|\r?\x1b\[K|\r?( *)\r?)")
+        .expect("a fixed pattern")
+});
 
 /// How much of the end of what arrived is searched for the prompt.
 const PROMPT_SEARCH_DEPTH: usize = 1000;
@@ -56,7 +65,11 @@ fn ascii_space(b: u8) -> bool {
 
 /// Lower case, backspaces and white space gone: how an echo is compared.
 fn squashed(bytes: &[u8]) -> Vec<u8> {
-    bytes.iter().filter(|b| **b != 0x08 && !ascii_space(**b)).map(u8::to_ascii_lowercase).collect()
+    bytes
+        .iter()
+        .filter(|b| **b != 0x08 && !ascii_space(**b))
+        .map(u8::to_ascii_lowercase)
+        .collect()
 }
 
 /// Whether what has arrived holds the echo of `input`.
@@ -116,9 +129,16 @@ pub fn processed(arrived: &[u8], prompt: Option<&Regex>) -> String {
             }
         }
     }
-    let joined = lines.iter().map(|l| trim_ascii_end(l)).collect::<Vec<_>>().join("\n");
+    let joined = lines
+        .iter()
+        .map(|l| trim_ascii_end(l))
+        .collect::<Vec<_>>()
+        .join("\n");
     let without_prompt = match prompt {
-        Some(p) => p.try_replacen(&joined, 0, "").map(|c| c.into_owned()).unwrap_or_else(|_| joined.clone()),
+        Some(p) => p
+            .try_replacen(&joined, 0, "")
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| joined.clone()),
         None => joined,
     };
     trim_ascii_end(without_prompt.trim_start_matches('\n')).to_string()
@@ -160,7 +180,10 @@ pub struct PagedReply<'a> {
 
 impl<'a> PagedReply<'a> {
     pub fn new(prompt: &'a Regex) -> Self {
-        PagedReply { prompt, buf: String::new() }
+        PagedReply {
+            prompt,
+            buf: String::new(),
+        }
     }
 
     /// Take a chunk (already read as scrapli reads one).
@@ -203,9 +226,16 @@ impl<'a> PagedReply<'a> {
         let unwiped = WIPE.replace_all(&self.buf, |c: &regex::Captures| {
             let spaces = c.get(2).map(|m| m.as_str()).unwrap_or("");
             let width: usize = c[1].parse().unwrap_or(0);
-            if spaces.len() >= width { spaces[width..].to_string() } else { spaces.to_string() }
+            if spaces.len() >= width {
+                spaces[width..].to_string()
+            } else {
+                spaces.to_string()
+            }
         });
-        let text = ANSI.replace_all(&unwiped, "").replace("\r\n", "\n").replace('\r', "");
+        let text = ANSI
+            .replace_all(&unwiped, "")
+            .replace("\r\n", "\n")
+            .replace('\r', "");
         let mut lines: Vec<&str> = text.split('\n').collect();
         if lines.first().is_some_and(|l| l.trim().is_empty()) {
             lines.remove(0);
@@ -249,7 +279,10 @@ mod tests {
     #[test]
     fn a_reply_is_trimmed_and_its_prompt_taken_out_as_scrapli_does() {
         let p = ios_prompt();
-        assert_eq!(processed(b"\nline one   \n  line two\t\n\nSW1#", Some(&p)), "line one\n  line two");
+        assert_eq!(
+            processed(b"\nline one   \n  line two\t\n\nSW1#", Some(&p)),
+            "line one\n  line two"
+        );
         assert_eq!(processed(b"\n\nSW1#", Some(&p)), "");
         // A byte that is not UTF-8: one character per byte, as scrapli falls back.
         assert_eq!(processed(b"caf\xe9\nSW1#", Some(&p)), "caf\u{e9}");
@@ -262,7 +295,12 @@ mod tests {
         let p = ios_prompt();
         let mut r = PagedReply::new(&p);
         assert_eq!(r.feed(b"\none\ntwo\n --More-- "), Paged::PressKey);
-        let wipe = format!("{}{}{}", "\x08".repeat(10), " ".repeat(10), "\x08".repeat(10));
+        let wipe = format!(
+            "{}{}{}",
+            "\x08".repeat(10),
+            " ".repeat(10),
+            "\x08".repeat(10)
+        );
         assert_eq!(r.feed(format!("{wipe}three\n").as_bytes()), Paged::More);
         assert_eq!(r.feed(b"SW1#"), Paged::Whole);
         assert_eq!(r.finish(), "one\ntwo\nthree");
@@ -276,9 +314,17 @@ mod tests {
     fn a_marker_with_two_spaces_before_it_and_a_cursor_wipe_leave_nothing() {
         let p = Regex::new(r"(?mi)^<[a-z0-9.\-_@()/:]{1,48}>\s*$").unwrap();
         let mut r = PagedReply::new(&p);
-        assert_eq!(r.feed(&chunk(b"\nline one\nline two\n  ---- More ----")), Paged::PressKey);
+        assert_eq!(
+            r.feed(&chunk(b"\nline one\nline two\n  ---- More ----")),
+            Paged::PressKey
+        );
         let wipe = format!("\x1b[16D{}\x1b[16D", " ".repeat(16));
-        assert_eq!(r.feed(&chunk(format!("{wipe}line three\n  indented\n<SW-1>").as_bytes())), Paged::Whole);
+        assert_eq!(
+            r.feed(&chunk(
+                format!("{wipe}line three\n  indented\n<SW-1>").as_bytes()
+            )),
+            Paged::Whole
+        );
         assert_eq!(r.finish(), "line one\nline two\nline three\n  indented");
     }
 
@@ -294,10 +340,24 @@ mod tests {
             "--More-- (q) quit (u) pageup (/) search (n) repeat",
         ] {
             let mut r = PagedReply::new(&p);
-            assert_eq!(r.feed(&chunk(format!("\nline one\nline two\n{marker}").as_bytes())), Paged::PressKey, "{marker}");
+            assert_eq!(
+                r.feed(&chunk(format!("\nline one\nline two\n{marker}").as_bytes())),
+                Paged::PressKey,
+                "{marker}"
+            );
             let wipe = format!("\r{}\r", " ".repeat(marker.len()));
-            assert_eq!(r.feed(&chunk(format!("{wipe}line three\n  indented\nSW-1#").as_bytes())), Paged::Whole, "{marker}");
-            assert_eq!(r.finish(), "line one\nline two\nline three\n  indented", "{marker}");
+            assert_eq!(
+                r.feed(&chunk(
+                    format!("{wipe}line three\n  indented\nSW-1#").as_bytes()
+                )),
+                Paged::Whole,
+                "{marker}"
+            );
+            assert_eq!(
+                r.finish(),
+                "line one\nline two\nline three\n  indented",
+                "{marker}"
+            );
         }
     }
 
@@ -312,7 +372,10 @@ mod tests {
         assert_eq!(r.finish(), "a\nb");
         let mut j = PagedReply::new(&p);
         assert_eq!(j.feed(b"\nx\n---(more 50%)---"), Paged::PressKey);
-        assert_eq!(j.feed(format!("{}y\nadmin@PA> ", " ".repeat(16)).as_bytes()), Paged::Whole);
+        assert_eq!(
+            j.feed(format!("{}y\nadmin@PA> ", " ".repeat(16)).as_bytes()),
+            Paged::Whole
+        );
         assert_eq!(j.finish(), "x\ny");
         // "lines" inside a line is text, not a marker.
         let mut t = PagedReply::new(&p);
@@ -326,7 +389,10 @@ mod tests {
     fn aruba_s_more_line_is_answered_and_taken_out_whole() {
         let p = ios_prompt();
         let mut r = PagedReply::new(&p);
-        assert_eq!(r.feed(b"\none\ntwo\n-- MORE --, next page: Space, next line: Enter, quit: Control-C"), Paged::PressKey);
+        assert_eq!(
+            r.feed(b"\none\ntwo\n-- MORE --, next page: Space, next line: Enter, quit: Control-C"),
+            Paged::PressKey
+        );
         assert_eq!(r.feed(&chunk(b"\r\x1b[Kthree\nCX-1#")), Paged::Whole);
         assert_eq!(r.finish(), "one\ntwo\nthree");
     }
@@ -338,8 +404,16 @@ mod tests {
         let p = ios_prompt();
         let mut r = PagedReply::new(&p);
         let marker = "More: <space>,  Quit: q or CTRL+Z, One line: <return> ";
-        assert_eq!(r.feed(format!("\none\ntwo\n{marker}").as_bytes()), Paged::PressKey);
-        assert_eq!(r.feed(&chunk(format!("\r{}\rthree\nSG-1#", " ".repeat(marker.len())).as_bytes())), Paged::Whole);
+        assert_eq!(
+            r.feed(format!("\none\ntwo\n{marker}").as_bytes()),
+            Paged::PressKey
+        );
+        assert_eq!(
+            r.feed(&chunk(
+                format!("\r{}\rthree\nSG-1#", " ".repeat(marker.len())).as_bytes()
+            )),
+            Paged::Whole
+        );
         assert_eq!(r.finish(), "one\ntwo\nthree");
     }
 
@@ -350,7 +424,10 @@ mod tests {
         let p = Regex::new(r"(?mi)^OS10-1#$").unwrap();
         let mut r = PagedReply::new(&p);
         assert_eq!(r.feed(b"\none\ntwo\n--more--"), Paged::PressKey);
-        assert_eq!(r.feed(format!("\r{}\rthree\nOS10-1#", " ".repeat(8)).as_bytes()), Paged::Whole);
+        assert_eq!(
+            r.feed(format!("\r{}\rthree\nOS10-1#", " ".repeat(8)).as_bytes()),
+            Paged::Whole
+        );
         assert_eq!(r.finish(), "one\ntwo\nthree");
     }
 }

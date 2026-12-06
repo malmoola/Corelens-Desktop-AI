@@ -94,18 +94,30 @@ pub fn on_panic(panic: &Panic) -> Option<PathBuf> {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// The report's text, every part made safe to keep.
 pub fn compose(panic: &Panic, frames: &[String], log_lines: &[String], at_ms: i64) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Corelens Desktop AI crash report");
-    let _ = writeln!(out, "Written {}. It stays on this computer; Corelens sends it nowhere.", crate::mcp::audit_time(at_ms));
+    let _ = writeln!(
+        out,
+        "Written {}. It stays on this computer; Corelens sends it nowhere.",
+        crate::mcp::audit_time(at_ms)
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "Version: {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "Edition: {}", crate::edition::name());
-    let _ = writeln!(out, "System: {} {}", std::env::consts::OS, std::env::consts::ARCH);
+    let _ = writeln!(
+        out,
+        "System: {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "Thread: {}", panic.thread);
     let _ = writeln!(out, "At: {}", location(panic));
@@ -170,14 +182,19 @@ pub fn mask_with(text: &str, replace: &mut dyn FnMut(Found, &str) -> String) -> 
     static MACS: OnceLock<Vec<Regex>> = OnceLock::new();
     static RUN: OnceLock<Regex> = OnceLock::new();
     let macs = MACS.get_or_init(|| {
-        [r"(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(?:[:-][0-9a-f]{2}){4}\b", r"(?i)\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b"]
-            .iter()
-            .map(|p| Regex::new(p).unwrap())
-            .collect()
+        [
+            r"(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(?:[:-][0-9a-f]{2}){4}\b",
+            r"(?i)\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).unwrap())
+        .collect()
     });
     let mut out = text.to_string();
     for re in macs {
-        out = re.replace_all(&out, |c: &regex::Captures| replace(Found::Mac, &c[0])).into_owned();
+        out = re
+            .replace_all(&out, |c: &regex::Captures| replace(Found::Mac, &c[0]))
+            .into_owned();
     }
     let run = RUN.get_or_init(|| Regex::new(r"[0-9A-Fa-f:.]+(?:/\d{1,3})?").unwrap());
     let src = out;
@@ -188,7 +205,11 @@ pub fn mask_with(text: &str, replace: &mut dyn FnMut(Found, &str) -> String) -> 
         if wordy(src[..m.start()].chars().next_back()) || wordy(src[m.end()..].chars().next()) {
             return s.to_string();
         }
-        let is_address = |t: &str| t.split('/').next().is_some_and(|a| a.parse::<std::net::IpAddr>().is_ok());
+        let is_address = |t: &str| {
+            t.split('/')
+                .next()
+                .is_some_and(|a| a.parse::<std::net::IpAddr>().is_ok())
+        };
         if is_address(s) {
             return replace(Found::Ip, s);
         }
@@ -199,7 +220,10 @@ pub fn mask_with(text: &str, replace: &mut dyn FnMut(Found, &str) -> String) -> 
         }
         // An IPv4 address with its port.
         if let Some((host, port)) = s.rsplit_once(':') {
-            if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && host.parse::<std::net::Ipv4Addr>().is_ok() {
+            if !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit())
+                && host.parse::<std::net::Ipv4Addr>().is_ok()
+            {
                 return format!("{}:{port}", replace(Found::Ip, host));
             }
         }
@@ -228,7 +252,11 @@ pub fn cut_path(path: &str) -> String {
     // Git sources: …/git/checkouts/<repo>/<revision>/…
     if let Some(i) = p.find("/git/checkouts/") {
         let rest = &p[i + "/git/checkouts/".len()..];
-        if let Some(rest) = rest.split_once('/').and_then(|(_, r)| r.split_once('/')).map(|(_, r)| r) {
+        if let Some(rest) = rest
+            .split_once('/')
+            .and_then(|(_, r)| r.split_once('/'))
+            .map(|(_, r)| r)
+        {
             return rest.to_string();
         }
     }
@@ -252,7 +280,9 @@ pub fn cut_path(path: &str) -> String {
 /// diagnostic bundle cuts home folders with this too.
 pub fn homeless(text: &str) -> String {
     static HOME: OnceLock<Regex> = OnceLock::new();
-    let home = HOME.get_or_init(|| Regex::new(r"(?i)(?:/home/|/Users/|[a-z]:[\\/]+Users[\\/]+)[^\s/\\]*").unwrap());
+    let home = HOME.get_or_init(|| {
+        Regex::new(r"(?i)(?:/home/|/Users/|[a-z]:[\\/]+Users[\\/]+)[^\s/\\]*").unwrap()
+    });
     home.replace_all(text, "~").into_owned()
 }
 
@@ -301,10 +331,17 @@ impl Masker {
         // for one expression; a group that still is goes a name at a time,
         // so a name is never left unmasked.
         let one = |names: &[&str]| {
-            regex::RegexBuilder::new(&format!("(?i)(?:{})", names.iter().map(|n| regex::escape(n)).collect::<Vec<_>>().join("|")))
-                .size_limit(64 << 20)
-                .build()
-                .ok()
+            regex::RegexBuilder::new(&format!(
+                "(?i)(?:{})",
+                names
+                    .iter()
+                    .map(|n| regex::escape(n))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ))
+            .size_limit(64 << 20)
+            .build()
+            .ok()
         };
         let mut name_res = Vec::new();
         for group in kept.chunks(200) {
@@ -313,15 +350,24 @@ impl Masker {
                 None => name_res.extend(group.iter().filter_map(|n| one(&[n]))),
             }
         }
-        Masker { name_res, ..Masker::default() }
+        Masker {
+            name_res,
+            ..Masker::default()
+        }
     }
 
     /// `text` with every address and name replaced.
     pub fn mask(&mut self, text: &str) -> String {
-        let Masker { addresses, macs, .. } = self;
+        let Masker {
+            addresses, macs, ..
+        } = self;
         let out = mask_with(text, &mut |found, s| match found {
             Found::Mac => {
-                let key: String = s.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase();
+                let key: String = s
+                    .chars()
+                    .filter(char::is_ascii_hexdigit)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
                 format!("<mac-{}>", number(macs, key))
             }
             Found::Ip => {
@@ -329,7 +375,10 @@ impl Masker {
                     Some((h, p)) => (h, Some(p)),
                     None => (s, None),
                 };
-                let key = host.parse::<std::net::IpAddr>().map(|a| a.to_string()).unwrap_or_else(|_| host.to_ascii_lowercase());
+                let key = host
+                    .parse::<std::net::IpAddr>()
+                    .map(|a| a.to_string())
+                    .unwrap_or_else(|_| host.to_ascii_lowercase());
                 let n = number(addresses, key);
                 match prefix {
                     Some(p) => format!("<address-{n}>/{p}"),
@@ -353,14 +402,19 @@ impl Masker {
 
     fn mask_names_with(&mut self, i: usize, text: &str) -> String {
         let re = &self.name_res[i];
-        let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        let joins =
+            |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
         let mut out = String::with_capacity(text.len());
         let mut copied = 0;
         let mut from = 0;
         while let Some(m) = re.find_at(text, from) {
             let before = &text[..m.start()];
             let after = &text[m.end()..];
-            if joins(before.chars().next_back()) || joins(after.chars().next()) || before.ends_with("::") || after.starts_with("::") {
+            if joins(before.chars().next_back())
+                || joins(after.chars().next())
+                || before.ends_with("::")
+                || after.starts_with("::")
+            {
                 from = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
@@ -376,7 +430,11 @@ impl Masker {
 
     /// How many different addresses, MAC addresses and names were replaced.
     pub fn counts(&self) -> MaskCounts {
-        MaskCounts { addresses: self.addresses.len(), macs: self.macs.len(), names: self.names.len() }
+        MaskCounts {
+            addresses: self.addresses.len(),
+            macs: self.macs.len(),
+            names: self.names.len(),
+        }
     }
 }
 
@@ -392,7 +450,10 @@ pub const SEEN_SETTING: &str = "crashReportSeen";
 /// The reports in `dir` written after `seen` (a report's file name, which
 /// sorts by when it was written), oldest first.
 pub fn unseen(dir: &Path, seen: Option<&str>) -> Vec<PathBuf> {
-    reports(dir).into_iter().filter(|p| seen.is_none_or(|s| file_name(&p.to_string_lossy()).as_str() > s)).collect()
+    reports(dir)
+        .into_iter()
+        .filter(|p| seen.is_none_or(|s| file_name(&p.to_string_lossy()).as_str() > s))
+        .collect()
 }
 
 /// The report in `dir` called `name`. Only a name [`reports`] lists is
@@ -417,13 +478,25 @@ fn frames() -> Vec<String> {
         backtrace::resolve_frame(frame, |symbol| {
             if name.is_none() {
                 name = symbol.name().map(|n| format!("{n:#}"));
-                place = symbol.filename().map(|f| format!("{}:{}", cut_path(&f.to_string_lossy()), symbol.lineno().unwrap_or(0)));
+                place = symbol.filename().map(|f| {
+                    format!(
+                        "{}:{}",
+                        cut_path(&f.to_string_lossy()),
+                        symbol.lineno().unwrap_or(0)
+                    )
+                });
             }
         });
         // The frames of the hook itself say nothing about the panic.
         if skipping {
-            let own = name.as_deref().is_some_and(|n| n.starts_with("backtrace::") || n.contains("crashreport::"))
-                || place.as_deref().is_some_and(|p| p.starts_with("backtrace-") || p.starts_with("src-tauri/src/crashreport.rs") || p.starts_with("src-tauri/src/applog.rs"));
+            let own = name
+                .as_deref()
+                .is_some_and(|n| n.starts_with("backtrace::") || n.contains("crashreport::"))
+                || place.as_deref().is_some_and(|p| {
+                    p.starts_with("backtrace-")
+                        || p.starts_with("src-tauri/src/crashreport.rs")
+                        || p.starts_with("src-tauri/src/applog.rs")
+                });
             if own {
                 return true;
             }
@@ -457,7 +530,9 @@ fn module_of(frame: &backtrace::Frame) -> (String, Option<usize>) {
         return ("?".into(), None);
     }
     // SAFETY: dladdr returned a NUL-terminated path owned by the loader.
-    let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned();
+    let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) }
+        .to_string_lossy()
+        .into_owned();
     (file_name(&path), Some(info.dli_fbase as usize))
 }
 
@@ -467,12 +542,18 @@ fn module_of(frame: &backtrace::Frame) -> (String, Option<usize>) {
     extern "system" {
         fn GetModuleFileNameW(module: *mut std::ffi::c_void, name: *mut u16, size: u32) -> u32;
     }
-    let Some(base) = frame.module_base_address() else { return ("?".into(), None) };
+    let Some(base) = frame.module_base_address() else {
+        return ("?".into(), None);
+    };
     let mut buf = [0u16; 1024];
     // SAFETY: the base address of a loaded module is its handle, and the
     // call writes at most `buf.len()` characters.
     let n = unsafe { GetModuleFileNameW(base, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let name = if n == 0 { "?".to_string() } else { file_name(&String::from_utf16_lossy(&buf[..n.min(buf.len())])) };
+    let name = if n == 0 {
+        "?".to_string()
+    } else {
+        file_name(&String::from_utf16_lossy(&buf[..n.min(buf.len())]))
+    };
     (name, Some(base as usize))
 }
 
@@ -482,7 +563,11 @@ fn module_of(_frame: &backtrace::Frame) -> (String, Option<usize>) {
 }
 
 fn file_name(path: &str) -> String {
-    path.replace('\\', "/").rsplit('/').next().unwrap_or("?").to_string()
+    path.replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("?")
+        .to_string()
 }
 
 /// Writes `text` as a new report under `dir` and drops the oldest beyond
@@ -505,14 +590,22 @@ pub fn write_report(dir: &Path, text: &str, at_ms: i64) -> std::io::Result<PathB
 /// system.
 fn file_stamp(at_ms: i64) -> String {
     let day_time = crate::mcp::audit_time(at_ms);
-    let day_time = day_time.trim_end_matches(" UTC").replace(' ', "T").replace(':', "-");
+    let day_time = day_time
+        .trim_end_matches(" UTC")
+        .replace(' ', "T")
+        .replace(':', "-");
     format!("{day_time}.{:03}Z", at_ms.rem_euclid(1000))
 }
 
 /// The reports in `dir`, oldest first.
 pub fn reports(dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect())
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+                .collect()
+        })
         .unwrap_or_default();
     all.sort();
     all
@@ -533,13 +626,18 @@ pub fn tell_the_person(thread: &str, report: Option<&Path>) {
         return;
     }
     let where_ = match report {
-        Some(p) => format!("A report was written on this computer:\n{}\n\nNothing was sent.", p.display()),
+        Some(p) => format!(
+            "A report was written on this computer:\n{}\n\nNothing was sent.",
+            p.display()
+        ),
         None => "No report could be written.".to_string(),
     };
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("Corelens Desktop AI")
-        .set_description(format!("Corelens Desktop AI closed unexpectedly.\n\n{where_}"))
+        .set_description(format!(
+            "Corelens Desktop AI closed unexpectedly.\n\n{where_}"
+        ))
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
 }
@@ -558,7 +656,13 @@ mod tests {
     const SECRET_CANARY: &str = "fixture-crash-secret-4242";
 
     fn fake_panic(message: &str) -> Panic<'_> {
-        Panic { thread: "main", file: Some("src-tauri/src/main.rs"), line: 246, column: 40, message }
+        Panic {
+            thread: "main",
+            file: Some("src-tauri/src/main.rs"),
+            line: 246,
+            column: 40,
+            message,
+        }
     }
 
     #[test]
@@ -581,18 +685,41 @@ mod tests {
     #[test]
     fn a_home_folder_and_its_account_never_survive() {
         let text = homeless("read /home/builder/x and /Users/someone/y and C:\\Users\\someone\\z and c:/users/someone/w");
-        for gone in ["/home/", "builder", "/Users/", "someone", "C:\\Users\\", "c:/users/"] {
+        for gone in [
+            "/home/",
+            "builder",
+            "/Users/",
+            "someone",
+            "C:\\Users\\",
+            "c:/users/",
+        ] {
             assert!(!text.contains(gone), "{gone} in {text}");
         }
     }
 
     #[test]
     fn a_message_keeps_what_happened_and_drops_what_was_said() {
-        let m = said(r#"could not parse the reply: ParseError { line: "hostname canary-core-sw9 \"x\" 192.0.2.231", code: BadLine }"#);
-        assert!(m.contains("could not parse the reply") && m.contains("ParseError") && m.contains("code: BadLine"), "{m}");
-        assert!(!m.contains(HOSTNAME_CANARY) && !m.contains(ADDRESS_CANARY), "{m}");
+        let m = said(
+            r#"could not parse the reply: ParseError { line: "hostname canary-core-sw9 \"x\" 192.0.2.231", code: BadLine }"#,
+        );
+        assert!(
+            m.contains("could not parse the reply")
+                && m.contains("ParseError")
+                && m.contains("code: BadLine"),
+            "{m}"
+        );
+        assert!(
+            !m.contains(HOSTNAME_CANARY) && !m.contains(ADDRESS_CANARY),
+            "{m}"
+        );
         let m = said("no route to 198.51.100.7/24 via 2001:db8::1 or fe80::a:b:c:d from aa:bb:cc:dd:ee:ff and 00a1.b2c3.d4e5");
-        for gone in ["198.51.100.7", "2001:db8::1", "fe80::a:b:c:d", "aa:bb:cc:dd:ee:ff", "00a1.b2c3.d4e5"] {
+        for gone in [
+            "198.51.100.7",
+            "2001:db8::1",
+            "fe80::a:b:c:d",
+            "aa:bb:cc:dd:ee:ff",
+            "00a1.b2c3.d4e5",
+        ] {
             assert!(!m.contains(gone), "{gone} in {m}");
         }
         // A Rust path is not an address.
@@ -602,7 +729,12 @@ mod tests {
 
     #[test]
     fn the_mask_gives_one_placeholder_per_address_mac_and_name() {
-        let mut m = Masker::new(&[HOSTNAME_CANARY.to_string(), "core".to_string(), "r".to_string(), " ".to_string()]);
+        let mut m = Masker::new(&[
+            HOSTNAME_CANARY.to_string(),
+            "core".to_string(),
+            "r".to_string(),
+            " ".to_string(),
+        ]);
         let out = m.mask(&format!(
             "{HOSTNAME_CANARY} at {ADDRESS_CANARY} and {ADDRESS_CANARY}/24 via 2001:DB8::1 then 2001:db8::1 to {ADDRESS_CANARY}:22; \
              mac aa:bb:cc:dd:ee:ff is AABB.CCDD.EEFF; CANARY-CORE-SW9 again; core said so; core::panicking and \
@@ -614,9 +746,19 @@ mod tests {
              mac <mac-1> is <mac-1>; <device-1> again; <device-2> said so; core::panicking and \
              corelens and core-sw1 and r stay"
         );
-        assert_eq!(m.counts(), MaskCounts { addresses: 2, macs: 1, names: 2 });
+        assert_eq!(
+            m.counts(),
+            MaskCounts {
+                addresses: 2,
+                macs: 1,
+                names: 2
+            }
+        );
         // Numbering carries on across the texts one mask is given.
-        assert_eq!(m.mask("198.51.100.1 and 192.0.2.231"), "<address-3> and <address-1>");
+        assert_eq!(
+            m.mask("198.51.100.1 and 192.0.2.231"),
+            "<address-3> and <address-1>"
+        );
         // A name is masked after the addresses, so a placeholder is never a name.
         let mut m = Masker::new(&["address".to_string(), "10.0.0.1".to_string()]);
         assert_eq!(m.mask("10.0.0.1 and address"), "<address-1> and <device-1>");
@@ -630,7 +772,11 @@ mod tests {
         let out = m.mask(&text);
         assert!(!out.contains("fixture-sw-"), "a name was left");
         assert_eq!(m.counts().names, 3000);
-        assert!(out.starts_with("<device-1> up\n<device-2> up\n"), "{}", &out[..60]);
+        assert!(
+            out.starts_with("<device-1> up\n<device-2> up\n"),
+            "{}",
+            &out[..60]
+        );
     }
 
     #[test]
@@ -643,7 +789,13 @@ mod tests {
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(by_name(&dir, &name).unwrap(), p);
         let dotted = format!("./{name}");
-        for bad in ["notes.log", "../outside.txt", "", "missing.txt", dotted.as_str()] {
+        for bad in [
+            "notes.log",
+            "../outside.txt",
+            "",
+            "missing.txt",
+            dotted.as_str(),
+        ] {
             assert!(by_name(&dir, bad).is_err(), "{bad}");
         }
         assert_eq!(unseen(&dir, Some(name.as_str())), Vec::<PathBuf>::new());
@@ -652,16 +804,36 @@ mod tests {
 
     #[test]
     fn a_report_carries_what_it_should_and_no_secret() {
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::applog::remember_secret(SECRET_CANARY);
         let lines = vec![
             format!("2026-12-03 10:00:00 UTC INFO [test] login {SECRET_CANARY} used"),
             "2026-12-03 10:00:01 UTC WARN [test] key sk-ant-api03-FIXTUREfixtureFIXTUREfixture in an error".to_string(),
             "2026-12-03 10:00:02 UTC INFO [folders] /home/someone/Customers kept".to_string(),
         ];
-        let frames = vec!["#00 corelens-desktop-ai+0x1a2b corelens_desktop_ai::main (src-tauri/src/main.rs:246)".to_string()];
-        let text = compose(&fake_panic(&format!("login {SECRET_CANARY} refused")), &frames, &lines, 1_764_756_000_000);
-        for want in ["Version: ", "Edition: ", "System: ", "Thread: main", "At: src-tauri/src/main.rs:246:40", "Message: login", "corelens-desktop-ai+0x1a2b", "Last log lines (3):", "[folders]"] {
+        let frames = vec![
+            "#00 corelens-desktop-ai+0x1a2b corelens_desktop_ai::main (src-tauri/src/main.rs:246)"
+                .to_string(),
+        ];
+        let text = compose(
+            &fake_panic(&format!("login {SECRET_CANARY} refused")),
+            &frames,
+            &lines,
+            1_764_756_000_000,
+        );
+        for want in [
+            "Version: ",
+            "Edition: ",
+            "System: ",
+            "Thread: main",
+            "At: src-tauri/src/main.rs:246:40",
+            "Message: login",
+            "corelens-desktop-ai+0x1a2b",
+            "Last log lines (3):",
+            "[folders]",
+        ] {
             assert!(text.contains(want), "{want} missing: {text}");
         }
         for gone in [SECRET_CANARY, "sk-ant-api03-FIXTURE", "/home/", "someone"] {
@@ -673,7 +845,12 @@ mod tests {
     fn only_the_last_lines_of_the_log_are_carried() {
         let lines: Vec<String> = (0..250).map(|i| format!("line {i:03}")).collect();
         let text = compose(&fake_panic("x"), &[], &lines, 0);
-        assert!(text.contains(&format!("Last log lines ({LOG_LINES}):")) && text.contains("line 249") && text.contains("line 050"), "{text}");
+        assert!(
+            text.contains(&format!("Last log lines ({LOG_LINES}):"))
+                && text.contains("line 249")
+                && text.contains("line 050"),
+            "{text}"
+        );
         assert!(!text.contains("line 049"), "{text}");
     }
 
@@ -693,14 +870,23 @@ mod tests {
         write_report(&dir, "last", start + 100_000).unwrap();
         let kept = reports(&dir);
         assert_eq!(kept.len(), KEPT, "{kept:?}");
-        let texts: Vec<String> = kept.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        let texts: Vec<String> = kept
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
         assert_eq!(texts.last().map(String::as_str), Some("last"));
-        assert!(!texts.iter().any(|t| t == "report 7"), "the oldest are dropped: {texts:?}");
+        assert!(
+            !texts.iter().any(|t| t == "report 7"),
+            "the oldest are dropped: {texts:?}"
+        );
         assert!(texts.iter().any(|t| t == "report 8"), "{texts:?}");
         assert!(dir.join("not-a-report.log").exists());
         for p in &kept {
             let name = p.file_name().unwrap().to_string_lossy();
-            assert!(name.starts_with("2025-12-03T") && !name.contains(':'), "{name}");
+            assert!(
+                name.starts_with("2025-12-03T") && !name.contains(':'),
+                "{name}"
+            );
         }
     }
 
@@ -709,7 +895,9 @@ mod tests {
     #[test]
     #[ignore = "run by a_forced_panic_leaves_one_report_with_neither_canary in a child process"]
     fn forced_panic_in_a_child() {
-        let Some(dir) = std::env::var_os(CHILD_DIR) else { return };
+        let Some(dir) = std::env::var_os(CHILD_DIR) else {
+            return;
+        };
         crate::applog::init(Path::new(&dir));
         crate::applog::remember_secret(SECRET_CANARY);
         crate::applog::info("test", &format!("the login {SECRET_CANARY} was used"));
@@ -729,7 +917,13 @@ mod tests {
     fn a_forced_panic_leaves_one_report_with_neither_canary() {
         let tmp = tempfile::tempdir().unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "crashreport::tests::forced_panic_in_a_child", "--ignored", "--test-threads=1", "--nocapture"])
+            .args([
+                "--exact",
+                "crashreport::tests::forced_panic_in_a_child",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
             .env(CHILD_DIR, tmp.path())
             .output()
             .unwrap();
@@ -737,16 +931,39 @@ mod tests {
         let reports = reports(&tmp.path().join(FOLDER));
         assert_eq!(reports.len(), 1, "{reports:?}");
         let text = std::fs::read_to_string(&reports[0]).unwrap();
-        for want in ["Thread: ", "At: src-tauri/src/crashreport.rs:", "Message: the login", "ReplyError", "Call stack", "[test] the login", "#00 "] {
+        for want in [
+            "Thread: ",
+            "At: src-tauri/src/crashreport.rs:",
+            "Message: the login",
+            "ReplyError",
+            "Call stack",
+            "[test] the login",
+            "#00 ",
+        ] {
             assert!(text.contains(want), "{want} missing: {text}");
         }
-        let console = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let console = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         let log = crate::applog::tests::everything_written(tmp.path());
         for (what, written) in [("report", &text), ("console", &console), ("log", &log)] {
-            for gone in [SECRET_CANARY, "sk-ant-api03-FIXTURE", "$9$fixture", HOSTNAME_CANARY, ADDRESS_CANARY, "/home/", "C:\\Users\\"] {
+            for gone in [
+                SECRET_CANARY,
+                "sk-ant-api03-FIXTURE",
+                "$9$fixture",
+                HOSTNAME_CANARY,
+                ADDRESS_CANARY,
+                "/home/",
+                "C:\\Users\\",
+            ] {
                 assert!(!written.contains(gone), "{gone} in the {what}: {written}");
             }
         }
-        assert!(log.contains("WARN [panic]") && log.contains("crash report"), "{log}");
+        assert!(
+            log.contains("WARN [panic]") && log.contains("crash report"),
+            "{log}"
+        );
     }
 }

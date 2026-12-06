@@ -19,7 +19,10 @@ struct Line {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Breaks `text` so each piece fits `chars` characters, on spaces where it can.
@@ -69,12 +72,24 @@ fn lines(md: &str) -> Vec<Line> {
             (String::new(), 9.0, false, false, 0.0)
         } else {
             let depth = (raw.len() - trimmed.len()) as f64;
-            (trimmed.replace("**", "").replace('`', ""), 9.5, false, false, depth * 4.0)
+            (
+                trimmed.replace("**", "").replace('`', ""),
+                9.5,
+                false,
+                false,
+                depth * 4.0,
+            )
         };
         let per_char = if mono { size * 0.6 } else { size * 0.52 };
         let chars = (((W - 2.0 * MARGIN - indent) / per_char) as usize).max(20);
         for piece in wrap(&text, chars) {
-            out.push(Line { text: piece, size, bold, mono, indent });
+            out.push(Line {
+                text: piece,
+                size,
+                bold,
+                mono,
+                indent,
+            });
         }
     }
     out
@@ -91,7 +106,13 @@ pub fn pages_for(md: &str, what: &str) -> Vec<String> {
     let mut body = String::new();
     let mut y = MARGIN;
     let mut n = 1;
-    let footer = |n: usize| format!(r##"<text x="{}" y="{}" font-family="sans-serif" font-size="8" fill="#666" text-anchor="end">Corelens Desktop AI · {what} · page {n}</text>"##, W - MARGIN, H - 24.0);
+    let footer = |n: usize| {
+        format!(
+            r##"<text x="{}" y="{}" font-family="sans-serif" font-size="8" fill="#666" text-anchor="end">Corelens Desktop AI · {what} · page {n}</text>"##,
+            W - MARGIN,
+            H - 24.0
+        )
+    };
     for l in lines(md) {
         let step = l.size * 1.45 + if l.bold { 4.0 } else { 0.0 };
         if y + step > H - MARGIN {
@@ -135,7 +156,8 @@ pub fn report_pdf(md: &str, map_svg: Option<&str>) -> Result<Vec<u8>, String> {
         }
         all.push(svg.to_string());
     }
-    crate::pdf::svgs_to_pdf(&all).map_err(|e| format!("The diagnosis could not be written as a PDF: {e}"))
+    crate::pdf::svgs_to_pdf(&all)
+        .map_err(|e| format!("The diagnosis could not be written as a PDF: {e}"))
 }
 
 /// [`markdown_pdf`] for another kind of document, named in each page's foot.
@@ -149,7 +171,9 @@ mod tests {
 
     #[test]
     fn a_long_report_breaks_into_pages_and_escapes_what_the_network_said() {
-        let mut md = String::from("# Diagnosis — <Lab>\n\n## Findings\n\n```text\nGi0/1 description <script>&\"\n```\n");
+        let mut md = String::from(
+            "# Diagnosis — <Lab>\n\n## Findings\n\n```text\nGi0/1 description <script>&\"\n```\n",
+        );
         for i in 0..200 {
             md.push_str(&format!("- finding {i} with a sentence long enough to need wrapping across the width of an A4 page at this size, twice over\n"));
         }
@@ -163,7 +187,10 @@ mod tests {
 
     fn page_count(pdf: &[u8]) -> usize {
         let text = String::from_utf8_lossy(pdf);
-        text.matches("/Type /Page\n").count() + text.matches("/Type /Page\r").count() + text.matches("/Type /Page/").count() + text.matches("/Type /Page ").count()
+        text.matches("/Type /Page\n").count()
+            + text.matches("/Type /Page\r").count()
+            + text.matches("/Type /Page/").count()
+            + text.matches("/Type /Page ").count()
     }
 
     /// A map drawn as the export draws it: a title block, two devices, the
@@ -188,25 +215,50 @@ mod tests {
         let without = report_pdf(md, None).unwrap();
         let with = report_pdf(md, Some(MAP)).unwrap();
         assert_eq!(page_count(&without) + 1, page_count(&with), "one more page");
-        assert!(String::from_utf8_lossy(&with).contains("/MediaBox [0 0 842 595]"), "the map keeps its own size");
+        assert!(
+            String::from_utf8_lossy(&with).contains("/MediaBox [0 0 842 595]"),
+            "the map keeps its own size"
+        );
         let text = pdf_extract::extract_text_from_mem(&with).expect("the PDF's text can be read");
         // The extractor spaces each glyph apart; compared without spaces,
         // what follows the map's title is the map page.
         let squashed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        let at = squashed.find("diagnosisd1onPage1").expect("the map page's title is read");
+        let at = squashed
+            .find("diagnosisd1onPage1")
+            .expect("the map page's title is read");
         let map_page = &squashed[at..];
-        assert!(map_page.contains("EXAMPLE-SW1") && map_page.contains("EXAMPLE-SW2"), "the device names are on the map page: {map_page:?}");
-        assert!(map_page.contains("EXAMPLE-SW2<b>"), "a name is shown as written: {map_page:?}");
+        assert!(
+            map_page.contains("EXAMPLE-SW1") && map_page.contains("EXAMPLE-SW2"),
+            "the device names are on the map page: {map_page:?}"
+        );
+        assert!(
+            map_page.contains("EXAMPLE-SW2<b>"),
+            "a name is shown as written: {map_page:?}"
+        );
         // An empty map is no map.
-        assert_eq!(page_count(&report_pdf(md, Some("  ")).unwrap()), page_count(&without));
+        assert_eq!(
+            page_count(&report_pdf(md, Some("  ")).unwrap()),
+            page_count(&without)
+        );
     }
 
     #[test]
     fn a_map_that_is_not_a_drawing_is_refused() {
         let md = "# Diagnosis\n";
-        assert!(report_pdf(md, Some("<html><body>no</body></html>")).unwrap_err().contains("not a drawing"));
-        assert!(report_pdf(md, Some("<svg xmlns=\"http://www.w3.org/2000/svg\"><unclosed")).is_err());
-        let huge = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", " ".repeat(MAP_SVG_MAX));
-        assert!(report_pdf(md, Some(&huge)).unwrap_err().contains("too large"));
+        assert!(report_pdf(md, Some("<html><body>no</body></html>"))
+            .unwrap_err()
+            .contains("not a drawing"));
+        assert!(report_pdf(
+            md,
+            Some("<svg xmlns=\"http://www.w3.org/2000/svg\"><unclosed")
+        )
+        .is_err());
+        let huge = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>",
+            " ".repeat(MAP_SVG_MAX)
+        );
+        assert!(report_pdf(md, Some(&huge))
+            .unwrap_err()
+            .contains("too large"));
     }
 }

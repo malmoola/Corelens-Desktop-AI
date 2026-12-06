@@ -158,15 +158,31 @@ pub fn version_source(platform: &str) -> Option<(&'static str, &'static str)> {
 /// train entry that matched. A version is judged by the most specific train
 /// it is of (PAN-OS's row for 10.2.7 before its row for 10.2), and only by
 /// that one: a release past its own row's fix is not caught by the train's.
-pub fn affecting<'a>(data: &'a Dataset, platform: &str, version: &str) -> Vec<(&'a Advisory, &'a Affected)> {
+pub fn affecting<'a>(
+    data: &'a Dataset,
+    platform: &str,
+    version: &str,
+) -> Vec<(&'a Advisory, &'a Affected)> {
     data.advisories
         .iter()
         .filter(|a| a.platform == platform)
         .filter_map(|a| {
-            let r = a.affected.iter().filter(|r| in_train(version, &r.train)).max_by_key(|r| parts(&r.train).len())?;
-            let from_ok = r.from.as_deref().is_none_or(|f| compare(version, f) != Ordering::Less);
-            let to_ok = r.to.as_deref().is_none_or(|t| compare(version, t) != Ordering::Greater);
-            let unfixed = r.fixed.as_deref().is_none_or(|x| compare(version, x) == Ordering::Less);
+            let r = a
+                .affected
+                .iter()
+                .filter(|r| in_train(version, &r.train))
+                .max_by_key(|r| parts(&r.train).len())?;
+            let from_ok = r
+                .from
+                .as_deref()
+                .is_none_or(|f| compare(version, f) != Ordering::Less);
+            let to_ok =
+                r.to.as_deref()
+                    .is_none_or(|t| compare(version, t) != Ordering::Greater);
+            let unfixed = r
+                .fixed
+                .as_deref()
+                .is_none_or(|x| compare(version, x) == Ordering::Less);
             (from_ok && to_ok && unfixed).then_some((a, r))
         })
         .collect()
@@ -180,18 +196,27 @@ mod tests {
     fn versions_compare_the_way_each_vendor_numbers_them() {
         assert_eq!(compare("17.9.4a", "17.9.4"), Ordering::Greater);
         assert_eq!(compare("17.9.3", "17.9.4"), Ordering::Less);
-        assert_eq!(compare("17.12.1", "17.9.4"), Ordering::Greater, "12 is after 9, not before it");
+        assert_eq!(
+            compare("17.12.1", "17.9.4"),
+            Ordering::Greater,
+            "12 is after 9, not before it"
+        );
         assert_eq!(compare("10.2.9-h1", "10.2.9"), Ordering::Greater);
         assert_eq!(compare("10.2.10", "10.2.9-h1"), Ordering::Greater);
         assert_eq!(compare("7.4.2", "7.4.2"), Ordering::Equal);
         assert_eq!(compare("21.4R3-S5", "21.4R3-S4"), Ordering::Greater);
         assert_eq!(compare("9.18(4)22", "9.18(4)5"), Ordering::Greater);
-        assert!(in_train("7.4.2", "7.4") && !in_train("7.40.1", "7.4") && !in_train("7.2.6", "7.4"));
+        assert!(
+            in_train("7.4.2", "7.4") && !in_train("7.40.1", "7.4") && !in_train("7.2.6", "7.4")
+        );
     }
 
     #[test]
     fn a_device_s_version_is_read_from_its_own_words() {
-        assert_eq!(version_in("FortiGate-100F v7.4.2,build2571,231219 (GA.F)").as_deref(), Some("7.4.2"));
+        assert_eq!(
+            version_in("FortiGate-100F v7.4.2,build2571,231219 (GA.F)").as_deref(),
+            Some("7.4.2")
+        );
         assert_eq!(version_in("17.9.4a").as_deref(), Some("17.9.4a"));
         assert_eq!(version_in("10.2.9-h1").as_deref(), Some("10.2.9-h1"));
         assert_eq!(version_in("FortiOS").as_deref(), None);
@@ -205,29 +230,77 @@ mod tests {
     fn the_shipped_dataset_is_consistent() {
         let lib = crate::Library::load().unwrap();
         let mut ids = std::collections::BTreeSet::new();
-        const RECORDS: &[&str] = &["https://www.cve.org/CVERecord?id=CVE-", "https://nvd.nist.gov/vuln/detail/CVE-"];
-        const SITES: &[&str] = &["https://sec.cloudapps.cisco.com/", "https://www.cisco.com/", "https://www.fortiguard.com/", "https://fortiguard.fortinet.com/", "https://security.paloaltonetworks.com/", "https://supportportal.juniper.net/", "https://kb.juniper.net/"];
+        const RECORDS: &[&str] = &[
+            "https://www.cve.org/CVERecord?id=CVE-",
+            "https://nvd.nist.gov/vuln/detail/CVE-",
+        ];
+        const SITES: &[&str] = &[
+            "https://sec.cloudapps.cisco.com/",
+            "https://www.cisco.com/",
+            "https://www.fortiguard.com/",
+            "https://fortiguard.fortinet.com/",
+            "https://security.paloaltonetworks.com/",
+            "https://supportportal.juniper.net/",
+            "https://kb.juniper.net/",
+        ];
         for a in &lib.advisories.advisories {
             assert!(ids.insert(a.id.clone()), "{} twice", a.id);
-            assert!(SITES.iter().any(|s| a.url.starts_with(s)), "{}: {} is not a vendor advisory site", a.id, a.url);
+            assert!(
+                SITES.iter().any(|s| a.url.starts_with(s)),
+                "{}: {} is not a vendor advisory site",
+                a.id,
+                a.url
+            );
             assert!(!a.sources.is_empty(), "{}: no source records", a.id);
             for s in &a.sources {
-                assert!(RECORDS.iter().any(|r| s.starts_with(r)), "{}: source {s} is not a CVE or NVD record", a.id);
+                assert!(
+                    RECORDS.iter().any(|r| s.starts_with(r)),
+                    "{}: source {s} is not a CVE or NVD record",
+                    a.id
+                );
             }
             assert!(!a.cves.is_empty(), "{}: no CVE", a.id);
             for c in &a.cves {
-                assert!(a.sources.contains(&format!("https://www.cve.org/CVERecord?id={c}")), "{}: {c} has no CVE record among its sources", a.id);
+                assert!(
+                    a.sources
+                        .contains(&format!("https://www.cve.org/CVERecord?id={c}")),
+                    "{}: {c} has no CVE record among its sources",
+                    a.id
+                );
             }
-            assert!(["cisco_ios", "cisco_asa", "cisco_nxos", "fortinet", "paloalto_panos", "juniper_junos"].contains(&a.platform.as_str()), "{}: platform {}", a.id, a.platform);
+            assert!(
+                [
+                    "cisco_ios",
+                    "cisco_asa",
+                    "cisco_nxos",
+                    "fortinet",
+                    "paloalto_panos",
+                    "juniper_junos"
+                ]
+                .contains(&a.platform.as_str()),
+                "{}: platform {}",
+                a.id,
+                a.platform
+            );
             for r in &a.affected {
                 for v in [&r.from, &r.to, &r.fixed].into_iter().flatten() {
-                    assert!(in_train(v, &r.train) || parts(&r.train).len() > 2, "{}: {v} is not in train {}", a.id, r.train);
+                    assert!(
+                        in_train(v, &r.train) || parts(&r.train).len() > 2,
+                        "{}: {v} is not in train {}",
+                        a.id,
+                        r.train
+                    );
                 }
                 if let (Some(f), Some(t)) = (&r.from, &r.to) {
                     assert_ne!(compare(f, t), Ordering::Greater, "{}: {f} after {t}", a.id);
                 }
                 if let (Some(x), Some(t)) = (&r.fixed, r.to.as_ref().or(r.from.as_ref())) {
-                    assert_eq!(compare(x, t), Ordering::Greater, "{}: fixed {x} is not after {t}", a.id);
+                    assert_eq!(
+                        compare(x, t),
+                        Ordering::Greater,
+                        "{}: fixed {x} is not after {t}",
+                        a.id
+                    );
                 }
             }
         }
@@ -240,14 +313,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(affecting(&data, "fortinet", "7.4.1").len(), 1);
-        assert_eq!(affecting(&data, "fortinet", "7.4.3").len(), 0, "the fixed version is not affected");
-        assert_eq!(affecting(&data, "fortinet", "7.0.12").len(), 0, "a train it does not name");
-        assert_eq!(affecting(&data, "paloalto_panos", "7.4.1").len(), 0, "another platform");
-        assert_eq!(affecting(&data, "fortinet", "7.2.6")[0].1.fixed.as_deref(), Some("7.2.7"));
+        assert_eq!(
+            affecting(&data, "fortinet", "7.4.3").len(),
+            0,
+            "the fixed version is not affected"
+        );
+        assert_eq!(
+            affecting(&data, "fortinet", "7.0.12").len(),
+            0,
+            "a train it does not name"
+        );
+        assert_eq!(
+            affecting(&data, "paloalto_panos", "7.4.1").len(),
+            0,
+            "another platform"
+        );
+        assert_eq!(
+            affecting(&data, "fortinet", "7.2.6")[0].1.fixed.as_deref(),
+            Some("7.2.7")
+        );
         // Judged by the most specific train only.
         assert_eq!(affecting(&data, "paloalto_panos", "10.2.7-h3").len(), 1);
-        assert_eq!(affecting(&data, "paloalto_panos", "10.2.7-h30").len(), 0, "past its own row's fix, whatever the train's row says");
-        assert_eq!(affecting(&data, "paloalto_panos", "10.2.8").len(), 1, "no row of its own: the train's");
+        assert_eq!(
+            affecting(&data, "paloalto_panos", "10.2.7-h30").len(),
+            0,
+            "past its own row's fix, whatever the train's row says"
+        );
+        assert_eq!(
+            affecting(&data, "paloalto_panos", "10.2.8").len(),
+            1,
+            "no row of its own: the train's"
+        );
         assert_eq!(affecting(&data, "paloalto_panos", "10.2.9").len(), 0);
     }
 }

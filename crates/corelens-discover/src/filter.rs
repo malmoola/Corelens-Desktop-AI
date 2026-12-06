@@ -80,11 +80,11 @@ impl DiscoveryFilter {
         }
         let name_lower = n.short_name.to_ascii_lowercase();
         let id_lower = n.device_id.to_ascii_lowercase();
-        if self
-            .exclude_names
-            .iter()
-            .any(|e| !e.is_empty() && (name_lower.contains(&e.to_ascii_lowercase()) || id_lower.contains(&e.to_ascii_lowercase())))
-        {
+        if self.exclude_names.iter().any(|e| {
+            !e.is_empty()
+                && (name_lower.contains(&e.to_ascii_lowercase())
+                    || id_lower.contains(&e.to_ascii_lowercase()))
+        }) {
             return false;
         }
         if !self.search.trim().is_empty() && !self.matches_search(n) {
@@ -119,7 +119,10 @@ impl DiscoveryFilter {
             self.crawl_classes.clone()
         };
         if !allowed.contains(&n.class) {
-            return Some(format!("{} is not a kind this run logs into", with_article(n.class)));
+            return Some(format!(
+                "{} is not a kind this run logs into",
+                with_article(n.class)
+            ));
         }
         if !self.exclude_subnets.is_empty() && self.has_address_in(n, &self.exclude_subnets) {
             return Some("its address is in an excluded subnet".into());
@@ -168,7 +171,9 @@ impl DiscoveryFilter {
         }
         // The same boundary a neighbour meets: inside the list, or — with
         // "Discover everything" on — a private address wherever it is.
-        self.subnets.is_empty() || within_any(ip, &self.subnets) || (self.follow_anywhere && is_private_ip(ip))
+        self.subnets.is_empty()
+            || within_any(ip, &self.subnets)
+            || (self.follow_anywhere && is_private_ip(ip))
     }
 
     fn has_address_in(&self, n: &Neighbor, subnets: &[Cidr]) -> bool {
@@ -179,7 +184,11 @@ impl DiscoveryFilter {
         let q = self.search.trim().to_ascii_lowercase();
         n.short_name.to_ascii_lowercase().contains(&q)
             || n.device_id.to_ascii_lowercase().contains(&q)
-            || n.platform.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q)
+            || n.platform
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains(&q)
             || n.addresses.iter().any(|a| a.ip.contains(&q))
     }
 
@@ -222,7 +231,11 @@ pub fn with_article(class: DeviceClass) -> String {
         }
         words.push(c.to_ascii_lowercase());
     }
-    let article = if words.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    let article = if words.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
     format!("{article} {words}")
 }
 
@@ -277,7 +290,11 @@ mod tests {
             classes: vec![DeviceClass::Switch, DeviceClass::Router],
             ..Default::default()
         };
-        let kept: Vec<_> = f.apply(&estate()).iter().map(|n| n.short_name.clone()).collect();
+        let kept: Vec<_> = f
+            .apply(&estate())
+            .iter()
+            .map(|n| n.short_name.clone())
+            .collect();
         assert_eq!(kept, vec!["CORE-1", "EDGE-RTR", "PARTNER-SW"]);
     }
 
@@ -287,14 +304,22 @@ mod tests {
             subnets: vec![parse_cidr("10.1.1.0/24").unwrap()],
             ..Default::default()
         };
-        let kept: Vec<_> = f.apply(&estate()).iter().map(|n| n.short_name.clone()).collect();
+        let kept: Vec<_> = f
+            .apply(&estate())
+            .iter()
+            .map(|n| n.short_name.clone())
+            .collect();
         assert_eq!(kept, vec!["CORE-1", "EDGE-RTR"]);
     }
 
     #[test]
     fn class_and_subnet_filters_combine() {
         let f = DiscoveryFilter::infrastructure_in(vec![parse_cidr("10.0.0.0/8").unwrap()]);
-        let kept: Vec<_> = f.apply(&estate()).iter().map(|n| n.short_name.clone()).collect();
+        let kept: Vec<_> = f
+            .apply(&estate())
+            .iter()
+            .map(|n| n.short_name.clone())
+            .collect();
         // AP and phone fail on class; PARTNER-SW fails on subnet.
         assert_eq!(kept, vec!["CORE-1", "EDGE-RTR"]);
     }
@@ -302,13 +327,22 @@ mod tests {
     #[test]
     fn search_matches_name_address_and_platform() {
         let all = estate();
-        let by_name = DiscoveryFilter { search: "core".into(), ..Default::default() };
+        let by_name = DiscoveryFilter {
+            search: "core".into(),
+            ..Default::default()
+        };
         assert_eq!(by_name.apply(&all).len(), 1);
 
-        let by_ip = DiscoveryFilter { search: "10.9.9.".into(), ..Default::default() };
+        let by_ip = DiscoveryFilter {
+            search: "10.9.9.".into(),
+            ..Default::default()
+        };
         assert_eq!(by_ip.apply(&all).len(), 2);
 
-        let by_platform = DiscoveryFilter { search: "2960".into(), ..Default::default() };
+        let by_platform = DiscoveryFilter {
+            search: "2960".into(),
+            ..Default::default()
+        };
         assert_eq!(by_platform.apply(&all).len(), 5);
     }
 
@@ -319,7 +353,11 @@ mod tests {
             exclude_subnets: vec![parse_cidr("10.9.9.0/24").unwrap()],
             ..Default::default()
         };
-        let kept: Vec<_> = f.apply(&estate()).iter().map(|n| n.short_name.clone()).collect();
+        let kept: Vec<_> = f
+            .apply(&estate())
+            .iter()
+            .map(|n| n.short_name.clone())
+            .collect();
         assert_eq!(kept, vec!["CORE-1", "EDGE-RTR"]);
     }
 
@@ -357,13 +395,23 @@ mod tests {
         assert!(f.should_crawl(&all[0]));
         // all[4] is a switch on 192.168.50.1 — private, outside 10/8 — and is
         // listed, drawn, and not dialled.
-        assert_eq!(f.why_not_crawled(&all[4]).as_deref(), Some("its address is outside the subnet limit"), "a private switch outside the listed subnet stays outside");
+        assert_eq!(
+            f.why_not_crawled(&all[4]).as_deref(),
+            Some("its address is outside the subnet limit"),
+            "a private switch outside the listed subnet stays outside"
+        );
         // A public address outside the limit is not followed either.
         let out = device("ISP-RTR", "203.0.113.9", DeviceClass::Router);
-        assert!(!f.should_crawl(&out), "a public address the limit did not name is a WAN link out");
+        assert!(
+            !f.should_crawl(&out),
+            "a public address the limit did not name is a WAN link out"
+        );
         // The default gateway meets the same boundary.
         assert!(f.allows_address("10.200.0.1"));
-        assert!(!f.allows_address("192.168.50.254"), "a private gateway outside the list is not dialled");
+        assert!(
+            !f.allows_address("192.168.50.254"),
+            "a private gateway outside the list is not dialled"
+        );
         assert!(!f.allows_address("203.0.113.1"));
     }
 
@@ -375,32 +423,65 @@ mod tests {
     fn a_selected_kind_on_a_private_address_is_followed_when_asked() {
         let f = DiscoveryFilter {
             subnets: vec![parse_cidr("10.1.1.0/24").unwrap()],
-            crawl_classes: vec![DeviceClass::Switch, DeviceClass::Router, DeviceClass::Firewall, DeviceClass::WirelessController],
+            crawl_classes: vec![
+                DeviceClass::Switch,
+                DeviceClass::Router,
+                DeviceClass::Firewall,
+                DeviceClass::WirelessController,
+            ],
             follow_anywhere: true,
             ..Default::default()
         };
         // A core switch on a management range the operator did not list.
         assert!(f.should_crawl(&device("CORE", "10.200.0.2", DeviceClass::Switch)));
         assert!(f.should_crawl(&device("FW", "172.20.0.1", DeviceClass::Firewall)));
-        assert!(f.allows_address("192.168.50.254"), "and a private gateway wherever it is");
+        assert!(
+            f.allows_address("192.168.50.254"),
+            "and a private gateway wherever it is"
+        );
         // A public address it did not name is still held back.
-        assert_eq!(f.why_not_crawled(&device("ISP", "198.51.100.5", DeviceClass::Router)).as_deref(), Some("its address is outside the subnet limit"));
+        assert_eq!(
+            f.why_not_crawled(&device("ISP", "198.51.100.5", DeviceClass::Router))
+                .as_deref(),
+            Some("its address is outside the subnet limit")
+        );
         assert!(!f.allows_address("203.0.113.1"));
         // An un-ticked kind is still only drawn, wherever it is.
-        assert!(f.why_not_crawled(&device("CAM", "10.9.9.9", DeviceClass::Camera)).is_some());
+        assert!(f
+            .why_not_crawled(&device("CAM", "10.9.9.9", DeviceClass::Camera))
+            .is_some());
         // An excluded private address still wins.
-        let with_hole = DiscoveryFilter { exclude_subnets: vec![parse_cidr("10.200.0.0/24").unwrap()], ..f.clone() };
+        let with_hole = DiscoveryFilter {
+            exclude_subnets: vec![parse_cidr("10.200.0.0/24").unwrap()],
+            ..f.clone()
+        };
         assert!(!with_hole.should_crawl(&device("CORE", "10.200.0.2", DeviceClass::Switch)));
         // Off, the same filter holds the same switch back.
-        let bounded = DiscoveryFilter { follow_anywhere: false, ..f };
-        assert_eq!(bounded.why_not_crawled(&device("CORE", "10.200.0.2", DeviceClass::Switch)).as_deref(), Some("its address is outside the subnet limit"));
+        let bounded = DiscoveryFilter {
+            follow_anywhere: false,
+            ..f
+        };
+        assert_eq!(
+            bounded
+                .why_not_crawled(&device("CORE", "10.200.0.2", DeviceClass::Switch))
+                .as_deref(),
+            Some("its address is outside the subnet limit")
+        );
     }
 
     #[test]
     fn private_and_public_addresses_are_told_apart() {
-        assert!(is_private_ip("10.200.0.2") && is_private_ip("172.20.0.1") && is_private_ip("192.168.5.1"));
+        assert!(
+            is_private_ip("10.200.0.2")
+                && is_private_ip("172.20.0.1")
+                && is_private_ip("192.168.5.1")
+        );
         assert!(is_private_ip("100.64.0.1"), "carrier-grade NAT");
-        assert!(!is_private_ip("198.51.100.5") && !is_private_ip("1.1.1.1") && !is_private_ip("not-an-ip"));
+        assert!(
+            !is_private_ip("198.51.100.5")
+                && !is_private_ip("1.1.1.1")
+                && !is_private_ip("not-an-ip")
+        );
     }
 
     #[test]
@@ -417,7 +498,10 @@ mod tests {
         let f = DiscoveryFilter::permissive();
         let orphan = device("NO-IP-SW", "", DeviceClass::Switch);
         assert!(f.matches(&orphan), "it is a real adjacency worth drawing");
-        assert!(!f.should_crawl(&orphan), "but there is nothing to connect to");
+        assert!(
+            !f.should_crawl(&orphan),
+            "but there is nothing to connect to"
+        );
     }
 
     #[test]
@@ -425,8 +509,22 @@ mod tests {
         // Counts beside the filter checkboxes must not change as boxes are
         // ticked, or the numbers are unusable.
         let counts = count_by_class(&estate());
-        assert_eq!(counts.iter().find(|(c, _)| *c == DeviceClass::Switch).unwrap().1, 2);
-        assert_eq!(counts.iter().find(|(c, _)| *c == DeviceClass::Phone).unwrap().1, 1);
+        assert_eq!(
+            counts
+                .iter()
+                .find(|(c, _)| *c == DeviceClass::Switch)
+                .unwrap()
+                .1,
+            2
+        );
+        assert_eq!(
+            counts
+                .iter()
+                .find(|(c, _)| *c == DeviceClass::Phone)
+                .unwrap()
+                .1,
+            1
+        );
         // Classes with nothing in them are not offered.
         assert!(!counts.iter().any(|(c, _)| *c == DeviceClass::Camera));
     }
@@ -444,14 +542,32 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert!(estate.allows_address("192.0.2.10"), "the first listed subnet");
+        assert!(
+            estate.allows_address("192.0.2.10"),
+            "the first listed subnet"
+        );
         assert!(estate.allows_address("198.51.100.10"), "the second");
         assert!(estate.allows_address("203.0.113.10"), "the third");
-        assert!(!estate.allows_address("8.8.8.8"), "a public address in none of them");
-        assert!(!estate.allows_address("10.0.0.1"), "a private address outside every one of them is not");
-        let everything = DiscoveryFilter { follow_anywhere: true, ..estate.clone() };
-        assert!(everything.allows_address("10.0.0.1"), "unless Discover everything is on");
-        assert!(!everything.allows_address("8.8.8.8"), "which still holds a public address back");
+        assert!(
+            !estate.allows_address("8.8.8.8"),
+            "a public address in none of them"
+        );
+        assert!(
+            !estate.allows_address("10.0.0.1"),
+            "a private address outside every one of them is not"
+        );
+        let everything = DiscoveryFilter {
+            follow_anywhere: true,
+            ..estate.clone()
+        };
+        assert!(
+            everything.allows_address("10.0.0.1"),
+            "unless Discover everything is on"
+        );
+        assert!(
+            !everything.allows_address("8.8.8.8"),
+            "which still holds a public address back"
+        );
         // And an exclusion still wins over every one of them.
         let with_hole = DiscoveryFilter {
             exclude_subnets: vec![parse_cidr("198.51.100.0/25").unwrap()],
@@ -466,7 +582,10 @@ mod tests {
     #[test]
     fn a_bare_address_obeys_the_subnet_rules() {
         let open = DiscoveryFilter::default();
-        assert!(open.allows_address("192.0.2.1"), "no subnets set means anywhere");
+        assert!(
+            open.allows_address("192.0.2.1"),
+            "no subnets set means anywhere"
+        );
         assert!(!open.allows_address("not-an-address"));
         assert!(!open.allows_address(""));
 
@@ -476,7 +595,13 @@ mod tests {
             ..Default::default()
         };
         assert!(lab.allows_address("192.0.2.1"));
-        assert!(!lab.allows_address("198.51.100.1"), "outside the allowed subnets");
-        assert!(!lab.allows_address("192.0.2.200"), "an excluded subnet wins");
+        assert!(
+            !lab.allows_address("198.51.100.1"),
+            "outside the allowed subnets"
+        );
+        assert!(
+            !lab.allows_address("192.0.2.200"),
+            "an excluded subnet wins"
+        );
     }
 }

@@ -88,9 +88,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use corelens_catalog::textfsm::Engine;
-use corelens_discover::hostkeys::{host_id, HostKeyStore};
 use corelens_discover::hop::HopDialect;
-use corelens_discover::ssh::{Credentials, Device, Handshake, Received, Secret, SshError, SshOptions};
+use corelens_discover::hostkeys::{host_id, HostKeyStore};
+use corelens_discover::ssh::{
+    Credentials, Device, Handshake, Received, Secret, SshError, SshOptions,
+};
 use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
 use serde_json::{json, Value};
@@ -140,9 +142,15 @@ impl Patterns {
         if let Some(r) = self.compiled.lock().map_err(|e| e.to_string())?.get(&key) {
             return Ok(Arc::clone(r));
         }
-        let r = Arc::new(Regex::new(&key).map_err(|e| format!("the pattern {pattern:?} does not compile: {e}"))?);
+        let r = Arc::new(
+            Regex::new(&key)
+                .map_err(|e| format!("the pattern {pattern:?} does not compile: {e}"))?,
+        );
         self.count.fetch_add(1, Ordering::Relaxed);
-        self.compiled.lock().map_err(|e| e.to_string())?.insert(key, Arc::clone(&r));
+        self.compiled
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(key, Arc::clone(&r));
         Ok(r)
     }
 
@@ -182,7 +190,12 @@ impl Trouble {
 
     fn message(&self) -> String {
         match self {
-            Trouble::Timeout(m) | Trouble::Closed(m) | Trouble::Refused(m) | Trouble::Auth(m) | Trouble::Unsupported(m) | Trouble::Failed(m) => m.clone(),
+            Trouble::Timeout(m)
+            | Trouble::Closed(m)
+            | Trouble::Refused(m)
+            | Trouble::Auth(m)
+            | Trouble::Unsupported(m)
+            | Trouble::Failed(m) => m.clone(),
         }
     }
 }
@@ -199,7 +212,14 @@ struct Level {
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -207,14 +227,19 @@ fn text_of(v: &Value) -> Option<String> {
 }
 
 fn levels_of(spec: &Value) -> Vec<Level> {
-    let Some(map) = spec.get("privilege_levels").and_then(Value::as_object) else { return Vec::new() };
+    let Some(map) = spec.get("privilege_levels").and_then(Value::as_object) else {
+        return Vec::new();
+    };
     map.iter()
         .filter_map(|(name, l)| {
             Some(Level {
                 name: name.clone(),
                 pattern: l.get("pattern")?.as_str()?.to_string(),
                 escalate: l.get("escalate").and_then(text_of),
-                escalate_auth: l.get("escalate_auth").and_then(Value::as_bool).unwrap_or(false),
+                escalate_auth: l
+                    .get("escalate_auth")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 escalate_prompt: l.get("escalate_prompt").and_then(text_of),
                 previous: l.get("previous").and_then(text_of),
             })
@@ -232,7 +257,11 @@ fn prompt_pattern(spec: &Value) -> String {
     if levels.is_empty() {
         return LOOSE_PROMPT.to_string();
     }
-    levels.iter().map(|l| format!("(?:{})", l.pattern)).collect::<Vec<_>>().join("|")
+    levels
+        .iter()
+        .map(|l| format!("(?:{})", l.pattern))
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 /// `return_char`: a carriage return and a line feed, or a carriage
@@ -249,7 +278,9 @@ fn line_end(spec: &Value) -> &'static str {
 /// A suffix the SSH login's user name may carry: `+` and letters and
 /// digits, as RouterOS's console options are written, and nothing else.
 fn is_login_option(suffix: &str) -> bool {
-    suffix.strip_prefix('+').is_some_and(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_alphanumeric()))
+    suffix
+        .strip_prefix('+')
+        .is_some_and(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// `{vdom}`, `{vsys}`, `{ctx}` and the rest filled with `name`.
@@ -276,7 +307,9 @@ pub trait Link: Send {
 
 impl Link for Device {
     async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        Device::send_bytes(self, bytes).await.map_err(|e| e.to_string())
+        Device::send_bytes(self, bytes)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn next_bytes(&mut self, wait: Duration) -> Received {
@@ -297,7 +330,9 @@ pub enum Carrier {
 impl Link for Carrier {
     async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
         match self {
-            Carrier::Ssh(d) => Device::send_bytes(d, bytes).await.map_err(|e| e.to_string()),
+            Carrier::Ssh(d) => Device::send_bytes(d, bytes)
+                .await
+                .map_err(|e| e.to_string()),
             Carrier::Telnet(t) => t.send_bytes(bytes).await.map_err(|e| e.to_string()),
         }
     }
@@ -322,7 +357,14 @@ impl Link for Carrier {
 /// builds, with a user and an address it may type, or nothing is sent.
 fn dialect_of(command: &str, user: &str, next: &str) -> Option<HopDialect> {
     corelens_discover::hop::check_words(user, next).ok()?;
-    [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs].into_iter().find(|d| d.ssh_command(user, next) == command)
+    [
+        HopDialect::OpenSsh,
+        HopDialect::UserAtHost,
+        HopDialect::CiscoDashL,
+        HopDialect::FortiOs,
+    ]
+    .into_iter()
+    .find(|d| d.ssh_command(user, next) == command)
 }
 
 /// The line still open at the end of `arrived`, where it ends as a CLI
@@ -338,23 +380,40 @@ fn open_prompt_line(loose: &Regex, arrived: &[u8]) -> Option<String> {
 
 /// The prompt line a device draws when a line is ended, before anything
 /// is known of it: the line it leaves open, ended as a CLI prompt is.
-async fn first_prompt<L: Link>(device: &mut L, patterns: &Patterns, wait: Duration) -> Result<String, Trouble> {
+async fn first_prompt<L: Link>(
+    device: &mut L,
+    patterns: &Patterns,
+    wait: Duration,
+) -> Result<String, Trouble> {
     let loose = patterns.get("mi", LOOSE_PROMPT).map_err(Trouble::Failed)?;
     let deadline = Instant::now() + wait;
-    device.send_bytes(b"\n").await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?;
+    device
+        .send_bytes(b"\n")
+        .await
+        .map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?;
     let mut buf = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match device.next_bytes(left).await {
             Received::Data(d) => buf.extend(text::chunk(&d)),
-            Received::Quiet => return Err(Trouble::Timeout("no prompt from the first device to go through".into())),
-            Received::Closed => return Err(Trouble::Closed("the first device to go through closed the session".into())),
+            Received::Quiet => {
+                return Err(Trouble::Timeout(
+                    "no prompt from the first device to go through".into(),
+                ))
+            }
+            Received::Closed => {
+                return Err(Trouble::Closed(
+                    "the first device to go through closed the session".into(),
+                ))
+            }
         }
         if let Some(prompt) = open_prompt_line(&loose, &buf) {
             return Ok(prompt);
         }
         if buf.len() > MAX_REPLY_BYTES {
-            return Err(Trouble::Failed("no prompt from the first device to go through".into()));
+            return Err(Trouble::Failed(
+                "no prompt from the first device to go through".into(),
+            ));
         }
     }
 }
@@ -364,7 +423,9 @@ fn ssh_failure(e: SshError) -> (&'static str, String) {
     match e {
         SshError::HostKeyChanged(why) => ("host_key", format!("{why} Nothing was sent.")),
         e @ SshError::AuthFailed { .. } => ("auth", e.to_string()),
-        e @ (SshError::ConnectTimeout { .. } | SshError::AuthTimeout { .. } | SshError::Unanswered { .. }) => ("timeout", e.to_string()),
+        e @ (SshError::ConnectTimeout { .. }
+        | SshError::AuthTimeout { .. }
+        | SshError::Unanswered { .. }) => ("timeout", e.to_string()),
         e => ("error", e.to_string()),
     }
 }
@@ -391,7 +452,14 @@ fn ssh_refused(session: &str, host: &str, legacy: bool, e: SshError) -> Reply {
     } else {
         ssh_failure(e)
     };
-    Reply { id: Value::Null, status: status.into(), session: Some(session.into()), error: Some(why), extra, ..Default::default() }
+    Reply {
+        id: Value::Null,
+        status: status.into(),
+        session: Some(session.into()),
+        error: Some(why),
+        extra,
+        ..Default::default()
+    }
 }
 
 /// One open session on one device.
@@ -430,7 +498,10 @@ impl<L: Link> Live<L> {
             Out::Return => self.line_end.as_bytes().to_vec(),
             other => other.bytes(),
         };
-        self.device.send_bytes(&bytes).await.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
+        self.device
+            .send_bytes(&bytes)
+            .await
+            .map_err(|e| Trouble::Closed(format!("connection lost: {e}")))
     }
 
     /// The next chunk, as scrapli reads one, before `deadline`.
@@ -442,7 +513,10 @@ impl<L: Link> Live<L> {
         match self.device.next_bytes(left).await {
             Received::Data(d) => Ok(text::chunk(&d)),
             Received::Quiet => Err(Trouble::Timeout(format!("no prompt after {what}"))),
-            Received::Closed => Err(Trouble::Closed(format!("{} closed the session during {what}", self.host))),
+            Received::Closed => Err(Trouble::Closed(format!(
+                "{} closed the session during {what}",
+                self.host
+            ))),
         }
     }
 
@@ -458,7 +532,12 @@ impl<L: Link> Live<L> {
     }
 
     /// What arrives until one of `patterns` is in the search window.
-    async fn read_until(&mut self, patterns: &[Arc<Regex>], deadline: Instant, what: &str) -> Result<Vec<u8>, Trouble> {
+    async fn read_until(
+        &mut self,
+        patterns: &[Arc<Regex>],
+        deadline: Instant,
+        what: &str,
+    ) -> Result<Vec<u8>, Trouble> {
         let mut buf = Vec::new();
         loop {
             buf.extend(self.chunk(deadline, what).await?);
@@ -467,7 +546,10 @@ impl<L: Link> Live<L> {
                 return Ok(buf);
             }
             if buf.len() > MAX_REPLY_BYTES {
-                return Err(Trouble::Failed(format!("more than {} MB arrived after {what} with no prompt", MAX_REPLY_BYTES / (1024 * 1024))));
+                return Err(Trouble::Failed(format!(
+                    "more than {} MB arrived after {what} with no prompt",
+                    MAX_REPLY_BYTES / (1024 * 1024)
+                )));
             }
         }
     }
@@ -477,20 +559,46 @@ impl<L: Link> Live<L> {
     /// device echoes twice (RouterOS), the reply ends at the prompt drawn
     /// twice, and the second echo is taken off its first line, as
     /// scrapli_community's RouterOS driver reads one.
-    async fn send_input(&mut self, out: Out<'_>, echo: &str, wait: Duration) -> Result<String, Trouble> {
+    async fn send_input(
+        &mut self,
+        out: Out<'_>,
+        echo: &str,
+        wait: Duration,
+    ) -> Result<String, Trouble> {
         let deadline = Instant::now() + wait;
         self.write(out).await?;
         self.read_until_input(echo, deadline).await?;
         self.write(Out::Return).await?;
-        let prompt = if self.echo_twice { self.patterns.get("mi", &format!("{0}.*{0}", self.prompt_text)).map_err(Trouble::Failed)? } else { Arc::clone(&self.prompt) };
-        let buf = self.read_until(std::slice::from_ref(&prompt), deadline, &format!("{echo:?}")).await?;
+        let prompt = if self.echo_twice {
+            self.patterns
+                .get("mi", &format!("{0}.*{0}", self.prompt_text))
+                .map_err(Trouble::Failed)?
+        } else {
+            Arc::clone(&self.prompt)
+        };
+        let buf = self
+            .read_until(
+                std::slice::from_ref(&prompt),
+                deadline,
+                &format!("{echo:?}"),
+            )
+            .await?;
         let reply = text::processed(&buf, Some(&prompt));
-        Ok(if self.echo_twice { text::without_second_echo(&reply, echo) } else { reply })
+        Ok(if self.echo_twice {
+            text::without_second_echo(&reply, echo)
+        } else {
+            reply
+        })
     }
 
     /// What arrives until one of `questions` is in it (its index) or the
     /// prompt is drawn (`None`), before `deadline`.
-    async fn question_or_prompt(&mut self, questions: &[&str], deadline: Instant, what: &str) -> Result<Option<usize>, Trouble> {
+    async fn question_or_prompt(
+        &mut self,
+        questions: &[&str],
+        deadline: Instant,
+        what: &str,
+    ) -> Result<Option<usize>, Trouble> {
         let mut buf = Vec::new();
         loop {
             buf.extend(self.chunk(deadline, what).await?);
@@ -502,7 +610,9 @@ impl<L: Link> Live<L> {
                 return Ok(None);
             }
             if buf.len() > MAX_REPLY_BYTES {
-                return Err(Trouble::Failed(format!("neither a question nor a prompt came during {what}")));
+                return Err(Trouble::Failed(format!(
+                    "neither a question nor a prompt came during {what}"
+                )));
             }
         }
     }
@@ -540,11 +650,19 @@ impl<L: Link> Live<L> {
     }
 
     fn failed_when(&self) -> Vec<String> {
-        strings(&self.spec["failed_when_contains"]).into_iter().filter(|m| !m.is_empty()).collect()
+        strings(&self.spec["failed_when_contains"])
+            .into_iter()
+            .filter(|m| !m.is_empty())
+            .collect()
     }
 
     /// One command's reply and whether it holds one of `failed_when`.
-    async fn send(&mut self, cmd: &Allowed, wait: Duration, failed_when: &[String]) -> Result<(String, bool), Trouble> {
+    async fn send(
+        &mut self,
+        cmd: &Allowed,
+        wait: Duration,
+        failed_when: &[String],
+    ) -> Result<(String, bool), Trouble> {
         let out = if self.answers_more {
             let deadline = Instant::now() + wait;
             self.write(Out::Command(cmd)).await?;
@@ -560,13 +678,20 @@ impl<L: Link> Live<L> {
                 match reply.feed(&chunk) {
                     Paged::PressKey => self.write(Out::PagerKey).await?,
                     Paged::Whole => break,
-                    Paged::More if reply.arrived() > MAX_REPLY_BYTES => return Err(Trouble::Failed(format!("{:?} sent more than {} MB", cmd.as_str(), MAX_REPLY_BYTES / (1024 * 1024)))),
+                    Paged::More if reply.arrived() > MAX_REPLY_BYTES => {
+                        return Err(Trouble::Failed(format!(
+                            "{:?} sent more than {} MB",
+                            cmd.as_str(),
+                            MAX_REPLY_BYTES / (1024 * 1024)
+                        )))
+                    }
                     Paged::More => {}
                 }
             }
             reply.finish()
         } else {
-            self.send_input(Out::Command(cmd), cmd.as_str(), wait).await?
+            self.send_input(Out::Command(cmd), cmd.as_str(), wait)
+                .await?
         };
         let failed = failed_when.iter().any(|m| out.contains(m.as_str()));
         Ok((out, failed))
@@ -583,7 +708,9 @@ impl<L: Link> Live<L> {
 
     /// Reach the catalog's `default_privilege`, escalating as its levels say.
     async fn acquire_privilege(&mut self) -> Result<(), Trouble> {
-        let Some(desired) = self.spec.get("default_privilege").and_then(text_of) else { return Ok(()) };
+        let Some(desired) = self.spec.get("default_privilege").and_then(text_of) else {
+            return Ok(());
+        };
         let levels = levels_of(&self.spec);
         if !levels.iter().any(|l| l.name == desired) {
             return Ok(());
@@ -593,20 +720,32 @@ impl<L: Link> Live<L> {
             let prompt = self.get_prompt().await?;
             let mut matching = Vec::new();
             for l in &levels {
-                let pattern = self.patterns.get("mi", &l.pattern).map_err(Trouble::Failed)?;
+                let pattern = self
+                    .patterns
+                    .get("mi", &l.pattern)
+                    .map_err(Trouble::Failed)?;
                 if text::found(&pattern, &prompt) {
                     matching.push(l.name.clone());
                 }
             }
             let Some(first) = matching.first().cloned() else {
-                return Err(Trouble::Failed(format!("the prompt {prompt:?} is none of the catalog's privilege levels")));
+                return Err(Trouble::Failed(format!(
+                    "the prompt {prompt:?} is none of the catalog's privilege levels"
+                )));
             };
-            let current = if matching.contains(&desired) { desired.clone() } else { first };
+            let current = if matching.contains(&desired) {
+                desired.clone()
+            } else {
+                first
+            };
             if current == desired {
                 return Ok(());
             }
             if gave_secret {
-                return Err(Trouble::Auth(format!("{} did not accept the secret for {desired}", self.host)));
+                return Err(Trouble::Auth(format!(
+                    "{} did not accept the secret for {desired}",
+                    self.host
+                )));
             }
             // The level above `current` on the way to `desired`.
             let mut next = levels.iter().find(|l| l.name == desired).cloned();
@@ -614,12 +753,22 @@ impl<L: Link> Live<L> {
                 if n.previous.as_deref() == Some(current.as_str()) {
                     break;
                 }
-                next = n.previous.as_ref().and_then(|p| levels.iter().find(|l| &l.name == p)).cloned();
+                next = n
+                    .previous
+                    .as_ref()
+                    .and_then(|p| levels.iter().find(|l| &l.name == p))
+                    .cloned();
             }
             let Some(next) = next else {
-                return Err(Trouble::Failed(format!("the catalog has no way from {current} to {desired}")));
+                return Err(Trouble::Failed(format!(
+                    "the catalog has no way from {current} to {desired}"
+                )));
             };
-            let previous = levels.iter().find(|l| l.name == current).cloned().expect("current is one of the levels");
+            let previous = levels
+                .iter()
+                .find(|l| l.name == current)
+                .cloned()
+                .expect("current is one of the levels");
             gave_secret = self.escalate(&next, &previous).await?;
         }
         Err(Trouble::Failed(format!("could not reach {desired}")))
@@ -628,25 +777,52 @@ impl<L: Link> Live<L> {
     /// One step up to `level` from `previous`. Whether the secret was typed.
     async fn escalate(&mut self, level: &Level, previous: &Level) -> Result<bool, Trouble> {
         let Some(escalate) = level.escalate.clone() else {
-            return Err(Trouble::Failed(format!("the catalog gives no way into {}", level.name)));
+            return Err(Trouble::Failed(format!(
+                "the catalog gives no way into {}",
+                level.name
+            )));
         };
         let step = SessionStep::new(&escalate).map_err(Trouble::Refused)?;
         if !level.escalate_auth {
-            self.send_input(Out::Step(&step), &escalate, STEP_WAIT).await?;
+            self.send_input(Out::Step(&step), &escalate, STEP_WAIT)
+                .await?;
             return Ok(false);
         }
         let deadline = Instant::now() + STEP_WAIT;
-        let ask = self.patterns.get("mi", level.escalate_prompt.as_deref().unwrap_or("assword")).map_err(Trouble::Failed)?;
-        let done = [self.patterns.get("mi", &level.pattern).map_err(Trouble::Failed)?, self.patterns.get("mi", &previous.pattern).map_err(Trouble::Failed)?];
+        let ask = self
+            .patterns
+            .get("mi", level.escalate_prompt.as_deref().unwrap_or("assword"))
+            .map_err(Trouble::Failed)?;
+        let done = [
+            self.patterns
+                .get("mi", &level.pattern)
+                .map_err(Trouble::Failed)?,
+            self.patterns
+                .get("mi", &previous.pattern)
+                .map_err(Trouble::Failed)?,
+        ];
         self.write(Out::Step(&step)).await?;
         self.read_until_input(&escalate, deadline).await?;
         self.write(Out::Return).await?;
-        let user_name = self.patterns.get("mi", USER_NAME_QUESTION).map_err(Trouble::Failed)?;
-        let all = [Arc::clone(&ask), Arc::clone(&done[0]), Arc::clone(&done[1]), Arc::clone(&user_name)];
-        let buf = self.read_until(&all, deadline, &format!("{escalate:?}")).await?;
+        let user_name = self
+            .patterns
+            .get("mi", USER_NAME_QUESTION)
+            .map_err(Trouble::Failed)?;
+        let all = [
+            Arc::clone(&ask),
+            Arc::clone(&done[0]),
+            Arc::clone(&done[1]),
+            Arc::clone(&user_name),
+        ];
+        let buf = self
+            .read_until(&all, deadline, &format!("{escalate:?}"))
+            .await?;
         // The secret is typed only where the device asks for it, never at a prompt.
         let window = text::search_window(&buf);
-        let last = window.rsplit('\n').find(|l| !l.trim().is_empty()).unwrap_or("");
+        let last = window
+            .rsplit('\n')
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
         // Nor where it asks for a user name, whatever the catalog's
         // question matches: that line is echoed and may be logged.
         if text::found(&user_name, last) {
@@ -666,14 +842,36 @@ impl<L: Link> Live<L> {
 
     async fn disable_paging(&mut self) -> Result<(), Trouble> {
         let paging = self.spec.get("paging").cloned().unwrap_or(Value::Null);
-        let Some(check) = paging.get("check").filter(|c| c.get("cmd").and_then(Value::as_str).is_some()).cloned() else { return Ok(()) };
-        let in_global = check.get("in_global").and_then(Value::as_bool).unwrap_or(false) && self.has_contexts;
+        let Some(check) = paging
+            .get("check")
+            .filter(|c| c.get("cmd").and_then(Value::as_str).is_some())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let in_global = check
+            .get("in_global")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && self.has_contexts;
         if in_global {
             self.enter_global().await?;
         }
-        let out = self.run_raw(check["cmd"].as_str().unwrap_or_default(), STEP_WAIT).await?;
-        let m = self.patterns.get("m", check.get("match").and_then(Value::as_str).unwrap_or("$^")).map_err(Trouble::Failed)?;
-        self.original_paging = m.captures(&out).ok().flatten().and_then(|c| c.get(1).map(|g| g.as_str().to_string()));
+        let out = self
+            .run_raw(check["cmd"].as_str().unwrap_or_default(), STEP_WAIT)
+            .await?;
+        let m = self
+            .patterns
+            .get(
+                "m",
+                check.get("match").and_then(Value::as_str).unwrap_or("$^"),
+            )
+            .map_err(Trouble::Failed)?;
+        self.original_paging = m
+            .captures(&out)
+            .ok()
+            .flatten()
+            .and_then(|c| c.get(1).map(|g| g.as_str().to_string()));
         if self.original_paging.as_deref() != check.get("want").and_then(Value::as_str) {
             for s in strings(&paging["off"]) {
                 self.step(&s, STEP_WAIT).await?;
@@ -687,17 +885,26 @@ impl<L: Link> Live<L> {
 
     async fn restore_paging(&mut self) -> Result<(), Trouble> {
         let paging = self.spec.get("paging").cloned().unwrap_or(Value::Null);
-        let Some(check) = paging.get("check").cloned() else { return Ok(()) };
-        let Some(original) = self.original_paging.clone() else { return Ok(()) };
+        let Some(check) = paging.get("check").cloned() else {
+            return Ok(());
+        };
+        let Some(original) = self.original_paging.clone() else {
+            return Ok(());
+        };
         if Some(original.as_str()) == check.get("want").and_then(Value::as_str) {
             return Ok(());
         }
-        let in_global = check.get("in_global").and_then(Value::as_bool).unwrap_or(false) && self.has_contexts;
+        let in_global = check
+            .get("in_global")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && self.has_contexts;
         if in_global {
             self.enter_global().await?;
         }
         for s in strings(&paging["restore"]) {
-            self.step(&s.replace("{original}", &original), STEP_WAIT).await?;
+            self.step(&s.replace("{original}", &original), STEP_WAIT)
+                .await?;
         }
         if in_global {
             self.leave_context().await?;
@@ -708,22 +915,46 @@ impl<L: Link> Live<L> {
     // ------------------------------------------------------------- contexts
 
     async fn detect_contexts(&mut self) -> Result<(), Trouble> {
-        let Some(ctx) = self.spec.get("contexts").filter(|c| c.is_object()).cloned() else { return Ok(()) };
+        let Some(ctx) = self.spec.get("contexts").filter(|c| c.is_object()).cloned() else {
+            return Ok(());
+        };
         self.context_kind = ctx.get("kind").and_then(text_of);
-        let Some(cmd) = ctx.pointer("/detect/cmd").and_then(text_of) else { return Ok(()) };
+        let Some(cmd) = ctx.pointer("/detect/cmd").and_then(text_of) else {
+            return Ok(());
+        };
         let out = self.run_raw(&cmd, STEP_WAIT).await?;
-        let detect = self.patterns.get("m", ctx.pointer("/detect/match").and_then(Value::as_str).unwrap_or("$^")).map_err(Trouble::Failed)?;
+        let detect = self
+            .patterns
+            .get(
+                "m",
+                ctx.pointer("/detect/match")
+                    .and_then(Value::as_str)
+                    .unwrap_or("$^"),
+            )
+            .map_err(Trouble::Failed)?;
         if !text::found(&detect, &out) {
             return Ok(());
         }
         self.has_contexts = true;
         if let Some(cmd) = ctx.pointer("/list/cmd").and_then(text_of) {
             let out = self.run_raw(&cmd, STEP_WAIT).await?;
-            let list = self.patterns.get("m", ctx.pointer("/list/match").and_then(Value::as_str).unwrap_or("$^")).map_err(Trouble::Failed)?;
+            let list = self
+                .patterns
+                .get(
+                    "m",
+                    ctx.pointer("/list/match")
+                        .and_then(Value::as_str)
+                        .unwrap_or("$^"),
+                )
+                .map_err(Trouble::Failed)?;
             let mut names: Vec<String> = list
                 .captures_iter(&out)
                 .flatten()
-                .filter_map(|c| c.get(1).or_else(|| c.get(0)).map(|m| m.as_str().to_string()))
+                .filter_map(|c| {
+                    c.get(1)
+                        .or_else(|| c.get(0))
+                        .map(|m| m.as_str().to_string())
+                })
                 .collect();
             names.sort();
             names.dedup();
@@ -733,7 +964,11 @@ impl<L: Link> Live<L> {
     }
 
     async fn enter_global(&mut self) -> Result<(), Trouble> {
-        for s in strings(self.spec.pointer("/contexts/enter_global").unwrap_or(&Value::Null)) {
+        for s in strings(
+            self.spec
+                .pointer("/contexts/enter_global")
+                .unwrap_or(&Value::Null),
+        ) {
             self.step(&s, STEP_WAIT).await?;
         }
         self.current_context = Some("global".into());
@@ -748,7 +983,12 @@ impl<L: Link> Live<L> {
             self.step(&s, STEP_WAIT).await?;
         }
         self.current_context = None;
-        if self.spec.pointer("/contexts/reprompt").and_then(Value::as_bool).unwrap_or(false) {
+        if self
+            .spec
+            .pointer("/contexts/reprompt")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             self.get_prompt().await?;
         }
         Ok(())
@@ -771,14 +1011,25 @@ impl<L: Link> Live<L> {
         }
         // Only a context the device listed: on FortiOS `edit` would make one.
         if self.has_contexts && !self.contexts.contains(&name) {
-            return Err(Trouble::Unsupported(format!("no {} named {name:?}", self.context_kind.clone().unwrap_or_default())));
+            return Err(Trouble::Unsupported(format!(
+                "no {} named {name:?}",
+                self.context_kind.clone().unwrap_or_default()
+            )));
         }
-        let kind = ctx.get("kind").and_then(Value::as_str).unwrap_or("context").to_string();
+        let kind = ctx
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("context")
+            .to_string();
         for s in strings(&ctx["enter"]) {
             self.step(&fill(&s, &name, &kind), STEP_WAIT).await?;
         }
         self.current_context = Some(name.clone());
-        if ctx.get("reprompt").and_then(Value::as_bool).unwrap_or(false) {
+        if ctx
+            .get("reprompt")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             self.get_prompt().await?;
         }
         Ok(Some(name))
@@ -794,22 +1045,41 @@ impl<L: Link> Live<L> {
     /// login, and none is tried again.
     async fn shell_login(&mut self) -> Result<(), Trouble> {
         let login = self.spec.get("login").cloned().unwrap_or(Value::Null);
-        let (Some(user_q), Some(pass_q)) = (login.get("username_prompt").and_then(text_of), login.get("password_prompt").and_then(text_of)) else { return Ok(()) };
+        let (Some(user_q), Some(pass_q)) = (
+            login.get("username_prompt").and_then(text_of),
+            login.get("password_prompt").and_then(text_of),
+        ) else {
+            return Ok(());
+        };
         let deadline = Instant::now() + PROMPT_WAIT;
-        if self.question_or_prompt(&[&user_q], deadline, "the login").await?.is_none() {
+        if self
+            .question_or_prompt(&[&user_q], deadline, "the login")
+            .await?
+            .is_none()
+        {
             return Ok(());
         }
         let user = LoginName::new(&self.user).map_err(Trouble::Auth)?;
         self.write(Out::User(&user)).await?;
         self.write(Out::Return).await?;
-        if self.question_or_prompt(&[&pass_q], deadline, "the login").await?.is_none() {
+        if self
+            .question_or_prompt(&[&pass_q], deadline, "the login")
+            .await?
+            .is_none()
+        {
             return Ok(());
         }
         let password = self.password.clone();
         self.write(Out::Secret(&password)).await?;
         self.write(Out::Return).await?;
-        match self.question_or_prompt(&[&user_q], deadline, "the login").await? {
-            Some(_) => Err(Trouble::Auth(format!("{} did not accept the login", self.host))),
+        match self
+            .question_or_prompt(&[&user_q], deadline, "the login")
+            .await?
+        {
+            Some(_) => Err(Trouble::Auth(format!(
+                "{} did not accept the login",
+                self.host
+            ))),
             None => Ok(()),
         }
     }
@@ -822,12 +1092,22 @@ impl<L: Link> Live<L> {
     /// not one typed in the shell (PAN-OS's is given to the SSH login) and
     /// is never typed here.
     async fn answer_banner(&mut self) -> Result<(), Trouble> {
-        let Some(banner) = self.spec.get("banner").filter(|b| b.is_object()).cloned() else { return Ok(()) };
-        let (Some(question), Some(answer)) = (banner.get("prompt").and_then(text_of), banner.get("answer").and_then(text_of)) else {
+        let Some(banner) = self.spec.get("banner").filter(|b| b.is_object()).cloned() else {
+            return Ok(());
+        };
+        let (Some(question), Some(answer)) = (
+            banner.get("prompt").and_then(text_of),
+            banner.get("answer").and_then(text_of),
+        ) else {
             return self.write(Out::Return).await;
         };
-        let Ok(answer) = SessionStep::new(&answer) else { return Ok(()) };
-        match self.question_or_prompt(&[&question], Instant::now() + BANNER_WAIT, "the banner").await {
+        let Ok(answer) = SessionStep::new(&answer) else {
+            return Ok(());
+        };
+        match self
+            .question_or_prompt(&[&question], Instant::now() + BANNER_WAIT, "the banner")
+            .await
+        {
             Ok(Some(_)) => self.write(Out::Step(&answer)).await,
             Ok(None) | Err(Trouble::Timeout(_)) => Ok(()),
             Err(t) => Err(t),
@@ -849,11 +1129,17 @@ impl<L: Link> Live<L> {
             // The pass that recognises a device knows nothing of it yet;
             // most CLIs take this and the rest answer with an error, which
             // is ignored.
-            let _ = self.step("terminal length 0", Duration::from_secs(10)).await;
+            let _ = self
+                .step("terminal length 0", Duration::from_secs(10))
+                .await;
         }
         self.acquire_privilege().await?;
         let on_open = strings(&self.spec["on_open"]);
-        let steps = if on_open.is_empty() { strings(self.spec.pointer("/paging/off").unwrap_or(&Value::Null)) } else { on_open };
+        let steps = if on_open.is_empty() {
+            strings(self.spec.pointer("/paging/off").unwrap_or(&Value::Null))
+        } else {
+            on_open
+        };
         for s in steps {
             self.step(&s, STEP_WAIT).await?;
         }
@@ -870,7 +1156,10 @@ impl<L: Link> Live<L> {
         let on_close = self.spec.get("on_close").cloned().unwrap_or(Value::Null);
         let (steps, confirm) = match &on_close {
             Value::Array(_) => (strings(&on_close), Value::Null),
-            Value::Object(o) => (strings(o.get("steps").unwrap_or(&Value::Null)), o.get("confirm").cloned().unwrap_or(Value::Null)),
+            Value::Object(o) => (
+                strings(o.get("steps").unwrap_or(&Value::Null)),
+                o.get("confirm").cloned().unwrap_or(Value::Null),
+            ),
             _ => (Vec::new(), Value::Null),
         };
         let confirms = match confirm {
@@ -880,8 +1169,16 @@ impl<L: Link> Live<L> {
         };
         let mut questions = Vec::new();
         for c in &confirms {
-            let (Some(question), Some(answer)) = (c.get("prompt").and_then(text_of), c.get("answer").and_then(Value::as_str)) else { continue };
-            questions.push((question, SessionStep::new(answer).map_err(Trouble::Refused)?));
+            let (Some(question), Some(answer)) = (
+                c.get("prompt").and_then(text_of),
+                c.get("answer").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            questions.push((
+                question,
+                SessionStep::new(answer).map_err(Trouble::Refused)?,
+            ));
         }
         for s in steps {
             let step = SessionStep::new(&s).map_err(Trouble::Refused)?;
@@ -895,7 +1192,10 @@ impl<L: Link> Live<L> {
             while let Ok(c) = self.chunk(deadline, "closing").await {
                 seen.extend(c);
                 let text = String::from_utf8_lossy(&seen).into_owned();
-                let Some((_, answer)) = questions.iter().find(|(q, _)| text.contains(q.as_str())) else { continue };
+                let Some((_, answer)) = questions.iter().find(|(q, _)| text.contains(q.as_str()))
+                else {
+                    continue;
+                };
                 self.write(Out::Step(answer)).await?;
                 self.write(Out::Return).await?;
                 seen.clear();
@@ -928,7 +1228,12 @@ pub struct RustSession {
 
 impl RustSession {
     pub fn new(templates: Arc<Engine>) -> RustSession {
-        RustSession { sessions: HashMap::new(), patterns: Arc::new(Patterns::default()), templates, patience: PATIENCE }
+        RustSession {
+            sessions: HashMap::new(),
+            patterns: Arc::new(Patterns::default()),
+            templates,
+            patience: PATIENCE,
+        }
     }
 
     /// The same engine waiting at least `patience`, rather than
@@ -956,14 +1261,35 @@ impl RustSession {
                 let rows = self.templates.parse(&p["textfsm:".len()..], also, raw)?;
                 Ok(rows.into_iter().map(Value::Object).collect())
             }
-            p if p.starts_with("genie:") => Err("genie is not bundled (only for a named gap)".into()),
+            p if p.starts_with("genie:") => {
+                Err("genie is not bundled (only for a named gap)".into())
+            }
             p => Err(format!("unknown parser '{p}'")),
         }
     }
 
     #[allow(clippy::too_many_arguments)] // one open, every part of it
-    async fn open_session(&mut self, session: &str, host: &str, port: u16, os: &str, auth: &Auth, spec: &Value, connect_ms: u64, auth_ms: u64, known: Option<&str>, transport: &str, via: &[ViaHop]) -> Reply {
-        let answer = |status: &str, error: String| Reply { id: Value::Null, status: status.into(), session: Some(session.into()), error: Some(error), ..Default::default() };
+    async fn open_session(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Reply {
+        let answer = |status: &str, error: String| Reply {
+            id: Value::Null,
+            status: status.into(),
+            session: Some(session.into()),
+            error: Some(error),
+            ..Default::default()
+        };
         if self.sessions.contains_key(session) {
             return answer("error", "session already open".into());
         }
@@ -979,19 +1305,34 @@ impl RustSession {
             return answer("error", "a hop starts with an SSH session".into());
         }
         if auth.private_key.as_deref().is_some_and(|k| !k.is_empty()) {
-            return answer("unsupported", "the Rust session engine does not log in with a key yet".into());
+            return answer(
+                "unsupported",
+                "the Rust session engine does not log in with a key yet".into(),
+            );
         }
         let prompt_text = prompt_pattern(spec);
         let prompt = match self.patterns.get("mi", &prompt_text) {
             Ok(p) => p,
             Err(e) => return answer("error", format!("the catalog's prompt: {e}")),
         };
-        let username = match spec.pointer("/login/username_suffix").and_then(Value::as_str) {
+        let username = match spec
+            .pointer("/login/username_suffix")
+            .and_then(Value::as_str)
+        {
             None => auth.username.clone(),
             Some(suffix) if is_login_option(suffix) => format!("{}{suffix}", auth.username),
-            Some(_) => return answer("error", "the catalog's login.username_suffix is not a login option".into()),
+            Some(_) => {
+                return answer(
+                    "error",
+                    "the catalog's login.username_suffix is not a login option".into(),
+                )
+            }
         };
-        let credentials = Credentials { username, password: Secret::new(auth.password.clone()), enable_password: auth.enable.clone().map(Secret::new) };
+        let credentials = Credentials {
+            username,
+            password: Secret::new(auth.password.clone()),
+            enable_password: auth.enable.clone().map(Secret::new),
+        };
         // The banner, the channel and the shell: as long as the login, never under the floor.
         let patience = self.patience.max(Duration::from_millis(auth_ms));
         let options = |port: u16| SshOptions {
@@ -1002,23 +1343,46 @@ impl RustSession {
         };
         let mut extra: HashMap<String, Value> = HashMap::new();
         let device = match legacy {
-            None => match TelnetDevice::connect_bare(host, port, &credentials, Duration::from_millis(connect_ms.max(1000)), patience).await {
+            None => match TelnetDevice::connect_bare(
+                host,
+                port,
+                &credentials,
+                Duration::from_millis(connect_ms.max(1000)),
+                patience,
+            )
+            .await
+            {
                 Ok(t) => {
                     extra.insert("host_key".into(), Value::Null);
                     extra.insert("host_key_first_seen".into(), json!(false));
                     Carrier::Telnet(Box::new(t))
                 }
                 Err(e @ SshError::AuthFailed { .. }) => return answer("auth", e.to_string()),
-                Err(e @ (SshError::ConnectTimeout { .. } | SshError::CommandTimeout { .. })) => return answer("timeout", e.to_string()),
+                Err(e @ (SshError::ConnectTimeout { .. } | SshError::CommandTimeout { .. })) => {
+                    return answer("timeout", e.to_string())
+                }
                 Err(e) => return answer("error", e.to_string()),
             },
             Some(legacy) if via.is_empty() => {
-                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(known.map(|k| (host_id(host, port), k.to_string())))));
-                let device = match Device::connect_engine(host, &credentials, options(port), Arc::clone(&store), &Handshake { legacy, patience }).await {
+                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(
+                    known.map(|k| (host_id(host, port), k.to_string())),
+                )));
+                let device = match Device::connect_engine(
+                    host,
+                    &credentials,
+                    options(port),
+                    Arc::clone(&store),
+                    &Handshake { legacy, patience },
+                )
+                .await
+                {
                     Ok(d) => d,
                     Err(e) => return ssh_refused(session, host, legacy, e),
                 };
-                extra.insert("host_key".into(), json!(store.lock().ok().and_then(|s| s.known(host, port))));
+                extra.insert(
+                    "host_key".into(),
+                    json!(store.lock().ok().and_then(|s| s.known(host, port))),
+                );
                 extra.insert("host_key_first_seen".into(), json!(known.is_none()));
                 note_algorithms(&mut extra, &device);
                 Carrier::Ssh(Box::new(device))
@@ -1030,19 +1394,49 @@ impl RustSession {
                     let next = via.get(i + 1).map(|v| v.host.as_str()).unwrap_or(host);
                     match dialect_of(&link.hop_command, &auth.username, next) {
                         Some(d) => dialects.push((d, next.to_string())),
-                        None => return answer("refused", "a hop command must be one of the ssh forms Corelens builds".into()),
+                        None => {
+                            return answer(
+                                "refused",
+                                "a hop command must be one of the ssh forms Corelens builds".into(),
+                            )
+                        }
                     }
                 }
                 let first = &via[0];
-                let jump_login = Credentials { username: auth.username.clone(), ..credentials.clone() };
-                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(first.known_host_key.as_ref().map(|k| (host_id(&first.host, first.port), k.clone())))));
-                let mut device = match Device::connect_engine(&first.host, &jump_login, options(first.port), Arc::clone(&store), &Handshake { legacy, patience }).await {
+                let jump_login = Credentials {
+                    username: auth.username.clone(),
+                    ..credentials.clone()
+                };
+                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(
+                    first
+                        .known_host_key
+                        .as_ref()
+                        .map(|k| (host_id(&first.host, first.port), k.clone())),
+                )));
+                let mut device = match Device::connect_engine(
+                    &first.host,
+                    &jump_login,
+                    options(first.port),
+                    Arc::clone(&store),
+                    &Handshake { legacy, patience },
+                )
+                .await
+                {
                     Ok(d) => d,
                     Err(e) => return ssh_refused(session, &first.host, legacy, e),
                 };
                 note_algorithms(&mut extra, &device);
-                let jump_key = store.lock().ok().and_then(|s| s.known(&first.host, first.port));
-                let mut from = match first_prompt(&mut device, &self.patterns, Duration::from_millis(connect_ms + auth_ms)).await {
+                let jump_key = store
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.known(&first.host, first.port));
+                let mut from = match first_prompt(
+                    &mut device,
+                    &self.patterns,
+                    Duration::from_millis(connect_ms + auth_ms),
+                )
+                .await
+                {
                     Ok(p) => p,
                     Err(t) => {
                         device.close().await;
@@ -1051,11 +1445,23 @@ impl RustSession {
                 };
                 let password = Secret::new(auth.password.clone());
                 for (link, (dialect, next)) in via.iter().zip(&dialects) {
-                    if let Err(e) = device.hop_from(&from, *dialect, &auth.username, next, &password).await {
+                    if let Err(e) = device
+                        .hop_from(&from, *dialect, &auth.username, next, &password)
+                        .await
+                    {
                         device.close().await;
                         let status = match &e {
-                            SshError::Hop { reason, .. } if reason == corelens_discover::hop::HopError::Rejected.describe() => "auth",
-                            SshError::Hop { reason, .. } if reason.starts_with("no prompt came back") => "timeout",
+                            SshError::Hop { reason, .. }
+                                if reason
+                                    == corelens_discover::hop::HopError::Rejected.describe() =>
+                            {
+                                "auth"
+                            }
+                            SshError::Hop { reason, .. }
+                                if reason.starts_with("no prompt came back") =>
+                            {
+                                "timeout"
+                            }
                             _ => "error",
                         };
                         let why = match e {
@@ -1070,16 +1476,35 @@ impl RustSession {
                 // device's own client; there is none of it here to report.
                 extra.insert("host_key".into(), Value::Null);
                 extra.insert("host_key_first_seen".into(), json!(false));
-                extra.insert("via".into(), json!(via.iter().map(|v| v.host.clone()).collect::<Vec<_>>()));
+                extra.insert(
+                    "via".into(),
+                    json!(via.iter().map(|v| v.host.clone()).collect::<Vec<_>>()),
+                );
                 extra.insert("via_host_key".into(), json!(jump_key));
-                extra.insert("via_host_key_first_seen".into(), json!(first.known_host_key.is_none()));
+                extra.insert(
+                    "via_host_key_first_seen".into(),
+                    json!(first.known_host_key.is_none()),
+                );
                 Carrier::Ssh(Box::new(device))
             }
         };
-        let answers_more = spec.pointer("/paging/answer_more").and_then(Value::as_bool).unwrap_or(false) || os == "generic";
-        let secret = Hidden::new(auth.enable.as_deref().filter(|e| !e.is_empty()).unwrap_or(&auth.password));
+        let answers_more = spec
+            .pointer("/paging/answer_more")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || os == "generic";
+        let secret = Hidden::new(
+            auth.enable
+                .as_deref()
+                .filter(|e| !e.is_empty())
+                .unwrap_or(&auth.password),
+        );
         // Telnet ends a line with a carriage return and a line feed.
-        let ends = if matches!(device, Carrier::Telnet(_)) { "\r\n" } else { line_end(spec) };
+        let ends = if matches!(device, Carrier::Telnet(_)) {
+            "\r\n"
+        } else {
+            line_end(spec)
+        };
         let mut live = Live {
             host: host.to_string(),
             os: os.to_string(),
@@ -1113,76 +1538,215 @@ impl RustSession {
         extra.insert("contexts".into(), json!(live.contexts));
         extra.insert("context_kind".into(), json!(live.context_kind));
         self.sessions.insert(session.to_string(), live);
-        Reply { id: Value::Null, status: "ok".into(), session: Some(session.into()), device: Some(host.into()), extra, ..Default::default() }
+        Reply {
+            id: Value::Null,
+            status: "ok".into(),
+            session: Some(session.into()),
+            device: Some(host.into()),
+            extra,
+            ..Default::default()
+        }
     }
 
-    async fn run_command(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Reply {
-        let base = Reply { id: Value::Null, session: Some(session.into()), cmd: Some(cmd.as_str().into()), ..Default::default() };
-        let Some(live) = self.sessions.get_mut(session) else {
-            return Reply { status: "error".into(), error: Some("no such session".into()), ..base };
+    async fn run_command(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Reply {
+        let base = Reply {
+            id: Value::Null,
+            session: Some(session.into()),
+            cmd: Some(cmd.as_str().into()),
+            ..Default::default()
         };
-        let base = Reply { device: Some(live.host.clone()), ..base };
+        let Some(live) = self.sessions.get_mut(session) else {
+            return Reply {
+                status: "error".into(),
+                error: Some("no such session".into()),
+                ..base
+            };
+        };
+        let base = Reply {
+            device: Some(live.host.clone()),
+            ..base
+        };
         if let Some(dead) = &live.dead {
-            return Reply { status: "error".into(), error: Some(dead.clone()), ..base };
+            return Reply {
+                status: "error".into(),
+                error: Some(dead.clone()),
+                ..base
+            };
         }
         let started = Instant::now();
         let failed_when = live.failed_when();
-        let sent = live.send(cmd, Duration::from_millis(timeout_ms.max(1)), &failed_when).await;
+        let sent = live
+            .send(cmd, Duration::from_millis(timeout_ms.max(1)), &failed_when)
+            .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         match sent {
             Err(Trouble::Timeout(_)) => {
                 // The session is closed with the command, as the sidecar's is.
                 if let Some(mut live) = self.sessions.remove(session) {
-                    live.dead = Some(format!("the session closed after {:?} timed out", cmd.as_str()));
+                    live.dead = Some(format!(
+                        "the session closed after {:?} timed out",
+                        cmd.as_str()
+                    ));
                     live.close().await;
                 }
-                Reply { status: "timeout".into(), duration_ms, error: Some("timed out; the session is closed".into()), ..base }
+                Reply {
+                    status: "timeout".into(),
+                    duration_ms,
+                    error: Some("timed out; the session is closed".into()),
+                    ..base
+                }
             }
-            Err(t) => Reply { status: "error".into(), duration_ms, error: Some(format!("connection lost: {}", t.message())), ..base },
-            Ok((raw, true)) => Reply { status: "unsupported".into(), raw, duration_ms, error: Some("rejected by device".into()), ..base },
+            Err(t) => Reply {
+                status: "error".into(),
+                duration_ms,
+                error: Some(format!("connection lost: {}", t.message())),
+                ..base
+            },
+            Ok((raw, true)) => Reply {
+                status: "unsupported".into(),
+                raw,
+                duration_ms,
+                error: Some("rejected by device".into()),
+                ..base
+            },
             Ok((raw, false)) => match self.rows(parser, also, &raw) {
-                Ok(rows) => Reply { status: "ok".into(), rows, raw, duration_ms, ..base },
-                Err(e) => Reply { status: "parse_error".into(), raw, duration_ms, error: Some(e), ..base },
+                Ok(rows) => Reply {
+                    status: "ok".into(),
+                    rows,
+                    raw,
+                    duration_ms,
+                    ..base
+                },
+                Err(e) => Reply {
+                    status: "parse_error".into(),
+                    raw,
+                    duration_ms,
+                    error: Some(e),
+                    ..base
+                },
             },
         }
     }
 
     async fn switch_context(&mut self, session: &str, name: Option<&str>) -> Reply {
-        let base = Reply { id: Value::Null, session: Some(session.into()), ..Default::default() };
-        let Some(live) = self.sessions.get_mut(session) else {
-            return Reply { status: "error".into(), error: Some("no such session".into()), ..base };
+        let base = Reply {
+            id: Value::Null,
+            session: Some(session.into()),
+            ..Default::default()
         };
-        let base = Reply { device: Some(live.host.clone()), ..base };
+        let Some(live) = self.sessions.get_mut(session) else {
+            return Reply {
+                status: "error".into(),
+                error: Some("no such session".into()),
+                ..base
+            };
+        };
+        let base = Reply {
+            device: Some(live.host.clone()),
+            ..base
+        };
         if let Some(dead) = &live.dead {
-            return Reply { status: "error".into(), error: Some(dead.clone()), ..base };
+            return Reply {
+                status: "error".into(),
+                error: Some(dead.clone()),
+                ..base
+            };
         }
         match live.switch(name).await {
-            Ok(context) => Reply { status: "ok".into(), extra: [("context".to_string(), json!(context))].into_iter().collect(), ..base },
-            Err(t) => Reply { status: t.status().into(), error: Some(t.message()), ..base },
+            Ok(context) => Reply {
+                status: "ok".into(),
+                extra: [("context".to_string(), json!(context))]
+                    .into_iter()
+                    .collect(),
+                ..base
+            },
+            Err(t) => Reply {
+                status: t.status().into(),
+                error: Some(t.message()),
+                ..base
+            },
         }
     }
 }
 
 impl CollectorSession for RustSession {
-    async fn open(&mut self, session: &str, host: &str, port: u16, os: &str, auth: &Auth, session_spec: &Value, connect_ms: u64, auth_ms: u64, known_host_key: Option<&str>, transport: &str, via: &[ViaHop]) -> Result<Reply, SidecarError> {
-        Ok(self.open_session(session, host, port, os, auth, session_spec, connect_ms, auth_ms, known_host_key, transport, via).await)
+    async fn open(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
+        Ok(self
+            .open_session(
+                session,
+                host,
+                port,
+                os,
+                auth,
+                session_spec,
+                connect_ms,
+                auth_ms,
+                known_host_key,
+                transport,
+                via,
+            )
+            .await)
     }
 
-    async fn run(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
-        Ok(self.run_command(session, cmd, parser, also, timeout_ms).await)
+    async fn run(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
+        Ok(self
+            .run_command(session, cmd, parser, also, timeout_ms)
+            .await)
     }
 
-    async fn switch(&mut self, session: &str, _kind: &str, name: Option<&str>) -> Result<Reply, SidecarError> {
+    async fn switch(
+        &mut self,
+        session: &str,
+        _kind: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
         Ok(self.switch_context(session, name).await)
     }
 
     async fn close(&mut self, session: &str) -> Result<Reply, SidecarError> {
         let Some(live) = self.sessions.remove(session) else {
-            return Ok(Reply { status: "error".into(), session: Some(session.into()), error: Some("no such session".into()), ..Default::default() });
+            return Ok(Reply {
+                status: "error".into(),
+                session: Some(session.into()),
+                error: Some("no such session".into()),
+                ..Default::default()
+            });
         };
         let host = live.host.clone();
         live.close().await;
-        Ok(Reply { status: "ok".into(), session: Some(session.into()), device: Some(host), ..Default::default() })
+        Ok(Reply {
+            status: "ok".into(),
+            session: Some(session.into()),
+            device: Some(host),
+            ..Default::default()
+        })
     }
 
     async fn quit(mut self) {
@@ -1211,7 +1775,9 @@ pub struct RustStart {
 impl RustStart {
     /// `templates_dir` holds the TextFSM templates (`resources/templates/ntc`).
     pub fn new(templates_dir: impl Into<PathBuf>) -> RustStart {
-        RustStart { templates: Arc::new(Engine::new(templates_dir)) }
+        RustStart {
+            templates: Arc::new(Engine::new(templates_dir)),
+        }
     }
 }
 
@@ -1236,7 +1802,11 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(p.compiled(), 1);
         p.get("m", r"^[\w.\-@/:]{1,63}#\s*$").unwrap();
-        assert_eq!(p.compiled(), 2, "the same text with other flags is another pattern");
+        assert_eq!(
+            p.compiled(),
+            2,
+            "the same text with other flags is another pattern"
+        );
         assert!(p.get("mi", "(unclosed").is_err());
         assert_eq!(p.compiled(), 2);
     }
@@ -1245,7 +1815,9 @@ mod tests {
     #[test]
     fn the_prompt_comes_from_the_catalog() {
         assert_eq!(prompt_pattern(&json!({"prompt_pattern": "[>#]"})), "[>#]");
-        let both = prompt_pattern(&json!({"privilege_levels": {"exec": {"pattern": "^a>$"}, "privilege_exec": {"pattern": "^a#$"}}}));
+        let both = prompt_pattern(
+            &json!({"privilege_levels": {"exec": {"pattern": "^a>$"}, "privilege_exec": {"pattern": "^a#$"}}}),
+        );
         assert_eq!(both, "(?:^a>$)|(?:^a#$)");
         assert_eq!(prompt_pattern(&json!({})), LOOSE_PROMPT);
     }
@@ -1253,7 +1825,13 @@ mod tests {
     #[test]
     fn a_context_s_name_fills_its_placeholder() {
         assert_eq!(fill("edit {vdom}", "root", "vdom"), "edit root");
-        assert_eq!(fill("changeto context {ctx}", "CUST-A", "context"), "changeto context CUST-A");
-        assert_eq!(fill("set system setting target-vsys {vsys}", "vsys2", "vsys"), "set system setting target-vsys vsys2");
+        assert_eq!(
+            fill("changeto context {ctx}", "CUST-A", "context"),
+            "changeto context CUST-A"
+        );
+        assert_eq!(
+            fill("set system setting target-vsys {vsys}", "vsys2", "vsys"),
+            "set system setting target-vsys vsys2"
+        );
     }
 }

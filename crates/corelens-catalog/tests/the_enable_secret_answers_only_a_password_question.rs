@@ -25,7 +25,15 @@ fn no_escalation_types_its_secret_at_a_user_name_question() {
     for c in load_dir(&dir).unwrap() {
         sessions(&c.os, &c.session, &mut all);
     }
-    let user_names = ["Username:", "Username: ", "User Name:", "User name: ", "login:", "Login: ", "Enter user name:"];
+    let user_names = [
+        "Username:",
+        "Username: ",
+        "User Name:",
+        "User name: ",
+        "login:",
+        "Login: ",
+        "Enter user name:",
+    ];
     let mut wrong = Vec::new();
     let mut checked = 0;
     for (os, s) in &all {
@@ -42,12 +50,17 @@ fn no_escalation_types_its_secret_at_a_user_name_question() {
                 }
             }
             if !re.is_match("Password:").unwrap() {
-                wrong.push(format!("{os} {name}: {prompt:?} does not match \"Password:\""));
+                wrong.push(format!(
+                    "{os} {name}: {prompt:?} does not match \"Password:\""
+                ));
             }
         }
     }
     assert!(checked >= 8, "only {checked} escalations with a secret");
-    assert!(wrong.is_empty(), "escalations that would type the secret at another question: {wrong:#?}");
+    assert!(
+        wrong.is_empty(),
+        "escalations that would type the secret at another question: {wrong:#?}"
+    );
 }
 
 /// The Rust session engine climbs from a level to the one above it by the
@@ -63,7 +76,12 @@ fn every_escalated_level_names_the_level_it_is_reached_from() {
     let mut wrong = Vec::new();
     for (os, s) in &all {
         for (name, level) in &s.privilege_levels {
-            if level.escalate.is_some() && !level.previous.as_ref().is_some_and(|p| s.privilege_levels.contains_key(p)) {
+            if level.escalate.is_some()
+                && !level
+                    .previous
+                    .as_ref()
+                    .is_some_and(|p| s.privilege_levels.contains_key(p))
+            {
                 wrong.push(format!("{os} {name}: previous {:?}", level.previous));
             }
         }

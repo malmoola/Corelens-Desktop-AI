@@ -12,8 +12,8 @@ use proptest::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::db::{EventRow, ProjectPackage};
 use crate::collection::{CollectionInput, PathLiveInput};
+use crate::db::{EventRow, ProjectPackage};
 use crate::discovery::{BackupInput, CrawlInput, CredentialInput};
 use crate::vault_commands::SaveCredential;
 use crate::visio::VisioDrawing;
@@ -22,8 +22,13 @@ use corelens_probe::sweep::SweepOptions;
 use corelens_probe::types::ProbeConfig;
 
 fn fixture(name: &str) -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ipc").join(format!("{name}.json"));
-    serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).unwrap()
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/ipc")
+        .join(format!("{name}.json"));
+    serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+    )
+    .unwrap()
 }
 
 fn reads<T: DeserializeOwned>(v: &Value) -> Result<T, String> {
@@ -65,15 +70,28 @@ fn at_mut<'a>(v: &'a mut Value, path: &[String]) -> &'a mut Value {
 
 fn contract<T: DeserializeOwned>(name: &str) {
     let good = fixture(name);
-    reads::<T>(&good).unwrap_or_else(|e| panic!("{name}: the frontend's own payload is refused: {e}"));
+    reads::<T>(&good)
+        .unwrap_or_else(|e| panic!("{name}: the frontend's own payload is refused: {e}"));
     let mut paths = Vec::new();
     object_paths(&good, Vec::new(), &mut paths);
     assert!(!paths.is_empty());
     for path in paths {
         let mut bad = good.clone();
-        at_mut(&mut bad, &path).as_object_mut().unwrap().insert("injected".into(), json!(true));
-        let err = reads::<T>(&bad).err().unwrap_or_else(|| panic!("{name}: an undeclared field at /{} was accepted", path.join("/")));
-        assert!(err.contains("unknown field"), "{name} /{}: {err}", path.join("/"));
+        at_mut(&mut bad, &path)
+            .as_object_mut()
+            .unwrap()
+            .insert("injected".into(), json!(true));
+        let err = reads::<T>(&bad).err().unwrap_or_else(|| {
+            panic!(
+                "{name}: an undeclared field at /{} was accepted",
+                path.join("/")
+            )
+        });
+        assert!(
+            err.contains("unknown field"),
+            "{name} /{}: {err}",
+            path.join("/")
+        );
     }
     // A field of the wrong type is an error too.
     if let Value::Object(m) = &good {
@@ -81,7 +99,10 @@ fn contract<T: DeserializeOwned>(name: &str) {
             let mut bad = good.clone();
             bad[key] = json!({ "not": ["what", "was", "expected"] });
             if key != "document" {
-                assert!(reads::<T>(&bad).is_err(), "{name}: {key} as an object was accepted");
+                assert!(
+                    reads::<T>(&bad).is_err(),
+                    "{name}: {key} as an object was accepted"
+                );
             }
         }
     }
@@ -112,13 +133,16 @@ fn any_json() -> impl Strategy<Value = Value> {
         Just(Value::Null),
         any::<bool>().prop_map(Value::Bool),
         any::<i64>().prop_map(|n| json!(n)),
-        any::<f64>().prop_filter("finite", |f| f.is_finite()).prop_map(|f| json!(f)),
+        any::<f64>()
+            .prop_filter("finite", |f| f.is_finite())
+            .prop_map(|f| json!(f)),
         ".{0,40}".prop_map(Value::String),
     ];
     leaf.prop_recursive(4, 64, 8, |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..8).prop_map(Value::Array),
-            prop::collection::hash_map("[a-z_]{1,16}", inner, 0..8).prop_map(|m| Value::Object(m.into_iter().collect())),
+            prop::collection::hash_map("[a-z_]{1,16}", inner, 0..8)
+                .prop_map(|m| Value::Object(m.into_iter().collect())),
         ]
     })
 }

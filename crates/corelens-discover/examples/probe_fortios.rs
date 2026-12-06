@@ -60,7 +60,11 @@ fn parsed(command: &str, out: &str) -> String {
         }
         "get system interface" => {
             let addresses = f::parse_system_interface(out);
-            format!("{} interface address(es): {:?}", addresses.len(), first_few(&addresses))
+            format!(
+                "{} interface address(es): {:?}",
+                addresses.len(),
+                first_few(&addresses)
+            )
         }
         "get switch lldp neighbors-summary" => {
             let n = f::parse_lldp_summary(out);
@@ -99,7 +103,12 @@ fn parsed(command: &str, out: &str) -> String {
 }
 
 fn first_few<T: std::fmt::Debug>(items: &[T]) -> String {
-    items.iter().take(3).map(|i| format!("{i:?}")).collect::<Vec<_>>().join(", ")
+    items
+        .iter()
+        .take(3)
+        .map(|i| format!("{i:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[tokio::main]
@@ -107,7 +116,10 @@ async fn main() {
     let host = std::env::var("CV_HOST").expect("set CV_HOST");
     let user = std::env::var("CV_USER").expect("set CV_USER");
     let pass = std::env::var("CV_PASS").expect("set CV_PASS");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
     let show = std::env::var("CV_SHOW").is_ok();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<SshProgress>(32);
@@ -129,13 +141,14 @@ async fn main() {
         enable_password: None,
     };
 
-    let mut device = match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("could not log in: {e}");
-            std::process::exit(1);
-        }
-    };
+    let mut device =
+        match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("could not log in: {e}");
+                std::process::exit(1);
+            }
+        };
     println!("prompt: {:?}\n", device.prompt.text);
 
     // The crawl reaches the FortiOS arm because `show version` is rejected.
@@ -153,7 +166,13 @@ async fn main() {
         println!("--- {command}");
         if rejected {
             refused += 1;
-            println!("    REFUSED: {}", out.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim());
+            println!(
+                "    REFUSED: {}",
+                out.lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+            );
         } else if out.trim().is_empty() {
             println!("    empty answer");
         } else {
@@ -169,6 +188,9 @@ async fn main() {
         println!();
     }
 
-    println!("{answered} answered, {refused} refused, of {} asked", COMMANDS.len());
+    println!(
+        "{answered} answered, {refused} refused, of {} asked",
+        COMMANDS.len()
+    );
     let _ = device.close().await;
 }

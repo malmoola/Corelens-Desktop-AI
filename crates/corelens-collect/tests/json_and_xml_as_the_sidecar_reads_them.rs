@@ -26,11 +26,21 @@ fn repo() -> PathBuf {
 fn dev_sidecar() -> Option<SidecarLocation> {
     let templates = repo().join("resources/templates/ntc");
     if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("sidecar"));
-        return Some(SidecarLocation { python: PathBuf::from(python), cwd, templates_dir: templates });
+        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| repo().join("sidecar"));
+        return Some(SidecarLocation {
+            python: PathBuf::from(python),
+            cwd,
+            templates_dir: templates,
+        });
     }
     let venv = repo().join("sidecar/.venv/bin/python");
-    venv.exists().then(|| SidecarLocation { python: venv, cwd: repo().join("sidecar"), templates_dir: templates })
+    venv.exists().then(|| SidecarLocation {
+        python: venv,
+        cwd: repo().join("sidecar"),
+        templates_dir: templates,
+    })
 }
 
 /// A command as a reply file is named: lowercase letters, digits and dots,
@@ -51,11 +61,20 @@ fn slug(command: &str) -> String {
 }
 
 fn structured_suffix(catalog: &Catalog) -> String {
-    catalog.session.rest.get("structured").and_then(|s| s.get("suffix")).and_then(|s| s.as_str()).unwrap_or("").to_string()
+    catalog
+        .session
+        .rest
+        .get("structured")
+        .and_then(|s| s.get("suffix"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn txt_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -72,23 +91,46 @@ fn txt_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn simulated_replies() -> BTreeMap<(String, String), Vec<PathBuf>> {
     let mut out: BTreeMap<(String, String), Vec<PathBuf>> = BTreeMap::new();
     let networks = repo().join("crates/corelens-sim/networks");
-    for net in std::fs::read_dir(&networks).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("network.yaml").exists()) {
-        let spec: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(net.join("network.yaml")).unwrap()).unwrap();
+    for net in std::fs::read_dir(&networks)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("network.yaml").exists())
+    {
+        let spec: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&std::fs::read_to_string(net.join("network.yaml")).unwrap())
+                .unwrap();
         let mut os_of: BTreeMap<String, String> = BTreeMap::new();
         for d in spec["devices"].as_sequence().unwrap() {
             let name = d["name"].as_str().unwrap();
-            let dir = d.get("dir").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| name.to_lowercase());
+            let dir = d
+                .get("dir")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| name.to_lowercase());
             let platform = d["platform"].as_str().unwrap();
-            let os = if platform == "junos" { "juniper_junos" } else { platform };
+            let os = if platform == "junos" {
+                "juniper_junos"
+            } else {
+                platform
+            };
             os_of.insert(dir.to_lowercase(), os.to_string());
         }
         let mut files = Vec::new();
         txt_files(&net, &mut files);
         for f in files {
-            let Some(os) = f.parent().and_then(|p| p.file_name()).and_then(|n| os_of.get(&n.to_string_lossy().to_lowercase())) else { continue };
+            let Some(os) = f
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| os_of.get(&n.to_string_lossy().to_lowercase()))
+            else {
+                continue;
+            };
             let stem = f.file_stem().unwrap().to_string_lossy().to_string();
             let stem = match stem.split_once('-') {
-                Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => rest.to_string(),
+                Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => {
+                    rest.to_string()
+                }
                 _ => stem,
             };
             out.entry((os.clone(), slug(&stem))).or_default().push(f);
@@ -210,25 +252,52 @@ fn json_or_xml(c: &Command) -> bool {
 }
 
 /// What a live run keeps of the sidecar's answer to one reply.
-async fn through_the_sidecar(sidecar: &mut Sidecar, catalog: &Catalog, c: &Command, raw: &str) -> CommandOutcome {
-    let reply = sidecar.parse(&catalog.os, &c.cmd, &c.parser, &c.also, raw).await.unwrap_or_else(|e| panic!("{} `{}`: the sidecar did not answer: {e}", catalog.os, c.cmd));
+async fn through_the_sidecar(
+    sidecar: &mut Sidecar,
+    catalog: &Catalog,
+    c: &Command,
+    raw: &str,
+) -> CommandOutcome {
+    let reply = sidecar
+        .parse(&catalog.os, &c.cmd, &c.parser, &c.also, raw)
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "{} `{}`: the sidecar did not answer: {e}",
+                catalog.os, c.cmd
+            )
+        });
     reply.into()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_json_and_xml_step_gives_the_sidecar_s_rows() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-    let steps: Vec<(&Catalog, &Command)> = catalogs.iter().flat_map(|cat| cat.commands.iter().chain(&cat.live_path).filter(|c| json_or_xml(c)).map(move |c| (cat, c))).collect();
+    let steps: Vec<(&Catalog, &Command)> = catalogs
+        .iter()
+        .flat_map(|cat| {
+            cat.commands
+                .iter()
+                .chain(&cat.live_path)
+                .filter(|c| json_or_xml(c))
+                .map(move |c| (cat, c))
+        })
+        .collect();
     // Every catalog's json and xml steps, live checks included; a catalog
     // that loses them all would make this test prove nothing.
     assert!(steps.len() >= 150, "{} json and xml steps", steps.len());
-    assert!(steps.iter().any(|(_, c)| c.parser == "json") && steps.iter().any(|(_, c)| c.parser == "xml"));
+    assert!(
+        steps.iter().any(|(_, c)| c.parser == "json")
+            && steps.iter().any(|(_, c)| c.parser == "xml")
+    );
 
     let Some(location) = dev_sidecar() else {
         eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
         return;
     };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts from the venv");
+    let mut sidecar = Sidecar::spawn(&location)
+        .await
+        .expect("the sidecar starts from the venv");
     let simulated = simulated_replies();
     let edges = edge_replies();
     let options = RunOptions::default();
@@ -240,44 +309,95 @@ async fn every_json_and_xml_step_gives_the_sidecar_s_rows() {
         let suffix = structured_suffix(catalog);
         let mut own: Vec<PathBuf> = Vec::new();
         for s in BTreeSet::from([slug(&format!("{}{}", c.cmd, suffix)), slug(&c.cmd)]) {
-            own.extend(simulated.get(&(catalog.os.clone(), s)).cloned().unwrap_or_default());
+            own.extend(
+                simulated
+                    .get(&(catalog.os.clone(), s))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         if !own.is_empty() {
             with_own_replies.insert((catalog.os.clone(), c.id.clone()));
         }
-        let replies = own.iter().map(|p| (p.display().to_string(), std::fs::read_to_string(p).unwrap())).chain(edges.iter().enumerate().map(|(i, r)| (format!("edge reply {i}"), r.clone())));
+        let replies = own
+            .iter()
+            .map(|p| (p.display().to_string(), std::fs::read_to_string(p).unwrap()))
+            .chain(
+                edges
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (format!("edge reply {i}"), r.clone())),
+            );
         for (name, raw) in replies {
             compared += 1;
             let rust = outcome_from_reply(&step, &raw, catalog, &options);
             if refused(catalog, &raw) {
                 // The sidecar sees the refusal marker before any parser
                 // does and answers `unsupported`; so does the Rust read.
-                assert_eq!(rust.status, "unsupported", "{} `{}` on {name}", catalog.os, c.cmd);
+                assert_eq!(
+                    rust.status, "unsupported",
+                    "{} `{}` on {name}",
+                    catalog.os, c.cmd
+                );
                 continue;
             }
             let sidecar_outcome = through_the_sidecar(&mut sidecar, catalog, c, &raw).await;
-            if rust.status != sidecar_outcome.status || rust.rows != sidecar_outcome.rows || rust.raw != sidecar_outcome.raw || rust.error != sidecar_outcome.error {
-                differences.push(format!("{} `{}` ({}) on {name}: rust {} {:?} {:?} / sidecar {} {:?} {:?}", catalog.os, c.cmd, c.parser, rust.status, rust.rows, rust.error, sidecar_outcome.status, sidecar_outcome.rows, sidecar_outcome.error));
+            if rust.status != sidecar_outcome.status
+                || rust.rows != sidecar_outcome.rows
+                || rust.raw != sidecar_outcome.raw
+                || rust.error != sidecar_outcome.error
+            {
+                differences.push(format!(
+                    "{} `{}` ({}) on {name}: rust {} {:?} {:?} / sidecar {} {:?} {:?}",
+                    catalog.os,
+                    c.cmd,
+                    c.parser,
+                    rust.status,
+                    rust.rows,
+                    rust.error,
+                    sidecar_outcome.status,
+                    sidecar_outcome.rows,
+                    sidecar_outcome.error
+                ));
                 continue;
             }
             if rust.status == "ok" {
                 let ours = rows_for_step(&step, &rows_of(&step.parser, &rust));
                 let theirs = rows_for_step(&step, &rows_of(&step.parser, &sidecar_outcome));
                 if ours != theirs {
-                    differences.push(format!("{} `{}` on {name}: table rows differ", catalog.os, c.cmd));
+                    differences.push(format!(
+                        "{} `{}` on {name}: table rows differ",
+                        catalog.os, c.cmd
+                    ));
                 }
             } else {
-                assert!(rust.error.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", c.parser))), "{} `{}` on {name}: {:?}", catalog.os, c.cmd, rust.error);
+                assert!(
+                    rust.error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with(&format!("{}: ", c.parser))),
+                    "{} `{}` on {name}: {:?}",
+                    catalog.os,
+                    c.cmd,
+                    rust.error
+                );
             }
         }
     }
     sidecar.quit().await;
-    assert!(differences.is_empty(), "{} of {compared} replies read differently:\n{}", differences.len(), differences.join("\n"));
+    assert!(
+        differences.is_empty(),
+        "{} of {compared} replies read differently:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
     eprintln!("{} json and xml steps, {} of them on their own simulated replies, {compared} replies compared", steps.len(), with_own_replies.len());
     // The simulated networks answer NX-OS's JSON and Junos's XML; losing
     // those replies would leave only the edge cases.
     for os in ["cisco_nxos", "juniper_junos"] {
-        assert!(with_own_replies.iter().any(|(o, _)| o == os), "no simulated {os} reply was read");
+        assert!(
+            with_own_replies.iter().any(|(o, _)| o == os),
+            "no simulated {os} reply was read"
+        );
     }
 }
 
@@ -298,7 +418,10 @@ async fn a_secret_in_a_structured_reply_is_scrubbed_as_after_the_sidecar() {
         let c = catalog.commands.iter().find(|c| c.cmd == cmd).unwrap();
         let rust = outcome_from_reply(&step_of(c), raw, catalog, &RunOptions::default());
         assert_eq!(rust.status, "ok", "{:?}", rust.error);
-        assert_eq!(rust.raw, raw, "nothing is taken out before the reply is read");
+        assert_eq!(
+            rust.raw, raw,
+            "nothing is taken out before the reply is read"
+        );
         let kept = corelens_collect::scrub::scrub(&rust.raw);
         assert!(!kept.contains(secret), "{kept}");
         rust_kept.push((catalog, c, raw, rust, kept));
@@ -307,10 +430,18 @@ async fn a_secret_in_a_structured_reply_is_scrubbed_as_after_the_sidecar() {
         eprintln!("skipped the sidecar's half: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
         return;
     };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts from the venv");
+    let mut sidecar = Sidecar::spawn(&location)
+        .await
+        .expect("the sidecar starts from the venv");
     for (catalog, c, raw, rust, kept) in rust_kept {
         let theirs = through_the_sidecar(&mut sidecar, catalog, c, raw).await;
-        assert_eq!((&theirs.status, &theirs.rows, &theirs.raw), (&rust.status, &rust.rows, &rust.raw), "{} `{}`", catalog.os, c.cmd);
+        assert_eq!(
+            (&theirs.status, &theirs.rows, &theirs.raw),
+            (&rust.status, &rust.rows, &rust.raw),
+            "{} `{}`",
+            catalog.os,
+            c.cmd
+        );
         assert_eq!(corelens_collect::scrub::scrub(&theirs.raw), kept);
     }
     sidecar.quit().await;

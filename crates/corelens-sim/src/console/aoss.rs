@@ -22,7 +22,13 @@ pub(super) enum Waiting {
 impl Console {
     /// The banner, then the notice held until a key is pressed.
     pub(super) fn aoss_greeting(&mut self) -> Vec<u8> {
-        let banner = self.device.spec.banner.as_deref().map(crlf).unwrap_or_default();
+        let banner = self
+            .device
+            .spec
+            .banner
+            .as_deref()
+            .map(crlf)
+            .unwrap_or_default();
         self.quirk = Some(Quirk::Aoss(Waiting::AnyKey));
         format!("\r\n{banner}{}", aoss::ANY_KEY).into_bytes()
     }
@@ -70,7 +76,11 @@ impl Console {
             }
             (Mode::Exec | Mode::Privileged, "logout") | (Mode::Exec, "exit") => {
                 let unsaved = !self.configured.is_empty();
-                self.quirk = Some(Quirk::Aoss(if unsaved { Waiting::Save } else { Waiting::LogOut }));
+                self.quirk = Some(Quirk::Aoss(if unsaved {
+                    Waiting::Save
+                } else {
+                    Waiting::LogOut
+                }));
                 Some(if unsaved { aoss::SAVE } else { aoss::LOG_OUT }.to_string())
             }
             _ => None,

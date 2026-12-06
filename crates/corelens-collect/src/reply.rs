@@ -18,7 +18,9 @@ use corelens_catalog::{plan, Catalog, Command, Gate, Step};
 use serde_json::Value;
 
 use crate::capabilities::{apply_probe, initial_facts};
-use crate::run::{settle_with, vrfs_found, CommandOutcome, DeviceRun, ProbeResult, RunOptions, StepResult};
+use crate::run::{
+    settle_with, vrfs_found, CommandOutcome, DeviceRun, ProbeResult, RunOptions, StepResult,
+};
 use crate::tables::{rows_for_step, rows_of, Normalised};
 
 /// What one reply became.
@@ -59,7 +61,10 @@ pub fn step_of(c: &Command) -> Step {
 
 /// Whether `parser` turns a reply into rows at all.
 fn reads_rows(parser: &str) -> bool {
-    parser.starts_with("textfsm:") || parser.starts_with("reader:") || parser == "json" || parser == "xml"
+    parser.starts_with("textfsm:")
+        || parser.starts_with("reader:")
+        || parser == "json"
+        || parser == "xml"
 }
 
 /// Whether the device refused the command: the reply holds one of the
@@ -108,9 +113,19 @@ fn python_space(c: char) -> bool {
 /// The reply to `step` as a collection outcome, read the way a collection
 /// whose catalog is on the Rust engine reads it. `finished_ms` is left at 0:
 /// the caller knows when the reply was read.
-pub fn outcome_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
+pub fn outcome_from_reply(
+    step: &Step,
+    raw: &str,
+    catalog: &Catalog,
+    options: &RunOptions,
+) -> CommandOutcome {
     if refused(catalog, raw) {
-        return CommandOutcome { status: "unsupported".into(), raw: raw.to_string(), error: Some("rejected by device".into()), ..Default::default() };
+        return CommandOutcome {
+            status: "unsupported".into(),
+            raw: raw.to_string(),
+            error: Some("rejected by device".into()),
+            ..Default::default()
+        };
     }
     read_reply(step, raw, catalog, options)
 }
@@ -120,12 +135,21 @@ pub fn outcome_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &R
 /// capture is what a command printed, and a configuration or a description
 /// may hold the catalog's words for a refusal. Otherwise as
 /// [`outcome_from_reply`].
-pub fn outcome_from_capture(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
+pub fn outcome_from_capture(
+    step: &Step,
+    raw: &str,
+    catalog: &Catalog,
+    options: &RunOptions,
+) -> CommandOutcome {
     read_reply(step, raw, catalog, options)
 }
 
 fn read_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
-    let mut outcome = CommandOutcome { status: "ok".into(), raw: raw.to_string(), ..Default::default() };
+    let mut outcome = CommandOutcome {
+        status: "ok".into(),
+        raw: raw.to_string(),
+        ..Default::default()
+    };
     if step.parser.starts_with("textfsm:") && options.engine.is_none() {
         outcome.status = "parse_error".into();
         outcome.error = Some("no template engine to read this reply with".into());
@@ -143,18 +167,37 @@ fn read_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -
             return outcome;
         }
     }
-    let also: Vec<String> = catalog.commands.iter().chain(&catalog.live_path).find(|c| c.id == step.id).map(|c| c.also.clone()).unwrap_or_default();
+    let also: Vec<String> = catalog
+        .commands
+        .iter()
+        .chain(&catalog.live_path)
+        .find(|c| c.id == step.id)
+        .map(|c| c.also.clone())
+        .unwrap_or_default();
     settle_with(&mut outcome, step, true, &also, options);
     outcome
 }
 
 /// One reply to one step, as the table rows a collection would store
 /// from it.
-pub fn rows_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> ReplyRows {
+pub fn rows_from_reply(
+    step: &Step,
+    raw: &str,
+    catalog: &Catalog,
+    options: &RunOptions,
+) -> ReplyRows {
     let outcome = outcome_from_reply(step, raw, catalog, options);
-    let rows = if outcome.status == "ok" { rows_for_step(step, &rows_of(&step.parser, &outcome)) } else { Vec::new() };
+    let rows = if outcome.status == "ok" {
+        rows_for_step(step, &rows_of(&step.parser, &outcome))
+    } else {
+        Vec::new()
+    };
     let as_text = !reads_rows(&step.parser) || step.feeds.is_empty();
-    ReplyRows { outcome, rows, as_text }
+    ReplyRows {
+        outcome,
+        rows,
+        as_text,
+    }
 }
 
 /// One device's collection made from replies already in hand, as
@@ -165,9 +208,26 @@ pub fn rows_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunO
 /// `reply_to` gives the reply to a command as it would be sent, or `None`
 /// for one the device would not answer, which is left out of the run as a
 /// refused command is. Every reply is stamped `ran_at` (ms since the epoch).
-pub fn device_run_from_replies(catalog: &Catalog, host: &str, prompt: &str, reply_to: impl Fn(&str) -> Option<String>, options: &RunOptions, ran_at: u64) -> DeviceRun {
-    let answered = |raw: String| CommandOutcome { status: "ok".into(), raw, finished_ms: ran_at, ..Default::default() };
-    let mut run = DeviceRun { host: host.to_string(), os: Some(catalog.os.clone()), prompt: prompt.to_string(), ..Default::default() };
+pub fn device_run_from_replies(
+    catalog: &Catalog,
+    host: &str,
+    prompt: &str,
+    reply_to: impl Fn(&str) -> Option<String>,
+    options: &RunOptions,
+    ran_at: u64,
+) -> DeviceRun {
+    let answered = |raw: String| CommandOutcome {
+        status: "ok".into(),
+        raw,
+        finished_ms: ran_at,
+        ..Default::default()
+    };
+    let mut run = DeviceRun {
+        host: host.to_string(),
+        os: Some(catalog.os.clone()),
+        prompt: prompt.to_string(),
+        ..Default::default()
+    };
     if let Some(fp) = &catalog.fingerprint {
         run.version_text = reply_to(&fp.probe).unwrap_or_default();
     }
@@ -179,14 +239,30 @@ pub fn device_run_from_replies(catalog: &Catalog, host: &str, prompt: &str, repl
                 continue;
             }
         }
-        let Some(raw) = reply_to(&probe.cmd) else { continue };
+        let Some(raw) = reply_to(&probe.cmd) else {
+            continue;
+        };
         if refused(catalog, &raw) {
-            let outcome = CommandOutcome { status: "unsupported".into(), error: Some("rejected by device".into()), ..answered(raw) };
-            run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome, flags_set: Vec::new() });
+            let outcome = CommandOutcome {
+                status: "unsupported".into(),
+                error: Some("rejected by device".into()),
+                ..answered(raw)
+            };
+            run.probes.push(ProbeResult {
+                id: probe.id.clone(),
+                cmd: probe.cmd.clone(),
+                outcome,
+                flags_set: Vec::new(),
+            });
             continue;
         }
         let flags_set = apply_probe(catalog, &probe.id, &raw, &mut facts);
-        run.probes.push(ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome: answered(raw), flags_set });
+        run.probes.push(ProbeResult {
+            id: probe.id.clone(),
+            cmd: probe.cmd.clone(),
+            outcome: answered(raw),
+            flags_set,
+        });
     }
     let mut ran: BTreeSet<(String, String)> = BTreeSet::new();
     for pass in 0..2 {
@@ -225,7 +301,10 @@ mod tests {
 
     #[test]
     fn a_reply_of_only_separator_controls_is_empty_as_the_sidecar_strips_it() {
-        assert_eq!(carried("json", "\u{1c}\u{1d}\u{1e}\u{1f}\n"), Ok(Vec::new()));
+        assert_eq!(
+            carried("json", "\u{1c}\u{1d}\u{1e}\u{1f}\n"),
+            Ok(Vec::new())
+        );
         assert_eq!(carried("json", "\u{a0}\u{3000}"), Ok(Vec::new()));
         // Stripped only to decide that nothing came back: JSON itself
         // allows none of them around a value.
@@ -235,8 +314,14 @@ mod tests {
     #[test]
     fn an_integer_minus_zero_is_the_integer_zero_the_sidecar_reads() {
         assert_eq!(carried("json", "-0"), Ok(vec![json!({"json": 0})]));
-        assert_eq!(carried("json", "[-0, -0.0, -0e1]"), Ok(vec![json!({"json": [0, -0.0, -0.0]})]));
-        assert_eq!(carried("json", "[{\"a\": -0, \"b\": \"-0\", \"c\": 1e-0}]"), Ok(vec![json!({"a": 0, "b": "-0", "c": 1.0})]));
+        assert_eq!(
+            carried("json", "[-0, -0.0, -0e1]"),
+            Ok(vec![json!({"json": [0, -0.0, -0.0]})])
+        );
+        assert_eq!(
+            carried("json", "[{\"a\": -0, \"b\": \"-0\", \"c\": 1e-0}]"),
+            Ok(vec![json!({"a": 0, "b": "-0", "c": 1.0})])
+        );
         // Never a broken reply made valid.
         assert!(carried("json", "[1-0]").is_err());
         assert!(carried("json", "[-01]").is_err());
@@ -250,7 +335,14 @@ mod tests {
     fn json_nested_past_the_limit_is_a_parse_error_as_the_sidecar_makes_it() {
         assert!(carried("json", &nested(100)).is_ok());
         assert!(carried("json", &format!("[{{\"a\": {}}}]", nested(98))).is_ok());
-        for raw in [nested(101), format!("[{{\"a\": {}}}]", nested(99)), format!("{{\"a\": {}}}", nested(100)), nested(127), nested(128), nested(5000)] {
+        for raw in [
+            nested(101),
+            format!("[{{\"a\": {}}}]", nested(99)),
+            format!("{{\"a\": {}}}", nested(100)),
+            nested(127),
+            nested(128),
+            nested(5000),
+        ] {
             let e = carried("json", &raw).unwrap_err();
             assert!(e.starts_with("json: "), "{e}");
         }
@@ -258,12 +350,29 @@ mod tests {
 
     #[test]
     fn json_python_would_read_but_cannot_be_carried_is_a_parse_error() {
-        for raw in ["NaN", "Infinity", "-Infinity", "[{\"a\":1},{\"b\":Infinity}]", "{\"x\": 1e400}", "-1e400", "[1.8e308]", "{\"s\": \"\\ud800\"}", "{\"\\udc00\": 1}", "[\"a\\ud83d\"]"] {
+        for raw in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "[{\"a\":1},{\"b\":Infinity}]",
+            "{\"x\": 1e400}",
+            "-1e400",
+            "[1.8e308]",
+            "{\"s\": \"\\ud800\"}",
+            "{\"\\udc00\": 1}",
+            "[\"a\\ud83d\"]",
+        ] {
             let e = carried("json", raw).unwrap_err();
             assert!(e.starts_with("json: "), "{raw}: {e}");
         }
         assert!(carried("json", &"1".repeat(400)).is_err());
-        assert_eq!(carried("json", "[1.7976931348623157e308, 5e-324, 1e-400]"), Ok(vec![json!({"json": [1.7976931348623157e308, 5e-324, 0.0]})]));
-        assert_eq!(carried("json", "{\"k\": \"\\ud83d\\ude00\"}"), Ok(vec![json!({"json": {"k": "\u{1F600}"}})]));
+        assert_eq!(
+            carried("json", "[1.7976931348623157e308, 5e-324, 1e-400]"),
+            Ok(vec![json!({"json": [1.7976931348623157e308, 5e-324, 0.0]})])
+        );
+        assert_eq!(
+            carried("json", "{\"k\": \"\\ud83d\\ude00\"}"),
+            Ok(vec![json!({"json": {"k": "\u{1F600}"}})])
+        );
     }
 }

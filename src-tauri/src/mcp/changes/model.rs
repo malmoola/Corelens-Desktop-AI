@@ -256,7 +256,10 @@ impl Change {
 pub enum Decision {
     /// The `seq`s approved, the rest denied; `typed`, those approved with
     /// the device's name typed.
-    Approve { seqs: Vec<u32>, typed: Vec<u32> },
+    Approve {
+        seqs: Vec<u32>,
+        typed: Vec<u32>,
+    },
     Deny(String),
     /// Closed by Corelens, not by the engineer: what it was about was
     /// settled another way (the other of a rollback and a keep went

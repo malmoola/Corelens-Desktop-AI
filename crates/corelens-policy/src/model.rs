@@ -99,11 +99,28 @@ const HASH: &str = "_h";
 
 impl Cite {
     pub fn of(device: &str, table: &str, r: &Row) -> Cite {
-        let columns: serde_json::Map<String, Value> = r.columns.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
-        let extra: serde_json::Map<String, Value> = r.extra.iter().filter(|(k, _)| k.as_str() != SEQ && k.as_str() != HASH).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let columns: serde_json::Map<String, Value> = r
+            .columns
+            .iter()
+            .filter(|(k, _)| !k.starts_with('_'))
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        let extra: serde_json::Map<String, Value> = r
+            .extra
+            .iter()
+            .filter(|(k, _)| k.as_str() != SEQ && k.as_str() != HASH)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut text = String::new();
-        canonical(&serde_json::json!({ "columns": columns, "extra": extra }), &mut text);
-        let h12 = Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
+        canonical(
+            &serde_json::json!({ "columns": columns, "extra": extra }),
+            &mut text,
+        );
+        let h12 = Sha256::digest(text.as_bytes())
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
         Cite {
             device: device.to_string(),
             table: table.to_string(),
@@ -117,7 +134,13 @@ impl Cite {
 
     /// The row's evidence handle in run `run`: `ev:<run>/<device>/<seq>/<table>/<h12>`.
     pub fn handle(&self, run: &str) -> String {
-        format!("ev:{run}/{}/{}/{}/{}", self.device, self.seq.unwrap_or(0), self.table, self.h12)
+        format!(
+            "ev:{run}/{}/{}/{}/{}",
+            self.device,
+            self.seq.unwrap_or(0),
+            self.table,
+            self.h12
+        )
     }
 }
 
@@ -126,7 +149,11 @@ impl Cite {
 fn canonical(v: &Value, out: &mut String) {
     match v {
         Value::Object(m) => {
-            let mut keys: Vec<&String> = m.iter().filter(|(_, v)| !v.is_null()).map(|(k, _)| k).collect();
+            let mut keys: Vec<&String> = m
+                .iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, _)| k)
+                .collect();
             keys.sort();
             out.push('{');
             for (i, k) in keys.iter().enumerate() {
@@ -159,12 +186,22 @@ fn canonical(v: &Value, out: &mut String) {
 pub enum Addr {
     Any,
     /// A prefix, a host being a /32 or /128: `192.0.2.0/24`.
-    Net { net: String },
-    Range { from: String, to: String },
-    Fqdn { name: String },
+    Net {
+        net: String,
+    },
+    Range {
+        from: String,
+        to: String,
+    },
+    Fqdn {
+        name: String,
+    },
     /// Something an address list holds that is no address: a MAC, a
     /// FortiGuard internet-service entry.
-    Other { item: String, why: String },
+    Other {
+        item: String,
+        why: String,
+    },
 }
 
 /// One service a rule matches.
@@ -173,8 +210,14 @@ pub enum Addr {
 pub enum Svc {
     Any,
     /// A protocol by number, and for TCP and UDP the destination ports.
-    Proto { proto: u8, ports: Option<(u16, u16)> },
-    Other { item: String, why: String },
+    Proto {
+        proto: u8,
+        ports: Option<(u16, u16)>,
+    },
+    Other {
+        item: String,
+        why: String,
+    },
 }
 
 /// An address as a rule writes it, and what it resolves to.
@@ -241,7 +284,9 @@ pub enum RuleNat {
     /// The source leaves as the egress interface's address.
     Interface,
     /// The source leaves as an address of the named pool.
-    Pool { pool: String },
+    Pool {
+        pool: String,
+    },
 }
 
 /// What a vendor does that has no single rule, or a rule's feature that
@@ -268,7 +313,10 @@ pub enum Concept {
     Outbound { list: String, interface: String },
     /// ASA security levels: where no list is bound inbound, traffic goes to
     /// lower levels and not to higher ones.
-    SecurityLevels { levels: Vec<(String, u8)>, unfiltered: Vec<String> },
+    SecurityLevels {
+        levels: Vec<(String, u8)>,
+        unfiltered: Vec<String>,
+    },
     /// ASA interfaces at one level, between which traffic is denied unless
     /// `same-security-traffic permit` is set, which the tables do not show.
     SameSecurity { level: u8, interfaces: Vec<String> },
@@ -349,7 +397,13 @@ impl Rule {
     /// Every name the rule uses that the tables do not define.
     pub fn unresolved(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for u in self.src.iter().chain(&self.dst).flat_map(|a| &a.unresolved).chain(self.services.iter().flat_map(|s| &s.unresolved)) {
+        for u in self
+            .src
+            .iter()
+            .chain(&self.dst)
+            .flat_map(|a| &a.unresolved)
+            .chain(self.services.iter().flat_map(|s| &s.unresolved))
+        {
             if !out.contains(u) {
                 out.push(u.clone());
             }
@@ -513,18 +567,34 @@ pub struct PolicySet {
 }
 
 /// The objects as a list: each carries its own name and kind.
-fn objects_as_list<S: serde::Serializer>(objects: &BTreeMap<(ObjectKind, String), Object>, s: S) -> Result<S::Ok, S::Error> {
+fn objects_as_list<S: serde::Serializer>(
+    objects: &BTreeMap<(ObjectKind, String), Object>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
     s.collect_seq(objects.values())
 }
 
 /// Every device of a run that holds a firewall policy, or is a firewall
 /// platform, read into a policy set.
 pub fn read_run(devices: &[DeviceIn]) -> Vec<PolicySet> {
-    devices.iter().filter(|d| !d.rows("fw_policy").is_empty() || Vendor::of(d.os.as_deref()) != Vendor::Other).map(PolicySet::read).collect()
+    devices
+        .iter()
+        .filter(|d| !d.rows("fw_policy").is_empty() || Vendor::of(d.os.as_deref()) != Vendor::Other)
+        .map(PolicySet::read)
+        .collect()
 }
 
 fn col(r: &Row, c: &str) -> Option<String> {
-    r.get(c).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).or_else(|| r.extra.get(c).and_then(Value::as_str).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+    r.get(c)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            r.extra
+                .get(c)
+                .and_then(Value::as_str)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
 }
 
 fn extra_word(r: &Row, k: &str) -> Option<String> {
@@ -545,7 +615,13 @@ fn push_unique(v: &mut Vec<String>, s: String) {
 fn enabled(v: Option<&str>) -> bool {
     match v.map(|s| s.trim().to_ascii_lowercase()) {
         None => true,
-        Some(s) => !(s.starts_with("disable") || s == "no" || s == "false" || s == "inactive" || s == "off"),
+        Some(s) => {
+            !(s.starts_with("disable")
+                || s == "no"
+                || s == "false"
+                || s == "inactive"
+                || s == "off")
+        }
     }
 }
 
@@ -554,14 +630,41 @@ impl PolicySet {
     pub fn read(d: &DeviceIn) -> PolicySet {
         let vendor = Vendor::of(d.os.as_deref());
         let b = Box_::of_device(d);
-        let name = d.rows("device").iter().find_map(|r| col(r, "hostname").filter(|h| !h.eq_ignore_ascii_case("chassis"))).unwrap_or_else(|| d.prompt.trim_end_matches(['#', '>', '$', ' ']).to_string());
-        let name = if name.is_empty() { d.device_id.clone() } else { name };
-        let mut set = PolicySet { device: d.device_id.clone(), name, vendor, os: d.os.clone(), rules: Vec::new(), nat: Vec::new(), objects: BTreeMap::new(), zones: Vec::new(), bindings: Vec::new(), implicit: Vec::new(), skipped: Vec::new() };
+        let name = d
+            .rows("device")
+            .iter()
+            .find_map(|r| col(r, "hostname").filter(|h| !h.eq_ignore_ascii_case("chassis")))
+            .unwrap_or_else(|| d.prompt.trim_end_matches(['#', '>', '$', ' ']).to_string());
+        let name = if name.is_empty() {
+            d.device_id.clone()
+        } else {
+            name
+        };
+        let mut set = PolicySet {
+            device: d.device_id.clone(),
+            name,
+            vendor,
+            os: d.os.clone(),
+            rules: Vec::new(),
+            nat: Vec::new(),
+            objects: BTreeMap::new(),
+            zones: Vec::new(),
+            bindings: Vec::new(),
+            implicit: Vec::new(),
+            skipped: Vec::new(),
+        };
         set.read_objects(d, &b);
         set.read_zones(d);
         for r in d.rows("fw_binding") {
-            let (Some(list), Some(direction)) = (col(r, "policy"), col(r, "direction")) else { continue };
-            set.bindings.push(Binding { list, interface: col(r, "interface"), direction: direction.to_ascii_lowercase(), cite: Cite::of(&d.device_id, "fw_binding", r) });
+            let (Some(list), Some(direction)) = (col(r, "policy"), col(r, "direction")) else {
+                continue;
+            };
+            set.bindings.push(Binding {
+                list,
+                interface: col(r, "interface"),
+                direction: direction.to_ascii_lowercase(),
+                cite: Cite::of(&d.device_id, "fw_binding", r),
+            });
         }
         set.read_nat(d, &b);
         set.read_rules(d, &b);
@@ -574,7 +677,16 @@ impl PolicySet {
             let Some(name) = col(r, "name") else { continue };
             let class = object_class(r);
             let kind = ObjectKind::of(class);
-            let o = self.objects.entry((kind, name.clone())).or_insert_with(|| Object { name: name.clone(), kind, members: b.object(class, &name).cloned().unwrap_or_default(), fqdn: None, cites: Vec::new() });
+            let o = self
+                .objects
+                .entry((kind, name.clone()))
+                .or_insert_with(|| Object {
+                    name: name.clone(),
+                    kind,
+                    members: b.object(class, &name).cloned().unwrap_or_default(),
+                    fqdn: None,
+                    cites: Vec::new(),
+                });
             if let Some(f) = col(r, "fqdn") {
                 o.fqdn = Some(f);
             }
@@ -586,9 +698,18 @@ impl PolicySet {
         for r in d.rows("fw_zone") {
             let Some(name) = col(r, "name") else { continue };
             // An ASA lists the nameif beside its interface.
-            let interfaces: Vec<String> = r.list("interfaces").into_iter().filter(|i| !i.eq_ignore_ascii_case(&name)).collect();
+            let interfaces: Vec<String> = r
+                .list("interfaces")
+                .into_iter()
+                .filter(|i| !i.eq_ignore_ascii_case(&name))
+                .collect();
             let security = extra_word(r, "security").and_then(|v| v.parse::<u8>().ok());
-            self.zones.push(Zone { name, interfaces, security, cite: Cite::of(&d.device_id, "fw_zone", r) });
+            self.zones.push(Zone {
+                name,
+                interfaces,
+                security,
+                cite: Cite::of(&d.device_id, "fw_zone", r),
+            });
         }
     }
 
@@ -599,7 +720,11 @@ impl PolicySet {
 
     /// The interfaces a zone (or an interface named as one) holds.
     pub fn interfaces_of(&self, zone: &str) -> Vec<String> {
-        match self.zones.iter().find(|z| z.name == zone || key(&z.name) == key(zone)) {
+        match self
+            .zones
+            .iter()
+            .find(|z| z.name == zone || key(&z.name) == key(zone))
+        {
             Some(z) if !z.interfaces.is_empty() => z.interfaces.clone(),
             _ => vec![zone.to_string()],
         }
@@ -617,7 +742,10 @@ impl PolicySet {
     }
 
     fn read_rules(&mut self, d: &DeviceIn, b: &Box_) {
-        let fmc = d.rows("fw_policy").iter().any(|r| r.command.starts_with("fmc_"));
+        let fmc = d
+            .rows("fw_policy")
+            .iter()
+            .any(|r| r.command.starts_with("fmc_"));
         for r in d.rows("fw_policy") {
             let cite = Cite::of(&d.device_id, "fw_policy", r);
             if fmc && !r.command.starts_with("fmc_") {
@@ -631,24 +759,47 @@ impl PolicySet {
                 let (from, to) = self.asa_sides(list.as_deref().unwrap_or(""), &mut concepts);
                 (list, from, to)
             } else {
-                (None, self.side(items(r, "src_zones")), self.side(items(r, "dst_zones")))
+                (
+                    None,
+                    self.side(items(r, "src_zones")),
+                    self.side(items(r, "dst_zones")),
+                )
             };
             let name = if list.is_some() { None } else { col(r, "name") };
-            let src_items = internet_service(r, "internet_service_src").unwrap_or_else(|| items(r, "src_addr"));
-            let dst_items = internet_service(r, "internet_service").unwrap_or_else(|| items(r, "dst_addr"));
+            let src_items =
+                internet_service(r, "internet_service_src").unwrap_or_else(|| items(r, "src_addr"));
+            let dst_items =
+                internet_service(r, "internet_service").unwrap_or_else(|| items(r, "dst_addr"));
             let src = src_items.iter().map(|i| self.addr_ref(i, b)).collect();
-            let dst: Vec<AddrRef> = dst_items.iter().map(|i| self.vip_ref(i).unwrap_or_else(|| self.addr_ref(i, b))).collect();
-            let services = items(r, "services").iter().map(|i| self.svc_ref(i, b)).collect();
-            let applications: Vec<String> = col(r, "applications").map(|a| a.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && x != "any").collect()).unwrap_or_default();
+            let dst: Vec<AddrRef> = dst_items
+                .iter()
+                .map(|i| self.vip_ref(i).unwrap_or_else(|| self.addr_ref(i, b)))
+                .collect();
+            let services = items(r, "services")
+                .iter()
+                .map(|i| self.svc_ref(i, b))
+                .collect();
+            let applications: Vec<String> = col(r, "applications")
+                .map(|a| {
+                    a.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty() && x != "any")
+                        .collect()
+                })
+                .unwrap_or_default();
             if !applications.is_empty() {
-                concepts.push(Concept::AppId { applications: applications.clone() });
+                concepts.push(Concept::AppId {
+                    applications: applications.clone(),
+                });
             }
             if fmc {
                 concepts.push(Concept::FtdFromFmc);
             }
             for a in &dst {
                 if self.vip(&a.written).is_some() {
-                    concepts.push(Concept::VipBound { vip: a.written.clone() });
+                    concepts.push(Concept::VipBound {
+                        vip: a.written.clone(),
+                    });
                 }
             }
             let nat = match col(r, "nat").map(|v| enabled(Some(&v)) && !v.trim().is_empty()) {
@@ -685,15 +836,22 @@ impl PolicySet {
     fn asa_sides(&self, list: &str, concepts: &mut Vec<Concept>) -> (Side, Side) {
         let bound: Vec<&Binding> = self.bindings.iter().filter(|x| x.list == list).collect();
         if bound.is_empty() {
-            concepts.push(Concept::NotApplied { list: list.to_string() });
+            concepts.push(Concept::NotApplied {
+                list: list.to_string(),
+            });
             return (Side::default(), Side::default());
         }
         let mut inbound = Vec::new();
         for x in &bound {
             match (x.direction.as_str(), &x.interface) {
                 ("in", Some(i)) => push_unique(&mut inbound, i.clone()),
-                ("out", Some(i)) => concepts.push(Concept::Outbound { list: list.to_string(), interface: i.clone() }),
-                ("global", _) => concepts.push(Concept::GlobalPolicy { list: list.to_string() }),
+                ("out", Some(i)) => concepts.push(Concept::Outbound {
+                    list: list.to_string(),
+                    interface: i.clone(),
+                }),
+                ("global", _) => concepts.push(Concept::GlobalPolicy {
+                    list: list.to_string(),
+                }),
                 _ => {}
             }
         }
@@ -713,7 +871,12 @@ impl PolicySet {
             };
             let lower = v.to_ascii_lowercase();
             let neutral = match (self.vendor, k.as_str()) {
-                (_, SEQ) | (_, HASH) | (_, "q_origin_key") | (_, "uuid") | (_, "policyid") | (_, "name") => true,
+                (_, SEQ)
+                | (_, HASH)
+                | (_, "q_origin_key")
+                | (_, "uuid")
+                | (_, "policyid")
+                | (_, "name") => true,
                 (Vendor::Asa, "text") => {
                     if v.split_whitespace().any(|t| t == "log") {
                         log = Some("log".into());
@@ -734,10 +897,15 @@ impl PolicySet {
                 (Vendor::Panos, "terminal") => lower.is_empty() || lower == "yes",
                 (Vendor::Panos, "type") => lower.is_empty() || lower == "universal",
                 (Vendor::Panos, "icmp_unreachable") => lower.is_empty() || lower == "no",
-                _ => lower.is_empty() || matches!(lower.as_str(), "any" | "none" | "[]" | "disable"),
+                _ => {
+                    lower.is_empty() || matches!(lower.as_str(), "any" | "none" | "[]" | "disable")
+                }
             };
             if !neutral {
-                attrs.push(Attribute { key: k.clone(), value: v });
+                attrs.push(Attribute {
+                    key: k.clone(),
+                    value: v,
+                });
             }
         }
         (log, attrs)
@@ -745,7 +913,9 @@ impl PolicySet {
 
     /// The FortiOS virtual IP named `name`.
     pub fn vip(&self, name: &str) -> Option<&Nat> {
-        self.nat.iter().find(|n| n.kind == NatKind::Vip && (n.id == name || n.name.as_deref() == Some(name)))
+        self.nat
+            .iter()
+            .find(|n| n.kind == NatKind::Vip && (n.id == name || n.name.as_deref() == Some(name)))
     }
 
     /// A policy's destination that is a virtual IP: the policy allows the
@@ -754,17 +924,28 @@ impl PolicySet {
     fn vip_ref(&self, item: &str) -> Option<AddrRef> {
         let v = self.vip(item.trim())?;
         let real = v.trans_dst.as_ref()?;
-        Some(AddrRef { written: item.trim().to_string(), named: true, resolved: real.resolved.clone(), unresolved: real.unresolved.clone() })
+        Some(AddrRef {
+            written: item.trim().to_string(),
+            named: true,
+            resolved: real.resolved.clone(),
+            unresolved: real.unresolved.clone(),
+        })
     }
 
     /// An address item: literals as they are, names through the objects.
     fn addr_ref(&self, item: &str, b: &Box_) -> AddrRef {
         let item = item.trim();
-        let named = b.object(ObjectClass::Address, item).is_some() || (literal_addr(item).is_none() && !item.starts_with("isdb:") && !item.starts_with("mac:"));
+        let named = b.object(ObjectClass::Address, item).is_some()
+            || (literal_addr(item).is_none()
+                && !item.starts_with("isdb:")
+                && !item.starts_with("mac:"));
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
         self.walk(item, ObjectClass::Address, b, 0, &mut |leaf, defined| {
-            if let Some(f) = self.object(ObjectKind::Address, leaf).and_then(|o| o.fqdn.clone()) {
+            if let Some(f) = self
+                .object(ObjectKind::Address, leaf)
+                .and_then(|o| o.fqdn.clone())
+            {
                 resolved.push(Addr::Fqdn { name: f });
                 return;
             }
@@ -779,18 +960,32 @@ impl PolicySet {
                         resolved.push(a)
                     }
                 }
-                None if leaf.starts_with("isdb:") => resolved.push(Addr::Other { item: leaf.to_string(), why: "a FortiGuard internet-service entry, whose addresses FortiGuard keeps".into() }),
-                None if leaf.starts_with("mac:") => resolved.push(Addr::Other { item: leaf.to_string(), why: "a MAC address".into() }),
+                None if leaf.starts_with("isdb:") => resolved.push(Addr::Other {
+                    item: leaf.to_string(),
+                    why: "a FortiGuard internet-service entry, whose addresses FortiGuard keeps"
+                        .into(),
+                }),
+                None if leaf.starts_with("mac:") => resolved.push(Addr::Other {
+                    item: leaf.to_string(),
+                    why: "a MAC address".into(),
+                }),
                 None => push_unique(&mut unresolved, leaf.to_string()),
             }
         });
-        AddrRef { written: item.to_string(), named, resolved, unresolved }
+        AddrRef {
+            written: item.to_string(),
+            named,
+            resolved,
+            unresolved,
+        }
     }
 
     fn svc_ref(&self, item: &str, b: &Box_) -> SvcRef {
         let item = item.trim();
         let kind = self.vendor.kind();
-        let named = b.object(ObjectClass::Service, item).is_some() || firewall::predefined(kind, item).is_some() || (literal_svc(item).is_none() && !firewall::is_any(item));
+        let named = b.object(ObjectClass::Service, item).is_some()
+            || firewall::predefined(kind, item).is_some()
+            || (literal_svc(item).is_none() && !firewall::is_any(item));
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
         self.walk(item, ObjectClass::Service, b, 0, &mut |leaf, defined| {
@@ -798,7 +993,10 @@ impl PolicySet {
                 push_unique(&mut unresolved, leaf.to_string());
                 return;
             }
-            if firewall::is_any(leaf) || leaf.eq_ignore_ascii_case("ip") || leaf.eq_ignore_ascii_case("all") {
+            if firewall::is_any(leaf)
+                || leaf.eq_ignore_ascii_case("ip")
+                || leaf.eq_ignore_ascii_case("all")
+            {
                 resolved.push(Svc::Any);
                 return;
             }
@@ -821,29 +1019,57 @@ impl PolicySet {
                 None => push_unique(&mut unresolved, leaf.to_string()),
             }
         });
-        SvcRef { written: item.to_string(), named, resolved, unresolved }
+        SvcRef {
+            written: item.to_string(),
+            named,
+            resolved,
+            unresolved,
+        }
     }
 
     /// Each leaf an item stands for, through the objects: `defined` is
     /// true for an object the tables define with nothing in it.
-    fn walk(&self, item: &str, class: ObjectClass, b: &Box_, depth: usize, f: &mut dyn FnMut(&str, bool)) {
+    fn walk(
+        &self,
+        item: &str,
+        class: ObjectClass,
+        b: &Box_,
+        depth: usize,
+        f: &mut dyn FnMut(&str, bool),
+    ) {
         match b.object(class, item) {
             Some(members) if depth < 8 && !members.is_empty() => {
                 for m in members {
                     self.walk(m.trim(), class, b, depth + 1, f);
                 }
             }
-            Some(_) => f(item, self.object(ObjectKind::of(class), item).map(|o| o.fqdn.is_none()).unwrap_or(true)),
+            Some(_) => f(
+                item,
+                self.object(ObjectKind::of(class), item)
+                    .map(|o| o.fqdn.is_none())
+                    .unwrap_or(true),
+            ),
             None => f(item, false),
         }
     }
 
     fn read_nat(&mut self, d: &DeviceIn, b: &Box_) {
-        let rows: Vec<&Row> = d.rows("nat_rule").iter().filter(|r| extra_word(r, "inactive").is_none()).collect();
+        let rows: Vec<&Row> = d
+            .rows("nat_rule")
+            .iter()
+            .filter(|r| extra_word(r, "inactive").is_none())
+            .collect();
         if self.vendor == Vendor::Asa {
             // `show nat` names the objects, `show nat detail` adds what
             // they are; one rule, both rows cited.
-            let key_of = |r: &Row| (extra_word(r, "nat_section_number"), col(r, "seq"), col(r, "in_zone_if"), col(r, "out_zone_if"));
+            let key_of = |r: &Row| {
+                (
+                    extra_word(r, "nat_section_number"),
+                    col(r, "seq"),
+                    col(r, "in_zone_if"),
+                    col(r, "out_zone_if"),
+                )
+            };
             let mut order: Vec<AsaNatKey> = Vec::new();
             let mut by: BTreeMap<_, Vec<&Row>> = BTreeMap::new();
             for r in &rows {
@@ -855,7 +1081,12 @@ impl PolicySet {
             }
             for k in order {
                 let group = &by[&k];
-                let named = group.iter().find(|r| r.command == "show_nat").or_else(|| group.first()).copied().expect("a group has a row");
+                let named = group
+                    .iter()
+                    .find(|r| r.command == "show_nat")
+                    .or_else(|| group.first())
+                    .copied()
+                    .expect("a group has a row");
                 let detail = group.iter().find(|r| r.command != named.command).copied();
                 let word = |c: &str, real: &str| -> Option<String> {
                     // A detail row keeps the names it resolved in extra.
@@ -873,7 +1104,9 @@ impl PolicySet {
                 let ty = col(named, "type").unwrap_or_default().to_ascii_lowercase();
                 let mut concepts = Vec::new();
                 let kind = if orig_dst.is_some() {
-                    concepts.push(Concept::TwiceNat { identity: orig_src == trans_src && orig_dst == trans_dst });
+                    concepts.push(Concept::TwiceNat {
+                        identity: orig_src == trans_src && orig_dst == trans_dst,
+                    });
                     NatKind::Twice
                 } else if trans_src.as_deref() == Some("interface") {
                     NatKind::Interface
@@ -888,7 +1121,9 @@ impl PolicySet {
                 if let Some(x) = detail {
                     cites.push(Cite::of(&d.device_id, "nat_rule", x));
                 }
-                let addr = |v: Option<String>| v.filter(|v| v != "interface").map(|v| self.addr_ref(&v, b));
+                let addr = |v: Option<String>| {
+                    v.filter(|v| v != "interface").map(|v| self.addr_ref(&v, b))
+                };
                 self.nat.push(Nat {
                     id: k.1.clone().unwrap_or_default(),
                     name: None,
@@ -909,8 +1144,15 @@ impl PolicySet {
         }
         for r in rows {
             let ty = col(r, "type").unwrap_or_default().to_ascii_lowercase();
-            let translate = extra_word(r, "translate_to").unwrap_or_default().to_ascii_lowercase();
-            let (orig_src, orig_dst, trans_src, trans_dst) = (col(r, "orig_src"), col(r, "orig_dst"), col(r, "trans_src"), col(r, "trans_dst"));
+            let translate = extra_word(r, "translate_to")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let (orig_src, orig_dst, trans_src, trans_dst) = (
+                col(r, "orig_src"),
+                col(r, "orig_dst"),
+                col(r, "trans_src"),
+                col(r, "trans_dst"),
+            );
             let kind = if ty.starts_with("vip") {
                 NatKind::Vip
             } else if r.command.contains("ippool") {
@@ -921,7 +1163,11 @@ impl PolicySet {
                 NatKind::Destination
             } else if translate.contains("static-ip") {
                 NatKind::Static
-            } else if trans_src.as_deref().map(|t| b.ifaces.contains(&key(t))).unwrap_or(false) {
+            } else if trans_src
+                .as_deref()
+                .map(|t| b.ifaces.contains(&key(t)))
+                .unwrap_or(false)
+            {
                 NatKind::Interface
             } else if trans_src.is_some() {
                 NatKind::Dynamic
@@ -931,7 +1177,11 @@ impl PolicySet {
             let addr = |v: Option<String>| v.map(|v| self.addr_ref(&v, b));
             // Translated to the egress interface's address: the interface's
             // name, which no address object defines.
-            let trans_src = if kind == NatKind::Interface { None } else { trans_src };
+            let trans_src = if kind == NatKind::Interface {
+                None
+            } else {
+                trans_src
+            };
             let name = extra_word(r, "name").or_else(|| col(r, "seq"));
             let (real_if, mapped_if) = match kind {
                 // A VIP's interface is where the mapped address arrives.
@@ -959,15 +1209,43 @@ impl PolicySet {
     /// What the vendor does that no rule says.
     fn read_implicit(&mut self) {
         match self.vendor {
-            Vendor::Asa if !self.rules.iter().any(|r| r.concepts.contains(&Concept::FtdFromFmc)) => {
-                let levels: Vec<(String, u8)> = self.zones.iter().filter_map(|z| z.security.map(|s| (z.name.clone(), s))).collect();
+            Vendor::Asa
+                if !self
+                    .rules
+                    .iter()
+                    .any(|r| r.concepts.contains(&Concept::FtdFromFmc)) =>
+            {
+                let levels: Vec<(String, u8)> = self
+                    .zones
+                    .iter()
+                    .filter_map(|z| z.security.map(|s| (z.name.clone(), s)))
+                    .collect();
                 if levels.is_empty() {
                     return;
                 }
-                let inbound: BTreeSet<String> = self.bindings.iter().filter(|x| x.direction == "in").filter_map(|x| x.interface.clone()).collect();
+                let inbound: BTreeSet<String> = self
+                    .bindings
+                    .iter()
+                    .filter(|x| x.direction == "in")
+                    .filter_map(|x| x.interface.clone())
+                    .collect();
                 let global = self.bindings.iter().any(|x| x.direction == "global");
-                let unfiltered: Vec<String> = if global { Vec::new() } else { levels.iter().filter(|(n, _)| !inbound.contains(n)).map(|(n, _)| n.clone()).collect() };
-                let cites: Vec<Cite> = self.zones.iter().filter(|z| z.security.is_some()).map(|z| z.cite.clone()).chain(self.bindings.iter().map(|x| x.cite.clone())).collect();
+                let unfiltered: Vec<String> = if global {
+                    Vec::new()
+                } else {
+                    levels
+                        .iter()
+                        .filter(|(n, _)| !inbound.contains(n))
+                        .map(|(n, _)| n.clone())
+                        .collect()
+                };
+                let cites: Vec<Cite> = self
+                    .zones
+                    .iter()
+                    .filter(|z| z.security.is_some())
+                    .map(|z| z.cite.clone())
+                    .chain(self.bindings.iter().map(|x| x.cite.clone()))
+                    .collect();
                 let detail = if unfiltered.is_empty() {
                     "Every interface has a list bound inbound, so the lists decide; the levels decide where a list is removed.".to_string()
                 } else {
@@ -985,25 +1263,62 @@ impl PolicySet {
                         .collect();
                     format!("{}.", pairs.join("; "))
                 };
-                self.implicit.push(Implicit { concept: Concept::SecurityLevels { levels: levels.clone(), unfiltered }, detail, cites });
+                self.implicit.push(Implicit {
+                    concept: Concept::SecurityLevels {
+                        levels: levels.clone(),
+                        unfiltered,
+                    },
+                    detail,
+                    cites,
+                });
                 let mut by_level: BTreeMap<u8, Vec<String>> = BTreeMap::new();
                 for (n, l) in &levels {
                     by_level.entry(*l).or_default().push(n.clone());
                 }
                 for (level, names) in by_level.into_iter().filter(|(_, n)| n.len() > 1) {
-                    let cites = self.zones.iter().filter(|z| names.contains(&z.name)).map(|z| z.cite.clone()).collect();
+                    let cites = self
+                        .zones
+                        .iter()
+                        .filter(|z| names.contains(&z.name))
+                        .map(|z| z.cite.clone())
+                        .collect();
                     let detail = format!("{} are at security level {level}; traffic between them is denied unless `same-security-traffic permit inter-interface` is set, and whether it is was not collected.", names.join(" and "));
-                    self.implicit.push(Implicit { concept: Concept::SameSecurity { level, interfaces: names }, detail, cites });
+                    self.implicit.push(Implicit {
+                        concept: Concept::SameSecurity {
+                            level,
+                            interfaces: names,
+                        },
+                        detail,
+                        cites,
+                    });
                 }
             }
             Vendor::Fortios => {
-                let cites = self.rules.last().map(|r| vec![r.cite.clone()]).unwrap_or_default();
-                self.implicit.push(Implicit { concept: Concept::FortiPolicyZero, detail: "What no policy allows is denied (policy 0).".into(), cites });
+                let cites = self
+                    .rules
+                    .last()
+                    .map(|r| vec![r.cite.clone()])
+                    .unwrap_or_default();
+                self.implicit.push(Implicit {
+                    concept: Concept::FortiPolicyZero,
+                    detail: "What no policy allows is denied (policy 0).".into(),
+                    cites,
+                });
             }
             Vendor::Panos => {
-                let cites = self.rules.last().map(|r| vec![r.cite.clone()]).unwrap_or_default();
+                let cites = self
+                    .rules
+                    .last()
+                    .map(|r| vec![r.cite.clone()])
+                    .unwrap_or_default();
                 self.implicit.push(Implicit { concept: Concept::PanIntrazoneAllow, detail: "Traffic within one zone that no rule matches is allowed (intrazone-default).".into(), cites: cites.clone() });
-                self.implicit.push(Implicit { concept: Concept::PanInterzoneDeny, detail: "Traffic between zones that no rule matches is denied (interzone-default).".into(), cites });
+                self.implicit.push(Implicit {
+                    concept: Concept::PanInterzoneDeny,
+                    detail:
+                        "Traffic between zones that no rule matches is denied (interzone-default)."
+                            .into(),
+                    cites,
+                });
             }
             _ => {}
         }
@@ -1012,22 +1327,30 @@ impl PolicySet {
     /// Every name a rule or NAT rule uses that the tables do not define.
     pub fn unresolved(&self) -> Vec<Unresolved> {
         let mut out: Vec<Unresolved> = Vec::new();
-        let mut note = |name: &str, who: String, cite: &Cite| match out.iter_mut().find(|u| u.name == name) {
-            Some(u) => {
-                push_unique(&mut u.rules, who);
-                if !u.cites.contains(cite) {
-                    u.cites.push(cite.clone());
+        let mut note =
+            |name: &str, who: String, cite: &Cite| match out.iter_mut().find(|u| u.name == name) {
+                Some(u) => {
+                    push_unique(&mut u.rules, who);
+                    if !u.cites.contains(cite) {
+                        u.cites.push(cite.clone());
+                    }
                 }
-            }
-            None => out.push(Unresolved { name: name.to_string(), rules: vec![who], cites: vec![cite.clone()] }),
-        };
+                None => out.push(Unresolved {
+                    name: name.to_string(),
+                    rules: vec![who],
+                    cites: vec![cite.clone()],
+                }),
+            };
         for r in &self.rules {
             for u in r.unresolved() {
                 note(&u, r.label(), &r.cite);
             }
         }
         for n in &self.nat {
-            for a in [&n.orig_src, &n.orig_dst, &n.trans_src, &n.trans_dst].into_iter().flatten() {
+            for a in [&n.orig_src, &n.orig_dst, &n.trans_src, &n.trans_dst]
+                .into_iter()
+                .flatten()
+            {
                 for u in &a.unresolved {
                     for c in &n.cites {
                         note(u, n.label(), c);
@@ -1040,7 +1363,12 @@ impl PolicySet {
 }
 
 /// An ASA NAT rule's section, number, and real and mapped interfaces.
-type AsaNatKey = (Option<String>, Option<String>, Option<String>, Option<String>);
+type AsaNatKey = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// Whether an object row defines a service or an address: by its `kind`
 /// (`service` or `service-group`, against `address` or `address-group`)
@@ -1055,7 +1383,12 @@ fn object_kind(r: &Row) -> ObjectKind {
 
 /// FortiOS internet-service entries used in place of addresses.
 fn internet_service(r: &Row, field: &str) -> Option<Vec<String>> {
-    let on = r.extra.get(field).and_then(Value::as_str).map(|v| v.trim().eq_ignore_ascii_case("enable")).unwrap_or(false);
+    let on = r
+        .extra
+        .get(field)
+        .and_then(Value::as_str)
+        .map(|v| v.trim().eq_ignore_ascii_case("enable"))
+        .unwrap_or(false);
     if !on {
         return None;
     }
@@ -1071,8 +1404,14 @@ pub fn literal_addr(item: &str) -> Option<Addr> {
     }
     let t = t.strip_prefix("host ").unwrap_or(t).trim();
     if let Some((a, z)) = t.split_once('-') {
-        if let (Ok(a), Ok(z)) = (a.trim().parse::<std::net::IpAddr>(), z.trim().parse::<std::net::IpAddr>()) {
-            return Some(Addr::Range { from: a.to_string(), to: z.to_string() });
+        if let (Ok(a), Ok(z)) = (
+            a.trim().parse::<std::net::IpAddr>(),
+            z.trim().parse::<std::net::IpAddr>(),
+        ) {
+            return Some(Addr::Range {
+                from: a.to_string(),
+                to: z.to_string(),
+            });
         }
     }
     let p = Prefix::parse(t)?;
@@ -1088,14 +1427,25 @@ pub fn literal_svc(item: &str) -> Option<Svc> {
     if firewall::is_any(t) || t.eq_ignore_ascii_case("ip") {
         return Some(Svc::Any);
     }
-    if !t.is_empty() && (t.chars().all(|c| c.is_ascii_alphabetic()) || t.chars().all(|c| c.is_ascii_digit())) {
+    if !t.is_empty()
+        && (t.chars().all(|c| c.is_ascii_alphabetic()) || t.chars().all(|c| c.is_ascii_digit()))
+    {
         if let Some(p) = firewall::proto_number(t) {
-            return Some(Svc::Proto { proto: p, ports: None });
+            return Some(Svc::Proto {
+                proto: p,
+                ports: None,
+            });
         }
     }
     match firewall::port_form(t)? {
-        (Some(p), a, z) => Some(Svc::Proto { proto: p, ports: Some((a, z)) }),
-        (None, _, _) => Some(Svc::Other { item: t.to_string(), why: "a port with no protocol".into() }),
+        (Some(p), a, z) => Some(Svc::Proto {
+            proto: p,
+            ports: Some((a, z)),
+        }),
+        (None, _, _) => Some(Svc::Other {
+            item: t.to_string(),
+            why: "a port with no protocol".into(),
+        }),
     }
 }
 
@@ -1119,32 +1469,72 @@ mod tests {
     use super::*;
 
     fn row(command: &str, cols: &[(&str, &str)], extra: Value) -> Row {
-        Row { command: command.into(), columns: cols.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), extra: extra.as_object().cloned().unwrap_or_default(), at: Some(1) }
+        Row {
+            command: command.into(),
+            columns: cols
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            extra: extra.as_object().cloned().unwrap_or_default(),
+            at: Some(1),
+        }
     }
 
     #[test]
     fn a_cite_hashes_the_row_as_the_run_s_evidence_handle_does() {
         // The run's handle hashes `{"columns":…,"extra":…}` with sorted keys,
         // leaving out what the run adds beside the fact.
-        let r = row("show_x", &[("name", "A"), ("_cmd", "show x")], serde_json::json!({"_seq": 7, "k": "v"}));
+        let r = row(
+            "show_x",
+            &[("name", "A"), ("_cmd", "show x")],
+            serde_json::json!({"_seq": 7, "k": "v"}),
+        );
         let c = Cite::of("fw-1", "fw_policy", &r);
         let text = r#"{"columns":{"name":"A"},"extra":{"k":"v"}}"#;
-        let want: String = Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
+        let want: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(c.h12, want);
         assert_eq!((c.command.as_deref(), c.seq), (Some("show x"), Some(7)));
-        assert_eq!(c.handle("run-1"), format!("ev:run-1/fw-1/7/fw_policy/{want}"));
+        assert_eq!(
+            c.handle("run-1"),
+            format!("ev:run-1/fw-1/7/fw_policy/{want}")
+        );
     }
 
     #[test]
     fn the_hash_a_run_keeps_beside_a_row_is_neither_hashed_nor_a_setting() {
-        let plain = row("show_firewall_policy", &[("seq", "1"), ("src_zones", "lan"), ("dst_zones", "wan1"), ("src_addr", "all"), ("dst_addr", "all"), ("services", "ALL"), ("action", "accept")], serde_json::json!({"_seq": 3}));
+        let plain = row(
+            "show_firewall_policy",
+            &[
+                ("seq", "1"),
+                ("src_zones", "lan"),
+                ("dst_zones", "wan1"),
+                ("src_addr", "all"),
+                ("dst_addr", "all"),
+                ("services", "ALL"),
+                ("action", "accept"),
+            ],
+            serde_json::json!({"_seq": 3}),
+        );
         let mut kept = plain.clone();
         let h = Cite::of("fgt", "fw_policy", &plain).h12;
         kept.extra.insert(HASH.into(), Value::String(h.clone()));
         assert_eq!(Cite::of("fgt", "fw_policy", &kept).h12, h);
-        let d = DeviceIn { device_id: "fgt".into(), os: Some("fortios".into()), tables: [("fw_policy".to_string(), vec![kept])].into(), ..Default::default() };
+        let d = DeviceIn {
+            device_id: "fgt".into(),
+            os: Some("fortios".into()),
+            tables: [("fw_policy".to_string(), vec![kept])].into(),
+            ..Default::default()
+        };
         let set = PolicySet::read(&d);
-        assert!(set.rules[0].attributes.is_empty(), "{:?}", set.rules[0].attributes);
+        assert!(
+            set.rules[0].attributes.is_empty(),
+            "{:?}",
+            set.rules[0].attributes
+        );
         assert_eq!(set.rules[0].cite.h12, h);
     }
 
@@ -1152,32 +1542,96 @@ mod tests {
     fn literals_in_every_spelling() {
         assert_eq!(literal_addr("any4"), Some(Addr::Any));
         assert_eq!(literal_addr("0.0.0.0 0.0.0.0"), Some(Addr::Any));
-        assert_eq!(literal_addr("host 192.0.2.1"), Some(Addr::Net { net: "192.0.2.1/32".into() }));
-        assert_eq!(literal_addr("192.0.2.0 255.255.255.0"), Some(Addr::Net { net: "192.0.2.0/24".into() }));
-        assert_eq!(literal_addr("192.0.2.1-192.0.2.9"), Some(Addr::Range { from: "192.0.2.1".into(), to: "192.0.2.9".into() }));
+        assert_eq!(
+            literal_addr("host 192.0.2.1"),
+            Some(Addr::Net {
+                net: "192.0.2.1/32".into()
+            })
+        );
+        assert_eq!(
+            literal_addr("192.0.2.0 255.255.255.0"),
+            Some(Addr::Net {
+                net: "192.0.2.0/24".into()
+            })
+        );
+        assert_eq!(
+            literal_addr("192.0.2.1-192.0.2.9"),
+            Some(Addr::Range {
+                from: "192.0.2.1".into(),
+                to: "192.0.2.9".into()
+            })
+        );
         assert_eq!(literal_addr("SITE-NET"), None);
-        assert_eq!(literal_svc("tcp/443"), Some(Svc::Proto { proto: 6, ports: Some((443, 443)) }));
-        assert_eq!(literal_svc("udp/1812-1813"), Some(Svc::Proto { proto: 17, ports: Some((1812, 1813)) }));
-        assert_eq!(literal_svc("icmp"), Some(Svc::Proto { proto: 1, ports: None }));
+        assert_eq!(
+            literal_svc("tcp/443"),
+            Some(Svc::Proto {
+                proto: 6,
+                ports: Some((443, 443))
+            })
+        );
+        assert_eq!(
+            literal_svc("udp/1812-1813"),
+            Some(Svc::Proto {
+                proto: 17,
+                ports: Some((1812, 1813))
+            })
+        );
+        assert_eq!(
+            literal_svc("icmp"),
+            Some(Svc::Proto {
+                proto: 1,
+                ports: None
+            })
+        );
         assert_eq!(literal_svc("ip"), Some(Svc::Any));
         assert!(matches!(literal_svc("443"), Some(Svc::Other { .. })));
-        assert_eq!(dotted("10.50.0.0/16"), Some(("10.50.0.0".into(), "255.255.0.0".into())));
+        assert_eq!(
+            dotted("10.50.0.0/16"),
+            Some(("10.50.0.0".into(), "255.255.0.0".into()))
+        );
     }
 
     /// A PAN-OS object row comes from `show config running`, whose name
     /// says nothing of services: its `kind` says which it is.
     #[test]
     fn an_object_s_kind_decides_before_its_command() {
-        let pan = |kind: &str| row("show_config_running", &[("name", "X"), ("kind", kind)], Value::Null);
+        let pan = |kind: &str| {
+            row(
+                "show_config_running",
+                &[("name", "X"), ("kind", kind)],
+                Value::Null,
+            )
+        };
         assert_eq!(object_kind(&pan("service")), ObjectKind::Service);
         assert_eq!(object_kind(&pan("service-group")), ObjectKind::Service);
         assert_eq!(object_kind(&pan("address")), ObjectKind::Address);
         assert_eq!(object_kind(&pan("address-group")), ObjectKind::Address);
         // A row with no kind: the command that listed it.
-        assert_eq!(object_kind(&row("show_running_config_object_service", &[("name", "X")], Value::Null)), ObjectKind::Service);
-        assert_eq!(object_kind(&row("show_running_config_object_network", &[("name", "X")], Value::Null)), ObjectKind::Address);
+        assert_eq!(
+            object_kind(&row(
+                "show_running_config_object_service",
+                &[("name", "X")],
+                Value::Null
+            )),
+            ObjectKind::Service
+        );
+        assert_eq!(
+            object_kind(&row(
+                "show_running_config_object_network",
+                &[("name", "X")],
+                Value::Null
+            )),
+            ObjectKind::Address
+        );
         // A kind wins over a command that happens to say service.
-        assert_eq!(object_kind(&row("show_service_objects", &[("name", "X"), ("kind", "address")], Value::Null)), ObjectKind::Address);
+        assert_eq!(
+            object_kind(&row(
+                "show_service_objects",
+                &[("name", "X"), ("kind", "address")],
+                Value::Null
+            )),
+            ObjectKind::Address
+        );
     }
 
     /// A group whose member the tables do not define: the rest resolves,
@@ -1188,22 +1642,74 @@ mod tests {
             device_id: "fw".into(),
             os: Some("cisco_asa".into()),
             tables: [
-                ("fw_object".to_string(), vec![row("show_running_config_object_group_network", &[("name", "G"), ("member", "A")], Value::Null), row("show_running_config_object_group_network", &[("name", "G"), ("member", "MISSING")], Value::Null), row("show_running_config_object_network", &[("name", "A"), ("host", "192.0.2.1")], Value::Null)]),
-                ("fw_policy".to_string(), vec![row("show_running_config_access_list", &[("name", "L"), ("seq", "1"), ("action", "permit"), ("src_addr", "G"), ("dst_addr", "any"), ("services", "NOPE")], Value::Null)]),
-                ("fw_binding".to_string(), vec![row("show_running_config_access_group", &[("policy", "L"), ("interface", "inside"), ("direction", "in")], Value::Null)]),
+                (
+                    "fw_object".to_string(),
+                    vec![
+                        row(
+                            "show_running_config_object_group_network",
+                            &[("name", "G"), ("member", "A")],
+                            Value::Null,
+                        ),
+                        row(
+                            "show_running_config_object_group_network",
+                            &[("name", "G"), ("member", "MISSING")],
+                            Value::Null,
+                        ),
+                        row(
+                            "show_running_config_object_network",
+                            &[("name", "A"), ("host", "192.0.2.1")],
+                            Value::Null,
+                        ),
+                    ],
+                ),
+                (
+                    "fw_policy".to_string(),
+                    vec![row(
+                        "show_running_config_access_list",
+                        &[
+                            ("name", "L"),
+                            ("seq", "1"),
+                            ("action", "permit"),
+                            ("src_addr", "G"),
+                            ("dst_addr", "any"),
+                            ("services", "NOPE"),
+                        ],
+                        Value::Null,
+                    )],
+                ),
+                (
+                    "fw_binding".to_string(),
+                    vec![row(
+                        "show_running_config_access_group",
+                        &[
+                            ("policy", "L"),
+                            ("interface", "inside"),
+                            ("direction", "in"),
+                        ],
+                        Value::Null,
+                    )],
+                ),
             ]
             .into(),
             ..Default::default()
         };
         let set = PolicySet::read(&d);
         let r = &set.rules[0];
-        assert_eq!(r.src[0].resolved, vec![Addr::Net { net: "192.0.2.1/32".into() }]);
+        assert_eq!(
+            r.src[0].resolved,
+            vec![Addr::Net {
+                net: "192.0.2.1/32".into()
+            }]
+        );
         assert_eq!(r.src[0].unresolved, vec!["MISSING".to_string()]);
         assert!(r.src[0].named);
         assert_eq!(r.services[0].unresolved, vec!["NOPE".to_string()]);
         assert_eq!(r.from.zones, vec!["inside".to_string()]);
         let u = set.unresolved();
-        assert_eq!(u.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), vec!["MISSING", "NOPE"]);
+        assert_eq!(
+            u.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
+            vec!["MISSING", "NOPE"]
+        );
         assert_eq!(u[0].rules, vec!["L line 1".to_string()]);
     }
 }

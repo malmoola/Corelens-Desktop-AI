@@ -160,7 +160,10 @@ mod tests {
     #[test]
     fn plain_output_comes_through_untouched() {
         let mut log = SessionLog::new();
-        assert_eq!(text(&mut log, "SW-A#show version\nCisco IOS\n"), "SW-A#show version\nCisco IOS\n");
+        assert_eq!(
+            text(&mut log, "SW-A#show version\nCisco IOS\n"),
+            "SW-A#show version\nCisco IOS\n"
+        );
     }
 
     #[test]
@@ -205,7 +208,10 @@ mod tests {
     #[test]
     fn a_backspace_rubs_out_what_it_was_meant_to() {
         let mut log = SessionLog::new();
-        assert_eq!(text(&mut log, "show verison\x08\x08\x08\x08sion\n"), "show version\n");
+        assert_eq!(
+            text(&mut log, "show verison\x08\x08\x08\x08sion\n"),
+            "show version\n"
+        );
     }
 
     /// Everything a log says of what it was fed, piece by piece, and what it
@@ -226,13 +232,24 @@ mod tests {
     // it came, where no later piece could reach it.
     #[test]
     fn a_backspace_in_a_later_piece_rubs_out_what_an_earlier_one_wrote() {
-        assert_eq!(whole(&["SW-A#show verx", "\x08 \x08", "sion\n"]), "SW-A#show version\n");
+        assert_eq!(
+            whole(&["SW-A#show verx", "\x08 \x08", "sion\n"]),
+            "SW-A#show version\n"
+        );
     }
 
     #[test]
     fn a_pagers_prompt_erased_in_the_next_piece_is_not_in_the_transcript() {
-        let erase = format!("{}{}{}interface Gi0/2\r\n", "\x08".repeat(9), " ".repeat(8), "\x08".repeat(9));
-        assert_eq!(whole(&["interface Gi0/1\r\n", " --More-- ", &erase]), "interface Gi0/1\ninterface Gi0/2\n");
+        let erase = format!(
+            "{}{}{}interface Gi0/2\r\n",
+            "\x08".repeat(9),
+            " ".repeat(8),
+            "\x08".repeat(9)
+        );
+        assert_eq!(
+            whole(&["interface Gi0/1\r\n", " --More-- ", &erase]),
+            "interface Gi0/1\ninterface Gi0/2\n"
+        );
     }
 
     #[test]

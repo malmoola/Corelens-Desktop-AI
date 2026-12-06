@@ -108,7 +108,10 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
     }
 }
 
@@ -201,7 +204,8 @@ impl View {
 }
 
 fn date_of(secs: i64) -> Date {
-    Date::from_days_since_epoch(secs.div_euclid(DAY)).unwrap_or_else(|| Date::new(1970, 1, 1).expect("a real day"))
+    Date::from_days_since_epoch(secs.div_euclid(DAY))
+        .unwrap_or_else(|| Date::new(1970, 1, 1).expect("a real day"))
 }
 
 /// Why a licence was not loaded: a short name for the reason (as
@@ -221,10 +225,18 @@ impl LoadError {
             Refusal::Expired { licence, .. } => Some(licence.expiry.to_string()),
             _ => None,
         };
-        LoadError { kind: refusal.kind(), message: refusal.to_string(), expiry }
+        LoadError {
+            kind: refusal.kind(),
+            message: refusal.to_string(),
+            expiry,
+        }
     }
     fn file(message: impl Into<String>) -> LoadError {
-        LoadError { kind: "file", message: message.into(), expiry: None }
+        LoadError {
+            kind: "file",
+            message: message.into(),
+            expiry: None,
+        }
     }
 }
 
@@ -237,19 +249,33 @@ impl std::fmt::Display for LoadError {
 /// Checks a licence file's text for this computer: genuine, of the current
 /// format, and issued for `machine`. Where this computer has no request
 /// code, a genuine licence cannot be checked against it.
-fn verify_here(text: &str, key: &VerifyingKey, machine: &Result<MachineCode, String>) -> Result<Licence, LoadError> {
+fn verify_here(
+    text: &str,
+    key: &VerifyingKey,
+    machine: &Result<MachineCode, String>,
+) -> Result<Licence, LoadError> {
     match machine {
         Ok(code) => corelens_licence::verify_for(text, key, code).map_err(|r| LoadError::of(&r)),
         Err(why) => {
             corelens_licence::verify_signed(text, key).map_err(|r| LoadError::of(&r))?;
-            Err(LoadError { kind: "noMachine", message: why.clone(), expiry: None })
+            Err(LoadError {
+                kind: "noMachine",
+                message: why.clone(),
+                expiry: None,
+            })
         }
     }
 }
 
 /// The state from a licence file's text (if there is one), this computer's
 /// request code and the trial's clock. Nothing else is consulted.
-pub fn evaluate(store_edition: bool, licence_text: Option<&str>, key: &VerifyingKey, machine: &Result<MachineCode, String>, trial: &TrialClock) -> View {
+pub fn evaluate(
+    store_edition: bool,
+    licence_text: Option<&str>,
+    key: &VerifyingKey,
+    machine: &Result<MachineCode, String>,
+    trial: &TrialClock,
+) -> View {
     if store_edition {
         return View::blank(Standing::NotRequired);
     }
@@ -259,7 +285,11 @@ pub fn evaluate(store_edition: bool, licence_text: Option<&str>, key: &Verifying
     match licence_text.map(|text| verify_here(text, key, machine)) {
         Some(Ok(l)) if !l.is_expired(today) => {
             let left = l.days_left(today);
-            let state = if left <= WARN_DAYS { Standing::Expiring } else { Standing::Licensed };
+            let state = if left <= WARN_DAYS {
+                Standing::Expiring
+            } else {
+                Standing::Licensed
+            };
             let mut v = View::blank(state).with_licence(&l);
             v.days_left = Some(left);
             v.clock_back = trial.rolled_back;
@@ -267,7 +297,10 @@ pub fn evaluate(store_edition: bool, licence_text: Option<&str>, key: &Verifying
             return v;
         }
         Some(Ok(l)) => {
-            problem = Some(LoadError::of(&Refusal::Expired { days_ago: -l.days_left(today), licence: l.clone() }));
+            problem = Some(LoadError::of(&Refusal::Expired {
+                days_ago: -l.days_left(today),
+                licence: l.clone(),
+            }));
             expired = Some(l);
         }
         Some(Err(refusal)) => problem = Some(refusal),
@@ -333,7 +366,13 @@ impl Action {
 
 /// The assistant's tools that reach a device or propose something; the
 /// others only read what the project already holds.
-pub const DEVICE_TOOLS: &[&str] = &["run_show_command", "run_diagnostic", "propose_config_change", "propose_save_config", "propose_investigation"];
+pub const DEVICE_TOOLS: &[&str] = &[
+    "run_show_command",
+    "run_diagnostic",
+    "propose_config_change",
+    "propose_save_config",
+    "propose_investigation",
+];
 
 /// The licence state, held in memory for as long as the application runs.
 pub struct Licensing {
@@ -391,20 +430,53 @@ impl Licensing {
         machine: Arc<dyn MachineSource>,
         keychain: Option<Arc<keyring::Entry>>,
     ) -> Licensing {
-        let first = if store_edition { View::blank(Standing::NotRequired) } else { View::blank(Standing::TrialOver) };
-        Licensing { store_edition, dir, key, clock, machine, keychain, view: RwLock::new(first), last: Mutex::new(None) }
+        let first = if store_edition {
+            View::blank(Standing::NotRequired)
+        } else {
+            View::blank(Standing::TrialOver)
+        };
+        Licensing {
+            store_edition,
+            dir,
+            key,
+            clock,
+            machine,
+            keychain,
+            view: RwLock::new(first),
+            last: Mutex::new(None),
+        }
     }
 
     /// This build's licensing, kept in `dir`, on this computer's clock.
     pub fn for_this_build(dir: PathBuf) -> Licensing {
-        let keychain = if crate::edition::STORE { None } else { keyring::Entry::new(crate::keychain::SERVICE, marker::KEYCHAIN_ACCOUNT).ok().map(Arc::new) };
-        Licensing::new(crate::edition::STORE, dir, corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), keychain)
+        let keychain = if crate::edition::STORE {
+            None
+        } else {
+            keyring::Entry::new(crate::keychain::SERVICE, marker::KEYCHAIN_ACCOUNT)
+                .ok()
+                .map(Arc::new)
+        };
+        Licensing::new(
+            crate::edition::STORE,
+            dir,
+            corelens_licence::publisher_key(),
+            Arc::new(SystemClock),
+            Arc::new(machine::ThisComputer),
+            keychain,
+        )
     }
 
     /// A state that permits everything, for tests of the actions themselves.
     #[cfg(test)]
     pub fn permitting() -> Licensing {
-        let l = Licensing::new(false, std::env::temp_dir(), corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), None);
+        let l = Licensing::new(
+            false,
+            std::env::temp_dir(),
+            corelens_licence::publisher_key(),
+            Arc::new(SystemClock),
+            Arc::new(machine::ThisComputer),
+            None,
+        );
         *l.view.write().unwrap_or_else(|p| p.into_inner()) = View::blank(Standing::Licensed);
         l
     }
@@ -413,7 +485,14 @@ impl Licensing {
     /// open and what is refused.
     #[cfg(test)]
     pub fn trial_over() -> Licensing {
-        let l = Licensing::new(false, std::env::temp_dir(), corelens_licence::publisher_key(), Arc::new(SystemClock), Arc::new(machine::ThisComputer), None);
+        let l = Licensing::new(
+            false,
+            std::env::temp_dir(),
+            corelens_licence::publisher_key(),
+            Arc::new(SystemClock),
+            Arc::new(machine::ThisComputer),
+            None,
+        );
         *l.view.write().unwrap_or_else(|p| p.into_inner()) = View::blank(Standing::TrialOver);
         l
     }
@@ -435,11 +514,14 @@ impl Licensing {
     /// Corelens with the label the person typed, if any.
     pub fn request_text(&self, version: &str, label: Option<&str>) -> Result<String, String> {
         if self.store_edition {
-            return Err("The App Store edition needs no licence file: Apple licenses this copy.".into());
+            return Err(
+                "The App Store edition needs no licence file: Apple licenses this copy.".into(),
+            );
         }
         let code = self.binding()?;
         let today = date_of(self.clock.now());
-        let request = corelens_licence::Request::new(code, version, today, label).map_err(|e| format!("The request was not made: {e}."))?;
+        let request = corelens_licence::Request::new(code, version, today, label)
+            .map_err(|e| format!("The request was not made: {e}."))?;
         Ok(request.to_text())
     }
 
@@ -459,7 +541,11 @@ impl Licensing {
             return self.view();
         }
         let keychain = self.keychain.as_deref().filter(|_| with_keychain);
-        let deferred = keychain.map(|e| Deferred { name: "keychain", read: KeychainPlace(e).read(), written: Default::default() });
+        let deferred = keychain.map(|e| Deferred {
+            name: "keychain",
+            read: KeychainPlace(e).read(),
+            written: Default::default(),
+        });
         let view = {
             let conn = db.lock().unwrap_or_else(|p| p.into_inner());
             self.check_conn(&conn, deferred.as_ref().map(|d| d as &dyn Place), mono)
@@ -467,7 +553,10 @@ impl Licensing {
         if let (Some(entry), Some(d)) = (keychain, deferred) {
             if let Some(text) = d.written.into_inner() {
                 if let Err(e) = KeychainPlace(entry).write(&text) {
-                    crate::applog::warn("licence", &format!("the trial marker in the keychain could not be written: {e}"));
+                    crate::applog::warn(
+                        "licence",
+                        &format!("the trial marker in the keychain could not be written: {e}"),
+                    );
                 }
             }
         }
@@ -485,21 +574,35 @@ impl Licensing {
         let file_place = FilePlace(self.dir.join(marker::FILE));
         let mut places: Vec<&dyn Place> = vec![&db_place, &file_place];
         places.extend(extra);
-        let held = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|l| marker::Held {
-            install: l.install.clone(),
-            marker: l.marker,
-            elapsed: mono.saturating_duration_since(l.mono).as_secs() as i64,
-        });
+        let held = self
+            .last
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|l| marker::Held {
+                install: l.install.clone(),
+                marker: l.marker,
+                elapsed: mono.saturating_duration_since(l.mono).as_secs() as i64,
+            });
         let found = marker::reconcile(&places, wall, TRIAL_SECS, held.as_ref());
         let trial = found.clock;
         if trial.tampered {
-            crate::applog::warn("licence", "a trial marker did not match its integrity tag and was not believed");
+            crate::applog::warn(
+                "licence",
+                "a trial marker did not match its integrity tag and was not believed",
+            );
         }
         let text = self.licence_text();
         let machine = self.binding();
         let view = evaluate(false, text.as_deref(), &self.key, &machine, &trial);
         *self.view.write().unwrap_or_else(|p| p.into_inner()) = view.clone();
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(Last { wall, mono, judged: trial.now, install: found.install, marker: found.kept });
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(Last {
+            wall,
+            mono,
+            judged: trial.now,
+            install: found.install,
+            marker: found.kept,
+        });
         view
     }
 
@@ -507,10 +610,20 @@ impl Licensing {
     /// last, or the wall clock has moved apart from the monotonic one (the
     /// computer slept, or its clock was changed).
     pub fn due_at(&self, mono: Instant) -> bool {
-        let Some((wall, then)) = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|l| (l.wall, l.mono)) else { return true };
+        let Some((wall, then)) = self
+            .last
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|l| (l.wall, l.mono))
+        else {
+            return true;
+        };
         let wall_elapsed = self.clock.now() - wall;
         let mono_elapsed = mono.saturating_duration_since(then).as_secs() as i64;
-        wall_elapsed >= RECHECK_SECS || mono_elapsed >= RECHECK_SECS || (wall_elapsed - mono_elapsed).abs() > JUMP_SECS
+        wall_elapsed >= RECHECK_SECS
+            || mono_elapsed >= RECHECK_SECS
+            || (wall_elapsed - mono_elapsed).abs() > JUMP_SECS
     }
 
     /// Permits `action`, or says why not and how to put it right.
@@ -520,7 +633,9 @@ impl Licensing {
             return Ok(());
         }
         let why = match (&v.state, &v.customer, &v.expiry) {
-            (Standing::Expired, Some(customer), Some(expiry)) => format!("the licence for {customer} expired on {expiry}"),
+            (Standing::Expired, Some(customer), Some(expiry)) => {
+                format!("the licence for {customer} expired on {expiry}")
+            }
             _ => match &v.trial_ends {
                 Some(day) => format!("its {TRIAL_DAYS}-day trial ended on {day}"),
                 None => format!("its {TRIAL_DAYS}-day trial has ended"),
@@ -539,19 +654,36 @@ impl Licensing {
     /// file refused leaves the one already kept where it is.
     pub fn install(&self, db: &Mutex<Connection>, text: &str) -> Result<View, LoadError> {
         if self.store_edition {
-            return Err(LoadError::file("The App Store edition needs no licence file: Apple licenses this copy."));
+            return Err(LoadError::file(
+                "The App Store edition needs no licence file: Apple licenses this copy.",
+            ));
         }
         let licence = verify_here(text, &self.key, &self.binding())?;
-        let judged = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or(0, |l| l.judged).max(self.clock.now());
+        let judged = self
+            .last
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map_or(0, |l| l.judged)
+            .max(self.clock.now());
         let today = date_of(judged);
         if licence.is_expired(today) {
             let days_ago = -licence.days_left(today);
             return Err(LoadError::of(&Refusal::Expired { licence, days_ago }));
         }
-        std::fs::create_dir_all(&self.dir).map_err(|e| LoadError::file(format!("The data folder could not be written: {e}")))?;
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| LoadError::file(format!("The data folder could not be written: {e}")))?;
         let tmp = self.dir.join(format!("{LICENCE_FILE}.tmp"));
-        std::fs::write(&tmp, text).map_err(|e| LoadError::file(format!("The licence could not be kept in the data folder: {e}")))?;
-        std::fs::rename(&tmp, self.licence_path()).map_err(|e| LoadError::file(format!("The licence could not be kept in the data folder: {e}")))?;
+        std::fs::write(&tmp, text).map_err(|e| {
+            LoadError::file(format!(
+                "The licence could not be kept in the data folder: {e}"
+            ))
+        })?;
+        std::fs::rename(&tmp, self.licence_path()).map_err(|e| {
+            LoadError::file(format!(
+                "The licence could not be kept in the data folder: {e}"
+            ))
+        })?;
         crate::applog::info("licence", &format!("licence {} loaded", licence.id));
         Ok(self.check(db, false))
     }
@@ -568,7 +700,14 @@ fn recheck(app: &AppHandle, with_keychain: bool) {
     let after = state.licence.check(&state.db, with_keychain);
     if after != before {
         if after.read_only != before.read_only {
-            crate::applog::info("licence", if after.read_only { "the application is read-only" } else { "the application is no longer read-only" });
+            crate::applog::info(
+                "licence",
+                if after.read_only {
+                    "the application is read-only"
+                } else {
+                    "the application is no longer read-only"
+                },
+            );
         }
         let _ = app.emit(EVENT, &after);
     }
@@ -580,17 +719,22 @@ pub fn watch(app: AppHandle) {
     if crate::edition::STORE {
         return;
     }
-    let spawned = std::thread::Builder::new().name("licence".into()).spawn(move || {
-        recheck(&app, true);
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-            if app.state::<AppState>().licence.due_at(Instant::now()) {
-                recheck(&app, false);
+    let spawned = std::thread::Builder::new()
+        .name("licence".into())
+        .spawn(move || {
+            recheck(&app, true);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                if app.state::<AppState>().licence.due_at(Instant::now()) {
+                    recheck(&app, false);
+                }
             }
-        }
-    });
+        });
     if let Err(e) = spawned {
-        crate::applog::warn("licence", &format!("the licence would not be checked again while running: {e}"));
+        crate::applog::warn(
+            "licence",
+            &format!("the licence would not be checked again while running: {e}"),
+        );
     }
 }
 
@@ -606,18 +750,32 @@ pub fn licence_status(state: State<'_, AppState>) -> View {
 pub fn licence_load(app: AppHandle, state: State<'_, AppState>) -> Result<Option<View>, LoadError> {
     use tauri_plugin_dialog::DialogExt;
     if crate::edition::STORE {
-        return Err(LoadError::file("The App Store edition needs no licence file: Apple licenses this copy."));
+        return Err(LoadError::file(
+            "The App Store edition needs no licence file: Apple licenses this copy.",
+        ));
     }
-    let Some(picked) = app.dialog().file().add_filter("Corelens licence", &["lic", "json", "txt"]).blocking_pick_file() else {
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .add_filter("Corelens licence", &["lic", "json", "txt"])
+        .blocking_pick_file()
+    else {
         return Ok(None);
     };
-    let path = picked.into_path().map_err(|e| LoadError::file(e.to_string()))?;
-    let meta = std::fs::metadata(&path).map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
+    let path = picked
+        .into_path()
+        .map_err(|e| LoadError::file(e.to_string()))?;
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
     if meta.len() > 64 * 1024 {
-        return Err(LoadError::file("This is not a Corelens licence file: it is far larger than one."));
+        return Err(LoadError::file(
+            "This is not a Corelens licence file: it is far larger than one.",
+        ));
     }
-    let bytes = std::fs::read(&path).map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
-    let text = String::from_utf8(bytes).map_err(|_| LoadError::file("This is not a Corelens licence file: it is not text."))?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| LoadError::file("This is not a Corelens licence file: it is not text."))?;
     let view = state.licence.install(&state.db, &text)?;
     let _ = app.emit(EVENT, &view);
     Ok(Some(view))
@@ -628,9 +786,15 @@ pub fn licence_load(app: AppHandle, state: State<'_, AppState>) -> Result<Option
 /// the date and `label`. Nothing is sent; the person sends the file.
 /// `None` when the dialog was closed without a place.
 #[tauri::command(async)]
-pub fn licence_save_request(app: AppHandle, state: State<'_, AppState>, label: Option<String>) -> CmdResult<Option<String>> {
+pub fn licence_save_request(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    label: Option<String>,
+) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let text = state.licence.request_text(&app.package_info().version.to_string(), label.as_deref())?;
+    let text = state
+        .licence
+        .request_text(&app.package_info().version.to_string(), label.as_deref())?;
     let Some(picked) = app
         .dialog()
         .file()
@@ -641,7 +805,8 @@ pub fn licence_save_request(app: AppHandle, state: State<'_, AppState>, label: O
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, &text).map_err(|e| format!("The request file could not be written: {e}"))?;
+    std::fs::write(&path, &text)
+        .map_err(|e| format!("The request file could not be written: {e}"))?;
     crate::applog::info("licence", "a licence request file was saved");
     Ok(Some(path.to_string_lossy().into_owned()))
 }

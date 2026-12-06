@@ -98,7 +98,11 @@ impl SftpServer {
 impl std::fmt::Debug for SftpServer {
     /// The password is a credential; it is never printed.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SftpServer {{ {}@{}:{} {:?} }}", self.username, self.host, self.port, self.folder)
+        write!(
+            f,
+            "SftpServer {{ {}@{}:{} {:?} }}",
+            self.username, self.host, self.port, self.folder
+        )
     }
 }
 
@@ -119,7 +123,9 @@ pub struct SnmpCopy {
 impl Default for SnmpCopy {
     fn default() -> Self {
         Self {
-            auth: SnmpAuth::V2c { community: String::new() },
+            auth: SnmpAuth::V2c {
+                community: String::new(),
+            },
             port: 161,
             timeout: Duration::from_secs(5),
             wait: Duration::from_secs(120),
@@ -208,12 +214,18 @@ fn classify_refusal(host: &str, status: u32) -> CopyError {
     match status {
         // noAccess, readOnly and authorizationError are the device saying
         // it knows the object and will not let this credential write it.
-        4 | 6 | 16 => CopyError::Refused { host: host.into(), status: name },
+        4 | 6 | 16 => CopyError::Refused {
+            host: host.into(),
+            status: name,
+        },
         // noSuchName, noCreation, notWritable and inconsistentName are what
         // a device without the table answers; wrongValue is what a device
         // that has the table but not SFTP in its protocol enumeration
         // answers, which also means "not this way".
-        _ => CopyError::NoSuchTable { host: host.into(), status: name },
+        _ => CopyError::NoSuchTable {
+            host: host.into(),
+            status: name,
+        },
     }
 }
 
@@ -246,7 +258,13 @@ fn fresh_row() -> u64 {
 pub fn file_name(device: &str, kind: BackupKind, stamp: &str) -> String {
     let safe: String = device
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let safe = safe.trim_matches('_');
     let safe = if safe.is_empty() { "device" } else { safe };
@@ -256,9 +274,14 @@ pub fn file_name(device: &str, kind: BackupKind, stamp: &str) -> String {
 /// The device's own name from `sysName.0`, or nothing when it does not
 /// answer — the caller then files the capture under the name it was given.
 pub async fn system_name(host: &str, copy: &SnmpCopy) -> Option<String> {
-    let mut session = open_session(host, copy.port, &copy.auth, copy.timeout).await.ok()?;
+    let mut session = open_session(host, copy.port, &copy.auth, copy.timeout)
+        .await
+        .ok()?;
     let oid = Oid::from(&SYS_NAME[..]).ok()?;
-    let pdu = tokio::time::timeout(copy.timeout, session.get(&oid)).await.ok()?.ok()?;
+    let pdu = tokio::time::timeout(copy.timeout, session.get(&oid))
+        .await
+        .ok()?
+        .ok()?;
     for (_, value) in pdu.varbinds {
         if let Value::OctetString(bytes) = value {
             let text = String::from_utf8_lossy(bytes).trim().to_string();
@@ -285,10 +308,13 @@ pub async fn request_copy(
         BackupKind::Startup => FILE_TYPE_STARTUP,
         // Only a configuration has a file type the MIB can name.
         other => {
-            return Err(CopyError::Failed { host: host.into(), cause: match other {
-                BackupKind::ShowCommands => "show commands cannot be sent over SNMP",
-                _ => "only a configuration can be sent over SNMP",
-            }})
+            return Err(CopyError::Failed {
+                host: host.into(),
+                cause: match other {
+                    BackupKind::ShowCommands => "show commands cannot be sent over SNMP",
+                    _ => "only a configuration can be sent over SNMP",
+                },
+            })
         }
     };
     let remote = server.remote_path(file);
@@ -328,7 +354,10 @@ pub async fn request_copy(
     .iter()
     .map(|c| column(*c, row))
     .collect();
-    let parsed: Vec<Oid<'_>> = oids.iter().map(|o| Oid::from(&o[..]).expect("a fixed OID parses")).collect();
+    let parsed: Vec<Oid<'_>> = oids
+        .iter()
+        .map(|o| Oid::from(&o[..]).expect("a fixed OID parses"))
+        .collect();
     let values: Vec<(&Oid<'_>, Value<'_>)> = vec![
         (&parsed[0], Value::Integer(PROTOCOL_SFTP)),
         (&parsed[1], Value::Integer(source)),
@@ -337,21 +366,36 @@ pub async fn request_copy(
         (&parsed[4], Value::OctetString(&address_bytes)),
         (&parsed[5], Value::OctetString(remote.as_bytes())),
         (&parsed[6], Value::OctetString(server.username.as_bytes())),
-        (&parsed[7], Value::OctetString(server.password.expose().as_bytes())),
+        (
+            &parsed[7],
+            Value::OctetString(server.password.expose().as_bytes()),
+        ),
         (&parsed[8], Value::Integer(ROW_CREATE_AND_GO)),
     ];
 
-    let timeout = |host: &str| SnmpError::Timeout { host: host.into(), timeout: copy.timeout };
+    let timeout = |host: &str| SnmpError::Timeout {
+        host: host.into(),
+        timeout: copy.timeout,
+    };
     let response = tokio::time::timeout(copy.timeout, session.set(&values))
         .await
         .map_err(|_| timeout(host))?
-        .map_err(|e| SnmpError::Protocol { host: host.into(), source: e })?;
+        .map_err(|e| SnmpError::Protocol {
+            host: host.into(),
+            source: e,
+        })?;
     if response.error_status != 0 {
         let why = classify_refusal(host, response.error_status);
-        crate::say!(crate::debuglog::Area::Snmp, "{host}: the copy row was refused — {why}");
+        crate::say!(
+            crate::debuglog::Area::Snmp,
+            "{host}: the copy row was refused — {why}"
+        );
         return Err(why);
     }
-    crate::say!(crate::debuglog::Area::Snmp, "{host}: copy row {row} created; waiting for the device");
+    crate::say!(
+        crate::debuglog::Area::Snmp,
+        "{host}: copy row {row} created; waiting for the device"
+    );
 
     // The device reports waiting(1), running(2), successful(3), failed(4).
     let state_oid = column(COL_STATE, row);
@@ -361,12 +405,20 @@ pub async fn request_copy(
     let started = std::time::Instant::now();
     let outcome = loop {
         if started.elapsed() > copy.wait {
-            break Err(CopyError::NotFinished { host: host.into(), wait: copy.wait });
+            break Err(CopyError::NotFinished {
+                host: host.into(),
+                wait: copy.wait,
+            });
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
         let pdu = match tokio::time::timeout(copy.timeout, session.get(&state_oid)).await {
             Err(_) => break Err(CopyError::Snmp(timeout(host))),
-            Ok(Err(e)) => break Err(CopyError::Snmp(SnmpError::Protocol { host: host.into(), source: e })),
+            Ok(Err(e)) => {
+                break Err(CopyError::Snmp(SnmpError::Protocol {
+                    host: host.into(),
+                    source: e,
+                }))
+            }
             Ok(Ok(p)) => p,
         };
         let state = pdu.varbinds.into_iter().find_map(|(_, v)| match v {
@@ -376,7 +428,8 @@ pub async fn request_copy(
         match state {
             Some(3) => break Ok(()),
             Some(4) => {
-                let cause = match tokio::time::timeout(copy.timeout, session.get(&cause_oid)).await {
+                let cause = match tokio::time::timeout(copy.timeout, session.get(&cause_oid)).await
+                {
                     Ok(Ok(p)) => p
                         .varbinds
                         .into_iter()
@@ -387,7 +440,10 @@ pub async fn request_copy(
                         .unwrap_or(1),
                     _ => 1,
                 };
-                break Err(CopyError::Failed { host: host.into(), cause: fail_cause(cause) });
+                break Err(CopyError::Failed {
+                    host: host.into(),
+                    cause: fail_cause(cause),
+                });
             }
             // Still waiting or running, or the row has gone — in which case
             // the next read says so again until the wait runs out.
@@ -400,11 +456,19 @@ pub async fn request_copy(
     // copy's own outcome.
     let destroy_oid = column(COL_ROW_STATUS, row);
     let destroy_oid = Oid::from(&destroy_oid[..]).expect("a fixed OID parses");
-    let _ = tokio::time::timeout(copy.timeout, session.set(&[(&destroy_oid, Value::Integer(ROW_DESTROY))])).await;
+    let _ = tokio::time::timeout(
+        copy.timeout,
+        session.set(&[(&destroy_oid, Value::Integer(ROW_DESTROY))]),
+    )
+    .await;
 
     match outcome {
         Ok(()) => {
-            crate::say!(crate::debuglog::Area::Snmp, "{host}: {} sent to the server as {remote}", kind.slug());
+            crate::say!(
+                crate::debuglog::Area::Snmp,
+                "{host}: {} sent to the server as {remote}",
+                kind.slug()
+            );
             Ok(remote)
         }
         Err(e) => {
@@ -420,10 +484,19 @@ mod tests {
 
     #[test]
     fn the_file_name_is_safe_on_any_server_and_unique_per_device_kind_and_run() {
-        assert_eq!(file_name("core-sw-01", BackupKind::Running, "20260101-120000"), "core-sw-01-running-config-20260101-120000.cfg");
+        assert_eq!(
+            file_name("core-sw-01", BackupKind::Running, "20260101-120000"),
+            "core-sw-01-running-config-20260101-120000.cfg"
+        );
         // A name with spaces or a slash cannot become a path on the server.
-        assert_eq!(file_name("edge fw/1", BackupKind::Startup, "s"), "edge_fw_1-startup-config-s.cfg");
-        assert_eq!(file_name("", BackupKind::Running, "s"), "device-running-config-s.cfg");
+        assert_eq!(
+            file_name("edge fw/1", BackupKind::Startup, "s"),
+            "edge_fw_1-startup-config-s.cfg"
+        );
+        assert_eq!(
+            file_name("", BackupKind::Running, "s"),
+            "device-running-config-s.cfg"
+        );
     }
 
     #[test]
@@ -435,17 +508,44 @@ mod tests {
             username: "backup".into(),
             password: Secret::new("not-a-real-password"),
         };
-        assert_eq!(server("/srv/configs/").remote_path("a.cfg"), "/srv/configs/a.cfg");
+        assert_eq!(
+            server("/srv/configs/").remote_path("a.cfg"),
+            "/srv/configs/a.cfg"
+        );
         assert_eq!(server("configs").remote_path("a.cfg"), "configs/a.cfg");
         assert_eq!(server("").remote_path("a.cfg"), "a.cfg");
     }
 
     #[test]
     fn a_refusal_is_read_as_no_table_or_no_write_access() {
-        assert!(matches!(classify_refusal("h", 17), CopyError::NoSuchTable { status: "notWritable", .. }));
-        assert!(matches!(classify_refusal("h", 2), CopyError::NoSuchTable { status: "noSuchName", .. }));
-        assert!(matches!(classify_refusal("h", 6), CopyError::Refused { status: "noAccess", .. }));
-        assert!(matches!(classify_refusal("h", 16), CopyError::Refused { status: "authorizationError", .. }));
+        assert!(matches!(
+            classify_refusal("h", 17),
+            CopyError::NoSuchTable {
+                status: "notWritable",
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_refusal("h", 2),
+            CopyError::NoSuchTable {
+                status: "noSuchName",
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_refusal("h", 6),
+            CopyError::Refused {
+                status: "noAccess",
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_refusal("h", 16),
+            CopyError::Refused {
+                status: "authorizationError",
+                ..
+            }
+        ));
     }
 
     #[test]

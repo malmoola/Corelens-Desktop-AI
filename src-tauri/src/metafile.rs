@@ -28,7 +28,11 @@ pub fn pixel_size(width: f64, height: f64) -> (u32, u32) {
         return (LONG_SIDE, LONG_SIDE);
     }
     let long = LONG_SIDE as f64;
-    let (pw, ph) = if w >= h { (long, long * h / w) } else { (long * w / h, long) };
+    let (pw, ph) = if w >= h {
+        (long, long * h / w)
+    } else {
+        (long * w / h, long)
+    };
     ((pw.round() as u32).max(1), (ph.round() as u32).max(1))
 }
 
@@ -38,10 +42,18 @@ pub fn pixel_size(width: f64, height: f64) -> (u32, u32) {
 /// alpha out.
 pub fn unmatte(over_white: &[u8], over_black: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(over_white.len());
-    for (w, b) in over_white.as_chunks::<4>().0.iter().zip(over_black.as_chunks::<4>().0) {
+    for (w, b) in over_white
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(over_black.as_chunks::<4>().0)
+    {
         // Per channel, white minus black is how much of the background
         // shows through; the most opaque channel decides the alpha.
-        let alpha = (0..3).map(|c| 255 - (w[c] as i32 - b[c] as i32).clamp(0, 255)).max().unwrap_or(0);
+        let alpha = (0..3)
+            .map(|c| 255 - (w[c] as i32 - b[c] as i32).clamp(0, 255))
+            .max()
+            .unwrap_or(0);
         if alpha == 0 {
             out.extend_from_slice(&[0, 0, 0, 0]);
             continue;
@@ -55,7 +67,9 @@ pub fn unmatte(over_white: &[u8], over_black: &[u8]) -> Vec<u8> {
 /// A PNG of `rgba` pixels, `width` by `height`. `None` when the picture is
 /// wholly transparent: a metafile that drew nothing is not a picture.
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    if rgba.len() != (width as usize) * (height as usize) * 4 || rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+    if rgba.len() != (width as usize) * (height as usize) * 4
+        || rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
+    {
         return None;
     }
     let mut bytes = Vec::new();
@@ -100,9 +114,9 @@ fn play_twice(_bytes: &[u8], _ext: &str, _width: u32, _height: u32) -> Option<(V
 fn play_twice(bytes: &[u8], ext: &str, width: u32, height: u32) -> Option<(Vec<u8>, Vec<u8>)> {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteEnhMetaFile, DeleteObject, GdiFlush, PatBlt, PlayEnhMetaFile,
-        SelectObject, SetEnhMetaFileBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACKNESS, DIB_RGB_COLORS, HENHMETAFILE,
-        MM_ANISOTROPIC, ROP_CODE, WHITENESS,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteEnhMetaFile, DeleteObject, GdiFlush,
+        PatBlt, PlayEnhMetaFile, SelectObject, SetEnhMetaFileBits, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, BLACKNESS, DIB_RGB_COLORS, HENHMETAFILE, MM_ANISOTROPIC, ROP_CODE, WHITENESS,
     };
     use windows_sys::Win32::System::DataExchange::{SetWinMetaFileBits, METAFILEPICT};
 
@@ -115,8 +129,18 @@ fn play_twice(bytes: &[u8], ext: &str, width: u32, height: u32) -> Option<(Vec<u
             SetEnhMetaFileBits(len, bytes.as_ptr())
         } else {
             let raw = strip_placeable(bytes);
-            let pict = METAFILEPICT { mm: MM_ANISOTROPIC, xExt: 0, yExt: 0, hMF: std::ptr::null_mut() };
-            SetWinMetaFileBits(u32::try_from(raw.len()).ok()?, raw.as_ptr(), std::ptr::null_mut(), &pict)
+            let pict = METAFILEPICT {
+                mm: MM_ANISOTROPIC,
+                xExt: 0,
+                yExt: 0,
+                hMF: std::ptr::null_mut(),
+            };
+            SetWinMetaFileBits(
+                u32::try_from(raw.len()).ok()?,
+                raw.as_ptr(),
+                std::ptr::null_mut(),
+                &pict,
+            )
         };
         if picture.is_null() {
             return None;
@@ -140,17 +164,33 @@ fn play_twice(bytes: &[u8], ext: &str, width: u32, height: u32) -> Option<(Vec<u
                 ..Default::default()
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let bitmap = CreateDIBSection(
+                dc,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if bitmap.is_null() || bits.is_null() {
                 DeleteDC(dc);
                 return None;
             }
             let before = SelectObject(dc, bitmap);
             PatBlt(dc, 0, 0, width as i32, height as i32, ground);
-            let frame = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
+            let frame = RECT {
+                left: 0,
+                top: 0,
+                right: width as i32,
+                bottom: height as i32,
+            };
             let played = PlayEnhMetaFile(dc, picture, &frame) != 0;
             GdiFlush();
-            let pixels = std::slice::from_raw_parts(bits as *const u8, (width as usize) * (height as usize) * 4).to_vec();
+            let pixels = std::slice::from_raw_parts(
+                bits as *const u8,
+                (width as usize) * (height as usize) * 4,
+            )
+            .to_vec();
             SelectObject(dc, before);
             DeleteObject(bitmap);
             DeleteDC(dc);
@@ -172,7 +212,11 @@ mod tests {
         assert_eq!(pixel_size(86.4, 43.2), (256, 128));
         assert_eq!(pixel_size(10.0, 40.0), (64, 256));
         assert_eq!(pixel_size(5.0, 5.0), (256, 256));
-        assert_eq!(pixel_size(0.0, 3.0), (256, 256), "a box with no size gets a square");
+        assert_eq!(
+            pixel_size(0.0, 3.0),
+            (256, 256),
+            "a box with no size gets a square"
+        );
         assert_eq!(pixel_size(1000.0, 1.0), (256, 1), "never a zero-pixel side");
     }
 
@@ -185,7 +229,11 @@ mod tests {
         let rgba = unmatte(&white, &black);
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0], "the background is not there");
         assert_eq!(&rgba[4..8], &[255, 0, 0, 255], "red stays red, opaque");
-        assert_eq!(&rgba[8..12], &[0, 0, 0, 255], "black stays black, opaque — not taken for background");
+        assert_eq!(
+            &rgba[8..12],
+            &[0, 0, 0, 255],
+            "black stays black, opaque — not taken for background"
+        );
         assert_eq!(rgba[15], 128, "an edge is half there");
         assert_eq!(&rgba[12..15], &[128, 128, 128]);
     }
@@ -193,10 +241,18 @@ mod tests {
     #[test]
     fn a_picture_that_drew_nothing_is_not_kept() {
         assert!(encode_png(&[0; 16], 2, 2).is_none());
-        assert!(encode_png(&[0; 12], 2, 2).is_none(), "the wrong number of pixels is refused");
-        let png = encode_png(&[255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2, 2).expect("one red pixel");
+        assert!(
+            encode_png(&[0; 12], 2, 2).is_none(),
+            "the wrong number of pixels is refused"
+        );
+        let png = encode_png(&[255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2, 2)
+            .expect("one red pixel");
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 2], "its header says two by two");
+        assert_eq!(
+            &png[16..24],
+            &[0, 0, 0, 2, 0, 0, 0, 2],
+            "its header says two by two"
+        );
     }
 
     #[test]
@@ -213,7 +269,10 @@ mod tests {
     /// nothing is drawn and LibreOffice remains the way in.
     #[test]
     fn windows_draws_an_emf_itself() {
-        let emf = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf")).unwrap();
+        let emf = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sample.emf"),
+        )
+        .unwrap();
         let png = render_png(&emf, "emf", 256, 128);
         if !cfg!(windows) {
             assert!(png.is_none());

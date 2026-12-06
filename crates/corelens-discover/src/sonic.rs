@@ -41,11 +41,15 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
 /// The hardware SKU names the switch (`DellEMC-S5248f-P-25G-DPB`,
 /// `Mellanox-SN2700`); the platform string is the fallback.
 pub fn model_of(version: &str) -> Option<String> {
-    labelled(version, "HwSKU").or_else(|| labelled(version, "Platform")).map(|m| m.to_ascii_uppercase())
+    labelled(version, "HwSKU")
+        .or_else(|| labelled(version, "Platform"))
+        .map(|m| m.to_ascii_uppercase())
 }
 
 pub fn serials_of(version: &str) -> Vec<String> {
-    labelled(version, "Serial Number").map(|s| vec![s.to_string()]).unwrap_or_default()
+    labelled(version, "Serial Number")
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
 }
 
 /// `show ip interfaces`:
@@ -65,13 +69,22 @@ pub fn parse_ip_interfaces(out: &str) -> Vec<Interface> {
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            let at = f.iter().position(|w| w.contains('/') && w.split('/').next().is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok()))?;
+            let at = f.iter().position(|w| {
+                w.contains('/')
+                    && w.split('/')
+                        .next()
+                        .is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+            })?;
             if at == 0 {
                 return None;
             }
             let ip = f[at].split('/').next()?.to_string();
             let up = f.get(at + 1).is_some_and(|s| *s == "up/up");
-            Some(Interface { name: f[0].to_string(), address: Some(ip), up })
+            Some(Interface {
+                name: f[0].to_string(),
+                address: Some(ip),
+                up,
+            })
         })
         .collect()
 }
@@ -89,11 +102,17 @@ pub fn parse_mac(out: &str) -> Vec<MacEntry> {
     out.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            let at = f.iter().position(|w| w.contains(':') && normalise_mac(w).is_some())?;
+            let at = f
+                .iter()
+                .position(|w| w.contains(':') && normalise_mac(w).is_some())?;
             if at == 0 {
                 return None;
             }
-            Some(MacEntry { mac: normalise_mac(f[at])?, port: f.get(at + 1)?.to_string(), vlan: Some(f[at - 1].to_string()) })
+            Some(MacEntry {
+                mac: normalise_mac(f[at])?,
+                port: f.get(at + 1)?.to_string(),
+                vlan: Some(f[at - 1].to_string()),
+            })
         })
         .collect()
 }
@@ -113,10 +132,18 @@ pub fn parse_portchannels(out: &str) -> Vec<PortChannel> {
             let f: Vec<&str> = l.split_whitespace().collect();
             let at = f.iter().position(|w| w.starts_with("PortChannel"))?;
             let protocol = f.get(at + 1)?;
-            let members: Vec<String> = f[at + 2..].iter().map(|m| m.split('(').next().unwrap_or("").to_string()).filter(|m| !m.is_empty()).collect();
+            let members: Vec<String> = f[at + 2..]
+                .iter()
+                .map(|m| m.split('(').next().unwrap_or("").to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
             (!members.is_empty()).then(|| PortChannel {
                 name: f[at].to_string(),
-                protocol: if protocol.starts_with("LACP") { "LACP".into() } else { "-".into() },
+                protocol: if protocol.starts_with("LACP") {
+                    "LACP".into()
+                } else {
+                    "-".into()
+                },
                 members,
             })
         })
@@ -135,7 +162,10 @@ pub fn parse_portchannels(out: &str) -> Vec<PortChannel> {
 /// ```
 pub fn parse_lldp_table(out: &str) -> Vec<Neighbor> {
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| l.contains("LocalPort") && l.contains("RemoteDevice")) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| l.contains("LocalPort") && l.contains("RemoteDevice"))
+    else {
         return Vec::new();
     };
     lines[at + 1..]
@@ -146,7 +176,10 @@ pub fn parse_lldp_table(out: &str) -> Vec<Neighbor> {
             if f.len() < 3 {
                 return None;
             }
-            let caps: Vec<String> = f.get(3).map(|c| c.chars().map(|x| x.to_string()).collect()).unwrap_or_default();
+            let caps: Vec<String> = f
+                .get(3)
+                .map(|c| c.chars().map(|x| x.to_string()).collect())
+                .unwrap_or_default();
             let class = if caps.iter().any(|c| c == "B") {
                 DeviceClass::Switch
             } else if caps.iter().any(|c| c == "R") {
@@ -182,8 +215,15 @@ mod tests {
 
     #[test]
     fn identity_comes_off_show_version_and_a_dell_sku_is_still_sonic() {
-        assert_eq!(crate::dialect::family_of(VERSION), crate::dialect::Family::Sonic, "DellEMC in the SKU must not make it the Dell dialect");
-        assert_eq!(model_of(VERSION).as_deref(), Some("DELLEMC-S5248F-P-25G-DPB"));
+        assert_eq!(
+            crate::dialect::family_of(VERSION),
+            crate::dialect::Family::Sonic,
+            "DellEMC in the SKU must not make it the Dell dialect"
+        );
+        assert_eq!(
+            model_of(VERSION).as_deref(),
+            Some("DELLEMC-S5248F-P-25G-DPB")
+        );
         assert_eq!(serials_of(VERSION), ["XX00EXAMPLE"]);
         assert!(!verified_against_hardware());
     }
@@ -191,16 +231,54 @@ mod tests {
     #[test]
     fn the_tables_are_read() {
         let i = parse_ip_interfaces("Interface        Master    IPv4 address/mask    Admin/Oper    BGP Neighbor    Neighbor IP\n---------------  --------  -------------------  ------------  --------------  -------------\nEthernet0                  10.0.0.0/31          up/up         SPINE01         10.0.0.1\nLoopback0                  10.1.0.1/32          up/up         N/A             N/A\nVlan100          Vrf-red   10.100.0.1/24        up/down       N/A             N/A\neth0                       192.0.2.21/24        up/up         N/A             N/A\n");
-        assert_eq!(i.iter().map(|x| (x.name.as_str(), x.address.as_deref().unwrap(), x.up)).collect::<Vec<_>>(), [("Ethernet0", "10.0.0.0", true), ("Loopback0", "10.1.0.1", true), ("Vlan100", "10.100.0.1", false), ("eth0", "192.0.2.21", true)]);
+        assert_eq!(
+            i.iter()
+                .map(|x| (x.name.as_str(), x.address.as_deref().unwrap(), x.up))
+                .collect::<Vec<_>>(),
+            [
+                ("Ethernet0", "10.0.0.0", true),
+                ("Loopback0", "10.1.0.1", true),
+                ("Vlan100", "10.100.0.1", false),
+                ("eth0", "192.0.2.21", true)
+            ]
+        );
         let m = parse_mac("  No.    Vlan  MacAddress         Port        Type\n-----  ------  -----------------  ----------  -------\n    1    1000  52:54:00:12:34:56  Ethernet0   Dynamic\nTotal number of entries 1\n");
-        assert_eq!(m.iter().map(|e| (e.mac.as_str(), e.port.as_str(), e.vlan.as_deref())).collect::<Vec<_>>(), [("525400123456", "Ethernet0", Some("1000"))]);
+        assert_eq!(
+            m.iter()
+                .map(|e| (e.mac.as_str(), e.port.as_str(), e.vlan.as_deref()))
+                .collect::<Vec<_>>(),
+            [("525400123456", "Ethernet0", Some("1000"))]
+        );
         let p = parse_portchannels("Flags: A - active, I - inactive, Up - up, Dw - Down, N/A - not available,\n       S - selected, D - deselected, * - not synced\n  No.  Team Dev         Protocol     Ports\n-----  ---------------  -----------  ---------------------------\n 0001  PortChannel0001  LACP(A)(Up)  Ethernet112(S) Ethernet108(D)\n");
         assert_eq!(p.len(), 1);
-        assert_eq!((p[0].name.as_str(), p[0].protocol.as_str(), p[0].members.clone()), ("PortChannel0001", "LACP", vec!["Ethernet112".to_string(), "Ethernet108".to_string()]));
+        assert_eq!(
+            (
+                p[0].name.as_str(),
+                p[0].protocol.as_str(),
+                p[0].members.clone()
+            ),
+            (
+                "PortChannel0001",
+                "LACP",
+                vec!["Ethernet112".to_string(), "Ethernet108".to_string()]
+            )
+        );
         let t = parse_lldp_table("Capability codes: (R) Router, (B) Bridge, (O) Other\nLocalPort    RemoteDevice    RemotePortID    Capability    RemotePortDescr\n-----------  --------------  --------------  ------------  -----------------\nEthernet0    spine01         Ethernet0       BR            Ethernet0\n--------------------------------------------------\nTotal entries displayed:  1\n");
-        assert_eq!(t.iter().map(|n| (n.local_interface.as_deref().unwrap(), n.short_name.as_str(), n.class)).collect::<Vec<_>>(), [("Ethernet0", "spine01", DeviceClass::Switch)]);
+        assert_eq!(
+            t.iter()
+                .map(|n| (
+                    n.local_interface.as_deref().unwrap(),
+                    n.short_name.as_str(),
+                    n.class
+                ))
+                .collect::<Vec<_>>(),
+            [("Ethernet0", "spine01", DeviceClass::Switch)]
+        );
         let arp = crate::arp::parse_arp_table("Address        MacAddress         Iface        Vlan\n-------------  -----------------  -----------  ------\n10.0.0.1       52:54:00:12:34:56  Ethernet0    -\nTotal number of entries 1\n");
-        assert_eq!(arp.get("525400123456").map(String::as_str), Some("10.0.0.1"));
+        assert_eq!(
+            arp.get("525400123456").map(String::as_str),
+            Some("10.0.0.1")
+        );
     }
 
     /// FRR prints an equal-cost route's second leg on its own line under the
@@ -210,7 +288,10 @@ mod tests {
     fn frr_ecmp_legs_are_one_route_with_two_next_hops() {
         let table = "Codes: K - kernel route, C - connected, S - static, R - RIP,\n       O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,\n       > - selected route, * - FIB route, q - queued, r - rejected, b - backup\n\nB>* 10.2.2.0/24 [20/0] via 10.0.0.1, Ethernet0, weight 1, 00:01:00\n  *                    via 10.0.0.5, Ethernet4, weight 1, 00:01:00\nC>* 10.0.0.0/31 is directly connected, Ethernet0, 00:10:00\n";
         let got = crate::routes::parse_routes(table);
-        let r = got.iter().find(|r| r.prefix == "10.2.2.0/24").expect("the BGP route");
+        let r = got
+            .iter()
+            .find(|r| r.prefix == "10.2.2.0/24")
+            .expect("the BGP route");
         assert_eq!(r.protocol, "bgp");
         assert_eq!(r.next_hops, ["10.0.0.1", "10.0.0.5"]);
     }

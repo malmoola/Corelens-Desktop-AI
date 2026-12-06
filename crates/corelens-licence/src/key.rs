@@ -29,7 +29,8 @@ pub fn parse_public_key(text: &str) -> Result<VerifyingKey, String> {
         .as_slice()
         .try_into()
         .map_err(|_| format!("the public key is {} bytes, not 32", bytes.len()))?;
-    let key = VerifyingKey::from_bytes(&bytes).map_err(|_| "the public key is not a point on Ed25519".to_string())?;
+    let key = VerifyingKey::from_bytes(&bytes)
+        .map_err(|_| "the public key is not a point on Ed25519".to_string())?;
     if key.is_weak() {
         return Err("the public key is of small order".into());
     }

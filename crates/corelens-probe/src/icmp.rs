@@ -78,7 +78,12 @@ pub fn ping_args_for(flavour: PingFlavour, target: &Target, timeout_ms: u64) -> 
     let t = target.as_str();
     match flavour {
         PingFlavour::Windows => {
-            let mut args = vec!["-n".into(), "1".into(), "-w".into(), timeout_ms.max(1).to_string()];
+            let mut args = vec![
+                "-n".into(),
+                "1".into(),
+                "-w".into(),
+                timeout_ms.max(1).to_string(),
+            ];
             match target {
                 Target::Ip(ip) if ip.is_ipv6() => args.push("-6".into()),
                 Target::Ip(_) => args.push("-4".into()),
@@ -102,7 +107,13 @@ pub fn ping_args_for(flavour: PingFlavour, target: &Target, timeout_ms: u64) -> 
         // Milliseconds, as given. Rounding these up to a second would be
         // harmless; rounding them *down* to one is what broke the sweep.
         PingFlavour::Bsd => {
-            vec!["-c".into(), "1".into(), "-W".into(), timeout_ms.max(1).to_string(), t]
+            vec![
+                "-c".into(),
+                "1".into(),
+                "-W".into(),
+                timeout_ms.max(1).to_string(),
+                t,
+            ]
         }
     }
 }
@@ -191,7 +202,9 @@ pub fn parse_ping_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> 
         Some(0) => PingParse {
             outcome: Outcome::Unreachable,
             rtt_ms: None,
-            summary: first_meaningful_reply(&text).unwrap_or_else(|| "Something answered, but not the target with an echo reply".into()),
+            summary: first_meaningful_reply(&text).unwrap_or_else(|| {
+                "Something answered, but not the target with an echo reply".into()
+            }),
         },
         _ => PingParse {
             outcome: Outcome::OsError,
@@ -231,7 +244,11 @@ fn extract_rtt(lower: &str) -> Option<f64> {
                 if after.starts_with("ms") {
                     let parsed: f64 = num.parse().ok()?;
                     // "time<1ms" means "under one millisecond".
-                    return Some(if c == '<' { 0.5_f64.min(parsed) } else { parsed });
+                    return Some(if c == '<' {
+                        0.5_f64.min(parsed)
+                    } else {
+                        parsed
+                    });
                 }
             }
         }
@@ -355,7 +372,12 @@ pub async fn ping_program(target: &Target, timeout_ms: u64) -> Result<PingParse,
 
 /// Run a single ICMP check. Cancellation is handled by the caller dropping the
 /// future; the child process is killed on drop.
-pub async fn probe_icmp(probe_id: &str, raw_target: &str, timeout_ms: u64, now_ms: i64) -> ProbeResult {
+pub async fn probe_icmp(
+    probe_id: &str,
+    raw_target: &str,
+    timeout_ms: u64,
+    now_ms: i64,
+) -> ProbeResult {
     let target = match parse_target(raw_target) {
         Ok(t) => t,
         Err(e) => {
@@ -478,10 +500,16 @@ rtt min/avg/max/mdev = 0.044/0.044/0.044/0.000 ms\n";
         // An echo reply with no time that can be read is still one: it has
         // the reply's own TTL on it.
         let no_time = "Reply from 192.0.2.5: bytes=32 TTL=64\r\n";
-        assert_eq!(parse_ping_output(no_time, "", Some(0)).outcome, Outcome::Success);
+        assert_eq!(
+            parse_ping_output(no_time, "", Some(0)).outcome,
+            Outcome::Success
+        );
         // iputils says it in its own words, and exits 1.
         let linux = "From 198.51.100.1 icmp_seq=1 Time to live exceeded\n\n--- 192.0.2.9 ping statistics ---\n1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms\n";
-        assert_eq!(parse_ping_output(linux, "", Some(1)).outcome, Outcome::Unreachable);
+        assert_eq!(
+            parse_ping_output(linux, "", Some(1)).outcome,
+            Outcome::Unreachable
+        );
     }
 
     /// macOS's `ping` speaks IPv4 only; an IPv6 address is `ping6`'s, which
@@ -496,12 +524,18 @@ rtt min/avg/max/mdev = 0.044/0.044/0.044/0.000 ms\n";
         assert_eq!(ping_program_for(PingFlavour::Bsd, &v4), "ping");
         assert_eq!(ping_program_for(PingFlavour::Bsd, &v6), "ping6");
         assert_eq!(ping_program_for(PingFlavour::Bsd, &name), "ping");
-        assert_eq!(ping_args_for(PingFlavour::Bsd, &v6, 1500), ["-c", "1", "2001:db8::1"]);
+        assert_eq!(
+            ping_args_for(PingFlavour::Bsd, &v6, 1500),
+            ["-c", "1", "2001:db8::1"]
+        );
         // iputils and ping.exe take either family themselves.
         assert_eq!(ping_program_for(PingFlavour::Linux, &v6), "ping");
         assert_eq!(ping_program_for(PingFlavour::Windows, &v6), "ping.exe");
         assert_eq!(ping_program_for(PingFlavour::Windows, &v4), "ping.exe");
-        assert_eq!(ping_args_for(PingFlavour::Linux, &v6, 1500), ["-c", "1", "-W", "2", "2001:db8::1"]);
+        assert_eq!(
+            ping_args_for(PingFlavour::Linux, &v6, 1500),
+            ["-c", "1", "-W", "2", "2001:db8::1"]
+        );
     }
 
     #[test]
@@ -518,14 +552,21 @@ rtt min/avg/max/mdev = 0.044/0.044/0.044/0.000 ms\n";
 
     #[test]
     fn dns_failure_is_distinct() {
-        let p = parse_ping_output("Ping request could not find host nope.invalid.", "", Some(1));
+        let p = parse_ping_output(
+            "Ping request could not find host nope.invalid.",
+            "",
+            Some(1),
+        );
         assert_eq!(p.outcome, Outcome::DnsFailure);
     }
 
     #[test]
     fn hundred_percent_loss_is_a_timeout() {
         let out = "1 packets transmitted, 0 received, 100% packet loss, time 0ms\n";
-        assert_eq!(parse_ping_output(out, "", Some(1)).outcome, Outcome::Timeout);
+        assert_eq!(
+            parse_ping_output(out, "", Some(1)).outcome,
+            Outcome::Timeout
+        );
     }
 
     #[test]
@@ -549,11 +590,23 @@ rtt min/avg/max/mdev = 0.044/0.044/0.044/0.000 ms\n";
     fn each_ping_is_asked_for_the_timeout_in_its_own_units() {
         let t = parse_target("192.0.2.1").unwrap();
         // iputils: seconds, rounded up, never zero.
-        assert_eq!(ping_args_for(PingFlavour::Linux, &t, 1500), ["-c", "1", "-W", "2", "192.0.2.1"]);
-        assert_eq!(ping_args_for(PingFlavour::Linux, &t, 200), ["-c", "1", "-W", "1", "192.0.2.1"]);
+        assert_eq!(
+            ping_args_for(PingFlavour::Linux, &t, 1500),
+            ["-c", "1", "-W", "2", "192.0.2.1"]
+        );
+        assert_eq!(
+            ping_args_for(PingFlavour::Linux, &t, 200),
+            ["-c", "1", "-W", "1", "192.0.2.1"]
+        );
         // macOS and the BSDs: milliseconds, passed straight through.
-        assert_eq!(ping_args_for(PingFlavour::Bsd, &t, 1500), ["-c", "1", "-W", "1500", "192.0.2.1"]);
-        assert_eq!(ping_args_for(PingFlavour::Bsd, &t, 200), ["-c", "1", "-W", "200", "192.0.2.1"]);
+        assert_eq!(
+            ping_args_for(PingFlavour::Bsd, &t, 1500),
+            ["-c", "1", "-W", "1500", "192.0.2.1"]
+        );
+        assert_eq!(
+            ping_args_for(PingFlavour::Bsd, &t, 200),
+            ["-c", "1", "-W", "200", "192.0.2.1"]
+        );
         // A timeout of nothing is still a wait of something, on both.
         assert_eq!(ping_args_for(PingFlavour::Bsd, &t, 0)[3], "1");
         assert_eq!(ping_args_for(PingFlavour::Linux, &t, 0)[3], "1");
@@ -568,7 +621,10 @@ rtt min/avg/max/mdev = 0.044/0.044/0.044/0.000 ms\n";
         // for that machine's flavour — the one line tying the pure function
         // to the real one.
         let t = parse_target("192.0.2.1").unwrap();
-        assert_eq!(ping_args(&t, 1000), ping_args_for(PingFlavour::here(), &t, 1000));
+        assert_eq!(
+            ping_args(&t, 1000),
+            ping_args_for(PingFlavour::here(), &t, 1000)
+        );
         assert_eq!(PingFlavour::here() == PingFlavour::Windows, cfg!(windows));
     }
 

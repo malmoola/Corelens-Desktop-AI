@@ -56,7 +56,9 @@ fn section<'a>(text: &'a str, command: &str) -> &'a str {
 /// transcript. A capture that is only the output of one command has no echo to
 /// find, and naming the parser is how that is read at all.
 fn one(which: &str, text: &str) {
-    use corelens_discover::overlay::{parse_evpn, parse_peers, parse_source_interface, parse_vni_table};
+    use corelens_discover::overlay::{
+        parse_evpn, parse_peers, parse_source_interface, parse_vni_table,
+    };
     use corelens_discover::routes::parse_routes;
     use corelens_discover::vrftables::{parse_vrf_list, VrfDialect};
 
@@ -65,7 +67,10 @@ fn one(which: &str, text: &str) {
             let s = parse_vni_table(text);
             println!("{} segment(s)", s.len());
             for one in &s {
-                println!("  VNI {} vlan={:?} kind={:?} vrf={:?}", one.vni, one.vlan, one.kind, one.vrf);
+                println!(
+                    "  VNI {} vlan={:?} kind={:?} vrf={:?}",
+                    one.vni, one.vlan, one.kind, one.vrf
+                );
             }
         }
         "peers" => {
@@ -108,7 +113,10 @@ fn one(which: &str, text: &str) {
             let v = parse_vrf_list(text, VrfDialect::Cisco);
             println!("{} VRF(s)", v.len());
             for one in &v {
-                println!("  {} rd={:?} interfaces={:?}", one.name, one.route_distinguisher, one.interfaces);
+                println!(
+                    "  {} rd={:?} interfaces={:?}",
+                    one.name, one.route_distinguisher, one.interfaces
+                );
             }
         }
         "routes" => {
@@ -128,7 +136,9 @@ fn one(which: &str, text: &str) {
                 );
             }
         }
-        other => println!("no parser called `{other}` — try vni, peers, evpn, nve, vrf, vrfs, routes"),
+        other => {
+            println!("no parser called `{other}` — try vni, peers, evpn, nve, vrf, vrfs, routes")
+        }
     }
 }
 
@@ -143,7 +153,8 @@ fn main() {
         return;
     }
 
-    let status = corelens_discover::fortios::parse_system_status(section(&text, "get system status"));
+    let status =
+        corelens_discover::fortios::parse_system_status(section(&text, "get system status"));
     if status.hostname.is_some() || status.model.is_some() {
         println!(
             "get system status      model {:?}  vdoms {}",
@@ -203,7 +214,8 @@ fn main() {
         &text,
         "diagnose user-device-store device memory list",
     ));
-    let leases = corelens_discover::fortios::parse_dhcp_leases(section(&text, "execute dhcp lease-list"));
+    let leases =
+        corelens_discover::fortios::parse_dhcp_leases(section(&text, "execute dhcp lease-list"));
     if !store.is_empty() || !leases.is_empty() {
         println!("device store           {} endpoint(s)", store.len());
         println!("dhcp lease-list        {} endpoint(s)", leases.len());
@@ -238,8 +250,9 @@ fn main() {
             entries.len(),
             distinct.len()
         );
-        let mut ports: Vec<(String, usize)> =
-            corelens_discover::mac_table::count_by_port(&entries).into_iter().collect();
+        let mut ports: Vec<(String, usize)> = corelens_discover::mac_table::count_by_port(&entries)
+            .into_iter()
+            .collect();
         ports.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (port, n) in ports.iter().take(6) {
             println!("                       {port}: {n}");
@@ -258,6 +271,10 @@ fn main() {
     println!(
         "refusals recognised    {} ({})",
         refused.len(),
-        if refused.is_empty() { "none seen" } else { "see above" }
+        if refused.is_empty() {
+            "none seen"
+        } else {
+            "see above"
+        }
     );
 }

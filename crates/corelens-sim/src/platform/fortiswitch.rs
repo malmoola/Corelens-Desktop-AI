@@ -26,7 +26,10 @@ pub struct FortiSwitch;
 impl Dialect for FortiSwitch {
     fn prompt(&self, host: &str, _user: &str, mode: &Mode, _count: usize) -> String {
         match mode {
-            Mode::Config(path) if !path.is_empty() => format!("{host} ({}) # ", path.last().map(String::as_str).unwrap_or_default()),
+            Mode::Config(path) if !path.is_empty() => format!(
+                "{host} ({}) # ",
+                path.last().map(String::as_str).unwrap_or_default()
+            ),
             _ => format!("{host} # "),
         }
     }

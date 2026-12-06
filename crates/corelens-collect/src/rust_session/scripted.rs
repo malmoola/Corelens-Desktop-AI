@@ -126,7 +126,11 @@ impl Console {
                 self.emit(&format!("{first} --More-- "));
             }
             _ => {
-                let text = if body.is_empty() { String::new() } else { lines.join("\r\n") + "\r\n" };
+                let text = if body.is_empty() {
+                    String::new()
+                } else {
+                    lines.join("\r\n") + "\r\n"
+                };
                 let prompt = self.final_prompt();
                 self.emit(&format!("{text}{prompt}"));
             }
@@ -136,7 +140,8 @@ impl Console {
     fn line(&mut self, line: &str) {
         let line = line.strip_suffix('\r').unwrap_or(line);
         self.typed.lock().unwrap().push(line.to_string());
-        if let (Some(stage), Some((user, password))) = (self.login_stage, self.shell_login.clone()) {
+        if let (Some(stage), Some((user, password))) = (self.login_stage, self.shell_login.clone())
+        {
             self.emit("\r\n");
             match stage {
                 0 => {
@@ -240,7 +245,10 @@ impl Link for Console {
         for b in bytes {
             if self.awaiting_banner {
                 self.awaiting_banner = false;
-                self.typed.lock().unwrap().push(format!("key:{}", char::from(*b)));
+                self.typed
+                    .lock()
+                    .unwrap()
+                    .push(format!("key:{}", char::from(*b)));
                 if *b == b'a' {
                     let p = self.prompt.clone();
                     self.emit(&format!("a\r\n{p}"));
@@ -249,11 +257,22 @@ impl Link for Console {
                 }
                 continue;
             }
-            if *b == b' ' && self.pending.is_empty() && (!self.pages.is_empty() || self.out.back().is_some_and(|o| o.ends_with(b" --More-- "))) {
+            if *b == b' '
+                && self.pending.is_empty()
+                && (!self.pages.is_empty()
+                    || self.out.back().is_some_and(|o| o.ends_with(b" --More-- ")))
+            {
                 // The pager's key: the marker wiped, the next page drawn.
-                let wipe = format!("{}{}{}", "\x08".repeat(10), " ".repeat(10), "\x08".repeat(10));
+                let wipe = format!(
+                    "{}{}{}",
+                    "\x08".repeat(10),
+                    " ".repeat(10),
+                    "\x08".repeat(10)
+                );
                 match self.pages.pop_front() {
-                    Some(page) if !self.pages.is_empty() => self.emit(&format!("{wipe}{page} --More-- ")),
+                    Some(page) if !self.pages.is_empty() => {
+                        self.emit(&format!("{wipe}{page} --More-- "))
+                    }
                     Some(page) => {
                         let p = self.prompt.clone();
                         self.emit(&format!("{wipe}{page}{p}"));
@@ -289,7 +308,10 @@ impl Link for Console {
 fn live(spec: Value, console: Console) -> Live<Console> {
     let patterns = Arc::new(Patterns::default());
     let prompt = patterns.get("mi", &prompt_pattern(&spec)).unwrap();
-    let answers_more = spec.pointer("/paging/answer_more").and_then(Value::as_bool).unwrap_or(false);
+    let answers_more = spec
+        .pointer("/paging/answer_more")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let prompt_text = prompt_pattern(&spec);
     let line_end = line_end(&spec);
     let echo_twice = spec.get("prompt_echo_twice").is_some_and(|v| !v.is_null());
@@ -355,9 +377,18 @@ fn ios_console() -> Console {
 /// taken out of it.
 #[tokio::test]
 async fn prompt_pattern_ends_a_reply_and_is_taken_out_of_it() {
-    let console = Console::new("FGT-1 # ").reply("get system status", "Version: FortiGate-100F v7.4.3\nHostname: FGT-1");
-    let mut l = live(json!({"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]"}), console);
-    let (out, failed) = l.send(&allowed("get system status"), Duration::from_secs(5), &[]).await.unwrap();
+    let console = Console::new("FGT-1 # ").reply(
+        "get system status",
+        "Version: FortiGate-100F v7.4.3\nHostname: FGT-1",
+    );
+    let mut l = live(
+        json!({"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]"}),
+        console,
+    );
+    let (out, failed) = l
+        .send(&allowed("get system status"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
     assert_eq!(out, "Version: FortiGate-100F v7.4.3\nHostname: FGT-1");
     assert!(!failed);
 }
@@ -367,12 +398,21 @@ async fn prompt_pattern_ends_a_reply_and_is_taken_out_of_it() {
 /// privilege levels and a reply loses no `#` or `>` of its own.
 #[tokio::test]
 async fn the_aoss_prompt_is_read_whole() {
-    let console = Console::new("SW-ACC-1# ").reply("show trunks", "  Port   | Name   Type  | Group Type\n  49     | uplink 10GbE | Trk1  LACP");
+    let console = Console::new("SW-ACC-1# ").reply(
+        "show trunks",
+        "  Port   | Name   Type  | Group Type\n  49     | uplink 10GbE | Trk1  LACP",
+    );
     let mut l = live(catalog_session("aoss"), console);
     assert_eq!(l.get_prompt().await.unwrap(), "SW-ACC-1#");
     l.acquire_privilege().await.unwrap();
-    let (out, failed) = l.send(&allowed("show trunks"), Duration::from_secs(5), &[]).await.unwrap();
-    assert_eq!(out, "  Port   | Name   Type  | Group Type\n  49     | uplink 10GbE | Trk1  LACP");
+    let (out, failed) = l
+        .send(&allowed("show trunks"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "  Port   | Name   Type  | Group Type\n  49     | uplink 10GbE | Trk1  LACP"
+    );
     assert!(!failed);
 }
 
@@ -381,7 +421,10 @@ async fn the_aoss_prompt_is_read_whole() {
 async fn a_prompt_that_never_comes_is_a_timeout() {
     let console = Console::new("odd-prompt> ").reply("show version", "x");
     let mut l = live(json!({"prompt_pattern": r"^never$"}), console);
-    let e = l.send(&allowed("show version"), Duration::from_secs(1), &[]).await.unwrap_err();
+    let e = l
+        .send(&allowed("show version"), Duration::from_secs(1), &[])
+        .await
+        .unwrap_err();
     assert_eq!(e.status(), "timeout");
 }
 
@@ -483,7 +526,10 @@ async fn on_open_steps_follow_the_escalation_in_order() {
     let t = console.typed();
     let mut l = live(ios(), console);
     l.prepare().await.unwrap();
-    assert_eq!(said(&t), ["enable", SECRET, "terminal length 0", "terminal width 512"]);
+    assert_eq!(
+        said(&t),
+        ["enable", SECRET, "terminal length 0", "terminal width 512"]
+    );
 }
 
 /// A step outside the session vocabulary stops the session before it is typed.
@@ -520,9 +566,18 @@ async fn an_on_open_step_with_its_own_line_ends_is_written_as_it_is() {
     let mut l = live(spec, console);
     l.prepare().await.unwrap();
     let whole = b"screen-width 256\ny\n\n";
-    assert!(raw.lock().unwrap().windows(whole.len()).any(|w| w == whole), "written as one");
-    assert_eq!(said(&t), ["screen-length 0 temporary", "screen-width 256", "y"]);
-    let (out, _) = l.send(&allowed("display version"), Duration::from_secs(5), &[]).await.unwrap();
+    assert!(
+        raw.lock().unwrap().windows(whole.len()).any(|w| w == whole),
+        "written as one"
+    );
+    assert_eq!(
+        said(&t),
+        ["screen-length 0 temporary", "screen-width 256", "y"]
+    );
+    let (out, _) = l
+        .send(&allowed("display version"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
     assert_eq!(out, "Huawei Versatile Routing Platform Software");
 }
 
@@ -590,9 +645,21 @@ async fn paging_check_turns_paging_off_and_restore_puts_it_back() {
     let t = console.typed();
     let mut l = live(spec, console);
     l.prepare().await.unwrap();
-    assert_eq!(said(&t), ["terminal length 0", "show paging", "config paging disable"]);
+    assert_eq!(
+        said(&t),
+        ["terminal length 0", "show paging", "config paging disable"]
+    );
     l.close().await;
-    assert_eq!(said(&t), ["terminal length 0", "show paging", "config paging disable", "config paging enable", "logout"]);
+    assert_eq!(
+        said(&t),
+        [
+            "terminal length 0",
+            "show paging",
+            "config paging disable",
+            "config paging enable",
+            "logout"
+        ]
+    );
 }
 
 /// Paging already as wanted: nothing turned off, nothing restored.
@@ -616,26 +683,55 @@ async fn paging_check_in_global_runs_in_the_global_context() {
         "contexts": {"kind": "vdom", "detect": {"cmd": "get system status", "match": "^Virtual domain configuration: multiple"}, "enter_global": ["config global"], "leave": ["end"]},
         "paging": {"check": {"cmd": "show paging", "match": r"^Paging: (\w+)", "want": "disable", "in_global": true}, "off": ["config paging disable"], "restore": ["config paging {original}"]},
     });
-    let console = Console::new("FGT # ").reply("get system status", "Virtual domain configuration: multiple").reply("show paging", "Paging: enable");
+    let console = Console::new("FGT # ")
+        .reply(
+            "get system status",
+            "Virtual domain configuration: multiple",
+        )
+        .reply("show paging", "Paging: enable");
     let t = console.typed();
     let mut l = live(spec, console);
     l.prepare().await.unwrap();
-    assert_eq!(said(&t), ["terminal length 0", "get system status", "config global", "show paging", "config paging disable", "end"]);
+    assert_eq!(
+        said(&t),
+        [
+            "terminal length 0",
+            "get system status",
+            "config global",
+            "show paging",
+            "config paging disable",
+            "end"
+        ]
+    );
     l.close().await;
-    assert_eq!(&said(&t)[6..], ["config global", "config paging enable", "end"]);
+    assert_eq!(
+        &said(&t)[6..],
+        ["config global", "config paging enable", "end"]
+    );
 }
 
 /// `paging.answer_more`: each pager marker is answered with a space and
 /// the reply reads as if it never paged.
 #[tokio::test]
 async fn answer_more_reads_past_every_page() {
-    let mut console = Console::new("FGT # ").reply("get system status", "one\ntwo\nthree\nfour\nfive");
+    let mut console =
+        Console::new("FGT # ").reply("get system status", "one\ntwo\nthree\nfour\nfive");
     console.page_lines = Some(2);
     let t = console.typed();
-    let mut l = live(json!({"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]", "paging": {"answer_more": true}}), console);
-    let (out, _) = l.send(&allowed("get system status"), Duration::from_secs(5), &[]).await.unwrap();
+    let mut l = live(
+        json!({"prompt_pattern": r"[\w_-]+ (\([\w-]+\) )?[$#]", "paging": {"answer_more": true}}),
+        console,
+    );
+    let (out, _) = l
+        .send(&allowed("get system status"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
     assert_eq!(out, "one\ntwo\nthree\nfour\nfive");
-    assert_eq!(said(&t), ["get system status"], "the pager's key is no line");
+    assert_eq!(
+        said(&t),
+        ["get system status"],
+        "the pager's key is no line"
+    );
 }
 
 // ---------------------------------------------------- failed_when_contains
@@ -644,13 +740,31 @@ async fn answer_more_reads_past_every_page() {
 /// command; any other is a reply.
 #[tokio::test]
 async fn failed_when_contains_marks_a_refusal() {
-    let console = Console::new("SW1#").reply("show ip ospf neighbor", "% Invalid input detected at '^' marker.").reply("show clock", "12:00:00.000 UTC Mon Jan 1 2024");
+    let console = Console::new("SW1#")
+        .reply(
+            "show ip ospf neighbor",
+            "% Invalid input detected at '^' marker.",
+        )
+        .reply("show clock", "12:00:00.000 UTC Mon Jan 1 2024");
     let mut l = live(ios(), console);
     let failed_when = l.failed_when();
-    assert_eq!(failed_when, ["% Invalid input detected", "% Incomplete command"]);
-    let (_, failed) = l.send(&allowed("show ip ospf neighbor"), Duration::from_secs(5), &failed_when).await.unwrap();
+    assert_eq!(
+        failed_when,
+        ["% Invalid input detected", "% Incomplete command"]
+    );
+    let (_, failed) = l
+        .send(
+            &allowed("show ip ospf neighbor"),
+            Duration::from_secs(5),
+            &failed_when,
+        )
+        .await
+        .unwrap();
     assert!(failed);
-    let (out, failed) = l.send(&allowed("show clock"), Duration::from_secs(5), &failed_when).await.unwrap();
+    let (out, failed) = l
+        .send(&allowed("show clock"), Duration::from_secs(5), &failed_when)
+        .await
+        .unwrap();
     assert!(!failed, "{out}");
 }
 
@@ -683,8 +797,12 @@ async fn on_close_confirm_answers_the_question() {
 
 /// The catalog's own `session:` block for `os`.
 fn catalog_session(os: &str) -> Value {
-    let path = format!("{}/../../resources/catalog/{os}.yaml", env!("CARGO_MANIFEST_DIR"));
-    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let path = format!(
+        "{}/../../resources/catalog/{os}.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     serde_json::to_value(&doc["session"]).unwrap()
 }
 
@@ -699,7 +817,11 @@ async fn closing_a_procurve_with_unsaved_changes_does_not_save_them() {
     let t = console.typed();
     let saved = Arc::clone(&console.saved);
     live(catalog_session("aoss"), console).close().await;
-    assert!(!*saved.lock().unwrap(), "closing saved the configuration: {:?}", said(&t));
+    assert!(
+        !*saved.lock().unwrap(),
+        "closing saved the configuration: {:?}",
+        said(&t)
+    );
     assert_eq!(said(&t), ["logout", "n", "y"]);
 }
 
@@ -731,7 +853,11 @@ async fn an_on_close_answer_outside_the_vocabulary_is_not_typed() {
     console.logout_question = Some("Do you want to log out (y/n)? ".into());
     let t = console.typed();
     live(spec, console).close().await;
-    assert!(!typed(&t).iter().any(|l| l.contains("write")), "{:?}", typed(&t));
+    assert!(
+        !typed(&t).iter().any(|l| l.contains("write")),
+        "{:?}",
+        typed(&t)
+    );
 }
 
 // ----------------------------------------------------------------- contexts
@@ -755,7 +881,8 @@ fn asa_console() -> Console {
         .reply("show mode", "Security context mode: multiple")
         .reply("show context", "Context Name      Class      Interfaces           Mode         URL\n*admin            default    Management0/0        Routed       disk0:/admin.cfg\n CUST-A           default    Gi0/1                Routed       disk0:/cust-a.cfg");
     c.enabled_prompt = "ASA#".into();
-    c.prompts.insert("changeto context CUST-A".into(), "ASA/CUST-A#".into());
+    c.prompts
+        .insert("changeto context CUST-A".into(), "ASA/CUST-A#".into());
     c.prompts.insert("changeto system".into(), "ASA#".into());
     c
 }
@@ -782,11 +909,17 @@ async fn contexts_enter_and_leave_with_the_catalog_s_steps() {
     let mut l = live(asa(), console);
     l.prepare().await.unwrap();
     let before = said(&t).len();
-    assert_eq!(l.switch(Some("CUST-A")).await.unwrap().as_deref(), Some("CUST-A"));
+    assert_eq!(
+        l.switch(Some("CUST-A")).await.unwrap().as_deref(),
+        Some("CUST-A")
+    );
     assert_eq!(l.get_prompt().await.unwrap(), "ASA/CUST-A#");
     assert_eq!(l.switch(None).await.unwrap(), None);
     assert_eq!(l.get_prompt().await.unwrap(), "ASA#");
-    assert_eq!(&said(&t)[before..], ["changeto context CUST-A", "changeto system"]);
+    assert_eq!(
+        &said(&t)[before..],
+        ["changeto context CUST-A", "changeto system"]
+    );
     let e = l.switch(Some("CUST-B")).await.unwrap_err();
     assert_eq!(e.status(), "unsupported");
     assert!(!typed(&t).iter().any(|l| l.contains("CUST-B")));
@@ -802,16 +935,28 @@ async fn contexts_enter_global_and_leave_it() {
     let console = Console::new("FGT # ");
     let t = console.typed();
     let mut l = live(spec, console);
-    assert_eq!(l.switch(Some("global")).await.unwrap().as_deref(), Some("global"));
-    assert_eq!(l.switch(Some("root")).await.unwrap().as_deref(), Some("root"));
-    assert_eq!(said(&t), ["config global", "end", "config vdom", "edit root"]);
+    assert_eq!(
+        l.switch(Some("global")).await.unwrap().as_deref(),
+        Some("global")
+    );
+    assert_eq!(
+        l.switch(Some("root")).await.unwrap().as_deref(),
+        Some("root")
+    );
+    assert_eq!(
+        said(&t),
+        ["config global", "end", "config vdom", "edit root"]
+    );
 }
 
 /// A catalog with no `contexts`: a switch is unsupported.
 #[tokio::test]
 async fn a_switch_without_contexts_is_unsupported() {
     let mut l = live(ios(), Console::new("SW1#"));
-    assert_eq!(l.switch(Some("x")).await.unwrap_err().status(), "unsupported");
+    assert_eq!(
+        l.switch(Some("x")).await.unwrap_err().status(),
+        "unsupported"
+    );
 }
 
 /// A context probe the allowlist refuses is never typed.
@@ -905,10 +1050,20 @@ async fn routeros_echoes_twice_and_its_reply_is_the_output_alone_built_from_docu
     console.echo_twice = true;
     let raw = console.raw_in();
     let mut l = live(catalog_session("mikrotik_routeros"), console);
-    let (out, failed) = l.send(&allowed("/system resource print"), Duration::from_secs(5), &[]).await.unwrap();
+    let (out, failed) = l
+        .send(
+            &allowed("/system resource print"),
+            Duration::from_secs(5),
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(out, "                   uptime: 1d2h3m\n                  version: 7.12 (stable)\n            board-name: CHR");
     assert!(!failed);
-    assert_eq!(raw.lock().unwrap().as_slice(), b"/system resource print\r\n");
+    assert_eq!(
+        raw.lock().unwrap().as_slice(),
+        b"/system resource print\r\n"
+    );
 }
 
 /// RouterOS's console options ride on the SSH login's user name, as
@@ -916,7 +1071,12 @@ async fn routeros_echoes_twice_and_its_reply_is_the_output_alone_built_from_docu
 /// digits may.
 #[test]
 fn routeros_login_options_ride_on_the_user_name_built_from_documentation() {
-    assert_eq!(catalog_session("mikrotik_routeros").pointer("/login/username_suffix").and_then(Value::as_str), Some("+cet511w4098h"));
+    assert_eq!(
+        catalog_session("mikrotik_routeros")
+            .pointer("/login/username_suffix")
+            .and_then(Value::as_str),
+        Some("+cet511w4098h")
+    );
     assert!(is_login_option("+cet511w4098h"));
     for bad in ["cet", "+", "+c t", "+c\n", "+c;reload"] {
         assert!(!is_login_option(bad), "{bad:?}");
@@ -931,10 +1091,19 @@ fn routeros_login_options_ride_on_the_user_name_built_from_documentation() {
 /// leaves the reply with the prompt, as scrapli's Junos prompt takes it.
 #[tokio::test]
 async fn junos_context_line_leaves_with_the_prompt_built_from_documentation() {
-    let console = Console::new("{master:0}\r\nsim@ACC-J1> ").reply("show version", "Hostname: ACC-J1\nModel: ex4300-48p\nJunos: 21.4R3-S5.4");
+    let console = Console::new("{master:0}\r\nsim@ACC-J1> ").reply(
+        "show version",
+        "Hostname: ACC-J1\nModel: ex4300-48p\nJunos: 21.4R3-S5.4",
+    );
     let mut l = live(catalog_session("juniper_junos"), console);
-    let (out, _) = l.send(&allowed("show version"), Duration::from_secs(5), &[]).await.unwrap();
-    assert_eq!(out, "Hostname: ACC-J1\nModel: ex4300-48p\nJunos: 21.4R3-S5.4");
+    let (out, _) = l
+        .send(&allowed("show version"), Duration::from_secs(5), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "Hostname: ACC-J1\nModel: ex4300-48p\nJunos: 21.4R3-S5.4"
+    );
     assert_eq!(l.get_prompt().await.unwrap(), "{master:0}\nsim@ACC-J1>");
 }
 
@@ -945,12 +1114,33 @@ async fn junos_context_line_leaves_with_the_prompt_built_from_documentation() {
 #[test]
 fn every_junos_context_line_is_part_of_the_prompt() {
     let spec = catalog_session("juniper_junos");
-    let strip = fancy_regex::Regex::new(&format!("(?m){}", spec.pointer("/strip_context_lines/pattern").and_then(Value::as_str).unwrap())).unwrap();
-    let prompt = Patterns::default().get("mi", &prompt_pattern(&spec)).unwrap();
-    for line in ["{master}", "{master:0}", "{backup:1}", "{line}", "{primary:0}", "{secondary:1}"] {
-        assert!(strip.is_match(line).unwrap(), "{line} is not a context line");
+    let strip = fancy_regex::Regex::new(&format!(
+        "(?m){}",
+        spec.pointer("/strip_context_lines/pattern")
+            .and_then(Value::as_str)
+            .unwrap()
+    ))
+    .unwrap();
+    let prompt = Patterns::default()
+        .get("mi", &prompt_pattern(&spec))
+        .unwrap();
+    for line in [
+        "{master}",
+        "{master:0}",
+        "{backup:1}",
+        "{line}",
+        "{primary:0}",
+        "{secondary:1}",
+    ] {
+        assert!(
+            strip.is_match(line).unwrap(),
+            "{line} is not a context line"
+        );
         let shown = format!("{line}\nsim@ACC-J1> ");
-        let m = prompt.find(&shown).unwrap().unwrap_or_else(|| panic!("{line}: no prompt"));
+        let m = prompt
+            .find(&shown)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{line}: no prompt"));
         assert_eq!(m.start(), 0, "{line} is not taken in with the prompt");
     }
 }
@@ -960,7 +1150,8 @@ fn every_junos_context_line_is_part_of_the_prompt() {
 /// shown; the session goes on at the prompt.
 #[tokio::test]
 async fn fortios_banner_question_is_answered_with_a_built_from_documentation() {
-    let mut console = Console::new("FGT-1 # ").greeting("\r\nThis is a simulated FortiGate.\r\n(Press 'a' to accept):");
+    let mut console = Console::new("FGT-1 # ")
+        .greeting("\r\nThis is a simulated FortiGate.\r\n(Press 'a' to accept):");
     console.awaiting_banner = true;
     let t = console.typed();
     let mut l = live(catalog_session("fortios"), console);
@@ -973,7 +1164,8 @@ async fn fortios_banner_question_is_answered_with_a_built_from_documentation() {
 /// which would be the start of its first command.
 #[tokio::test]
 async fn no_banner_question_no_answer() {
-    let console = Console::new("FGT-1 # ").greeting("\r\nThis is a simulated FortiGate.\r\nFGT-1 # ");
+    let console =
+        Console::new("FGT-1 # ").greeting("\r\nThis is a simulated FortiGate.\r\nFGT-1 # ");
     let t = console.typed();
     let mut l = live(catalog_session("fortios"), console);
     l.prepare().await.unwrap();
@@ -990,7 +1182,8 @@ async fn a_banner_without_an_answer_gets_a_line_end_and_a_login_answer_is_not_ty
     let mut l = live(catalog_session("aoss"), console);
     l.answer_banner().await.unwrap();
     assert_eq!(typed(&t), [""]);
-    let console = Console::new("sim@PA-1> ").greeting("Do you accept and acknowledge the statement above? (yes/no) : ");
+    let console = Console::new("sim@PA-1> ")
+        .greeting("Do you accept and acknowledge the statement above? (yes/no) : ");
     let t = console.typed();
     let mut l = live(catalog_session("panos"), console);
     l.answer_banner().await.unwrap();
@@ -1001,9 +1194,19 @@ async fn a_banner_without_an_answer_gets_a_line_end_and_a_login_answer_is_not_ty
 /// prompt's and the reply's, as scrapli takes them out.
 #[tokio::test]
 async fn terminal_codes_are_taken_out_of_the_prompt_and_the_reply() {
-    let console = Console::new("\x1b[1;32mSW1\x1b[0m# ").reply("show interface brief", "\x1b[1mInterface\x1b[0m  Status\n1/1/1      \x1b[32mup\x1b[0m");
+    let console = Console::new("\x1b[1;32mSW1\x1b[0m# ").reply(
+        "show interface brief",
+        "\x1b[1mInterface\x1b[0m  Status\n1/1/1      \x1b[32mup\x1b[0m",
+    );
     let mut l = live(ios(), console);
-    let (out, _) = l.send(&allowed("show interface brief"), Duration::from_secs(5), &[]).await.unwrap();
+    let (out, _) = l
+        .send(
+            &allowed("show interface brief"),
+            Duration::from_secs(5),
+            &[],
+        )
+        .await
+        .unwrap();
     assert_eq!(out, "Interface  Status\n1/1/1      up");
     assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
 }
@@ -1017,16 +1220,99 @@ async fn terminal_codes_are_taken_out_of_the_prompt_and_the_reply() {
 #[tokio::test]
 async fn what_the_rust_engine_does_not_carry_is_refused_before_anything_is_contacted() {
     let mut s = RustSession::new(Arc::new(Engine::new("/nonexistent")));
-    let auth = Auth { username: "u".into(), password: "FIXTURE-password".into(), enable: None, private_key: None };
-    let keyed = Auth { private_key: Some("/nonexistent/key".into()), ..auth.clone() };
-    assert_eq!(s.open_session("b", "192.0.2.1", 22, "cisco_ios", &keyed, &ios(), 1000, 1000, None, "ssh", &[]).await.status, "unsupported");
-    assert_eq!(s.open_session("c", "192.0.2.1", 22, "cisco_ios", &auth, &ios(), 1000, 1000, None, "carrier-pigeon", &[]).await.status, "error");
-    let hop = |cmd: &str| ViaHop { host: "192.0.2.2".into(), port: 22, known_host_key: None, hop_command: cmd.into() };
+    let auth = Auth {
+        username: "u".into(),
+        password: "FIXTURE-password".into(),
+        enable: None,
+        private_key: None,
+    };
+    let keyed = Auth {
+        private_key: Some("/nonexistent/key".into()),
+        ..auth.clone()
+    };
+    assert_eq!(
+        s.open_session(
+            "b",
+            "192.0.2.1",
+            22,
+            "cisco_ios",
+            &keyed,
+            &ios(),
+            1000,
+            1000,
+            None,
+            "ssh",
+            &[]
+        )
+        .await
+        .status,
+        "unsupported"
+    );
+    assert_eq!(
+        s.open_session(
+            "c",
+            "192.0.2.1",
+            22,
+            "cisco_ios",
+            &auth,
+            &ios(),
+            1000,
+            1000,
+            None,
+            "carrier-pigeon",
+            &[]
+        )
+        .await
+        .status,
+        "error"
+    );
+    let hop = |cmd: &str| ViaHop {
+        host: "192.0.2.2".into(),
+        port: 22,
+        known_host_key: None,
+        hop_command: cmd.into(),
+    };
     let through = [hop("ssh -l u 192.0.2.1")];
-    let telnet = s.open_session("d", "192.0.2.1", 23, "cisco_ios", &auth, &ios(), 1000, 1000, None, "telnet", &through).await;
-    assert_eq!((telnet.status.as_str(), telnet.error.as_deref()), ("error", Some("a hop starts with an SSH session")));
-    for forged in ["ssh -l u 192.0.2.1; reload", "ssh -l u 192.0.2.9", "telnet 192.0.2.1", "ssh -l other 192.0.2.1"] {
-        let r = s.open_session("e", "192.0.2.1", 22, "cisco_ios", &auth, &ios(), 1000, 1000, None, "ssh", &[hop(forged)]).await;
+    let telnet = s
+        .open_session(
+            "d",
+            "192.0.2.1",
+            23,
+            "cisco_ios",
+            &auth,
+            &ios(),
+            1000,
+            1000,
+            None,
+            "telnet",
+            &through,
+        )
+        .await;
+    assert_eq!(
+        (telnet.status.as_str(), telnet.error.as_deref()),
+        ("error", Some("a hop starts with an SSH session"))
+    );
+    for forged in [
+        "ssh -l u 192.0.2.1; reload",
+        "ssh -l u 192.0.2.9",
+        "telnet 192.0.2.1",
+        "ssh -l other 192.0.2.1",
+    ] {
+        let r = s
+            .open_session(
+                "e",
+                "192.0.2.1",
+                22,
+                "cisco_ios",
+                &auth,
+                &ios(),
+                1000,
+                1000,
+                None,
+                "ssh",
+                &[hop(forged)],
+            )
+            .await;
         assert_eq!(r.status, "refused", "{forged:?}");
     }
     assert!(s.sessions.is_empty());
@@ -1036,12 +1322,30 @@ async fn what_the_rust_engine_does_not_carry_is_refused_before_anything_is_conta
 /// and only for the next device and the login's own user.
 #[test]
 fn a_hop_command_is_one_of_the_four_spellings() {
-    for d in [HopDialect::OpenSsh, HopDialect::UserAtHost, HopDialect::CiscoDashL, HopDialect::FortiOs] {
-        assert_eq!(dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.2"), Some(d));
-        assert_eq!(dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.3"), None);
+    for d in [
+        HopDialect::OpenSsh,
+        HopDialect::UserAtHost,
+        HopDialect::CiscoDashL,
+        HopDialect::FortiOs,
+    ] {
+        assert_eq!(
+            dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.2"),
+            Some(d)
+        );
+        assert_eq!(
+            dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.3"),
+            None
+        );
     }
-    assert_eq!(dialect_of("ssh -l sim -p 22 127.31.1.2", "sim", "127.31.1.2"), None);
-    assert_eq!(dialect_of("ssh -l sim 127.31.1.2;reload", "sim", "127.31.1.2;reload"), None, "an address that is not one is refused");
+    assert_eq!(
+        dialect_of("ssh -l sim -p 22 127.31.1.2", "sim", "127.31.1.2"),
+        None
+    );
+    assert_eq!(
+        dialect_of("ssh -l sim 127.31.1.2;reload", "sim", "127.31.1.2;reload"),
+        None,
+        "an address that is not one is refused"
+    );
 }
 
 /// A device that sends what it was given, one chunk at a time, whatever
@@ -1072,18 +1376,30 @@ impl Link for Chunks {
 async fn the_first_prompt_of_a_hop_is_never_a_banner_line() {
     let banner = b"\r\n##########\r\n# lab #\r\n##########\r\nAuthorized access only\r\n".to_vec();
     let mut jump = Chunks(VecDeque::from([banner, b"CORE-1#".to_vec()]));
-    let from = first_prompt(&mut jump, &Patterns::default(), Duration::from_secs(1)).await.unwrap();
+    let from = first_prompt(&mut jump, &Patterns::default(), Duration::from_secs(1))
+        .await
+        .unwrap();
     assert_eq!(from, "CORE-1#");
 
     // A banner line of marks alone that ends a packet, still open, is not
     // taken either: a prompt names something.
-    let mut split = Chunks(VecDeque::from([b"\r\nWelcome\r\n##########".to_vec(), b"\r\nCORE-1#".to_vec()]));
-    let from = first_prompt(&mut split, &Patterns::default(), Duration::from_secs(1)).await.unwrap();
+    let mut split = Chunks(VecDeque::from([
+        b"\r\nWelcome\r\n##########".to_vec(),
+        b"\r\nCORE-1#".to_vec(),
+    ]));
+    let from = first_prompt(&mut split, &Patterns::default(), Duration::from_secs(1))
+        .await
+        .unwrap();
     assert_eq!(from, "CORE-1#");
 
     // A prompt alone is taken as it is drawn.
     let mut plain = Chunks(VecDeque::from([b"\r\nCORE-1#".to_vec()]));
-    assert_eq!(first_prompt(&mut plain, &Patterns::default(), Duration::from_secs(1)).await.unwrap(), "CORE-1#");
+    assert_eq!(
+        first_prompt(&mut plain, &Patterns::default(), Duration::from_secs(1))
+            .await
+            .unwrap(),
+        "CORE-1#"
+    );
 }
 
 /// Every catalog's closing steps are inside the session-step vocabulary:
@@ -1101,15 +1417,29 @@ fn every_catalog_s_closing_steps_are_inside_the_session_vocabulary() {
         let os = path.file_stem().unwrap().to_string_lossy().into_owned();
         let session = catalog_session(&os);
         let mut specs = vec![session.clone()];
-        specs.extend(session.get("variants").and_then(Value::as_array).cloned().unwrap_or_default());
+        specs.extend(
+            session
+                .get("variants")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        );
         for spec in specs {
             let on_close = spec.get("on_close").cloned().unwrap_or(Value::Null);
             let steps = match &on_close {
                 Value::Object(o) => strings(o.get("steps").unwrap_or(&Value::Null)),
                 other => strings(other),
             };
-            refused.extend(steps.into_iter().filter(|s| SessionStep::new(s).is_err()).map(|s| format!("{os}: {s:?}")));
+            refused.extend(
+                steps
+                    .into_iter()
+                    .filter(|s| SessionStep::new(s).is_err())
+                    .map(|s| format!("{os}: {s:?}")),
+            );
         }
     }
-    assert!(refused.is_empty(), "closing steps the session-step vocabulary refuses: {refused:?}");
+    assert!(
+        refused.is_empty(),
+        "closing steps the session-step vocabulary refuses: {refused:?}"
+    );
 }

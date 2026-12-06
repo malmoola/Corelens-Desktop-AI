@@ -83,7 +83,11 @@ impl Switch {
     /// engine under `rust`.
     pub fn choice(self, catalogs: &[Catalog], chosen: &BTreeMap<String, String>) -> Choice {
         let none = BTreeMap::new();
-        Choice::of(catalogs, if self.is_on() { chosen } else { &none }, self == Switch::Rust)
+        Choice::of(
+            catalogs,
+            if self.is_on() { chosen } else { &none },
+            self == Switch::Rust,
+        )
     }
 }
 
@@ -129,7 +133,10 @@ impl Choice {
 
     /// Every OS on the Rust engine.
     pub fn every_os_rust() -> Choice {
-        Choice { every: true, rust: BTreeSet::new() }
+        Choice {
+            every: true,
+            rust: BTreeSet::new(),
+        }
     }
 
     /// Each catalog's own `session_engine`, unless `chosen` names its OS
@@ -148,7 +155,10 @@ impl Choice {
                 rust.extend(c.session.variants.iter().map(|v| v.os.clone()));
             }
         }
-        Choice { every: every_rust, rust }
+        Choice {
+            every: every_rust,
+            rust,
+        }
     }
 
     /// The engine a session opened as `os` goes through.
@@ -195,11 +205,21 @@ impl Engine {
     async fn ensure(&mut self, kind: Kind) -> Result<(), SidecarError> {
         match kind {
             Kind::Sidecar if self.sidecar.is_none() => {
-                let s = self.location.sidecar.start().await.map_err(|why| SidecarError::Spawn(std::io::Error::other(why)))?;
+                let s = self
+                    .location
+                    .sidecar
+                    .start()
+                    .await
+                    .map_err(|why| SidecarError::Spawn(std::io::Error::other(why)))?;
                 self.sidecar = Some(Box::new(s));
             }
             Kind::Rust if self.rust.is_none() => {
-                let r = self.location.rust.start().await.map_err(|why| SidecarError::Spawn(std::io::Error::other(why)))?;
+                let r = self
+                    .location
+                    .rust
+                    .start()
+                    .await
+                    .map_err(|why| SidecarError::Spawn(std::io::Error::other(why)))?;
                 self.rust = Some(r);
             }
             _ => {}
@@ -211,15 +231,70 @@ impl Engine {
     /// for a session it does not know, whichever is running (which answers
     /// that there is no such session).
     fn kind_of(&self, session: &str) -> Kind {
-        self.open.get(session).copied().unwrap_or(if self.sidecar.is_some() { Kind::Sidecar } else { Kind::Rust })
+        self.open
+            .get(session)
+            .copied()
+            .unwrap_or(if self.sidecar.is_some() {
+                Kind::Sidecar
+            } else {
+                Kind::Rust
+            })
     }
 
     #[allow(clippy::too_many_arguments)] // one open, every part of it
-    async fn open_on(&mut self, kind: Kind, session: &str, host: &str, port: u16, os: &str, auth: &Auth, session_spec: &Value, connect_ms: u64, auth_ms: u64, known_host_key: Option<&str>, transport: &str, via: &[ViaHop]) -> Result<Reply, SidecarError> {
+    async fn open_on(
+        &mut self,
+        kind: Kind,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
         self.ensure(kind).await?;
         let reply = match kind {
-            Kind::Sidecar => CollectorSession::open(&mut **self.sidecar.as_mut().expect("started above"), session, host, port, os, auth, session_spec, connect_ms, auth_ms, known_host_key, transport, via).await?,
-            Kind::Rust => self.rust.as_mut().expect("started above").open(session, host, port, os, auth, session_spec, connect_ms, auth_ms, known_host_key, transport, via).await?,
+            Kind::Sidecar => {
+                CollectorSession::open(
+                    &mut **self.sidecar.as_mut().expect("started above"),
+                    session,
+                    host,
+                    port,
+                    os,
+                    auth,
+                    session_spec,
+                    connect_ms,
+                    auth_ms,
+                    known_host_key,
+                    transport,
+                    via,
+                )
+                .await?
+            }
+            Kind::Rust => {
+                self.rust
+                    .as_mut()
+                    .expect("started above")
+                    .open(
+                        session,
+                        host,
+                        port,
+                        os,
+                        auth,
+                        session_spec,
+                        connect_ms,
+                        auth_ms,
+                        known_host_key,
+                        transport,
+                        via,
+                    )
+                    .await?
+            }
         };
         if reply.status == "ok" {
             self.open.insert(session.to_string(), kind);
@@ -227,21 +302,63 @@ impl Engine {
         Ok(reply)
     }
 
-    async fn run_on(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
+    async fn run_on(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
         let kind = self.kind_of(session);
         self.ensure(kind).await?;
         match kind {
-            Kind::Sidecar => CollectorSession::run(&mut **self.sidecar.as_mut().expect("started above"), session, cmd, parser, also, timeout_ms).await,
-            Kind::Rust => self.rust.as_mut().expect("started above").run(session, cmd, parser, also, timeout_ms).await,
+            Kind::Sidecar => {
+                CollectorSession::run(
+                    &mut **self.sidecar.as_mut().expect("started above"),
+                    session,
+                    cmd,
+                    parser,
+                    also,
+                    timeout_ms,
+                )
+                .await
+            }
+            Kind::Rust => {
+                self.rust
+                    .as_mut()
+                    .expect("started above")
+                    .run(session, cmd, parser, also, timeout_ms)
+                    .await
+            }
         }
     }
 
-    async fn switch_on(&mut self, session: &str, kind_word: &str, name: Option<&str>) -> Result<Reply, SidecarError> {
+    async fn switch_on(
+        &mut self,
+        session: &str,
+        kind_word: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
         let kind = self.kind_of(session);
         self.ensure(kind).await?;
         match kind {
-            Kind::Sidecar => CollectorSession::switch(&mut **self.sidecar.as_mut().expect("started above"), session, kind_word, name).await,
-            Kind::Rust => self.rust.as_mut().expect("started above").switch(session, kind_word, name).await,
+            Kind::Sidecar => {
+                CollectorSession::switch(
+                    &mut **self.sidecar.as_mut().expect("started above"),
+                    session,
+                    kind_word,
+                    name,
+                )
+                .await
+            }
+            Kind::Rust => {
+                self.rust
+                    .as_mut()
+                    .expect("started above")
+                    .switch(session, kind_word, name)
+                    .await
+            }
         }
     }
 
@@ -250,23 +367,74 @@ impl Engine {
         self.open.remove(session);
         self.ensure(kind).await?;
         match kind {
-            Kind::Sidecar => CollectorSession::close(&mut **self.sidecar.as_mut().expect("started above"), session).await,
-            Kind::Rust => self.rust.as_mut().expect("started above").close(session).await,
+            Kind::Sidecar => {
+                CollectorSession::close(
+                    &mut **self.sidecar.as_mut().expect("started above"),
+                    session,
+                )
+                .await
+            }
+            Kind::Rust => {
+                self.rust
+                    .as_mut()
+                    .expect("started above")
+                    .close(session)
+                    .await
+            }
         }
     }
 }
 
 impl CollectorSession for Engine {
-    async fn open(&mut self, session: &str, host: &str, port: u16, os: &str, auth: &Auth, session_spec: &Value, connect_ms: u64, auth_ms: u64, known_host_key: Option<&str>, transport: &str, via: &[ViaHop]) -> Result<Reply, SidecarError> {
+    async fn open(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
         let kind = self.location.choice.for_os(os);
-        self.open_on(kind, session, host, port, os, auth, session_spec, connect_ms, auth_ms, known_host_key, transport, via).await
+        self.open_on(
+            kind,
+            session,
+            host,
+            port,
+            os,
+            auth,
+            session_spec,
+            connect_ms,
+            auth_ms,
+            known_host_key,
+            transport,
+            via,
+        )
+        .await
     }
 
-    async fn run(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
+    async fn run(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
         self.run_on(session, cmd, parser, also, timeout_ms).await
     }
 
-    async fn switch(&mut self, session: &str, kind: &str, name: Option<&str>) -> Result<Reply, SidecarError> {
+    async fn switch(
+        &mut self,
+        session: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
         self.switch_on(session, kind, name).await
     }
 
@@ -291,15 +459,57 @@ pub struct Pinned<'a> {
 }
 
 impl CollectorSession for Pinned<'_> {
-    async fn open(&mut self, session: &str, host: &str, port: u16, os: &str, auth: &Auth, session_spec: &Value, connect_ms: u64, auth_ms: u64, known_host_key: Option<&str>, transport: &str, via: &[ViaHop]) -> Result<Reply, SidecarError> {
-        self.engine.open_on(self.kind, session, host, port, os, auth, session_spec, connect_ms, auth_ms, known_host_key, transport, via).await
+    async fn open(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
+        self.engine
+            .open_on(
+                self.kind,
+                session,
+                host,
+                port,
+                os,
+                auth,
+                session_spec,
+                connect_ms,
+                auth_ms,
+                known_host_key,
+                transport,
+                via,
+            )
+            .await
     }
 
-    async fn run(&mut self, session: &str, cmd: &Allowed, parser: &str, also: &[String], timeout_ms: u64) -> Result<Reply, SidecarError> {
-        self.engine.run_on(session, cmd, parser, also, timeout_ms).await
+    async fn run(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
+        self.engine
+            .run_on(session, cmd, parser, also, timeout_ms)
+            .await
     }
 
-    async fn switch(&mut self, session: &str, kind: &str, name: Option<&str>) -> Result<Reply, SidecarError> {
+    async fn switch(
+        &mut self,
+        session: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
         self.engine.switch_on(session, kind, name).await
     }
 
@@ -329,13 +539,24 @@ impl EngineLocation {
 
     /// Every OS on the Rust engine when `rust`, on the sidecar otherwise.
     pub fn choosing(sidecar: SidecarLocation, rust: bool) -> EngineLocation {
-        EngineLocation::with_choice(sidecar, if rust { Choice::every_os_rust() } else { Choice::sidecar() })
+        EngineLocation::with_choice(
+            sidecar,
+            if rust {
+                Choice::every_os_rust()
+            } else {
+                Choice::sidecar()
+            },
+        )
     }
 
     /// Each OS on the engine `choice` gives it.
     pub fn with_choice(sidecar: SidecarLocation, choice: Choice) -> EngineLocation {
         let rust = RustStart::new(sidecar.templates_dir.clone());
-        EngineLocation { sidecar, rust, choice }
+        EngineLocation {
+            sidecar,
+            rust,
+            choice,
+        }
     }
 
     /// Whether every OS is on the Rust engine.
@@ -357,7 +578,12 @@ impl StartSession for EngineLocation {
     /// every OS on the Rust engine, that alone and no process. The other is
     /// started when a session first needs it.
     async fn start(&self) -> Result<Engine, String> {
-        let mut engine = Engine { location: self.clone(), sidecar: None, rust: None, open: HashMap::new() };
+        let mut engine = Engine {
+            location: self.clone(),
+            sidecar: None,
+            rust: None,
+            open: HashMap::new(),
+        };
         if self.choice.every() {
             engine.rust = Some(self.rust.start().await?);
         } else {
@@ -381,7 +607,11 @@ mod tests {
         assert!(!chooses_rust(Some("Rust please")));
         assert!(!chooses_rust(Some("1")));
         assert!(chooses_rust(Some("rust")));
-        let sidecar = SidecarLocation { python: PathBuf::from("/nonexistent/python"), cwd: PathBuf::from("/nonexistent"), templates_dir: PathBuf::from("/nonexistent") };
+        let sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: PathBuf::from("/nonexistent"),
+        };
         assert!(!EngineLocation::choosing(sidecar.clone(), false).is_rust());
         assert!(EngineLocation::choosing(sidecar, true).is_rust());
     }
@@ -390,25 +620,56 @@ mod tests {
     /// in Settings moves no OS, and only a catalog's own word does.
     #[test]
     fn a_choice_in_settings_takes_effect_only_with_the_switch_on() {
-        assert_eq!([None, Some(""), Some("sidecar"), Some("on"), Some("1"), Some("Choose")].map(Switch::of), [Switch::Off; 6]);
-        assert_eq!((Switch::of(Some("choose")), Switch::of(Some(" rust "))), (Switch::Choose, Switch::Rust));
+        assert_eq!(
+            [
+                None,
+                Some(""),
+                Some("sidecar"),
+                Some("on"),
+                Some("1"),
+                Some("Choose")
+            ]
+            .map(Switch::of),
+            [Switch::Off; 6]
+        );
+        assert_eq!(
+            (Switch::of(Some("choose")), Switch::of(Some(" rust "))),
+            (Switch::Choose, Switch::Rust)
+        );
         assert!(!Switch::Off.is_on() && Switch::Choose.is_on() && Switch::Rust.is_on());
         let catalogs = catalogs();
-        let chosen: BTreeMap<String, String> = [("cisco_asa".to_string(), "rust".to_string())].into();
+        let chosen: BTreeMap<String, String> =
+            [("cisco_asa".to_string(), "rust".to_string())].into();
         let off = Switch::Off.choice(&catalogs, &chosen);
-        assert!(!off.any_rust(), "a choice in Settings moved an OS with the switch off");
+        assert!(
+            !off.any_rust(),
+            "a choice in Settings moved an OS with the switch off"
+        );
         assert_eq!(off.for_os("cisco_ftd"), Kind::Sidecar);
         let on = Switch::Choose.choice(&catalogs, &chosen);
-        assert_eq!((on.for_os("cisco_asa"), on.for_os("cisco_ios"), on.every()), (Kind::Rust, Kind::Sidecar, false));
+        assert_eq!(
+            (on.for_os("cisco_asa"), on.for_os("cisco_ios"), on.every()),
+            (Kind::Rust, Kind::Sidecar, false)
+        );
         assert!(Switch::Rust.choice(&catalogs, &BTreeMap::new()).every());
         // A catalog's own word holds whatever the switch.
         let mut moved = catalogs.clone();
-        moved.iter_mut().find(|c| c.os == "panos").unwrap().session_engine = Some("rust".into());
-        assert_eq!(Switch::Off.choice(&moved, &chosen).for_os("panos"), Kind::Rust);
+        moved
+            .iter_mut()
+            .find(|c| c.os == "panos")
+            .unwrap()
+            .session_engine = Some("rust".into());
+        assert_eq!(
+            Switch::Off.choice(&moved, &chosen).for_os("panos"),
+            Kind::Rust
+        );
     }
 
     fn catalogs() -> Vec<Catalog> {
-        corelens_catalog::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog")).unwrap()
+        corelens_catalog::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog"),
+        )
+        .unwrap()
     }
 
     /// As shipped, every OS's sessions go through the sidecar, the
@@ -433,30 +694,63 @@ mod tests {
     #[test]
     fn a_choice_moves_its_own_os_and_no_other() {
         let catalogs = catalogs();
-        let chosen: BTreeMap<String, String> = [("cisco_asa", "rust"), ("cisco_ios", "Rust"), ("fortios", "python")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let chosen: BTreeMap<String, String> = [
+            ("cisco_asa", "rust"),
+            ("cisco_ios", "Rust"),
+            ("fortios", "python"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
         let choice = Choice::of(&catalogs, &chosen, false);
         assert_eq!(choice.for_os("cisco_asa"), Kind::Rust);
-        assert_eq!(choice.for_os("cisco_ftd"), Kind::Rust, "the ASA catalog's FTD form goes with it");
+        assert_eq!(
+            choice.for_os("cisco_ftd"),
+            Kind::Rust,
+            "the ASA catalog's FTD form goes with it"
+        );
         for os in ["cisco_ios", "fortios", "cisco_nxos", "generic"] {
             assert_eq!(choice.for_os(os), Kind::Sidecar, "{os}");
         }
         let every = Choice::of(&catalogs, &BTreeMap::new(), true);
-        assert!(every.every() && every.for_os("generic") == Kind::Rust && every.for_os("cisco_ios") == Kind::Rust);
+        assert!(
+            every.every()
+                && every.for_os("generic") == Kind::Rust
+                && every.for_os("cisco_ios") == Kind::Rust
+        );
         // A choice of the sidecar holds against a catalog that would move the OS.
         let mut moved = catalogs.clone();
-        moved.iter_mut().find(|c| c.os == "panos").unwrap().session_engine = Some("rust".into());
-        assert_eq!(Choice::of(&moved, &BTreeMap::new(), false).for_os("panos"), Kind::Rust);
+        moved
+            .iter_mut()
+            .find(|c| c.os == "panos")
+            .unwrap()
+            .session_engine = Some("rust".into());
+        assert_eq!(
+            Choice::of(&moved, &BTreeMap::new(), false).for_os("panos"),
+            Kind::Rust
+        );
         let kept: BTreeMap<String, String> = [("panos".to_string(), "sidecar".to_string())].into();
-        assert_eq!(Choice::of(&moved, &kept, false).for_os("panos"), Kind::Sidecar);
-        assert_eq!((Kind::Sidecar.other(), Kind::Rust.other(), Kind::Rust.name()), (Kind::Rust, Kind::Sidecar, "rust"));
+        assert_eq!(
+            Choice::of(&moved, &kept, false).for_os("panos"),
+            Kind::Sidecar
+        );
+        assert_eq!(
+            (Kind::Sidecar.other(), Kind::Rust.other(), Kind::Rust.name()),
+            (Kind::Rust, Kind::Sidecar, "rust")
+        );
     }
 
     /// With some OSes on the Rust engine and not every one, a run still
     /// starts the sidecar first, so a wrong interpreter fails it at once.
     #[tokio::test]
     async fn a_run_with_some_oses_on_rust_still_starts_the_sidecar_first() {
-        let sidecar = SidecarLocation { python: PathBuf::from("/nonexistent/python"), cwd: PathBuf::from("/nonexistent"), templates_dir: PathBuf::from("/nonexistent") };
-        let chosen: BTreeMap<String, String> = [("cisco_asa".to_string(), "rust".to_string())].into();
+        let sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: PathBuf::from("/nonexistent"),
+        };
+        let chosen: BTreeMap<String, String> =
+            [("cisco_asa".to_string(), "rust".to_string())].into();
         let some = EngineLocation::with_choice(sidecar, Choice::of(&catalogs(), &chosen, false));
         assert!(!some.is_rust() && some.choice().any_rust());
         assert!(some.start().await.is_err(), "no such interpreter");
@@ -465,9 +759,26 @@ mod tests {
     /// The Rust engine starts with no process and no Python.
     #[tokio::test]
     async fn the_rust_engine_starts_without_the_sidecar() {
-        let sidecar = SidecarLocation { python: PathBuf::from("/nonexistent/python"), cwd: PathBuf::from("/nonexistent"), templates_dir: PathBuf::from("/nonexistent") };
-        let started = EngineLocation::choosing(sidecar.clone(), true).start().await;
-        assert!(started.as_ref().is_ok_and(|e| !e.has_sidecar() && e.rust.is_some()), "the Rust engine alone, with no sidecar process");
-        assert!(EngineLocation::choosing(sidecar, false).start().await.is_err(), "no such interpreter");
+        let sidecar = SidecarLocation {
+            python: PathBuf::from("/nonexistent/python"),
+            cwd: PathBuf::from("/nonexistent"),
+            templates_dir: PathBuf::from("/nonexistent"),
+        };
+        let started = EngineLocation::choosing(sidecar.clone(), true)
+            .start()
+            .await;
+        assert!(
+            started
+                .as_ref()
+                .is_ok_and(|e| !e.has_sidecar() && e.rust.is_some()),
+            "the Rust engine alone, with no sidecar process"
+        );
+        assert!(
+            EngineLocation::choosing(sidecar, false)
+                .start()
+                .await
+                .is_err(),
+            "no such interpreter"
+        );
     }
 }

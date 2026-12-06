@@ -33,7 +33,10 @@ pub(super) fn unknown(command: &str) -> String {
 /// `c` is lowercase and trimmed.
 pub(super) fn is_session_command(c: &str) -> bool {
     let number = |rest: &str| rest.parse::<usize>().is_ok();
-    c == "paginate false" || c == "paginate true" || c.strip_prefix("screen-length ").is_some_and(number) || c.strip_prefix("screen-width ").is_some_and(number)
+    c == "paginate false"
+        || c == "paginate true"
+        || c.strip_prefix("screen-length ").is_some_and(number)
+        || c.strip_prefix("screen-width ").is_some_and(number)
 }
 
 pub(super) fn sets_paging(words: &[&str], length: usize) -> Option<Option<usize>> {
@@ -59,6 +62,9 @@ mod tests {
         assert_eq!(sets_paging(&["paginate", "false"], 24), Some(None));
         assert_eq!(sets_paging(&["screen-length", "0"], 24), Some(None));
         assert_eq!(sets_paging(&["terminal", "length", "0"], 24), None);
-        assert_eq!(unknown("show foo"), "-----^\nsyntax error: unknown argument\n");
+        assert_eq!(
+            unknown("show foo"),
+            "-----^\nsyntax error: unknown argument\n"
+        );
     }
 }

@@ -46,10 +46,25 @@ mod tests {
 
     #[test]
     fn each_cli_refuses_in_its_own_words_and_bash_refuses_the_other_s() {
-        assert_eq!(unknown(Cli::Nclu, "net show nosuch"), "ERROR: Command not found.\n");
-        assert_eq!(unknown(Cli::Nclu, "nv show system"), "-bash: nv: command not found\n");
-        assert_eq!(unknown(Cli::Nvue, "net show system"), "-bash: net: command not found\n");
-        assert_eq!(unknown(Cli::Nvue, "nv show nosuch -o json"), "Error: The requested item does not exist.\n");
-        assert_eq!(unknown(Cli::Nvue, "show version"), "-bash: show: command not found\n");
+        assert_eq!(
+            unknown(Cli::Nclu, "net show nosuch"),
+            "ERROR: Command not found.\n"
+        );
+        assert_eq!(
+            unknown(Cli::Nclu, "nv show system"),
+            "-bash: nv: command not found\n"
+        );
+        assert_eq!(
+            unknown(Cli::Nvue, "net show system"),
+            "-bash: net: command not found\n"
+        );
+        assert_eq!(
+            unknown(Cli::Nvue, "nv show nosuch -o json"),
+            "Error: The requested item does not exist.\n"
+        );
+        assert_eq!(
+            unknown(Cli::Nvue, "show version"),
+            "-bash: show: command not found\n"
+        );
     }
 }

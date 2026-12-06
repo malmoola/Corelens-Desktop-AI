@@ -28,7 +28,8 @@ pub(crate) const USER: &str = "User: ";
 pub(crate) const PASSWORD: &str = "Password:";
 
 /// What `logout` asks where configuration was typed and not saved.
-pub(crate) const SAVE: &str = "The system has unsaved changes.\nWould you like to save them now? (y/N) ";
+pub(crate) const SAVE: &str =
+    "The system has unsaved changes.\nWould you like to save them now? (y/N) ";
 
 pub(super) fn prompt(host: &str, mode: &Mode) -> String {
     match mode {
@@ -68,8 +69,16 @@ mod tests {
     #[test]
     fn the_prompt_is_the_name_in_brackets_and_paging_is_a_config_line() {
         assert_eq!(prompt("WLC-1", &Mode::Privileged), "(WLC-1) >");
-        assert_eq!(prompt("WLC-1", &Mode::Config(Vec::new())), "(WLC-1) config>");
-        assert_eq!(sets_paging(&["config", "paging", "disable"], 24), Some(None));
-        assert!(is_session_command("config paging enable") && !enters_config("config paging disable"));
+        assert_eq!(
+            prompt("WLC-1", &Mode::Config(Vec::new())),
+            "(WLC-1) config>"
+        );
+        assert_eq!(
+            sets_paging(&["config", "paging", "disable"], 24),
+            Some(None)
+        );
+        assert!(
+            is_session_command("config paging enable") && !enters_config("config paging disable")
+        );
     }
 }

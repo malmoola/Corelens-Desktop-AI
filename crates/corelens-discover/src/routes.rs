@@ -94,7 +94,11 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
 fn protocol_of(code: &str) -> &'static str {
     // Quagga and FRR — EdgeOS and VyOS — write the selected route as
     // `S>*`, so `>` is a marker too.
-    let first = code.split_whitespace().next().unwrap_or("").trim_end_matches(['*', '+', '%', 'p', '>']);
+    let first = code
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['*', '+', '%', 'p', '>']);
     match first {
         "C" => "connected",
         "L" => "local",
@@ -169,11 +173,22 @@ fn read_path(words: &[&str], route: &mut Route) {
     // lab FortiGate and FortiSwitch, and the last-word rule read
     // neither.
     if route.interface.is_none() && !route.next_hops.is_empty() {
-        let after = words.iter().rposition(|w| w.trim_end_matches(',') == "via").map(|v| v + 2).unwrap_or(words.len());
+        let after = words
+            .iter()
+            .rposition(|w| w.trim_end_matches(',') == "via")
+            .map(|v| v + 2)
+            .unwrap_or(words.len());
         for w in words.iter().skip(after).map(|w| w.trim_end_matches(',')) {
             let is_age = w.contains(':') && w.chars().all(|c| c.is_ascii_digit() || c == ':')
-                || w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.chars().any(|c| c.is_ascii_alphabetic()) && w.len() <= 8;
-            if !is_age && !w.is_empty() && w.parse::<IpAddr>().is_err() && w != "via" && !w.starts_with('[') {
+                || w.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    && w.chars().any(|c| c.is_ascii_alphabetic())
+                    && w.len() <= 8;
+            if !is_age
+                && !w.is_empty()
+                && w.parse::<IpAddr>().is_err()
+                && w != "via"
+                && !w.starts_with('[')
+            {
                 route.interface = Some(w.to_string());
                 break;
             }
@@ -204,7 +219,11 @@ pub fn parse_routes(output: &str) -> Vec<Route> {
     // AOS-CX's listing, which the collector has read since
     // And this did not. The default VRF's; the others are a VRF's.
     if crate::arubacx::is_route_listing(output) {
-        return crate::arubacx::parse_routes_by_vrf(output).into_iter().filter(|(vrf, _)| vrf == "default").map(|(_, r)| r).collect();
+        return crate::arubacx::parse_routes_by_vrf(output)
+            .into_iter()
+            .filter(|(vrf, _)| vrf == "default")
+            .map(|(_, r)| r)
+            .collect();
     }
     // An ASA prints `network mask`; rewritten to `network/len` so the
     // reader below sees the table it knows. IOS output passes through unchanged.
@@ -241,7 +260,9 @@ pub fn parse_routes(output: &str) -> Vec<Route> {
             continue;
         }
         in_codes = false;
-        if trimmed.starts_with("Gateway of last resort") || trimmed.starts_with("IPv6 Routing Table") {
+        if trimmed.starts_with("Gateway of last resort")
+            || trimmed.starts_with("IPv6 Routing Table")
+        {
             continue;
         }
         // FortiOS heads each VDOM's table `Routing table for VRF=0`. The
@@ -259,7 +280,11 @@ pub fn parse_routes(output: &str) -> Vec<Route> {
         let frr_leg = words[0] == "*" && words.get(1) == Some(&"via");
         if indented && (words[0].starts_with('[') || words[0] == "via" || frr_leg) {
             if let Some(last) = routes.last_mut() {
-                let start = if words[0].starts_with('[') || frr_leg { 1 } else { 0 };
+                let start = if words[0].starts_with('[') || frr_leg {
+                    1
+                } else {
+                    0
+                };
                 if start == 1 && last.distance.is_none() {
                     let (d, m) = distance_metric(words[0]);
                     last.distance = d;
@@ -305,12 +330,16 @@ pub fn parse_routes(output: &str) -> Vec<Route> {
                 i += 1;
             }
         }
-        let Some(prefix_word) = words.get(i) else { continue };
+        let Some(prefix_word) = words.get(i) else {
+            continue;
+        };
         // A bare address takes the mask from the `is subnetted` header above
         // it; anything else carries its own.
         let (network, bits) = match prefix_word.split_once('/') {
             Some((network, length)) => {
-                let Ok(bits) = length.parse::<u8>() else { continue };
+                let Ok(bits) = length.parse::<u8>() else {
+                    continue;
+                };
                 (network, bits)
             }
             None => match classful_bits {
@@ -318,7 +347,9 @@ pub fn parse_routes(output: &str) -> Vec<Route> {
                 None => continue,
             },
         };
-        let Ok(addr) = network.parse::<IpAddr>() else { continue };
+        let Ok(addr) = network.parse::<IpAddr>() else {
+            continue;
+        };
         i += 1;
         let mut route = Route {
             family: if addr.is_ipv4() { 4 } else { 6 },
@@ -374,7 +405,8 @@ pub fn parse_nxos_routes(output: &str) -> Vec<Route> {
     for raw in output.lines() {
         let line = strip_more(raw.trim_end());
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('\'') || trimmed.starts_with("IP Route Table") {
+        if trimmed.is_empty() || trimmed.starts_with('\'') || trimmed.starts_with("IP Route Table")
+        {
             continue;
         }
 
@@ -391,13 +423,21 @@ pub fn parse_nxos_routes(output: &str) -> Vec<Route> {
         }
 
         // A prefix line: `192.0.2.68/31, ubest/mbest: 1/0, attached`.
-        let Some((prefix_word, rest)) = trimmed.split_once(',') else { continue };
+        let Some((prefix_word, rest)) = trimmed.split_once(',') else {
+            continue;
+        };
         if !rest.contains("ubest") {
             continue;
         }
-        let Some((network, length)) = prefix_word.trim().split_once('/') else { continue };
-        let Ok(addr) = network.parse::<IpAddr>() else { continue };
-        let Ok(bits) = length.parse::<u8>() else { continue };
+        let Some((network, length)) = prefix_word.trim().split_once('/') else {
+            continue;
+        };
+        let Ok(addr) = network.parse::<IpAddr>() else {
+            continue;
+        };
+        let Ok(bits) = length.parse::<u8>() else {
+            continue;
+        };
         routes.push(Route {
             family: if addr.is_ipv4() { 4 } else { 6 },
             prefix: format!("{addr}/{bits}"),
@@ -489,7 +529,13 @@ fn read_nxos_path(path: &str, whole: &str, route: &mut Route) {
 /// taken from in front of the hyphen — and `direct` is what it calls a
 /// connected route, which every other part of this crate spells `connected`.
 fn nxos_protocol(source: &str) -> &'static str {
-    match source.split('-').next().unwrap_or("").to_ascii_lowercase().as_str() {
+    match source
+        .split('-')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "direct" | "connected" => "connected",
         "local" => "local",
         "static" => "static",
@@ -561,14 +607,19 @@ pub fn parse_junos_routes(output: &str) -> Vec<Route> {
             continue;
         }
         // Junos's own annotations under a route, none of which is a path.
-        if hop.starts_with("AS path:") || hop.starts_with("Validation") || hop.starts_with("validation") {
+        if hop.starts_with("AS path:")
+            || hop.starts_with("Validation")
+            || hop.starts_with("validation")
+        {
             continue;
         }
 
         // A prefix line, or another route for the prefix above:
         // `192.0.2.0/24       *[OSPF/10] 1d 02:11:33, metric 2`
         let Some(open) = t.find('[') else { continue };
-        let Some(close) = t[open..].find(']') else { continue };
+        let Some(close) = t[open..].find(']') else {
+            continue;
+        };
         let inside = &t[open + 1..open + close];
         let (protocol, preference) = match inside.split_once('/') {
             Some((p, d)) => (p.trim(), d.trim().parse::<u32>().ok()),
@@ -583,9 +634,15 @@ pub fn parse_junos_routes(output: &str) -> Vec<Route> {
                 None => continue,
             }
         } else {
-            let Some((network, length)) = head.split_once('/') else { continue };
-            let Ok(addr) = network.parse::<IpAddr>() else { continue };
-            let Ok(bits) = length.parse::<u8>() else { continue };
+            let Some((network, length)) = head.split_once('/') else {
+                continue;
+            };
+            let Ok(addr) = network.parse::<IpAddr>() else {
+                continue;
+            };
+            let Ok(bits) = length.parse::<u8>() else {
+                continue;
+            };
             format!("{addr}/{bits}")
         };
         let family = if prefix.contains(':') { 6 } else { 4 };
@@ -753,7 +810,10 @@ O E2     172.20.2.0 [110/20] via 172.16.13.2, 00:00:52, Ethernet0/2
             "{prefixes:?}"
         );
         // The mask came from the header, and the row's own path is still read.
-        let first = r.iter().find(|x| x.prefix == "172.20.0.0/24").expect("the first bare row");
+        let first = r
+            .iter()
+            .find(|x| x.prefix == "172.20.0.0/24")
+            .expect("the first bare row");
         assert_eq!(first.protocol, "ospf");
         assert_eq!(first.next_hops, vec!["172.16.13.2", "172.16.12.2"]);
     }
@@ -929,7 +989,10 @@ CORP.inet.0: 4 destinations, 5 routes (4 active, 0 holddown, 0 hidden)\n\
         let r = parse_junos_routes(JUNOS);
         let direct = r.iter().find(|x| x.prefix == "192.0.2.0/30").unwrap();
         assert_eq!(direct.protocol, "connected");
-        assert!(direct.next_hops.is_empty(), "a connected route goes nowhere");
+        assert!(
+            direct.next_hops.is_empty(),
+            "a connected route goes nowhere"
+        );
         assert_eq!(direct.interface.as_deref(), Some("ge-0/0/0.0"));
     }
 

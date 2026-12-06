@@ -41,8 +41,13 @@ impl Dialect for Icx {
     fn said(&self, command: &str, mode: &Mode) -> Option<Said> {
         let c = command.trim().to_ascii_lowercase();
         match (c.as_str(), mode) {
-            ("skip-page-display", Mode::Exec | Mode::Privileged) => Some(Said::Setting { reply: String::new(), paging: Some(None) }),
-            ("configure terminal" | "conf t", Mode::Privileged) => Some(Said::Moves(Mode::Config(Vec::new()))),
+            ("skip-page-display", Mode::Exec | Mode::Privileged) => Some(Said::Setting {
+                reply: String::new(),
+                paging: Some(None),
+            }),
+            ("configure terminal" | "conf t", Mode::Privileged) => {
+                Some(Said::Moves(Mode::Config(Vec::new())))
+            }
             ("exit" | "end", Mode::Config(_)) => Some(Said::Moves(Mode::Privileged)),
             ("exit", Mode::Privileged) => Some(Said::Moves(Mode::Exec)),
             ("exit" | "logout", Mode::Exec) => Some(Said::Ends),

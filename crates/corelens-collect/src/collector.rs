@@ -29,12 +29,20 @@ pub struct SessionSlot<L: StartSession> {
 
 impl<L: StartSession> SessionSlot<L> {
     pub fn new(location: L) -> Self {
-        SessionSlot { location, engine: None, lost: false }
+        SessionSlot {
+            location,
+            engine: None,
+            lost: false,
+        }
     }
 
     /// With an engine the caller has already started.
     pub fn started(location: L, engine: L::Session) -> Self {
-        SessionSlot { location, engine: Some(engine), lost: false }
+        SessionSlot {
+            location,
+            engine: Some(engine),
+            lost: false,
+        }
     }
 
     /// Whether an engine could not be started: nothing more will be collected.
@@ -45,7 +53,15 @@ impl<L: StartSession> SessionSlot<L> {
     /// One device. `None` when the run was cancelled while it was in
     /// progress; an engine that could not be started is the device's
     /// failure `sidecar`, with the reason in its log.
-    pub async fn collect(&mut self, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, sink: &dyn RunSink, cancel: &CancellationToken) -> Option<DeviceRun> {
+    pub async fn collect(
+        &mut self,
+        catalogs: &[Catalog],
+        target: &Target,
+        auth: &Auth,
+        options: &RunOptions,
+        sink: &dyn RunSink,
+        cancel: &CancellationToken,
+    ) -> Option<DeviceRun> {
         if cancel.is_cancelled() {
             return None;
         }
@@ -54,7 +70,11 @@ impl<L: StartSession> SessionSlot<L> {
                 Ok(s) => self.engine = Some(s),
                 Err(why) => {
                     self.lost = true;
-                    let mut run = DeviceRun { host: target.host.clone(), failure: Some("sidecar".into()), ..Default::default() };
+                    let mut run = DeviceRun {
+                        host: target.host.clone(),
+                        failure: Some("sidecar".into()),
+                        ..Default::default()
+                    };
                     run.log.push(why);
                     return Some(run);
                 }
@@ -97,7 +117,16 @@ impl SessionSlot<crate::engine::EngineLocation> {
     /// once; with the login `auth` it accepted. `None` when the run was
     /// cancelled meanwhile.
     #[allow(clippy::too_many_arguments)] // the device, how it was reached, and the key
-    pub async fn shadow(&mut self, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, primary: &DeviceRun, key: &crate::shadow::ShadowKey, cancel: &CancellationToken) -> Option<crate::shadow::DeviceShadow> {
+    pub async fn shadow(
+        &mut self,
+        catalogs: &[Catalog],
+        target: &Target,
+        auth: &Auth,
+        options: &RunOptions,
+        primary: &DeviceRun,
+        key: &crate::shadow::ShadowKey,
+        cancel: &CancellationToken,
+    ) -> Option<crate::shadow::DeviceShadow> {
         if cancel.is_cancelled() {
             return None;
         }
@@ -107,7 +136,14 @@ impl SessionSlot<crate::engine::EngineLocation> {
             match self.location.start().await {
                 Ok(s) => self.engine = Some(s),
                 Err(_) => {
-                    return Some(crate::shadow::DeviceShadow { host: target.host.clone(), os: primary.os.clone().unwrap_or_default(), primary: first.name().into(), shadow: second.name().into(), failure: Some("engine".into()), ..Default::default() });
+                    return Some(crate::shadow::DeviceShadow {
+                        host: target.host.clone(),
+                        os: primary.os.clone().unwrap_or_default(),
+                        primary: first.name().into(),
+                        shadow: second.name().into(),
+                        failure: Some("engine".into()),
+                        ..Default::default()
+                    });
                 }
             }
         }

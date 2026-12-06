@@ -88,9 +88,13 @@ impl HostKeyStore {
     /// returned something acceptable — otherwise it would quietly paper over
     /// the one case the store exists to catch.
     pub fn remember(&mut self, host: &str, port: u16, fingerprint: &str) {
-        let first = self.keys.insert(host_id(host, port), fingerprint.to_string()).is_none();
+        let first = self
+            .keys
+            .insert(host_id(host, port), fingerprint.to_string())
+            .is_none();
         if first {
-            self.newly_seen.push((host.to_string(), port, fingerprint.to_string()));
+            self.newly_seen
+                .push((host.to_string(), port, fingerprint.to_string()));
         }
     }
 
@@ -163,7 +167,13 @@ mod tests {
         // A changed key is remembered over the old one; it is not a first contact.
         store.remember("192.0.2.1", 22, KEY_B);
         let seen = store.take_newly_seen();
-        assert_eq!(seen, vec![("192.0.2.1".to_string(), 22, KEY_A.to_string()), ("192.0.2.2".to_string(), 2222, KEY_B.to_string())]);
+        assert_eq!(
+            seen,
+            vec![
+                ("192.0.2.1".to_string(), 22, KEY_A.to_string()),
+                ("192.0.2.2".to_string(), 2222, KEY_B.to_string())
+            ]
+        );
         assert!(store.take_newly_seen().is_empty(), "taken means taken");
     }
 
@@ -217,8 +227,14 @@ mod tests {
     fn a_host_typed_two_ways_is_remembered_once() {
         let mut store = HostKeyStore::new();
         store.remember("SW1.Example.COM", 22, KEY_A);
-        assert_eq!(store.check("sw1.example.com", 22, KEY_A), HostKeyVerdict::Known);
-        assert_eq!(store.check("  SW1.EXAMPLE.COM  ", 22, KEY_A), HostKeyVerdict::Known);
+        assert_eq!(
+            store.check("sw1.example.com", 22, KEY_A),
+            HostKeyVerdict::Known
+        );
+        assert_eq!(
+            store.check("  SW1.EXAMPLE.COM  ", 22, KEY_A),
+            HostKeyVerdict::Known
+        );
         assert_eq!(store.len(), 1);
     }
 
@@ -268,7 +284,10 @@ mod tests {
         let restored = HostKeyStore::from_pairs(pairs);
 
         assert_eq!(restored.check("10.1.1.1", 22, KEY_A), HostKeyVerdict::Known);
-        assert_eq!(restored.check("10.1.1.2", 2222, KEY_B), HostKeyVerdict::Known);
+        assert_eq!(
+            restored.check("10.1.1.2", 2222, KEY_B),
+            HostKeyVerdict::Known
+        );
         assert_eq!(restored.len(), 2);
     }
 

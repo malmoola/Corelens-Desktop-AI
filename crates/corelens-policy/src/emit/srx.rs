@@ -26,7 +26,10 @@
 
 use std::collections::BTreeSet;
 
-use super::{any_is_v4, any_v4_assumption, gaps, header, map_side, renamed, Assumption, Book, Def, Map, Member, Report};
+use super::{
+    any_is_v4, any_v4_assumption, gaps, header, map_side, renamed, Assumption, Book, Def, Map,
+    Member, Report,
+};
 use crate::model::{Action, Addr, AddrRef, Concept, PolicySet, Rule, RuleNat, Svc, Vendor};
 use crate::report::{nat_form, not_mapped, NatForm, NotMapped, Target};
 
@@ -62,20 +65,50 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     let mut static_cites = Vec::new();
     let mut nat_names: BTreeSet<String> = BTreeSet::new();
     for n in &set.nat {
-        let Ok(NatForm::Publish { name, real, mapped, mapped_if, .. }) = nat_form(set, n, target) else { continue };
-        let Some(z) = mapped_if.as_ref() else { continue };
+        let Ok(NatForm::Publish {
+            name,
+            real,
+            mapped,
+            mapped_if,
+            ..
+        }) = nat_form(set, n, target)
+        else {
+            continue;
+        };
+        let Some(z) = mapped_if.as_ref() else {
+            continue;
+        };
         let Some(zone) = map.get(z).cloned() else {
-            not.push(NotMapped::new(n.label(), "zone", format!("Not translated: the map gives no Juniper SRX zone for {z}."), n.cites.clone()));
+            not.push(NotMapped::new(
+                n.label(),
+                "zone",
+                format!("Not translated: the map gives no Juniper SRX zone for {z}."),
+                n.cites.clone(),
+            ));
             continue;
         };
         let rule = unique(&mut nat_names, &mut book, name);
         static_cites.extend(n.cites.clone());
-        statics.push(Static { rule, zone, real, mapped });
+        statics.push(Static {
+            rule,
+            zone,
+            real,
+            mapped,
+        });
     }
 
     // An ASA global list applies after the interface lists.
-    let global = |r: &Rule| r.concepts.iter().any(|c| matches!(c, Concept::GlobalPolicy { .. }));
-    let ordered: Vec<&Rule> = set.rules.iter().filter(|r| !global(r)).chain(set.rules.iter().filter(|r| global(r))).collect();
+    let global = |r: &Rule| {
+        r.concepts
+            .iter()
+            .any(|c| matches!(c, Concept::GlobalPolicy { .. }))
+    };
+    let ordered: Vec<&Rule> = set
+        .rules
+        .iter()
+        .filter(|r| !global(r))
+        .chain(set.rules.iter().filter(|r| global(r)))
+        .collect();
 
     let mut policies: Vec<String> = Vec::new();
     let mut source_nat: Vec<String> = Vec::new();
@@ -88,13 +121,31 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     for rule in ordered {
         let mut g = gaps(set, rule, target, map);
         // The source NAT rule names prefixes; a range or a name DNS resolves has none.
-        let nat_src: Vec<String> = rule.src.iter().flat_map(|a| &a.resolved).filter_map(|a| if let Addr::Net { net } = a { Some(net.clone()) } else { None }).collect();
-        let nat_any = rule.src.iter().all(|a| a.resolved.iter().all(|x| *x == Addr::Any));
+        let nat_src: Vec<String> = rule
+            .src
+            .iter()
+            .flat_map(|a| &a.resolved)
+            .filter_map(|a| {
+                if let Addr::Net { net } = a {
+                    Some(net.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let nat_any = rule
+            .src
+            .iter()
+            .all(|a| a.resolved.iter().all(|x| *x == Addr::Any));
         // A rule from or to any zone is written for the map's zones; with none, it cannot be written.
         if g.is_empty() && every.is_empty() && (rule.from.any() || rule.to.any()) {
             g.push(NotMapped::new(rule.label(), "zone", "Not translated: it applies from or to any zone, an SRX policy names one zone on each side, and the map names no Juniper SRX zone to write it for.".into(), vec![rule.cite.clone()]));
         }
-        if rule.nat == RuleNat::Interface && g.is_empty() && !nat_any && nat_src.len() != rule.src.iter().map(|a| a.resolved.len()).sum::<usize>() {
+        if rule.nat == RuleNat::Interface
+            && g.is_empty()
+            && !nat_any
+            && nat_src.len() != rule.src.iter().map(|a| a.resolved.len()).sum::<usize>()
+        {
             g.push(NotMapped::new(rule.label(), "nat", "Not translated: its NAT translates sources an SRX source NAT rule names only by prefix, and some of them are ranges or names DNS resolves.".into(), vec![rule.cite.clone()]));
         }
         if !g.is_empty() {
@@ -108,9 +159,21 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         let label = rule.label();
         let from = map_side(&rule.from, map).unwrap_or_default();
         let to = map_side(&rule.to, map).unwrap_or_default();
-        let froms = if from.is_empty() { every.clone() } else { from.clone() };
-        let tos = if to.is_empty() { every.clone() } else { to.clone() };
-        let pairs: Vec<(&String, &String)> = froms.iter().flat_map(|f| tos.iter().map(move |t| (f, t))).filter(|(f, t)| !(no_uturn && f == t)).collect();
+        let froms = if from.is_empty() {
+            every.clone()
+        } else {
+            from.clone()
+        };
+        let tos = if to.is_empty() {
+            every.clone()
+        } else {
+            to.clone()
+        };
+        let pairs: Vec<(&String, &String)> = froms
+            .iter()
+            .flat_map(|f| tos.iter().map(move |t| (f, t)))
+            .filter(|(f, t)| !(no_uturn && f == t))
+            .collect();
         if pairs.is_empty() {
             not.push(NotMapped::new(rule.label(), "zone", format!("Not translated: under the map it matches only traffic entering and leaving by one interface, which {} denies; no policy is written for it.", set.vendor.label()), vec![rule.cite.clone()]));
             continue;
@@ -135,8 +198,14 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         let src = any(src, &rule.src);
         let dst = book.addresses(set, &rule.dst, &format!("{label}-dst"));
         let dst = any(dst, &rule.dst);
-        let app = book.services(set, &rule.services, &format!("{label}-svc")).unwrap_or_else(|| "any".into());
-        let action = if rule.action == Action::Allow { "permit" } else { "deny" };
+        let app = book
+            .services(set, &rule.services, &format!("{label}-svc"))
+            .unwrap_or_else(|| "any".into());
+        let action = if rule.action == Action::Allow {
+            "permit"
+        } else {
+            "deny"
+        };
         let log = match (set.vendor, rule.log.as_deref()) {
             (Vendor::Asa, Some("log")) | (Vendor::Fortios, Some("all")) => {
                 logs.push(rule.cite.clone());
@@ -148,7 +217,10 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
                 false
             }
         };
-        let base = rule.name.clone().unwrap_or_else(|| label.replace(" line ", "-"));
+        let base = rule
+            .name
+            .clone()
+            .unwrap_or_else(|| label.replace(" line ", "-"));
         for (f, t) in pairs {
             if !zones.contains(f) {
                 zones.push(f.clone());
@@ -177,7 +249,11 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
             for t in &to {
                 s.push_str(&format!("set {at} to zone {t}\n"));
             }
-            let srcs = if nat_any { vec!["0.0.0.0/0".to_string()] } else { nat_src.clone() };
+            let srcs = if nat_any {
+                vec!["0.0.0.0/0".to_string()]
+            } else {
+                nat_src.clone()
+            };
             for a in &srcs {
                 s.push_str(&format!("set {at} rule {rs} match source-address {a}\n"));
             }
@@ -197,11 +273,27 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     for name in &order {
         match book.defs.get(name).cloned() {
             Some(Def::AddrGroup(ms)) => {
-                let named = ms.iter().map(|m| Member::Name(match m { Member::Name(n) => n.clone(), Member::Lit(a) => book.lit_addr(a) })).collect();
+                let named = ms
+                    .iter()
+                    .map(|m| {
+                        Member::Name(match m {
+                            Member::Name(n) => n.clone(),
+                            Member::Lit(a) => book.lit_addr(a),
+                        })
+                    })
+                    .collect();
                 book.defs.insert(name.clone(), Def::AddrGroup(named));
             }
             Some(Def::SvcGroup(ms)) => {
-                let named = ms.iter().map(|m| Member::Name(match m { Member::Name(n) => n.clone(), Member::Lit(s) => book.lit_svc(s) })).collect();
+                let named = ms
+                    .iter()
+                    .map(|m| {
+                        Member::Name(match m {
+                            Member::Name(n) => n.clone(),
+                            Member::Lit(s) => book.lit_svc(s),
+                        })
+                    })
+                    .collect();
                 book.defs.insert(name.clone(), Def::SvcGroup(named));
             }
             _ => {}
@@ -235,10 +327,18 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
     }
     for z in sets {
         let rs = super::clean(target, &format!("static-from-{z}"));
-        text.push_str(&format!("set security nat static rule-set {rs} from zone {z}\n"));
+        text.push_str(&format!(
+            "set security nat static rule-set {rs} from zone {z}\n"
+        ));
         for s in statics.iter().filter(|s| s.zone == z) {
-            text.push_str(&format!("set security nat static rule-set {rs} rule {} match destination-address {}/32\n", s.rule, s.mapped));
-            text.push_str(&format!("set security nat static rule-set {rs} rule {} then static-nat prefix {}/32\n", s.rule, s.real));
+            text.push_str(&format!(
+                "set security nat static rule-set {rs} rule {} match destination-address {}/32\n",
+                s.rule, s.mapped
+            ));
+            text.push_str(&format!(
+                "set security nat static rule-set {rs} rule {} then static-nat prefix {}/32\n",
+                s.rule, s.real
+            ));
         }
     }
     for s in &source_nat {
@@ -281,7 +381,10 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         assumptions.push(Assumption { text: "These policies log only security events on FortiOS; their SRX policies have no log.".into(), cites: quiet_logs });
     }
     if !statics.is_empty() {
-        let list: Vec<String> = statics.iter().map(|s| format!("{} as {} (arriving in {})", s.real, s.mapped, s.zone)).collect();
+        let list: Vec<String> = statics
+            .iter()
+            .map(|s| format!("{} as {} (arriving in {})", s.real, s.mapped, s.zone))
+            .collect();
         assumptions.push(Assumption {
             text: format!("Static NAT publishes {}; on an SRX it is two-way, as the ASA's is, and the policies name the real address, since an SRX checks its policies after static NAT.", list.join(", ")),
             cites: static_cites,
@@ -294,7 +397,11 @@ pub fn emit(set: &PolicySet, map: &Map) -> Report {
         });
     }
     assumptions.extend(renamed(&book));
-    Report { text, not_mapped: not, assumptions }
+    Report {
+        text,
+        not_mapped: not,
+        assumptions,
+    }
 }
 
 /// A name not used yet among `names`, as an SRX accepts it.
@@ -304,7 +411,10 @@ fn unique(names: &mut BTreeSet<String>, book: &mut Book, want: String) -> String
     let mut n = 2;
     while names.contains(&name) {
         let suffix = format!("-{n}");
-        name = format!("{}{suffix}", base.chars().take(63 - suffix.len()).collect::<String>());
+        name = format!(
+            "{}{suffix}",
+            base.chars().take(63 - suffix.len()).collect::<String>()
+        );
         n += 1;
     }
     names.insert(name.clone());
@@ -319,14 +429,31 @@ fn unique(names: &mut BTreeSet<String>, book: &mut Book, want: String) -> String
 fn definition(book: &Book, name: &str) -> String {
     let group = |n: &str| book.defs.get(n).map(Def::is_group).unwrap_or(false);
     match &book.defs[name] {
-        Def::Addr(Addr::Net { net }) => format!("set security address-book global address {name} {net}\n"),
-        Def::Addr(Addr::Range { from, to }) => format!("set security address-book global address {name} range-address {from} to {to}\n"),
-        Def::Addr(Addr::Fqdn { name: f }) => format!("set security address-book global address {name} dns-name {f}\n"),
+        Def::Addr(Addr::Net { net }) => {
+            format!("set security address-book global address {name} {net}\n")
+        }
+        Def::Addr(Addr::Range { from, to }) => format!(
+            "set security address-book global address {name} range-address {from} to {to}\n"
+        ),
+        Def::Addr(Addr::Fqdn { name: f }) => {
+            format!("set security address-book global address {name} dns-name {f}\n")
+        }
         Def::Addr(_) => String::new(),
         Def::AddrGroup(ms) => ms
             .iter()
-            .filter_map(|m| if let Member::Name(n) = m { Some(n) } else { None })
-            .map(|n| format!("set security address-book global address-set {name} {} {n}\n", if group(n) { "address-set" } else { "address" }))
+            .filter_map(|m| {
+                if let Member::Name(n) = m {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .map(|n| {
+                format!(
+                    "set security address-book global address-set {name} {} {n}\n",
+                    if group(n) { "address-set" } else { "address" }
+                )
+            })
             .collect(),
         Def::Svc(Svc::Proto { proto, ports }) => {
             let p = match proto {
@@ -346,8 +473,23 @@ fn definition(book: &Book, name: &str) -> String {
         Def::Svc(_) => String::new(),
         Def::SvcGroup(ms) => ms
             .iter()
-            .filter_map(|m| if let Member::Name(n) = m { Some(n) } else { None })
-            .map(|n| format!("set applications application-set {name} {} {n}\n", if group(n) { "application-set" } else { "application" }))
+            .filter_map(|m| {
+                if let Member::Name(n) = m {
+                    Some(n)
+                } else {
+                    None
+                }
+            })
+            .map(|n| {
+                format!(
+                    "set applications application-set {name} {} {n}\n",
+                    if group(n) {
+                        "application-set"
+                    } else {
+                        "application"
+                    }
+                )
+            })
             .collect(),
     }
 }

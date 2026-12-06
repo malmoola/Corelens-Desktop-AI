@@ -301,7 +301,11 @@ pub fn parse_vrf_list(out: &str, dialect: VrfDialect) -> Vec<Vrf> {
             .filter(|t| looks_like_interface(t))
             .map(|t| t.to_string())
             .collect();
-        found.push(Vrf { name: name.to_string(), route_distinguisher: rd, interfaces });
+        found.push(Vrf {
+            name: name.to_string(),
+            route_distinguisher: rd,
+            interfaces,
+        });
     }
     found
 }
@@ -329,7 +333,11 @@ pub fn parse_vdom_list(out: &str) -> Vec<Vrf> {
         if name.is_empty() || is_global(name) || found.iter().any(|v: &Vrf| v.name == name) {
             return;
         }
-        found.push(Vrf { name: name.to_string(), route_distinguisher: None, interfaces: Vec::new() });
+        found.push(Vrf {
+            name: name.to_string(),
+            route_distinguisher: None,
+            interfaces: Vec::new(),
+        });
     };
     for line in out.lines() {
         let t = line.trim();
@@ -346,7 +354,9 @@ pub fn parse_vdom_list(out: &str) -> Vec<Vrf> {
 
 /// `65000:100` or `10.255.0.1:100` — a route distinguisher, not a metric.
 fn looks_like_rd(token: &str) -> bool {
-    let Some((left, right)) = token.split_once(':') else { return false };
+    let Some((left, right)) = token.split_once(':') else {
+        return false;
+    };
     !left.is_empty()
         && !right.is_empty()
         && right.chars().all(|c| c.is_ascii_digit())
@@ -443,7 +453,9 @@ pub fn parse_vrf_tables(out: &str) -> std::collections::BTreeMap<String, Vec<Rou
 /// the way a prompt ends — `PE1#`, `switch>`, `LEAF1(config)#`.
 fn looks_like_prompt(line: &str) -> bool {
     let mut tokens = line.split_whitespace();
-    let Some(only) = tokens.next() else { return false };
+    let Some(only) = tokens.next() else {
+        return false;
+    };
     tokens.next().is_none() && (only.ends_with('#') || only.ends_with('>'))
 }
 
@@ -479,9 +491,15 @@ mod tests {
         // `% IP routing table vrf all does not exist` on IOS 15.7.
         assert_eq!(VrfDialect::Cisco.all_command(), Some("show ip route vrf *"));
         // `No IP Route Table for VRF "*"` on a Nexus 9000v.
-        assert_eq!(VrfDialect::NxOs.all_command(), Some("show ip route vrf all"));
+        assert_eq!(
+            VrfDialect::NxOs.all_command(),
+            Some("show ip route vrf all")
+        );
         // Everything else about the two is the same.
-        assert_eq!(VrfDialect::NxOs.list_command(), VrfDialect::Cisco.list_command());
+        assert_eq!(
+            VrfDialect::NxOs.list_command(),
+            VrfDialect::Cisco.list_command()
+        );
         assert_eq!(
             VrfDialect::NxOs.table_command("CORP"),
             VrfDialect::Cisco.table_command("CORP")
@@ -499,7 +517,10 @@ mod tests {
             VrfDialect::Cisco
         );
         // The banner test must not swallow the others.
-        assert_eq!(dialect_for("Arista Networks EOS version 4.31"), VrfDialect::Arista);
+        assert_eq!(
+            dialect_for("Arista Networks EOS version 4.31"),
+            VrfDialect::Arista
+        );
         assert_eq!(dialect_for("FortiGate-60F v7.6.7"), VrfDialect::FortiOs);
     }
 
@@ -533,7 +554,11 @@ C        172.16.200.0/24 is directly connected, Loopback200
     #[test]
     fn a_real_ios_per_vrf_table_is_read() {
         let tables = parse_vrf_tables(IOS_VRF_STAR);
-        assert!(tables.contains_key("CORP"), "no CORP table: {:?}", tables.keys().collect::<Vec<_>>());
+        assert!(
+            tables.contains_key("CORP"),
+            "no CORP table: {:?}",
+            tables.keys().collect::<Vec<_>>()
+        );
         assert!(tables.contains_key("GUEST"), "no GUEST table");
         let corp = &tables["CORP"];
         assert_eq!(corp.len(), 2, "{corp:?}");
@@ -553,7 +578,11 @@ C        172.16.200.0/24 is directly connected, Loopback200
         let out = "IP Route Table for VRF \"CORP\"\n\
 172.16.100.0/24, ubest/mbest: 1/0\n    *via 172.16.10.2, [1/0], 00:01:00, static\n";
         let tables = parse_vrf_tables(out);
-        assert!(tables.contains_key("CORP"), "{:?}", tables.keys().collect::<Vec<_>>());
+        assert!(
+            tables.contains_key("CORP"),
+            "{:?}",
+            tables.keys().collect::<Vec<_>>()
+        );
     }
 
     /// `show vrf` on IOS 15.7 in the lab, with the prompt the device
@@ -594,7 +623,10 @@ GUEST                vrf          GUEST.inet.0      3/0/0
     #[test]
     fn reads_the_vrfs_and_leaves_the_global_table_out() {
         let v = parse_vrf_list(CISCO, VrfDialect::Cisco);
-        assert_eq!(v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["CORP", "MGMT"]);
+        assert_eq!(
+            v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["CORP", "MGMT"]
+        );
     }
 
     #[test]
@@ -620,7 +652,10 @@ GUEST                vrf          GUEST.inet.0      3/0/0
     fn junos_keeps_the_vrfs_and_drops_everything_else() {
         // `master` is the global table and `forwarding` is not a VRF at all.
         let v = parse_vrf_list(JUNOS, VrfDialect::Junos);
-        assert_eq!(v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["CORP", "GUEST"]);
+        assert_eq!(
+            v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["CORP", "GUEST"]
+        );
     }
 
     #[test]
@@ -634,15 +669,26 @@ GUEST                vrf          GUEST.inet.0      3/0/0
     #[test]
     fn nothing_at_all_is_no_vrfs_rather_than_a_panic() {
         assert!(parse_vrf_list("", VrfDialect::Cisco).is_empty());
-        assert!(parse_vrf_list("% Invalid input detected at '^' marker.", VrfDialect::Cisco).is_empty());
+        assert!(
+            parse_vrf_list("% Invalid input detected at '^' marker.", VrfDialect::Cisco).is_empty()
+        );
     }
 
     #[test]
     fn the_commands_name_the_vrf_the_way_each_platform_wants() {
-        assert_eq!(VrfDialect::Cisco.table_command("CORP"), "show ip route vrf CORP");
-        assert_eq!(VrfDialect::Junos.table_command("CORP"), "show route table CORP.inet.0");
+        assert_eq!(
+            VrfDialect::Cisco.table_command("CORP"),
+            "show ip route vrf CORP"
+        );
+        assert_eq!(
+            VrfDialect::Junos.table_command("CORP"),
+            "show route table CORP.inet.0"
+        );
         // FortiOS enters the VDOM instead of naming it on the command.
-        assert_eq!(VrfDialect::FortiOs.table_command("CORP"), "get router info routing-table all");
+        assert_eq!(
+            VrfDialect::FortiOs.table_command("CORP"),
+            "get router info routing-table all"
+        );
     }
 
     #[test]
@@ -650,7 +696,10 @@ GUEST                vrf          GUEST.inet.0      3/0/0
         // A Nexus leaf with six VRFs, 2026-09-20. The rest are hypotheses.
         assert!(VrfDialect::Cisco.verified_against_hardware());
         for d in [VrfDialect::FortiOs, VrfDialect::Junos, VrfDialect::Arista] {
-            assert!(!d.verified_against_hardware(), "{d:?} claims hardware it has not met");
+            assert!(
+                !d.verified_against_hardware(),
+                "{d:?} claims hardware it has not met"
+            );
         }
     }
 
@@ -674,7 +723,12 @@ management                              2 Up      --
         let v = parse_vrf_list(NXOS, VrfDialect::Cisco);
         assert_eq!(
             v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
-            ["CORP", "GUEST", "egress-loadbalance-resolution-", "management"]
+            [
+                "CORP",
+                "GUEST",
+                "egress-loadbalance-resolution-",
+                "management"
+            ]
         );
         assert_eq!(v[0].route_distinguisher, None);
         assert!(v[0].interfaces.is_empty());
@@ -699,7 +753,10 @@ management                              2 Up      --
     #[test]
     fn reads_the_arista_table_that_heads_its_first_column_vrf() {
         let v = parse_vrf_list(ARISTA, VrfDialect::Arista);
-        assert_eq!(v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["CORP", "GUEST"]);
+        assert_eq!(
+            v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["CORP", "GUEST"]
+        );
         assert_eq!(v[0].route_distinguisher.as_deref(), Some("65000:100"));
         assert_eq!(v[0].interfaces, ["Ethernet1"]);
     }
@@ -718,13 +775,22 @@ name: GUEST\n";
         let v = parse_vrf_list(VDOMS, VrfDialect::FortiOs);
         // `root` is FortiOS's global table and is left out the same way
         // `default` is on a Nexus.
-        assert_eq!(v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["CORP", "GUEST"]);
+        assert_eq!(
+            v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["CORP", "GUEST"]
+        );
     }
 
     #[test]
     fn the_other_spelling_of_a_vdom_listing_reads_the_same() {
-        let v = parse_vrf_list("config vdom\n    edit \"CORP\"\n    next\n    edit \"root\"\nend\n", VrfDialect::FortiOs);
-        assert_eq!(v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["CORP"]);
+        let v = parse_vrf_list(
+            "config vdom\n    edit \"CORP\"\n    next\n    edit \"root\"\nend\n",
+            VrfDialect::FortiOs,
+        );
+        assert_eq!(
+            v.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["CORP"]
+        );
     }
 
     /// **The shape a Nexus printed** for `show ip route vrf all` on

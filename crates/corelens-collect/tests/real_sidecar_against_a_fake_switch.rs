@@ -24,11 +24,21 @@ fn repo() -> PathBuf {
 fn dev_sidecar() -> Option<SidecarLocation> {
     let templates = repo().join("resources/templates/ntc");
     if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("sidecar"));
-        return Some(SidecarLocation { python: PathBuf::from(python), cwd, templates_dir: templates });
+        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| repo().join("sidecar"));
+        return Some(SidecarLocation {
+            python: PathBuf::from(python),
+            cwd,
+            templates_dir: templates,
+        });
     }
     let venv = repo().join("sidecar/.venv/bin/python");
-    venv.exists().then(|| SidecarLocation { python: venv, cwd: repo().join("sidecar"), templates_dir: templates })
+    venv.exists().then(|| SidecarLocation {
+        python: venv,
+        cwd: repo().join("sidecar"),
+        templates_dir: templates,
+    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -39,20 +49,65 @@ async fn the_real_sidecar_logs_into_a_fake_switch_and_the_collector_reads_it() {
     };
     let (port, tap) = start_tapped().await;
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts from the venv");
+    let mut sidecar = Sidecar::spawn(&location)
+        .await
+        .expect("the sidecar starts from the venv");
     let hello = sidecar.hello.clone().unwrap();
-    assert_eq!(hello.extra.get("protocol").and_then(|v| v.as_u64()), Some(1));
-    let target = Target { host: "127.0.0.1".into(), port, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let auth = Auth { username: "reader".into(), password: "correct-horse-fixture".into(), enable: None, private_key: None };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth, &RunOptions::default(), &Quiet).await;
+    assert_eq!(
+        hello.extra.get("protocol").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port,
+        os_hint: None,
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let auth = Auth {
+        username: "reader".into(),
+        password: "correct-horse-fixture".into(),
+        enable: None,
+        private_key: None,
+    };
+    let run = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &auth,
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     let events = sidecar.drain_events();
-    assert_eq!(run.failure, None, "log: {:?}\nevents: {:?}", run.log, events.iter().map(|e| format!("{:?}", e.extra)).collect::<Vec<_>>());
+    assert_eq!(
+        run.failure,
+        None,
+        "log: {:?}\nevents: {:?}",
+        run.log,
+        events
+            .iter()
+            .map(|e| format!("{:?}", e.extra))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(run.os.as_deref(), Some("cisco_ios"));
     assert_eq!(run.identified_by.as_deref(), Some("show version"));
     assert!(run.prompt.contains("SW1#"), "{:?}", run.prompt);
     assert_eq!(run.role.as_deref(), Some("switch"));
     assert!(run.caps.contains(&"ospf".to_string()), "{:?}", run.caps);
-    let by = |cmd: &str| run.results.iter().find(|r| r.step.cmd == cmd).unwrap_or_else(|| panic!("{cmd} not run: {:?}", run.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()));
+    let by = |cmd: &str| {
+        run.results
+            .iter()
+            .find(|r| r.step.cmd == cmd)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{cmd} not run: {:?}",
+                    run.results.iter().map(|r| &r.step.cmd).collect::<Vec<_>>()
+                )
+            })
+    };
     let version = by("show version");
     assert_eq!(version.outcome.status, "ok");
     assert_eq!(version.outcome.rows[0]["hostname"], "SW1");
@@ -65,30 +120,101 @@ async fn the_real_sidecar_logs_into_a_fake_switch_and_the_collector_reads_it() {
     let cdp = by("show cdp neighbors detail");
     assert_eq!(cdp.outcome.rows[0]["neighbor_name"], "SW2.lab.example.net");
     assert_eq!(cdp.outcome.rows[0]["mgmt_address"], "192.0.2.11");
-    assert_eq!(cdp.outcome.rows[0]["local_interface"], "GigabitEthernet1/0/1");
+    assert_eq!(
+        cdp.outcome.rows[0]["local_interface"],
+        "GigabitEthernet1/0/1"
+    );
     let cfg = by("show running-config");
-    assert!(!cfg.outcome.raw.contains("FAKE-COMMUNITY") && !cfg.outcome.raw.contains("$1$FAKE"), "{}", cfg.outcome.raw);
+    assert!(
+        !cfg.outcome.raw.contains("FAKE-COMMUNITY") && !cfg.outcome.raw.contains("$1$FAKE"),
+        "{}",
+        cfg.outcome.raw
+    );
     assert!(cfg.outcome.raw.contains("hostname SW1"));
-    let unsupported = run.results.iter().filter(|r| r.outcome.status == "unsupported").count();
-    assert!(unsupported > 0, "the fake refuses most commands, and that is recorded, not fatal");
+    let unsupported = run
+        .results
+        .iter()
+        .filter(|r| r.outcome.status == "unsupported")
+        .count();
+    assert!(
+        unsupported > 0,
+        "the fake refuses most commands, and that is recorded, not fatal"
+    );
     // First contact reported the key; the same key remembered is accepted.
     assert!(run.host_key_first_seen);
     let presented = run.host_key.clone().expect("the key the switch presented");
-    assert!(presented.starts_with("SHA256:") && presented.len() > 40, "{presented}");
-    let remembered = Target { known_host_key: Some(presented.clone()), ..target.clone() };
-    let again = collect_device(&mut sidecar, &catalogs, &remembered, &auth, &RunOptions { light_only: true, ..Default::default() }, &Quiet).await;
+    assert!(
+        presented.starts_with("SHA256:") && presented.len() > 40,
+        "{presented}"
+    );
+    let remembered = Target {
+        known_host_key: Some(presented.clone()),
+        ..target.clone()
+    };
+    let again = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &remembered,
+        &auth,
+        &RunOptions {
+            light_only: true,
+            ..Default::default()
+        },
+        &Quiet,
+    )
+    .await;
     assert_eq!(again.failure, None, "{:?}", again.log);
     assert!(!again.host_key_first_seen);
     assert_eq!(again.host_key.as_deref(), Some(presented.as_str()));
     // A different remembered key: refused before any password is offered.
     let offered_before = tap.offered();
-    let impostor = Target { known_host_key: Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()), ..target.clone() };
-    let refused = collect_device(&mut sidecar, &catalogs, &impostor, &auth, &RunOptions::default(), &Quiet).await;
-    assert_eq!(refused.failure.as_deref(), Some("host_key"), "{:?}", refused.log);
-    assert!(refused.log.iter().any(|l| l.contains("not the one Corelens remembered") && l.contains(&presented)), "{:?}", refused.log);
-    assert_eq!(tap.offered(), offered_before, "a password was offered to a host with the wrong key");
-    let wrong = Auth { username: "reader".into(), password: "wrong-password-fixture".into(), enable: None, private_key: None };
-    let run2 = collect_device(&mut sidecar, &catalogs, &target, &wrong, &RunOptions::default(), &Quiet).await;
+    let impostor = Target {
+        known_host_key: Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+        ..target.clone()
+    };
+    let refused = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &impostor,
+        &auth,
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(
+        refused.failure.as_deref(),
+        Some("host_key"),
+        "{:?}",
+        refused.log
+    );
+    assert!(
+        refused
+            .log
+            .iter()
+            .any(|l| l.contains("not the one Corelens remembered") && l.contains(&presented)),
+        "{:?}",
+        refused.log
+    );
+    assert_eq!(
+        tap.offered(),
+        offered_before,
+        "a password was offered to a host with the wrong key"
+    );
+    let wrong = Auth {
+        username: "reader".into(),
+        password: "wrong-password-fixture".into(),
+        enable: None,
+        private_key: None,
+    };
+    let run2 = collect_device(
+        &mut sidecar,
+        &catalogs,
+        &target,
+        &wrong,
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
     assert_eq!(run2.failure.as_deref(), Some("auth"), "{:?}", run2.log);
     sidecar.quit().await;
 }
@@ -106,14 +232,58 @@ async fn a_live_check_asks_the_device_about_one_destination() {
     let port = start_switch().await;
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let ios = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts from the venv");
-    let target = Target { host: "127.0.0.1".into(), port, os_hint: Some("cisco_ios".into()), role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let auth = Auth { username: "reader".into(), password: "correct-horse-fixture".into(), enable: None, private_key: None };
-    let vars: std::collections::BTreeMap<String, String> =
-        [("dst", "203.0.113.5"), ("src", "192.0.2.10"), ("vrf", "default"), ("nh", "198.51.100.2")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    let run = live::ask(&mut sidecar, ios, &target, &auth, &RunOptions::default(), &vars, None).await;
+    let mut sidecar = Sidecar::spawn(&location)
+        .await
+        .expect("the sidecar starts from the venv");
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port,
+        os_hint: Some("cisco_ios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport: Default::default(),
+        via: Vec::new(),
+    };
+    let auth = Auth {
+        username: "reader".into(),
+        password: "correct-horse-fixture".into(),
+        enable: None,
+        private_key: None,
+    };
+    let vars: std::collections::BTreeMap<String, String> = [
+        ("dst", "203.0.113.5"),
+        ("src", "192.0.2.10"),
+        ("vrf", "default"),
+        ("nh", "198.51.100.2"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let run = live::ask(
+        &mut sidecar,
+        ios,
+        &target,
+        &auth,
+        &RunOptions::default(),
+        &vars,
+        None,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
-    let by = |cmd: &str| run.answers.iter().find(|a| a.command == cmd).unwrap_or_else(|| panic!("{cmd}: {:?}", run.answers.iter().map(|a| (&a.command, &a.status)).collect::<Vec<_>>()));
+    let by = |cmd: &str| {
+        run.answers
+            .iter()
+            .find(|a| a.command == cmd)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{cmd}: {:?}",
+                    run.answers
+                        .iter()
+                        .map(|a| (&a.command, &a.status))
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
     let route = by("show ip route 203.0.113.5");
     assert_eq!(route.status, "ok");
     assert!(route.raw.contains("198.51.100.2"), "{}", route.raw);
@@ -126,7 +296,11 @@ async fn a_live_check_asks_the_device_about_one_destination() {
     assert_eq!(by("traceroute {dst} source {src}").status, "skipped");
     // A command the device refuses is recorded as such, not fatal.
     assert_eq!(by("show ip arp 198.51.100.2").status, "unsupported");
-    assert!(run.answers.iter().filter(|a| a.status == "skipped").all(|a| a.reason.is_some()));
+    assert!(run
+        .answers
+        .iter()
+        .filter(|a| a.status == "skipped")
+        .all(|a| a.reason.is_some()));
     assert!(run.host_key_first_seen && run.host_key.is_some());
     sidecar.quit().await;
 }

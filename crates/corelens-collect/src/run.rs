@@ -59,10 +59,14 @@ pub struct ViaHop {
 pub fn hop_dialect_for_os(os: &str) -> Option<corelens_discover::hop::HopDialect> {
     use corelens_discover::hop::HopDialect;
     match os {
-        "cumulus" | "cumulus_nvue" | "sonic" | "vyos" | "ubiquiti_edgeos" | "hosts" | "esxi" => Some(HopDialect::OpenSsh),
+        "cumulus" | "cumulus_nvue" | "sonic" | "vyos" | "ubiquiti_edgeos" | "hosts" | "esxi" => {
+            Some(HopDialect::OpenSsh)
+        }
         "cisco_ios" | "cisco_nxos" | "cisco_iosxr" => Some(HopDialect::CiscoDashL),
         "fortios" => Some(HopDialect::FortiOs),
-        "cisco_wlc_aireos" | "aruba_os" | "meraki" | "windows" | "cisco_viptela" | "generic" => None,
+        "cisco_wlc_aireos" | "aruba_os" | "meraki" | "windows" | "cisco_viptela" | "generic" => {
+            None
+        }
         _ => Some(HopDialect::UserAtHost),
     }
 }
@@ -98,40 +102,149 @@ impl Transport {
 
 /// The port telnet goes to: the operator's, unless it is SSH's default.
 fn telnet_port(target: &Target) -> u16 {
-    if target.port == 22 { 23 } else { target.port }
+    if target.port == 22 {
+        23
+    } else {
+        target.port
+    }
 }
 
 /// Open a session the way the target says — SSH, and telnet after
 /// it when SSH did not answer; or telnet alone. The reply is the last
 /// attempt's; `run.log` says what was tried.
 #[allow(clippy::too_many_arguments)] // one open, every part of it
-pub(crate) async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &str, target: &Target, os: &str, auth: &Auth, spec: &Value, options: &RunOptions, known: Option<&str>, run: &mut DeviceRun) -> Result<Reply, SidecarError> {
+pub(crate) async fn open_by_policy<S: CollectorSession>(
+    conn: &mut S,
+    session: &str,
+    target: &Target,
+    os: &str,
+    auth: &Auth,
+    spec: &Value,
+    options: &RunOptions,
+    known: Option<&str>,
+    run: &mut DeviceRun,
+) -> Result<Reply, SidecarError> {
     if !target.via.is_empty() && target.transport != Transport::Telnet {
-        let path = target.via.iter().map(|v| v.host.as_str()).collect::<Vec<_>>().join(" → ");
-        run.log.push(format!("reaching {} through {path}", target.host));
-        let through = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, None, ssh_word(&target.via[0].host, options, run), &target.via).await?;
+        let path = target
+            .via
+            .iter()
+            .map(|v| v.host.as_str())
+            .collect::<Vec<_>>()
+            .join(" → ");
+        run.log
+            .push(format!("reaching {} through {path}", target.host));
+        let through = conn
+            .open(
+                session,
+                &target.host,
+                target.port,
+                os,
+                auth,
+                spec,
+                options.connect_ms,
+                options.auth_ms,
+                None,
+                ssh_word(&target.via[0].host, options, run),
+                &target.via,
+            )
+            .await?;
         note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
         }
-        run.log.push(format!("the hop did not land ({}); reaching {} directly", through.error.clone().unwrap_or_else(|| through.status.clone()), target.host));
+        run.log.push(format!(
+            "the hop did not land ({}); reaching {} directly",
+            through
+                .error
+                .clone()
+                .unwrap_or_else(|| through.status.clone()),
+            target.host
+        ));
     }
     if target.transport == Transport::Telnet {
-        run.log.push(format!("reaching {} over telnet, port {}", target.host, telnet_port(target)));
-        return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
+        run.log.push(format!(
+            "reaching {} over telnet, port {}",
+            target.host,
+            telnet_port(target)
+        ));
+        return conn
+            .open(
+                session,
+                &target.host,
+                telnet_port(target),
+                os,
+                auth,
+                spec,
+                options.connect_ms,
+                options.auth_ms,
+                None,
+                "telnet",
+                &[],
+            )
+            .await;
     }
-    let first = conn.open(session, &target.host, target.port, os, auth, spec, options.connect_ms, options.auth_ms, known, ssh_word(&target.host, options, run), &[]).await?;
+    let first = conn
+        .open(
+            session,
+            &target.host,
+            target.port,
+            os,
+            auth,
+            spec,
+            options.connect_ms,
+            options.auth_ms,
+            known,
+            ssh_word(&target.host, options, run),
+            &[],
+        )
+        .await?;
     note_algorithms(&first, &target.host, run);
     // An SSH server that answered and agreed on no algorithm is not a
     // device without SSH: the login is not sent over telnet in its place.
-    if target.transport == Transport::SshThenTelnet && first.extra.get("ssh_no_common_algorithm").and_then(Value::as_bool) == Some(true) {
-        let older = if options.legacy_ssh.contains(&target.host) { String::new() } else { format!("; its address in \"{}\" may reach it", crate::rust_session::OLDER_SSH_SETTING) };
-        run.log.push(format!("SSH on {} agreed on no algorithm, so telnet was not tried{older}", target.host));
+    if target.transport == Transport::SshThenTelnet
+        && first
+            .extra
+            .get("ssh_no_common_algorithm")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        let older = if options.legacy_ssh.contains(&target.host) {
+            String::new()
+        } else {
+            format!(
+                "; its address in \"{}\" may reach it",
+                crate::rust_session::OLDER_SSH_SETTING
+            )
+        };
+        run.log.push(format!(
+            "SSH on {} agreed on no algorithm, so telnet was not tried{older}",
+            target.host
+        ));
         return Ok(first);
     }
-    if target.transport == Transport::SshThenTelnet && matches!(first.status.as_str(), "timeout" | "error") {
-        run.log.push(format!("SSH did not answer ({}); trying telnet on port {}", first.error.clone().unwrap_or_else(|| first.status.clone()), telnet_port(target)));
-        return conn.open(session, &target.host, telnet_port(target), os, auth, spec, options.connect_ms, options.auth_ms, None, "telnet", &[]).await;
+    if target.transport == Transport::SshThenTelnet
+        && matches!(first.status.as_str(), "timeout" | "error")
+    {
+        run.log.push(format!(
+            "SSH did not answer ({}); trying telnet on port {}",
+            first.error.clone().unwrap_or_else(|| first.status.clone()),
+            telnet_port(target)
+        ));
+        return conn
+            .open(
+                session,
+                &target.host,
+                telnet_port(target),
+                os,
+                auth,
+                spec,
+                options.connect_ms,
+                options.auth_ms,
+                None,
+                "telnet",
+                &[],
+            )
+            .await;
     }
     Ok(first)
 }
@@ -142,7 +255,9 @@ pub(crate) async fn open_by_policy<S: CollectorSession>(conn: &mut S, session: &
 /// `ssh` everywhere else. Never chosen because a device would not agree.
 fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
     if options.legacy_ssh.contains(host) {
-        run.log.push(format!("older SSH algorithms offered to {host}, as allowed for it"));
+        run.log.push(format!(
+            "older SSH algorithms offered to {host}, as allowed for it"
+        ));
         "ssh_legacy"
     } else {
         "ssh"
@@ -194,7 +309,18 @@ pub struct RunOptions {
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { connect_ms: 8000, auth_ms: 20000, probe_ms: PROBE_MS, light_only: false, plan_only: false, engine: None, shadow: false, known_unsupported: Default::default(), api: BTreeSet::new(), legacy_ssh: BTreeSet::new() }
+        RunOptions {
+            connect_ms: 8000,
+            auth_ms: 20000,
+            probe_ms: PROBE_MS,
+            light_only: false,
+            plan_only: false,
+            engine: None,
+            shadow: false,
+            known_unsupported: Default::default(),
+            api: BTreeSet::new(),
+            legacy_ssh: BTreeSet::new(),
+        }
     }
 }
 
@@ -221,7 +347,10 @@ pub struct CommandOutcome {
 
 /// Now, in milliseconds since the Unix epoch.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// One reply parsed twice.
@@ -238,7 +367,9 @@ pub struct Shadow {
 /// — the sidecar then only carries the session — the catalog's parser
 /// otherwise.
 pub fn sidecar_parser(step: &Step, catalog: &Catalog, options: &RunOptions) -> String {
-    let rust_primary = step.parser.starts_with("textfsm:") && options.engine.is_some() && catalog.parser_engine.as_deref() == Some("rust");
+    let rust_primary = step.parser.starts_with("textfsm:")
+        && options.engine.is_some()
+        && catalog.parser_engine.as_deref() == Some("rust");
     // A Corelens reader reads the reply in Rust; the sidecar only carries it.
     if step.parser == "raw" || rust_primary || step.parser.starts_with("reader:") {
         "none".to_string()
@@ -250,14 +381,32 @@ pub fn sidecar_parser(step: &Step, catalog: &Catalog, options: &RunOptions) -> S
 /// After the sidecar answered: a flipped OS gets its rows from the
 /// Rust engine; with shadow mode on, every other `textfsm:` reply is parsed
 /// by the Rust engine too and the two row sets compared.
-pub fn settle(outcome: &mut CommandOutcome, step: &Step, catalog: &Catalog, also: &[String], options: &RunOptions) {
-    settle_with(outcome, step, catalog.parser_engine.as_deref() == Some("rust"), also, options);
+pub fn settle(
+    outcome: &mut CommandOutcome,
+    step: &Step,
+    catalog: &Catalog,
+    also: &[String],
+    options: &RunOptions,
+) {
+    settle_with(
+        outcome,
+        step,
+        catalog.parser_engine.as_deref() == Some("rust"),
+        also,
+        options,
+    );
 }
 
 /// `settle`, told whether the Rust engine's rows are the step's own
 /// (`rust_primary`) rather than reading that from the catalog: a reply read
 /// with no sidecar has no other parser to fall back on.
-pub(crate) fn settle_with(outcome: &mut CommandOutcome, step: &Step, rust_primary: bool, also: &[String], options: &RunOptions) {
+pub(crate) fn settle_with(
+    outcome: &mut CommandOutcome,
+    step: &Step,
+    rust_primary: bool,
+    also: &[String],
+    options: &RunOptions,
+) {
     if let Some(name) = step.parser.strip_prefix("reader:") {
         if outcome.status == "ok" || outcome.status == "parse_error" {
             match crate::readers::read(name, &outcome.raw) {
@@ -276,11 +425,16 @@ pub(crate) fn settle_with(outcome: &mut CommandOutcome, step: &Step, rust_primar
         }
         return;
     }
-    let (Some(template), Some(engine)) = (step.parser.strip_prefix("textfsm:"), &options.engine) else { return };
+    let (Some(template), Some(engine)) = (step.parser.strip_prefix("textfsm:"), &options.engine)
+    else {
+        return;
+    };
     if outcome.status != "ok" && outcome.status != "parse_error" {
         return;
     }
-    let rust = engine.parse(template, also, &outcome.raw).map(|rows| rows.into_iter().map(Value::Object).collect::<Vec<_>>());
+    let rust = engine
+        .parse(template, also, &outcome.raw)
+        .map(|rows| rows.into_iter().map(Value::Object).collect::<Vec<_>>());
     if rust_primary {
         match rust {
             Ok(rows) => {
@@ -298,12 +452,30 @@ pub(crate) fn settle_with(outcome: &mut CommandOutcome, step: &Step, rust_primar
     } else if options.shadow {
         outcome.shadow = Some(match (outcome.status.as_str(), rust) {
             ("ok", Ok(rows)) => match first_difference(&outcome.rows, &rows) {
-                None => Shadow { verdict: "match".into(), detail: None },
-                Some(d) => Shadow { verdict: "mismatch".into(), detail: Some(d) },
+                None => Shadow {
+                    verdict: "match".into(),
+                    detail: None,
+                },
+                Some(d) => Shadow {
+                    verdict: "mismatch".into(),
+                    detail: Some(d),
+                },
             },
-            ("ok", Err(e)) => Shadow { verdict: "error".into(), detail: Some(format!("rust: {e}")) },
-            (_, Ok(_)) => Shadow { verdict: "error".into(), detail: Some(format!("sidecar: {}", outcome.error.clone().unwrap_or_default())) },
-            (_, Err(_)) => Shadow { verdict: "match".into(), detail: Some("both parsers refused it".into()) },
+            ("ok", Err(e)) => Shadow {
+                verdict: "error".into(),
+                detail: Some(format!("rust: {e}")),
+            },
+            (_, Ok(_)) => Shadow {
+                verdict: "error".into(),
+                detail: Some(format!(
+                    "sidecar: {}",
+                    outcome.error.clone().unwrap_or_default()
+                )),
+            },
+            (_, Err(_)) => Shadow {
+                verdict: "match".into(),
+                detail: Some("both parsers refused it".into()),
+            },
         });
     }
 }
@@ -311,9 +483,18 @@ pub(crate) fn settle_with(outcome: &mut CommandOutcome, step: &Step, rust_primar
 /// A step's other form, its placeholders filled the way the plan
 /// filled the step's own.
 pub fn fallback_of(catalog: &Catalog, step: &Step) -> Option<String> {
-    let alt = catalog.commands.iter().find(|c| c.id == step.id)?.fallback.clone()?;
+    let alt = catalog
+        .commands
+        .iter()
+        .find(|c| c.id == step.id)?
+        .fallback
+        .clone()?;
     Some(match &step.context {
-        Some((kind, name)) => alt.replace(&format!("{{{kind}}}"), name).replace("{vr}", name).replace("{ri}", name).replace("{ctx}", name),
+        Some((kind, name)) => alt
+            .replace(&format!("{{{kind}}}"), name)
+            .replace("{vr}", name)
+            .replace("{ri}", name)
+            .replace("{ctx}", name),
         None => alt,
     })
 }
@@ -336,7 +517,10 @@ pub fn first_difference(primary: &[Value], shadow: &[Value]) -> Option<String> {
         for k in keys {
             let (x, y) = (ao.get(k), bo.get(k));
             if x != y {
-                let show = |v: Option<&Value>| v.map(|v| v.to_string()).unwrap_or_else(|| "(absent)".into());
+                let show = |v: Option<&Value>| {
+                    v.map(|v| v.to_string())
+                        .unwrap_or_else(|| "(absent)".into())
+                };
                 return Some(format!("row {i} field {k}: {} vs {}", show(x), show(y)));
             }
         }
@@ -346,7 +530,16 @@ pub fn first_difference(primary: &[Value], shadow: &[Value]) -> Option<String> {
 
 impl From<Reply> for CommandOutcome {
     fn from(r: Reply) -> Self {
-        CommandOutcome { status: r.status, rows: r.rows, raw: r.raw, duration_ms: r.duration_ms, error: r.error, shadow: None, engine: Some("sidecar".into()), finished_ms: now_ms() }
+        CommandOutcome {
+            status: r.status,
+            rows: r.rows,
+            raw: r.raw,
+            duration_ms: r.duration_ms,
+            error: r.error,
+            shadow: None,
+            engine: Some("sidecar".into()),
+            finished_ms: now_ms(),
+        }
     }
 }
 
@@ -413,10 +606,23 @@ impl RunSink for Quiet {
 fn vrf_names(rows: &[Value]) -> Vec<String> {
     let mut out = BTreeSet::new();
     for row in rows {
-        for key in ["name", "vrf", "vrf_name", "routing_instance", "instance", "vpn_instance", "vrf-name-out"] {
+        for key in [
+            "name",
+            "vrf",
+            "vrf_name",
+            "routing_instance",
+            "instance",
+            "vpn_instance",
+            "vrf-name-out",
+        ] {
             if let Some(v) = row.get(key).and_then(Value::as_str) {
                 let v = v.trim();
-                if !v.is_empty() && v != "default" && v != "management" && v != "mgmt" && v != "<not set>" {
+                if !v.is_empty()
+                    && v != "default"
+                    && v != "management"
+                    && v != "mgmt"
+                    && v != "<not set>"
+                {
                     out.insert(v.to_string());
                 }
             }
@@ -432,7 +638,10 @@ pub fn vrfs_found(results: &[StepResult]) -> Vec<String> {
     for r in results {
         if r.step.feeds.iter().any(|t| t == "vrf") && r.outcome.status == "ok" {
             // A structured reply arrives as one wrapped document; its rows are inside.
-            found.extend(vrf_names(&crate::tables::rows_of(&r.step.parser, &r.outcome)));
+            found.extend(vrf_names(&crate::tables::rows_of(
+                &r.step.parser,
+                &r.outcome,
+            )));
         }
     }
     found.sort();
@@ -442,7 +651,8 @@ pub fn vrfs_found(results: &[StepResult]) -> Vec<String> {
 
 /// The `foreach` kinds a device's own RADIUS and TACACS+ servers fill, each
 /// with the protocol its servers are rows of in the `aaa_server` table.
-pub const SERVER_KINDS: [(&str, &str); 2] = [("radius_server", "radius"), ("tacacs_server", "tacacs+")];
+pub const SERVER_KINDS: [(&str, &str); 2] =
+    [("radius_server", "radius"), ("tacacs_server", "tacacs+")];
 
 /// Whether `kind` is a `foreach` over the device's AAA servers: no
 /// context the session enters, only a word put into the command.
@@ -455,7 +665,12 @@ pub fn is_server_kind(kind: &str) -> bool {
 /// a host name of letters, digits, dots and hyphens. Anything else is
 /// never sent.
 fn sendable_server(s: &str) -> bool {
-    s.parse::<std::net::IpAddr>().is_ok() || (!s.is_empty() && s.len() <= 253 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+    s.parse::<std::net::IpAddr>().is_ok()
+        || (!s.is_empty()
+            && s.len() <= 253
+            && !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
 }
 
 /// The RADIUS and TACACS+ servers every answered step that read the
@@ -465,32 +680,65 @@ fn sendable_server(s: &str) -> bool {
 pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for r in results {
-        if r.outcome.status != "ok" || r.step.context.is_some() || !r.step.feeds.iter().any(|t| t == "aaa_server") {
+        if r.outcome.status != "ok"
+            || r.step.context.is_some()
+            || !r.step.feeds.iter().any(|t| t == "aaa_server")
+        {
             continue;
         }
         for row in crate::tables::rows_of(&r.step.parser, &r.outcome) {
-            let (Some(proto), Some(address)) = (row.get("proto").and_then(Value::as_str), row.get("address").and_then(Value::as_str)) else { continue };
-            let Some((kind, _)) = SERVER_KINDS.iter().find(|(_, p)| *p == proto) else { continue };
+            let (Some(proto), Some(address)) = (
+                row.get("proto").and_then(Value::as_str),
+                row.get("address").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some((kind, _)) = SERVER_KINDS.iter().find(|(_, p)| *p == proto) else {
+                continue;
+            };
             let address = address.trim();
             if sendable_server(address) {
-                found.entry(kind.to_string()).or_default().insert(address.to_string());
+                found
+                    .entry(kind.to_string())
+                    .or_default()
+                    .insert(address.to_string());
             }
         }
     }
-    found.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
+    found
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect()
 }
 
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
-pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, sink: &dyn RunSink) -> DeviceRun {
-    let mut run = DeviceRun { host: target.host.clone(), ..Default::default() };
+pub async fn collect_device<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    sink: &dyn RunSink,
+) -> DeviceRun {
+    let mut run = DeviceRun {
+        host: target.host.clone(),
+        ..Default::default()
+    };
     let session = format!("s-{}", target.host);
 
     // 1. Which catalog.
     let identified = match &target.os_hint {
         // A hint may name a form of a catalog's OS (an FTD under the ASA catalog).
-        Some(os) => catalogs.iter().find(|c| c.answers_to(os)).map(|c| Identified { os: c.os.clone(), probe: String::new(), answer: String::new() }),
+        Some(os) => catalogs
+            .iter()
+            .find(|c| c.answers_to(os))
+            .map(|c| Identified {
+                os: c.os.clone(),
+                probe: String::new(),
+                answer: String::new(),
+            }),
         None => match fingerprint(conn, catalogs, target, auth, options, &mut run).await {
             Ok(found) => found,
             Err(failure) => {
@@ -501,20 +749,33 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
     };
     let Some(identified) = identified else {
         run.failure = Some("unrecognised".into());
-        run.log.push("no catalog's fingerprint matched what the device answered".into());
+        run.log
+            .push("no catalog's fingerprint matched what the device answered".into());
         return run;
     };
     sink.event(RunEvent::Identified(&identified));
     run.os = Some(identified.os.clone());
     run.identified_by = Some(identified.probe.clone());
     run.version_text = identified.answer.clone();
-    let catalog = catalogs.iter().find(|c| c.os == identified.os).expect("identified from these catalogs");
+    let catalog = catalogs
+        .iter()
+        .find(|c| c.os == identified.os)
+        .expect("identified from these catalogs");
 
     // A catalog whose OS comes in forms with sessions of their own (an FTD
     // under the ASA catalog) needs the device's answer to its fingerprint
     // probe to open the right one; a run from a hint has not read it yet.
     if run.version_text.is_empty() && !catalog.session.variants.is_empty() {
-        match fingerprint(conn, std::slice::from_ref(catalog), target, auth, options, &mut run).await {
+        match fingerprint(
+            conn,
+            std::slice::from_ref(catalog),
+            target,
+            auth,
+            options,
+            &mut run,
+        )
+        .await
+        {
             Ok(found) => run.version_text = found.map(|f| f.answer).unwrap_or_default(),
             Err(failure) => {
                 run.failure = Some(failure);
@@ -525,7 +786,10 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
 
     // 2. Open the real session.
     // The key the fingerprint pass learned counts as known for the real session.
-    let known = target.known_host_key.clone().or_else(|| run.host_key.clone());
+    let known = target
+        .known_host_key
+        .clone()
+        .or_else(|| run.host_key.clone());
     // The session of the form the device answered as (an FTD under the ASA
     // catalog), or, with no answer, the form the hint names.
     let (session_os, spec) = match (run.version_text.is_empty(), &target.os_hint) {
@@ -533,9 +797,24 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
         _ => catalog.session_spec_for(&run.version_text),
     };
     if session_os != catalog.os {
-        run.log.push(format!("opened as {session_os}, the form of {} the device is", catalog.os));
+        run.log.push(format!(
+            "opened as {session_os}, the form of {} the device is",
+            catalog.os
+        ));
     }
-    let opened = match open_by_policy(conn, &session, target, &session_os, auth, &spec, options, known.as_deref(), &mut run).await {
+    let opened = match open_by_policy(
+        conn,
+        &session,
+        target,
+        &session_os,
+        auth,
+        &spec,
+        options,
+        known.as_deref(),
+        &mut run,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => {
             run.failure = Some("sidecar".into());
@@ -549,12 +828,32 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
         return run;
     }
     note_host_key(&mut run, target, &opened);
-    run.prompt = opened.extra.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
-    run.contexts = opened.extra.get("contexts").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-    run.context_kind = opened.extra.get("context_kind").and_then(Value::as_str).map(str::to_string);
+    run.prompt = opened
+        .extra
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    run.contexts = opened
+        .extra
+        .get("contexts")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    run.context_kind = opened
+        .extra
+        .get("context_kind")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     // 3. Facts: role, defaults, contexts, then the probes.
-    let mut facts: Facts = initial_facts(catalog, &run.version_text, target.role_override.as_deref());
+    let mut facts: Facts =
+        initial_facts(catalog, &run.version_text, target.role_override.as_deref());
     if let (Some(kind), false) = (&run.context_kind, run.contexts.is_empty()) {
         facts.contexts.insert(kind.clone(), run.contexts.clone());
         facts.caps.insert(kind.clone());
@@ -562,7 +861,9 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
-            if let Ok(r) = guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await {
+            if let Ok(r) =
+                guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await
+            {
                 if r.status == "ok" {
                     run.version_text = r.raw.clone();
                     let role = crate::capabilities::role_hint(catalog, &run.version_text);
@@ -582,12 +883,24 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
     }
     for probe in &catalog.caps_probe {
         if let Some(g) = &probe.gate {
-            if !corelens_catalog::Gate::parse(g).map(|g| g.eval(&facts)).unwrap_or(false) {
+            if !corelens_catalog::Gate::parse(g)
+                .map(|g| g.eval(&facts))
+                .unwrap_or(false)
+            {
                 continue;
             }
         }
         let parser = probe.parser.clone().unwrap_or_else(|| "none".into());
-        let outcome: CommandOutcome = match guarded_run(conn, &session, &probe.cmd, &parser, &[], u64::from(probe.timeout) * 1000).await {
+        let outcome: CommandOutcome = match guarded_run(
+            conn,
+            &session,
+            &probe.cmd,
+            &parser,
+            &[],
+            u64::from(probe.timeout) * 1000,
+        )
+        .await
+        {
             Ok(r) => r.into(),
             Err(e) => {
                 run.failure = Some("sidecar".into());
@@ -599,8 +912,17 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
                 return run;
             }
         };
-        let flags_set = if outcome.status == "ok" { apply_probe(catalog, &probe.id, &outcome.raw, &mut facts) } else { vec![] };
-        let pr = ProbeResult { id: probe.id.clone(), cmd: probe.cmd.clone(), outcome, flags_set };
+        let flags_set = if outcome.status == "ok" {
+            apply_probe(catalog, &probe.id, &outcome.raw, &mut facts)
+        } else {
+            vec![]
+        };
+        let pr = ProbeResult {
+            id: probe.id.clone(),
+            cmd: probe.cmd.clone(),
+            outcome,
+            flags_set,
+        };
         sink.event(RunEvent::Probe(&pr));
         run.probes.push(pr);
     }
@@ -622,13 +944,28 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
                 break;
             }
         }
-        let steps: Vec<Step> = p.steps.into_iter().filter(|s| !ran.contains(&step_key(s))).collect();
+        let steps: Vec<Step> = p
+            .steps
+            .into_iter()
+            .filter(|s| !ran.contains(&step_key(s)))
+            .collect();
         if steps.is_empty() {
             break;
         }
-        if let Err(e) = run_steps(conn, &session, catalog, &steps, &mut run, &mut ran, sink, options).await {
+        if let Err(e) = run_steps(
+            conn, &session, catalog, &steps, &mut run, &mut ran, sink, options,
+        )
+        .await
+        {
             // The device's session went, not the sidecar.
-            run.failure = Some(if matches!(e, SidecarError::SessionGone) { "timeout" } else { "sidecar" }.into());
+            run.failure = Some(
+                if matches!(e, SidecarError::SessionGone) {
+                    "timeout"
+                } else {
+                    "sidecar"
+                }
+                .into(),
+            );
             run.log.push(e.to_string());
             // A sidecar that timed out is still busy with the stuck
             // command, and one that closed is gone; asking either to close
@@ -651,9 +988,16 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
         }
         for (kind, servers) in servers_found(&run.results) {
             // Only where the catalog has a step to ask about each.
-            let asked = catalog.commands.iter().any(|c| c.foreach.as_deref() == Some(kind.as_str()));
+            let asked = catalog
+                .commands
+                .iter()
+                .any(|c| c.foreach.as_deref() == Some(kind.as_str()));
             if asked && facts.contexts.get(&kind) != Some(&servers) {
-                run.log.push(format!("{} found: {}", kind.replace('_', " "), servers.join(", ")));
+                run.log.push(format!(
+                    "{} found: {}",
+                    kind.replace('_', " "),
+                    servers.join(", ")
+                ));
                 facts.contexts.insert(kind, servers);
                 learned = true;
             }
@@ -676,7 +1020,11 @@ pub async fn collect_device<S: CollectorSession>(conn: &mut S, catalogs: &[Catal
 /// Record the key the device presented; first sight only when Corelens had none.
 fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::Reply) {
     if let Some(via) = opened.extra.get("via").and_then(Value::as_array) {
-        run.reached_via = via.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        run.reached_via = via
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
         // The far device's key was checked by the last device's own client;
         // there is none of it here to remember.
         return;
@@ -694,20 +1042,42 @@ fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
 
-pub(crate) async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[Catalog], target: &Target, auth: &Auth, options: &RunOptions, run: &mut DeviceRun) -> Result<Option<Identified>, String> {
+pub(crate) async fn fingerprint<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    run: &mut DeviceRun,
+) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
-    let opened = open_by_policy(conn, &session, target, "generic", auth, &Value::Object(Default::default()), options, target.known_host_key.as_deref(), run)
-        .await
-        .map_err(|e| {
-            run.log.push(e.to_string());
-            "sidecar".to_string()
-        })?;
+    let opened = open_by_policy(
+        conn,
+        &session,
+        target,
+        "generic",
+        auth,
+        &Value::Object(Default::default()),
+        options,
+        target.known_host_key.as_deref(),
+        run,
+    )
+    .await
+    .map_err(|e| {
+        run.log.push(e.to_string());
+        "sidecar".to_string()
+    })?;
     if opened.status != "ok" {
         run.log.push(opened.error.unwrap_or_default());
         return Err(opened.status);
     }
     note_host_key(run, target, &opened);
-    run.prompt = opened.extra.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
+    run.prompt = opened
+        .extra
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let mut found = None;
     for probe in probes(catalogs) {
         let reply = match guarded_run(conn, &session, &probe, "none", &[], options.probe_ms).await {
@@ -720,7 +1090,8 @@ pub(crate) async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[C
                 return Err("sidecar".into());
             }
         };
-        run.log.push(format!("fingerprint {probe}: {}", reply.status));
+        run.log
+            .push(format!("fingerprint {probe}: {}", reply.status));
         if reply.status != "ok" || is_refusal(&reply.raw) {
             continue;
         }
@@ -734,13 +1105,26 @@ pub(crate) async fn fingerprint<S: CollectorSession>(conn: &mut S, catalogs: &[C
 }
 
 #[allow(clippy::too_many_arguments)] // the run's state, threaded through one loop
-async fn run_steps<S: CollectorSession>(conn: &mut S, session: &str, catalog: &Catalog, steps: &[Step], run: &mut DeviceRun, ran: &mut BTreeSet<String>, sink: &dyn RunSink, options: &RunOptions) -> Result<(), SidecarError> {
+async fn run_steps<S: CollectorSession>(
+    conn: &mut S,
+    session: &str,
+    catalog: &Catalog,
+    steps: &[Step],
+    run: &mut DeviceRun,
+    ran: &mut BTreeSet<String>,
+    sink: &dyn RunSink,
+    options: &RunOptions,
+) -> Result<(), SidecarError> {
     let has_contexts = catalog.session.contexts.is_some() && !run.contexts.is_empty();
     let mut current: Option<String> = None; // None = system
     for step in steps {
         // Where this step runs: a named VDOM/context/vsys, the global scope, or the system prompt.
         let wanted: Option<String> = match (&step.context, &step.scope) {
-            (Some((kind, name)), _) if kind != "vrf" && kind != "instance" && !is_server_kind(kind) => Some(name.clone()),
+            (Some((kind, name)), _)
+                if kind != "vrf" && kind != "instance" && !is_server_kind(kind) =>
+            {
+                Some(name.clone())
+            }
             (_, Some(scope)) if scope == "global" && has_contexts => Some("global".into()),
             _ => None,
         };
@@ -749,9 +1133,20 @@ async fn run_steps<S: CollectorSession>(conn: &mut S, session: &str, catalog: &C
                 let kind = run.context_kind.clone().unwrap_or_else(|| "context".into());
                 let r = conn.switch(session, &kind, wanted.as_deref()).await?;
                 if r.status != "ok" {
-                    run.log.push(format!("could not enter {}: {}", wanted.clone().unwrap_or_else(|| "system".into()), r.error.unwrap_or_default()));
+                    run.log.push(format!(
+                        "could not enter {}: {}",
+                        wanted.clone().unwrap_or_else(|| "system".into()),
+                        r.error.unwrap_or_default()
+                    ));
                     ran.insert(step_key(step));
-                    let sr = StepResult { step: step.clone(), outcome: CommandOutcome { status: "unsupported".into(), error: Some("context not entered".into()), ..Default::default() } };
+                    let sr = StepResult {
+                        step: step.clone(),
+                        outcome: CommandOutcome {
+                            status: "unsupported".into(),
+                            error: Some("context not entered".into()),
+                            ..Default::default()
+                        },
+                    };
                     sink.event(RunEvent::Step(&sr));
                     run.results.push(sr);
                     continue;
@@ -760,24 +1155,55 @@ async fn run_steps<S: CollectorSession>(conn: &mut S, session: &str, catalog: &C
             current = wanted;
         }
         // Refused last time on this host — not asked, and said so.
-        if options.known_unsupported.get(&run.host).map(|s| s.contains(&step.id)).unwrap_or(false) {
+        if options
+            .known_unsupported
+            .get(&run.host)
+            .map(|s| s.contains(&step.id))
+            .unwrap_or(false)
+        {
             ran.insert(step_key(step));
-            run.log.push(format!("{}: refused on the last run, not asked again", step.cmd));
-            let sr = StepResult { step: step.clone(), outcome: CommandOutcome { status: "skipped".into(), error: Some("refused on the last run; not asked again".into()), ..Default::default() } };
+            run.log.push(format!(
+                "{}: refused on the last run, not asked again",
+                step.cmd
+            ));
+            let sr = StepResult {
+                step: step.clone(),
+                outcome: CommandOutcome {
+                    status: "skipped".into(),
+                    error: Some("refused on the last run; not asked again".into()),
+                    ..Default::default()
+                },
+            };
             sink.event(RunEvent::Step(&sr));
             run.results.push(sr);
             continue;
         }
-        let also: Vec<String> = catalog.commands.iter().find(|c| c.id == step.id).map(|c| c.also.clone()).unwrap_or_default();
+        let also: Vec<String> = catalog
+            .commands
+            .iter()
+            .find(|c| c.id == step.id)
+            .map(|c| c.also.clone())
+            .unwrap_or_default();
         let parser = sidecar_parser(step, catalog, options);
-        let reply = guarded_run(conn, session, &step.cmd, &parser, &also, u64::from(step.timeout) * 1000).await?;
+        let reply = guarded_run(
+            conn,
+            session,
+            &step.cmd,
+            &parser,
+            &also,
+            u64::from(step.timeout) * 1000,
+        )
+        .await?;
         // A timed-out command took the SSH session with it; what was
         // collected before it stands, and nothing after it is asked.
         let gone = reply.status == "timeout";
         let mut outcome: CommandOutcome = reply.into();
         if gone {
             ran.insert(step_key(step));
-            let sr = StepResult { step: step.clone(), outcome };
+            let sr = StepResult {
+                step: step.clone(),
+                outcome,
+            };
             sink.event(RunEvent::Step(&sr));
             run.results.push(sr);
             return Err(SidecarError::SessionGone);
@@ -788,20 +1214,35 @@ async fn run_steps<S: CollectorSession>(conn: &mut S, session: &str, catalog: &C
         // the same parser. The step then names the form that answered.
         let mut step = step.clone();
         if let Some(alt) = fallback_of(catalog, &step).filter(|_| outcome.rows.is_empty()) {
-            let reply = guarded_run(conn, session, &alt, &parser, &also, u64::from(step.timeout) * 1000).await?;
+            let reply = guarded_run(
+                conn,
+                session,
+                &alt,
+                &parser,
+                &also,
+                u64::from(step.timeout) * 1000,
+            )
+            .await?;
             let gone = reply.status == "timeout";
             let mut second: CommandOutcome = reply.into();
-            let alt_step = Step { cmd: alt.clone(), ..step.clone() };
+            let alt_step = Step {
+                cmd: alt.clone(),
+                ..step.clone()
+            };
             if gone {
                 ran.insert(step_key(&step));
-                let sr = StepResult { step: alt_step, outcome: second };
+                let sr = StepResult {
+                    step: alt_step,
+                    outcome: second,
+                };
                 sink.event(RunEvent::Step(&sr));
                 run.results.push(sr);
                 return Err(SidecarError::SessionGone);
             }
             settle(&mut second, &alt_step, catalog, &also, options);
             if !second.rows.is_empty() || outcome.status != "ok" {
-                run.log.push(format!("{}: read nothing; asked `{alt}` instead", step.cmd));
+                run.log
+                    .push(format!("{}: read nothing; asked `{alt}` instead", step.cmd));
                 ran.insert(step_key(&step));
                 outcome = second;
                 step = alt_step;
@@ -812,10 +1253,16 @@ async fn run_steps<S: CollectorSession>(conn: &mut S, session: &str, catalog: &C
             outcome.raw = scrub(&outcome.raw);
         }
         if step.verified == Verified::Unverified && outcome.status == "ok" {
-            run.log.push(format!("{}: answered; unverified until a capture is kept", step.cmd));
+            run.log.push(format!(
+                "{}: answered; unverified until a capture is kept",
+                step.cmd
+            ));
         }
         ran.insert(step_key(step));
-        let sr = StepResult { step: step.clone(), outcome };
+        let sr = StepResult {
+            step: step.clone(),
+            outcome,
+        };
         sink.event(RunEvent::Step(&sr));
         run.results.push(sr);
     }

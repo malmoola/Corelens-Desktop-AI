@@ -53,7 +53,10 @@ pub(super) fn render_cisco(kind: FakeKind, lines: &[String]) -> String {
 /// above its own lines as context and the mark set in after the indent,
 /// as Cisco's examples show it.
 pub(super) fn archive_differences(first: &[String], second: &[String]) -> String {
-    let diff = diff::tree_diff(&diff::parse(&first.join("\n")), &diff::parse(&second.join("\n")));
+    let diff = diff::tree_diff(
+        &diff::parse(&first.join("\n")),
+        &diff::parse(&second.join("\n")),
+    );
     let mut out = String::from("Contextual Config Diffs:\r\n");
     for d in diff {
         let line = match (d.mark.as_str(), d.text.strip_prefix(' ')) {
