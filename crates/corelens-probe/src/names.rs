@@ -62,7 +62,12 @@ pub async fn netbios_name(ip: Ipv4Addr, timeout_ms: u64) -> Option<NbstatReply> 
 
 /// Asks a host what it is called over mDNS, as a reverse lookup.
 pub async fn mdns_name(ip: Ipv4Addr, timeout_ms: u64) -> Option<String> {
-    let reply = ask(SocketAddr::from((ip, 5353)), &mdns_reverse_query(ip), timeout_ms).await?;
+    let reply = ask(
+        SocketAddr::from((ip, 5353)),
+        &mdns_reverse_query(ip),
+        timeout_ms,
+    )
+    .await?;
     parse_mdns_ptr(&reply)
 }
 
@@ -73,7 +78,9 @@ pub async fn mdns_name(ip: Ipv4Addr, timeout_ms: u64) -> Option<String> {
 /// several of these are in flight at once.
 async fn ask(to: SocketAddr, query: &[u8], timeout_ms: u64) -> Option<Vec<u8>> {
     let work = async {
-        let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await.ok()?;
+        let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0)))
+            .await
+            .ok()?;
         sock.connect(to).await.ok()?;
         sock.send(query).await.ok()?;
         let mut buf = vec![0u8; MAX_REPLY];
@@ -81,7 +88,10 @@ async fn ask(to: SocketAddr, query: &[u8], timeout_ms: u64) -> Option<Vec<u8>> {
         buf.truncate(n);
         Some(buf)
     };
-    timeout(Duration::from_millis(timeout_ms), work).await.ok().flatten()
+    timeout(Duration::from_millis(timeout_ms), work)
+        .await
+        .ok()
+        .flatten()
 }
 
 // ------------------------------------------------------------------ NetBIOS
@@ -161,7 +171,12 @@ pub fn parse_nbstat(reply: &[u8]) -> Option<NbstatReply> {
     let mac = rdata
         .get(mac_at..mac_at + 6)
         .filter(|m| m.iter().any(|b| *b != 0))
-        .map(|m| m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"));
+        .map(|m| {
+            m.iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(":")
+        });
 
     Some(NbstatReply { name, mac })
 }
@@ -253,11 +268,15 @@ const LLMNR_PORT: u16 = 5355;
 /// could name any other, and a sweep would cheerfully print it.
 pub async fn llmnr_name(ip: Ipv4Addr, timeout_ms: u64) -> Option<String> {
     let work = async {
-        let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await.ok()?;
+        let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0)))
+            .await
+            .ok()?;
         // Link-local, and no further: this is a question about this segment.
         sock.set_multicast_ttl_v4(1).ok()?;
         let query = reverse_ptr_query(ip, 0x4A2C);
-        sock.send_to(&query, SocketAddr::from((LLMNR_GROUP, LLMNR_PORT))).await.ok()?;
+        sock.send_to(&query, SocketAddr::from((LLMNR_GROUP, LLMNR_PORT)))
+            .await
+            .ok()?;
         let mut buf = vec![0u8; MAX_REPLY];
         loop {
             let (n, from) = sock.recv_from(&mut buf).await.ok()?;
@@ -267,7 +286,10 @@ pub async fn llmnr_name(ip: Ipv4Addr, timeout_ms: u64) -> Option<String> {
             return parse_mdns_ptr(&buf[..n]);
         }
     };
-    timeout(Duration::from_millis(timeout_ms), work).await.ok().flatten()
+    timeout(Duration::from_millis(timeout_ms), work)
+        .await
+        .ok()
+        .flatten()
 }
 
 // ---------------------------------------------------------- name encoding
@@ -343,7 +365,10 @@ mod tests {
     #[test]
     fn names_a_host_that_reverse_dns_cannot() {
         let reply = include_bytes!("../fixtures/mdns-ptr-access-point.bin");
-        assert_eq!(parse_mdns_ptr(reply).as_deref(), Some("LAB-OFFICE-AP-0001.local"));
+        assert_eq!(
+            parse_mdns_ptr(reply).as_deref(),
+            Some("LAB-OFFICE-AP-0001.local")
+        );
     }
 
     /// The Windows host on a real network, answering the multicast

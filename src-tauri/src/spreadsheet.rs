@@ -47,11 +47,18 @@ fn part(zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &str) -> Option
 
 /// `B12` → column index 1. `None` for a reference that is not one.
 fn column_of(reference: &str) -> Option<usize> {
-    let letters: String = reference.chars().take_while(char::is_ascii_alphabetic).collect();
+    let letters: String = reference
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
     if letters.is_empty() || letters.len() > 3 {
         return None;
     }
-    Some(letters.bytes().fold(0usize, |acc, b| acc * 26 + usize::from(b.to_ascii_uppercase() - b'A' + 1)) - 1)
+    Some(
+        letters.bytes().fold(0usize, |acc, b| {
+            acc * 26 + usize::from(b.to_ascii_uppercase() - b'A' + 1)
+        }) - 1,
+    )
 }
 
 /// Excel's serial day number as a date, for the 1900 date system.
@@ -112,7 +119,8 @@ fn text_of(node: roxmltree::Node) -> String {
 
 pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "This is not an Excel workbook (.xlsx). An older .xls file has to be saved as .xlsx or CSV first.".to_string())?;
-    let workbook = part(&mut zip, "xl/workbook.xml").ok_or("This zip has no workbook in it, so it is not an .xlsx file.")?;
+    let workbook = part(&mut zip, "xl/workbook.xml")
+        .ok_or("This zip has no workbook in it, so it is not an .xlsx file.")?;
     let rels = part(&mut zip, "xl/_rels/workbook.xml.rels").unwrap_or_default();
     let shared_xml = part(&mut zip, "xl/sharedStrings.xml");
     let styles_xml = part(&mut zip, "xl/styles.xml");
@@ -123,11 +131,21 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         parse(&rels)?
             .descendants()
             .filter(|n| n.has_tag_name("Relationship"))
-            .filter_map(|n| Some((n.attribute("Id")?.to_string(), n.attribute("Target")?.to_string())))
+            .filter_map(|n| {
+                Some((
+                    n.attribute("Id")?.to_string(),
+                    n.attribute("Target")?.to_string(),
+                ))
+            })
             .collect()
     };
     let shared: Vec<String> = match &shared_xml {
-        Some(xml) => parse(xml)?.root_element().children().filter(|n| n.has_tag_name("si")).map(text_of).collect(),
+        Some(xml) => parse(xml)?
+            .root_element()
+            .children()
+            .filter(|n| n.has_tag_name("si"))
+            .map(text_of)
+            .collect(),
         None => Vec::new(),
     };
     // Which cell styles are dates.
@@ -137,36 +155,59 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         let custom: HashMap<u32, String> = doc
             .descendants()
             .filter(|n| n.has_tag_name("numFmt"))
-            .filter_map(|n| Some((n.attribute("numFmtId")?.parse().ok()?, n.attribute("formatCode")?.to_string())))
+            .filter_map(|n| {
+                Some((
+                    n.attribute("numFmtId")?.parse().ok()?,
+                    n.attribute("formatCode")?.to_string(),
+                ))
+            })
             .collect();
         if let Some(xfs) = doc.descendants().find(|n| n.has_tag_name("cellXfs")) {
             date_styles = xfs
                 .children()
                 .filter(|n| n.has_tag_name("xf"))
-                .map(|xf| xf.attribute("numFmtId").and_then(|i| i.parse().ok()).is_some_and(|id| is_date_format(id, &custom)))
+                .map(|xf| {
+                    xf.attribute("numFmtId")
+                        .and_then(|i| i.parse().ok())
+                        .is_some_and(|id| is_date_format(id, &custom))
+                })
                 .collect();
         }
     }
 
     let wb = parse(&workbook)?;
-    let from_1904 = wb.descendants().find(|n| n.has_tag_name("workbookPr")).and_then(|n| n.attribute("date1904")).is_some_and(|v| v == "1" || v == "true");
+    let from_1904 = wb
+        .descendants()
+        .find(|n| n.has_tag_name("workbookPr"))
+        .and_then(|n| n.attribute("date1904"))
+        .is_some_and(|v| v == "1" || v == "true");
     let mut sheets = Vec::new();
     for sheet in wb.descendants().filter(|n| n.has_tag_name("sheet")) {
         let name = sheet.attribute("name").unwrap_or("Sheet").to_string();
-        let rid = sheet.attributes().find(|a| a.name() == "id").map(|a| a.value().to_string());
-        let Some(target) = rid.and_then(|r| targets.get(&r).cloned()) else { continue };
+        let rid = sheet
+            .attributes()
+            .find(|a| a.name() == "id")
+            .map(|a| a.value().to_string());
+        let Some(target) = rid.and_then(|r| targets.get(&r).cloned()) else {
+            continue;
+        };
         let path = match target.strip_prefix('/') {
             Some(abs) => abs.to_string(),
             None => format!("xl/{target}"),
         };
-        let Some(xml) = part(&mut zip, &path) else { continue };
+        let Some(xml) = part(&mut zip, &path) else {
+            continue;
+        };
         let doc = parse(&xml)?;
         let mut rows: Vec<Vec<String>> = Vec::new();
         for row in doc.descendants().filter(|n| n.has_tag_name("row")) {
             if rows.len() >= MAX_ROWS {
                 break;
             }
-            let at = row.attribute("r").and_then(|r| r.parse::<usize>().ok()).map_or(rows.len(), |r| r.saturating_sub(1));
+            let at = row
+                .attribute("r")
+                .and_then(|r| r.parse::<usize>().ok())
+                .map_or(rows.len(), |r| r.saturating_sub(1));
             // Absent rows are empty rows, so row numbers still line up.
             while rows.len() < at && rows.len() < MAX_ROWS {
                 rows.push(Vec::new());
@@ -177,17 +218,35 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
                 if col > 16_384 {
                     continue;
                 }
-                let v = c.children().find(|n| n.has_tag_name("v")).and_then(|n| n.text()).unwrap_or("");
+                let v = c
+                    .children()
+                    .find(|n| n.has_tag_name("v"))
+                    .and_then(|n| n.text())
+                    .unwrap_or("");
                 let text = match c.attribute("t") {
-                    Some("s") => v.parse::<usize>().ok().and_then(|i| shared.get(i).cloned()).unwrap_or_default(),
-                    Some("inlineStr") => c.children().find(|n| n.has_tag_name("is")).map(text_of).unwrap_or_default(),
+                    Some("s") => v
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| shared.get(i).cloned())
+                        .unwrap_or_default(),
+                    Some("inlineStr") => c
+                        .children()
+                        .find(|n| n.has_tag_name("is"))
+                        .map(text_of)
+                        .unwrap_or_default(),
                     Some("b") => (if v == "1" { "TRUE" } else { "FALSE" }).to_string(),
                     Some("str") | Some("e") => v.to_string(),
                     _ if v.is_empty() => String::new(),
                     _ => {
-                        let style = c.attribute("s").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                        let style = c
+                            .attribute("s")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(0);
                         match (date_styles.get(style), v.parse::<f64>()) {
-                            (Some(true), Ok(n)) => serial_date(if from_1904 { n + 1462.0 } else { n }).unwrap_or_else(|| number_text(v)),
+                            (Some(true), Ok(n)) => {
+                                serial_date(if from_1904 { n + 1462.0 } else { n })
+                                    .unwrap_or_else(|| number_text(v))
+                            }
                             _ => number_text(v),
                         }
                     }
@@ -232,18 +291,36 @@ mod tests {
                 z.start_file(name, o).unwrap();
                 z.write_all(body.as_bytes()).unwrap();
             };
-            put("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Devices" sheetId="4" r:id="rId1"/><sheet name="Links" sheetId="6" r:id="rId2"/></sheets></workbook>"#);
-            put("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#);
-            put("xl/sharedStrings.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="6" uniqueCount="6"><si><t>Hostname</t></si><si><t>Mgmt IP</t></si><si><t>CORE-SW1</t></si><si><r><rPr><b/></rPr><t>EDGE</t></r><r><t>-RTR1</t></r></si><si><t>Installed</t></si><si><t>&amp; spare</t></si></sst>"#);
-            put("xl/styles.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#);
-            put("xl/worksheets/sheet1.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D4"/><sheetData><row r="1" spans="1:4"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="s"><v>4</v></c></row><row r="2" spans="1:4"><c r="A2" t="s"><v>2</v></c><c r="B2" t="str"><f>CONCATENATE("192.0.2.","10")</f><v>192.0.2.10</v></c><c r="C2" t="b"><v>1</v></c><c r="D2" s="2"><v>42663</v></c></row><row r="4" spans="1:4"><c r="A4" t="s"><v>3</v></c><c r="B4" s="1"><v>1.5</v></c><c r="C4" s="2"/><c r="D4"><v>100</v></c></row></sheetData></worksheet>"#);
-            put("xl/worksheets/sheet2.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Source</t></is></c><c r="B1" t="s"><v>5</v></c></row></sheetData></worksheet>"#);
+            put(
+                "xl/workbook.xml",
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Devices" sheetId="4" r:id="rId1"/><sheet name="Links" sheetId="6" r:id="rId2"/></sheets></workbook>"#,
+            );
+            put(
+                "xl/_rels/workbook.xml.rels",
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#,
+            );
+            put(
+                "xl/sharedStrings.xml",
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="6" uniqueCount="6"><si><t>Hostname</t></si><si><t>Mgmt IP</t></si><si><t>CORE-SW1</t></si><si><r><rPr><b/></rPr><t>EDGE</t></r><r><t>-RTR1</t></r></si><si><t>Installed</t></si><si><t>&amp; spare</t></si></sst>"#,
+            );
+            put(
+                "xl/styles.xml",
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#,
+            );
+            put(
+                "xl/worksheets/sheet1.xml",
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D4"/><sheetData><row r="1" spans="1:4"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="s"><v>4</v></c></row><row r="2" spans="1:4"><c r="A2" t="s"><v>2</v></c><c r="B2" t="str"><f>CONCATENATE("192.0.2.","10")</f><v>192.0.2.10</v></c><c r="C2" t="b"><v>1</v></c><c r="D2" s="2"><v>42663</v></c></row><row r="4" spans="1:4"><c r="A4" t="s"><v>3</v></c><c r="B4" s="1"><v>1.5</v></c><c r="C4" s="2"/><c r="D4"><v>100</v></c></row></sheetData></worksheet>"#,
+            );
+            put(
+                "xl/worksheets/sheet2.xml",
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Source</t></is></c><c r="B1" t="s"><v>5</v></c></row></sheetData></worksheet>"#,
+            );
             z.finish().unwrap();
         }
         buf.into_inner()
@@ -252,12 +329,31 @@ mod tests {
     #[test]
     fn every_sheet_reads_as_text_rows() {
         let sheets = read_xlsx(&workbook()).unwrap();
-        assert_eq!(sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Devices", "Links"], "tab order, not relationship order");
+        assert_eq!(
+            sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            vec!["Devices", "Links"],
+            "tab order, not relationship order"
+        );
         let d = &sheets[0].rows;
-        assert_eq!(d[0], vec!["Hostname", "Mgmt IP", "", "Installed"], "a gap in a row is an empty cell");
-        assert_eq!(d[1], vec!["CORE-SW1", "192.0.2.10", "TRUE", "2016-10-20"], "formula text, boolean, and a date as a date");
-        assert!(d[2].is_empty(), "an absent row keeps the row numbers lined up");
-        assert_eq!(d[3], vec!["EDGE-RTR1", "1.5", "", "100"], "rich text joined; numbers as typed");
+        assert_eq!(
+            d[0],
+            vec!["Hostname", "Mgmt IP", "", "Installed"],
+            "a gap in a row is an empty cell"
+        );
+        assert_eq!(
+            d[1],
+            vec!["CORE-SW1", "192.0.2.10", "TRUE", "2016-10-20"],
+            "formula text, boolean, and a date as a date"
+        );
+        assert!(
+            d[2].is_empty(),
+            "an absent row keeps the row numbers lined up"
+        );
+        assert_eq!(
+            d[3],
+            vec!["EDGE-RTR1", "1.5", "", "100"],
+            "rich text joined; numbers as typed"
+        );
         assert_eq!(sheets[1].rows[0], vec!["Source", "& spare"]);
     }
 
@@ -289,7 +385,10 @@ mod tests {
     #[test]
     fn the_workbook_the_export_writes_reads_back() {
         let sheets = read_xlsx(include_bytes!("../fixtures/workbook/written.xlsx")).unwrap();
-        assert_eq!(sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Devices", "Links", "Empty"]);
+        assert_eq!(
+            sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            vec!["Devices", "Links", "Empty"]
+        );
         assert_eq!(
             sheets[0].rows,
             vec![
@@ -298,7 +397,10 @@ mod tests {
                 vec!["=1+1", "3", "é — ü"],
             ]
         );
-        assert_eq!(sheets[1].rows, vec![vec!["From", "To"], vec!["SW-1", "SW-2"]]);
+        assert_eq!(
+            sheets[1].rows,
+            vec![vec!["From", "To"], vec!["SW-1", "SW-2"]]
+        );
         assert!(sheets[2].rows.is_empty());
     }
 

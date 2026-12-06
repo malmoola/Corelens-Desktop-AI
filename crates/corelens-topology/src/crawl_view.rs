@@ -47,7 +47,15 @@ pub struct ViewOptions {
 
 impl Default for ViewOptions {
     fn default() -> Self {
-        ViewOptions { collapse_bundles: true, collapse_stacks: true, placeholders: true, min_confidence: 0.0, vlan: None, vrf: None, seeds: Vec::new() }
+        ViewOptions {
+            collapse_bundles: true,
+            collapse_stacks: true,
+            placeholders: true,
+            min_confidence: 0.0,
+            vlan: None,
+            vrf: None,
+            seeds: Vec::new(),
+        }
     }
 }
 
@@ -58,21 +66,43 @@ fn hops_from_seeds(graph: &Graph, seeds: &[String]) -> BTreeMap<String, usize> {
     let is_seed = |n: &Node| {
         seeds.iter().any(|s| {
             let s = s.trim();
-            n.mgmt_ip.as_deref() == Some(s) || n.addresses.iter().any(|(ip, _, _, _)| ip == s) || n.device_ids.iter().any(|d| d == s) || n.name.eq_ignore_ascii_case(s)
+            n.mgmt_ip.as_deref() == Some(s)
+                || n.addresses.iter().any(|(ip, _, _, _)| ip == s)
+                || n.device_ids.iter().any(|d| d == s)
+                || n.name.eq_ignore_ascii_case(s)
         })
     };
     let mut adjacent: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for l in &graph.links {
-        adjacent.entry(l.a.node.as_str()).or_default().push(l.b.node.as_str());
-        adjacent.entry(l.b.node.as_str()).or_default().push(l.a.node.as_str());
+        adjacent
+            .entry(l.a.node.as_str())
+            .or_default()
+            .push(l.b.node.as_str());
+        adjacent
+            .entry(l.b.node.as_str())
+            .or_default()
+            .push(l.a.node.as_str());
     }
-    let mut starts: Vec<&str> = graph.nodes.iter().filter(|n| is_seed(n)).map(|n| n.id.as_str()).collect();
+    let mut starts: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| is_seed(n))
+        .map(|n| n.id.as_str())
+        .collect();
     if starts.is_empty() {
         // No seed named: the best-connected collected device is the middle of the picture.
-        starts.extend(graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected).max_by_key(|n| adjacent.get(n.id.as_str()).map(Vec::len).unwrap_or(0)).map(|n| n.id.as_str()));
+        starts.extend(
+            graph
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Collected)
+                .max_by_key(|n| adjacent.get(n.id.as_str()).map(Vec::len).unwrap_or(0))
+                .map(|n| n.id.as_str()),
+        );
     }
     let mut hops: BTreeMap<String, usize> = BTreeMap::new();
-    let mut queue: std::collections::VecDeque<(&str, usize)> = starts.iter().map(|s| (*s, 0)).collect();
+    let mut queue: std::collections::VecDeque<(&str, usize)> =
+        starts.iter().map(|s| (*s, 0)).collect();
     while let Some((id, h)) = queue.pop_front() {
         if hops.contains_key(id) {
             continue;
@@ -84,7 +114,11 @@ fn hops_from_seeds(graph: &Graph, seeds: &[String]) -> BTreeMap<String, usize> {
             }
         }
     }
-    let unreached = if hops.is_empty() { 0 } else { hops.values().copied().max().unwrap_or(0) + 1 };
+    let unreached = if hops.is_empty() {
+        0
+    } else {
+        hops.values().copied().max().unwrap_or(0) + 1
+    };
     for n in &graph.nodes {
         hops.entry(n.id.clone()).or_insert(unreached);
     }
@@ -99,20 +133,32 @@ fn class_of(node: &Node) -> DeviceClass {
         Some("wlc") => DeviceClass::WirelessController,
         Some("ap") => DeviceClass::AccessPoint,
         Some("host") => DeviceClass::Server,
-        _ => corelens_discover::classify::classify(node.platform.as_deref(), &node.capabilities, node.version.as_deref()),
+        _ => corelens_discover::classify::classify(
+            node.platform.as_deref(),
+            &node.capabilities,
+            node.version.as_deref(),
+        ),
     }
 }
 
 fn addresses_of(node: &Node) -> Vec<DeviceAddress> {
     let mut out: Vec<DeviceAddress> = Vec::new();
     if let Some(ip) = &node.mgmt_ip {
-        out.push(DeviceAddress { ip: ip.clone(), interface: None, is_management: true });
+        out.push(DeviceAddress {
+            ip: ip.clone(),
+            interface: None,
+            is_management: true,
+        });
     }
     for (ip, iface, _, mgmt) in &node.addresses {
         if out.iter().any(|a| &a.ip == ip) {
             continue;
         }
-        out.push(DeviceAddress { ip: ip.clone(), interface: iface.clone(), is_management: *mgmt });
+        out.push(DeviceAddress {
+            ip: ip.clone(),
+            interface: iface.clone(),
+            is_management: *mgmt,
+        });
     }
     out
 }
@@ -130,7 +176,12 @@ fn protocol_of(kind: LinkKind) -> Protocol {
     }
 }
 
-fn neighbor_record(other: &Node, local: Option<String>, remote: Option<String>, kind: LinkKind) -> Neighbor {
+fn neighbor_record(
+    other: &Node,
+    local: Option<String>,
+    remote: Option<String>,
+    kind: LinkKind,
+) -> Neighbor {
     Neighbor {
         device_id: other.name.clone(),
         short_name: other.name.clone(),
@@ -201,7 +252,19 @@ fn stack_of(node: &Node) -> Option<StackInfo> {
     };
     Some(StackInfo {
         kind,
-        members: node.members.iter().map(|m| StackMember { id: m.id.clone(), role: m.role.clone(), state: None, model: m.model.clone(), serial: m.serial.clone(), mac: m.mac.clone(), priority: None }).collect(),
+        members: node
+            .members
+            .iter()
+            .map(|m| StackMember {
+                id: m.id.clone(),
+                role: m.role.clone(),
+                state: None,
+                model: m.model.clone(),
+                serial: m.serial.clone(),
+                mac: m.mac.clone(),
+                priority: None,
+            })
+            .collect(),
         peer: None,
         inter_switch_link: None,
         peer_reachable: None,
@@ -218,7 +281,9 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     // How many things each switch port has behind it, for the page's crowd rule.
     let mut population: BTreeMap<(String, String), usize> = BTreeMap::new();
     for e in &graph.endpoints {
-        *population.entry((e.switch.clone(), e.port.clone())).or_default() += 1;
+        *population
+            .entry((e.switch.clone(), e.port.clone()))
+            .or_default() += 1;
     }
     let hops = hops_from_seeds(graph, &opts.seeds);
     // A device nobody logged into but whose cable to another
@@ -235,13 +300,18 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
         .filter(|n| {
             graph.endpoints.iter().any(|e| e.switch == n.id)
                 || graph.links.iter().any(|l| {
-                    (l.a.node == n.id && kind_of(&l.b.node) == Some(NodeKind::Neighbor)) || (l.b.node == n.id && kind_of(&l.a.node) == Some(NodeKind::Neighbor))
+                    (l.a.node == n.id && kind_of(&l.b.node) == Some(NodeKind::Neighbor))
+                        || (l.b.node == n.id && kind_of(&l.a.node) == Some(NodeKind::Neighbor))
                 })
         })
         .map(|n| n.id.as_str())
         .collect();
     let mut devices = Vec::new();
-    for node in graph.nodes.iter().filter(|n| n.kind == NodeKind::Collected || promoted.contains(n.id.as_str())) {
+    for node in graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Collected || promoted.contains(n.id.as_str()))
+    {
         let mut neighbors = Vec::new();
         let mut attached = Vec::new();
         let mut port_channels: Vec<PortChannel> = Vec::new();
@@ -253,7 +323,9 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             } else {
                 continue;
             };
-            let Some(other_node) = by_id.get(other.node.as_str()) else { continue };
+            let Some(other_node) = by_id.get(other.node.as_str()) else {
+                continue;
+            };
             if l.confidence < opts.min_confidence {
                 continue;
             }
@@ -281,18 +353,36 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             match &l.bundle {
                 Some(b) => {
                     let mine_first = l.a.node == node.id;
-                    let name = if mine_first { b.a_name.clone() } else { b.b_name.clone() };
+                    let name = if mine_first {
+                        b.a_name.clone()
+                    } else {
+                        b.b_name.clone()
+                    };
                     let mut my_members = Vec::new();
                     for (x, y) in &b.members {
                         let (mp, op) = if mine_first { (x, y) } else { (y, x) };
                         my_members.push(short(mp));
-                        neighbors.push(neighbor_record(other_node, Some(short(mp)).filter(|s| !s.is_empty()), Some(short(op)).filter(|s| !s.is_empty()), l.kind));
+                        neighbors.push(neighbor_record(
+                            other_node,
+                            Some(short(mp)).filter(|s| !s.is_empty()),
+                            Some(short(op)).filter(|s| !s.is_empty()),
+                            l.kind,
+                        ));
                     }
                     if let (Some(n), true) = (name, opts.collapse_bundles) {
-                        port_channels.push(PortChannel { name: short(&n), protocol: "-".into(), members: my_members });
+                        port_channels.push(PortChannel {
+                            name: short(&n),
+                            protocol: "-".into(),
+                            members: my_members,
+                        });
                     }
                 }
-                None => neighbors.push(neighbor_record(other_node, me.port.as_deref().map(short), other.port.as_deref().map(short), l.kind)),
+                None => neighbors.push(neighbor_record(
+                    other_node,
+                    me.port.as_deref().map(short),
+                    other.port.as_deref().map(short),
+                    l.kind,
+                )),
             }
         }
         // A /30, /31 or /127 both ends of which were collected is a
@@ -306,16 +396,35 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             } else {
                 continue;
             };
-            let Some(other_node) = by_id.get(their_id.as_str()) else { continue };
-            let cabled = graph.links.iter().any(|l| (l.a.node == adj.a && l.b.node == adj.b) || (l.a.node == adj.b && l.b.node == adj.a));
-            if cabled || neighbors.iter().any(|n: &Neighbor| n.short_name == other_node.name) {
+            let Some(other_node) = by_id.get(their_id.as_str()) else {
+                continue;
+            };
+            let cabled = graph.links.iter().any(|l| {
+                (l.a.node == adj.a && l.b.node == adj.b) || (l.a.node == adj.b && l.b.node == adj.a)
+            });
+            if cabled
+                || neighbors
+                    .iter()
+                    .any(|n: &Neighbor| n.short_name == other_node.name)
+            {
                 continue;
             }
-            let mut n = neighbor_record(other_node, mine.as_deref().map(short), theirs.as_deref().map(short), LinkKind::Lldp);
+            let mut n = neighbor_record(
+                other_node,
+                mine.as_deref().map(short),
+                theirs.as_deref().map(short),
+                LinkKind::Lldp,
+            );
             n.discovered_by = Protocol::Subnet;
             neighbors.push(n);
         }
-        let crowd = |e: &Endpoint| population.get(&(e.switch.clone(), e.port.clone())).copied().unwrap_or(1) >= crate::inferred::CROWD;
+        let crowd = |e: &Endpoint| {
+            population
+                .get(&(e.switch.clone(), e.port.clone()))
+                .copied()
+                .unwrap_or(1)
+                >= crate::inferred::CROWD
+        };
         for e in graph.endpoints.iter().filter(|e| e.switch == node.id) {
             if opts.min_confidence > 0.6 || (!opts.placeholders && crowd(e)) {
                 continue;
@@ -333,7 +442,10 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                 vendor: corelens_discover::oui::vendor(&e.mac).map(str::to_string),
                 hostname: None,
                 class: None,
-                port_population: population.get(&(e.switch.clone(), e.port.clone())).copied().unwrap_or(1),
+                port_population: population
+                    .get(&(e.switch.clone(), e.port.clone()))
+                    .copied()
+                    .unwrap_or(1),
                 vlan: e.vlan.clone(),
             });
         }
@@ -350,11 +462,19 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             version: node.version.clone(),
             neighbors,
             hops: hops.get(&node.id).copied().unwrap_or(0),
-            reached_by: if node.kind == NodeKind::Collected { ReachedBy::Ssh } else { ReachedBy::Reported },
+            reached_by: if node.kind == NodeKind::Collected {
+                ReachedBy::Ssh
+            } else {
+                ReachedBy::Reported
+            },
             attached,
             port_channels,
             default_next_hop: None,
-            stack: if opts.collapse_stacks { stack_of(node) } else { None },
+            stack: if opts.collapse_stacks {
+                stack_of(node)
+            } else {
+                None
+            },
             details: corelens_discover::crawl::DeviceDetails {
                 tunnels: graph
                     .overlays
@@ -365,7 +485,11 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                         name: o.name.clone(),
                         local: o.local_ip.clone(),
                         remote: o.remote_ip.clone(),
-                        peer: o.b.as_deref().and_then(|b| by_id.get(b)).map(|n| n.name.clone()),
+                        peer: o
+                            .b
+                            .as_deref()
+                            .and_then(|b| by_id.get(b))
+                            .map(|n| n.name.clone()),
                     })
                     .collect(),
                 ..details_of(node, opts.vrf.as_deref())
@@ -377,11 +501,21 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
     let not_visited = graph
         .nodes
         .iter()
-        .filter(|n| opts.placeholders && n.kind == NodeKind::Neighbor && !promoted.contains(n.id.as_str()))
+        .filter(|n| {
+            opts.placeholders && n.kind == NodeKind::Neighbor && !promoted.contains(n.id.as_str())
+        })
         .map(|n| {
-            let kind = graph.links.iter().find(|l| l.a.node == n.id || l.b.node == n.id).map(|l| l.kind).unwrap_or(LinkKind::Lldp);
+            let kind = graph
+                .links
+                .iter()
+                .find(|l| l.a.node == n.id || l.b.node == n.id)
+                .map(|l| l.kind)
+                .unwrap_or(LinkKind::Lldp);
             neighbor_record(n, None, None, kind)
         })
         .collect();
-    CrawlView { devices, not_visited }
+    CrawlView {
+        devices,
+        not_visited,
+    }
 }

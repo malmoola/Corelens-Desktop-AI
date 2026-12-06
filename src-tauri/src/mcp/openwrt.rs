@@ -39,7 +39,10 @@ pub fn is_ash(reply: &str) -> bool {
 /// Whether `/etc/openwrt_release` names OpenWrt.
 pub fn is_release(text: &str) -> bool {
     text.lines().any(|l| {
-        l.trim().strip_prefix("DISTRIB_ID=").map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"')) == Some("OpenWrt")
+        l.trim()
+            .strip_prefix("DISTRIB_ID=")
+            .map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"'))
+            == Some("OpenWrt")
     })
 }
 
@@ -49,7 +52,9 @@ iptables -S, iptables -t nat -S, nft list ruleset, netstat -lntup, opkg list-ins
 df -h, free, ps; piped only into grep, head or tail";
 
 /// Characters no OpenWrt command here needs, and which a shell would act on.
-const SHELL: &[char] = &[';', '&', '`', '$', '>', '<', '(', ')', '{', '}', '\\', '\n', '\r', '\0'];
+const SHELL: &[char] = &[
+    ';', '&', '`', '$', '>', '<', '(', ')', '{', '}', '\\', '\n', '\r', '\0',
+];
 
 /// Words split as ash would, quotes respected. `None` on an unclosed quote.
 fn words(segment: &str) -> Option<Vec<(String, bool)>> {
@@ -111,12 +116,19 @@ fn pipeline(command: &str) -> Vec<&str> {
 
 /// A uci name: `network`, `network.lan.ipaddr`, `wireless.@wifi-iface[0].ssid`.
 fn uci_name(w: &str) -> bool {
-    !w.is_empty() && !w.starts_with(['-', '.']) && w.chars().all(|c| c.is_ascii_alphanumeric() || "_.@[]-".contains(c))
+    !w.is_empty()
+        && !w.starts_with(['-', '.'])
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.@[]-".contains(c))
 }
 
 /// An interface, routing table or config file name.
 fn plain_name(w: &str) -> bool {
-    !w.is_empty() && !w.starts_with('-') && w.len() <= 32 && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    !w.is_empty()
+        && !w.starts_with('-')
+        && w.len() <= 32
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn number(w: &str) -> bool {
@@ -126,14 +138,25 @@ fn number(w: &str) -> bool {
 /// The command before any pipe.
 fn base_allowed(w: &[&str]) -> bool {
     match w {
-        ["uci", "show"] | ["ubus", "call", "system", "board"] | ["iptables", "-S"] | ["iptables", "-t", "nat", "-S"] | ["nft", "list", "ruleset"] => true,
-        ["netstat", "-lntup"] | ["opkg", "list-installed"] | ["logread"] | ["df", "-h"] | ["free"] | ["ps"] | ["wg", "show"] => true,
+        ["uci", "show"]
+        | ["ubus", "call", "system", "board"]
+        | ["iptables", "-S"]
+        | ["iptables", "-t", "nat", "-S"]
+        | ["nft", "list", "ruleset"] => true,
+        ["netstat", "-lntup"]
+        | ["opkg", "list-installed"]
+        | ["logread"]
+        | ["df", "-h"]
+        | ["free"]
+        | ["ps"]
+        | ["wg", "show"] => true,
         ["uci", "show", name] | ["uci", "get", name] => uci_name(name),
         // `wg show wg0` hides the keys; `wg show wg0 private-key` and
         // `wg showconf` print them, and are not here.
         ["wg", "show", iface] => plain_name(iface) && *iface != "all",
         ["ip", "-4", "addr" | "route"] | ["ip", "-4", "addr" | "route", "show"] => true,
-        ["ip", "-4", "addr", "show", "dev", n] | ["ip", "-4", "route", "show", "dev" | "table", n] => plain_name(n),
+        ["ip", "-4", "addr", "show", "dev", n]
+        | ["ip", "-4", "route", "show", "dev" | "table", n] => plain_name(n),
         ["cat", path] => path.strip_prefix("/etc/config/").is_some_and(plain_name),
         _ => false,
     }
@@ -143,7 +166,9 @@ fn base_allowed(w: &[&str]) -> bool {
 /// flags, `head`/`tail` with a line count. No file names, so a filter can
 /// never read something else.
 fn filter_allowed(w: &[(String, bool)]) -> bool {
-    let Some(((verb, verb_quoted), args)) = w.split_first() else { return false };
+    let Some(((verb, verb_quoted), args)) = w.split_first() else {
+        return false;
+    };
     if *verb_quoted {
         return false;
     }
@@ -190,7 +215,12 @@ fn filter_allowed(w: &[(String, bool)]) -> bool {
 
 /// Whether OpenWrt's list allows the command.
 pub fn allows(command: &str) -> Result<(), String> {
-    let refused = |why: &str| Err(format!("`{}` was refused: {why}. On {NAME} only these can be run: {LISTED}.", command.trim()));
+    let refused = |why: &str| {
+        Err(format!(
+            "`{}` was refused: {why}. On {NAME} only these can be run: {LISTED}.",
+            command.trim()
+        ))
+    };
     let c = command.trim();
     if c.is_empty() {
         return refused("it is empty");
@@ -200,7 +230,9 @@ pub fn allows(command: &str) -> Result<(), String> {
     }
     let mut segments = pipeline(c).into_iter();
     let base = segments.next().unwrap_or("");
-    let Some(base_words) = words(base) else { return refused("a quote is not closed") };
+    let Some(base_words) = words(base) else {
+        return refused("a quote is not closed");
+    };
     if base_words.iter().any(|(_, q)| *q) {
         return refused("it is not one of the read-only commands");
     }
@@ -242,7 +274,9 @@ fn rules() -> &'static [Regex] {
 pub fn scrub(text: &str) -> String {
     let mut out = text.to_string();
     for re in rules() {
-        out = re.replace_all(&out, |c: &regex::Captures| format!("{}'{MARK}'", &c[1])).into_owned();
+        out = re
+            .replace_all(&out, |c: &regex::Captures| format!("{}'{MARK}'", &c[1]))
+            .into_owned();
     }
     out
 }
@@ -270,8 +304,12 @@ mod tests {
         assert!(!is_ash("% Invalid input detected at '^' marker."));
         assert!(!is_ash("Cisco IOS Software, Version 15.2(4)E7"));
         assert!(!is_release("DISTRIB_ID='Ubuntu'\nDISTRIB_RELEASE=22.04\n"));
-        assert!(!is_release("cat: can't open '/etc/openwrt_release': No such file or directory"));
-        assert!(!is_release("# DISTRIB_ID='OpenWrt' in a comment, said by something else"));
+        assert!(!is_release(
+            "cat: can't open '/etc/openwrt_release': No such file or directory"
+        ));
+        assert!(!is_release(
+            "# DISTRIB_ID='OpenWrt' in a comment, said by something else"
+        ));
         // The board says the same, for whoever asks it.
         assert!(BOARD.contains("\"distribution\": \"OpenWrt\""));
     }
@@ -367,30 +405,60 @@ mod tests {
         ] {
             assert!(allows(bad).is_err(), "{bad:?} got through");
         }
-        assert!(allows("uci commit").unwrap_err().contains("only these can be run: uci show"));
+        assert!(allows("uci commit")
+            .unwrap_err()
+            .contains("only these can be run: uci show"));
     }
 
     #[test]
     fn the_secrets_of_its_configuration_syntax_are_removed() {
         let uci = scrub(UCI_NETWORK);
-        for gone in ["FIXTURE-pppoe-password-0001", "FIXTUREprivatekey", "FIXTUREpreshared"] {
+        for gone in [
+            "FIXTURE-pppoe-password-0001",
+            "FIXTUREprivatekey",
+            "FIXTUREpreshared",
+        ] {
             assert!(!uci.contains(gone), "{gone} survived:\n{uci}");
         }
-        assert!(uci.contains(&format!("network.wgclient.private_key='{MARK}'")), "{uci}");
-        assert!(uci.contains("network.lan.ipaddr='192.0.2.1'") && uci.contains("public_key='FIXTUREpublickey"), "{uci}");
+        assert!(
+            uci.contains(&format!("network.wgclient.private_key='{MARK}'")),
+            "{uci}"
+        );
+        assert!(
+            uci.contains("network.lan.ipaddr='192.0.2.1'")
+                && uci.contains("public_key='FIXTUREpublickey"),
+            "{uci}"
+        );
 
         let wifi = scrub(WIRELESS);
-        for gone in ["FIXTURE-wifi-key-0002", "FIXTURE-sae-0003", "FIXTURE-radius-0004"] {
+        for gone in [
+            "FIXTURE-wifi-key-0002",
+            "FIXTURE-sae-0003",
+            "FIXTURE-radius-0004",
+        ] {
             assert!(!wifi.contains(gone), "{gone} survived:\n{wifi}");
         }
-        assert!(wifi.contains("option ssid 'FIXTURE-SSID'") && wifi.contains("option encryption 'psk2'"), "{wifi}");
+        assert!(
+            wifi.contains("option ssid 'FIXTURE-SSID'")
+                && wifi.contains("option encryption 'psk2'"),
+            "{wifi}"
+        );
 
         let wg = scrub(WG_SHOW);
-        assert!(wg.contains(&format!("private key: '{MARK}'")) && wg.contains("public key: FIXTUREpublickey"), "{wg}");
+        assert!(
+            wg.contains(&format!("private key: '{MARK}'"))
+                && wg.contains("public key: FIXTUREpublickey"),
+            "{wg}"
+        );
         assert!(scrub("  private key: FIXTURE-shown-anyway=\n").contains(MARK));
 
         // Through the gate every result passes, too.
-        let gated = super::super::redact::gate(UCI_NETWORK, &super::super::redact::Secrets::default()).unwrap();
-        assert!(!gated.contains("FIXTURE-pppoe-password-0001") && !gated.contains("FIXTUREprivatekey"), "{gated}");
+        let gated =
+            super::super::redact::gate(UCI_NETWORK, &super::super::redact::Secrets::default())
+                .unwrap();
+        assert!(
+            !gated.contains("FIXTURE-pppoe-password-0001") && !gated.contains("FIXTUREprivatekey"),
+            "{gated}"
+        );
     }
 }

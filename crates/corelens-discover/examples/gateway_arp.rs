@@ -22,7 +22,10 @@ use corelens_discover::snmp::{arp_table, AuthKind, PrivKind, SnmpAuth};
 /// Tauri command's worker has tokio's default 2 MiB — so a stack problem is
 /// judged under the app's conditions rather than a stricter artificial one.
 fn main() {
-    let stack_kb: usize = std::env::var("CV_STACK_KB").ok().and_then(|v| v.parse().ok()).unwrap_or(2048);
+    let stack_kb: usize = std::env::var("CV_STACK_KB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2048);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_stack_size(stack_kb * 1024)
@@ -39,10 +42,14 @@ async fn run() {
     let auth = if let Ok(username) = std::env::var("CV_V3_USER") {
         SnmpAuth::V3 {
             username,
-            auth_protocol: AuthKind::parse(&std::env::var("CV_V3_AUTH").unwrap_or_else(|_| "sha".into()))
-                .expect("bad CV_V3_AUTH"),
+            auth_protocol: AuthKind::parse(
+                &std::env::var("CV_V3_AUTH").unwrap_or_else(|_| "sha".into()),
+            )
+            .expect("bad CV_V3_AUTH"),
             auth_password: std::env::var("CV_V3_AUTH_PASS").expect("set CV_V3_AUTH_PASS"),
-            privacy: std::env::var("CV_V3_PRIV").ok().map(|p| PrivKind::parse(&p).expect("bad CV_V3_PRIV")),
+            privacy: std::env::var("CV_V3_PRIV")
+                .ok()
+                .map(|p| PrivKind::parse(&p).expect("bad CV_V3_PRIV")),
             privacy_password: std::env::var("CV_V3_PRIV_PASS").unwrap_or_default(),
         }
     } else {

@@ -38,7 +38,10 @@ fn login() -> Credentials {
 async fn until(socket: &mut TcpStream, seen: &mut Vec<u8>, want: &[u8]) {
     let mut buf = [0u8; 1024];
     while !seen.windows(want.len()).any(|w| w == want) {
-        let n = tokio::time::timeout(WAIT, socket.read(&mut buf)).await.expect("the client went quiet").unwrap();
+        let n = tokio::time::timeout(WAIT, socket.read(&mut buf))
+            .await
+            .expect("the client went quiet")
+            .unwrap();
         assert!(n > 0, "the client hung up waiting for {want:?}");
         seen.extend_from_slice(&buf[..n]);
     }
@@ -46,7 +49,13 @@ async fn until(socket: &mut TcpStream, seen: &mut Vec<u8>, want: &[u8]) {
 
 /// A switch. Every byte the client sends is handed to the test through
 /// `heard`, and the test says what the switch says through `say`.
-async fn fake_switch(ask_login: bool) -> (u16, mpsc::UnboundedReceiver<Vec<u8>>, mpsc::UnboundedSender<Vec<u8>>) {
+async fn fake_switch(
+    ask_login: bool,
+) -> (
+    u16,
+    mpsc::UnboundedReceiver<Vec<u8>>,
+    mpsc::UnboundedSender<Vec<u8>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (heard_tx, heard) = mpsc::unbounded_channel();
@@ -57,7 +66,10 @@ async fn fake_switch(ask_login: bool) -> (u16, mpsc::UnboundedReceiver<Vec<u8>>,
             .write_all(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SGA, IAC, DO, OPT_NAWS])
             .await
             .unwrap();
-        socket.write_all(b"\r\nUnauthorised access prohibited.\r\nUsername: ").await.unwrap();
+        socket
+            .write_all(b"\r\nUnauthorised access prohibited.\r\nUsername: ")
+            .await
+            .unwrap();
         if ask_login {
             let mut seen = Vec::new();
             until(&mut socket, &mut seen, b"\r\n").await;
@@ -65,7 +77,10 @@ async fn fake_switch(ask_login: bool) -> (u16, mpsc::UnboundedReceiver<Vec<u8>>,
             socket.write_all(b"\r\nPassword: ").await.unwrap();
             until(&mut socket, &mut seen, b"\r\n").await;
             heard_tx.send(std::mem::take(&mut seen)).unwrap();
-            socket.write_all(b"\r\nWelcome to the lab.\r\nSW-TELNET#").await.unwrap();
+            socket
+                .write_all(b"\r\nWelcome to the lab.\r\nSW-TELNET#")
+                .await
+                .unwrap();
         }
         let mut buf = [0u8; 1024];
         loop {
@@ -88,7 +103,10 @@ async fn fake_switch(ask_login: bool) -> (u16, mpsc::UnboundedReceiver<Vec<u8>>,
 async fn heard_until(heard: &mut mpsc::UnboundedReceiver<Vec<u8>>, want: &[u8]) -> Vec<u8> {
     let mut all = Vec::new();
     while !all.windows(want.len()).any(|w| w == want) {
-        let more = tokio::time::timeout(WAIT, heard.recv()).await.expect("the switch heard nothing more").expect("the switch is gone");
+        let more = tokio::time::timeout(WAIT, heard.recv())
+            .await
+            .expect("the switch heard nothing more")
+            .expect("the switch is gone");
         all.extend_from_slice(&more);
     }
     all
@@ -97,12 +115,17 @@ async fn heard_until(heard: &mut mpsc::UnboundedReceiver<Vec<u8>>, want: &[u8]) 
 /// The two lines of the login, which the switch passes on first.
 async fn past_login(heard: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
     for _ in 0..2 {
-        tokio::time::timeout(WAIT, heard.recv()).await.expect("the login was not heard").unwrap();
+        tokio::time::timeout(WAIT, heard.recv())
+            .await
+            .expect("the login was not heard")
+            .unwrap();
     }
 }
 
 async fn open(port: u16, credentials: Option<&Credentials>) -> TelnetShell {
-    TelnetShell::open("127.0.0.1", port, credentials, WAIT, WAIT, 120, 30).await.expect("the session should open")
+    TelnetShell::open("127.0.0.1", port, credentials, WAIT, WAIT, 120, 30)
+        .await
+        .expect("the session should open")
 }
 
 #[tokio::test]
@@ -118,7 +141,13 @@ async fn logs_in_with_the_saved_login_and_starts_at_the_prompt() {
 
     // What the device said after the password is on the screen first,
     // its prompt with it.
-    let greeting = String::from_utf8(tokio::time::timeout(WAIT, shell.read()).await.unwrap().unwrap()).unwrap();
+    let greeting = String::from_utf8(
+        tokio::time::timeout(WAIT, shell.read())
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert!(greeting.contains("Welcome to the lab."), "{greeting:?}");
     assert!(greeting.ends_with("SW-TELNET#"), "{greeting:?}");
     shell.close().await;
@@ -130,8 +159,13 @@ async fn tells_the_device_the_window_size_it_asked_for_and_each_change() {
     let mut shell = open(port, Some(&login())).await;
     // Asked during the login: the answer and the size together.
     let opening = heard_until(&mut heard, &[IAC, SE]).await;
-    let agreed = [IAC, WILL, OPT_NAWS, IAC, SB, OPT_NAWS, 0, 120, 0, 30, IAC, SE];
-    assert!(opening.windows(agreed.len()).any(|w| w == agreed), "{opening:?}");
+    let agreed = [
+        IAC, WILL, OPT_NAWS, IAC, SB, OPT_NAWS, 0, 120, 0, 30, IAC, SE,
+    ];
+    assert!(
+        opening.windows(agreed.len()).any(|w| w == agreed),
+        "{opening:?}"
+    );
 
     let _password = heard.recv().await;
     shell.resize(100, 40).await.unwrap();
@@ -153,10 +187,23 @@ async fn sends_what_is_typed_and_shows_what_comes_back() {
 
     // The device's answer, with an option request in the middle of it,
     // comes out as the text alone.
-    say.send([b"show clock\r\n*12:00:00".as_slice(), &[IAC, WILL, OPT_SGA], b" UTC\r\nSW-TELNET#"].concat()).unwrap();
+    say.send(
+        [
+            b"show clock\r\n*12:00:00".as_slice(),
+            &[IAC, WILL, OPT_SGA],
+            b" UTC\r\nSW-TELNET#",
+        ]
+        .concat(),
+    )
+    .unwrap();
     let mut screen = Vec::new();
     while !screen.ends_with(b"SW-TELNET#") {
-        screen.extend(tokio::time::timeout(WAIT, shell.read()).await.unwrap().unwrap());
+        screen.extend(
+            tokio::time::timeout(WAIT, shell.read())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
     }
     assert_eq!(screen, b"show clock\r\n*12:00:00 UTC\r\nSW-TELNET#");
     shell.close().await;
@@ -184,7 +231,12 @@ async fn without_a_saved_login_the_device_asks_on_the_screen() {
 
     let mut screen = Vec::new();
     while !screen.ends_with(b"Username: ") {
-        screen.extend(tokio::time::timeout(WAIT, shell.read()).await.unwrap().unwrap());
+        screen.extend(
+            tokio::time::timeout(WAIT, shell.read())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
     }
     assert!(String::from_utf8_lossy(&screen).contains("Unauthorised access prohibited."));
 
@@ -198,7 +250,12 @@ async fn without_a_saved_login_the_device_asks_on_the_screen() {
     say.send(b"\r\nPassword: ".to_vec()).unwrap();
     let mut screen = Vec::new();
     while !screen.ends_with(b"Password: ") {
-        screen.extend(tokio::time::timeout(WAIT, shell.read()).await.unwrap().unwrap());
+        screen.extend(
+            tokio::time::timeout(WAIT, shell.read())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
     }
     shell.close().await;
 }
@@ -216,11 +273,18 @@ async fn a_refused_login_is_said_as_that() {
         socket.write_all(b"\r\nPassword: ").await.unwrap();
         seen.clear();
         until(&mut socket, &mut seen, b"\r\n").await;
-        socket.write_all(b"\r\n% Login invalid\r\n\r\nUsername: ").await.unwrap();
+        socket
+            .write_all(b"\r\n% Login invalid\r\n\r\nUsername: ")
+            .await
+            .unwrap();
         let _ = socket.read(&mut [0u8; 64]).await;
     });
     let refused = TelnetShell::open("127.0.0.1", port, Some(&login()), WAIT, WAIT, 80, 24).await;
-    assert!(matches!(refused, Err(SshError::AuthFailed { .. })), "{:?}", refused.err());
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
 }
 
 /// A device with only a line password asks for a password and no user
@@ -233,7 +297,10 @@ async fn a_line_password_is_left_to_the_person_and_the_saved_one_is_not_sent() {
     let (heard_tx, mut heard) = mpsc::unbounded_channel::<Vec<u8>>();
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        socket.write_all(b"\r\nUser Access Verification\r\n\r\nPassword: ").await.unwrap();
+        socket
+            .write_all(b"\r\nUser Access Verification\r\n\r\nPassword: ")
+            .await
+            .unwrap();
         let mut buf = [0u8; 256];
         loop {
             match socket.read(&mut buf).await {
@@ -247,11 +314,21 @@ async fn a_line_password_is_left_to_the_person_and_the_saved_one_is_not_sent() {
     let mut shell = open(port, Some(&login())).await;
     let mut screen = Vec::new();
     while !screen.ends_with(b"Password: ") {
-        screen.extend(tokio::time::timeout(WAIT, shell.read()).await.unwrap().unwrap());
+        screen.extend(
+            tokio::time::timeout(WAIT, shell.read())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
     }
     shell.send(b"typed-by-hand\r").await.unwrap();
     let sent = heard_until(&mut heard, b"\r\n").await;
-    assert!(!sent.windows(b"not-a-real-password".len()).any(|w| w == b"not-a-real-password"), "the saved password went out: {sent:?}");
+    assert!(
+        !sent
+            .windows(b"not-a-real-password".len())
+            .any(|w| w == b"not-a-real-password"),
+        "the saved password went out: {sent:?}"
+    );
     assert!(sent.ends_with(b"typed-by-hand\r\n"), "{sent:?}");
     shell.close().await;
 }

@@ -41,7 +41,11 @@ const TLS_1_2: u16 = 0x0303;
 const MAX_FLIGHT: usize = 64 * 1024;
 
 /// What the certificate on `ip:port` says, if the device presents one.
-pub async fn certificate_identity(ip: Ipv4Addr, port: u16, timeout_ms: u64) -> Option<CertIdentity> {
+pub async fn certificate_identity(
+    ip: Ipv4Addr,
+    port: u16,
+    timeout_ms: u64,
+) -> Option<CertIdentity> {
     let der = match modern_certificate(ip, port, timeout_ms).await {
         Some(der) => der,
         None => legacy_certificate(ip, port, timeout_ms).await?,
@@ -53,19 +57,37 @@ pub async fn certificate_identity(ip: Ipv4Addr, port: u16, timeout_ms: u64) -> O
 /// nothing.
 async fn modern_certificate(ip: Ipv4Addr, port: u16, timeout_ms: u64) -> Option<Vec<u8>> {
     let deadline = Duration::from_millis(timeout_ms);
-    let tcp = timeout(deadline, TcpStream::connect((ip, port))).await.ok()?.ok()?;
+    let tcp = timeout(deadline, TcpStream::connect((ip, port)))
+        .await
+        .ok()?
+        .ok()?;
     let name = rustls_pki_types::ServerName::IpAddress(std::net::IpAddr::V4(ip).into());
     let connector = tokio_rustls::TlsConnector::from(crate::http::tls_config(true));
-    let stream = timeout(deadline, connector.connect(name, tcp)).await.ok()?.ok()?;
+    let stream = timeout(deadline, connector.connect(name, tcp))
+        .await
+        .ok()?
+        .ok()?;
     let (_, connection) = stream.get_ref();
-    connection.peer_certificates()?.first().map(|c| c.as_ref().to_vec())
+    connection
+        .peer_certificates()?
+        .first()
+        .map(|c| c.as_ref().to_vec())
 }
 
 /// The leaf certificate read from the server's first flight, in the clear.
 async fn legacy_certificate(ip: Ipv4Addr, port: u16, timeout_ms: u64) -> Option<Vec<u8>> {
     let deadline = Duration::from_millis(timeout_ms);
-    let mut tcp = timeout(deadline, TcpStream::connect((ip, port))).await.ok()?.ok()?;
-    timeout(deadline, tcp.write_all(&client_hello(TLS_1_2, &hello_random()))).await.ok()?.ok()?;
+    let mut tcp = timeout(deadline, TcpStream::connect((ip, port)))
+        .await
+        .ok()?
+        .ok()?;
+    timeout(
+        deadline,
+        tcp.write_all(&client_hello(TLS_1_2, &hello_random())),
+    )
+    .await
+    .ok()?
+    .ok()?;
 
     let mut flight = Vec::new();
     let mut buf = [0u8; 8192];
@@ -98,7 +120,9 @@ pub fn client_hello(max_version: u16, random: &[u8; 32]) -> Vec<u8> {
     // ec_point_formats: uncompressed.
     exts.extend_from_slice(&[0x00, 0x0B, 0x00, 0x02, 0x01, 0x00]);
     // signature_algorithms: rsa_pkcs1_sha256, rsa_pkcs1_sha1, ecdsa_secp256r1_sha256.
-    exts.extend_from_slice(&[0x00, 0x0D, 0x00, 0x08, 0x00, 0x06, 0x04, 0x01, 0x02, 0x01, 0x04, 0x03]);
+    exts.extend_from_slice(&[
+        0x00, 0x0D, 0x00, 0x08, 0x00, 0x06, 0x04, 0x01, 0x02, 0x01, 0x04, 0x03,
+    ]);
 
     let mut body = Vec::new();
     body.extend_from_slice(&max_version.to_be_bytes());
@@ -150,14 +174,18 @@ pub fn first_certificate_from_flight(flight: &[u8]) -> Option<Vec<u8>> {
 
 /// The server has said it is done, or refused, without sending a certificate.
 fn flight_ended_without_certificate(flight: &[u8]) -> bool {
-    let Some(handshake) = handshake_bytes(flight) else { return true };
+    let Some(handshake) = handshake_bytes(flight) else {
+        return true;
+    };
     let mut messages = handshake.as_slice();
     while messages.len() >= 4 {
         let (kind, len) = (messages[0], u24(&messages[1..4]));
         if kind == HANDSHAKE_SERVER_HELLO_DONE {
             return true;
         }
-        let Some(rest) = messages.get(4 + len..) else { return false };
+        let Some(rest) = messages.get(4 + len..) else {
+            return false;
+        };
         messages = rest;
     }
     false
@@ -171,7 +199,9 @@ fn handshake_bytes(flight: &[u8]) -> Option<Vec<u8>> {
     while rest.len() >= 5 {
         let kind = rest[0];
         let len = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
-        let Some(payload) = rest.get(5..5 + len) else { break };
+        let Some(payload) = rest.get(5..5 + len) else {
+            break;
+        };
         match kind {
             RECORD_HANDSHAKE => out.extend_from_slice(payload),
             RECORD_ALERT => return None,
@@ -227,7 +257,10 @@ mod tests {
     #[test]
     fn and_from_a_tls_1_2_flight() {
         let der = first_certificate_from_flight(TLS12).expect("certificate in the flight");
-        assert_eq!(read_certificate(&der).and_then(|id| id.common_name), Some("LAB-EDGE-SW.example.test".into()));
+        assert_eq!(
+            read_certificate(&der).and_then(|id| id.common_name),
+            Some("LAB-EDGE-SW.example.test".into())
+        );
     }
 
     /// Data arrives in pieces. At no prefix may the reader return anything
@@ -248,21 +281,40 @@ mod tests {
         assert_eq!(first_certificate_from_flight(&alert), None);
         assert!(flight_ended_without_certificate(&alert));
         // ServerHelloDone alone.
-        let done = [RECORD_HANDSHAKE, 0x03, 0x01, 0x00, 0x04, HANDSHAKE_SERVER_HELLO_DONE, 0, 0, 0];
+        let done = [
+            RECORD_HANDSHAKE,
+            0x03,
+            0x01,
+            0x00,
+            0x04,
+            HANDSHAKE_SERVER_HELLO_DONE,
+            0,
+            0,
+            0,
+        ];
         assert_eq!(first_certificate_from_flight(&done), None);
         assert!(flight_ended_without_certificate(&done));
-        assert_eq!(first_certificate_from_flight(b"HTTP/1.1 400 Bad Request\r\n"), None);
+        assert_eq!(
+            first_certificate_from_flight(b"HTTP/1.1 400 Bad Request\r\n"),
+            None
+        );
     }
 
     #[test]
     fn the_client_hello_is_one_well_formed_record() {
         let hello = client_hello(TLS_1_2, &[7u8; 32]);
         assert_eq!(hello[0], RECORD_HANDSHAKE);
-        assert_eq!(usize::from(u16::from_be_bytes([hello[3], hello[4]])), hello.len() - 5);
+        assert_eq!(
+            usize::from(u16::from_be_bytes([hello[3], hello[4]])),
+            hello.len() - 5
+        );
         assert_eq!(hello[5], 1, "a ClientHello");
         assert_eq!(u24(&hello[6..9]), hello.len() - 9);
         assert_eq!(&hello[9..11], &[0x03, 0x03], "offers up to TLS 1.2");
-        assert!(hello.windows(2).any(|w| w == [0xC0, 0x14]), "offers the suite old Cisco kit picks");
+        assert!(
+            hello.windows(2).any(|w| w == [0xC0, 0x14]),
+            "offers the suite old Cisco kit picks"
+        );
     }
 
     #[test]
@@ -277,7 +329,9 @@ mod tests {
     /// never committed. Prints whether fields were found, not what.
     #[test]
     fn a_real_captured_flight_reads_when_one_is_supplied() {
-        let Ok(path) = std::env::var("CORELENS_TLS_FLIGHT") else { return };
+        let Ok(path) = std::env::var("CORELENS_TLS_FLIGHT") else {
+            return;
+        };
         let flight = std::fs::read(path).expect("readable capture");
         let der = first_certificate_from_flight(&flight).expect("a certificate in the real flight");
         let id = read_certificate(&der).expect("the real certificate reads");

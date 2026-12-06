@@ -33,7 +33,6 @@ pub(crate) fn is_rule(line: &str) -> bool {
     !t.is_empty() && t.chars().all(|c| c == '-' || c == ' ')
 }
 
-
 /// A rule line's dash runs as column spans — `-----  ---------  ---` →
 /// three `(start, end)` pairs. Right-aligned tables (tabulate's, SONiC's)
 /// are read by these, since a cell can start before its header does.
@@ -75,14 +74,27 @@ mod tests {
 
     #[test]
     fn a_header_names_the_columns_and_a_rule_spans_them() {
-        let st = starts("Port       Oper State      Admin", &["Port", "Oper State", "Admin"]).unwrap();
+        let st = starts(
+            "Port       Oper State      Admin",
+            &["Port", "Oper State", "Admin"],
+        )
+        .unwrap();
         assert_eq!(st, vec![0, 11, 27]);
-        assert_eq!(cells("Eth1/1     Down (Suspend)  Enabled", &st), vec!["Eth1/1", "Down (Suspend)", "Enabled"]);
+        assert_eq!(
+            cells("Eth1/1     Down (Suspend)  Enabled", &st),
+            vec!["Eth1/1", "Down (Suspend)", "Enabled"]
+        );
         assert!(starts("Port  Speed", &["Port", "Admin"]).is_none());
         let sp = rule_spans("-----  ---------  ---");
         assert_eq!(sp, vec![(0, 5), (7, 16), (18, 21)]);
-        assert_eq!(cells_by_spans("    1  Ethernet0  up", &sp), vec!["1", "Ethernet0", "up"]);
-        assert_eq!(cells_by_spans("  100  Vlan1000   down", &sp), vec!["100", "Vlan1000", "down"]);
+        assert_eq!(
+            cells_by_spans("    1  Ethernet0  up", &sp),
+            vec!["1", "Ethernet0", "up"]
+        );
+        assert_eq!(
+            cells_by_spans("  100  Vlan1000   down", &sp),
+            vec!["100", "Vlan1000", "down"]
+        );
         assert!(is_rule("---- ----") && !is_rule("- a -"));
     }
 }

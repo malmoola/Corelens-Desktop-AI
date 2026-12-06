@@ -12,7 +12,6 @@
 //! command) and turns plan steps into proposals the engineer approves.
 
 pub mod advisories;
-pub mod specialists;
 pub mod analyses;
 pub mod correlate;
 pub mod investigate;
@@ -23,6 +22,7 @@ pub mod plan;
 pub mod playbook;
 pub mod report;
 pub mod rules;
+pub mod specialists;
 pub mod symptoms;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,13 +33,34 @@ use playbook::{Depth, Playbook};
 
 /// The playbooks shipped with this build, read from `resources/diagnose`.
 const PLAYBOOKS: &[(&str, &str)] = &[
-    ("cisco_ios", include_str!("../../../resources/diagnose/cisco_ios.yaml")),
-    ("cisco_nxos", include_str!("../../../resources/diagnose/cisco_nxos.yaml")),
-    ("aruba_aoscx", include_str!("../../../resources/diagnose/aruba_aoscx.yaml")),
-    ("juniper_junos", include_str!("../../../resources/diagnose/juniper_junos.yaml")),
-    ("fortinet", include_str!("../../../resources/diagnose/fortinet.yaml")),
-    ("paloalto_panos", include_str!("../../../resources/diagnose/paloalto_panos.yaml")),
-    ("cisco_asa", include_str!("../../../resources/diagnose/cisco_asa.yaml")),
+    (
+        "cisco_ios",
+        include_str!("../../../resources/diagnose/cisco_ios.yaml"),
+    ),
+    (
+        "cisco_nxos",
+        include_str!("../../../resources/diagnose/cisco_nxos.yaml"),
+    ),
+    (
+        "aruba_aoscx",
+        include_str!("../../../resources/diagnose/aruba_aoscx.yaml"),
+    ),
+    (
+        "juniper_junos",
+        include_str!("../../../resources/diagnose/juniper_junos.yaml"),
+    ),
+    (
+        "fortinet",
+        include_str!("../../../resources/diagnose/fortinet.yaml"),
+    ),
+    (
+        "paloalto_panos",
+        include_str!("../../../resources/diagnose/paloalto_panos.yaml"),
+    ),
+    (
+        "cisco_asa",
+        include_str!("../../../resources/diagnose/cisco_asa.yaml"),
+    ),
 ];
 const ANALYSES: &str = include_str!("../../../resources/diagnose/analyses.yaml");
 const CAUSES: &str = include_str!("../../../resources/diagnose/causes.yaml");
@@ -55,36 +76,126 @@ const VOCABULARY: &str = include_str!("../../../resources/diagnose/vocabulary.ya
 
 /// The symptom playbooks, read from `resources/diagnose/symptoms`.
 const SYMPTOMS: &[(&str, &str)] = &[
-    ("after-a-change", include_str!("../../../resources/diagnose/symptoms/after-a-change.yaml")),
-    ("cannot-reach-server", include_str!("../../../resources/diagnose/symptoms/cannot-reach-server.yaml")),
-    ("device-rebooted", include_str!("../../../resources/diagnose/symptoms/device-rebooted.yaml")),
-    ("device-slow-to-manage", include_str!("../../../resources/diagnose/symptoms/device-slow-to-manage.yaml")),
-    ("device-unmanageable", include_str!("../../../resources/diagnose/symptoms/device-unmanageable.yaml")),
-    ("fabric-tenant-down", include_str!("../../../resources/diagnose/symptoms/fabric-tenant-down.yaml")),
-    ("firewall-failover", include_str!("../../../resources/diagnose/symptoms/firewall-failover.yaml")),
-    ("gateway-unstable", include_str!("../../../resources/diagnose/symptoms/gateway-unstable.yaml")),
-    ("half-bandwidth", include_str!("../../../resources/diagnose/symptoms/half-bandwidth.yaml")),
-    ("intermittent-drops", include_str!("../../../resources/diagnose/symptoms/intermittent-drops.yaml")),
-    ("internet-down", include_str!("../../../resources/diagnose/symptoms/internet-down.yaml")),
-    ("ip-conflict", include_str!("../../../resources/diagnose/symptoms/ip-conflict.yaml")),
-    ("large-transfers-stall", include_str!("../../../resources/diagnose/symptoms/large-transfers-stall.yaml")),
-    ("login-fails", include_str!("../../../resources/diagnose/symptoms/login-fails.yaml")),
-    ("loop-storm", include_str!("../../../resources/diagnose/symptoms/loop-storm.yaml")),
-    ("monitoring-alarms", include_str!("../../../resources/diagnose/symptoms/monitoring-alarms.yaml")),
-    ("new-connections-fail", include_str!("../../../resources/diagnose/symptoms/new-connections-fail.yaml")),
-    ("no-ip-address", include_str!("../../../resources/diagnose/symptoms/no-ip-address.yaml")),
-    ("one-app-blocked", include_str!("../../../resources/diagnose/symptoms/one-app-blocked.yaml")),
-    ("one-user-no-network", include_str!("../../../resources/diagnose/symptoms/one-user-no-network.yaml")),
-    ("one-vlan-down", include_str!("../../../resources/diagnose/symptoms/one-vlan-down.yaml")),
-    ("phones-no-power", include_str!("../../../resources/diagnose/symptoms/phones-no-power.yaml")),
-    ("ping-works-tcp-fails", include_str!("../../../resources/diagnose/symptoms/ping-works-tcp-fails.yaml")),
-    ("published-service-down", include_str!("../../../resources/diagnose/symptoms/published-service-down.yaml")),
-    ("routing-neighbour-down", include_str!("../../../resources/diagnose/symptoms/routing-neighbour-down.yaml")),
-    ("site-vpn-down", include_str!("../../../resources/diagnose/symptoms/site-vpn-down.yaml")),
-    ("slow-network", include_str!("../../../resources/diagnose/symptoms/slow-network.yaml")),
-    ("time-wrong", include_str!("../../../resources/diagnose/symptoms/time-wrong.yaml")),
-    ("traffic-asymmetric", include_str!("../../../resources/diagnose/symptoms/traffic-asymmetric.yaml")),
-    ("wifi-cannot-connect", include_str!("../../../resources/diagnose/symptoms/wifi-cannot-connect.yaml")),
+    (
+        "after-a-change",
+        include_str!("../../../resources/diagnose/symptoms/after-a-change.yaml"),
+    ),
+    (
+        "cannot-reach-server",
+        include_str!("../../../resources/diagnose/symptoms/cannot-reach-server.yaml"),
+    ),
+    (
+        "device-rebooted",
+        include_str!("../../../resources/diagnose/symptoms/device-rebooted.yaml"),
+    ),
+    (
+        "device-slow-to-manage",
+        include_str!("../../../resources/diagnose/symptoms/device-slow-to-manage.yaml"),
+    ),
+    (
+        "device-unmanageable",
+        include_str!("../../../resources/diagnose/symptoms/device-unmanageable.yaml"),
+    ),
+    (
+        "fabric-tenant-down",
+        include_str!("../../../resources/diagnose/symptoms/fabric-tenant-down.yaml"),
+    ),
+    (
+        "firewall-failover",
+        include_str!("../../../resources/diagnose/symptoms/firewall-failover.yaml"),
+    ),
+    (
+        "gateway-unstable",
+        include_str!("../../../resources/diagnose/symptoms/gateway-unstable.yaml"),
+    ),
+    (
+        "half-bandwidth",
+        include_str!("../../../resources/diagnose/symptoms/half-bandwidth.yaml"),
+    ),
+    (
+        "intermittent-drops",
+        include_str!("../../../resources/diagnose/symptoms/intermittent-drops.yaml"),
+    ),
+    (
+        "internet-down",
+        include_str!("../../../resources/diagnose/symptoms/internet-down.yaml"),
+    ),
+    (
+        "ip-conflict",
+        include_str!("../../../resources/diagnose/symptoms/ip-conflict.yaml"),
+    ),
+    (
+        "large-transfers-stall",
+        include_str!("../../../resources/diagnose/symptoms/large-transfers-stall.yaml"),
+    ),
+    (
+        "login-fails",
+        include_str!("../../../resources/diagnose/symptoms/login-fails.yaml"),
+    ),
+    (
+        "loop-storm",
+        include_str!("../../../resources/diagnose/symptoms/loop-storm.yaml"),
+    ),
+    (
+        "monitoring-alarms",
+        include_str!("../../../resources/diagnose/symptoms/monitoring-alarms.yaml"),
+    ),
+    (
+        "new-connections-fail",
+        include_str!("../../../resources/diagnose/symptoms/new-connections-fail.yaml"),
+    ),
+    (
+        "no-ip-address",
+        include_str!("../../../resources/diagnose/symptoms/no-ip-address.yaml"),
+    ),
+    (
+        "one-app-blocked",
+        include_str!("../../../resources/diagnose/symptoms/one-app-blocked.yaml"),
+    ),
+    (
+        "one-user-no-network",
+        include_str!("../../../resources/diagnose/symptoms/one-user-no-network.yaml"),
+    ),
+    (
+        "one-vlan-down",
+        include_str!("../../../resources/diagnose/symptoms/one-vlan-down.yaml"),
+    ),
+    (
+        "phones-no-power",
+        include_str!("../../../resources/diagnose/symptoms/phones-no-power.yaml"),
+    ),
+    (
+        "ping-works-tcp-fails",
+        include_str!("../../../resources/diagnose/symptoms/ping-works-tcp-fails.yaml"),
+    ),
+    (
+        "published-service-down",
+        include_str!("../../../resources/diagnose/symptoms/published-service-down.yaml"),
+    ),
+    (
+        "routing-neighbour-down",
+        include_str!("../../../resources/diagnose/symptoms/routing-neighbour-down.yaml"),
+    ),
+    (
+        "site-vpn-down",
+        include_str!("../../../resources/diagnose/symptoms/site-vpn-down.yaml"),
+    ),
+    (
+        "slow-network",
+        include_str!("../../../resources/diagnose/symptoms/slow-network.yaml"),
+    ),
+    (
+        "time-wrong",
+        include_str!("../../../resources/diagnose/symptoms/time-wrong.yaml"),
+    ),
+    (
+        "traffic-asymmetric",
+        include_str!("../../../resources/diagnose/symptoms/traffic-asymmetric.yaml"),
+    ),
+    (
+        "wifi-cannot-connect",
+        include_str!("../../../resources/diagnose/symptoms/wifi-cannot-connect.yaml"),
+    ),
 ];
 
 pub struct Library {
@@ -106,7 +217,9 @@ impl Library {
     pub fn commands_for_causes(&self, pb: &Playbook, causes: &[String]) -> BTreeSet<String> {
         let mut checks: BTreeSet<&str> = BTreeSet::new();
         for id in causes {
-            let Some(c) = self.causes.causes.iter().find(|c| &c.id == id) else { continue };
+            let Some(c) = self.causes.causes.iter().find(|c| &c.id == id) else {
+                continue;
+            };
             checks.insert(c.anchor.as_str());
             checks.extend(c.explains.iter().map(|e| e.check.as_str()));
             checks.extend(c.contradicted_by.iter().map(|e| e.check.as_str()));
@@ -125,15 +238,31 @@ impl Library {
 
     /// The commands of one playbook that these specialists' checks read.
     pub fn commands_for_specialists(&self, pb: &Playbook, ids: &[String]) -> BTreeSet<String> {
-        let mine: Vec<String> = self.check_ids(pb).into_iter().filter(|c| self.specialists.owner(c).is_some_and(|s| ids.contains(&s.id))).collect();
+        let mine: Vec<String> = self
+            .check_ids(pb)
+            .into_iter()
+            .filter(|c| {
+                self.specialists
+                    .owner(c)
+                    .is_some_and(|s| ids.contains(&s.id))
+            })
+            .collect();
         self.commands_for_checks(pb, mine.iter().map(String::as_str))
     }
 
     /// The commands of one playbook that these checks read, with the
     /// device's clock and version, which time rules and the known-issue
     /// check read.
-    pub fn commands_for_checks<'c>(&self, pb: &Playbook, checks: impl IntoIterator<Item = &'c str>) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = ["clock", "version", "status", "system"].iter().filter(|id| pb.commands.iter().any(|c| c.id == **id)).map(|s| s.to_string()).collect();
+    pub fn commands_for_checks<'c>(
+        &self,
+        pb: &Playbook,
+        checks: impl IntoIterator<Item = &'c str>,
+    ) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = ["clock", "version", "status", "system"]
+            .iter()
+            .filter(|id| pb.commands.iter().any(|c| c.id == **id))
+            .map(|s| s.to_string())
+            .collect();
         for check in checks {
             if let Some(c) = pb.checks.iter().find(|c| c.id == check) {
                 out.insert(c.command.clone());
@@ -158,35 +287,54 @@ impl Library {
     pub fn load() -> Result<Library, String> {
         let mut playbooks = Vec::new();
         for (name, text) in PLAYBOOKS {
-            let pb: Playbook = serde_yaml_ng::from_str(text).map_err(|e| format!("{name}.yaml: {e}"))?;
+            let pb: Playbook =
+                serde_yaml_ng::from_str(text).map_err(|e| format!("{name}.yaml: {e}"))?;
             if pb.platform != *name {
                 return Err(format!("{name}.yaml says it is {}", pb.platform));
             }
             pb.validate()?;
             playbooks.push(pb);
         }
-        let analyses: analyses::Analyses = serde_yaml_ng::from_str(ANALYSES).map_err(|e| format!("analyses.yaml: {e}"))?;
-        let causes: correlate::Causes = serde_yaml_ng::from_str(CAUSES).map_err(|e| format!("causes.yaml: {e}"))?;
+        let analyses: analyses::Analyses =
+            serde_yaml_ng::from_str(ANALYSES).map_err(|e| format!("analyses.yaml: {e}"))?;
+        let causes: correlate::Causes =
+            serde_yaml_ng::from_str(CAUSES).map_err(|e| format!("causes.yaml: {e}"))?;
         let mut symptom_books = Vec::new();
         for (name, text) in SYMPTOMS {
-            let sp: symptoms::SymptomPlaybook = serde_yaml_ng::from_str(text).map_err(|e| format!("symptoms/{name}.yaml: {e}"))?;
+            let sp: symptoms::SymptomPlaybook =
+                serde_yaml_ng::from_str(text).map_err(|e| format!("symptoms/{name}.yaml: {e}"))?;
             if sp.id != *name {
                 return Err(format!("symptoms/{name}.yaml says it is {}", sp.id));
             }
             check_symptoms(&sp, &causes)?;
             symptom_books.push(sp);
         }
-        let vocabulary: symptoms::Vocabulary = serde_yaml_ng::from_str(VOCABULARY).map_err(|e| format!("vocabulary.yaml: {e}"))?;
+        let vocabulary: symptoms::Vocabulary =
+            serde_yaml_ng::from_str(VOCABULARY).map_err(|e| format!("vocabulary.yaml: {e}"))?;
         let symptom_matcher = symptoms::Matcher::new(&vocabulary, &symptom_books)?;
-        let advisories: advisories::Dataset = serde_yaml_ng::from_str(ADVISORIES).map_err(|e| format!("advisories.yaml: {e}"))?;
+        let advisories: advisories::Dataset =
+            serde_yaml_ng::from_str(ADVISORIES).map_err(|e| format!("advisories.yaml: {e}"))?;
         for a in &advisories.advisories {
-            if !a.url.starts_with("https://") || a.sources.is_empty() || a.affected.is_empty() || a.id.trim().is_empty() {
+            if !a.url.starts_with("https://")
+                || a.sources.is_empty()
+                || a.affected.is_empty()
+                || a.id.trim().is_empty()
+            {
                 return Err(format!("advisories.yaml: {} needs an id, an https link, its source records and at least one affected train", a.id));
             }
         }
-        let specialists: specialists::Specialists = serde_yaml_ng::from_str(SPECIALISTS).map_err(|e| format!("specialists.yaml: {e}"))?;
+        let specialists: specialists::Specialists =
+            serde_yaml_ng::from_str(SPECIALISTS).map_err(|e| format!("specialists.yaml: {e}"))?;
         specialists.validate()?;
-        let lib = Library { playbooks, analyses, causes, symptoms: symptom_books, symptom_matcher, advisories, specialists };
+        let lib = Library {
+            playbooks,
+            analyses,
+            causes,
+            symptoms: symptom_books,
+            symptom_matcher,
+            advisories,
+            specialists,
+        };
         lib.check_references()?;
         Ok(lib)
     }
@@ -195,7 +343,9 @@ impl Library {
     /// them, so this cannot fail in a build that passed its tests.
     pub fn embedded() -> &'static Library {
         static L: OnceLock<Library> = OnceLock::new();
-        L.get_or_init(|| Library::load().expect("the diagnose playbooks are checked by the crate's tests"))
+        L.get_or_init(|| {
+            Library::load().expect("the diagnose playbooks are checked by the crate's tests")
+        })
     }
 
     /// The symptom playbook a complaint is best described by; none when no
@@ -210,29 +360,51 @@ impl Library {
     }
 
     fn known_check(&self, id: &str) -> bool {
-        self.analyses.get(id).is_some() || self.playbooks.iter().any(|p| p.checks.iter().any(|c| c.id == id))
+        self.analyses.get(id).is_some()
+            || self
+                .playbooks
+                .iter()
+                .any(|p| p.checks.iter().any(|c| c.id == id))
     }
 
     fn check_references(&self) -> Result<(), String> {
         for a in &self.analyses.analyses {
             if let Some(fix) = &a.fix {
                 if !self.playbooks.iter().any(|p| p.fix(fix).is_some()) {
-                    return Err(format!("analyses.yaml: {} names fix {fix}, which no playbook has", a.id));
+                    return Err(format!(
+                        "analyses.yaml: {} names fix {fix}, which no playbook has",
+                        a.id
+                    ));
                 }
             }
         }
         for c in &self.causes.causes {
             if !self.known_check(&c.anchor) {
-                return Err(format!("causes.yaml: {} is anchored on {}, which no playbook or analysis defines", c.id, c.anchor));
+                return Err(format!(
+                    "causes.yaml: {} is anchored on {}, which no playbook or analysis defines",
+                    c.id, c.anchor
+                ));
             }
-            for e in c.explains.iter().map(|e| &e.check).chain(c.contradicted_by.iter().map(|x| &x.check)).chain(c.rules_out.iter().map(|r| &r.passed)) {
+            for e in c
+                .explains
+                .iter()
+                .map(|e| &e.check)
+                .chain(c.contradicted_by.iter().map(|x| &x.check))
+                .chain(c.rules_out.iter().map(|r| &r.passed))
+            {
                 if !self.known_check(e) {
-                    return Err(format!("causes.yaml: {} refers to {e}, which no playbook or analysis defines", c.id));
+                    return Err(format!(
+                        "causes.yaml: {} refers to {e}, which no playbook or analysis defines",
+                        c.id
+                    ));
                 }
             }
             if let Some(f) = c.fix.as_deref().filter(|f| *f != "none") {
                 if !self.playbooks.iter().any(|p| p.fix(f).is_some()) {
-                    return Err(format!("causes.yaml: {} names fix {f}, which no playbook has", c.id));
+                    return Err(format!(
+                        "causes.yaml: {} names fix {f}, which no playbook has",
+                        c.id
+                    ));
                 }
             }
         }
@@ -241,22 +413,34 @@ impl Library {
 
     /// `platform@version` for each playbook.
     pub fn versions(&self) -> Vec<String> {
-        self.playbooks.iter().map(|p| format!("{}@{}", p.platform, p.version)).collect()
+        self.playbooks
+            .iter()
+            .map(|p| format!("{}@{}", p.platform, p.version))
+            .collect()
     }
 }
 
 /// A symptom playbook means what it says: every cause it considers exists,
 /// every class it limits one to is a class, its words are lower case.
-fn check_symptoms(sp: &symptoms::SymptomPlaybook, causes: &correlate::Causes) -> Result<(), String> {
+fn check_symptoms(
+    sp: &symptoms::SymptomPlaybook,
+    causes: &correlate::Causes,
+) -> Result<(), String> {
     let name = &sp.id;
     for h in &sp.hypotheses {
         if !causes.causes.iter().any(|c| c.id == h.cause) {
-            return Err(format!("symptoms/{name}.yaml considers {}, which causes.yaml does not have", h.cause));
+            return Err(format!(
+                "symptoms/{name}.yaml considers {}, which causes.yaml does not have",
+                h.cause
+            ));
         }
-        investigate::valid_classes(&h.on).map_err(|e| format!("symptoms/{name}.yaml: {}: {e}", h.cause))?;
+        investigate::valid_classes(&h.on)
+            .map_err(|e| format!("symptoms/{name}.yaml: {}: {e}", h.cause))?;
     }
     if sp.words.iter().any(|w| w.chars().any(|c| c.is_uppercase())) {
-        return Err(format!("symptoms/{name}.yaml: its words are matched in lower case"));
+        return Err(format!(
+            "symptoms/{name}.yaml: its words are matched in lower case"
+        ));
     }
     Ok(())
 }
@@ -304,19 +488,50 @@ pub struct Run<'a> {
 
 /// The running configuration against the startup one and the last
 /// backup. Returns the findings and the drift checks that found nothing.
-fn drift(lib: &Library, pb: &Playbook, d: &playbook::DriftSpec, dev: &DeviceInput, redact: rules::Redact<'_>) -> (Vec<model::Finding>, Vec<String>) {
-    let ignore: Vec<regex::Regex> = d.ignore.iter().filter_map(|p| regex::Regex::new(p).ok()).collect();
-    let answer = |id: &str| dev.outputs.iter().find(|o| o.command_id == id).filter(|o| o.text.as_deref().is_some_and(|t| !parse::refused(t)));
-    let cite = |o: &model::Output| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, run: String::new() };
+fn drift(
+    lib: &Library,
+    pb: &Playbook,
+    d: &playbook::DriftSpec,
+    dev: &DeviceInput,
+    redact: rules::Redact<'_>,
+) -> (Vec<model::Finding>, Vec<String>) {
+    let ignore: Vec<regex::Regex> = d
+        .ignore
+        .iter()
+        .filter_map(|p| regex::Regex::new(p).ok())
+        .collect();
+    let answer = |id: &str| {
+        dev.outputs
+            .iter()
+            .find(|o| o.command_id == id)
+            .filter(|o| o.text.as_deref().is_some_and(|t| !parse::refused(t)))
+    };
+    let cite = |o: &model::Output| model::Cite {
+        device: dev.name.clone(),
+        table: String::new(),
+        command: o.command.clone(),
+        at_ms: o.at_ms,
+        run: String::new(),
+    };
     let mut found = Vec::new();
     let mut ran = Vec::new();
-    let Some(running) = answer(&d.running) else { return (found, ran) };
+    let Some(running) = answer(&d.running) else {
+        return (found, ran);
+    };
     let running_text = running.text.clone().unwrap_or_default();
     // Each line is redacted as the configuration line it is, before it is
     // marked: a redactor that knows `snmp-server community …` does not
     // know `+ snmp-server community …`.
-    let add = |id: &str, fields: BTreeMap<String, String>, diff: Vec<(char, String)>, cites: Vec<model::Cite>, found: &mut Vec<model::Finding>| {
-        let evidence = diff.iter().take(12).map(|(sign, l)| format!("{sign} {}", redact(l))).collect();
+    let add = |id: &str,
+               fields: BTreeMap<String, String>,
+               diff: Vec<(char, String)>,
+               cites: Vec<model::Cite>,
+               found: &mut Vec<model::Finding>| {
+        let evidence = diff
+            .iter()
+            .take(12)
+            .map(|(sign, l)| format!("{sign} {}", redact(l)))
+            .collect();
         if let Some(mut f) = analyses::make(&lib.analyses, id, &dev.name, fields, evidence) {
             if id == "drift.unsaved" {
                 f.fix = d.save_fix.clone();
@@ -326,11 +541,21 @@ fn drift(lib: &Library, pb: &Playbook, d: &playbook::DriftSpec, dev: &DeviceInpu
         }
     };
     if let Some(startup) = d.startup.as_deref().and_then(answer) {
-        let diff = analyses::config_diff(startup.text.as_deref().unwrap_or_default(), &running_text, &ignore);
+        let diff = analyses::config_diff(
+            startup.text.as_deref().unwrap_or_default(),
+            &running_text,
+            &ignore,
+        );
         if diff.is_empty() {
             ran.push("drift.unsaved".to_string());
         } else {
-            add("drift.unsaved", [("lines".to_string(), diff.len().to_string())].into(), diff, vec![cite(running), cite(startup)], &mut found);
+            add(
+                "drift.unsaved",
+                [("lines".to_string(), diff.len().to_string())].into(),
+                diff,
+                vec![cite(running), cite(startup)],
+                &mut found,
+            );
         }
     }
     if let Some(stored) = &dev.stored {
@@ -340,7 +565,17 @@ fn drift(lib: &Library, pb: &Playbook, d: &playbook::DriftSpec, dev: &DeviceInpu
         } else {
             // The backup is a file Corelens kept, not an answer: the
             // running configuration is what was asked.
-            add("drift.since_backup", [("lines".to_string(), diff.len().to_string()), ("backup".to_string(), stored.name.clone())].into(), diff, vec![cite(running)], &mut found);
+            add(
+                "drift.since_backup",
+                [
+                    ("lines".to_string(), diff.len().to_string()),
+                    ("backup".to_string(), stored.name.clone()),
+                ]
+                .into(),
+                diff,
+                vec![cite(running)],
+                &mut found,
+            );
         }
     }
     let _ = pb;
@@ -360,10 +595,19 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     let mut used: BTreeSet<String> = BTreeSet::new();
     for dev in run.devices {
         roles.insert(dev.name.clone(), dev.role.clone());
-        let mut res = DeviceResult { name: dev.name.clone(), address: dev.address.clone(), platform: dev.platform.clone(), ..Default::default() };
+        let mut res = DeviceResult {
+            name: dev.name.clone(),
+            address: dev.address.clone(),
+            platform: dev.platform.clone(),
+            ..Default::default()
+        };
         if let Some(why) = &dev.unreachable {
             res.error = Some((run.redact)(why));
-            not_checked.push(NotChecked { device: dev.name.clone(), check: "*".into(), why: (run.redact)(why) });
+            not_checked.push(NotChecked {
+                device: dev.name.clone(),
+                check: "*".into(),
+                why: (run.redact)(why),
+            });
             results.push(res);
             continue;
         }
@@ -371,17 +615,41 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         res.commands_run = dev.outputs.iter().filter(|o| o.text.is_some()).count();
         res.commands_failed = dev.outputs.iter().filter(|o| o.text.is_none()).count();
         let Some(pb) = lib.playbook(&dev.platform) else {
-            not_checked.push(NotChecked { device: dev.name.clone(), check: "*".into(), why: format!("Corelens has no diagnose playbook for its platform ({})", if dev.platform.is_empty() { "not identified" } else { &dev.platform }) });
+            not_checked.push(NotChecked {
+                device: dev.name.clone(),
+                check: "*".into(),
+                why: format!(
+                    "Corelens has no diagnose playbook for its platform ({})",
+                    if dev.platform.is_empty() {
+                        "not identified"
+                    } else {
+                        &dev.platform
+                    }
+                ),
+            });
             results.push(res);
             continue;
         };
         used.insert(format!("{}@{}", pb.platform, pb.version));
-        let eval = rules::evaluate(pb, dev, run.templates, run.depth, run.path.is_some(), run.targeted, run.redact);
+        let eval = rules::evaluate(
+            pb,
+            dev,
+            run.templates,
+            run.depth,
+            run.path.is_some(),
+            run.targeted,
+            run.redact,
+        );
         findings.extend(eval.findings);
         // Known issues: the version the device itself reports, against the
         // published vulnerabilities this build carries, and nothing else.
         if let Some((command, field)) = advisories::version_source(&dev.platform) {
-            let version = eval.rows.get(command).and_then(|r| r.first()).map(|r| parse::text(r, field)).and_then(|t| advisories::version_in(&t));
+            let version = eval
+                .rows
+                .get(command)
+                .and_then(|r| r.first())
+                .map(|r| parse::text(r, field))
+                .and_then(|t| advisories::version_in(&t));
             match version {
                 Some(v) => {
                     let hits = advisories::affecting(&lib.advisories, &dev.platform, &v);
@@ -422,13 +690,22 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             let (found, ran) = drift(lib, pb, d, dev, run.redact);
             findings.extend(found);
             for id in ran {
-                passed_on.entry(dev.name.clone()).or_default().insert(id.clone());
-                passed_by_check.entry(id).or_default().insert(dev.name.clone());
+                passed_on
+                    .entry(dev.name.clone())
+                    .or_default()
+                    .insert(id.clone());
+                passed_by_check
+                    .entry(id)
+                    .or_default()
+                    .insert(dev.name.clone());
             }
         }
         not_checked.extend(eval.not_checked);
         for p in eval.passed {
-            passed_by_check.entry(p.clone()).or_default().insert(dev.name.clone());
+            passed_by_check
+                .entry(p.clone())
+                .or_default()
+                .insert(dev.name.clone());
             passed_on.entry(dev.name.clone()).or_default().insert(p);
         }
         tables.insert(dev.name.clone(), eval.tables);
@@ -437,49 +714,122 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     }
     // Only the previous run's tables for devices also reached now are
     // compared: a device not reached this time has no "now".
-    let before: Option<BTreeMap<String, analyses::DeviceTables>> = run.previous.map(|p| p.tables.clone());
-    let input = analyses::Input { now: &tables, before: before.as_ref(), links: run.links, roles: &roles, sources: &sources, before_sources: run.previous.map(|p| (p.id.as_str(), &p.sources)) };
+    let before: Option<BTreeMap<String, analyses::DeviceTables>> =
+        run.previous.map(|p| p.tables.clone());
+    let input = analyses::Input {
+        now: &tables,
+        before: before.as_ref(),
+        links: run.links,
+        roles: &roles,
+        sources: &sources,
+        before_sources: run.previous.map(|p| (p.id.as_str(), &p.sources)),
+    };
     let (cross, ran) = analyses::run(&lib.analyses, &input);
     findings.extend(cross);
     for id in ran {
-        passed_by_check.entry(id).or_insert_with(|| tables.keys().cloned().collect());
+        passed_by_check
+            .entry(id)
+            .or_insert_with(|| tables.keys().cloned().collect());
     }
-    findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.device.cmp(&b.device)).then(a.check.cmp(&b.check)));
+    findings.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then(a.device.cmp(&b.device))
+            .then(a.check.cmp(&b.check))
+    });
     let symptom_book = run.symptom.as_deref().and_then(|s| lib.symptom_for(s));
     // A saved pattern for this kind of complaint favours its cause too.
-    let remembered: Vec<&model::PatternIn> = symptom_book.map(|b| run.patterns.iter().filter(|p| p.playbook == b.id).collect()).unwrap_or_default();
-    let favoured: BTreeSet<String> = symptom_book.map(|b| b.hypotheses.iter().map(|h| h.cause.clone()).collect::<BTreeSet<String>>()).unwrap_or_default().into_iter().chain(remembered.iter().map(|p| p.cause.clone())).collect();
-    let ranked = correlate::correlate(&lib.causes, &findings, &passed_on, run.symptom.as_deref(), &favoured);
+    let remembered: Vec<&model::PatternIn> = symptom_book
+        .map(|b| run.patterns.iter().filter(|p| p.playbook == b.id).collect())
+        .unwrap_or_default();
+    let favoured: BTreeSet<String> = symptom_book
+        .map(|b| {
+            b.hypotheses
+                .iter()
+                .map(|h| h.cause.clone())
+                .collect::<BTreeSet<String>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .chain(remembered.iter().map(|p| p.cause.clone()))
+        .collect();
+    let ranked = correlate::correlate(
+        &lib.causes,
+        &findings,
+        &passed_on,
+        run.symptom.as_deref(),
+        &favoured,
+    );
     // What a cause reads as the network's design is information, whatever
     // the check alone would have called it.
-    let by_design: BTreeSet<String> = ranked.iter().filter(|r| r.cause.severity == playbook::Severity::Info && r.anchor.severity > playbook::Severity::Info).flat_map(|r| r.cause.findings.iter().cloned()).collect();
+    let by_design: BTreeSet<String> = ranked
+        .iter()
+        .filter(|r| {
+            r.cause.severity == playbook::Severity::Info
+                && r.anchor.severity > playbook::Severity::Info
+        })
+        .flat_map(|r| r.cause.findings.iter().cloned())
+        .collect();
     for f in findings.iter_mut().filter(|f| by_design.contains(&f.id)) {
         f.severity = playbook::Severity::Info;
     }
-    let platform_of: BTreeMap<String, String> = run.devices.iter().map(|d| (d.name.clone(), d.platform.clone())).collect();
-    let plan = plan::build(&ranked, &|dev: &str| platform_of.get(dev).and_then(|p| lib.playbook(p)));
+    let platform_of: BTreeMap<String, String> = run
+        .devices
+        .iter()
+        .map(|d| (d.name.clone(), d.platform.clone()))
+        .collect();
+    let plan = plan::build(&ranked, &|dev: &str| {
+        platform_of.get(dev).and_then(|p| lib.playbook(p))
+    });
     let mut passed = Vec::new();
     for (check, devices) in passed_by_check {
         let (title, layer, says) = if let Some(a) = lib.analyses.get(&check) {
             (a.title.clone(), a.layer, a.passed.clone())
-        } else if let Some(c) = lib.playbooks.iter().flat_map(|p| &p.checks).find(|c| c.id == check) {
-            (c.title.clone(), c.layer, c.passed.clone().unwrap_or_else(|| "nothing found".into()))
+        } else if let Some(c) = lib
+            .playbooks
+            .iter()
+            .flat_map(|p| &p.checks)
+            .find(|c| c.id == check)
+        {
+            (
+                c.title.clone(),
+                c.layer,
+                c.passed.clone().unwrap_or_else(|| "nothing found".into()),
+            )
         } else {
             continue;
         };
-        passed.push(Passed { check, title, layer, devices: devices.into_iter().collect(), says });
+        passed.push(Passed {
+            check,
+            title,
+            layer,
+            devices: devices.into_iter().collect(),
+            says,
+        });
     }
     passed.sort_by(|a, b| a.layer.cmp(&b.layer).then(a.title.cmp(&b.title)));
     let path = run.path.as_ref().map(|p| {
-        let read = path::Read { tables: &tables, sources: &sources, findings: &findings, passed: &passed_on };
+        let read = path::Read {
+            tables: &tables,
+            sources: &sources,
+            findings: &findings,
+            passed: &passed_on,
+        };
         let mut r = path::walk(&p.chain, &read, p.vlan, &p.src, &p.dst);
-        r.legs.extend(p.others.iter().map(|c| path::leg(c, &read, p.vlan)));
+        r.legs
+            .extend(p.others.iter().map(|c| path::leg(c, &read, p.vlan)));
         r.probe.clone_from(&run.probe);
         r.note.clone_from(&run.path_note);
         r
     });
     let path = path.or_else(|| match &run.scope {
-        Scope::Path { src, dst } => Some(PathResult { src: src.clone(), dst: dst.clone(), probe: run.probe.clone(), note: run.path_note.clone(), ..Default::default() }),
+        Scope::Path { src, dst } => Some(PathResult {
+            src: src.clone(),
+            dst: dst.clone(),
+            probe: run.probe.clone(),
+            note: run.path_note.clone(),
+            ..Default::default()
+        }),
         _ => None,
     });
     let mut report = Report {
@@ -500,7 +850,10 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         diff: None,
         path,
         playbooks: used.into_iter().collect(),
-        tables: tables.into_iter().map(|(d, t)| (d, t.into_iter().collect())).collect(),
+        tables: tables
+            .into_iter()
+            .map(|(d, t)| (d, t.into_iter().collect()))
+            .collect(),
         sources,
         symptom_playbook: symptom_book.map(|b| format!("{}@{}", b.id, b.version)),
         hypotheses: Vec::new(),
@@ -515,7 +868,11 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     // out only where its check passed on every device reached that could
     // answer it.
     if symptom_book.is_some() {
-        let chain: Vec<String> = run.path.as_ref().map(|p| p.chain.iter().map(|(d, _, _)| d.clone()).collect()).unwrap_or_default();
+        let chain: Vec<String> = run
+            .path
+            .as_ref()
+            .map(|p| p.chain.iter().map(|(d, _, _)| d.clone()).collect())
+            .unwrap_or_default();
         let lost = BTreeSet::new();
         report.hypotheses = investigate::hypotheses(&investigate::Ctx {
             lib,
@@ -534,19 +891,51 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     report.seen_before = remembered
         .iter()
         .map(|p| {
-            let anchor = lib.causes.causes.iter().find(|c| c.id == p.cause).map(|c| c.anchor.as_str()).unwrap_or("");
-            let title = lib.analyses.get(anchor).map(|a| a.title.clone()).or_else(|| lib.playbooks.iter().flat_map(|pb| &pb.checks).find(|c| c.id == anchor).map(|c| c.title.clone())).unwrap_or_else(|| p.cause.replace('_', " "));
+            let anchor = lib
+                .causes
+                .causes
+                .iter()
+                .find(|c| c.id == p.cause)
+                .map(|c| c.anchor.as_str())
+                .unwrap_or("");
+            let title = lib
+                .analyses
+                .get(anchor)
+                .map(|a| a.title.clone())
+                .or_else(|| {
+                    lib.playbooks
+                        .iter()
+                        .flat_map(|pb| &pb.checks)
+                        .find(|c| c.id == anchor)
+                        .map(|c| c.title.clone())
+                })
+                .unwrap_or_else(|| p.cause.replace('_', " "));
             model::SeenBefore {
                 pattern: p.id,
                 saved_ms: p.saved_ms,
                 cause: p.cause.clone(),
                 title,
                 platform: p.platform.clone(),
-                found_now: report.causes.iter().any(|c| c.id.split('|').next() == Some(p.cause.as_str())),
+                found_now: report
+                    .causes
+                    .iter()
+                    .any(|c| c.id.split('|').next() == Some(p.cause.as_str())),
                 same_project: p.same_project,
-                symptom: if p.same_project { p.symptom.clone() } else { String::new() },
-                commands: if p.same_project { p.commands.clone() } else { Vec::new() },
-                run_id: if p.same_project { p.run_id.clone() } else { String::new() },
+                symptom: if p.same_project {
+                    p.symptom.clone()
+                } else {
+                    String::new()
+                },
+                commands: if p.same_project {
+                    p.commands.clone()
+                } else {
+                    Vec::new()
+                },
+                run_id: if p.same_project {
+                    p.run_id.clone()
+                } else {
+                    String::new()
+                },
             }
         })
         .collect();
@@ -557,19 +946,35 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
 
 /// What each specialist looked at and found in a report: the ones that
 /// checked anything or were called on, in the file's order.
-fn summarise_specialists(lib: &Library, report: &Report, focus: Option<&[String]>) -> Vec<model::SpecialistSummary> {
+fn summarise_specialists(
+    lib: &Library,
+    report: &Report,
+    focus: Option<&[String]>,
+) -> Vec<model::SpecialistSummary> {
     let owner = |check: &str| lib.specialists.owner(check).map(|s| s.id.clone());
-    let anchor_of = |cause: &str| lib.causes.causes.iter().find(|c| c.id == cause).map(|c| c.anchor.clone());
+    let anchor_of = |cause: &str| {
+        lib.causes
+            .causes
+            .iter()
+            .find(|c| c.id == cause)
+            .map(|c| c.anchor.clone())
+    };
     let called: BTreeSet<String> = match focus {
         Some(ids) => ids.iter().cloned().collect(),
-        None => report.hypotheses.iter().filter_map(|h| anchor_of(&h.cause)).filter_map(|a| owner(&a)).collect(),
+        None => report
+            .hypotheses
+            .iter()
+            .filter_map(|h| anchor_of(&h.cause))
+            .filter_map(|a| owner(&a))
+            .collect(),
     };
     lib.specialists
         .specialists
         .iter()
         .map(|s| {
             let mine = |check: &str| owner(check).as_deref() == Some(s.id.as_str());
-            let found: Vec<&model::Finding> = report.findings.iter().filter(|f| mine(&f.check)).collect();
+            let found: Vec<&model::Finding> =
+                report.findings.iter().filter(|f| mine(&f.check)).collect();
             model::SpecialistSummary {
                 id: s.id.clone(),
                 title: s.title.clone(),
@@ -578,7 +983,17 @@ fn summarise_specialists(lib: &Library, report: &Report, focus: Option<&[String]
                 findings: found.len(),
                 worst: found.iter().map(|f| f.severity).max(),
                 not_checked: report.not_checked.iter().filter(|n| mine(&n.check)).count(),
-                causes: report.causes.iter().filter(|c| c.id.split('|').next().and_then(anchor_of).is_some_and(|a| mine(&a))).map(|c| c.title.clone()).collect(),
+                causes: report
+                    .causes
+                    .iter()
+                    .filter(|c| {
+                        c.id.split('|')
+                            .next()
+                            .and_then(anchor_of)
+                            .is_some_and(|a| mine(&a))
+                    })
+                    .map(|c| c.title.clone())
+                    .collect(),
             }
         })
         .filter(|s| s.called || s.passed + s.findings + s.not_checked > 0)
@@ -594,14 +1009,24 @@ mod tests {
     #[test]
     fn every_analysis_names_tables_a_playbook_fills() {
         let lib = super::Library::load().unwrap();
-        let filled: std::collections::BTreeSet<&str> = lib.playbooks.iter().flat_map(|p| &p.commands).flat_map(|c| &c.tables).map(|t| t.name.as_str()).collect();
+        let filled: std::collections::BTreeSet<&str> = lib
+            .playbooks
+            .iter()
+            .flat_map(|p| &p.commands)
+            .flat_map(|c| &c.tables)
+            .map(|t| t.name.as_str())
+            .collect();
         for a in &lib.analyses.analyses {
             if a.id == "x.known_advisory" || a.id.starts_with("drift.") {
                 continue;
             }
             assert!(!a.needs.is_empty(), "{} names no tables", a.id);
             for t in &a.needs {
-                assert!(filled.contains(t.as_str()), "{}: no playbook fills {t}", a.id);
+                assert!(
+                    filled.contains(t.as_str()),
+                    "{}: no playbook fills {t}",
+                    a.id
+                );
             }
         }
     }
@@ -613,19 +1038,41 @@ mod tests {
         let lib = super::Library::load().unwrap();
         let ios = lib.playbook("cisco_ios").unwrap();
         let mtu = lib.commands_for_causes(ios, &["mtu_mismatch".to_string()]);
-        let all: std::collections::BTreeSet<&str> = ios.commands.iter().map(|c| c.id.as_str()).collect();
-        let counters: Vec<&str> = ios.commands.iter().filter(|c| c.tables.iter().any(|t| t.name == "counters")).map(|c| c.id.as_str()).collect();
-        assert!(!counters.is_empty() && counters.iter().all(|c| mtu.contains(*c)), "{mtu:?}");
+        let all: std::collections::BTreeSet<&str> =
+            ios.commands.iter().map(|c| c.id.as_str()).collect();
+        let counters: Vec<&str> = ios
+            .commands
+            .iter()
+            .filter(|c| c.tables.iter().any(|t| t.name == "counters"))
+            .map(|c| c.id.as_str())
+            .collect();
+        assert!(
+            !counters.is_empty() && counters.iter().all(|c| mtu.contains(*c)),
+            "{mtu:?}"
+        );
         assert!(mtu.len() < all.len(), "{} of {}", mtu.len(), all.len());
         let base = lib.commands_for_causes(ios, &[]);
-        assert_eq!(lib.commands_for_causes(ios, &["no_such_cause".to_string()]), base, "an unknown cause adds nothing");
+        assert_eq!(
+            lib.commands_for_causes(ios, &["no_such_cause".to_string()]),
+            base,
+            "an unknown cause adds nothing"
+        );
         assert!(base.contains("version") && base.len() <= 4, "{base:?}");
     }
 
     #[test]
     fn every_symptom_playbook_file_is_shipped() {
-        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/diagnose/symptoms"));
-        let mut on_disk: Vec<String> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".yaml")).map(|n| n.trim_end_matches(".yaml").to_string()).collect();
+        let dir = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/diagnose/symptoms"
+        ));
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".yaml"))
+            .map(|n| n.trim_end_matches(".yaml").to_string())
+            .collect();
         on_disk.sort();
         let shipped: Vec<String> = super::SYMPTOMS.iter().map(|(n, _)| n.to_string()).collect();
         assert_eq!(on_disk, shipped);
@@ -643,14 +1090,26 @@ mod tests {
     #[test]
     fn an_unknown_device_class_is_refused() {
         let lib = super::Library::load().unwrap();
-        let ios = super::PLAYBOOKS.iter().find(|(n, _)| *n == "cisco_ios").unwrap().1;
+        let ios = super::PLAYBOOKS
+            .iter()
+            .find(|(n, _)| *n == "cisco_ios")
+            .unwrap()
+            .1;
         let wrong = ios.replace("on: [wireless_controller]", "on: [access_point]");
         assert_ne!(wrong, ios, "the IOS playbook limits a command to a class");
         let pb: crate::playbook::Playbook = serde_yaml_ng::from_str(&wrong).unwrap();
         let err = pb.validate().unwrap_err();
         assert!(err.contains("access_point is not a device class"), "{err}");
-        let mut book = lib.symptoms.iter().find(|b| b.id == "wifi-cannot-connect").unwrap().clone();
-        assert!(book.hypotheses.iter().any(|h| h.on == ["wireless_controller"]));
+        let mut book = lib
+            .symptoms
+            .iter()
+            .find(|b| b.id == "wifi-cannot-connect")
+            .unwrap()
+            .clone();
+        assert!(book
+            .hypotheses
+            .iter()
+            .any(|h| h.on == ["wireless_controller"]));
         assert!(super::check_symptoms(&book, &lib.causes).is_ok());
         book.hypotheses[0].on = vec!["controller".into()];
         let err = super::check_symptoms(&book, &lib.causes).unwrap_err();

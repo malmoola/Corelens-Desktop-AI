@@ -94,11 +94,22 @@ impl server::Handler for FakeDevice {
         }
 
         if self.style == AuthStyle::AsksAgain {
-            let given = response.map(|r| r.map(|b| String::from_utf8_lossy(&b).to_string()).collect::<Vec<_>>()).unwrap_or_default();
+            let given = response
+                .map(|r| {
+                    r.map(|b| String::from_utf8_lossy(&b).to_string())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             if given.iter().any(|a| !a.is_empty()) {
-                self.seen.passwords_given_again.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.seen
+                    .passwords_given_again
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
-            return Ok(Auth::Partial { name: "Password".into(), instructions: "".into(), prompts: vec![("Password: ".into(), false)].into() });
+            return Ok(Auth::Partial {
+                name: "Password".into(),
+                instructions: "".into(),
+                prompts: vec![("Password: ".into(), false)].into(),
+            });
         }
 
         let mut step = self.step.lock().unwrap();
@@ -168,7 +179,11 @@ impl server::Handler for FakeDevice {
         // A firewall that shows a notice after the login and holds the
         // session until it is accepted, by its name.
         if self.hostname.starts_with("FGT-BANNER") {
-            session.data(channel, b"\r\nThis is a private system. Use is recorded.\r\n(Press 'a' to accept):".to_vec())?;
+            session.data(
+                channel,
+                b"\r\nThis is a private system. Use is recorded.\r\n(Press 'a' to accept):"
+                    .to_vec(),
+            )?;
             return Ok(());
         }
         // A device draws its prompt as soon as the shell is up. That is the
@@ -190,7 +205,9 @@ impl server::Handler for FakeDevice {
             let prompt = format!("{} # ", self.hostname);
             let mut accepted = self.step.lock().unwrap();
             if command == "a" {
-                self.seen.accepts_sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.seen
+                    .accepts_sent
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             let reply = match command {
                 // The notice accepted: a new line, and then the prompt.
@@ -200,7 +217,9 @@ impl server::Handler for FakeDevice {
                 }
                 // At the prompt, `a` is a command, and not one it knows.
                 "a" => format!("a\r\nUnknown action 0\r\n{prompt}"),
-                "get system status" => format!("{command}\r\nVersion: FortiGate-60F v7.4.1\r\n{prompt}"),
+                "get system status" => {
+                    format!("{command}\r\nVersion: FortiGate-60F v7.4.1\r\n{prompt}")
+                }
                 other => format!("{other}\r\n{prompt}"),
             };
             session.data(channel, reply.into_bytes())?;
@@ -211,13 +230,17 @@ impl server::Handler for FakeDevice {
         // this is the case that broke extract_output before it was fixed.
         let body = match command {
             "terminal length 0" => String::new(),
-            "show version" => "Cisco IOS Software, Version 15.2(4)E7\r\nuptime is 3 weeks\r\n".into(),
+            "show version" => {
+                "Cisco IOS Software, Version 15.2(4)E7\r\nuptime is 3 weeks\r\n".into()
+            }
             "show running-config" => {
                 let mut c = String::from("Building configuration...\r\n\r\n");
                 c.push_str("Current configuration : 1234 bytes\r\n!\r\nversion 15.2\r\n!\r\n");
                 c.push_str(&format!("hostname {}\r\n!\r\n", self.hostname));
                 for i in 1..=4 {
-                    c.push_str(&format!("interface GigabitEthernet0/{i}\r\n switchport mode access\r\n!\r\n"));
+                    c.push_str(&format!(
+                        "interface GigabitEthernet0/{i}\r\n switchport mode access\r\n!\r\n"
+                    ));
                 }
                 // A banner containing a bare '#', which is the thing that used
                 // to truncate a capture by looking like a prompt.
@@ -230,7 +253,8 @@ impl server::Handler for FakeDevice {
             // end of any of them.
             "show log" => {
                 session.data(channel, format!("{command}\r\n").into_bytes())?;
-                let line = "%SYS-5-CONFIG_I: Configured from console by admin on vty0 (192.0.2.10)\r\n";
+                let line =
+                    "%SYS-5-CONFIG_I: Configured from console by admin on vty0 (192.0.2.10)\r\n";
                 let chunk = line.repeat(64).into_bytes();
                 for _ in 0..64 {
                     session.data(channel, chunk.clone())?;
@@ -242,7 +266,10 @@ impl server::Handler for FakeDevice {
             "traceroute 198.51.100.9" => {
                 session.data(channel, format!("{command}\r\nType escape sequence to abort.\r\nTracing the route to 198.51.100.9\r\n").into_bytes())?;
                 session.data(channel, b"  1 192.0.2.1 1 msec 0 msec 1 msec\r\n".to_vec())?;
-                session.data(channel, b"  2 203.0.113.1 12 msec 10 msec 11 msec\r\n".to_vec())?;
+                session.data(
+                    channel,
+                    b"  2 203.0.113.1 12 msec 10 msec 11 msec\r\n".to_vec(),
+                )?;
                 session.data(channel, b"  3  *  *  * \r\n".to_vec())?;
                 return Ok(());
             }
@@ -252,7 +279,11 @@ impl server::Handler for FakeDevice {
             // rest, and the real prompt, follow a moment later, as the next
             // packet does.
             "show full-configuration" | "show configuration" => {
-                let ending = if command == "show full-configuration" { "-->" } else { "Building-2#" };
+                let ending = if command == "show full-configuration" {
+                    "-->"
+                } else {
+                    "Building-2#"
+                };
                 let first = format!("{command}\r\nconfig system replacemsg\r\n    set buffer \"<html>\r\n<!-- shown when a page is blocked\r\n{ending}\r\n");
                 session.data(channel, first.into_bytes())?;
                 let handle = session.handle();
@@ -270,7 +301,10 @@ impl server::Handler for FakeDevice {
                 session.data(channel, format!("{command}\r\n").into_bytes())?;
                 self.busy.send_replace(true);
                 let handle = session.handle();
-                let rest = format!("the slow answer, line 1\r\nthe slow answer, line 2\r\n{}#", self.hostname);
+                let rest = format!(
+                    "the slow answer, line 1\r\nthe slow answer, line 2\r\n{}#",
+                    self.hostname
+                );
                 let (seen, busy) = (Arc::clone(&self.seen), Arc::clone(&self.busy));
                 tokio::spawn(async move {
                     seen.finish_slow.notified().await;
@@ -298,9 +332,14 @@ impl server::Handler for FakeDevice {
             // A session the device ends part-way through an answer: the
             // first lines, then the channel closed and no prompt.
             "show startup-config" => {
-                let mut c = format!("{command}\r\n!\r\nversion 15.2\r\n!\r\nhostname {}\r\n!\r\n", self.hostname);
+                let mut c = format!(
+                    "{command}\r\n!\r\nversion 15.2\r\n!\r\nhostname {}\r\n!\r\n",
+                    self.hostname
+                );
                 for i in 1..=3 {
-                    c.push_str(&format!("interface GigabitEthernet0/{i}\r\n switchport mode access\r\n!\r\n"));
+                    c.push_str(&format!(
+                        "interface GigabitEthernet0/{i}\r\n switchport mode access\r\n!\r\n"
+                    ));
                 }
                 session.data(channel, c.into_bytes())?;
                 let handle = session.handle();
@@ -406,11 +445,21 @@ async fn connects_authenticates_and_runs_a_command() {
     let addr = start_device(AuthStyle::PasswordOnly, "CORE-SW-01").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
 
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None)
-        .await
-        .expect("should connect and log in");
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .expect("should connect and log in");
 
-    assert_eq!(device.hostname(), "CORE-SW-01", "the prompt names the device");
+    assert_eq!(
+        device.hostname(),
+        "CORE-SW-01",
+        "the prompt names the device"
+    );
 
     let out = device.run("show version").await.unwrap();
     assert!(out.contains("Cisco IOS Software"), "got: {out:?}");
@@ -441,16 +490,25 @@ async fn a_command_that_streams_without_a_prompt_is_abandoned_at_the_ceiling() {
         .expect("connect");
     let started = std::time::Instant::now();
     let error = match device.run("show log").await {
-        Ok(out) => panic!("it never prompts, so this cannot succeed; got {} bytes", out.len()),
+        Ok(out) => panic!(
+            "it never prompts, so this cannot succeed; got {} bytes",
+            out.len()
+        ),
         Err(e) => e,
     };
     assert!(
         matches!(error, SshError::OutputTooLarge { limit: 65_536, .. }),
         "the ceiling, not the timeout: {error:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(10), "it did not wait for the timeout");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "it did not wait for the timeout"
+    );
     let said = error.to_string();
-    assert!(said.contains("show log") && said.contains("abandoned"), "{said}");
+    assert!(
+        said.contains("show log") && said.contains("abandoned"),
+        "{said}"
+    );
     assert!(!said.contains("CONFIG_I"), "no output in the error");
 }
 
@@ -497,15 +555,27 @@ async fn a_configuration_survives_a_banner_containing_a_hash() {
     // truncates the capture and nobody notices until a restore.
     let addr = start_device(AuthStyle::PasswordOnly, "CORE-SW-01").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None)
-        .await
-        .unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .unwrap();
 
     let config = device.run("show running-config").await.unwrap();
 
     assert!(config.contains("hostname CORE-SW-01"));
-    assert!(config.contains("interface GigabitEthernet0/4"), "capture stopped early: {config:?}");
-    assert!(config.trim().ends_with("end"), "capture did not reach the end: {config:?}");
+    assert!(
+        config.contains("interface GigabitEthernet0/4"),
+        "capture stopped early: {config:?}"
+    );
+    assert!(
+        config.trim().ends_with("end"),
+        "capture did not reach the end: {config:?}"
+    );
     assert!(corelens_discover::cli::looks_like_config(&config).is_ok());
 
     device.close().await;
@@ -518,18 +588,33 @@ async fn a_configuration_is_read_past_a_line_that_only_looks_like_a_prompt() {
     // answer: the rest is on its way.
     let addr = start_device(AuthStyle::PasswordOnly, "EDGE-FW-01").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None)
-        .await
-        .unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .unwrap();
 
     for command in ["show full-configuration", "show configuration"] {
         let config = device.run(command).await.unwrap();
-        assert!(config.contains("config system interface"), "`{command}` stopped early: {config:?}");
-        assert!(config.trim().ends_with("end"), "`{command}` did not reach the end: {config:?}");
+        assert!(
+            config.contains("config system interface"),
+            "`{command}` stopped early: {config:?}"
+        );
+        assert!(
+            config.trim().ends_with("end"),
+            "`{command}` did not reach the end: {config:?}"
+        );
         // The next command starts clean: nothing of this one is left to
         // arrive in front of its answer.
         let version = device.run("show version").await.unwrap();
-        assert!(version.starts_with("Cisco IOS Software"), "after `{command}`: {version:?}");
+        assert!(
+            version.starts_with("Cisco IOS Software"),
+            "after `{command}`: {version:?}"
+        );
     }
 
     device.close().await;
@@ -541,16 +626,27 @@ async fn a_session_that_closes_part_way_through_an_answer_is_not_an_answer() {
     // must never come back as one to be filed.
     let addr = start_device(AuthStyle::PasswordOnly, "CORE-SW-01").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None)
-        .await
-        .unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .unwrap();
 
     let result = device.run("show startup-config").await;
-    assert!(result.is_err(), "a part of an answer came back as the whole: {result:?}");
+    assert!(
+        result.is_err(),
+        "a part of an answer came back as the whole: {result:?}"
+    );
     let said = result.unwrap_err().to_string();
     assert!(said.contains("show startup-config"), "{said}");
     // What did arrive is still there to be looked at.
-    assert!(device.take_partial("show startup-config").contains("interface GigabitEthernet0/3"));
+    assert!(device
+        .take_partial("show startup-config")
+        .contains("interface GigabitEthernet0/3"));
 
     device.close().await;
 }
@@ -560,7 +656,15 @@ async fn wrong_credentials_are_reported_as_such() {
     let addr = start_device(AuthStyle::AlwaysReject, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
 
-    let err = match Device::connect("127.0.0.1", &creds("wrong"), options(port_of(&addr)), store, None).await {
+    let err = match Device::connect(
+        "127.0.0.1",
+        &creds("wrong"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    {
         Err(e) => e,
         Ok(_) => panic!("bad credentials must not connect"),
     };
@@ -571,7 +675,10 @@ async fn wrong_credentials_are_reported_as_such() {
         matches!(err, SshError::AuthFailed { .. }) || msg.contains("rejected"),
         "unhelpful error: {msg}"
     );
-    assert!(!msg.contains("wrong"), "the attempted password leaked into the error: {msg}");
+    assert!(
+        !msg.contains("wrong"),
+        "the attempted password leaked into the error: {msg}"
+    );
 }
 
 /// A letter outside ASCII is several bytes, and a packet can end between
@@ -582,7 +689,15 @@ async fn wrong_credentials_are_reported_as_such() {
 async fn a_character_cut_across_two_packets_is_read_whole() {
     let addr = start_device(AuthStyle::PasswordOnly, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .unwrap();
     let out = device.run("show interfaces description").await.unwrap();
     assert!(out.contains("Büro 3.OG"), "{out:?}");
     assert!(!out.contains('\u{fffd}'), "{out:?}");
@@ -597,15 +712,32 @@ async fn a_character_cut_across_two_packets_is_read_whole() {
 async fn the_answer_to_a_command_given_up_on_is_not_the_next_commands() {
     let (addr, seen) = start_device_seen(AuthStyle::PasswordOnly, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .unwrap();
     // The device does not answer until it is told to, so this is given up on
     // at its second whatever the machine's speed.
     let slow = device.run_within("show slow", Duration::from_secs(1)).await;
-    assert!(matches!(slow, Err(SshError::CommandTimeout { .. })), "{slow:?}");
+    assert!(
+        matches!(slow, Err(SshError::CommandTimeout { .. })),
+        "{slow:?}"
+    );
     // The device finishes the slow answer while the next command is on its way.
     seen.finish_slow.notify_one();
-    let next = device.run("show version").await.expect("the session is in step again once the old answer has ended");
-    assert!(next.starts_with("Cisco IOS Software"), "the answer is the command's own: {next:?}");
+    let next = device
+        .run("show version")
+        .await
+        .expect("the session is in step again once the old answer has ended");
+    assert!(
+        next.starts_with("Cisco IOS Software"),
+        "the answer is the command's own: {next:?}"
+    );
     assert!(!next.contains("slow answer"), "{next:?}");
     let after = device.run("show version").await.unwrap();
     assert!(after.starts_with("Cisco IOS Software"), "{after:?}");
@@ -620,13 +752,30 @@ async fn a_command_is_not_sent_while_an_earlier_one_is_still_unanswered() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let mut wait_a_second = options(port_of(&addr));
     wait_a_second.command_timeout = Duration::from_secs(1);
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), wait_a_second, store, None).await.unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        wait_a_second,
+        store,
+        None,
+    )
+    .await
+    .unwrap();
     // Three hops and then silence, with no prompt after them.
     let first = device.run("traceroute 198.51.100.9").await;
-    assert!(matches!(first, Err(SshError::CommandTimeout { .. })), "{first:?}");
+    assert!(
+        matches!(first, Err(SshError::CommandTimeout { .. })),
+        "{first:?}"
+    );
     let next = device.run("show version").await;
-    assert!(matches!(next, Err(SshError::StillAnswering { .. })), "{next:?}");
-    assert!(next.unwrap_err().to_string().contains("`show version` was not sent"));
+    assert!(
+        matches!(next, Err(SshError::StillAnswering { .. })),
+        "{next:?}"
+    );
+    assert!(next
+        .unwrap_err()
+        .to_string()
+        .contains("`show version` was not sent"));
     device.close().await;
 }
 
@@ -638,10 +787,25 @@ async fn a_command_is_not_sent_while_an_earlier_one_is_still_unanswered() {
 async fn a_notice_to_accept_is_accepted_once() {
     let (addr, seen) = start_device_seen(AuthStyle::PasswordOnly, "FGT-BANNER").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .unwrap();
     let out = device.run("get system status").await.unwrap();
-    assert_eq!(seen.accepts_sent.load(std::sync::atomic::Ordering::SeqCst), 1, "`a` is sent for the notice and not again");
-    assert!(out.contains("FortiGate-60F") && !out.contains("Unknown action"), "the command has its own answer: {out:?}");
+    assert_eq!(
+        seen.accepts_sent.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "`a` is sent for the notice and not again"
+    );
+    assert!(
+        out.contains("FortiGate-60F") && !out.contains("Unknown action"),
+        "the command has its own answer: {out:?}"
+    );
     device.close().await;
 }
 
@@ -652,12 +816,25 @@ async fn a_notice_to_accept_is_accepted_once() {
 async fn a_password_asked_for_again_is_not_given_again() {
     let (addr, seen) = start_device_seen(AuthStyle::AsksAgain, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let err = match Device::connect("127.0.0.1", &creds("stale-not-a-password"), options(port_of(&addr)), store, None).await {
+    let err = match Device::connect(
+        "127.0.0.1",
+        &creds("stale-not-a-password"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    {
         Err(e) => e,
         Ok(_) => panic!("a refused password must not connect"),
     };
     assert!(matches!(err, SshError::AuthFailed { .. }), "{err}");
-    assert_eq!(seen.passwords_given_again.load(std::sync::atomic::Ordering::SeqCst), 1, "the password is given to the first ask and to no other");
+    assert_eq!(
+        seen.passwords_given_again
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the password is given to the first ask and to no other"
+    );
 }
 
 #[tokio::test]
@@ -665,13 +842,23 @@ async fn a_host_key_is_remembered_and_a_change_is_refused() {
     let addr = start_device(AuthStyle::PasswordOnly, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
 
-    Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), Arc::clone(&store), None)
-        .await
-        .unwrap()
-        .close()
-        .await;
+    Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        Arc::clone(&store),
+        None,
+    )
+    .await
+    .unwrap()
+    .close()
+    .await;
 
-    assert_eq!(store.lock().unwrap().len(), 1, "first contact should record the key");
+    assert_eq!(
+        store.lock().unwrap().len(),
+        1,
+        "first contact should record the key"
+    );
 
     // A second device on a new port has a different key. Pretend it is the
     // same host by rewriting the stored fingerprint to something else, which
@@ -683,14 +870,25 @@ async fn a_host_key_is_remembered_and_a_change_is_refused() {
         .unwrap()
         .remember("127.0.0.1", port2, "SHA256:definitely-not-the-real-key");
 
-    let err = match Device::connect("127.0.0.1", &creds("correct-horse"), options(port2), Arc::clone(&store), None).await {
+    let err = match Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port2),
+        Arc::clone(&store),
+        None,
+    )
+    .await
+    {
         Err(e) => e,
         Ok(_) => panic!("a changed host key must refuse to connect"),
     };
 
     assert!(matches!(err, SshError::HostKeyChanged(_)), "got: {err}");
     let msg = err.to_string();
-    assert!(msg.contains("clear"), "the message must point at the way out: {msg}");
+    assert!(
+        msg.contains("clear"),
+        "the message must point at the way out: {msg}"
+    );
 }
 
 #[tokio::test]
@@ -776,7 +974,10 @@ impl server::Handler for PaintingDevice {
         if password == "correct-horse" {
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
         }
     }
 
@@ -972,16 +1173,26 @@ async fn a_device_that_never_prompts_leaves_what_it_sent() {
     options.command_timeout = Duration::from_secs(2);
     options.login_transcript = Some(Arc::clone(&kept));
 
-    let error = match Device::connect("127.0.0.1", &creds("correct-horse"), options, store, None).await {
-        Ok(_) => panic!("it never draws a prompt, so connecting must not succeed"),
-        Err(e) => e,
-    };
-    assert!(matches!(error, SshError::CommandTimeout { .. }), "got: {error:?}");
+    let error =
+        match Device::connect("127.0.0.1", &creds("correct-horse"), options, store, None).await {
+            Ok(_) => panic!("it never draws a prompt, so connecting must not succeed"),
+            Err(e) => e,
+        };
+    assert!(
+        matches!(error, SshError::CommandTimeout { .. }),
+        "got: {error:?}"
+    );
 
     let said = kept.lock().unwrap().clone();
     let readable = corelens_discover::cli::escape_for_reading(&said);
-    assert!(readable.contains("RESTRICTED RIGHTS LEGEND"), "got: {readable}");
-    assert!(readable.contains("Press any key to continue"), "got: {readable}");
+    assert!(
+        readable.contains("RESTRICTED RIGHTS LEGEND"),
+        "got: {readable}"
+    );
+    assert!(
+        readable.contains("Press any key to continue"),
+        "got: {readable}"
+    );
     // And it is safe to paste: no raw escape survived the rendering.
     assert!(!readable.contains('\x1b'), "a raw escape got through");
 }
@@ -1021,15 +1232,33 @@ async fn a_real_session_writes_a_useful_log_and_leaks_no_password() {
     let log = std::fs::read_to_string(&path).expect("the log is there");
 
     // It says what happened, in order.
-    assert!(log.contains("connecting as admin"), "the login is recorded:\n{log}");
-    assert!(log.contains("authenticated"), "the outcome is recorded:\n{log}");
-    assert!(log.contains("CORE-SW-02#"), "the prompt is recorded:\n{log}");
-    assert!(log.contains("ran `show version`"), "the command is named:\n{log}");
-    assert!(log.contains("ran `show running-config`"), "and so is this one:\n{log}");
+    assert!(
+        log.contains("connecting as admin"),
+        "the login is recorded:\n{log}"
+    );
+    assert!(
+        log.contains("authenticated"),
+        "the outcome is recorded:\n{log}"
+    );
+    assert!(
+        log.contains("CORE-SW-02#"),
+        "the prompt is recorded:\n{log}"
+    );
+    assert!(
+        log.contains("ran `show version`"),
+        "the command is named:\n{log}"
+    );
+    assert!(
+        log.contains("ran `show running-config`"),
+        "and so is this one:\n{log}"
+    );
     assert!(log.contains(" bytes, "), "the output is counted:\n{log}");
 
     // And it says nothing it should not.
-    assert!(!log.contains("correct-horse"), "the password reached the log:\n{log}");
+    assert!(
+        !log.contains("correct-horse"),
+        "the password reached the log:\n{log}"
+    );
     assert!(
         !log.contains("switchport mode access"),
         "the running-config reached the log:\n{log}",
@@ -1048,11 +1277,19 @@ async fn output_is_watched_as_it_arrives_and_kept_when_the_command_times_out() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let mut options = options(port_of(&addr));
     options.command_timeout = Duration::from_secs(2);
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options, store, None).await.expect("connect");
+    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options, store, None)
+        .await
+        .expect("connect");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     device.watch(Some(tx));
-    let err = device.run("traceroute 198.51.100.9").await.expect_err("the trace never finishes");
-    assert!(matches!(err, corelens_discover::ssh::SshError::CommandTimeout { .. }), "{err}");
+    let err = device
+        .run("traceroute 198.51.100.9")
+        .await
+        .expect_err("the trace never finishes");
+    assert!(
+        matches!(err, corelens_discover::ssh::SshError::CommandTimeout { .. }),
+        "{err}"
+    );
     let mut seen = String::new();
     while let Ok(chunk) = rx.try_recv() {
         seen.push_str(&chunk);
@@ -1062,7 +1299,10 @@ async fn output_is_watched_as_it_arrives_and_kept_when_the_command_times_out() {
     let hops = corelens_discover::trace::parse_traceroute(&partial);
     assert_eq!(hops.len(), 3, "{partial:?}");
     assert_eq!(hops[1].address.as_deref(), Some("203.0.113.1"));
-    assert!(!partial.contains("traceroute 198.51.100.9"), "the echo is removed: {partial:?}");
+    assert!(
+        !partial.contains("traceroute 198.51.100.9"),
+        "the echo is removed: {partial:?}"
+    );
 }
 
 /// A device that refuses one saved login is tried with the next, and the
@@ -1071,12 +1311,21 @@ async fn output_is_watched_as_it_arrives_and_kept_when_the_command_times_out() {
 async fn the_next_saved_login_is_tried_when_one_is_refused() {
     let addr = start_device(AuthStyle::PasswordOnly, "ACCESS-SW-07").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let logins = [creds("not-this-one"), creds("nor-this-one"), creds("correct-horse")];
+    let logins = [
+        creds("not-this-one"),
+        creds("nor-this-one"),
+        creds("correct-horse"),
+    ];
 
-    let (device, taken) =
-        corelens_discover::ssh::connect_first_accepted("127.0.0.1", &logins, options(port_of(&addr)), store, None)
-            .await
-            .expect("the third login is accepted");
+    let (device, taken) = corelens_discover::ssh::connect_first_accepted(
+        "127.0.0.1",
+        &logins,
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .expect("the third login is accepted");
 
     assert_eq!(taken, 2);
     assert_eq!(device.hostname(), "ACCESS-SW-07");
@@ -1090,7 +1339,15 @@ async fn every_login_refused_is_reported_as_refused() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let logins = [creds("one-fake"), creds("two-fake")];
 
-    let err = match corelens_discover::ssh::connect_first_accepted("127.0.0.1", &logins, options(port_of(&addr)), store, None).await {
+    let err = match corelens_discover::ssh::connect_first_accepted(
+        "127.0.0.1",
+        &logins,
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    {
         Err(e) => e,
         Ok(_) => panic!("no login should be accepted"),
     };
@@ -1111,11 +1368,22 @@ async fn an_unreachable_device_is_not_retried_per_login() {
     let logins = [creds("one-fake"), creds("two-fake"), creds("three-fake")];
     let (tx, mut rx) = mpsc::channel(32);
 
-    let err = match corelens_discover::ssh::connect_first_accepted("127.0.0.1", &logins, options(port), store, Some(tx)).await {
+    let err = match corelens_discover::ssh::connect_first_accepted(
+        "127.0.0.1",
+        &logins,
+        options(port),
+        store,
+        Some(tx),
+    )
+    .await
+    {
         Err(e) => e,
         Ok(_) => panic!("nothing listens there"),
     };
-    assert!(!matches!(err, SshError::AuthFailed { .. }), "a network fault, not a refusal: {err}");
+    assert!(
+        !matches!(err, SshError::AuthFailed { .. }),
+        "a network fault, not a refusal: {err}"
+    );
     let mut connecting = 0;
     while let Ok(p) = rx.try_recv() {
         if matches!(p, SshProgress::Connecting { .. }) {
@@ -1132,16 +1400,31 @@ async fn an_unreachable_device_is_not_retried_per_login() {
 async fn a_device_is_asked_what_it_is_and_nothing_else() {
     let addr = start_device(AuthStyle::PasswordOnly, "CORE-SW-01").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None)
-        .await
-        .expect("should connect and log in");
+    let mut device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .expect("should connect and log in");
 
     let info = corelens_discover::deviceinfo::read(&mut device, "127.0.0.1").await;
     device.close().await;
 
     assert_eq!(info.hostname, "CORE-SW-01");
-    assert!(info.software.as_deref().unwrap_or("").contains("Cisco IOS Software"), "{info:?}");
-    assert_eq!(info.commands.first().map(String::as_str), Some("show version"));
+    assert!(
+        info.software
+            .as_deref()
+            .unwrap_or("")
+            .contains("Cisco IOS Software"),
+        "{info:?}"
+    );
+    assert_eq!(
+        info.commands.first().map(String::as_str),
+        Some("show version")
+    );
     for c in &info.commands {
         let l = c.to_ascii_lowercase();
         for word in ["cdp", "lldp", "neighbor", "arp", "mac address", "route"] {

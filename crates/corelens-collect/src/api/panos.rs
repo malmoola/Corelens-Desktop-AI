@@ -48,7 +48,9 @@ pub fn cmd_xml(command: &str) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub async fn keygen(client: &ApiClient, user: &str, password: &str) -> Result<String, ApiError> {
@@ -56,9 +58,14 @@ pub async fn keygen(client: &ApiClient, user: &str, password: &str) -> Result<St
         .client
         .post(client.url("/api/"))
         .form(&[("type", "keygen"), ("user", user), ("password", password)])
-        .send().await.map_err(|e| super::transport(e, &client.pin))?;
+        .send()
+        .await
+        .map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ApiError::Body(e.without_url().to_string()))?;
     if status >= 400 {
         return Err(ApiError::Auth(format!("HTTP {status}")));
     }
@@ -79,7 +86,11 @@ pub fn api_commands(catalog: &corelens_catalog::Catalog) -> Vec<&corelens_catalo
         .commands
         .iter()
         .filter(|c| !c.cmd.contains('{') && c.cmd.split_whitespace().next() == Some("show"))
-        .filter(|c| c.parser.strip_prefix("reader:").is_some_and(crate::readers::panos::reads_api_xml))
+        .filter(|c| {
+            c.parser
+                .strip_prefix("reader:")
+                .is_some_and(crate::readers::panos::reads_api_xml)
+        })
         .collect()
 }
 
@@ -87,38 +98,76 @@ pub fn api_commands(catalog: &corelens_catalog::Catalog) -> Vec<&corelens_catalo
 /// gives where the CLI's words are not it (`show vlan all` asks for the
 /// VLAN `all`), else the words as elements.
 pub fn op_xml_of(c: &corelens_catalog::Command) -> String {
-    c.api.as_deref().map(str::trim).filter(|a| a.starts_with("<show>")).map(str::to_string).unwrap_or_else(|| cmd_xml(&c.cmd))
+    c.api
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| a.starts_with("<show>"))
+        .map(str::to_string)
+        .unwrap_or_else(|| cmd_xml(&c.cmd))
 }
 
-pub async fn op(client: &ApiClient, key: &str, command: &str, vsys: Option<&str>) -> Result<ApiOutcome, ApiError> {
+pub async fn op(
+    client: &ApiClient,
+    key: &str,
+    command: &str,
+    vsys: Option<&str>,
+) -> Result<ApiOutcome, ApiError> {
     op_xml(client, key, &cmd_xml(command), vsys).await
 }
 
 /// One op request, its element tree already built.
-pub async fn op_xml(client: &ApiClient, key: &str, cmd: &str, vsys: Option<&str>) -> Result<ApiOutcome, ApiError> {
+pub async fn op_xml(
+    client: &ApiClient,
+    key: &str,
+    cmd: &str,
+    vsys: Option<&str>,
+) -> Result<ApiOutcome, ApiError> {
     let started = Instant::now();
     let cmd = cmd.to_string();
     let mut query = vec![("type", "op".to_string()), ("cmd", cmd)];
     if let Some(v) = vsys {
         query.push(("vsys", v.to_string()));
     }
-    let mut header = reqwest::header::HeaderValue::from_str(key).map_err(|_| ApiError::Auth("the API key is not a header value".into()))?;
+    let mut header = reqwest::header::HeaderValue::from_str(key)
+        .map_err(|_| ApiError::Auth("the API key is not a header value".into()))?;
     header.set_sensitive(true);
-    let resp = client.client.get(client.url("/api/")).query(&query).header("X-PAN-KEY", header).send().await.map_err(|e| super::transport(e, &client.pin))?;
+    let resp = client
+        .client
+        .get(client.url("/api/"))
+        .query(&query)
+        .header("X-PAN-KEY", header)
+        .send()
+        .await
+        .map_err(|e| super::transport(e, &client.pin))?;
     let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| ApiError::Body(e.without_url().to_string()))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ApiError::Body(e.without_url().to_string()))?;
     let ms = started.elapsed().as_millis() as u64;
     if status == 401 || status == 403 {
         return Err(ApiError::Auth(format!("HTTP {status}")));
     }
     if text.contains("status=\"error\"") || text.contains("status='error'") {
-        return Ok(ApiOutcome { status: "unsupported".into(), raw: text, duration_ms: ms, error: Some("the API answered an error".into()), ..Default::default() });
+        return Ok(ApiOutcome {
+            status: "unsupported".into(),
+            raw: text,
+            duration_ms: ms,
+            error: Some("the API answered an error".into()),
+            ..Default::default()
+        });
     }
     if status >= 400 {
         return Err(ApiError::Status(status, text.chars().take(200).collect()));
     }
     let rows = rows_from_xml(&text).map_err(ApiError::Body)?;
-    Ok(ApiOutcome { status: "ok".into(), rows, raw: text, duration_ms: ms, error: None })
+    Ok(ApiOutcome {
+        status: "ok".into(),
+        rows,
+        raw: text,
+        duration_ms: ms,
+        error: None,
+    })
 }
 
 #[cfg(test)]
@@ -127,29 +176,75 @@ mod tests {
 
     #[test]
     fn commands_become_nested_elements_and_quoted_words_text() {
-        assert_eq!(cmd_xml("show system info"), "<show><system><info></info></system></show>");
-        assert_eq!(cmd_xml("show interface all"), "<show><interface><all></all></interface></show>");
+        assert_eq!(
+            cmd_xml("show system info"),
+            "<show><system><info></info></system></show>"
+        );
+        assert_eq!(
+            cmd_xml("show interface all"),
+            "<show><interface><all></all></interface></show>"
+        );
         assert_eq!(
             cmd_xml(r#"test routing fib-lookup virtual-router "default" ip "192.0.2.1""#),
             "<test><routing><fib-lookup><virtual-router>default</virtual-router><ip>192.0.2.1</ip></fib-lookup></routing></test>"
         );
-        assert_eq!(cmd_xml(r#"show vlan "a<b""#), "<show><vlan>a&lt;b</vlan></show>");
+        assert_eq!(
+            cmd_xml(r#"show vlan "a<b""#),
+            "<show><vlan>a&lt;b</vlan></show>"
+        );
     }
 
     /// The commands a collection asks over the API are show commands whose
     /// reader reads the API's XML as it reads the CLI's text.
     #[test]
     fn the_api_asks_only_show_commands_its_readers_read() {
-        let catalogs = corelens_catalog::load_dir(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog")).unwrap();
+        let catalogs = corelens_catalog::load_dir(
+            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog"),
+        )
+        .unwrap();
         let panos = catalogs.iter().find(|c| c.os == "panos").unwrap();
-        let asked: Vec<(&str, String)> = api_commands(panos).iter().map(|c| (c.cmd.as_str(), op_xml_of(c))).collect();
-        for want in ["show vpn ike-sa", "show vpn gateway", "show vpn flow", "show vpn ipsec-sa", "show vpn tunnel", "show vlan all", "show routing protocol ospf neighbor", "show routing protocol bgp peer", "show routing interface"] {
-            assert!(asked.iter().any(|(c, _)| *c == want), "{want} is not asked: {asked:?}");
+        let asked: Vec<(&str, String)> = api_commands(panos)
+            .iter()
+            .map(|c| (c.cmd.as_str(), op_xml_of(c)))
+            .collect();
+        for want in [
+            "show vpn ike-sa",
+            "show vpn gateway",
+            "show vpn flow",
+            "show vpn ipsec-sa",
+            "show vpn tunnel",
+            "show vlan all",
+            "show routing protocol ospf neighbor",
+            "show routing protocol bgp peer",
+            "show routing interface",
+        ] {
+            assert!(
+                asked.iter().any(|(c, _)| *c == want),
+                "{want} is not asked: {asked:?}"
+            );
         }
-        assert!(asked.iter().all(|(c, x)| c.starts_with("show ") && x.starts_with("<show>")), "{asked:?}");
-        assert!(asked.iter().any(|(c, x)| *c == "show vlan all" && x == "<show><vlan>all</vlan></show>"));
-        assert!(asked.iter().any(|(c, x)| *c == "show vpn ike-sa" && x == "<show><vpn><ike-sa></ike-sa></vpn></show>"));
+        assert!(
+            asked
+                .iter()
+                .all(|(c, x)| c.starts_with("show ") && x.starts_with("<show>")),
+            "{asked:?}"
+        );
+        assert!(asked
+            .iter()
+            .any(|(c, x)| *c == "show vlan all" && x == "<show><vlan>all</vlan></show>"));
+        assert!(asked
+            .iter()
+            .any(|(c, x)| *c == "show vpn ike-sa"
+                && x == "<show><vpn><ike-sa></ike-sa></vpn></show>"));
         // A command whose XML no reader maps, and a template's, are not asked.
-        assert!(!asked.iter().any(|(c, _)| ["show routing fib", "show system info", "show config running"].contains(c)), "{asked:?}");
+        assert!(
+            !asked.iter().any(|(c, _)| [
+                "show routing fib",
+                "show system info",
+                "show config running"
+            ]
+            .contains(c)),
+            "{asked:?}"
+        );
     }
 }

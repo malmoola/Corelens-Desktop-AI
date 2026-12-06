@@ -59,13 +59,53 @@ const LONG: &[(&str, &str)] = &[
 /// own long form: a prefix and a number, left alone.
 fn is_native(lower: &str) -> bool {
     const NATIVE: &[&str] = &[
-        "ge-", "xe-", "et-", "fe-", "ae", "irb", "em", "fxp", "me", "vme", "port", "x", "wan", "lan", "internal", "dmz", "ethernet1/", "ethernet2/",
-        "swp", "bond", "br", "eno", "enp", "ens", "wlan", "lag", "trk",
+        "ge-",
+        "xe-",
+        "et-",
+        "fe-",
+        "ae",
+        "irb",
+        "em",
+        "fxp",
+        "me",
+        "vme",
+        "port",
+        "x",
+        "wan",
+        "lan",
+        "internal",
+        "dmz",
+        "ethernet1/",
+        "ethernet2/",
+        "swp",
+        "bond",
+        "br",
+        "eno",
+        "enp",
+        "ens",
+        "wlan",
+        "lag",
+        "trk",
     ];
     // `ge-0/0/0` is Junos, but `ge0/0` is not — Junos always has the dash.
-    NATIVE.iter().any(|p| lower.starts_with(p) && (p.ends_with('-') || p.ends_with('/') || lower[p.len()..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)))
-        || lower.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-        || (lower.len() <= 4 && lower.starts_with(|c: char| c.is_ascii_alphabetic()) && lower[1..].chars().all(|c| c.is_ascii_digit()) && lower.len() > 1)
+    NATIVE.iter().any(|p| {
+        lower.starts_with(p)
+            && (p.ends_with('-')
+                || p.ends_with('/')
+                || lower[p.len()..]
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false))
+    }) || lower
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+        || (lower.len() <= 4
+            && lower.starts_with(|c: char| c.is_ascii_alphabetic())
+            && lower[1..].chars().all(|c| c.is_ascii_digit())
+            && lower.len() > 1)
 }
 
 /// The long form a vendor writes in its configuration.
@@ -83,14 +123,21 @@ pub fn canonical(name: &str) -> String {
     // Linux's `eth0`, `eth1.100`: written in lower case, with no slash,
     // unlike NX-OS's `Eth1/1`.
     if let Some(rest) = t.strip_prefix("eth") {
-        if rest.starts_with(|c: char| c.is_ascii_digit()) && rest.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ':') {
+        if rest.starts_with(|c: char| c.is_ascii_digit())
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == ':')
+        {
             return t.to_string();
         }
     }
     for (short, long) in LONG {
         if let Some(rest) = lower.strip_prefix(short) {
             let rest_orig = &t[short.len()..];
-            if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit() || c == ' ' || c == '/' || c == '.') {
+            if rest.is_empty()
+                || rest
+                    .starts_with(|c: char| c.is_ascii_digit() || c == ' ' || c == '/' || c == '.')
+            {
                 return format!("{long}{}", rest_orig.trim_start());
             }
         }
@@ -138,8 +185,14 @@ pub fn port_id(raw: &str) -> PortId {
 /// A MAC in any of the usual spellings, as twelve lower-case hex digits.
 pub fn mac(raw: &str) -> Option<String> {
     let hex: String = raw.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-    let seps = raw.chars().filter(|c| matches!(c, ':' | '-' | '.' | ' ')).count();
-    let only_mac_chars = raw.trim().chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '-' | '.' | ' '));
+    let seps = raw
+        .chars()
+        .filter(|c| matches!(c, ':' | '-' | '.' | ' '))
+        .count();
+    let only_mac_chars = raw
+        .trim()
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '-' | '.' | ' '));
     if hex.len() == 12 && only_mac_chars && (seps > 0 || raw.trim().len() == 12) {
         let hex = hex.to_ascii_lowercase();
         // An unslaved bond or a GRE tap reports all zeros; neither
@@ -232,9 +285,18 @@ mod tests {
     #[test]
     fn a_port_id_is_a_name_a_mac_or_an_ifindex() {
         assert_eq!(port_id("Gi1/0/1"), PortId::Name("Gi1/0/1".into()));
-        assert_eq!(port_id("0000.0000.0001"), PortId::Mac("000000000001".into()));
-        assert_eq!(port_id("00:00:00:00:00:01"), PortId::Mac("000000000001".into()));
-        assert_eq!(port_id("00-00-00-00-00-01"), PortId::Mac("000000000001".into()));
+        assert_eq!(
+            port_id("0000.0000.0001"),
+            PortId::Mac("000000000001".into())
+        );
+        assert_eq!(
+            port_id("00:00:00:00:00:01"),
+            PortId::Mac("000000000001".into())
+        );
+        assert_eq!(
+            port_id("00-00-00-00-00-01"),
+            PortId::Mac("000000000001".into())
+        );
         assert_eq!(port_id("523"), PortId::IfIndex(523));
         assert_eq!(port_id(" "), PortId::Empty);
         // A name that happens to be hex-ish is not a MAC.

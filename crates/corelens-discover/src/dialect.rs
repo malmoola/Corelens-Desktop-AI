@@ -124,7 +124,8 @@ pub struct Identity {
 /// device answered rather than refused, or its refusal alone names the family.
 pub fn identifies(output: &str) -> bool {
     !output.trim().is_empty()
-        && (crate::cli::command_was_rejected(output).is_none() || family_of(output) != Family::Generic)
+        && (crate::cli::command_was_rejected(output).is_none()
+            || family_of(output) != Family::Generic)
 }
 
 /// Everything the crawler needs to ask a platform, in one place.
@@ -193,21 +194,42 @@ pub trait Dialect: Send + Sync {
 // The sequences, as the crawler asked them, one static per
 // distinct sequence so a dialect hands back a slice and nothing allocates.
 static CDP: &[Reading<Neighbor>] = &[
-    Reading { command: "show cdp neighbors detail", parse: crate::cdp::parse_cdp_detail },
+    Reading {
+        command: "show cdp neighbors detail",
+        parse: crate::cdp::parse_cdp_detail,
+    },
     // ArubaOS-Switch answers the Cisco form with a table the Cisco
     // parser reads as nothing; asked only then, so a Cisco with no
     // neighbours pays one rejected command and a working estate nothing.
-    Reading { command: "show cdp neighbors", parse: crate::arubasw::parse_cdp_neighbors },
+    Reading {
+        command: "show cdp neighbors",
+        parse: crate::arubasw::parse_cdp_neighbors,
+    },
 ];
 static LLDP: &[Reading<Neighbor>] = &[
-    Reading { command: "show lldp neighbors detail", parse: crate::lldp::parse_lldp_detail },
-    Reading { command: "show lldp info remote-device", parse: crate::arubasw::parse_lldp_remote_devices },
+    Reading {
+        command: "show lldp neighbors detail",
+        parse: crate::lldp::parse_lldp_detail,
+    },
+    Reading {
+        command: "show lldp info remote-device",
+        parse: crate::arubasw::parse_lldp_remote_devices,
+    },
 ];
 // OS10 answers `show lldp neighbors` with a four-column table.
 static LLDP_DELL: &[Reading<Neighbor>] = &[
-    Reading { command: "show lldp neighbors detail", parse: crate::lldp::parse_lldp_detail },
-    Reading { command: "show lldp info remote-device", parse: crate::arubasw::parse_lldp_remote_devices },
-    Reading { command: "show lldp neighbors", parse: crate::dell::parse_lldp_neighbors },
+    Reading {
+        command: "show lldp neighbors detail",
+        parse: crate::lldp::parse_lldp_detail,
+    },
+    Reading {
+        command: "show lldp info remote-device",
+        parse: crate::arubasw::parse_lldp_remote_devices,
+    },
+    Reading {
+        command: "show lldp neighbors",
+        parse: crate::dell::parse_lldp_neighbors,
+    },
 ];
 // ArubaOS-Switch spells it `show arp`. By result rather than by
 // platform on purpose: a device that answered the first with nothing has
@@ -219,92 +241,222 @@ static ARP: &[&str] = &["show ip arp", "show arp"];
 // refuses the option.
 static ARP_NXOS: &[&str] = &["show ip arp vrf all", "show ip arp"];
 static MAC: &[Reading<MacEntry>] = &[
-    Reading { command: "show mac address-table", parse: crate::mac_table::parse_mac_table },
-    Reading { command: "show mac-address", parse: crate::arubasw::parse_mac_address_table },
+    Reading {
+        command: "show mac address-table",
+        parse: crate::mac_table::parse_mac_table,
+    },
+    Reading {
+        command: "show mac-address",
+        parse: crate::arubasw::parse_mac_address_table,
+    },
 ];
 // OS9 spells the table with hyphens; OS10 and the N-series spell it
 // as Cisco does but write their ports as `ethernet1/1/6`, so the same
 // command is read again by Dell's parser.
 static MAC_DELL_OS9: &[Reading<MacEntry>] = &[
-    Reading { command: "show mac address-table", parse: crate::mac_table::parse_mac_table },
-    Reading { command: "show mac-address", parse: crate::arubasw::parse_mac_address_table },
-    Reading { command: "show mac-address-table", parse: crate::dell::parse_mac_address_table },
+    Reading {
+        command: "show mac address-table",
+        parse: crate::mac_table::parse_mac_table,
+    },
+    Reading {
+        command: "show mac-address",
+        parse: crate::arubasw::parse_mac_address_table,
+    },
+    Reading {
+        command: "show mac-address-table",
+        parse: crate::dell::parse_mac_address_table,
+    },
 ];
 static MAC_DELL: &[Reading<MacEntry>] = &[
-    Reading { command: "show mac address-table", parse: crate::mac_table::parse_mac_table },
-    Reading { command: "show mac-address", parse: crate::arubasw::parse_mac_address_table },
-    Reading { command: "show mac address-table", parse: crate::dell::parse_mac_address_table },
+    Reading {
+        command: "show mac address-table",
+        parse: crate::mac_table::parse_mac_table,
+    },
+    Reading {
+        command: "show mac-address",
+        parse: crate::arubasw::parse_mac_address_table,
+    },
+    Reading {
+        command: "show mac address-table",
+        parse: crate::dell::parse_mac_address_table,
+    },
 ];
 // FortiOS rejects the command harmlessly and the parser reads an
 // empty answer as no bundles.
-static PORT_CHANNELS: &[Reading<PortChannel>] =
-    &[Reading { command: "show etherchannel summary", parse: crate::etherchannel::parse_etherchannel_summary }];
+static PORT_CHANNELS: &[Reading<PortChannel>] = &[Reading {
+    command: "show etherchannel summary",
+    parse: crate::etherchannel::parse_etherchannel_summary,
+}];
 // NX-OS has no `show etherchannel summary`; its own, with one column more.
-static PORT_CHANNELS_NXOS: &[Reading<PortChannel>] =
-    &[Reading { command: "show port-channel summary", parse: crate::etherchannel::parse_nxos_port_channel_summary }];
+static PORT_CHANNELS_NXOS: &[Reading<PortChannel>] = &[Reading {
+    command: "show port-channel summary",
+    parse: crate::etherchannel::parse_nxos_port_channel_summary,
+}];
 // By platform rather than by result, because a Cisco with no
 // bundles is common and should not pay a rejected command for it.
 static PORT_CHANNELS_ARUBA: &[Reading<PortChannel>] = &[
-    Reading { command: "show etherchannel summary", parse: crate::etherchannel::parse_etherchannel_summary },
-    Reading { command: "show trunks", parse: crate::arubasw::parse_trunks },
+    Reading {
+        command: "show etherchannel summary",
+        parse: crate::etherchannel::parse_etherchannel_summary,
+    },
+    Reading {
+        command: "show trunks",
+        parse: crate::arubasw::parse_trunks,
+    },
 ];
 // Junos, from its documentation. No CDP on this platform.
 static NO_NEIGHBOURS: &[Reading<Neighbor>] = &[];
 // AOS-CX, from a real 6200 and ntc's captures.
-static LLDP_ARUBACX: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbor-info detail", parse: crate::arubacx::parse_lldp_neighbor_info_detail }];
-static MAC_ARUBACX: &[Reading<MacEntry>] = &[Reading { command: "show mac-address-table", parse: crate::arubacx::parse_mac_address_table }];
+static LLDP_ARUBACX: &[Reading<Neighbor>] = &[Reading {
+    command: "show lldp neighbor-info detail",
+    parse: crate::arubacx::parse_lldp_neighbor_info_detail,
+}];
+static MAC_ARUBACX: &[Reading<MacEntry>] = &[Reading {
+    command: "show mac-address-table",
+    parse: crate::arubacx::parse_mac_address_table,
+}];
 // What the collector reads a CX switch with — `show interface`
 // names every address and every LAG's members; `show arp all-vrfs` every
 // VRF's neighbours.
 static INTERFACES_ARUBACX: &[Reading<Interface>] = &[
-    Reading { command: "show interface", parse: crate::arubacx::parse_interfaces },
-    Reading { command: "show ip interface brief", parse: crate::interfaces::parse_ip_interface_brief },
+    Reading {
+        command: "show interface",
+        parse: crate::arubacx::parse_interfaces,
+    },
+    Reading {
+        command: "show ip interface brief",
+        parse: crate::interfaces::parse_ip_interface_brief,
+    },
 ];
-static PORT_CHANNELS_ARUBACX: &[Reading<PortChannel>] = &[Reading { command: "show interface", parse: crate::arubacx::parse_lags }];
+static PORT_CHANNELS_ARUBACX: &[Reading<PortChannel>] = &[Reading {
+    command: "show interface",
+    parse: crate::arubacx::parse_lags,
+}];
 static ARP_ARUBACX: &[&str] = &["show arp all-vrfs", "show arp"];
-static LLDP_JUNOS: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbors", parse: crate::junos::parse_lldp_neighbors }];
+static LLDP_JUNOS: &[Reading<Neighbor>] = &[Reading {
+    command: "show lldp neighbors",
+    parse: crate::junos::parse_lldp_neighbors,
+}];
 static ARP_JUNOS: &[&str] = &["show arp no-resolve"];
-static MAC_JUNOS: &[Reading<MacEntry>] = &[Reading { command: "show ethernet-switching table", parse: crate::junos::parse_switching_table }];
-static PORT_CHANNELS_JUNOS: &[Reading<PortChannel>] = &[Reading { command: "show lacp interfaces", parse: crate::junos::parse_lacp_interfaces }];
-static INTERFACES_JUNOS: &[Reading<Interface>] = &[Reading { command: "show interfaces terse", parse: crate::junos::parse_interfaces_terse }];
+static MAC_JUNOS: &[Reading<MacEntry>] = &[Reading {
+    command: "show ethernet-switching table",
+    parse: crate::junos::parse_switching_table,
+}];
+static PORT_CHANNELS_JUNOS: &[Reading<PortChannel>] = &[Reading {
+    command: "show lacp interfaces",
+    parse: crate::junos::parse_lacp_interfaces,
+}];
+static INTERFACES_JUNOS: &[Reading<Interface>] = &[Reading {
+    command: "show interfaces terse",
+    parse: crate::junos::parse_interfaces_terse,
+}];
 // Arista, from its documentation. EOS has no CDP; its LLDP
 // detail is a block per interface; its bundles print in a table of its
 // own, with the name first and no group number, read against a capture.
-static LLDP_ARISTA: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbors detail", parse: crate::arista::parse_lldp_detail }];
-static PORT_CHANNELS_ARISTA: &[Reading<PortChannel>] = &[Reading { command: "show port-channel summary", parse: crate::arista::parse_port_channel_summary }];
+static LLDP_ARISTA: &[Reading<Neighbor>] = &[Reading {
+    command: "show lldp neighbors detail",
+    parse: crate::arista::parse_lldp_detail,
+}];
+static PORT_CHANNELS_ARISTA: &[Reading<PortChannel>] = &[Reading {
+    command: "show port-channel summary",
+    parse: crate::arista::parse_port_channel_summary,
+}];
 // PAN-OS, from its documentation.
-static LLDP_PANOS: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbors all", parse: crate::panos::parse_lldp_neighbors }];
+static LLDP_PANOS: &[Reading<Neighbor>] = &[Reading {
+    command: "show lldp neighbors all",
+    parse: crate::panos::parse_lldp_neighbors,
+}];
 static ARP_PANOS: &[&str] = &["show arp all"];
-static INTERFACES_PANOS: &[Reading<Interface>] = &[Reading { command: "show interface all", parse: crate::panos::parse_interface_all }];
+static INTERFACES_PANOS: &[Reading<Interface>] = &[Reading {
+    command: "show interface all",
+    parse: crate::panos::parse_interface_all,
+}];
 // The ASA, from its documentation.
 static ARP_ASA: &[&str] = &["show arp"];
-static INTERFACES_ASA: &[Reading<Interface>] = &[Reading { command: "show interface ip brief", parse: crate::interfaces::parse_ip_interface_brief }];
+static INTERFACES_ASA: &[Reading<Interface>] = &[Reading {
+    command: "show interface ip brief",
+    parse: crate::interfaces::parse_ip_interface_brief,
+}];
 // Gaia. Comware. Huawei. RouterOS.
 // The Vyatta lineage. Controllers.
 static ARP_GAIA: &[&str] = &["show arp dynamic all"];
-static INTERFACES_GAIA: &[Reading<Interface>] = &[Reading { command: "show interfaces all", parse: crate::gaia::parse_interfaces_all }];
-static LLDP_COMWARE: &[Reading<Neighbor>] = &[Reading { command: "display lldp neighbor-information list", parse: crate::comware::parse_lldp_neighbor_list }];
+static INTERFACES_GAIA: &[Reading<Interface>] = &[Reading {
+    command: "show interfaces all",
+    parse: crate::gaia::parse_interfaces_all,
+}];
+static LLDP_COMWARE: &[Reading<Neighbor>] = &[Reading {
+    command: "display lldp neighbor-information list",
+    parse: crate::comware::parse_lldp_neighbor_list,
+}];
 static ARP_DISPLAY: &[&str] = &["display arp"];
-static MAC_COMWARE: &[Reading<MacEntry>] = &[Reading { command: "display mac-address", parse: crate::comware::parse_mac_address }];
-static PORT_CHANNELS_COMWARE: &[Reading<PortChannel>] = &[Reading { command: "display link-aggregation verbose", parse: crate::comware::parse_link_aggregation }];
-static INTERFACES_COMWARE: &[Reading<Interface>] = &[Reading { command: "display ip interface brief", parse: crate::comware::parse_ip_interface_brief }];
-static LLDP_HUAWEI: &[Reading<Neighbor>] = &[Reading { command: "display lldp neighbor brief", parse: crate::huawei::parse_lldp_neighbor_brief }];
-static PORT_CHANNELS_HUAWEI: &[Reading<PortChannel>] = &[Reading { command: "display eth-trunk", parse: crate::huawei::parse_eth_trunk }];
-static INTERFACES_HUAWEI: &[Reading<Interface>] = &[Reading { command: "display ip interface brief", parse: crate::huawei::parse_ip_interface_brief }];
-static LLDP_ROUTEROS: &[Reading<Neighbor>] = &[Reading { command: "/ip neighbor print detail without-paging", parse: crate::routeros::parse_neighbors }];
+static MAC_COMWARE: &[Reading<MacEntry>] = &[Reading {
+    command: "display mac-address",
+    parse: crate::comware::parse_mac_address,
+}];
+static PORT_CHANNELS_COMWARE: &[Reading<PortChannel>] = &[Reading {
+    command: "display link-aggregation verbose",
+    parse: crate::comware::parse_link_aggregation,
+}];
+static INTERFACES_COMWARE: &[Reading<Interface>] = &[Reading {
+    command: "display ip interface brief",
+    parse: crate::comware::parse_ip_interface_brief,
+}];
+static LLDP_HUAWEI: &[Reading<Neighbor>] = &[Reading {
+    command: "display lldp neighbor brief",
+    parse: crate::huawei::parse_lldp_neighbor_brief,
+}];
+static PORT_CHANNELS_HUAWEI: &[Reading<PortChannel>] = &[Reading {
+    command: "display eth-trunk",
+    parse: crate::huawei::parse_eth_trunk,
+}];
+static INTERFACES_HUAWEI: &[Reading<Interface>] = &[Reading {
+    command: "display ip interface brief",
+    parse: crate::huawei::parse_ip_interface_brief,
+}];
+static LLDP_ROUTEROS: &[Reading<Neighbor>] = &[Reading {
+    command: "/ip neighbor print detail without-paging",
+    parse: crate::routeros::parse_neighbors,
+}];
 static ARP_ROUTEROS: &[&str] = &["/ip arp print without-paging"];
-static MAC_ROUTEROS: &[Reading<MacEntry>] = &[Reading { command: "/interface bridge host print without-paging", parse: crate::routeros::parse_bridge_hosts }];
-static INTERFACES_ROUTEROS: &[Reading<Interface>] = &[Reading { command: "/ip address print without-paging", parse: crate::routeros::parse_ip_address }];
-static LLDP_VYATTA: &[Reading<Neighbor>] = &[Reading { command: "show lldp neighbors detail", parse: crate::vyatta::parse_lldp_detail }];
-static INTERFACES_VYATTA: &[Reading<Interface>] = &[Reading { command: "show interfaces", parse: crate::vyatta::parse_interfaces }];
-static APS_CISCO: &[Reading<Neighbor>] = &[Reading { command: "show ap summary", parse: crate::wlc::parse_ap_table }];
+static MAC_ROUTEROS: &[Reading<MacEntry>] = &[Reading {
+    command: "/interface bridge host print without-paging",
+    parse: crate::routeros::parse_bridge_hosts,
+}];
+static INTERFACES_ROUTEROS: &[Reading<Interface>] = &[Reading {
+    command: "/ip address print without-paging",
+    parse: crate::routeros::parse_ip_address,
+}];
+static LLDP_VYATTA: &[Reading<Neighbor>] = &[Reading {
+    command: "show lldp neighbors detail",
+    parse: crate::vyatta::parse_lldp_detail,
+}];
+static INTERFACES_VYATTA: &[Reading<Interface>] = &[Reading {
+    command: "show interfaces",
+    parse: crate::vyatta::parse_interfaces,
+}];
+static APS_CISCO: &[Reading<Neighbor>] = &[Reading {
+    command: "show ap summary",
+    parse: crate::wlc::parse_ap_table,
+}];
 static APS_ARUBA: &[Reading<Neighbor>] = &[
-    Reading { command: "show ap database", parse: crate::wlc::parse_ap_table },
-    Reading { command: "show aps", parse: crate::wlc::parse_ap_table },
+    Reading {
+        command: "show ap database",
+        parse: crate::wlc::parse_ap_table,
+    },
+    Reading {
+        command: "show aps",
+        parse: crate::wlc::parse_ap_table,
+    },
 ];
 // Policy routing, where the platform lists it.
-static POLICY_IOS: &[Reading<crate::policyroutes::PolicyRoute>] = &[Reading { command: "show ip policy", parse: crate::policyroutes::parse_ip_policy }];
-static POLICY_FORTIOS: &[Reading<crate::policyroutes::PolicyRoute>] = &[Reading { command: "show router policy", parse: crate::policyroutes::parse_fortios_policy }];
+static POLICY_IOS: &[Reading<crate::policyroutes::PolicyRoute>] = &[Reading {
+    command: "show ip policy",
+    parse: crate::policyroutes::parse_ip_policy,
+}];
+static POLICY_FORTIOS: &[Reading<crate::policyroutes::PolicyRoute>] = &[Reading {
+    command: "show router policy",
+    parse: crate::policyroutes::parse_fortios_policy,
+}];
 static NO_POLICY: &[Reading<crate::policyroutes::PolicyRoute>] = &[];
 // Cumulus. SONiC. Both read lldpd's detail first, for the
 // management address, and their own summary table when that is refused.
@@ -313,42 +465,101 @@ static NO_POLICY: &[Reading<crate::policyroutes::PolicyRoute>] = &[];
 // socket there; then lldpctl and NCLU for Cumulus 4; and last the names
 // `nv show interface` prints with no address to go on.
 static LLDP_CUMULUS: &[Reading<Neighbor>] = &[
-    Reading { command: "nv show interface lldp-detail -o json", parse: crate::nvue::neighbours },
-    Reading { command: "nv show interface lldp-detail", parse: crate::nvue::neighbours },
-    Reading { command: "lldpctl", parse: crate::vyatta::parse_lldp_detail },
-    Reading { command: "net show lldp", parse: crate::cumulus::parse_net_show_lldp },
-    Reading { command: "nv show interface", parse: crate::nvue::neighbours },
+    Reading {
+        command: "nv show interface lldp-detail -o json",
+        parse: crate::nvue::neighbours,
+    },
+    Reading {
+        command: "nv show interface lldp-detail",
+        parse: crate::nvue::neighbours,
+    },
+    Reading {
+        command: "lldpctl",
+        parse: crate::vyatta::parse_lldp_detail,
+    },
+    Reading {
+        command: "net show lldp",
+        parse: crate::cumulus::parse_net_show_lldp,
+    },
+    Reading {
+        command: "nv show interface",
+        parse: crate::nvue::neighbours,
+    },
 ];
 static ARP_LINUX: &[&str] = &["ip neigh show"];
-static MAC_CUMULUS: &[Reading<MacEntry>] = &[Reading { command: "bridge fdb show", parse: crate::cumulus::parse_bridge_fdb }];
+static MAC_CUMULUS: &[Reading<MacEntry>] = &[Reading {
+    command: "bridge fdb show",
+    parse: crate::cumulus::parse_bridge_fdb,
+}];
 static PORT_CHANNELS_CUMULUS: &[Reading<PortChannel>] = &[
-    Reading { command: "nv show interface -o json", parse: crate::nvue::parse_bonds },
-    Reading { command: "nv show interface bond-members", parse: crate::nvue::parse_bond_members },
-    Reading { command: "net show interface bonds", parse: crate::cumulus::parse_bonds },
+    Reading {
+        command: "nv show interface -o json",
+        parse: crate::nvue::parse_bonds,
+    },
+    Reading {
+        command: "nv show interface bond-members",
+        parse: crate::nvue::parse_bond_members,
+    },
+    Reading {
+        command: "net show interface bonds",
+        parse: crate::cumulus::parse_bonds,
+    },
 ];
 // NVUE's interface list as JSON, then as the table the
 // operator captured; Linux's own for Cumulus 4.
 static INTERFACES_CUMULUS: &[Reading<Interface>] = &[
-    Reading { command: "nv show interface -o json", parse: crate::nvue::parse_interfaces },
-    Reading { command: "nv show interface", parse: crate::nvue::parse_interfaces },
-    Reading { command: "ip -4 -o addr show", parse: crate::cumulus::parse_ip_addr },
+    Reading {
+        command: "nv show interface -o json",
+        parse: crate::nvue::parse_interfaces,
+    },
+    Reading {
+        command: "nv show interface",
+        parse: crate::nvue::parse_interfaces,
+    },
+    Reading {
+        command: "ip -4 -o addr show",
+        parse: crate::cumulus::parse_ip_addr,
+    },
 ];
 static LLDP_SONIC: &[Reading<Neighbor>] = &[
-    Reading { command: "show lldp neighbors", parse: crate::vyatta::parse_lldp_detail },
-    Reading { command: "show lldp table", parse: crate::sonic::parse_lldp_table },
+    Reading {
+        command: "show lldp neighbors",
+        parse: crate::vyatta::parse_lldp_detail,
+    },
+    Reading {
+        command: "show lldp table",
+        parse: crate::sonic::parse_lldp_table,
+    },
 ];
 static ARP_SONIC: &[&str] = &["show arp"];
-static MAC_SONIC: &[Reading<MacEntry>] = &[Reading { command: "show mac", parse: crate::sonic::parse_mac }];
-static PORT_CHANNELS_SONIC: &[Reading<PortChannel>] = &[Reading { command: "show interfaces portchannel", parse: crate::sonic::parse_portchannels }];
-static INTERFACES_SONIC: &[Reading<Interface>] = &[Reading { command: "show ip interfaces", parse: crate::sonic::parse_ip_interfaces }];
+static MAC_SONIC: &[Reading<MacEntry>] = &[Reading {
+    command: "show mac",
+    parse: crate::sonic::parse_mac,
+}];
+static PORT_CHANNELS_SONIC: &[Reading<PortChannel>] = &[Reading {
+    command: "show interfaces portchannel",
+    parse: crate::sonic::parse_portchannels,
+}];
+static INTERFACES_SONIC: &[Reading<Interface>] = &[Reading {
+    command: "show ip interfaces",
+    parse: crate::sonic::parse_ip_interfaces,
+}];
 static NO_MACS: &[Reading<MacEntry>] = &[];
 static NO_PORT_CHANNELS: &[Reading<PortChannel>] = &[];
-static INTERFACES_BRIEF: &[Reading<Interface>] =
-    &[Reading { command: "show ip interface brief", parse: crate::interfaces::parse_ip_interface_brief }];
+static INTERFACES_BRIEF: &[Reading<Interface>] = &[Reading {
+    command: "show ip interface brief",
+    parse: crate::interfaces::parse_ip_interface_brief,
+}];
 static NO_INTERFACES: &[Reading<Interface>] = &[];
 static PORT_CHANNELS_DELL: &[Reading<PortChannel>] = &[
-    Reading { command: "show etherchannel summary", parse: crate::etherchannel::parse_etherchannel_summary },
-    Reading { command: "show port-channel summary", parse: crate::dell::parse_port_channel_summary },
+    Reading {
+        command: "show etherchannel summary",
+        parse: crate::etherchannel::parse_etherchannel_summary,
+    },
+    Reading {
+        command: "show port-channel summary",
+        parse: crate::dell::parse_port_channel_summary,
+    },
 ];
 
 /// One implementation per family, all delegating to what exists. The hint
@@ -399,7 +610,8 @@ impl Dialect for Chosen {
     fn cdp_readings(&self) -> &'static [Reading<Neighbor>] {
         use Family::*;
         match self.known.family {
-            Junos | AristaEos | PanOs | CiscoAsa | Gaia | Comware | HuaweiVrp | RouterOs | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx => NO_NEIGHBOURS,
+            Junos | AristaEos | PanOs | CiscoAsa | Gaia | Comware | HuaweiVrp | RouterOs
+            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx => NO_NEIGHBOURS,
             _ => CDP,
         }
     }
@@ -465,7 +677,9 @@ impl Dialect for Chosen {
             Sonic => PORT_CHANNELS_SONIC,
             // AOS-CX's LAGs are in `show interface`.
             ArubaOsCx => PORT_CHANNELS_ARUBACX,
-            PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController => NO_PORT_CHANNELS,
+            PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController => {
+                NO_PORT_CHANNELS
+            }
             _ if self.aruba_switch => PORT_CHANNELS_ARUBA,
             _ if self.dell.is_some() => PORT_CHANNELS_DELL,
             _ => PORT_CHANNELS,
@@ -509,33 +723,75 @@ impl Dialect for Chosen {
         use Family::*;
         let first = extra.first().map(String::as_str).unwrap_or("");
         match self.known.family {
-            Junos => Identity { model: crate::junos::model_of(version), serials: crate::junos::serials_of(first) },
-            ArubaOsCx => Identity { model: crate::arubacx::model_of(first), serials: crate::arubacx::serials_of(first) },
-            AristaEos => Identity { model: crate::arista::model_of(version), serials: Vec::new() },
-            PanOs => Identity { model: crate::panos::model_of(version), serials: crate::panos::serials_of(version) },
-            CiscoAsa => Identity { model: crate::asa::model_of(version), serials: Vec::new() },
-            Gaia => Identity { model: crate::gaia::model_of(first), serials: crate::gaia::serials_of(first) },
-            Comware => Identity { model: crate::comware::model_of(version), serials: crate::comware::serials_of(first) },
-            HuaweiVrp => Identity { model: crate::huawei::model_of(version), serials: crate::huawei::serials_of(first) },
-            RouterOs => Identity { model: crate::routeros::model_of(first, version), serials: crate::routeros::serials_of(first) },
-            Vyatta => Identity { model: crate::vyatta::model_of(version), serials: Vec::new() },
+            Junos => Identity {
+                model: crate::junos::model_of(version),
+                serials: crate::junos::serials_of(first),
+            },
+            ArubaOsCx => Identity {
+                model: crate::arubacx::model_of(first),
+                serials: crate::arubacx::serials_of(first),
+            },
+            AristaEos => Identity {
+                model: crate::arista::model_of(version),
+                serials: Vec::new(),
+            },
+            PanOs => Identity {
+                model: crate::panos::model_of(version),
+                serials: crate::panos::serials_of(version),
+            },
+            CiscoAsa => Identity {
+                model: crate::asa::model_of(version),
+                serials: Vec::new(),
+            },
+            Gaia => Identity {
+                model: crate::gaia::model_of(first),
+                serials: crate::gaia::serials_of(first),
+            },
+            Comware => Identity {
+                model: crate::comware::model_of(version),
+                serials: crate::comware::serials_of(first),
+            },
+            HuaweiVrp => Identity {
+                model: crate::huawei::model_of(version),
+                serials: crate::huawei::serials_of(first),
+            },
+            RouterOs => Identity {
+                model: crate::routeros::model_of(first, version),
+                serials: crate::routeros::serials_of(first),
+            },
+            Vyatta => Identity {
+                model: crate::vyatta::model_of(version),
+                serials: Vec::new(),
+            },
             AireOs => {
                 let (model, serials) = crate::wlc::inventory_identity(first);
                 Identity { model, serials }
             }
-            ArubaController => Identity { model: crate::wlc::aruba_model_of(version), serials: crate::wlc::aruba_serials_of(first) },
+            ArubaController => Identity {
+                model: crate::wlc::aruba_model_of(version),
+                serials: crate::wlc::aruba_serials_of(first),
+            },
             // The version *is* `net show system` on Cumulus 4;
             // On 5, NVUE's platform and version say it.
             Cumulus => match crate::cumulus::model_of(version) {
-                Some(model) => Identity { model: Some(model), serials: crate::cumulus::serials_of(version) },
+                Some(model) => Identity {
+                    model: Some(model),
+                    serials: crate::cumulus::serials_of(version),
+                },
                 None => {
                     let mut replies = vec![version];
                     replies.extend(extra.iter().map(String::as_str));
                     let id = crate::nvue::identity(&replies);
-                    Identity { model: id.model.map(|m| m.to_ascii_uppercase()), serials: id.serial.into_iter().collect() }
+                    Identity {
+                        model: id.model.map(|m| m.to_ascii_uppercase()),
+                        serials: id.serial.into_iter().collect(),
+                    }
                 }
             },
-            Sonic => Identity { model: crate::sonic::model_of(version), serials: crate::sonic::serials_of(version) },
+            Sonic => Identity {
+                model: crate::sonic::model_of(version),
+                serials: crate::sonic::serials_of(version),
+            },
             _ => Identity::default(),
         }
     }
@@ -550,12 +806,17 @@ impl Dialect for Chosen {
     }
     fn reads_cisco_details(&self) -> bool {
         use Family::*;
-        matches!(self.known.family, CiscoIos | CiscoNxOs | AristaEos | ArubaOsSwitch | Dell | Generic)
+        matches!(
+            self.known.family,
+            CiscoIos | CiscoNxOs | AristaEos | ArubaOsSwitch | Dell | Generic
+        )
     }
     fn default_class(&self) -> Option<crate::types::DeviceClass> {
         match self.known.family {
             // Every one of these is a switch whatever its SKU says.
-            Family::Cumulus | Family::Sonic | Family::ArubaOsCx => Some(crate::types::DeviceClass::Switch),
+            Family::Cumulus | Family::Sonic | Family::ArubaOsCx => {
+                Some(crate::types::DeviceClass::Switch)
+            }
             _ => None,
         }
     }
@@ -567,28 +828,168 @@ impl Dialect for Chosen {
 /// FortiSwitch) have; the rest were built from guides
 /// and say so.
 static DIALECTS: &[Known] = &[
-    Known { family: Family::CiscoNxOs, name: "Cisco NX-OS", hint: "nx-os", verified: true, paging_off: Some("terminal length 0"), interfaces: INTERFACES_BRIEF },
-    Known { family: Family::CiscoIos, name: "Cisco IOS / IOS-XE", hint: "cisco ios", verified: true, paging_off: Some("terminal length 0"), interfaces: INTERFACES_BRIEF },
-    Known { family: Family::AristaEos, name: "Arista EOS", hint: "arista", verified: false, paging_off: Some("terminal length 0"), interfaces: INTERFACES_BRIEF },
-    Known { family: Family::Junos, name: "Junos", hint: "junos", verified: false, paging_off: Some("set cli screen-length 0"), interfaces: INTERFACES_JUNOS },
-    Known { family: Family::FortiOs, name: "FortiOS", hint: "fortios", verified: true, paging_off: None, interfaces: INTERFACES_BRIEF },
-    Known { family: Family::ArubaOsSwitch, name: "ArubaOS-Switch", hint: "arubaos-switch", verified: true, paging_off: Some("no page"), interfaces: INTERFACES_BRIEF },
-    Known { family: Family::ArubaOsCx, name: "ArubaOS-CX", hint: "arubaos-cx", verified: false, paging_off: Some("no page"), interfaces: INTERFACES_ARUBACX },
-    Known { family: Family::Dell, name: "Dell OS10 / OS9 / OS6", hint: "dell", verified: false, paging_off: Some("terminal length 0"), interfaces: INTERFACES_BRIEF },
+    Known {
+        family: Family::CiscoNxOs,
+        name: "Cisco NX-OS",
+        hint: "nx-os",
+        verified: true,
+        paging_off: Some("terminal length 0"),
+        interfaces: INTERFACES_BRIEF,
+    },
+    Known {
+        family: Family::CiscoIos,
+        name: "Cisco IOS / IOS-XE",
+        hint: "cisco ios",
+        verified: true,
+        paging_off: Some("terminal length 0"),
+        interfaces: INTERFACES_BRIEF,
+    },
+    Known {
+        family: Family::AristaEos,
+        name: "Arista EOS",
+        hint: "arista",
+        verified: false,
+        paging_off: Some("terminal length 0"),
+        interfaces: INTERFACES_BRIEF,
+    },
+    Known {
+        family: Family::Junos,
+        name: "Junos",
+        hint: "junos",
+        verified: false,
+        paging_off: Some("set cli screen-length 0"),
+        interfaces: INTERFACES_JUNOS,
+    },
+    Known {
+        family: Family::FortiOs,
+        name: "FortiOS",
+        hint: "fortios",
+        verified: true,
+        paging_off: None,
+        interfaces: INTERFACES_BRIEF,
+    },
+    Known {
+        family: Family::ArubaOsSwitch,
+        name: "ArubaOS-Switch",
+        hint: "arubaos-switch",
+        verified: true,
+        paging_off: Some("no page"),
+        interfaces: INTERFACES_BRIEF,
+    },
+    Known {
+        family: Family::ArubaOsCx,
+        name: "ArubaOS-CX",
+        hint: "arubaos-cx",
+        verified: false,
+        paging_off: Some("no page"),
+        interfaces: INTERFACES_ARUBACX,
+    },
+    Known {
+        family: Family::Dell,
+        name: "Dell OS10 / OS9 / OS6",
+        hint: "dell",
+        verified: false,
+        paging_off: Some("terminal length 0"),
+        interfaces: INTERFACES_BRIEF,
+    },
     // Built from documentation, each says so until it has met a device.
-    Known { family: Family::PanOs, name: "Palo Alto PAN-OS", hint: "pan-os", verified: false, paging_off: Some("set cli pager off"), interfaces: INTERFACES_PANOS },
-    Known { family: Family::CiscoAsa, name: "Cisco ASA", hint: "cisco asa", verified: false, paging_off: Some("terminal pager 0"), interfaces: INTERFACES_ASA },
-    Known { family: Family::Gaia, name: "Check Point Gaia", hint: "gaia", verified: false, paging_off: Some("set clienv rows 0"), interfaces: INTERFACES_GAIA },
-    Known { family: Family::Comware, name: "HPE Comware", hint: "comware", verified: false, paging_off: Some("screen-length disable"), interfaces: INTERFACES_COMWARE },
-    Known { family: Family::HuaweiVrp, name: "Huawei VRP", hint: "huawei", verified: false, paging_off: Some("screen-length 0 temporary"), interfaces: INTERFACES_HUAWEI },
-    Known { family: Family::RouterOs, name: "MikroTik RouterOS", hint: "routeros", verified: false, paging_off: None, interfaces: INTERFACES_ROUTEROS },
-    Known { family: Family::Vyatta, name: "Vyatta (EdgeOS, VyOS)", hint: "vyatta", verified: false, paging_off: Some("terminal length 0"), interfaces: INTERFACES_VYATTA },
-    Known { family: Family::AireOs, name: "Cisco AireOS", hint: "aireos", verified: false, paging_off: Some("config paging disable"), interfaces: NO_INTERFACES },
-    Known { family: Family::ArubaController, name: "Aruba Mobility / Instant", hint: "aruba controller", verified: false, paging_off: Some("no paging"), interfaces: INTERFACES_BRIEF },
+    Known {
+        family: Family::PanOs,
+        name: "Palo Alto PAN-OS",
+        hint: "pan-os",
+        verified: false,
+        paging_off: Some("set cli pager off"),
+        interfaces: INTERFACES_PANOS,
+    },
+    Known {
+        family: Family::CiscoAsa,
+        name: "Cisco ASA",
+        hint: "cisco asa",
+        verified: false,
+        paging_off: Some("terminal pager 0"),
+        interfaces: INTERFACES_ASA,
+    },
+    Known {
+        family: Family::Gaia,
+        name: "Check Point Gaia",
+        hint: "gaia",
+        verified: false,
+        paging_off: Some("set clienv rows 0"),
+        interfaces: INTERFACES_GAIA,
+    },
+    Known {
+        family: Family::Comware,
+        name: "HPE Comware",
+        hint: "comware",
+        verified: false,
+        paging_off: Some("screen-length disable"),
+        interfaces: INTERFACES_COMWARE,
+    },
+    Known {
+        family: Family::HuaweiVrp,
+        name: "Huawei VRP",
+        hint: "huawei",
+        verified: false,
+        paging_off: Some("screen-length 0 temporary"),
+        interfaces: INTERFACES_HUAWEI,
+    },
+    Known {
+        family: Family::RouterOs,
+        name: "MikroTik RouterOS",
+        hint: "routeros",
+        verified: false,
+        paging_off: None,
+        interfaces: INTERFACES_ROUTEROS,
+    },
+    Known {
+        family: Family::Vyatta,
+        name: "Vyatta (EdgeOS, VyOS)",
+        hint: "vyatta",
+        verified: false,
+        paging_off: Some("terminal length 0"),
+        interfaces: INTERFACES_VYATTA,
+    },
+    Known {
+        family: Family::AireOs,
+        name: "Cisco AireOS",
+        hint: "aireos",
+        verified: false,
+        paging_off: Some("config paging disable"),
+        interfaces: NO_INTERFACES,
+    },
+    Known {
+        family: Family::ArubaController,
+        name: "Aruba Mobility / Instant",
+        hint: "aruba controller",
+        verified: false,
+        paging_off: Some("no paging"),
+        interfaces: INTERFACES_BRIEF,
+    },
     // Linux-shell switches; utilities told not to page.
-    Known { family: Family::Cumulus, name: "NVIDIA Cumulus Linux", hint: "cumulus", verified: false, paging_off: Some("export PAGER=cat VTYSH_PAGER=cat"), interfaces: INTERFACES_CUMULUS },
-    Known { family: Family::Sonic, name: "SONiC", hint: "sonic", verified: false, paging_off: Some("export PAGER=cat VTYSH_PAGER=cat"), interfaces: INTERFACES_SONIC },
-    Known { family: Family::Generic, name: "unrecognised (Cisco commands tried)", hint: "", verified: true, paging_off: Some("terminal length 0"), interfaces: INTERFACES_BRIEF },
+    Known {
+        family: Family::Cumulus,
+        name: "NVIDIA Cumulus Linux",
+        hint: "cumulus",
+        verified: false,
+        paging_off: Some("export PAGER=cat VTYSH_PAGER=cat"),
+        interfaces: INTERFACES_CUMULUS,
+    },
+    Known {
+        family: Family::Sonic,
+        name: "SONiC",
+        hint: "sonic",
+        verified: false,
+        paging_off: Some("export PAGER=cat VTYSH_PAGER=cat"),
+        interfaces: INTERFACES_SONIC,
+    },
+    Known {
+        family: Family::Generic,
+        name: "unrecognised (Cisco commands tried)",
+        hint: "",
+        verified: true,
+        paging_off: Some("terminal length 0"),
+        interfaces: INTERFACES_BRIEF,
+    },
 ];
 
 /// A version text in lower case, without the line a device names itself
@@ -599,7 +1000,12 @@ fn without_own_name(version: &str) -> String {
         let mut words = line.split_whitespace();
         words.next().is_some() && words.next() == Some("uptime") && words.next() == Some("is")
     };
-    version.lines().filter(|l| !names_itself(l)).collect::<Vec<_>>().join("\n").to_ascii_lowercase()
+    version
+        .lines()
+        .filter(|l| !names_itself(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase()
 }
 
 /// Whether a version text says in as many words that it is IOS or IOS XE,
@@ -610,7 +1016,10 @@ pub fn names_ios(version: &str) -> bool {
 }
 
 fn names_ios_in(v: &str) -> bool {
-    v.contains("cisco ios software") || v.contains("cisco ios xe software") || v.contains("cisco ios-xe software") || v.contains("cisco internetwork operating system")
+    v.contains("cisco ios software")
+        || v.contains("cisco ios xe software")
+        || v.contains("cisco ios-xe software")
+        || v.contains("cisco internetwork operating system")
 }
 
 /// Reads the family off a version banner, the way the parsers already do
@@ -633,7 +1042,11 @@ pub fn family_of(version: &str) -> Family {
         Family::AristaEos
     } else if v.contains("junos") || v.contains("juniper") {
         Family::Junos
-    } else if crate::fortios::rejected_command(version) || v.contains("fortios") || v.contains("fortigate") || v.contains("fortiswitch") {
+    } else if crate::fortios::rejected_command(version)
+        || v.contains("fortios")
+        || v.contains("fortigate")
+        || v.contains("fortiswitch")
+    {
         Family::FortiOs
     } else if crate::arubasw::is_arubaos_switch(version) {
         Family::ArubaOsSwitch
@@ -653,7 +1066,10 @@ pub fn family_of(version: &str) -> Family {
         Family::CiscoAsa
     } else if v.contains("cisco controller") || v.contains("aireos") {
         Family::AireOs
-    } else if v.contains("pan-os") || v.contains("palo alto") || (v.contains("sw-version:") && v.contains("model:")) {
+    } else if v.contains("pan-os")
+        || v.contains("palo alto")
+        || (v.contains("sw-version:") && v.contains("model:"))
+    {
         Family::PanOs
     } else if v.contains("check point") || v.contains("gaia") {
         Family::Gaia
@@ -663,7 +1079,12 @@ pub fn family_of(version: &str) -> Family {
         Family::HuaweiVrp
     } else if v.contains("routeros") || v.contains("mikrotik") || v.contains("board-name:") {
         Family::RouterOs
-    } else if v.contains("vyos") || v.contains("vyatta") || v.contains("edgeos") || v.contains("edgerouter") || v.contains("ubiquiti") {
+    } else if v.contains("vyos")
+        || v.contains("vyatta")
+        || v.contains("edgeos")
+        || v.contains("edgerouter")
+        || v.contains("ubiquiti")
+    {
         Family::Vyatta
     } else if v.contains("cisco") || v.contains("ios") {
         Family::CiscoIos
@@ -703,7 +1124,10 @@ pub fn hop_dialect_for(family: Family) -> Option<crate::hop::HopDialect> {
 /// The dialect for a version banner.
 pub fn dialect_for(version: &str) -> Box<dyn Dialect> {
     let family = family_of(version);
-    let known = DIALECTS.iter().find(|d| d.family == family).unwrap_or(&DIALECTS[DIALECTS.len() - 1]);
+    let known = DIALECTS
+        .iter()
+        .find(|d| d.family == family)
+        .unwrap_or(&DIALECTS[DIALECTS.len() - 1]);
     Box::new(Chosen {
         known,
         dell: crate::dell::detect(version),
@@ -737,20 +1161,41 @@ mod tests {
     /// answered none, and the crawl ended at it with no neighbours.
     #[test]
     fn a_devices_own_name_does_not_decide_what_it_is() {
-        for host in ["SOUTH3C-SW1", "JUNIPER-HALL-SW2", "GAIA-CORE", "WENDELL-IDF1", "ARISTA-ST-SW1", "NEXUS-HOUSE-SW3", "MIKROTIK-LAB", "HUAWEI-ROOM"] {
+        for host in [
+            "SOUTH3C-SW1",
+            "JUNIPER-HALL-SW2",
+            "GAIA-CORE",
+            "WENDELL-IDF1",
+            "ARISTA-ST-SW1",
+            "NEXUS-HOUSE-SW3",
+            "MIKROTIK-LAB",
+            "HUAWEI-ROOM",
+        ] {
             let banner = format!(
                 "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)\nROM: Bootstrap program is C2960X boot loader\n\n{host} uptime is 8 weeks, 2 days\nSystem image file is \"flash:/c2960x-universalk9-mz.152-7.E4.bin\"\n"
             );
             assert_eq!(family_of(&banner), Family::CiscoIos, "{host}");
-            assert!(!dialect_for(&banner).cdp_readings().is_empty(), "{host} is still asked for its CDP neighbours");
+            assert!(
+                !dialect_for(&banner).cdp_readings().is_empty(),
+                "{host} is still asked for its CDP neighbours"
+            );
         }
         // An IOS XE device says so in as many words, and a 9800 is still one.
         assert_eq!(family_of("Cisco IOS XE Software, Version 17.9.4a\nJUNIPER-HALL uptime is 1 day\ncisco C9300-48P"), Family::CiscoIos);
         // What a family is known by on its own first lines still decides it.
-        assert_eq!(family_of("H3C Comware Software, Version 7.1.070\nH3C S5130 uptime is 2 weeks"), Family::Comware);
+        assert_eq!(
+            family_of("H3C Comware Software, Version 7.1.070\nH3C S5130 uptime is 2 weeks"),
+            Family::Comware
+        );
         assert_eq!(family_of("Huawei Versatile Routing Platform Software\nVRP (R) software, Version 8.180\nHUAWEI CE6850 uptime is 3 days"), Family::HuaweiVrp);
-        assert_eq!(family_of("Cisco Nexus Operating System (NX-OS) Software\nKernel uptime is 5 day(s)"), Family::CiscoNxOs);
-        assert_eq!(family_of("Cisco IOS XR Software, Version 7.5.2"), Family::CiscoIos);
+        assert_eq!(
+            family_of("Cisco Nexus Operating System (NX-OS) Software\nKernel uptime is 5 day(s)"),
+            Family::CiscoNxOs
+        );
+        assert_eq!(
+            family_of("Cisco IOS XR Software, Version 7.5.2"),
+            Family::CiscoIos
+        );
     }
 
     /// `names_ios` is the very test `family_of` believes IOS on before any
@@ -768,11 +1213,24 @@ mod tests {
             assert!(names_ios(v), "{v}");
             assert_eq!(family_of(v), Family::CiscoIos, "{v}");
         }
-        for v in ["Cisco IOS XR Software, Version 7.5.2", "Active-image: flash://system/images/image_cbs_ros_3.1.1.7_release_cisco_signed.bin", "Fixture Appliance OS 2.4\nBIOS version 1.0.7"] {
+        for v in [
+            "Cisco IOS XR Software, Version 7.5.2",
+            "Active-image: flash://system/images/image_cbs_ros_3.1.1.7_release_cisco_signed.bin",
+            "Fixture Appliance OS 2.4\nBIOS version 1.0.7",
+        ] {
             assert!(!names_ios(v), "{v}");
-            assert_eq!(family_of(v), Family::CiscoIos, "the crawl's catch-all is unchanged: {v}");
+            assert_eq!(
+                family_of(v),
+                Family::CiscoIos,
+                "the crawl's catch-all is unchanged: {v}"
+            );
         }
-        for v in ["Cisco Nexus Operating System (NX-OS) Software", "JUNOS 21.4R3", "Arista vEOS", "Something nobody has met"] {
+        for v in [
+            "Cisco Nexus Operating System (NX-OS) Software",
+            "JUNOS 21.4R3",
+            "Arista vEOS",
+            "Something nobody has met",
+        ] {
             assert!(!names_ios(v), "{v}");
         }
     }
@@ -787,25 +1245,46 @@ mod tests {
         let table = include_str!("../../../resources/templates/tests/arista_eos/show_port-channel_summary/arista_eos_show_port-channel_summary.raw");
         let arista = dialect_for("Arista DCS-7050SX3-48YC8");
         let found = (arista.port_channel_readings()[0].parse)(table);
-        let of = |name: &str| found.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is a bundle: {found:?}"));
+        let of = |name: &str| {
+            found
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("{name} is a bundle: {found:?}"))
+        };
         assert_eq!(of("Po116").members, vec!["Et16", "Et17"]);
         assert_eq!(of("Po116").protocol, "LACP");
-        assert_eq!(of("Po125").members, vec!["Et25", "Et26", "Et27", "Et28", "Et29"], "the fifth is on a line of its own");
+        assert_eq!(
+            of("Po125").members,
+            vec!["Et25", "Et26", "Et27", "Et28", "Et29"],
+            "the fifth is on a line of its own"
+        );
         assert_eq!(of("Po105").members, vec!["Et5"]);
-        assert!(found.iter().all(|p| p.name.starts_with("Po")), "the key to the flags is not a bundle: {found:?}");
+        assert!(
+            found.iter().all(|p| p.name.starts_with("Po")),
+            "the key to the flags is not a bundle: {found:?}"
+        );
     }
 
     #[test]
     fn a_banner_picks_one_family_and_the_generic_one_catches_the_rest() {
-        assert_eq!(family_of("Cisco Nexus Operating System (NX-OS) Software"), Family::CiscoNxOs);
-        assert_eq!(family_of("Cisco IOS Software, C2960X Software"), Family::CiscoIos);
+        assert_eq!(
+            family_of("Cisco Nexus Operating System (NX-OS) Software"),
+            Family::CiscoNxOs
+        );
+        assert_eq!(
+            family_of("Cisco IOS Software, C2960X Software"),
+            Family::CiscoIos
+        );
         assert_eq!(family_of("Arista vEOS"), Family::AristaEos);
         assert_eq!(family_of("JUNOS 21.4R3"), Family::Junos);
         assert_eq!(family_of("Something nobody has met"), Family::Generic);
         // An FTD's `show version`, as Cisco documents it (not a capture).
         assert_eq!(family_of("-------------------[ FTD-1 ]--------------------\nModel                     : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)"), Family::CiscoAsa);
         assert_eq!(dialect_for("JUNOS 21.4R3").name(), "Junos");
-        assert_eq!(dialect_for("???").name(), "unrecognised (Cisco commands tried)");
+        assert_eq!(
+            dialect_for("???").name(),
+            "unrecognised (Cisco commands tried)"
+        );
     }
 
     /// The whole point: for a real banner, what the dialect hands back is
@@ -826,11 +1305,31 @@ mod tests {
         ];
         for banner in banners {
             let d = dialect_for(banner);
-            assert_eq!(d.route_commands(), crate::routes::commands_for(banner), "routes for {banner}");
-            assert_eq!(d.stack_commands(), crate::stacking::commands_for(banner), "stack for {banner}");
-            assert_eq!(d.default_route_commands(), crate::defaultroute::commands_for(banner), "default route for {banner}");
-            assert_eq!(d.vrf(), crate::vrftables::dialect_for(banner), "vrf for {banner}");
-            assert_eq!(d.overlay(), crate::overlay::dialect_for(banner), "overlay for {banner}");
+            assert_eq!(
+                d.route_commands(),
+                crate::routes::commands_for(banner),
+                "routes for {banner}"
+            );
+            assert_eq!(
+                d.stack_commands(),
+                crate::stacking::commands_for(banner),
+                "stack for {banner}"
+            );
+            assert_eq!(
+                d.default_route_commands(),
+                crate::defaultroute::commands_for(banner),
+                "default route for {banner}"
+            );
+            assert_eq!(
+                d.vrf(),
+                crate::vrftables::dialect_for(banner),
+                "vrf for {banner}"
+            );
+            assert_eq!(
+                d.overlay(),
+                crate::overlay::dialect_for(banner),
+                "overlay for {banner}"
+            );
         }
     }
 
@@ -859,22 +1358,42 @@ mod tests {
         ];
         for banner in banners {
             let d = dialect_for(banner);
-            if !matches!(d.family(), Family::CiscoIos | Family::CiscoNxOs | Family::FortiOs | Family::ArubaOsSwitch | Family::Dell | Family::Generic) {
+            if !matches!(
+                d.family(),
+                Family::CiscoIos
+                    | Family::CiscoNxOs
+                    | Family::FortiOs
+                    | Family::ArubaOsSwitch
+                    | Family::Dell
+                    | Family::Generic
+            ) {
                 // Their own sequences, asserted below.
                 continue;
             }
             let dell = crate::dell::detect(banner);
             let aruba = crate::arubasw::is_arubaos_switch(banner);
-            assert_eq!(commands(d.cdp_readings()), ["show cdp neighbors detail", "show cdp neighbors"], "cdp for {banner}");
+            assert_eq!(
+                commands(d.cdp_readings()),
+                ["show cdp neighbors detail", "show cdp neighbors"],
+                "cdp for {banner}"
+            );
             let mut lldp = vec!["show lldp neighbors detail", "show lldp info remote-device"];
             if dell.is_some() {
                 lldp.push("show lldp neighbors");
             }
             assert_eq!(commands(d.lldp_readings()), lldp, "lldp for {banner}");
             if d.family() == Family::CiscoNxOs {
-                assert_eq!(d.arp_commands(), ["show ip arp vrf all", "show ip arp"], "arp for {banner}");
+                assert_eq!(
+                    d.arp_commands(),
+                    ["show ip arp vrf all", "show ip arp"],
+                    "arp for {banner}"
+                );
             } else {
-                assert_eq!(d.arp_commands(), ["show ip arp", "show arp"], "arp for {banner}");
+                assert_eq!(
+                    d.arp_commands(),
+                    ["show ip arp", "show arp"],
+                    "arp for {banner}"
+                );
             }
             let mut mac = vec!["show mac address-table", "show mac-address"];
             match dell {
@@ -882,7 +1401,11 @@ mod tests {
                 Some(_) => mac.push("show mac address-table"),
                 None => {}
             }
-            assert_eq!(commands(d.mac_table_readings()), mac, "mac table for {banner}");
+            assert_eq!(
+                commands(d.mac_table_readings()),
+                mac,
+                "mac table for {banner}"
+            );
             let mut bundles = vec!["show etherchannel summary"];
             if d.family() == Family::CiscoNxOs {
                 // Its own spelling, and no other.
@@ -892,15 +1415,25 @@ mod tests {
             } else if dell.is_some() {
                 bundles.push("show port-channel summary");
             }
-            assert_eq!(commands(d.port_channel_readings()), bundles, "port channels for {banner}");
+            assert_eq!(
+                commands(d.port_channel_readings()),
+                bundles,
+                "port channels for {banner}"
+            );
         }
         // A Junos is asked its own questions and no Cisco ones.
         let j = dialect_for("JUNOS 21.4R3-S1.5");
         assert!(j.cdp_readings().is_empty(), "Junos has no CDP");
         assert_eq!(commands(j.lldp_readings()), ["show lldp neighbors"]);
         assert_eq!(j.arp_commands(), ["show arp no-resolve"]);
-        assert_eq!(commands(j.mac_table_readings()), ["show ethernet-switching table"]);
-        assert_eq!(commands(j.port_channel_readings()), ["show lacp interfaces"]);
+        assert_eq!(
+            commands(j.mac_table_readings()),
+            ["show ethernet-switching table"]
+        );
+        assert_eq!(
+            commands(j.port_channel_readings()),
+            ["show lacp interfaces"]
+        );
         assert_eq!(commands(j.interface_readings()), ["show interfaces terse"]);
         assert_eq!(j.paging_off(), Some("set cli screen-length 0"));
         assert_eq!(j.identity_commands(), ["show chassis hardware"]);
@@ -908,54 +1441,186 @@ mod tests {
         let a = dialect_for("Arista DCS-7050SX3-48YC8");
         assert!(a.cdp_readings().is_empty());
         assert_eq!(commands(a.lldp_readings()), ["show lldp neighbors detail"]);
-        assert_eq!(commands(a.port_channel_readings()), ["show port-channel summary"]);
-        assert_eq!(a.identity("Arista DCS-7050SX3-48YC8\n", &[]).model.as_deref(), Some("DCS-7050SX3-48YC8"));
+        assert_eq!(
+            commands(a.port_channel_readings()),
+            ["show port-channel summary"]
+        );
+        assert_eq!(
+            a.identity("Arista DCS-7050SX3-48YC8\n", &[])
+                .model
+                .as_deref(),
+            Some("DCS-7050SX3-48YC8")
+        );
         let pa = dialect_for("model: PA-220\nsw-version: 10.1.6");
         assert_eq!(commands(pa.lldp_readings()), ["show lldp neighbors all"]);
         assert_eq!(pa.arp_commands(), ["show arp all"]);
-        assert!(pa.mac_table_readings().is_empty() && pa.cdp_readings().is_empty() && pa.port_channel_readings().is_empty());
+        assert!(
+            pa.mac_table_readings().is_empty()
+                && pa.cdp_readings().is_empty()
+                && pa.port_channel_readings().is_empty()
+        );
         assert_eq!(commands(pa.interface_readings()), ["show interface all"]);
         assert_eq!(pa.route_commands(), ["show routing route"]);
         let asa = dialect_for("Cisco Adaptive Security Appliance Software Version 9.16(4)");
         assert!(asa.lldp_readings().is_empty() && asa.cdp_readings().is_empty());
         assert_eq!(asa.arp_commands(), ["show arp"]);
-        assert_eq!(commands(asa.interface_readings()), ["show interface ip brief"]);
+        assert_eq!(
+            commands(asa.interface_readings()),
+            ["show interface ip brief"]
+        );
         assert_eq!(asa.route_commands(), ["show route"]);
         assert_eq!(asa.default_route_commands(), ["show route"]);
         assert!(asa.stack_commands().is_empty());
         // Each asked only its own questions.
         let g = dialect_for("Product version Check Point Gaia R81.10");
-        assert_eq!((commands(g.interface_readings()), g.arp_commands(), g.identity_commands(), g.route_commands()), (vec!["show interfaces all"], &["show arp dynamic all"][..], &["show asset all"][..], &["show route"][..]));
-        assert!(g.lldp_readings().is_empty() && g.cdp_readings().is_empty() && g.mac_table_readings().is_empty());
+        assert_eq!(
+            (
+                commands(g.interface_readings()),
+                g.arp_commands(),
+                g.identity_commands(),
+                g.route_commands()
+            ),
+            (
+                vec!["show interfaces all"],
+                &["show arp dynamic all"][..],
+                &["show asset all"][..],
+                &["show route"][..]
+            )
+        );
+        assert!(
+            g.lldp_readings().is_empty()
+                && g.cdp_readings().is_empty()
+                && g.mac_table_readings().is_empty()
+        );
         let c = dialect_for("HPE Comware Software, Version 7.1.070");
-        assert_eq!((commands(c.lldp_readings()), commands(c.mac_table_readings()), commands(c.port_channel_readings()), c.route_commands(), c.paging_off()), (vec!["display lldp neighbor-information list"], vec!["display mac-address"], vec!["display link-aggregation verbose"], &["display ip routing-table"][..], Some("screen-length disable")));
+        assert_eq!(
+            (
+                commands(c.lldp_readings()),
+                commands(c.mac_table_readings()),
+                commands(c.port_channel_readings()),
+                c.route_commands(),
+                c.paging_off()
+            ),
+            (
+                vec!["display lldp neighbor-information list"],
+                vec!["display mac-address"],
+                vec!["display link-aggregation verbose"],
+                &["display ip routing-table"][..],
+                Some("screen-length disable")
+            )
+        );
         let h = dialect_for("Huawei Versatile Routing Platform Software");
-        assert_eq!((commands(h.lldp_readings()), commands(h.port_channel_readings()), h.identity_commands(), h.paging_off()), (vec!["display lldp neighbor brief"], vec!["display eth-trunk"], &["display esn"][..], Some("screen-length 0 temporary")));
+        assert_eq!(
+            (
+                commands(h.lldp_readings()),
+                commands(h.port_channel_readings()),
+                h.identity_commands(),
+                h.paging_off()
+            ),
+            (
+                vec!["display lldp neighbor brief"],
+                vec!["display eth-trunk"],
+                &["display esn"][..],
+                Some("screen-length 0 temporary")
+            )
+        );
         let m = dialect_for("  board-name: RB5009UG+S+\n  platform: MikroTik");
-        assert_eq!((commands(m.lldp_readings()), m.arp_commands(), commands(m.mac_table_readings()), commands(m.interface_readings()), m.route_commands(), m.paging_off()), (vec!["/ip neighbor print detail without-paging"], &["/ip arp print without-paging"][..], vec!["/interface bridge host print without-paging"], vec!["/ip address print without-paging"], &["/ip route print without-paging"][..], None));
-        let v = dialect_for("Version:      v2.0.9\nCopyright:    2012-2023 Ubiquiti Networks, Inc.");
-        assert_eq!((commands(v.lldp_readings()), v.arp_commands(), commands(v.interface_readings()), v.route_commands()), (vec!["show lldp neighbors detail"], &["show arp"][..], vec!["show interfaces"], &["show ip route", "show ipv6 route"][..]));
+        assert_eq!(
+            (
+                commands(m.lldp_readings()),
+                m.arp_commands(),
+                commands(m.mac_table_readings()),
+                commands(m.interface_readings()),
+                m.route_commands(),
+                m.paging_off()
+            ),
+            (
+                vec!["/ip neighbor print detail without-paging"],
+                &["/ip arp print without-paging"][..],
+                vec!["/interface bridge host print without-paging"],
+                vec!["/ip address print without-paging"],
+                &["/ip route print without-paging"][..],
+                None
+            )
+        );
+        let v =
+            dialect_for("Version:      v2.0.9\nCopyright:    2012-2023 Ubiquiti Networks, Inc.");
+        assert_eq!(
+            (
+                commands(v.lldp_readings()),
+                v.arp_commands(),
+                commands(v.interface_readings()),
+                v.route_commands()
+            ),
+            (
+                vec!["show lldp neighbors detail"],
+                &["show arp"][..],
+                vec!["show interfaces"],
+                &["show ip route", "show ipv6 route"][..]
+            )
+        );
         assert!(v.stack_commands().is_empty() && v.mac_table_readings().is_empty());
         let w = dialect_for("Product Name..... Cisco Controller");
-        assert_eq!((commands(w.ap_readings()), w.identity_commands(), w.paging_off()), (vec!["show ap summary"], &["show inventory"][..], Some("config paging disable")));
-        assert!(w.route_commands().is_empty() && w.lldp_readings().is_empty() && w.arp_commands().is_empty());
+        assert_eq!(
+            (
+                commands(w.ap_readings()),
+                w.identity_commands(),
+                w.paging_off()
+            ),
+            (
+                vec!["show ap summary"],
+                &["show inventory"][..],
+                Some("config paging disable")
+            )
+        );
+        assert!(
+            w.route_commands().is_empty()
+                && w.lldp_readings().is_empty()
+                && w.arp_commands().is_empty()
+        );
         // The Cisco-shaped details are read only where they are answered.
         assert!(dialect_for("Cisco IOS Software").reads_cisco_details());
         assert!(dialect_for("Dell EMC Networking OS10").reads_cisco_details());
-        for banner in ["JUNOS 21.4R3", "model: PA-220\nsw-version: 10.1", "HPE Comware Software", "platform: MikroTik", "Cumulus Linux 4.4.0", "SONiC Software Version: SONiC.4\nHwSKU: x", "Version: FortiGate-60F v7.6.7", "Product Name..... Cisco Controller"] {
+        for banner in [
+            "JUNOS 21.4R3",
+            "model: PA-220\nsw-version: 10.1",
+            "HPE Comware Software",
+            "platform: MikroTik",
+            "Cumulus Linux 4.4.0",
+            "SONiC Software Version: SONiC.4\nHwSKU: x",
+            "Version: FortiGate-60F v7.6.7",
+            "Product Name..... Cisco Controller",
+        ] {
             assert!(!dialect_for(banner).reads_cisco_details(), "{banner}");
         }
-        let nine = dialect_for("Cisco IOS XE Software, Version 17.9.4a\ncisco C9800-40-K9 (1RU) processor");
-        assert_eq!((nine.family(), commands(nine.ap_readings())), (Family::CiscoIos, vec!["show ap summary"]));
-        assert!(dialect_for("Cisco IOS XE Software, Version 17.9.4a\ncisco C9300-48P").ap_readings().is_empty(), "only a 9800 has an AP table");
+        let nine = dialect_for(
+            "Cisco IOS XE Software, Version 17.9.4a\ncisco C9800-40-K9 (1RU) processor",
+        );
+        assert_eq!(
+            (nine.family(), commands(nine.ap_readings())),
+            (Family::CiscoIos, vec!["show ap summary"])
+        );
+        assert!(
+            dialect_for("Cisco IOS XE Software, Version 17.9.4a\ncisco C9300-48P")
+                .ap_readings()
+                .is_empty(),
+            "only a 9800 has an AP table"
+        );
         let ar = dialect_for("ArubaOS (MODEL: Aruba7005), Version 8.10.0.9");
-        assert_eq!((commands(ar.ap_readings()), ar.paging_off()), (vec!["show ap database", "show aps"], Some("no paging")));
+        assert_eq!(
+            (commands(ar.ap_readings()), ar.paging_off()),
+            (vec!["show ap database", "show aps"], Some("no paging"))
+        );
         // The predicates are exercised, not just agreed with.
         assert!(crate::arubasw::is_arubaos_switch(banners[5]));
         assert_eq!(crate::dell::detect(banners[7]), Some(DellOs::Os9));
         assert_eq!(crate::dell::detect(banners[8]), Some(DellOs::Os9));
         assert_eq!(crate::dell::detect(banners[9]), Some(DellOs::NSeries));
-        assert_eq!(family_of(banners[8]), Family::Generic, "the seam the module doc names");
+        assert_eq!(
+            family_of(banners[8]),
+            Family::Generic,
+            "the seam the module doc names"
+        );
     }
 
     /// Each command is read by the parser that read it before: the Cisco
@@ -963,7 +1628,11 @@ mod tests {
     #[test]
     fn each_reading_keeps_its_parser() {
         let d = dialect_for("Dell EMC Networking OS10 Enterprise, Version 10.5.4");
-        let parsers: Vec<usize> = d.mac_table_readings().iter().map(|r| r.parse as *const () as usize).collect();
+        let parsers: Vec<usize> = d
+            .mac_table_readings()
+            .iter()
+            .map(|r| r.parse as *const () as usize)
+            .collect();
         assert_eq!(
             parsers,
             [
@@ -972,12 +1641,32 @@ mod tests {
                 crate::dell::parse_mac_address_table as *const () as usize
             ]
         );
-        let lldp: Vec<usize> = d.lldp_readings().iter().map(|r| r.parse as *const () as usize).collect();
-        assert_eq!(lldp[2], crate::dell::parse_lldp_neighbors as *const () as usize);
-        let cdp: Vec<usize> = d.cdp_readings().iter().map(|r| r.parse as *const () as usize).collect();
-        assert_eq!(cdp, [crate::cdp::parse_cdp_detail as *const () as usize, crate::arubasw::parse_cdp_neighbors as *const () as usize]);
+        let lldp: Vec<usize> = d
+            .lldp_readings()
+            .iter()
+            .map(|r| r.parse as *const () as usize)
+            .collect();
+        assert_eq!(
+            lldp[2],
+            crate::dell::parse_lldp_neighbors as *const () as usize
+        );
+        let cdp: Vec<usize> = d
+            .cdp_readings()
+            .iter()
+            .map(|r| r.parse as *const () as usize)
+            .collect();
+        assert_eq!(
+            cdp,
+            [
+                crate::cdp::parse_cdp_detail as *const () as usize,
+                crate::arubasw::parse_cdp_neighbors as *const () as usize
+            ]
+        );
         let a = dialect_for("Image stamp: x Boot ROM Version: y");
-        assert_eq!(a.port_channel_readings()[1].parse as usize, crate::arubasw::parse_trunks as *const () as usize);
+        assert_eq!(
+            a.port_channel_readings()[1].parse as usize,
+            crate::arubasw::parse_trunks as *const () as usize
+        );
     }
 
     /// Held in one place: the dialects that have not met a
@@ -985,7 +1674,10 @@ mod tests {
     /// purpose rather than claimed by omission.
     #[test]
     fn the_unverified_dialects_are_named() {
-        let unverified: Vec<&str> = all().filter(|d| !d.verified_against_hardware()).map(|d| d.name()).collect();
+        let unverified: Vec<&str> = all()
+            .filter(|d| !d.verified_against_hardware())
+            .map(|d| d.name())
+            .collect();
         assert_eq!(
             unverified,
             [
@@ -1032,16 +1724,36 @@ mod tests {
         }
         // What each is told once known, and that the two already tried at
         // login are never sent twice.
-        assert_eq!(dialect_for("HPE Comware Software").paging_off(), Some("screen-length disable"));
-        assert_eq!(dialect_for("Cisco IOS Software").paging_off(), Some("terminal length 0"));
+        assert_eq!(
+            dialect_for("HPE Comware Software").paging_off(),
+            Some("screen-length disable")
+        );
+        assert_eq!(
+            dialect_for("Cisco IOS Software").paging_off(),
+            Some("terminal length 0")
+        );
         assert_eq!(dialect_for("platform: MikroTik").paging_off(), None);
-        assert!(dialect_for("Cisco IOS Software").interface_readings().iter().any(|r| r.command == "show ip interface brief"));
-        assert!(dialect_for("Product Name..... Cisco Controller").interface_readings().is_empty(), "nothing is asked until a parser exists");
+        assert!(dialect_for("Cisco IOS Software")
+            .interface_readings()
+            .iter()
+            .any(|r| r.command == "show ip interface brief"));
+        assert!(
+            dialect_for("Product Name..... Cisco Controller")
+                .interface_readings()
+                .is_empty(),
+            "nothing is asked until a parser exists"
+        );
         // The version spellings, and what counts as an answer.
         assert_eq!(VERSION_COMMANDS[0], "show version");
         assert!(identifies("Cisco IOS Software, Version 15.2"));
-        assert!(!identifies("% Invalid input detected at '^' marker."), "a Cisco refusal is not an identity");
-        assert!(identifies("Unknown action 0"), "FortiOS is known from its refusal alone");
+        assert!(
+            !identifies("% Invalid input detected at '^' marker."),
+            "a Cisco refusal is not an identity"
+        );
+        assert!(
+            identifies("Unknown action 0"),
+            "FortiOS is known from its refusal alone"
+        );
         assert!(!identifies("   "));
     }
 }

@@ -144,7 +144,9 @@ fn fortios_community_values(text: &str) -> Vec<std::ops::Range<usize>> {
         } else if words.starts_with("config ") {
             depth += 1;
         } else if depth == 1 {
-            let Some(after) = words.strip_prefix("set name") else { continue };
+            let Some(after) = words.strip_prefix("set name") else {
+                continue;
+            };
             let value = after.trim_start();
             if value.is_empty() || value.len() == after.len() {
                 continue;
@@ -164,9 +166,19 @@ pub fn looks_clean(text: &str) -> bool {
     // The optional `5` / `7` / `9` before a Cisco value is the encryption type, not the secret.
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"(?mi)^\s*(?:enable secret(?: level \d+)?|snmp-server community|snmp-server host \S+(?: \S+)*? version (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: \d)? (\S+)").expect("a fixed regex"));
-    let survivor = re.captures_iter(text).any(|c| !c[1].starts_with("<removed-by-corelens>"));
-    let community = fortios_community_values(text).into_iter().any(|value| &text[value] != REMOVED);
-    !survivor && !community && !text.contains("$9$") && !text.contains("$1$") && !text.contains("$5$") && !text.contains("$8$") && !text.contains("$6$")
+    let survivor = re
+        .captures_iter(text)
+        .any(|c| !c[1].starts_with("<removed-by-corelens>"));
+    let community = fortios_community_values(text)
+        .into_iter()
+        .any(|value| &text[value] != REMOVED);
+    !survivor
+        && !community
+        && !text.contains("$9$")
+        && !text.contains("$1$")
+        && !text.contains("$5$")
+        && !text.contains("$8$")
+        && !text.contains("$6$")
 }
 
 #[cfg(test)]
@@ -235,14 +247,56 @@ snmp-agent community read FAKEHUAWEICOMM
     fn every_secret_kind_is_removed_and_the_keywords_stay() {
         let out = scrub(CONFIG);
         for token in [
-            "$1$FAKE", "0123456789ABCDEF", "$9$FAKE.notreal", "0102030405", "FAKE-COMMUNITY", "FAKE-RW", "FAKEAUTH", "FAKEPRIV", "FAKE-RADIUS", "FAKE-PSK",
-            "FAKEKEYSTRING", "FAKEOSPF", "FAKEMD5", "FAKEHSRP", "FAKEBGP", "FAKENTP", "FAKE-ASA-PSK", "FAKE-ASA-IKEV2", "FAKEPASSWD", "FAKEFAILOVER",
-            "FAKEENCRYPTEDBLOB", "FAKEPSKBLOB", "$6$FAKE$notreal", "$9$FAKEJUNOS", "FAKEPANHASH", "-AQ==FAKEPAN", "$6$FAKEARISTA", "FAKEARUBASHA1",
-            "FAKEAOSCX", "FAKEARUBARADIUS", "$1c$FAKEHUAWEI", "FAKEHUAWEICOMM", "12345", "FAKE-FGT-COMMUNITY",
+            "$1$FAKE",
+            "0123456789ABCDEF",
+            "$9$FAKE.notreal",
+            "0102030405",
+            "FAKE-COMMUNITY",
+            "FAKE-RW",
+            "FAKEAUTH",
+            "FAKEPRIV",
+            "FAKE-RADIUS",
+            "FAKE-PSK",
+            "FAKEKEYSTRING",
+            "FAKEOSPF",
+            "FAKEMD5",
+            "FAKEHSRP",
+            "FAKEBGP",
+            "FAKENTP",
+            "FAKE-ASA-PSK",
+            "FAKE-ASA-IKEV2",
+            "FAKEPASSWD",
+            "FAKEFAILOVER",
+            "FAKEENCRYPTEDBLOB",
+            "FAKEPSKBLOB",
+            "$6$FAKE$notreal",
+            "$9$FAKEJUNOS",
+            "FAKEPANHASH",
+            "-AQ==FAKEPAN",
+            "$6$FAKEARISTA",
+            "FAKEARUBASHA1",
+            "FAKEAOSCX",
+            "FAKEARUBARADIUS",
+            "$1c$FAKEHUAWEI",
+            "FAKEHUAWEICOMM",
+            "12345",
+            "FAKE-FGT-COMMUNITY",
         ] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
-        for kept in ["hostname EDGE-1", "enable secret", "snmp-server community", "RO", "RW ACL-MGMT", "router bgp 65000", "set psksecret", "tunnel-group 203.0.113.9", "interface Tunnel0", "authorization read-only", "set security ike policy P1 pre-shared-key"] {
+        for kept in [
+            "hostname EDGE-1",
+            "enable secret",
+            "snmp-server community",
+            "RO",
+            "RW ACL-MGMT",
+            "router bgp 65000",
+            "set psksecret",
+            "tunnel-group 203.0.113.9",
+            "interface Tunnel0",
+            "authorization read-only",
+            "set security ike policy P1 pre-shared-key",
+        ] {
             assert!(out.contains(kept), "{kept} was lost:\n{out}");
         }
         assert!(looks_clean(&out), "{out}");
@@ -259,10 +313,25 @@ snmp-agent community read FAKEHUAWEICOMM
     fn a_key_written_under_its_group_is_removed_too() {
         let text = "interface Vlan10\n  hsrp 10\n    authentication md5 key-string not-a-real-key-0001\n  vrrp 20\n    authentication text not-a-real-key-0002\n    authentication md5 key-string 7 not-a-real-key-0003\nkey chain K macsec\n  key 01\n    key-octet-string 7 0123456789abcdeffixture\nrouter ospf 1\n area 0\n  interface GigabitEthernet0/0/0/0\n   message-digest-key 1 md5 encrypted not-a-real-key-0004\n   authentication-key encrypted not-a-real-key-0005\n";
         let out = scrub(text);
-        for secret in ["not-a-real-key-0001", "not-a-real-key-0002", "not-a-real-key-0003", "0123456789abcdeffixture", "not-a-real-key-0004", "not-a-real-key-0005"] {
+        for secret in [
+            "not-a-real-key-0001",
+            "not-a-real-key-0002",
+            "not-a-real-key-0003",
+            "0123456789abcdeffixture",
+            "not-a-real-key-0004",
+            "not-a-real-key-0005",
+        ] {
             assert!(!out.contains(secret), "{secret} was kept:\n{out}");
         }
-        for kept in ["hsrp 10", "vrrp 20", "authentication md5 key-string", "authentication text", "key-octet-string", "message-digest-key 1 md5", "key chain K macsec"] {
+        for kept in [
+            "hsrp 10",
+            "vrrp 20",
+            "authentication md5 key-string",
+            "authentication text",
+            "key-octet-string",
+            "message-digest-key 1 md5",
+            "key chain K macsec",
+        ] {
             assert!(out.contains(kept), "{kept} was lost:\n{out}");
         }
         // What names a key chain, or sets a mode, holds no secret and stays.
@@ -282,15 +351,33 @@ tacacs-server host 192.0.2.8 key 0 plain-fixture
  server-private 192.0.2.9 auth-port 1812 key 0 plain-fixture
 ";
         let out = scrub(text);
-        for token in ["c0mmun1ty-fixture", "other-fixture", "public-fixture", "0123456789ABCDEFFIXTURE", "plain-fixture"] {
+        for token in [
+            "c0mmun1ty-fixture",
+            "other-fixture",
+            "public-fixture",
+            "0123456789ABCDEFFIXTURE",
+            "plain-fixture",
+        ] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
-        assert!(out.contains("snmp-server host 192.0.2.5 version 2c <removed-by-corelens>"), "{out}");
-        assert!(out.contains("<removed-by-corelens> udp-port 1162"), "the rest of the line stays: {out}");
+        assert!(
+            out.contains("snmp-server host 192.0.2.5 version 2c <removed-by-corelens>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<removed-by-corelens> udp-port 1162"),
+            "the rest of the line stays: {out}"
+        );
         // A v3 line is the older rule's: everything after `auth` goes, user included.
-        assert!(out.contains("snmp-server host 192.0.2.7 version 3 auth <removed-by-corelens>"), "{out}");
+        assert!(
+            out.contains("snmp-server host 192.0.2.7 version 3 auth <removed-by-corelens>"),
+            "{out}"
+        );
         assert!(out.contains("radius-server host 192.0.2.7 auth-port 1812 acct-port 1813 key 7 <removed-by-corelens>"), "{out}");
-        assert!(out.contains(" server-private 192.0.2.8 key 7 <removed-by-corelens>"), "{out}");
+        assert!(
+            out.contains(" server-private 192.0.2.8 key 7 <removed-by-corelens>"),
+            "{out}"
+        );
         assert!(looks_clean(&out), "{out}");
         assert!(!looks_clean(text));
     }
@@ -317,25 +404,46 @@ Community name: fixture-comm-0007
 Community Index: fixture-comm-0007
 ";
         let out = scrub(text);
-        for token in ["fixture-ppp-0001", "0822455D0A16FIXTURE", "fixture-isis-0004", "fixture-wifi-0002", "fixture-coa-0005", "fixture-psk-0006", "0822455D0A16FIXTFTP", "fixture-chain-0003", "fixture-comm-0007"] {
+        for token in [
+            "fixture-ppp-0001",
+            "0822455D0A16FIXTURE",
+            "fixture-isis-0004",
+            "fixture-wifi-0002",
+            "fixture-coa-0005",
+            "fixture-psk-0006",
+            "0822455D0A16FIXTFTP",
+            "fixture-chain-0003",
+            "fixture-comm-0007",
+        ] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
         // The keyword and its type stay, and so does what follows the value.
-        assert!(out.contains(" ppp chap password 0 <removed-by-corelens>"), "{out}");
-        assert!(out.contains(" isis password <removed-by-corelens> level-2"), "{out}");
+        assert!(
+            out.contains(" ppp chap password 0 <removed-by-corelens>"),
+            "{out}"
+        );
+        assert!(
+            out.contains(" isis password <removed-by-corelens> level-2"),
+            "{out}"
+        );
         assert!(out.contains("address 192.0.2.99"), "{out}");
         // A keyword inside a longer word is not the keyword: the key's
         // number and its `md5` stay, and the rule for that line removes
         // the key itself.
         let kept = "interface Vlan10\n ip ospf message-digest-key 1 md5 7 FIXTUREKEPT\n";
-        assert!(scrub(kept).contains("message-digest-key 1 md5 7 <removed-by-corelens>"), "{}", scrub(kept));
+        assert!(
+            scrub(kept).contains("message-digest-key 1 md5 7 <removed-by-corelens>"),
+            "{}",
+            scrub(kept)
+        );
     }
 
     /// The check read `level` as the secret of `enable secret level 5 5 …`
     /// once the hash was gone, and called a clean configuration unclean.
     #[test]
     fn an_enable_secret_for_a_level_is_clean_once_its_hash_is_removed() {
-        let out = scrub("hostname SW-1\nenable secret level 5 5 $1$FAKE$notarealhashxxxxxxxxxxxxxx\n");
+        let out =
+            scrub("hostname SW-1\nenable secret level 5 5 $1$FAKE$notarealhashxxxxxxxxxxxxxx\n");
         assert!(!out.contains("$1$FAKE"), "{out}");
         assert!(looks_clean(&out), "{out}");
     }
@@ -376,11 +484,23 @@ end
         for token in ["fixture-fgt-community-0001", "fixture-fgt-community-0002"] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
-        assert!(out.contains("        set name <removed-by-corelens>\n"), "the keyword stays: {out}");
+        assert!(
+            out.contains("        set name <removed-by-corelens>\n"),
+            "the keyword stays: {out}"
+        );
         assert!(out.contains("set ip 192.0.2.10 255.255.255.255"), "{out}");
-        assert!(out.contains("set name \"kept-as-a-name\""), "a name outside that block is a name: {out}");
-        assert!(out.contains("set status enable") && out.contains("set alias \"uplink\""), "{out}");
-        assert!(!looks_clean(text), "the check sees a community left in its block");
+        assert!(
+            out.contains("set name \"kept-as-a-name\""),
+            "a name outside that block is a name: {out}"
+        );
+        assert!(
+            out.contains("set status enable") && out.contains("set alias \"uplink\""),
+            "{out}"
+        );
+        assert!(
+            !looks_clean(text),
+            "the check sees a community left in its block"
+        );
         assert!(looks_clean(&out), "{out}");
         // Line endings as they came.
         let dos = "config system snmp community\r\n    edit 1\r\n        set name \"fixture-fgt-community-0003\"\r\n    next\r\nend\r\n";
@@ -427,10 +547,25 @@ config router key-chain
 end
 ";
         let out = scrub(text);
-        for token in ["fixture-authpwd-0001", "fixture-privpwd-0002", "fixture-authkey-0003", "fixture-enckey-0004", "fixture-ospfkey-0005", "fixture-md5key-0006", "fixture-keystring-0007"] {
+        for token in [
+            "fixture-authpwd-0001",
+            "fixture-privpwd-0002",
+            "fixture-authkey-0003",
+            "fixture-enckey-0004",
+            "fixture-ospfkey-0005",
+            "fixture-md5key-0006",
+            "fixture-keystring-0007",
+        ] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
-        for kept in ["set security-level auth-priv", "set auth-proto sha256", "set priv-proto aes256", "edit \"to-core\"", "set auth-pwd <removed-by-corelens>", "set key-string <removed-by-corelens>"] {
+        for kept in [
+            "set security-level auth-priv",
+            "set auth-proto sha256",
+            "set priv-proto aes256",
+            "edit \"to-core\"",
+            "set auth-pwd <removed-by-corelens>",
+            "set key-string <removed-by-corelens>",
+        ] {
             assert!(out.contains(kept), "{kept} was lost:\n{out}");
         }
     }
@@ -459,13 +594,31 @@ end
     </configuration>
 </rpc-reply>"#;
         let out = scrub(text);
-        for token in ["fixture-root-0001", "fixture-radius-0002", "fixture-tacacs-0003", "fixture-ike-0004", "fixture-ospf-0005", "fixture-auth-0006", "fixture-priv-0007"] {
+        for token in [
+            "fixture-root-0001",
+            "fixture-radius-0002",
+            "fixture-tacacs-0003",
+            "fixture-ike-0004",
+            "fixture-ospf-0005",
+            "fixture-auth-0006",
+            "fixture-priv-0007",
+        ] {
             assert!(!out.contains(token), "{token} survived:\n{out}");
         }
         assert!(looks_clean(&out), "{out}");
-        assert!(out.contains("<secret>&lt;removed-by-corelens&gt;</secret>"), "{out}");
+        assert!(
+            out.contains("<secret>&lt;removed-by-corelens&gt;</secret>"),
+            "{out}"
+        );
         let servers = crate::readers::junos::aaa_servers(&out);
-        assert_eq!(servers.iter().map(|s| s["address"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["10.255.7.245", "10.255.7.246"], "the scrubbed reply is still XML");
+        assert_eq!(
+            servers
+                .iter()
+                .map(|s| s["address"].as_str().unwrap_or(""))
+                .collect::<Vec<_>>(),
+            ["10.255.7.245", "10.255.7.246"],
+            "the scrubbed reply is still XML"
+        );
     }
 
     #[test]

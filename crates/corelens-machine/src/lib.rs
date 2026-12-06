@@ -120,7 +120,9 @@ pub fn smbios_system_uuid(table: &[u8]) -> Option<String> {
 /// because the one on disk is empty or cannot be written.
 pub fn machine_id_is_transient(mountinfo: &str) -> bool {
     mountinfo.lines().any(|line| {
-        let Some((mount, source)) = line.split_once(" - ") else { return false };
+        let Some((mount, source)) = line.split_once(" - ") else {
+            return false;
+        };
         let at_machine_id = mount.split(' ').nth(4) == Some("/etc/machine-id");
         let fs = source.split(' ').next().unwrap_or("");
         at_machine_id && matches!(fs, "tmpfs" | "ramfs")
@@ -169,14 +171,21 @@ mod imp {
             .access(KEY_WOW64_64KEY)
             .open(KEY)
             .map_err(|e| format!("{SOURCE} cannot be read ({e})"))?;
-        let value = key.get_string("MachineGuid").map_err(|e| format!("{SOURCE} cannot be read ({e})"))?;
+        let value = key
+            .get_string("MachineGuid")
+            .map_err(|e| format!("{SOURCE} cannot be read ({e})"))?;
         let guid = super::plausible(&value, SOURCE)?;
         Ok(super::with_firmware(&guid, firmware_uuid().as_deref()))
     }
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetSystemFirmwareTable(provider: u32, id: u32, buffer: *mut core::ffi::c_void, size: u32) -> u32;
+        fn GetSystemFirmwareTable(
+            provider: u32,
+            id: u32,
+            buffer: *mut core::ffi::c_void,
+            size: u32,
+        ) -> u32;
     }
 
     /// The raw SMBIOS data's provider, 'RSMB'.
@@ -206,11 +215,17 @@ mod imp {
 mod imp {
     use std::ffi::{c_char, CStr};
 
-    use core_foundation_sys::base::{kCFAllocatorDefault, CFGetTypeID, CFIndex, CFRelease, CFTypeRef};
-    use core_foundation_sys::string::{
-        kCFStringEncodingUTF8, CFStringCreateWithBytes, CFStringGetCString, CFStringGetTypeID, CFStringRef,
+    use core_foundation_sys::base::{
+        kCFAllocatorDefault, CFGetTypeID, CFIndex, CFRelease, CFTypeRef,
     };
-    use io_kit_sys::{IOObjectRelease, IORegistryEntryCreateCFProperty, IOServiceGetMatchingService, IOServiceMatching};
+    use core_foundation_sys::string::{
+        kCFStringEncodingUTF8, CFStringCreateWithBytes, CFStringGetCString, CFStringGetTypeID,
+        CFStringRef,
+    };
+    use io_kit_sys::{
+        IOObjectRelease, IORegistryEntryCreateCFProperty, IOServiceGetMatchingService,
+        IOServiceMatching,
+    };
 
     const SOURCE: &str = "IOKit's IOPlatformUUID";
 
@@ -220,18 +235,29 @@ mod imp {
         // and every object created here is released once, on every path.
         unsafe {
             // Port 0 is the default main port on every macOS version.
-            let service = IOServiceGetMatchingService(0, IOServiceMatching(c"IOPlatformExpertDevice".as_ptr()));
+            let service = IOServiceGetMatchingService(
+                0,
+                IOServiceMatching(c"IOPlatformExpertDevice".as_ptr()),
+            );
             if service == 0 {
-                return Err(format!("{SOURCE} cannot be read (no IOPlatformExpertDevice)"));
+                return Err(format!(
+                    "{SOURCE} cannot be read (no IOPlatformExpertDevice)"
+                ));
             }
             let name = b"IOPlatformUUID";
-            let key: CFStringRef =
-                CFStringCreateWithBytes(kCFAllocatorDefault, name.as_ptr(), name.len() as CFIndex, kCFStringEncodingUTF8, 0);
+            let key: CFStringRef = CFStringCreateWithBytes(
+                kCFAllocatorDefault,
+                name.as_ptr(),
+                name.len() as CFIndex,
+                kCFStringEncodingUTF8,
+                0,
+            );
             if key.is_null() {
                 IOObjectRelease(service);
                 return Err(format!("{SOURCE} cannot be read (no memory for its name)"));
             }
-            let value: CFTypeRef = IORegistryEntryCreateCFProperty(service, key, kCFAllocatorDefault, 0);
+            let value: CFTypeRef =
+                IORegistryEntryCreateCFProperty(service, key, kCFAllocatorDefault, 0);
             CFRelease(key as CFTypeRef);
             IOObjectRelease(service);
             if value.is_null() {
@@ -239,9 +265,18 @@ mod imp {
             }
             let mut buffer = [0 as c_char; 128];
             let text = if CFGetTypeID(value) == CFStringGetTypeID()
-                && CFStringGetCString(value as CFStringRef, buffer.as_mut_ptr(), buffer.len() as CFIndex, kCFStringEncodingUTF8) != 0
+                && CFStringGetCString(
+                    value as CFStringRef,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as CFIndex,
+                    kCFStringEncodingUTF8,
+                ) != 0
             {
-                Some(CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned())
+                Some(
+                    CStr::from_ptr(buffer.as_ptr())
+                        .to_string_lossy()
+                        .into_owned(),
+                )
             } else {
                 None
             };
@@ -258,7 +293,13 @@ mod imp {
 
     pub fn read() -> Result<String, String> {
         let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok();
-        super::read_linux(&[Path::new("/etc/machine-id"), Path::new("/var/lib/dbus/machine-id")], mountinfo.as_deref())
+        super::read_linux(
+            &[
+                Path::new("/etc/machine-id"),
+                Path::new("/var/lib/dbus/machine-id"),
+            ],
+            mountinfo.as_deref(),
+        )
     }
 }
 
@@ -268,13 +309,25 @@ mod tests {
 
     #[test]
     fn placeholders_and_empty_values_are_no_identifier() {
-        assert_eq!(plausible(" 0f1e2d3c4b5a69788796a5b4c3d2e1f0\n", "x").unwrap(), "0f1e2d3c4b5a69788796a5b4c3d2e1f0");
-        assert_eq!(plausible("A1B2C3D4-0000-1111-2222-333344445555\0", "x").unwrap(), "A1B2C3D4-0000-1111-2222-333344445555");
+        assert_eq!(
+            plausible(" 0f1e2d3c4b5a69788796a5b4c3d2e1f0\n", "x").unwrap(),
+            "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+        );
+        assert_eq!(
+            plausible("A1B2C3D4-0000-1111-2222-333344445555\0", "x").unwrap(),
+            "A1B2C3D4-0000-1111-2222-333344445555"
+        );
         assert!(plausible("", "x").unwrap_err().contains("empty"));
         assert!(plausible(" \n", "x").unwrap_err().contains("empty"));
-        assert!(plausible("uninitialized\n", "x").unwrap_err().contains("not been set"));
-        assert!(plausible("00000000-0000-0000-0000-000000000000", "x").unwrap_err().contains("all zeros"));
-        assert!(plausible(&"a".repeat(200), "x").unwrap_err().contains("longer"));
+        assert!(plausible("uninitialized\n", "x")
+            .unwrap_err()
+            .contains("not been set"));
+        assert!(plausible("00000000-0000-0000-0000-000000000000", "x")
+            .unwrap_err()
+            .contains("all zeros"));
+        assert!(plausible(&"a".repeat(200), "x")
+            .unwrap_err()
+            .contains("longer"));
         assert!(plausible("ab\u{7}cd", "x").unwrap_err().contains("control"));
     }
 
@@ -285,18 +338,30 @@ mod tests {
         let second = dir.path().join("dbus-machine-id");
         std::fs::write(&second, "00112233445566778899aabbccddeeff\n").unwrap();
         // The first is missing: the second is read.
-        assert_eq!(read_first(&[&first, &second]).unwrap(), "00112233445566778899aabbccddeeff");
+        assert_eq!(
+            read_first(&[&first, &second]).unwrap(),
+            "00112233445566778899aabbccddeeff"
+        );
         // The first is a placeholder: still the second.
         std::fs::write(&first, "uninitialized\n").unwrap();
-        assert_eq!(read_first(&[&first, &second]).unwrap(), "00112233445566778899aabbccddeeff");
+        assert_eq!(
+            read_first(&[&first, &second]).unwrap(),
+            "00112233445566778899aabbccddeeff"
+        );
         // The first holds an identifier: it wins.
         std::fs::write(&first, "ffeeddccbbaa99887766554433221100\n").unwrap();
-        assert_eq!(read_first(&[&first, &second]).unwrap(), "ffeeddccbbaa99887766554433221100");
+        assert_eq!(
+            read_first(&[&first, &second]).unwrap(),
+            "ffeeddccbbaa99887766554433221100"
+        );
         // Neither: both reasons, and nothing made up in their place.
         std::fs::write(&first, "").unwrap();
         std::fs::remove_file(&second).unwrap();
         let why = read_first(&[&first, &second]).unwrap_err();
-        assert!(why.contains("is empty") && why.contains("cannot be read"), "{why}");
+        assert!(
+            why.contains("is empty") && why.contains("cannot be read"),
+            "{why}"
+        );
     }
 
     /// One SMBIOS structure: its header, the formatted area after it and
@@ -324,7 +389,19 @@ mod tests {
         let mut body = vec![1, 2, 3, 4];
         body.extend_from_slice(&uuid);
         body.extend_from_slice(&[6, 5, 6]);
-        structure(1, 1, &body, &["Example Maker", "Example Model", "1.0", "EXAMPLE-SERIAL", "SKU", "Family"])
+        structure(
+            1,
+            1,
+            &body,
+            &[
+                "Example Maker",
+                "Example Model",
+                "1.0",
+                "EXAMPLE-SERIAL",
+                "SKU",
+                "Family",
+            ],
+        )
     }
 
     /// The data GetSystemFirmwareTable gives for 'RSMB': four bytes of
@@ -336,16 +413,30 @@ mod tests {
         raw
     }
 
-    const UUID: [u8; 16] = [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    const UUID: [u8; 16] = [
+        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd,
+        0xef,
+    ];
 
     #[test]
     fn the_firmwares_system_uuid_is_found_past_the_structures_before_it() {
-        let mut table = structure(0, 0, &[1, 2, 0, 0xf0, 3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0], &["Example BIOS", "1.0", "01/01/2026"]);
+        let mut table = structure(
+            0,
+            0,
+            &[1, 2, 0, 0xf0, 3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0],
+            &["Example BIOS", "1.0", "01/01/2026"],
+        );
         table.extend(system_information(UUID));
         table.extend(structure(127, 2, &[], &[]));
-        assert_eq!(smbios_firmware_uuid(&firmware(&table)).as_deref(), Some("1032547698badcfe0123456789abcdef"));
+        assert_eq!(
+            smbios_firmware_uuid(&firmware(&table)).as_deref(),
+            Some("1032547698badcfe0123456789abcdef")
+        );
         // The table alone, without the firmware call's header, reads the same.
-        assert_eq!(smbios_system_uuid(&table).as_deref(), Some("1032547698badcfe0123456789abcdef"));
+        assert_eq!(
+            smbios_system_uuid(&table).as_deref(),
+            Some("1032547698badcfe0123456789abcdef")
+        );
     }
 
     #[test]
@@ -377,7 +468,10 @@ mod tests {
         let here = with_firmware(guid, Some("1032547698badcfe0123456789abcdef"));
         let there = with_firmware(guid, Some("00112233445566778899aabbccddeeff"));
         assert_ne!(here, there);
-        assert_eq!(here, with_firmware(guid, Some("1032547698badcfe0123456789abcdef")));
+        assert_eq!(
+            here,
+            with_firmware(guid, Some("1032547698badcfe0123456789abcdef"))
+        );
         // Where the firmware gives no UUID, the system identifier alone.
         assert_eq!(with_firmware(guid, None), guid);
     }
@@ -410,11 +504,23 @@ mod tests {
         // The value reads as an identifier, but it will be another one after
         // the next restart: no request code is made from it.
         let why = read_linux(&[&first], Some(TRANSIENT)).unwrap_err();
-        assert!(why.contains("made afresh") && why.contains("systemd-machine-id-setup --commit"), "{why}");
-        assert_eq!(read_linux(&[&first], Some(BOUND_FROM_DISK)).unwrap(), "ffeeddccbbaa99887766554433221100");
-        assert_eq!(read_linux(&[&first], Some(PLAIN)).unwrap(), "ffeeddccbbaa99887766554433221100");
+        assert!(
+            why.contains("made afresh") && why.contains("systemd-machine-id-setup --commit"),
+            "{why}"
+        );
+        assert_eq!(
+            read_linux(&[&first], Some(BOUND_FROM_DISK)).unwrap(),
+            "ffeeddccbbaa99887766554433221100"
+        );
+        assert_eq!(
+            read_linux(&[&first], Some(PLAIN)).unwrap(),
+            "ffeeddccbbaa99887766554433221100"
+        );
         // Where mountinfo cannot be read, the identifier is used as it is.
-        assert_eq!(read_linux(&[&first], None).unwrap(), "ffeeddccbbaa99887766554433221100");
+        assert_eq!(
+            read_linux(&[&first], None).unwrap(),
+            "ffeeddccbbaa99887766554433221100"
+        );
     }
 
     #[test]
@@ -423,6 +529,9 @@ mod tests {
         let first = dir.path().join("machine-id");
         let why = read_linux(&[&first], Some(PLAIN)).unwrap_err();
         assert!(why.contains("cannot be read"), "{why}");
-        assert!(why.contains("systemd-machine-id-setup") && why.contains("dbus-uuidgen --ensure"), "{why}");
+        assert!(
+            why.contains("systemd-machine-id-setup") && why.contains("dbus-uuidgen --ensure"),
+            "{why}"
+        );
     }
 }

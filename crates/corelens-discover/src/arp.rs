@@ -32,8 +32,7 @@ pub fn normalise_mac(raw: &str) -> Option<String> {
         .collect();
     // Exactly twelve, or it is not a MAC — a hostname like "LABDESKTOP01"
     // survives the filter above as "abde01" and must not be treated as one.
-    (hex.len() == 12 && raw.chars().any(|c| c == ':' || c == '.' || c == '-'))
-        .then_some(hex)
+    (hex.len() == 12 && raw.chars().any(|c| c == ':' || c == '.' || c == '-')).then_some(hex)
 }
 
 /// MAC to address, from `show ip arp`.
@@ -143,17 +142,33 @@ Address         Age       MAC Address     Interface       Flags
         let map = parse_arp_table(IOS);
         assert_eq!(map.len(), 4, "{map:?}");
         // The entry this whole module exists for.
-        assert_eq!(map.get("e81cba000002").map(String::as_str), Some("192.168.77.203"));
-        assert_eq!(map.get("74acb9000005").map(String::as_str), Some("192.168.77.112"));
+        assert_eq!(
+            map.get("e81cba000002").map(String::as_str),
+            Some("192.168.77.203")
+        );
+        assert_eq!(
+            map.get("74acb9000005").map(String::as_str),
+            Some("192.168.77.112")
+        );
     }
 
     #[test]
     fn reads_nxos_where_the_columns_are_in_another_order() {
         // Position-based parsing would take "00:02:31" for the MAC.
         let map = parse_arp_table(NXOS);
-        assert_eq!(map.get("001122334455").map(String::as_str), Some("10.1.1.1"));
-        assert_eq!(map.get("001122334456").map(String::as_str), Some("10.1.1.2"));
-        assert_eq!(map.len(), 2, "the age column must not be read as a MAC: {map:?}");
+        assert_eq!(
+            map.get("001122334455").map(String::as_str),
+            Some("10.1.1.1")
+        );
+        assert_eq!(
+            map.get("001122334456").map(String::as_str),
+            Some("10.1.1.2")
+        );
+        assert_eq!(
+            map.len(),
+            2,
+            "the age column must not be read as a MAC: {map:?}"
+        );
     }
 
     #[test]
@@ -178,7 +193,10 @@ Address         Age       MAC Address     Interface       Flags
 
     #[test]
     fn a_header_row_yields_nothing() {
-        assert!(parse_arp_table("Protocol  Address  Age (min)  Hardware Addr  Type  Interface").is_empty());
+        assert!(
+            parse_arp_table("Protocol  Address  Age (min)  Hardware Addr  Type  Interface")
+                .is_empty()
+        );
         assert!(parse_arp_table("").is_empty());
     }
 
@@ -206,9 +224,15 @@ Address         Age       MAC Address     Interface       Flags
         let visiting: Ipv4Addr = "192.0.2.10".parse().unwrap();
         let limit_is_192_0_2 = |ip: Ipv4Addr| ip.octets()[..3] == [192, 0, 2];
         let map = parse_arp_table_near(ROUTER_ON_MANY_VLANS, Some(visiting), limit_is_192_0_2);
-        assert_eq!(map.get("aabbcc001122").map(String::as_str), Some("192.0.2.1"));
+        assert_eq!(
+            map.get("aabbcc001122").map(String::as_str),
+            Some("192.0.2.1")
+        );
         // A MAC with one address is untouched.
-        assert_eq!(map.get("ddeeff334455").map(String::as_str), Some("192.0.2.3"));
+        assert_eq!(
+            map.get("ddeeff334455").map(String::as_str),
+            Some("192.0.2.3")
+        );
     }
 
     #[test]
@@ -218,7 +242,10 @@ Address         Age       MAC Address     Interface       Flags
         // on the same network as it, and is the one that can be reached.
         let visiting: Ipv4Addr = "192.0.2.10".parse().unwrap();
         let map = parse_arp_table_near(ROUTER_ON_MANY_VLANS, Some(visiting), |_| true);
-        assert_eq!(map.get("aabbcc001122").map(String::as_str), Some("192.0.2.1"));
+        assert_eq!(
+            map.get("aabbcc001122").map(String::as_str),
+            Some("192.0.2.1")
+        );
     }
 
     #[test]
@@ -226,6 +253,9 @@ Address         Age       MAC Address     Interface       Flags
         // No device address and no limit: the old rule, unchanged, so every
         // caller that never had a preference behaves exactly as before.
         let map = parse_arp_table(ROUTER_ON_MANY_VLANS);
-        assert_eq!(map.get("aabbcc001122").map(String::as_str), Some("198.51.100.254"));
+        assert_eq!(
+            map.get("aabbcc001122").map(String::as_str),
+            Some("198.51.100.254")
+        );
     }
 }

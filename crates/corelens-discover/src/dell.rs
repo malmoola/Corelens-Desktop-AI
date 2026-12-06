@@ -59,7 +59,10 @@ pub fn detect(version: &str) -> Option<DellOs> {
     }
     if v.contains("os10") || v.contains("smartfabric") {
         Some(DellOs::Os10)
-    } else if v.contains("force10") || v.contains("real time operating system") || v.contains(" os9") {
+    } else if v.contains("force10")
+        || v.contains("real time operating system")
+        || v.contains(" os9")
+    {
         Some(DellOs::Os9)
     } else if v.contains("powerconnect") || v.contains("n-series") || v.contains("fastpath") {
         Some(DellOs::NSeries)
@@ -85,7 +88,9 @@ pub fn model_of(version: &str) -> Option<String> {
     let labelled = |label: &str| {
         version.lines().find_map(|line| {
             let (head, value) = line.split_once(':')?;
-            head.trim().eq_ignore_ascii_case(label).then(|| value.trim().to_string())
+            head.trim()
+                .eq_ignore_ascii_case(label)
+                .then(|| value.trim().to_string())
         })
     };
     // FASTPATH pads its labels with dots rather than ending them with a colon:
@@ -140,7 +145,11 @@ fn cell(line: &str, (start, end): (usize, usize)) -> String {
     if start >= chars.len() {
         return String::new();
     }
-    chars[start..end.min(chars.len())].iter().collect::<String>().trim().to_string()
+    chars[start..end.min(chars.len())]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// `show lldp neighbors` on OS10.
@@ -156,9 +165,17 @@ fn cell(line: &str, (start, end): (usize, usize)) -> String {
 /// whitespace; and a neighbour that advertises no name says so in words, which
 /// is not a name.
 pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
-    const NAMES: [&str; 4] = ["Loc PortID", "Rem Host Name", "Rem Port Id", "Rem Chassis Id"];
+    const NAMES: [&str; 4] = [
+        "Loc PortID",
+        "Rem Host Name",
+        "Rem Port Id",
+        "Rem Chassis Id",
+    ];
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| NAMES.iter().all(|n| l.contains(n))) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| NAMES.iter().all(|n| l.contains(n)))
+    else {
         return Vec::new();
     };
     let Some(columns) = columns_from_header(lines[at], &NAMES) else {
@@ -179,7 +196,8 @@ pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
             // "Not Advertised" is the switch saying the neighbour gave no
             // name. Treating it as one would put a device called "Not
             // Advertised" on the diagram, once per port.
-            let named = (!name.is_empty() && !name.eq_ignore_ascii_case("not advertised")).then_some(name);
+            let named =
+                (!name.is_empty() && !name.eq_ignore_ascii_case("not advertised")).then_some(name);
             let device_id = named.unwrap_or_else(|| chassis.clone());
             let mac = normalise_mac(&chassis);
             Some(Neighbor {
@@ -196,7 +214,10 @@ pub fn parse_lldp_neighbors(out: &str) -> Vec<Neighbor> {
                 version: None,
                 class: DeviceClass::Unknown,
                 discovered_by: Protocol::Lldp,
-                vendor: mac.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+                vendor: mac
+                    .as_deref()
+                    .and_then(crate::oui::vendor)
+                    .map(str::to_string),
                 chassis_id: mac,
             })
         })
@@ -255,7 +276,10 @@ pub fn parse_mac_address_table(out: &str) -> Vec<crate::mac_table::MacEntry> {
 pub fn parse_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
     const NAMES: [&str; 5] = ["NUM", "Status", "Description", "Q", "Ports"];
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| NAMES.iter().all(|n| l.contains(n))) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| NAMES.iter().all(|n| l.contains(n)))
+    else {
         return Vec::new();
     };
     let Some(columns) = columns_from_header(lines[at], &NAMES) else {
@@ -267,7 +291,11 @@ pub fn parse_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
         // The code markers sit to the left of the number, inside its cell.
         let num = cell(row, columns[0]);
         let ports = split_ports(&cell(row, columns[4]));
-        match num.trim_start_matches(['*', 'M', 'R', ' ']).trim().parse::<u16>() {
+        match num
+            .trim_start_matches(['*', 'M', 'R', ' '])
+            .trim()
+            .parse::<u16>()
+        {
             Ok(id) => out.push(crate::vlans::Vlan {
                 id,
                 name: cell(row, columns[2]),
@@ -293,7 +321,10 @@ pub fn parse_vlans(out: &str) -> Vec<crate::vlans::Vlan> {
 /// would be inventing port names, and the Cisco reader keeps its own ranges
 /// whole for the same reason.
 fn split_ports(text: &str) -> Vec<String> {
-    text.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+    text.split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
 }
 
 /// `show port-channel summary` on OS10.
@@ -343,10 +374,19 @@ pub fn parse_port_channel_summary(out: &str) -> Vec<crate::etherchannel::PortCha
 /// The commands worth asking this family, cheapest first.
 pub fn commands_for(os: DellOs) -> &'static [&'static str] {
     match os {
-        DellOs::Os10 => &["show lldp neighbors", "show mac address-table", "show vlan", "show port-channel summary"],
+        DellOs::Os10 => &[
+            "show lldp neighbors",
+            "show mac address-table",
+            "show vlan",
+            "show port-channel summary",
+        ],
         // OS9 spells the MAC table with hyphens and has no `show vlan` table
         // of this shape; the LLDP reader is shared.
-        DellOs::Os9 => &["show lldp neighbors", "show mac-address-table", "show port-channel summary"],
+        DellOs::Os9 => &[
+            "show lldp neighbors",
+            "show mac-address-table",
+            "show port-channel summary",
+        ],
         // FASTPATH. `show switch` is already asked for stacking.
         DellOs::NSeries => &["show mac address-table", "show vlan"],
     }
@@ -397,19 +437,40 @@ Group Port-Channel      Type   Protocol  Member Ports
 
     #[test]
     fn which_dell_it_is_comes_from_the_version() {
-        assert_eq!(detect("Dell EMC Networking OS10 Enterprise 10.5.3"), Some(DellOs::Os10));
-        assert_eq!(detect("Dell SmartFabric OS10, Version 10.5.4"), Some(DellOs::Os10));
-        assert_eq!(detect("Dell Real Time Operating System Software, Dell Force10"), Some(DellOs::Os9));
-        assert_eq!(detect("Dell EMC Networking N3048EP-ON, 6.7.1.20"), Some(DellOs::NSeries));
-        assert_eq!(detect("Dell PowerConnect 5548, 4.1.0.19"), Some(DellOs::NSeries));
+        assert_eq!(
+            detect("Dell EMC Networking OS10 Enterprise 10.5.3"),
+            Some(DellOs::Os10)
+        );
+        assert_eq!(
+            detect("Dell SmartFabric OS10, Version 10.5.4"),
+            Some(DellOs::Os10)
+        );
+        assert_eq!(
+            detect("Dell Real Time Operating System Software, Dell Force10"),
+            Some(DellOs::Os9)
+        );
+        assert_eq!(
+            detect("Dell EMC Networking N3048EP-ON, 6.7.1.20"),
+            Some(DellOs::NSeries)
+        );
+        assert_eq!(
+            detect("Dell PowerConnect 5548, 4.1.0.19"),
+            Some(DellOs::NSeries)
+        );
         // Not a Dell at all.
-        assert_eq!(detect("Cisco IOS Software, C2960CX Software, Version 15.2(7)E"), None);
+        assert_eq!(
+            detect("Cisco IOS Software, C2960CX Software, Version 15.2(7)E"),
+            None
+        );
         assert_eq!(detect(""), None);
     }
 
     #[test]
     fn nothing_here_claims_to_have_met_a_dell() {
-        assert!(!verified_against_hardware(), "documentation, until a device answers");
+        assert!(
+            !verified_against_hardware(),
+            "documentation, until a device answers"
+        );
     }
 
     #[test]
@@ -429,7 +490,10 @@ Group Port-Channel      Type   Protocol  Member Ports
         let found = parse_lldp_neighbors(LLDP);
         // It falls back to the chassis id, which at least identifies it.
         assert_eq!(found[1].device_id, "aa:bb:cc:00:11:33");
-        assert_eq!(found[1].local_interface.as_deref(), Some("ethernet1/1/20:1"));
+        assert_eq!(
+            found[1].local_interface.as_deref(),
+            Some("ethernet1/1/20:1")
+        );
         // And a port nobody advertised is no port, rather than those words.
         assert_eq!(found[2].remote_interface, None);
         assert_eq!(found[2].device_id, "LAB-AP-9");
@@ -438,7 +502,11 @@ Group Port-Channel      Type   Protocol  Member Ports
     #[test]
     fn the_mac_table_keeps_only_what_was_learned() {
         let found = parse_mac_address_table(MACS);
-        assert_eq!(found.len(), 2, "static and sticky are not devices on a port: {found:#?}");
+        assert_eq!(
+            found.len(),
+            2,
+            "static and sticky are not devices on a port: {found:#?}"
+        );
         assert_eq!(found[0].mac, "aabbcc001133");
         assert_eq!(found[0].port, "port-channel120");
         assert_eq!(found[0].vlan.as_deref(), Some("10"));
@@ -455,7 +523,8 @@ Group Port-Channel      Type   Protocol  Member Ports
             Some("S5248F-ON"),
         );
         assert_eq!(
-            model_of("Dell Force10 Real Time Operating System Software\nSystem Type: S4810\n").as_deref(),
+            model_of("Dell Force10 Real Time Operating System Software\nSystem Type: S4810\n")
+                .as_deref(),
             Some("S4810"),
         );
         // FASTPATH pads its labels with dots instead of ending them.
@@ -478,7 +547,10 @@ Group Port-Channel      Type   Protocol  Member Ports
         assert_eq!(found.len(), 3, "{found:#?}");
         // `* 1` is the default VLAN; the marker is not part of the number.
         assert_eq!(found[0].id, 1);
-        assert_eq!(found[0].name, "", "it has no description, and none is not a name");
+        assert_eq!(
+            found[0].name, "",
+            "it has no description, and none is not a name"
+        );
         assert_eq!(found[0].status, "Active");
         assert_eq!((found[1].id, found[1].name.as_str()), (10, "LabVoice"));
         assert_eq!(found[2].status, "Inactive");

@@ -67,7 +67,10 @@ async fn main() {
         for line in send.split(';') {
             tokio::time::sleep(Duration::from_millis(700)).await;
             println!("== sending {line:?}");
-            channel.data(format!("{line}\n").as_bytes()).await.expect("send");
+            channel
+                .data(format!("{line}\n").as_bytes())
+                .await
+                .expect("send");
         }
     }
 
@@ -84,7 +87,8 @@ async fn main() {
             break;
         }
         match tokio::time::timeout(left, channel.wait()).await {
-            Ok(Some(ChannelMsg::Data { data })) | Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
+            Ok(Some(ChannelMsg::Data { data }))
+            | Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
                 buffer.extend_from_slice(&data);
                 let replies = screen.feed(&data);
                 if !replies.is_empty() {
@@ -103,7 +107,10 @@ async fn main() {
     for line in text.lines() {
         println!("| {line:?}");
     }
-    println!("== tail bytes: {:?}", &buffer[buffer.len().saturating_sub(40)..]);
+    println!(
+        "== tail bytes: {:?}",
+        &buffer[buffer.len().saturating_sub(40)..]
+    );
 
     // What a person at a terminal would have been looking at, which is the
     // thing the crawler now judges.
@@ -114,7 +121,10 @@ async fn main() {
         }
     }
     let (row, col) = screen.cursor();
-    println!("== cursor at row {row}, column {col}: {:?}", screen.cursor_line());
+    println!(
+        "== cursor at row {row}, column {col}: {:?}",
+        screen.cursor_line()
+    );
     match corelens_discover::cli::find_prompt_on_screen(&screen) {
         Some(p) => println!("== prompt found: {:?} (enabled: {})", p.text, p.enabled),
         None => println!("== NO PROMPT — this is what a crawl would hang on"),

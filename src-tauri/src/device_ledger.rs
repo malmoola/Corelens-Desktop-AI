@@ -53,7 +53,13 @@ pub fn login(state: &AppState, project: Option<&str>, credential_id: Option<&str
     match credential_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
             let label = project
-                .and_then(|p| state.db.lock().ok().and_then(|c| crate::db::credential(&c, p, id).ok().flatten()))
+                .and_then(|p| {
+                    state
+                        .db
+                        .lock()
+                        .ok()
+                        .and_then(|c| crate::db::credential(&c, p, id).ok().flatten())
+                })
                 .map(|c| c.label)
                 .unwrap_or_default();
             json!({ "saved": id, "label": label })
@@ -79,7 +85,9 @@ pub fn target_text(text: &str) -> Value {
 fn workspace_of(state: &AppState, project: Option<&str>) -> Option<String> {
     let project = project?;
     let conn = state.db.lock().ok()?;
-    crate::workspaces::workspace_of(&conn, project).ok().flatten()
+    crate::workspaces::workspace_of(&conn, project)
+        .ok()
+        .flatten()
 }
 
 /// Every secret the vault holds and those typed for this action, for the
@@ -103,22 +111,48 @@ fn framed(state: &AppState, project: Option<&str>, mut body: Value) -> Value {
 /// Records that an action is about to contact a device, in `project`'s
 /// chain (the application's where there is none). An error means nothing
 /// was recorded, and the action must not start.
-pub fn started(state: &AppState, project: Option<&str>, kind: &str, body: Value, typed: &[String]) -> Result<ledger::Appended, String> {
+pub fn started(
+    state: &AppState,
+    project: Option<&str>,
+    kind: &str,
+    body: Value,
+    typed: &[String],
+) -> Result<ledger::Appended, String> {
     let body = framed(state, project, body);
-    ledger::note(state, &secrets(state, typed), project, kind, ledger::ENGINEER, body).map_err(|e| format!("Nothing was started: the audit ledger could not record it ({e})."))
+    ledger::note(
+        state,
+        &secrets(state, typed),
+        project,
+        kind,
+        ledger::ENGINEER,
+        body,
+    )
+    .map_err(|e| format!("Nothing was started: the audit ledger could not record it ({e})."))
 }
 
 /// Records how an action ended. A failure is written to the application's
 /// log: the devices have already been contacted.
 pub fn ended(state: &AppState, project: Option<&str>, kind: &str, body: Value, typed: &[String]) {
     let body = framed(state, project, body);
-    ledger::note_logged(state, &secrets(state, typed), project, kind, ledger::ENGINEER, body);
+    ledger::note_logged(
+        state,
+        &secrets(state, typed),
+        project,
+        kind,
+        ledger::ENGINEER,
+        body,
+    );
 }
 
 /// Records one question put to one device by the person at this computer,
 /// before it is put. `purpose` says what it is, as the credential use log
 /// says it.
-pub fn device_action(state: &AppState, purpose: &str, device: &str, credential_id: Option<&str>) -> Result<ledger::Appended, String> {
+pub fn device_action(
+    state: &AppState,
+    purpose: &str,
+    device: &str,
+    credential_id: Option<&str>,
+) -> Result<ledger::Appended, String> {
     let project = crate::commands::open_project(state);
     let body = json!({ "purpose": purpose, "device": device.trim(), "login": login(state, project.as_deref(), credential_id) });
     started(state, project.as_deref(), DEVICE_ACTION, body, &[])
@@ -154,27 +188,57 @@ pub fn snmp_write(state: &AppState, w: &SnmpWrite<'_>) -> Result<ledger::Appende
 /// Records one use of a saved login, in the chain of the project that holds
 /// it (or the open one). `rollup` says the record stands for the hourly
 /// roll-up it opened rather than for this use alone.
-pub fn credential_used(state: &AppState, project: Option<&str>, credential_id: &str, label: &str, purpose: &str, target: &str, rollup: bool) {
+pub fn credential_used(
+    state: &AppState,
+    project: Option<&str>,
+    credential_id: &str,
+    label: &str,
+    purpose: &str,
+    target: &str,
+    rollup: bool,
+) {
     let mut body = json!({ "credential": credential_id, "label": label, "purpose": purpose, "target": target });
     if rollup {
         body["perHour"] = json!(true);
     }
     let body = framed(state, project, body);
-    ledger::note_logged(state, &secrets(state, &[]), project, CREDENTIAL_USED, ledger::CORELENS, body);
+    ledger::note_logged(
+        state,
+        &secrets(state, &[]),
+        project,
+        CREDENTIAL_USED,
+        ledger::CORELENS,
+        body,
+    );
 }
 
 /// Records one use of a workspace's saved login made where no project of
 /// that workspace was open, in the application's chain, naming the
 /// workspace whose login it is. Deleting the workspace erases the body
 /// ([`ledger::forget_workspace`]).
-pub fn workspace_credential_used(state: &AppState, workspace: &str, credential_id: &str, label: &str, purpose: &str, target: &str, rollup: bool) {
+pub fn workspace_credential_used(
+    state: &AppState,
+    workspace: &str,
+    credential_id: &str,
+    label: &str,
+    purpose: &str,
+    target: &str,
+    rollup: bool,
+) {
     let mut body = json!({ "credential": credential_id, "label": label, "purpose": purpose, "target": target });
     if rollup {
         body["perHour"] = json!(true);
     }
     let mut body = framed(state, None, body);
     body["workspace"] = json!(workspace);
-    ledger::note_logged(state, &secrets(state, &[]), None, CREDENTIAL_USED, ledger::CORELENS, body);
+    ledger::note_logged(
+        state,
+        &secrets(state, &[]),
+        None,
+        CREDENTIAL_USED,
+        ledger::CORELENS,
+        body,
+    );
 }
 
 #[cfg(test)]
@@ -193,7 +257,11 @@ mod tests {
     fn all_text(state: &AppState) -> String {
         let conn = state.db.lock().unwrap();
         let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
-        let rows: Vec<String> = q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let rows: Vec<String> = q
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         rows.join("\n")
     }
 
@@ -201,18 +269,34 @@ mod tests {
     fn a_started_record_names_the_workspace_the_login_and_no_secret() {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         let body = json!({ "run": "crawl-1", "targets": target_text(&format!("192.0.2.1 {TYPED}")), "login": login(&state, Some("p1"), Some("cred-1")) });
-        started(&state, Some("p1"), CRAWL_STARTED, body, &[TYPED.to_string()]).unwrap();
+        started(
+            &state,
+            Some("p1"),
+            CRAWL_STARTED,
+            body,
+            &[TYPED.to_string()],
+        )
+        .unwrap();
         let rows = chain(&state, "p1");
         let (_, kind, actor, body) = rows.last().unwrap();
         assert_eq!(kind, CRAWL_STARTED);
         assert_eq!(actor, ledger::ENGINEER);
         assert_eq!(body["workspace"], json!(crate::workspaces::UNASSIGNED));
-        assert_eq!(body["login"], json!({ "saved": "cred-1", "label": "reader" }));
+        assert_eq!(
+            body["login"],
+            json!({ "saved": "cred-1", "label": "reader" })
+        );
         assert!(body["osAccount"].as_str().is_some_and(|a| !a.is_empty()));
         let text = all_text(&state);
         assert!(!text.contains(TYPED), "a typed secret was kept: {text}");
-        assert!(!text.contains(crate::mcp::fake_device::PASSWORD), "a saved secret was kept: {text}");
-        assert!(verify(&state.db.lock().unwrap(), &project_chain("p1")).unwrap().broken.is_none());
+        assert!(
+            !text.contains(crate::mcp::fake_device::PASSWORD),
+            "a saved secret was kept: {text}"
+        );
+        assert!(verify(&state.db.lock().unwrap(), &project_chain("p1"))
+            .unwrap()
+            .broken
+            .is_none());
     }
 
     /// Every secret shape: a saved login's password and escalate secret, an
@@ -230,24 +314,82 @@ mod tests {
                 (sealed.nonce, sealed.ciphertext)
             };
             let conn = state.db.lock().unwrap();
-            let enable = crate::db::StoredCredential { id: "cred-2".into(), label: "admin".into(), kind: "ssh".into(), username: "admin".into(), secret: seal("not-a-real-admin-password"), extra: Some(seal(ENABLE_SECRET)), detail: String::new(), workspace_key: None };
+            let enable = crate::db::StoredCredential {
+                id: "cred-2".into(),
+                label: "admin".into(),
+                kind: "ssh".into(),
+                username: "admin".into(),
+                secret: seal("not-a-real-admin-password"),
+                extra: Some(seal(ENABLE_SECRET)),
+                detail: String::new(),
+                workspace_key: None,
+            };
             crate::db::save_credential(&conn, "p1", &enable, 1).unwrap();
-            let snmp = crate::db::StoredCredential { id: "cred-3".into(), label: "community".into(), kind: "snmp".into(), username: String::new(), secret: seal(COMMUNITY), extra: None, detail: String::new(), workspace_key: None };
+            let snmp = crate::db::StoredCredential {
+                id: "cred-3".into(),
+                label: "community".into(),
+                kind: "snmp".into(),
+                username: String::new(),
+                secret: seal(COMMUNITY),
+                extra: None,
+                detail: String::new(),
+                workspace_key: None,
+            };
             crate::db::save_credential(&conn, "p1", &snmp, 1).unwrap();
         }
         // What an action given typed logins carries, and what one with
         // saved logins only does: these never see a typed secret.
         let carried = format!("{PASSWORD} {ENABLE_SECRET} {COMMUNITY} not-a-real-admin-password {TYPED} sk-ant-api03-notarealkey0000000000");
         let saved_only = format!("{PASSWORD} {ENABLE_SECRET} {COMMUNITY} not-a-real-admin-password sk-ant-api03-notarealkey0000000000");
-        started(&state, Some("p1"), COLLECTION_STARTED, json!({ "targets": [carried], "login": login(&state, Some("p1"), Some("cred-2")) }), &[TYPED.to_string()]).unwrap();
-        ended(&state, Some("p1"), COLLECTION_ENDED, json!({ "status": carried }), &[TYPED.to_string()]);
+        started(
+            &state,
+            Some("p1"),
+            COLLECTION_STARTED,
+            json!({ "targets": [carried], "login": login(&state, Some("p1"), Some("cred-2")) }),
+            &[TYPED.to_string()],
+        )
+        .unwrap();
+        ended(
+            &state,
+            Some("p1"),
+            COLLECTION_ENDED,
+            json!({ "status": carried }),
+            &[TYPED.to_string()],
+        );
         let carried = saved_only;
         device_action(&state, &carried, &carried, Some("cred-3")).unwrap();
-        credential_used(&state, Some("p1"), "cred-2", "admin", &carried, &carried, false);
-        snmp_write(&state, &SnmpWrite { project: Some("p1"), credential_id: "cred-3", address: &carried, name: &carried, configuration: "running-config", server: &carried, typed: &[] }).unwrap();
+        credential_used(
+            &state,
+            Some("p1"),
+            "cred-2",
+            "admin",
+            &carried,
+            &carried,
+            false,
+        );
+        snmp_write(
+            &state,
+            &SnmpWrite {
+                project: Some("p1"),
+                credential_id: "cred-3",
+                address: &carried,
+                name: &carried,
+                configuration: "running-config",
+                server: &carried,
+                typed: &[],
+            },
+        )
+        .unwrap();
         let text = all_text(&state);
         assert!(text.contains("admin"), "the label is kept: {text}");
-        for secret in [PASSWORD, ENABLE_SECRET, COMMUNITY, "not-a-real-admin-password", TYPED, "sk-ant-api03"] {
+        for secret in [
+            PASSWORD,
+            ENABLE_SECRET,
+            COMMUNITY,
+            "not-a-real-admin-password",
+            TYPED,
+            "sk-ant-api03",
+        ] {
             assert!(!text.contains(secret), "{secret} is in the ledger: {text}");
         }
     }
@@ -256,7 +398,10 @@ mod tests {
     fn a_typed_login_is_never_named() {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         assert_eq!(login(&state, Some("p1"), None), json!({ "typed": true }));
-        assert_eq!(login(&state, Some("p1"), Some("  ")), json!({ "typed": true }));
+        assert_eq!(
+            login(&state, Some("p1"), Some("  ")),
+            json!({ "typed": true })
+        );
     }
 
     #[test]
@@ -272,17 +417,43 @@ mod tests {
     #[test]
     fn an_action_that_cannot_be_recorded_does_not_start() {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-        state.db.lock().unwrap().execute_batch("DROP TABLE ledger_body").unwrap();
-        let e = device_action(&state, "Ping from a device", "192.0.2.1", Some("cred-1")).unwrap_err();
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE ledger_body")
+            .unwrap();
+        let e =
+            device_action(&state, "Ping from a device", "192.0.2.1", Some("cred-1")).unwrap_err();
         assert!(e.starts_with("Nothing was started"), "{e}");
     }
 
     #[test]
     fn a_credential_use_is_a_record_of_its_own() {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-        credential_used(&state, Some("p1"), "cred-1", "reader", "Crawl", "SW1 (192.0.2.1)", false);
-        credential_used(&state, Some("p1"), "cred-1", "reader", "Crawl", "SW1 (192.0.2.1)", false);
-        let uses: Vec<Value> = chain(&state, "p1").into_iter().filter(|r| r.1 == CREDENTIAL_USED).map(|r| r.3).collect();
+        credential_used(
+            &state,
+            Some("p1"),
+            "cred-1",
+            "reader",
+            "Crawl",
+            "SW1 (192.0.2.1)",
+            false,
+        );
+        credential_used(
+            &state,
+            Some("p1"),
+            "cred-1",
+            "reader",
+            "Crawl",
+            "SW1 (192.0.2.1)",
+            false,
+        );
+        let uses: Vec<Value> = chain(&state, "p1")
+            .into_iter()
+            .filter(|r| r.1 == CREDENTIAL_USED)
+            .map(|r| r.3)
+            .collect();
         assert_eq!(uses.len(), 2, "each use, not a roll-up: {uses:?}");
         assert_eq!(uses[0]["purpose"], "Crawl");
         assert_eq!(uses[0]["target"], "SW1 (192.0.2.1)");

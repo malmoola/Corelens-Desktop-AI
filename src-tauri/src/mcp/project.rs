@@ -40,7 +40,13 @@ impl Device {
             .map(|a| {
                 a.iter()
                     .filter(|x| !s(x, "address").trim().is_empty())
-                    .map(|x| (x.get("isPrimary").and_then(Value::as_bool).unwrap_or(false), s(x, "label").to_string(), s(x, "address").trim().to_string()))
+                    .map(|x| {
+                        (
+                            x.get("isPrimary").and_then(Value::as_bool).unwrap_or(false),
+                            s(x, "label").to_string(),
+                            s(x, "address").trim().to_string(),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -69,7 +75,17 @@ impl Device {
                 parts.push(v.to_string());
             }
         }
-        let addrs: Vec<String> = self.addresses().into_iter().map(|(l, a)| if l.is_empty() { a } else { format!("{a} ({l})") }).collect();
+        let addrs: Vec<String> = self
+            .addresses()
+            .into_iter()
+            .map(|(l, a)| {
+                if l.is_empty() {
+                    a
+                } else {
+                    format!("{a} ({l})")
+                }
+            })
+            .collect();
         if !addrs.is_empty() {
             parts.push(addrs.join(", "));
         }
@@ -79,15 +95,31 @@ impl Device {
                 parts.push(format!("{name} {v}"));
             }
         }
-        parts.push(if self.has_login() { "login saved".into() } else { "no login saved".into() });
+        parts.push(if self.has_login() {
+            "login saved".into()
+        } else {
+            "no login saved".into()
+        });
         parts.join(" · ")
     }
     /// Everything a filter or a search looks at.
     pub fn haystack(&self) -> String {
-        let mut h: Vec<String> = ["label", "hostname", "dnsName", "vendor", "model", "osVersion", "serial", "site", "role", "deviceType", "mac"]
-            .iter()
-            .map(|k| self.field(k).to_string())
-            .collect();
+        let mut h: Vec<String> = [
+            "label",
+            "hostname",
+            "dnsName",
+            "vendor",
+            "model",
+            "osVersion",
+            "serial",
+            "site",
+            "role",
+            "deviceType",
+            "mac",
+        ]
+        .iter()
+        .map(|k| self.field(k).to_string())
+        .collect();
         h.extend(self.addresses().into_iter().map(|(_, a)| a));
         h.join(" ").to_lowercase()
     }
@@ -104,14 +136,31 @@ pub struct Link {
 /// The project's devices, every page, in page then drawing order.
 pub fn devices(document: &Value) -> Vec<Device> {
     let mut out = Vec::new();
-    for page in document.get("pages").and_then(Value::as_array).into_iter().flatten() {
+    for page in document
+        .get("pages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let page_name = s(page, "name").to_string();
-        for node in page.get("nodes").and_then(Value::as_array).into_iter().flatten() {
+        for node in page
+            .get("nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if node.get("type").and_then(Value::as_str).unwrap_or("device") != "device" {
                 continue;
             }
-            let Some(data) = node.get("data") else { continue };
-            out.push(Device { id: s(node, "id").to_string(), page: page_name.clone(), data: data.clone(), aliases: Vec::new() });
+            let Some(data) = node.get("data") else {
+                continue;
+            };
+            out.push(Device {
+                id: s(node, "id").to_string(),
+                page: page_name.clone(),
+                data: data.clone(),
+                aliases: Vec::new(),
+            });
         }
     }
     out
@@ -120,13 +169,27 @@ pub fn devices(document: &Value) -> Vec<Device> {
 /// The project's links between devices; a note's leader line is not one.
 pub fn links(document: &Value) -> Vec<Link> {
     let mut out = Vec::new();
-    for page in document.get("pages").and_then(Value::as_array).into_iter().flatten() {
-        for edge in page.get("edges").and_then(Value::as_array).into_iter().flatten() {
+    for page in document
+        .get("pages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for edge in page
+            .get("edges")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let data = edge.get("data").cloned().unwrap_or(Value::Null);
             if s(&data, "kind") == "leader" {
                 continue;
             }
-            out.push(Link { source: s(edge, "source").to_string(), target: s(edge, "target").to_string(), data });
+            out.push(Link {
+                source: s(edge, "source").to_string(),
+                target: s(edge, "target").to_string(),
+                data,
+            });
         }
     }
     out
@@ -159,7 +222,11 @@ pub fn with_discovered_names(devices: &mut [Device], names: &[(String, String)])
             continue;
         }
         for d in devices.iter_mut() {
-            let here = d.addresses().iter().any(|(_, a)| a.eq_ignore_ascii_case(address)) || d.target().is_some_and(|t| t.eq_ignore_ascii_case(address));
+            let here = d
+                .addresses()
+                .iter()
+                .any(|(_, a)| a.eq_ignore_ascii_case(address))
+                || d.target().is_some_and(|t| t.eq_ignore_ascii_case(address));
             if here && !d.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)) {
                 d.aliases.push(name.to_string());
             }
@@ -172,11 +239,18 @@ impl Device {
     /// hostname its prompt showed, and what discovery found at its address.
     pub fn names(&self) -> Vec<&str> {
         let mut n = vec![self.label(), self.field("hostname"), self.field("dnsName")];
-        if let Some(h) = self.data.pointer("/evidence/hostname/detail").and_then(Value::as_str) {
+        if let Some(h) = self
+            .data
+            .pointer("/evidence/hostname/detail")
+            .and_then(Value::as_str)
+        {
             n.push(h);
         }
         n.extend(self.aliases.iter().map(String::as_str));
-        n.into_iter().map(str::trim).filter(|x| !x.is_empty()).collect()
+        n.into_iter()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect()
     }
 }
 
@@ -197,7 +271,9 @@ pub fn resolve<'a>(devices: &'a [Device], name: &str) -> Result<&'a Device, Stri
         .filter(|d| {
             d.id == wanted
                 || d.names().iter().any(|n| n.to_lowercase() == lower)
-                || d.addresses().iter().any(|(_, a)| a.eq_ignore_ascii_case(wanted))
+                || d.addresses()
+                    .iter()
+                    .any(|(_, a)| a.eq_ignore_ascii_case(wanted))
         })
         .collect();
     // Then a hostname with its domain or without, when no name was exact.
@@ -206,7 +282,13 @@ pub fn resolve<'a>(devices: &'a [Device], name: &str) -> Result<&'a Device, Stri
         let short = short_name(&lower).to_string();
         exact = devices
             .iter()
-            .filter(|d| d.names().iter().any(|n| (n.contains('.') || wanted.contains('.')) && n.parse::<std::net::IpAddr>().is_err() && short_name(&n.to_lowercase()) == short))
+            .filter(|d| {
+                d.names().iter().any(|n| {
+                    (n.contains('.') || wanted.contains('.'))
+                        && n.parse::<std::net::IpAddr>().is_err()
+                        && short_name(&n.to_lowercase()) == short
+                })
+            })
             .collect();
     }
     match exact.as_slice() {
@@ -270,7 +352,10 @@ mod tests {
     fn devices_come_from_every_page_and_notes_are_not_devices() {
         let doc = fixture::document();
         let d = devices(&doc);
-        assert_eq!(d.iter().map(|x| x.label()).collect::<Vec<_>>(), ["SW1", "RTR1", "FW1"]);
+        assert_eq!(
+            d.iter().map(|x| x.label()).collect::<Vec<_>>(),
+            ["SW1", "RTR1", "FW1"]
+        );
         assert_eq!(links(&doc).len(), 1, "a leader line is not a link");
     }
 
@@ -278,11 +363,21 @@ mod tests {
     fn a_device_is_found_by_any_of_its_names_and_nothing_else_is() {
         let doc = fixture::document();
         let d = devices(&doc);
-        for name in ["SW1", "sw1", "sw1.example.test", "192.0.2.10", "n1", " SW1 "] {
+        for name in [
+            "SW1",
+            "sw1",
+            "sw1.example.test",
+            "192.0.2.10",
+            "n1",
+            " SW1 ",
+        ] {
             assert_eq!(resolve(&d, name).unwrap().id, "n1", "{name}");
         }
         let err = resolve(&d, "203.0.113.9").unwrap_err();
-        assert!(err.contains("not a device of the project open in Corelens"), "{err}");
+        assert!(
+            err.contains("not a device of the project open in Corelens"),
+            "{err}"
+        );
         assert!(resolve(&d, "").is_err());
     }
 
@@ -291,23 +386,55 @@ mod tests {
         let mut d = devices(&fixture::document());
         // A crawl or collection run met "access-switch" at SW1's address,
         // and "elsewhere-sw" at an address no device of the project has.
-        with_discovered_names(&mut d, &[("192.0.2.10".into(), "access-switch".into()), ("203.0.113.9".into(), "elsewhere-sw".into())]);
-        for name in ["access-switch", "ACCESS-SWITCH", "access-switch.corp.example", " access-switch "] {
+        with_discovered_names(
+            &mut d,
+            &[
+                ("192.0.2.10".into(), "access-switch".into()),
+                ("203.0.113.9".into(), "elsewhere-sw".into()),
+            ],
+        );
+        for name in [
+            "access-switch",
+            "ACCESS-SWITCH",
+            "access-switch.corp.example",
+            " access-switch ",
+        ] {
             assert_eq!(resolve(&d, name).map(|x| x.id.as_str()), Ok("n1"), "{name}");
         }
-        assert!(resolve(&d, "elsewhere-sw").is_err(), "a name found at no address of this project stays refused");
+        assert!(
+            resolve(&d, "elsewhere-sw").is_err(),
+            "a name found at no address of this project stays refused"
+        );
         // The stored hostname with its domain or without.
-        assert_eq!(resolve(&d, "sw1.example.test").map(|x| x.id.as_str()), Ok("n1"));
-        assert_eq!(resolve(&d, "sw1.other.example").map(|x| x.id.as_str()), Ok("n1"));
+        assert_eq!(
+            resolve(&d, "sw1.example.test").map(|x| x.id.as_str()),
+            Ok("n1")
+        );
+        assert_eq!(
+            resolve(&d, "sw1.other.example").map(|x| x.id.as_str()),
+            Ok("n1")
+        );
         // What the prompt said, kept as evidence.
         let mut doc = fixture::document();
         doc["pages"][0]["nodes"][0]["data"]["evidence"] = serde_json::json!({ "hostname": { "source": "prompt", "seenAtMs": 1, "detail": "core-sw-01" } });
-        assert_eq!(resolve(&devices(&doc), "core-sw-01").map(|x| x.id.as_str()), Ok("n1"));
+        assert_eq!(
+            resolve(&devices(&doc), "core-sw-01").map(|x| x.id.as_str()),
+            Ok("n1")
+        );
     }
 
     #[test]
     fn a_hostname_is_read_off_a_prompt() {
-        for (prompt, name) in [("access-switch#", "access-switch"), ("access-switch>", "access-switch"), ("access-switch(config)#", "access-switch"), ("admin@fw-01:~$", "fw-01"), ("FGT-01 (root) #", "FGT-01"), ("RP/0/RSP0/CPU0:XR-1#", "XR-1"), ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"), ("#", "")] {
+        for (prompt, name) in [
+            ("access-switch#", "access-switch"),
+            ("access-switch>", "access-switch"),
+            ("access-switch(config)#", "access-switch"),
+            ("admin@fw-01:~$", "fw-01"),
+            ("FGT-01 (root) #", "FGT-01"),
+            ("RP/0/RSP0/CPU0:XR-1#", "XR-1"),
+            ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"),
+            ("#", ""),
+        ] {
             assert_eq!(hostname_from_prompt(prompt), name, "{prompt}");
         }
     }
@@ -317,7 +444,12 @@ mod tests {
         let doc = fixture::document();
         let d = devices(&doc);
         let line = d[0].summary();
-        assert!(line.starts_with("SW1 · switch · Cisco · WS-C2960X-24TS-L · 15.2(4)E7 · 192.0.2.10 (Management)"), "{line}");
+        assert!(
+            line.starts_with(
+                "SW1 · switch · Cisco · WS-C2960X-24TS-L · 15.2(4)E7 · 192.0.2.10 (Management)"
+            ),
+            "{line}"
+        );
         assert!(line.ends_with("login saved"));
         assert!(d[1].summary().ends_with("no login saved"));
         assert_eq!(d[0].target().as_deref(), Some("192.0.2.10"));

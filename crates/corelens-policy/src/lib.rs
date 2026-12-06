@@ -24,7 +24,7 @@ pub mod equiv;
 pub mod model;
 pub mod report;
 
-pub use model::{read_run, Cite, PolicySet, Rule, Vendor};
 pub use emit::{emit, Map, Report};
 pub use equiv::{compare, Equivalence, Reading};
+pub use model::{read_run, Cite, PolicySet, Rule, Vendor};
 pub use report::{not_mapped, NotMapped, Target};

@@ -35,19 +35,26 @@ pub fn verified_against_hardware() -> bool {
 fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
     out.lines().find_map(|l| {
         let (k, v) = l.trim().split_once(':')?;
-        k.trim().eq_ignore_ascii_case(label).then(|| v.trim()).filter(|v| !v.is_empty())
+        k.trim()
+            .eq_ignore_ascii_case(label)
+            .then(|| v.trim())
+            .filter(|v| !v.is_empty())
     })
 }
 
 /// `model: RB5009UG+S+` from the routerboard listing, or `board-name:` from
 /// the resource listing on a CHR, which has no routerboard.
 pub fn model_of(routerboard: &str, resource: &str) -> Option<String> {
-    labelled(routerboard, "model").or_else(|| labelled(resource, "board-name")).map(|m| m.to_ascii_uppercase())
+    labelled(routerboard, "model")
+        .or_else(|| labelled(resource, "board-name"))
+        .map(|m| m.to_ascii_uppercase())
 }
 
 /// `serial-number: ABC123DEF456`.
 pub fn serials_of(routerboard: &str) -> Vec<String> {
-    labelled(routerboard, "serial-number").map(|s| vec![s.to_string()]).unwrap_or_default()
+    labelled(routerboard, "serial-number")
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
 }
 
 /// `/ip address print without-paging`.
@@ -62,10 +69,23 @@ pub fn parse_ip_address(out: &str) -> Vec<Interface> {
     let mut found = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let Some(at) = f.iter().position(|w| w.contains('/') && w.split('/').next().is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok())) else { continue };
-        let Some(interface) = f.get(at + 2) else { continue };
+        let Some(at) = f.iter().position(|w| {
+            w.contains('/')
+                && w.split('/')
+                    .next()
+                    .is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+        }) else {
+            continue;
+        };
+        let Some(interface) = f.get(at + 2) else {
+            continue;
+        };
         let disabled = f[..at].iter().any(|w| w.contains('X'));
-        found.push(Interface { name: interface.to_string(), address: f[at].split('/').next().map(str::to_string), up: !disabled });
+        found.push(Interface {
+            name: interface.to_string(),
+            address: f[at].split('/').next().map(str::to_string),
+            up: !disabled,
+        });
     }
     found
 }
@@ -75,7 +95,11 @@ fn pairs(line: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = line.trim();
     while let Some(eq) = rest.find('=') {
-        let key = rest[..eq].split_whitespace().last().unwrap_or("").to_string();
+        let key = rest[..eq]
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .to_string();
         let after = &rest[eq + 1..];
         let (value, next) = if let Some(inner) = after.strip_prefix('"') {
             match inner.find('"') {
@@ -113,7 +137,10 @@ pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
         if t.trim().is_empty() {
             continue;
         }
-        let starts = t.split_whitespace().next().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()));
+        let starts = t
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()));
         if starts || entries.is_empty() {
             entries.push(t.trim().to_string());
         } else if let Some(last) = entries.last_mut() {
@@ -125,7 +152,12 @@ pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
         .iter()
         .filter_map(|e| {
             let kv = pairs(e);
-            let get = |k: &str| kv.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+            let get = |k: &str| {
+                kv.iter()
+                    .find(|(key, _)| key == k)
+                    .map(|(_, v)| v.clone())
+                    .filter(|v| !v.is_empty())
+            };
             let identity = get("identity");
             let mac = get("mac-address").and_then(|m| normalise_mac(&m));
             let device_id = identity.or_else(|| get("mac-address"))?;
@@ -133,8 +165,19 @@ pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
                 Some(d) if d.contains("cdp") => Protocol::Cdp,
                 _ => Protocol::Lldp,
             };
-            let addresses = get("address").filter(|a| a.parse::<std::net::IpAddr>().is_ok()).map(|ip| vec![DeviceAddress { ip, interface: None, is_management: true }]).unwrap_or_default();
-            let capabilities: Vec<String> = get("system-caps").map(|c| c.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default();
+            let addresses = get("address")
+                .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
+                .map(|ip| {
+                    vec![DeviceAddress {
+                        ip,
+                        interface: None,
+                        is_management: true,
+                    }]
+                })
+                .unwrap_or_default();
+            let capabilities: Vec<String> = get("system-caps")
+                .map(|c| c.split(',').map(|s| s.trim().to_string()).collect())
+                .unwrap_or_default();
             let platform = get("board").or_else(|| get("platform"));
             Some(Neighbor {
                 serial: None,
@@ -143,12 +186,19 @@ pub fn parse_neighbors(out: &str) -> Vec<Neighbor> {
                 addresses,
                 local_interface: get("interface"),
                 remote_interface: get("interface-name"),
-                class: crate::classify::classify(platform.as_deref(), &capabilities, get("version").as_deref()),
+                class: crate::classify::classify(
+                    platform.as_deref(),
+                    &capabilities,
+                    get("version").as_deref(),
+                ),
                 platform,
                 capabilities,
                 version: get("version"),
                 discovered_by,
-                vendor: mac.as_deref().and_then(crate::oui::vendor).map(str::to_string),
+                vendor: mac
+                    .as_deref()
+                    .and_then(crate::oui::vendor)
+                    .map(str::to_string),
                 chassis_id: mac,
             })
         })
@@ -169,14 +219,30 @@ pub fn parse_bridge_hosts(out: &str) -> Vec<MacEntry> {
     let mut found = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let Some(at) = f.iter().position(|w| w.contains(':') && normalise_mac(w).is_some()) else { continue };
+        let Some(at) = f
+            .iter()
+            .position(|w| w.contains(':') && normalise_mac(w).is_some())
+        else {
+            continue;
+        };
         if f[..at].iter().any(|w| w.contains('L')) {
             continue;
         }
-        let Some(mac) = normalise_mac(f[at]) else { continue };
-        let vlan = f.get(at + 1).filter(|w| w.chars().all(|c| c.is_ascii_digit())).map(|w| w.to_string());
-        let Some(port) = f.get(at + if vlan.is_some() { 2 } else { 1 }) else { continue };
-        found.push(MacEntry { mac, port: port.to_string(), vlan });
+        let Some(mac) = normalise_mac(f[at]) else {
+            continue;
+        };
+        let vlan = f
+            .get(at + 1)
+            .filter(|w| w.chars().all(|c| c.is_ascii_digit()))
+            .map(|w| w.to_string());
+        let Some(port) = f.get(at + if vlan.is_some() { 2 } else { 1 }) else {
+            continue;
+        };
+        found.push(MacEntry {
+            mac,
+            port: port.to_string(),
+            vlan,
+        });
     }
     found
 }
@@ -210,7 +276,13 @@ pub fn parse_routes(out: &str) -> Vec<Route> {
     let mut routes = Vec::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let Some(at) = f.iter().position(|w| w.split_once('/').is_some_and(|(a, b)| a.parse::<std::net::IpAddr>().is_ok() && b.parse::<u8>().is_ok())) else { continue };
+        let Some(at) = f.iter().position(|w| {
+            w.split_once('/').is_some_and(|(a, b)| {
+                a.parse::<std::net::IpAddr>().is_ok() && b.parse::<u8>().is_ok()
+            })
+        }) else {
+            continue;
+        };
         if at == 0 || !f[0].chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
@@ -235,15 +307,32 @@ pub fn parse_routes(out: &str) -> Vec<Route> {
         };
         let tail = &f[at + 1..];
         let distance = tail.last().and_then(|w| w.parse::<u32>().ok());
-        let body = if distance.is_some() { &tail[..tail.len() - 1] } else { tail };
-        let hop = body.iter().rev().find(|w| w.parse::<std::net::IpAddr>().is_ok()).map(|w| w.to_string());
-        let interface = body.iter().find(|w| w.parse::<std::net::IpAddr>().is_err() && w.chars().any(|c| c.is_ascii_alphabetic())).map(|w| w.to_string());
+        let body = if distance.is_some() {
+            &tail[..tail.len() - 1]
+        } else {
+            tail
+        };
+        let hop = body
+            .iter()
+            .rev()
+            .find(|w| w.parse::<std::net::IpAddr>().is_ok())
+            .map(|w| w.to_string());
+        let interface = body
+            .iter()
+            .find(|w| {
+                w.parse::<std::net::IpAddr>().is_err() && w.chars().any(|c| c.is_ascii_alphabetic())
+            })
+            .map(|w| w.to_string());
         routes.push(Route {
             family: if addr.is_ipv4() { 4 } else { 6 },
             prefix: format!("{addr}/{bits}"),
             code: flags.clone(),
             protocol: protocol.to_string(),
-            next_hops: if protocol == "connected" { Vec::new() } else { hop.into_iter().collect() },
+            next_hops: if protocol == "connected" {
+                Vec::new()
+            } else {
+                hop.into_iter().collect()
+            },
             interface,
             distance,
             metric: None,
@@ -270,9 +359,19 @@ mod tests {
 
     #[test]
     fn identity_comes_off_the_resource_and_routerboard_listings() {
-        assert_eq!(crate::dialect::family_of(RESOURCE), crate::dialect::Family::RouterOs);
-        assert_eq!(model_of(ROUTERBOARD, RESOURCE).as_deref(), Some("RB5009UG+S+"));
-        assert_eq!(model_of("", RESOURCE).as_deref(), Some("RB5009UG+S+"), "a CHR has no routerboard");
+        assert_eq!(
+            crate::dialect::family_of(RESOURCE),
+            crate::dialect::Family::RouterOs
+        );
+        assert_eq!(
+            model_of(ROUTERBOARD, RESOURCE).as_deref(),
+            Some("RB5009UG+S+")
+        );
+        assert_eq!(
+            model_of("", RESOURCE).as_deref(),
+            Some("RB5009UG+S+"),
+            "a CHR has no routerboard"
+        );
         assert_eq!(serials_of(ROUTERBOARD), ["ABC123DEF456"]);
         assert!(!verified_against_hardware());
     }
@@ -280,18 +379,44 @@ mod tests {
     #[test]
     fn addresses_neighbours_and_hosts_are_read() {
         let a = parse_ip_address(ADDRESSES);
-        assert_eq!(a.iter().map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up)).collect::<Vec<_>>(), [("ether2", "10.0.0.1", true), ("ether1", "203.0.113.2", true), ("ether5", "192.168.9.1", false)]);
+        assert_eq!(
+            a.iter()
+                .map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up))
+                .collect::<Vec<_>>(),
+            [
+                ("ether2", "10.0.0.1", true),
+                ("ether1", "203.0.113.2", true),
+                ("ether5", "192.168.9.1", false)
+            ]
+        );
         let n = parse_neighbors(NEIGHBORS);
         assert_eq!(n.len(), 2);
-        assert_eq!((n[0].short_name.as_str(), n[0].local_interface.as_deref(), n[0].remote_interface.as_deref(), n[0].platform.as_deref()), ("leaf1", Some("ether2"), Some("Ethernet3"), Some("DCS-7050")));
+        assert_eq!(
+            (
+                n[0].short_name.as_str(),
+                n[0].local_interface.as_deref(),
+                n[0].remote_interface.as_deref(),
+                n[0].platform.as_deref()
+            ),
+            ("leaf1", Some("ether2"), Some("Ethernet3"), Some("DCS-7050"))
+        );
         assert_eq!(n[0].addresses[0].ip, "10.0.0.2");
         assert_eq!(n[0].capabilities, ["bridge", "router"]);
         assert_eq!(n[0].chassis_id.as_deref(), Some("001c73aabbcc"));
         assert_eq!(n[1].short_name, "edge-2");
         let h = parse_bridge_hosts(HOSTS);
-        assert_eq!(h.iter().map(|m| (m.mac.as_str(), m.port.as_str(), m.vlan.as_deref())).collect::<Vec<_>>(), [("005056aabbcc", "ether3", Some("1"))], "the bridge's own address is not a device");
+        assert_eq!(
+            h.iter()
+                .map(|m| (m.mac.as_str(), m.port.as_str(), m.vlan.as_deref()))
+                .collect::<Vec<_>>(),
+            [("005056aabbcc", "ether3", Some("1"))],
+            "the bridge's own address is not a device"
+        );
         let arp = crate::arp::parse_arp_table(ARP);
-        assert_eq!(arp.get("005056aabbcc").map(String::as_str), Some("10.0.0.10"));
+        assert_eq!(
+            arp.get("005056aabbcc").map(String::as_str),
+            Some("10.0.0.10")
+        );
     }
 
     #[test]
@@ -299,14 +424,49 @@ mod tests {
         for table in [ROUTES_V7, ROUTES_V6] {
             assert!(is_route_table(table));
             let got = crate::routes::parse_routes(table);
-            let rows: Vec<(&str, &str, Vec<String>, Option<u32>)> = got.iter().map(|r| (r.prefix.as_str(), r.protocol.as_str(), r.next_hops.clone(), r.distance)).collect();
-            assert!(rows.contains(&("0.0.0.0/0", "static", vec!["203.0.113.1".to_string()], Some(1))), "{rows:?}");
-            assert!(rows.contains(&("10.0.0.0/24", "connected", vec![], Some(0))), "{rows:?}");
-            assert_eq!(crate::defaultroute::parse_default_route(table).map(|a| a.to_string()).as_deref(), Some("203.0.113.1"));
+            let rows: Vec<(&str, &str, Vec<String>, Option<u32>)> = got
+                .iter()
+                .map(|r| {
+                    (
+                        r.prefix.as_str(),
+                        r.protocol.as_str(),
+                        r.next_hops.clone(),
+                        r.distance,
+                    )
+                })
+                .collect();
+            assert!(
+                rows.contains(&(
+                    "0.0.0.0/0",
+                    "static",
+                    vec!["203.0.113.1".to_string()],
+                    Some(1)
+                )),
+                "{rows:?}"
+            );
+            assert!(
+                rows.contains(&("10.0.0.0/24", "connected", vec![], Some(0))),
+                "{rows:?}"
+            );
+            assert_eq!(
+                crate::defaultroute::parse_default_route(table)
+                    .map(|a| a.to_string())
+                    .as_deref(),
+                Some("203.0.113.1")
+            );
         }
         let v7 = crate::routes::parse_routes(ROUTES_V7);
-        assert!(v7.iter().any(|r| r.prefix == "192.168.50.0/24" && r.protocol == "ospf" && r.next_hops == ["10.0.0.9"] && r.distance == Some(110)));
+        assert!(v7.iter().any(|r| r.prefix == "192.168.50.0/24"
+            && r.protocol == "ospf"
+            && r.next_hops == ["10.0.0.9"]
+            && r.distance == Some(110)));
         let v6 = crate::routes::parse_routes(ROUTES_V6);
-        assert_eq!(v6.iter().find(|r| r.prefix == "10.0.0.0/24").and_then(|r| r.interface.as_deref()), Some("ether2"), "the preferred source is not the interface");
+        assert_eq!(
+            v6.iter()
+                .find(|r| r.prefix == "10.0.0.0/24")
+                .and_then(|r| r.interface.as_deref()),
+            Some("ether2"),
+            "the preferred source is not the interface"
+        );
     }
 }

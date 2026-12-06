@@ -119,7 +119,10 @@ pub async fn get(url: &Url, headers: &[(&str, &str)], timeout: Duration) -> io::
     // Held here as well as where a URL is read: this is the line that is sent.
     let one_line = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
     if !one_line(&url.target) || !one_line(&url.host) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a request this client sends"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a request this client sends",
+        ));
     }
     let mut request = format!("GET {} HTTP/1.1\r\nHost: {}\r\n", url.target, url.host);
     for (k, v) in headers {
@@ -196,7 +199,9 @@ fn parse(raw: &[u8]) -> io::Result<Response> {
     };
 
     let rest = &raw[split + 4..];
-    let body = if find("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    let body = if find("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         dechunk(rest)?
     } else if let Some(len) = find("content-length").and_then(|v| v.trim().parse::<usize>().ok()) {
         rest[..len.min(rest.len())].to_vec()
@@ -204,7 +209,11 @@ fn parse(raw: &[u8]) -> io::Result<Response> {
         rest.to_vec()
     };
 
-    Ok(Response { status, headers, body })
+    Ok(Response {
+        status,
+        headers,
+        body,
+    })
 }
 
 /// Chunked transfer encoding, which is what a large page comes back as.
@@ -255,7 +264,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        assert_eq!(code.matches("GET {}").count(), 1, "the request line moved or multiplied");
+        assert_eq!(
+            code.matches("GET {}").count(),
+            1,
+            "the request line moved or multiplied"
+        );
         for verb in ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] {
             assert!(
                 !code.contains(verb),
@@ -270,12 +283,17 @@ mod tests {
         assert!(u.tls && u.port == 443 && u.host == "api.meraki.com");
         assert_eq!(u.target, "/api/v1/organizations");
         // A `Link: rel=next` carries the query, which has to survive.
-        let p = Url::parse("https://api.meraki.com/api/v1/x?perPage=1000&startingAfter=abc").expect("parsed");
+        let p = Url::parse("https://api.meraki.com/api/v1/x?perPage=1000&startingAfter=abc")
+            .expect("parsed");
         assert_eq!(p.target, "/api/v1/x?perPage=1000&startingAfter=abc");
         let local = Url::parse("http://127.0.0.1:8080/x").expect("parsed");
         assert!(!local.tls && local.port == 8080 && local.is_loopback());
-        assert!(Url::parse("https://localhost/x").expect("parsed").is_loopback());
-        assert!(!Url::parse("https://api.meraki.com/x").expect("parsed").is_loopback());
+        assert!(Url::parse("https://localhost/x")
+            .expect("parsed")
+            .is_loopback());
+        assert!(!Url::parse("https://api.meraki.com/x")
+            .expect("parsed")
+            .is_loopback());
         // Not shapes this talks to, and a host mistaken for a credential is
         // worse than a refusal.
         assert!(Url::parse("ftp://host/x").is_none());

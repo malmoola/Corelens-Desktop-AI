@@ -24,7 +24,10 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
 pub fn version(raw: &str) -> Vec<Value> {
     let mut m = serde_json::Map::new();
     if let Some(v) = labelled(raw, "SONiC Software Version") {
-        m.insert("os_version".into(), json!(v.trim_start_matches("SONiC.").trim_start_matches("SONiC-")));
+        m.insert(
+            "os_version".into(),
+            json!(v.trim_start_matches("SONiC.").trim_start_matches("SONiC-")),
+        );
     }
     if let Some(v) = labelled(raw, "HwSKU").or_else(|| labelled(raw, "Platform")) {
         m.insert("model".into(), json!(v));
@@ -51,8 +54,15 @@ pub fn version(raw: &str) -> Vec<Value> {
 /// by the rule, until a blank or a `Total` line.
 fn table(raw: &str, must: &[&str]) -> Vec<Vec<String>> {
     let lines: Vec<&str> = raw.lines().collect();
-    let Some(h) = lines.iter().position(|l| must.iter().all(|m| l.contains(m))) else { return Vec::new() };
-    let Some(r) = lines[h + 1..].iter().position(|l| is_rule(l)) else { return Vec::new() };
+    let Some(h) = lines
+        .iter()
+        .position(|l| must.iter().all(|m| l.contains(m)))
+    else {
+        return Vec::new();
+    };
+    let Some(r) = lines[h + 1..].iter().position(|l| is_rule(l)) else {
+        return Vec::new();
+    };
     let spans = rule_spans(lines[h + 1 + r]);
     let mut out = Vec::new();
     for line in &lines[h + 2 + r..] {
@@ -73,7 +83,14 @@ pub fn ip_interfaces(raw: &str) -> Vec<Value> {
         if c.len() < 4 || c[2].is_empty() || !c[2].contains('/') {
             continue;
         }
-        let name = if c[0].is_empty() { out.last().and_then(|r: &Value| r["interface"].as_str()).unwrap_or("").to_string() } else { c[0].clone() };
+        let name = if c[0].is_empty() {
+            out.last()
+                .and_then(|r: &Value| r["interface"].as_str())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            c[0].clone()
+        };
         let (admin, oper) = c[3].split_once('/').unwrap_or((c[3].as_str(), ""));
         let mut row = json!({"interface": name, "ip": c[2], "admin": admin, "oper": oper, "vrf": if c[1].is_empty() { "default".to_string() } else { c[1].clone() }});
         if c.len() >= 6 && !c[4].is_empty() && c[4] != "N/A" {
@@ -116,9 +133,19 @@ pub fn portchannel(raw: &str) -> Vec<Value> {
         .into_iter()
         .filter(|c| c.len() >= 4 && c[1].starts_with("PortChannel"))
         .map(|c| {
-            let members: Vec<String> = c[3].split_whitespace().map(|m| m.split('(').next().unwrap_or("").to_string()).filter(|m| !m.is_empty()).collect();
+            let members: Vec<String> = c[3]
+                .split_whitespace()
+                .map(|m| m.split('(').next().unwrap_or("").to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
             let proto = c[2].split('(').next().unwrap_or("");
-            let state = if c[2].contains("(Up)") { "up" } else if c[2].contains("(Dw)") { "down" } else { "" };
+            let state = if c[2].contains("(Up)") {
+                "up"
+            } else if c[2].contains("(Dw)") {
+                "down"
+            } else {
+                ""
+            };
             json!({"name": c[1], "protocol": proto, "members": members.join(", "), "state": state})
         })
         .collect()
@@ -131,7 +158,8 @@ pub fn lldp_table(raw: &str) -> Vec<Value> {
         .into_iter()
         .filter(|c| c.len() >= 3 && !c[0].is_empty() && !c[1].is_empty())
         .map(|c| {
-            let mut row = json!({"local_interface": c[0], "neighbor_name": c[1], "neighbor_interface": c[2]});
+            let mut row =
+                json!({"local_interface": c[0], "neighbor_name": c[1], "neighbor_interface": c[2]});
             if let Some(caps) = c.get(3).filter(|v| !v.is_empty()) {
                 row["capabilities"] = json!(caps);
             }
@@ -147,17 +175,30 @@ pub fn lldp_table(raw: &str) -> Vec<Value> {
 /// Vlan  Oper  Admin  Type  Asym PFC`.
 pub fn interfaces_status(raw: &str) -> Vec<Value> {
     let lines: Vec<&str> = raw.lines().collect();
-    let Some(h) = lines.iter().position(|l| l.contains("Interface") && l.contains("Oper") && l.contains("Admin")) else { return Vec::new() };
+    let Some(h) = lines
+        .iter()
+        .position(|l| l.contains("Interface") && l.contains("Oper") && l.contains("Admin"))
+    else {
+        return Vec::new();
+    };
     let header: Vec<&str> = lines[h].split_whitespace().collect();
     let idx = |name: &str| header.iter().position(|w| *w == name);
-    let (Some(ii), Some(oi), Some(ai)) = (idx("Interface"), idx("Oper"), idx("Admin")) else { return Vec::new() };
+    let (Some(ii), Some(oi), Some(ai)) = (idx("Interface"), idx("Oper"), idx("Admin")) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for c in table(raw, &["Interface", "Oper", "Admin"]) {
         if c.len() <= ai || c[ii].is_empty() {
             continue;
         }
         let mut row = json!({"name": c[ii], "oper": c[oi], "admin": c[ai]});
-        for (col, key) in [("Speed", "speed"), ("MTU", "mtu"), ("Alias", "alias"), ("Vlan", "mode"), ("Type", "transceiver")] {
+        for (col, key) in [
+            ("Speed", "speed"),
+            ("MTU", "mtu"),
+            ("Alias", "alias"),
+            ("Vlan", "mode"),
+            ("Type", "transceiver"),
+        ] {
             if let Some(i) = idx(col) {
                 if let Some(v) = c.get(i).filter(|v| !v.is_empty() && *v != "N/A") {
                     row[key] = json!(v);
@@ -180,7 +221,11 @@ pub fn vrf(raw: &str) -> Vec<Value> {
         if c[0].is_empty() {
             if let Some(last) = out.last_mut() {
                 let cur = last["interfaces"].as_str().unwrap_or("").to_string();
-                last["interfaces"] = json!(if cur.is_empty() { c[1].clone() } else { format!("{cur}, {}", c[1]) });
+                last["interfaces"] = json!(if cur.is_empty() {
+                    c[1].clone()
+                } else {
+                    format!("{cur}, {}", c[1])
+                });
             }
             continue;
         }
@@ -198,28 +243,81 @@ mod tests {
     fn version_names_the_sku_as_the_model() {
         let raw = "\nSONiC Software Version: SONiC.4.1.0-Enterprise_Base\nProduct: Enterprise SONiC Distribution by Broadcom\nDistribution: Debian 10.13\nKernel: 4.19.0-12-2-amd64\nBuild commit: 0a1b2c3d\nBuild date: Mon Jan  1 00:00:00 UTC 2024\nBuilt by: builder@example\n\nPlatform: x86_64-mlnx_msn2010-r0\nHwSKU: Mellanox-SN2010\nASIC: mellanox\nASIC Count: 1\nSerial Number: MT0000EXAMPLE\nUptime: 12:00:00 up 5 days,  3:44,  1 user,  load average: 0.50, 0.40, 0.30\n";
         let v = &version(raw)[0];
-        assert_eq!((v["os_version"].as_str(), v["model"].as_str(), v["serial"].as_str(), v["platform_string"].as_str()), (Some("4.1.0-Enterprise_Base"), Some("Mellanox-SN2010"), Some("MT0000EXAMPLE"), Some("x86_64-mlnx_msn2010-r0")));
+        assert_eq!(
+            (
+                v["os_version"].as_str(),
+                v["model"].as_str(),
+                v["serial"].as_str(),
+                v["platform_string"].as_str()
+            ),
+            (
+                Some("4.1.0-Enterprise_Base"),
+                Some("Mellanox-SN2010"),
+                Some("MT0000EXAMPLE"),
+                Some("x86_64-mlnx_msn2010-r0")
+            )
+        );
     }
 
     #[test]
     fn the_tables_are_read_by_their_rules() {
         let i = ip_interfaces("Interface        Master    IPv4 address/mask    Admin/Oper    BGP Neighbor    Neighbor IP\n---------------  --------  -------------------  ------------  --------------  -------------\nEthernet0                  10.0.0.0/31          up/up         SPINE01         10.0.0.1\nLoopback0                  10.1.0.1/32          up/up         N/A             N/A\nVlan100          Vrf-red   10.100.0.1/24        up/down       N/A             N/A\neth0                       192.0.2.21/24        up/up         N/A             N/A\n");
         assert_eq!(i.len(), 4, "{i:#?}");
-        assert_eq!(i[0], json!({"interface": "Ethernet0", "ip": "10.0.0.0/31", "admin": "up", "oper": "up", "vrf": "default", "bgp_neighbor": "SPINE01", "bgp_neighbor_ip": "10.0.0.1"}));
-        assert_eq!(i[2], json!({"interface": "Vlan100", "ip": "10.100.0.1/24", "admin": "up", "oper": "down", "vrf": "Vrf-red"}));
+        assert_eq!(
+            i[0],
+            json!({"interface": "Ethernet0", "ip": "10.0.0.0/31", "admin": "up", "oper": "up", "vrf": "default", "bgp_neighbor": "SPINE01", "bgp_neighbor_ip": "10.0.0.1"})
+        );
+        assert_eq!(
+            i[2],
+            json!({"interface": "Vlan100", "ip": "10.100.0.1/24", "admin": "up", "oper": "down", "vrf": "Vrf-red"})
+        );
         let a = arp("Address        MacAddress         Iface        Vlan\n-------------  -----------------  -----------  ------\n10.0.0.1       52:54:00:12:34:56  Ethernet0    -\n10.100.0.9     52:54:00:12:34:99  Vlan100      100\nTotal number of entries 2\n");
-        assert_eq!(a, vec![json!({"ip": "10.0.0.1", "mac": "52:54:00:12:34:56", "interface": "Ethernet0"}), json!({"ip": "10.100.0.9", "mac": "52:54:00:12:34:99", "interface": "Vlan100", "vlan": "100"})]);
+        assert_eq!(
+            a,
+            vec![
+                json!({"ip": "10.0.0.1", "mac": "52:54:00:12:34:56", "interface": "Ethernet0"}),
+                json!({"ip": "10.100.0.9", "mac": "52:54:00:12:34:99", "interface": "Vlan100", "vlan": "100"})
+            ]
+        );
         let m = mac("  No.    Vlan  MacAddress         Port        Type\n-----  ------  -----------------  ----------  -------\n    1    1000  52:54:00:12:34:56  Ethernet0   Dynamic\n    2    1000  52:54:00:12:34:57  Ethernet4   Static\nTotal number of entries 2\n");
-        assert_eq!(m, vec![json!({"vlan": "1000", "mac": "52:54:00:12:34:56", "interface": "Ethernet0", "type": "Dynamic"}), json!({"vlan": "1000", "mac": "52:54:00:12:34:57", "interface": "Ethernet4", "type": "Static"})]);
+        assert_eq!(
+            m,
+            vec![
+                json!({"vlan": "1000", "mac": "52:54:00:12:34:56", "interface": "Ethernet0", "type": "Dynamic"}),
+                json!({"vlan": "1000", "mac": "52:54:00:12:34:57", "interface": "Ethernet4", "type": "Static"})
+            ]
+        );
         let p = portchannel("Flags: A - active, I - inactive, Up - up, Dw - Down, N/A - not available,\n       S - selected, D - deselected, * - not synced\n  No.  Team Dev         Protocol     Ports\n-----  ---------------  -----------  ---------------------------\n 0001  PortChannel0001  LACP(A)(Up)  Ethernet112(S) Ethernet108(D)\n");
-        assert_eq!(p, vec![json!({"name": "PortChannel0001", "protocol": "LACP", "members": "Ethernet112, Ethernet108", "state": "up"})]);
+        assert_eq!(
+            p,
+            vec![
+                json!({"name": "PortChannel0001", "protocol": "LACP", "members": "Ethernet112, Ethernet108", "state": "up"})
+            ]
+        );
         let t = lldp_table("Capability codes: (R) Router, (B) Bridge, (O) Other\nLocalPort    RemoteDevice    RemotePortID    Capability    RemotePortDescr\n-----------  --------------  --------------  ------------  -----------------\nEthernet0    spine01         Ethernet0       BR            Ethernet0\n--------------------------------------------------\nTotal entries displayed:  1\n");
-        assert_eq!(t, vec![json!({"local_interface": "Ethernet0", "neighbor_name": "spine01", "neighbor_interface": "Ethernet0", "capabilities": "BR", "neighbor_port_description": "Ethernet0"})]);
+        assert_eq!(
+            t,
+            vec![
+                json!({"local_interface": "Ethernet0", "neighbor_name": "spine01", "neighbor_interface": "Ethernet0", "capabilities": "BR", "neighbor_port_description": "Ethernet0"})
+            ]
+        );
         let s = interfaces_status("  Interface            Lanes    Speed    MTU    FEC    Alias    Vlan    Oper    Admin    Type    Asym PFC\n-----------  ---------------  -------  -----  -----  -------  ------  ------  -------  ------  ----------\n  Ethernet0      25,26,27,28     100G   9100     rs   etp1    routed      up       up    QSFP28         off\n  Ethernet4      29,30,31,32     100G   9100     rs   etp2    trunk     down       up    QSFP28         off\n");
         assert_eq!(s.len(), 2, "{s:#?}");
-        assert_eq!(s[0], json!({"name": "Ethernet0", "oper": "up", "admin": "up", "speed": "100G", "mtu": "9100", "alias": "etp1", "mode": "routed", "transceiver": "QSFP28"}));
-        assert_eq!((s[1]["oper"].as_str(), s[1]["mode"].as_str()), (Some("down"), Some("trunk")));
+        assert_eq!(
+            s[0],
+            json!({"name": "Ethernet0", "oper": "up", "admin": "up", "speed": "100G", "mtu": "9100", "alias": "etp1", "mode": "routed", "transceiver": "QSFP28"})
+        );
+        assert_eq!(
+            (s[1]["oper"].as_str(), s[1]["mode"].as_str()),
+            (Some("down"), Some("trunk"))
+        );
         let v = vrf("VRF        Interfaces\n---------  ------------\nVrf-red    Vlan100\n           Ethernet8\nVrf-blue   Vlan200\n");
-        assert_eq!(v, vec![json!({"name": "Vrf-red", "interfaces": "Vlan100, Ethernet8"}), json!({"name": "Vrf-blue", "interfaces": "Vlan200"})]);
+        assert_eq!(
+            v,
+            vec![
+                json!({"name": "Vrf-red", "interfaces": "Vlan100, Ethernet8"}),
+                json!({"name": "Vrf-blue", "interfaces": "Vlan200"})
+            ]
+        );
     }
 }

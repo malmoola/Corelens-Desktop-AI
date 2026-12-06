@@ -175,7 +175,12 @@ impl CommandSpec {
         let ip = |v: &str| v.parse::<std::net::Ipv4Addr>().is_ok();
         let num = |v: &str| !v.is_empty() && v.len() <= 5 && v.chars().all(|c| c.is_ascii_digit());
         let mut out = self.command.clone();
-        for (name, v, ok) in [("src", &p.src, ip(&p.src)), ("dst", &p.dst, ip(&p.dst)), ("port", &p.port, num(&p.port)), ("proto", &p.proto, num(&p.proto))] {
+        for (name, v, ok) in [
+            ("src", &p.src, ip(&p.src)),
+            ("dst", &p.dst, ip(&p.dst)),
+            ("port", &p.port, num(&p.port)),
+            ("proto", &p.proto, num(&p.proto)),
+        ] {
             let token = format!("{{{name}}}");
             if out.contains(&token) {
                 if !ok {
@@ -371,7 +376,9 @@ impl Playbook {
     /// The commands a run of this depth asks, in order; path commands
     /// only when it is a path.
     pub fn commands_for(&self, depth: Depth, path: bool) -> impl Iterator<Item = &CommandSpec> {
-        self.commands.iter().filter(move |c| c.depth <= depth && (path || !c.path))
+        self.commands
+            .iter()
+            .filter(move |c| c.depth <= depth && (path || !c.path))
     }
 
     /// Everything a file can get wrong that would make a run lie: an
@@ -381,27 +388,39 @@ impl Playbook {
     pub fn validate(&self) -> Result<(), String> {
         let at = |what: &str| format!("{}: {what}", self.platform);
         if self.format != FORMAT {
-            return Err(at(&format!("format {} is not the {FORMAT} this build reads", self.format)));
+            return Err(at(&format!(
+                "format {} is not the {FORMAT} this build reads",
+                self.format
+            )));
         }
         let mut seen = std::collections::BTreeSet::new();
         for c in &self.commands {
             if !seen.insert(&c.id) {
                 return Err(at(&format!("command id {} twice", c.id)));
             }
-            let sample = PathValues { src: "192.0.2.1".into(), dst: "198.51.100.1".into(), port: "443".into(), proto: "6".into() };
+            let sample = PathValues {
+                src: "192.0.2.1".into(),
+                dst: "198.51.100.1".into(),
+                port: "443".into(),
+                proto: "6".into(),
+            };
             let line = c.line(Some(&sample)).unwrap_or_default();
             if !corelens_catalog::allowlist::verdict(&line).is_ok() {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
             }
             crate::investigate::valid_classes(&c.on).map_err(|e| at(&format!("{}: {e}", c.id)))?;
             match &c.parser {
-                Parser::Lines { lines: LinesSpec { pattern, after } } => {
+                Parser::Lines {
+                    lines: LinesSpec { pattern, after },
+                } => {
                     Regex::new(pattern).map_err(|e| at(&format!("{}: {e}", c.id)))?;
                     if let Some(a) = after {
                         Regex::new(a).map_err(|e| at(&format!("{}: {e}", c.id)))?;
                     }
                 }
-                Parser::Blocks { blocks: BlocksSpec { start, fields } } => {
+                Parser::Blocks {
+                    blocks: BlocksSpec { start, fields },
+                } => {
                     Regex::new(start).map_err(|e| at(&format!("{}: {e}", c.id)))?;
                     for p in fields.values() {
                         Regex::new(p).map_err(|e| at(&format!("{}: {e}", c.id)))?;
@@ -416,19 +435,29 @@ impl Playbook {
                 return Err(at(&format!("check id {} twice", k.id)));
             }
             if self.command(&k.command).is_none() {
-                return Err(at(&format!("check {} reads command {}, which is not defined", k.id, k.command)));
+                return Err(at(&format!(
+                    "check {} reads command {}, which is not defined",
+                    k.id, k.command
+                )));
             }
             if let Rule::Text { pattern, .. } = &k.rule {
                 Regex::new(pattern).map_err(|e| at(&format!("{}: {e}", k.id)))?;
             }
             if let Some(f) = &k.fix {
                 if self.fix(f).is_none() {
-                    return Err(at(&format!("check {} names fix {f}, which is not defined", k.id)));
+                    return Err(at(&format!(
+                        "check {} names fix {f}, which is not defined",
+                        k.id
+                    )));
                 }
             }
             for cond in rule_conditions(&k.rule) {
                 if matches!(cond.op, Op::Matches | Op::NotMatches) {
-                    let p = cond.value.as_ref().and_then(|v| v.as_str()).ok_or_else(|| at(&format!("{}: {:?} needs a pattern", k.id, cond.op)))?;
+                    let p = cond
+                        .value
+                        .as_ref()
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| at(&format!("{}: {:?} needs a pattern", k.id, cond.op)))?;
                     Regex::new(p).map_err(|e| at(&format!("{}: {e}", k.id)))?;
                 }
                 if matches!(cond.op, Op::PctGt | Op::PctLt) && cond.of.is_none() {
@@ -439,7 +468,9 @@ impl Playbook {
         if let Some(d) = &self.drift {
             for id in std::iter::once(&d.running).chain(d.startup.iter()) {
                 if self.command(id).is_none() {
-                    return Err(at(&format!("drift reads command {id}, which is not defined")));
+                    return Err(at(&format!(
+                        "drift reads command {id}, which is not defined"
+                    )));
                 }
             }
             for p in &d.ignore {
@@ -455,7 +486,10 @@ impl Playbook {
             for line in f.commands.iter().chain(&f.verify) {
                 for name in placeholders(line) {
                     if !f.params.contains_key(&name) {
-                        return Err(at(&format!("fix {} uses {{{name}}} without declaring it", f.id)));
+                        return Err(at(&format!(
+                            "fix {} uses {{{name}}} without declaring it",
+                            f.id
+                        )));
                     }
                 }
             }
@@ -483,7 +517,9 @@ pub fn placeholders(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
     while let Some(start) = rest.find('{') {
-        let Some(end) = rest[start..].find('}') else { break };
+        let Some(end) = rest[start..].find('}') else {
+            break;
+        };
         out.push(rest[start + 1..start + end].to_string());
         rest = &rest[start + end + 1..];
     }

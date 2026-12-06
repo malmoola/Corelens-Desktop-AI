@@ -37,7 +37,9 @@ pub fn model_of(version: &str) -> Option<String> {
         if !t.contains(" uptime is ") {
             return None;
         }
-        let rest = t.strip_prefix("HUAWEI ").or_else(|| t.strip_prefix("Huawei "))?;
+        let rest = t
+            .strip_prefix("HUAWEI ")
+            .or_else(|| t.strip_prefix("Huawei "))?;
         let model = rest.split_whitespace().next()?;
         (!model.is_empty()).then(|| model.to_ascii_uppercase())
     })
@@ -87,7 +89,11 @@ pub fn parse_ip_interface_brief(out: &str) -> Vec<Interface> {
             continue;
         }
         let up = f[2].eq_ignore_ascii_case("up") && f[3].eq_ignore_ascii_case("up");
-        found.push(Interface { name: f[0].to_string(), address: Some(address.to_string()), up });
+        found.push(Interface {
+            name: f[0].to_string(),
+            address: Some(address.to_string()),
+            up,
+        });
     }
     found
 }
@@ -101,7 +107,10 @@ pub fn parse_ip_interface_brief(out: &str) -> Vec<Interface> {
 /// ```
 pub fn parse_lldp_neighbor_brief(out: &str) -> Vec<Neighbor> {
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| l.contains("Local Intf") && l.contains("Neighbor Dev")) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| l.contains("Local Intf") && l.contains("Neighbor Dev"))
+    else {
         return Vec::new();
     };
     lines[at + 1..]
@@ -159,13 +168,21 @@ pub fn parse_eth_trunk(out: &str) -> Vec<PortChannel> {
     for line in out.lines() {
         let t = line.trim();
         if let Some(name) = t.strip_suffix("'s state information is:") {
-            channels.push(PortChannel { name: name.trim().to_string(), protocol: "-".into(), members: Vec::new() });
+            channels.push(PortChannel {
+                name: name.trim().to_string(),
+                protocol: "-".into(),
+                members: Vec::new(),
+            });
             in_members = false;
             in_partner = false;
         } else if let Some(mode) = t.strip_prefix("WorkingMode:") {
             if let Some(c) = channels.last_mut() {
                 if c.protocol == "-" {
-                    c.protocol = if mode.trim().eq_ignore_ascii_case("lacp") { "LACP".into() } else { "-".into() };
+                    c.protocol = if mode.trim().eq_ignore_ascii_case("lacp") {
+                        "LACP".into()
+                    } else {
+                        "-".into()
+                    };
                 }
             }
         } else if t.starts_with("Partner:") {
@@ -206,7 +223,10 @@ mod tests {
 
     #[test]
     fn identity_comes_off_the_uptime_line_and_the_esn() {
-        assert_eq!(crate::dialect::family_of(VERSION), crate::dialect::Family::HuaweiVrp);
+        assert_eq!(
+            crate::dialect::family_of(VERSION),
+            crate::dialect::Family::HuaweiVrp
+        );
         assert_eq!(model_of(VERSION).as_deref(), Some("S5720-28X-SI-AC"));
         assert_eq!(serials_of(ESN), ["210235448310G1000123"]);
         assert!(!verified_against_hardware());
@@ -215,13 +235,53 @@ mod tests {
     #[test]
     fn the_tables_are_read() {
         let brief = parse_ip_interface_brief(BRIEF);
-        assert_eq!(brief.iter().map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up)).collect::<Vec<_>>(), [("GigabitEthernet0/0/1", "10.0.0.1", true), ("Vlanif10", "10.0.10.1", true)]);
+        assert_eq!(
+            brief
+                .iter()
+                .map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up))
+                .collect::<Vec<_>>(),
+            [
+                ("GigabitEthernet0/0/1", "10.0.0.1", true),
+                ("Vlanif10", "10.0.10.1", true)
+            ]
+        );
         let lldp = parse_lldp_neighbor_brief(LLDP);
-        assert_eq!(lldp.iter().map(|n| (n.short_name.as_str(), n.local_interface.as_deref().unwrap(), n.remote_interface.as_deref().unwrap())).collect::<Vec<_>>(), [("leaf1", "GE0/0/1", "Ethernet3"), ("core-2", "GE0/0/24", "GE1/0/24")]);
+        assert_eq!(
+            lldp.iter()
+                .map(|n| (
+                    n.short_name.as_str(),
+                    n.local_interface.as_deref().unwrap(),
+                    n.remote_interface.as_deref().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("leaf1", "GE0/0/1", "Ethernet3"),
+                ("core-2", "GE0/0/24", "GE1/0/24")
+            ]
+        );
         let macs = crate::comware::parse_mac_address(MACS);
-        assert_eq!(macs.iter().map(|m| (m.mac.as_str(), m.port.as_str(), m.vlan.as_deref())).collect::<Vec<_>>(), [("005056aabbcc", "GE0/0/3", Some("10"))]);
+        assert_eq!(
+            macs.iter()
+                .map(|m| (m.mac.as_str(), m.port.as_str(), m.vlan.as_deref()))
+                .collect::<Vec<_>>(),
+            [("005056aabbcc", "GE0/0/3", Some("10"))]
+        );
         let trunk = parse_eth_trunk(TRUNK);
         assert_eq!(trunk.len(), 1);
-        assert_eq!((trunk[0].name.as_str(), trunk[0].protocol.as_str(), trunk[0].members.clone()), ("Eth-Trunk1", "LACP", vec!["GigabitEthernet0/0/1".to_string(), "GigabitEthernet0/0/2".to_string()]));
+        assert_eq!(
+            (
+                trunk[0].name.as_str(),
+                trunk[0].protocol.as_str(),
+                trunk[0].members.clone()
+            ),
+            (
+                "Eth-Trunk1",
+                "LACP",
+                vec![
+                    "GigabitEthernet0/0/1".to_string(),
+                    "GigabitEthernet0/0/2".to_string()
+                ]
+            )
+        );
     }
 }

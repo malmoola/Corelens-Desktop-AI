@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::client::{self, KeyboardInteractiveAuthResponse};
-use russh::{cipher, kex, mac, Preferred};
 use russh::keys::ssh_key::HashAlg;
 use russh::keys::PublicKeyOrCertificate;
+use russh::{cipher, kex, mac, Preferred};
 use russh::{ChannelMsg, Disconnect};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -178,19 +178,36 @@ impl Default for SshOptions {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SshProgress {
-    Connecting { host: String },
-    CheckingHostKey { host: String },
-    Authenticating { host: String },
-    AwaitingSecondFactor { host: String, message: String },
+    Connecting {
+        host: String,
+    },
+    CheckingHostKey {
+        host: String,
+    },
+    Authenticating {
+        host: String,
+    },
+    AwaitingSecondFactor {
+        host: String,
+        message: String,
+    },
     /// Logged in, waiting for the device to draw a prompt.
     ///
     /// Its own state because the two phases fail for entirely different
     /// reasons and used to look identical: a device holding a banner open
     /// reported "Authenticating" for the whole wait, so a login that
     /// had plainly succeeded was indistinguishable from one that had not.
-    OpeningShell { host: String },
-    Ready { host: String, hostname: String },
-    Running { host: String, command: String },
+    OpeningShell {
+        host: String,
+    },
+    Ready {
+        host: String,
+        hostname: String,
+    },
+    Running {
+        host: String,
+        command: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -310,7 +327,6 @@ impl client::Handler for Verifier {
         }
     }
 }
-
 
 /// Algorithm preferences that can actually reach network equipment.
 ///
@@ -502,37 +518,58 @@ impl Device {
                 return Err(SshError::AuthTimeout {
                     host: host.to_string(),
                     timeout: options.auth_timeout,
-                })
+                });
             }
             Ok(result) => {
                 if let Err(e) = &result {
-                    crate::say!(crate::debuglog::Area::Ssh, "{host}: authentication refused — {e}");
+                    crate::say!(
+                        crate::debuglog::Area::Ssh,
+                        "{host}: authentication refused — {e}"
+                    );
                 }
                 result?
             }
         }
         crate::say!(crate::debuglog::Area::Ssh, "{host}: authenticated");
 
-        let channel = handle.channel_open_session().await.map_err(|e| SshError::Protocol {
-            host: host.to_string(),
-            source: e,
-        })?;
+        let channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| SshError::Protocol {
+                host: host.to_string(),
+                source: e,
+            })?;
 
         // A terminal wide enough that the device does not wrap its own output,
         // and tall enough that `terminal length 0` is not the only thing
         // standing between us and a paged capture. A device may also
         // ask how big it is, and the answer has to be this same size.
         channel
-            .request_pty(true, if for_person { "xterm-256color" } else { "vt100" }, PTY_COLS.into(), PTY_ROWS.into(), 0, 0, &[])
+            .request_pty(
+                true,
+                if for_person {
+                    "xterm-256color"
+                } else {
+                    "vt100"
+                },
+                PTY_COLS.into(),
+                PTY_ROWS.into(),
+                0,
+                0,
+                &[],
+            )
             .await
             .map_err(|e| SshError::Protocol {
                 host: host.to_string(),
                 source: e,
             })?;
-        channel.request_shell(true).await.map_err(|e| SshError::Protocol {
-            host: host.to_string(),
-            source: e,
-        })?;
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|e| SshError::Protocol {
+                host: host.to_string(),
+                source: e,
+            })?;
 
         let mut device = Device {
             host: host.to_string(),
@@ -558,14 +595,20 @@ impl Device {
             crate::debuglog::Area::Ssh,
             "{host}: shell open on a {PTY_COLS}x{PTY_ROWS} vt100, waiting for a prompt",
         );
-        say(SshProgress::OpeningShell { host: host.to_string() });
+        say(SshProgress::OpeningShell {
+            host: host.to_string(),
+        });
         device.prompt = match device.read_until_prompt(None).await {
             Ok(p) => {
                 crate::say!(
                     crate::debuglog::Area::Ssh,
                     "{host}: prompt {:?}, {}",
                     p.text,
-                    if p.enabled { "privileged" } else { "unprivileged" },
+                    if p.enabled {
+                        "privileged"
+                    } else {
+                        "unprivileged"
+                    },
                 );
                 p
             }
@@ -589,15 +632,21 @@ impl Device {
         // answered a screen at a time. Sending the second only when the first
         // was refused keeps a Cisco from being asked twice.
         let paging = device.run("terminal length 0").await;
-        let refused = crate::cli::command_was_rejected(paging.as_deref().unwrap_or_default()).is_some();
-        device.sent_at_login.push(("terminal length 0".into(), paging.map_err(|e| e.to_string())));
+        let refused =
+            crate::cli::command_was_rejected(paging.as_deref().unwrap_or_default()).is_some();
+        device.sent_at_login.push((
+            "terminal length 0".into(),
+            paging.map_err(|e| e.to_string()),
+        ));
         if refused {
             crate::say!(
                 crate::debuglog::Area::Ssh,
                 "{host}: `terminal length 0` was refused; trying `no page`",
             );
             let no_page = device.run("no page").await;
-            device.sent_at_login.push(("no page".into(), no_page.map_err(|e| e.to_string())));
+            device
+                .sent_at_login
+                .push(("no page".into(), no_page.map_err(|e| e.to_string())));
         }
 
         Ok(device)
@@ -638,7 +687,12 @@ impl Device {
                 // Said outright rather than left to be read off the
                 // byte count, which is how the whole Aruba diagnosis had to be
                 // done. The device's own message is not quoted.
-                if crate::cli::command_was_rejected(&extract_output(&crate::cli::readable(raw), command)).is_some() {
+                if crate::cli::command_was_rejected(&extract_output(
+                    &crate::cli::readable(raw),
+                    command
+                ))
+                .is_some()
+                {
                     " — the device rejected it"
                 } else {
                     ""
@@ -651,20 +705,30 @@ impl Device {
                 started.elapsed().as_millis(),
             ),
         }
-        let Reading { raw, prompt, closed } = result?;
+        let Reading {
+            raw,
+            prompt,
+            closed,
+        } = result?;
         // A session the device ended part-way through its answer has not
         // answered. What arrived is kept to be looked at, and is never
         // handed back as the answer: a configuration cut short and filed
         // as a backup is trusted until the day it is restored.
         if closed && prompt.is_none() {
-            let lines = extract_output(&crate::cli::readable(&raw), command).lines().count();
+            let lines = extract_output(&crate::cli::readable(&raw), command)
+                .lines()
+                .count();
             crate::say!(
                 crate::debuglog::Area::Ssh,
                 "{}: the session closed while `{command}` was answering, {lines} lines in; not kept as its answer",
                 self.host,
             );
             self.partial = raw;
-            return Err(SshError::ClosedMidCommand { host: self.host.clone(), command: command.to_string(), lines });
+            return Err(SshError::ClosedMidCommand {
+                host: self.host.clone(),
+                command: command.to_string(),
+                lines,
+            });
         }
         if prompt.is_some() {
             self.last_prompt = prompt;
@@ -677,7 +741,11 @@ impl Device {
             // The log names the file the reply went to — the file,
             // never the reply.
             if let Some(file) = capture.record(&self.host, command, &output) {
-                crate::say!(crate::debuglog::Area::Ssh, "{}: `{command}` kept as replies/{file}", self.host);
+                crate::say!(
+                    crate::debuglog::Area::Ssh,
+                    "{}: `{command}` kept as replies/{file}",
+                    self.host
+                );
             }
         }
         Ok(output)
@@ -709,16 +777,27 @@ impl Device {
         self.options.command_timeout = whole.min(BACK_IN_STEP);
         // Nobody is shown the rest of an answer they stopped waiting for.
         let watch = self.watch.take();
-        let read = self.read_raw_until_prompt(Some("<the rest of an earlier answer>")).await;
+        let read = self
+            .read_raw_until_prompt(Some("<the rest of an earlier answer>"))
+            .await;
         self.watch = watch;
         self.options.command_timeout = whole;
         match read {
-            Ok(Reading { prompt: Some(_), .. }) => {
+            Ok(Reading {
+                prompt: Some(_), ..
+            }) => {
                 self.out_of_step = false;
-                crate::say!(crate::debuglog::Area::Ssh, "{}: the answer given up on has ended; in step again for `{command}`", self.host);
+                crate::say!(
+                    crate::debuglog::Area::Ssh,
+                    "{}: the answer given up on has ended; in step again for `{command}`",
+                    self.host
+                );
                 Ok(())
             }
-            _ => Err(SshError::StillAnswering { host: self.host.clone(), command: command.to_string() }),
+            _ => Err(SshError::StillAnswering {
+                host: self.host.clone(),
+                command: command.to_string(),
+            }),
         }
     }
 
@@ -728,8 +807,15 @@ impl Device {
     /// and the reply sent). A question that is not named is never
     /// answered: the command then times out rather than agree to
     /// something nobody chose.
-    pub async fn run_answering(&mut self, command: &str, answers: &[(&str, &[u8])]) -> Result<String, SshError> {
-        self.answers = answers.iter().map(|(q, a)| (q.to_ascii_lowercase(), a.to_vec())).collect();
+    pub async fn run_answering(
+        &mut self,
+        command: &str,
+        answers: &[(&str, &[u8])],
+    ) -> Result<String, SshError> {
+        self.answers = answers
+            .iter()
+            .map(|(q, a)| (q.to_ascii_lowercase(), a.to_vec()))
+            .collect();
         let out = self.run(command).await;
         self.answers.clear();
         out
@@ -771,10 +857,7 @@ impl Device {
     /// said nothing for [`PROMPT_QUIET`], and forgotten if more arrives. The
     /// login is read as it always was: there is no prompt yet to compare
     /// with.
-    async fn read_raw_until_prompt(
-        &mut self,
-        command: Option<&str>,
-    ) -> Result<Reading, SshError> {
+    async fn read_raw_until_prompt(&mut self, command: Option<&str>) -> Result<Reading, SshError> {
         let mut buffer = String::new();
         // A line that reads like a prompt and is not plainly this
         // session's: the end of the answer if nothing follows it.
@@ -804,12 +887,20 @@ impl Device {
                 return Err(self.timed_out(command, &buffer));
             }
 
-            let wait = if doubted.is_some() { remaining.min(PROMPT_QUIET) } else { remaining };
+            let wait = if doubted.is_some() {
+                remaining.min(PROMPT_QUIET)
+            } else {
+                remaining
+            };
             let data = match timeout(wait, self.channel.wait()).await {
                 Err(_) => {
                     // Quiet since a line that read like a prompt: it was one.
                     if let Some(prompt) = doubted.take() {
-                        return Ok(Reading { raw: buffer, prompt: Some(prompt), closed: false });
+                        return Ok(Reading {
+                            raw: buffer,
+                            prompt: Some(prompt),
+                            closed: false,
+                        });
                     }
                     self.partial = buffer.clone();
                     self.out_of_step = command.is_some();
@@ -818,7 +909,11 @@ impl Device {
                 // The channel closed. Whatever arrived is all there is.
                 Ok(None) => {
                     let prompt = self.prompt_at_close(command, &screen, &buffer);
-                    return Ok(Reading { raw: buffer, prompt, closed: true });
+                    return Ok(Reading {
+                        raw: buffer,
+                        prompt,
+                        closed: true,
+                    });
                 }
                 Ok(Some(msg)) => match msg {
                     // Stderr is the same screen to a terminal, was
@@ -830,7 +925,11 @@ impl Device {
                     }
                     ChannelMsg::Eof | ChannelMsg::Close => {
                         let prompt = self.prompt_at_close(command, &screen, &buffer);
-                        return Ok(Reading { raw: buffer, prompt, closed: true });
+                        return Ok(Reading {
+                            raw: buffer,
+                            prompt,
+                            closed: true,
+                        });
                     }
                     _ => continue,
                 },
@@ -897,7 +996,9 @@ impl Device {
             // is looked at.
             let notice = crate::cli::accept_notice_at(&buffer);
             let from = match (notice, accepted_notice) {
-                (Some(at), Some(done)) if at == done => buffer[at..].find('\n').map_or(buffer.len(), |i| at + i + 1),
+                (Some(at), Some(done)) if at == done => {
+                    buffer[at..].find('\n').map_or(buffer.len(), |i| at + i + 1)
+                }
                 _ => 0,
             };
             if answered_line != Some(line_start) {
@@ -923,8 +1024,11 @@ impl Device {
                 let tail = buffer.trim_end();
                 let question_start = tail.rfind('\n').map_or(0, |i| i + 1);
                 if answered_question != Some(question_start) {
-                    let last = crate::cli::visible_text(&tail[question_start..]).to_ascii_lowercase();
-                    if let Some((_, reply)) = self.answers.iter().find(|(q, _)| last.contains(q.as_str())) {
+                    let last =
+                        crate::cli::visible_text(&tail[question_start..]).to_ascii_lowercase();
+                    if let Some((_, reply)) =
+                        self.answers.iter().find(|(q, _)| last.contains(q.as_str()))
+                    {
                         let reply = reply.clone();
                         let _ = self.channel.data(reply.as_slice()).await;
                         answered_question = Some(question_start);
@@ -938,7 +1042,11 @@ impl Device {
             // which already worked can stop working.
             if let Some(prompt) = prompt_drawn(&screen, &buffer).or_else(|| find_prompt(&buffer)) {
                 if command.is_none() || self.is_own(&prompt, &buffer) {
-                    return Ok(Reading { raw: buffer, prompt: Some(prompt), closed: false });
+                    return Ok(Reading {
+                        raw: buffer,
+                        prompt: Some(prompt),
+                        closed: false,
+                    });
                 }
                 doubted = Some(prompt);
             }
@@ -948,7 +1056,9 @@ impl Device {
     /// Whether a prompt found while a command answers is plainly this
     /// session's own, drawn and left.
     fn is_own(&self, found: &Prompt, raw: &str) -> bool {
-        let known: Vec<&Prompt> = std::iter::once(&self.prompt).chain(self.last_prompt.as_ref()).collect();
+        let known: Vec<&Prompt> = std::iter::once(&self.prompt)
+            .chain(self.last_prompt.as_ref())
+            .collect();
         crate::cli::prompt_is_own(found, &known, raw)
     }
 
@@ -1030,7 +1140,11 @@ impl Device {
                         // Asked a second time, the secret was refused: an
                         // empty line until the device gives up, never the
                         // secret again.
-                        let secret = if given { "" } else { password.map(|p| p.expose()).unwrap_or("") };
+                        let secret = if given {
+                            ""
+                        } else {
+                            password.map(|p| p.expose()).unwrap_or("")
+                        };
                         given = true;
                         let _ = self.channel.data(format!("{secret}\n").as_bytes()).await;
                         buffer.clear();
@@ -1063,7 +1177,8 @@ impl Device {
         password: &Secret,
         progress: Option<&mpsc::Sender<SshProgress>>,
     ) -> Result<(), SshError> {
-        self.hop_into(dialect, user, address, password, progress).await?;
+        self.hop_into(dialect, user, address, password, progress)
+            .await?;
         // Paging off on the device we landed on, both spellings.
         let paging = self.run("terminal length 0").await.unwrap_or_default();
         if crate::cli::command_was_rejected(&paging).is_some() {
@@ -1093,26 +1208,50 @@ impl Device {
         };
         // Nothing but a name and an address is typed on the device passed
         // through: whatever else `address` held ran there as a command.
-        crate::hop::check_words(user, address).map_err(|reason| SshError::Hop { host: address.to_string(), via: via.clone(), reason: reason.to_string() })?;
-        say(SshProgress::Connecting { host: address.to_string() });
+        crate::hop::check_words(user, address).map_err(|reason| SshError::Hop {
+            host: address.to_string(),
+            via: via.clone(),
+            reason: reason.to_string(),
+        })?;
+        say(SshProgress::Connecting {
+            host: address.to_string(),
+        });
         let command = dialect.ssh_command(user, address);
         self.back_in_step(&command).await?;
         self.channel
             .data(format!("{command}\n").as_bytes())
             .await
-            .map_err(|e| SshError::Protocol { host: via.clone(), source: e })?;
+            .map_err(|e| SshError::Protocol {
+                host: via.clone(),
+                source: e,
+            })?;
 
         let mut state = Hop::new(&self.prompt.text);
         let mut buffer = String::new();
-        let deadline = tokio::time::Instant::now() + self.options.auth_timeout + self.options.command_timeout;
-        let to_err = |e: HopError| SshError::Hop { host: address.to_string(), via: via.clone(), reason: e.describe().to_string() };
+        let deadline =
+            tokio::time::Instant::now() + self.options.auth_timeout + self.options.command_timeout;
+        let to_err = |e: HopError| SshError::Hop {
+            host: address.to_string(),
+            via: via.clone(),
+            reason: e.describe().to_string(),
+        };
         let landed_prompt = loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(SshError::Hop { host: address.to_string(), via: via.clone(), reason: "no prompt came back through the device before it".into() });
+                return Err(SshError::Hop {
+                    host: address.to_string(),
+                    via: via.clone(),
+                    reason: "no prompt came back through the device before it".into(),
+                });
             }
             let msg = match timeout(remaining, self.channel.wait()).await {
-                Err(_) => return Err(SshError::Hop { host: address.to_string(), via: via.clone(), reason: "no prompt came back through the device before it".into() }),
+                Err(_) => {
+                    return Err(SshError::Hop {
+                        host: address.to_string(),
+                        via: via.clone(),
+                        reason: "no prompt came back through the device before it".into(),
+                    })
+                }
                 Ok(None) => return Err(to_err(HopError::Unreachable)),
                 Ok(Some(m)) => m,
             };
@@ -1128,12 +1267,26 @@ impl Device {
             match state.advance(&rendered) {
                 HopAction::Wait => {}
                 HopAction::Send(line) => {
-                    self.channel.data(format!("{line}\n").as_bytes()).await.map_err(|e| SshError::Protocol { host: via.clone(), source: e })?;
+                    self.channel
+                        .data(format!("{line}\n").as_bytes())
+                        .await
+                        .map_err(|e| SshError::Protocol {
+                            host: via.clone(),
+                            source: e,
+                        })?;
                     buffer.clear();
                 }
                 HopAction::SendPassword => {
-                    say(SshProgress::Authenticating { host: address.to_string() });
-                    self.channel.data(format!("{}\n", password.expose()).as_bytes()).await.map_err(|e| SshError::Protocol { host: via.clone(), source: e })?;
+                    say(SshProgress::Authenticating {
+                        host: address.to_string(),
+                    });
+                    self.channel
+                        .data(format!("{}\n", password.expose()).as_bytes())
+                        .await
+                        .map_err(|e| SshError::Protocol {
+                            host: via.clone(),
+                            source: e,
+                        })?;
                     buffer.clear();
                 }
                 HopAction::Failed(e) => return Err(to_err(e)),
@@ -1147,11 +1300,18 @@ impl Device {
         // Never without its prompt: with none read, the session kept the
         // prompt of the device it came from, and its name and privilege.
         let Some(landed) = landed_prompt else {
-            return Err(SshError::Hop { host: address.to_string(), via: via.clone(), reason: "no prompt came back through the device before it".into() });
+            return Err(SshError::Hop {
+                host: address.to_string(),
+                via: via.clone(),
+                reason: "no prompt came back through the device before it".into(),
+            });
         };
         self.host = address.to_string();
         self.prompt = landed;
-        say(SshProgress::Ready { host: address.to_string(), hostname: self.prompt.hostname.clone() });
+        say(SshProgress::Ready {
+            host: address.to_string(),
+            hostname: self.prompt.hostname.clone(),
+        });
         Ok(())
     }
 
@@ -1172,7 +1332,11 @@ impl Device {
     /// the same connection and the same channel, with nothing reading it
     /// for prompts any more.
     pub fn into_shell(self) -> Shell {
-        Shell { host: self.host, handle: self.handle, channel: self.channel }
+        Shell {
+            host: self.host,
+            handle: self.handle,
+            channel: self.channel,
+        }
     }
 
     pub async fn close(self) {
@@ -1361,7 +1525,10 @@ impl Shell {
     /// is a bare prompt nobody is typing at, a space and a backspace so the
     /// device's own idle timer is reset too (see [`crate::awake`]). Returns
     /// whether the command line was nudged.
-    pub async fn stay_awake(&mut self, awake: &mut crate::awake::KeepAwake) -> Result<bool, SshError> {
+    pub async fn stay_awake(
+        &mut self,
+        awake: &mut crate::awake::KeepAwake,
+    ) -> Result<bool, SshError> {
         self.keepalive().await?;
         match awake.nudge() {
             Some(bytes) => {
@@ -1422,11 +1589,25 @@ fn not_connected(host: &str, port: u16, e: russh::Error) -> SshError {
     use std::io::ErrorKind::*;
     match e {
         russh::Error::IO(source)
-            if matches!(source.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable | AddrNotAvailable | TimedOut) =>
+            if matches!(
+                source.kind(),
+                ConnectionRefused
+                    | HostUnreachable
+                    | NetworkUnreachable
+                    | AddrNotAvailable
+                    | TimedOut
+            ) =>
         {
-            SshError::Connect { host: host.to_string(), port, source }
+            SshError::Connect {
+                host: host.to_string(),
+                port,
+                source,
+            }
         }
-        source => SshError::Protocol { host: host.to_string(), source },
+        source => SshError::Protocol {
+            host: host.to_string(),
+            source,
+        },
     }
 }
 
@@ -1517,7 +1698,9 @@ pub(crate) async fn authenticate(
                 // attempts on one device, enough to lock the account.
                 let asks_password = prompts.iter().any(|p| looks_like_password(&p.prompt));
                 if asks_password && password_given {
-                    return Err(SshError::AuthFailed { host: host.to_string() });
+                    return Err(SshError::AuthFailed {
+                        host: host.to_string(),
+                    });
                 }
                 password_given |= asks_password;
                 // A request with no prompts is the server talking, not asking:
@@ -1537,7 +1720,8 @@ pub(crate) async fn authenticate(
                     })
                     .collect();
 
-                let waiting = prompts.is_empty() || prompts.iter().any(|p| !looks_like_password(&p.prompt));
+                let waiting =
+                    prompts.is_empty() || prompts.iter().any(|p| !looks_like_password(&p.prompt));
                 if waiting {
                     let message = second_factor_message(&instructions);
                     say(SshProgress::AwaitingSecondFactor {
@@ -1589,7 +1773,14 @@ fn last_seen_for(command: Option<&str>, buffer: &str) -> String {
     if command.is_some() {
         return String::new();
     }
-    let tail: String = buffer.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = buffer
+        .chars()
+        .rev()
+        .take(300)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let shown: String = tail
         .chars()
         .map(|c| match c {
@@ -1670,13 +1861,26 @@ pub async fn open_shell_through(
     // Before anything is dialled: a target that is not an address is not
     // going to be typed on the device passed through, whoever gets in.
     if let Err(reason) = crate::hop::check_words("user", target) {
-        return Err(SshError::Hop { host: target.to_string(), via: via.to_string(), reason: reason.to_string() });
+        return Err(SshError::Hop {
+            host: target.to_string(),
+            via: via.to_string(),
+            reason: reason.to_string(),
+        });
     }
 
     let mut rejected = None;
     let mut found = None;
     for (taken, login) in logins.iter().enumerate() {
-        match Device::connect_as(via, login, options.clone(), Arc::clone(&store), progress.clone(), true).await {
+        match Device::connect_as(
+            via,
+            login,
+            options.clone(),
+            Arc::clone(&store),
+            progress.clone(),
+            true,
+        )
+        .await
+        {
             Ok(device) => {
                 found = Some((device, login, taken));
                 break;
@@ -1686,11 +1890,22 @@ pub async fn open_shell_through(
         }
     }
     let Some((mut device, login, taken)) = found else {
-        return Err(rejected.unwrap_or(SshError::AuthFailed { host: via.to_string() }));
+        return Err(rejected.unwrap_or(SshError::AuthFailed {
+            host: via.to_string(),
+        }));
     };
 
-    let refuse = |reason: &str| SshError::Hop { host: target.to_string(), via: via.to_string(), reason: reason.to_string() };
-    let family = device.banner().await.as_deref().map(family_of).unwrap_or(Family::Generic);
+    let refuse = |reason: &str| SshError::Hop {
+        host: target.to_string(),
+        via: via.to_string(),
+        reason: reason.to_string(),
+    };
+    let family = device
+        .banner()
+        .await
+        .as_deref()
+        .map(family_of)
+        .unwrap_or(Family::Generic);
     // A device that names no platform and draws a `$` is a Linux host, and
     // its client is OpenSSH.
     let dialect = if family == Family::Generic && device.prompt.text.trim_end().ends_with('$') {
@@ -1700,10 +1915,21 @@ pub async fn open_shell_through(
     };
     let Some(dialect) = dialect else {
         device.close().await;
-        return Err(refuse("that device has no ssh client to reach another device with"));
+        return Err(refuse(
+            "that device has no ssh client to reach another device with",
+        ));
     };
 
-    if let Err(e) = device.hop_into(dialect, &login.username, target, &login.password, progress.as_ref()).await {
+    if let Err(e) = device
+        .hop_into(
+            dialect,
+            &login.username,
+            target,
+            &login.password,
+            progress.as_ref(),
+        )
+        .await
+    {
         device.close().await;
         return Err(e);
     }
@@ -1730,13 +1956,23 @@ pub async fn connect_first_accepted(
 ) -> Result<(Device, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
-        match Device::connect(host, login, options.clone(), Arc::clone(&store), progress.clone()).await {
+        match Device::connect(
+            host,
+            login,
+            options.clone(),
+            Arc::clone(&store),
+            progress.clone(),
+        )
+        .await
+        {
             Ok(device) => return Ok((device, i)),
             Err(e @ SshError::AuthFailed { .. }) => rejected = Some(e),
             Err(e) => return Err(e),
         }
     }
-    Err(rejected.unwrap_or_else(|| SshError::AuthFailed { host: host.to_string() }))
+    Err(rejected.unwrap_or_else(|| SshError::AuthFailed {
+        host: host.to_string(),
+    }))
 }
 
 /// `connect_first_accepted` for an interactive shell.
@@ -1752,13 +1988,25 @@ pub async fn open_shell_first_accepted(
 ) -> Result<(Shell, usize), SshError> {
     let mut rejected = None;
     for (i, login) in logins.iter().enumerate() {
-        match Shell::open(host, login, options.clone(), Arc::clone(&store), cols, rows, progress.clone()).await {
+        match Shell::open(
+            host,
+            login,
+            options.clone(),
+            Arc::clone(&store),
+            cols,
+            rows,
+            progress.clone(),
+        )
+        .await
+        {
             Ok(shell) => return Ok((shell, i)),
             Err(e @ SshError::AuthFailed { .. }) => rejected = Some(e),
             Err(e) => return Err(e),
         }
     }
-    Err(rejected.unwrap_or_else(|| SshError::AuthFailed { host: host.to_string() }))
+    Err(rejected.unwrap_or_else(|| SshError::AuthFailed {
+        host: host.to_string(),
+    }))
 }
 
 #[cfg(test)]
@@ -1771,11 +2019,23 @@ mod tests {
     /// it, and is not a reason to try telnet.
     #[test]
     fn a_reset_during_the_handshake_is_not_a_refused_connection() {
-        for kind in [std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::UnexpectedEof, std::io::ErrorKind::BrokenPipe] {
-            let e = super::not_connected("192.0.2.1", 22, russh::Error::IO(std::io::Error::from(kind)));
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::UnexpectedEof,
+            std::io::ErrorKind::BrokenPipe,
+        ] {
+            let e = super::not_connected(
+                "192.0.2.1",
+                22,
+                russh::Error::IO(std::io::Error::from(kind)),
+            );
             assert!(matches!(e, SshError::Protocol { .. }), "{kind:?}: {e}");
         }
-        let e = super::not_connected("192.0.2.1", 22, russh::Error::IO(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)));
+        let e = super::not_connected(
+            "192.0.2.1",
+            22,
+            russh::Error::IO(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+        );
         assert!(matches!(e, SshError::Connect { .. }));
     }
 
@@ -1787,13 +2047,38 @@ mod tests {
         let held = tokio::net::TcpSocket::new_v4().unwrap();
         held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let port = held.local_addr().unwrap().port();
-        let login = Credentials { username: "fake-user".into(), password: Secret::new("not-a-real-password"), enable_password: None };
-        let options = SshOptions { port, connect_timeout: std::time::Duration::from_secs(3), ..SshOptions::default() };
-        let store = std::sync::Arc::new(std::sync::Mutex::new(crate::hostkeys::HostKeyStore::new()));
-        let device = Device::connect("127.0.0.1", &login, options.clone(), std::sync::Arc::clone(&store), None).await;
-        assert!(matches!(device, Err(SshError::Connect { .. })), "{:?}", device.err());
-        let shell = open_shell_first_accepted("127.0.0.1", &[login], options, store, 80, 24, None).await;
-        assert!(matches!(shell, Err(SshError::Connect { .. })), "{:?}", shell.err());
+        let login = Credentials {
+            username: "fake-user".into(),
+            password: Secret::new("not-a-real-password"),
+            enable_password: None,
+        };
+        let options = SshOptions {
+            port,
+            connect_timeout: std::time::Duration::from_secs(3),
+            ..SshOptions::default()
+        };
+        let store =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::hostkeys::HostKeyStore::new()));
+        let device = Device::connect(
+            "127.0.0.1",
+            &login,
+            options.clone(),
+            std::sync::Arc::clone(&store),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(device, Err(SshError::Connect { .. })),
+            "{:?}",
+            device.err()
+        );
+        let shell =
+            open_shell_first_accepted("127.0.0.1", &[login], options, store, 80, 24, None).await;
+        assert!(
+            matches!(shell, Err(SshError::Connect { .. })),
+            "{:?}",
+            shell.err()
+        );
     }
 
     use super::sane_size;
@@ -1821,10 +2106,22 @@ mod tests {
     /// colon; a line that only mentions one, or is finished, asks nothing.
     #[test]
     fn only_a_line_that_asks_is_a_password_prompt() {
-        for asks in ["Password: ", "enable\r\nPassword:", "Enter enable password: ", "\u{1b}[2KPassword: "] {
+        for asks in [
+            "Password: ",
+            "enable\r\nPassword:",
+            "Enter enable password: ",
+            "\u{1b}[2KPassword: ",
+        ] {
             assert!(waits_for_password(asks), "{asks:?}");
         }
-        for said in ["% No password set\r\n", "% No password set\r\nSW1>", "Invalid password\r\n", "Password: \r\n% Access denied\r\nSW1>", "enable\r\n", ""] {
+        for said in [
+            "% No password set\r\n",
+            "% No password set\r\nSW1>",
+            "Invalid password\r\n",
+            "Password: \r\n% Access denied\r\nSW1>",
+            "enable\r\n",
+            "",
+        ] {
             assert!(!waits_for_password(said), "{said:?}");
         }
     }
@@ -1837,20 +2134,32 @@ mod tests {
         let p = network_device_algorithms();
 
         let kex: Vec<&str> = p.kex.iter().map(|k| k.as_ref()).collect();
-        assert!(kex.contains(&"diffie-hellman-group14-sha1"), "no legacy kex: {kex:?}");
+        assert!(
+            kex.contains(&"diffie-hellman-group14-sha1"),
+            "no legacy kex: {kex:?}"
+        );
         assert!(kex.contains(&"diffie-hellman-group-exchange-sha1"));
         let modern = kex.iter().position(|k| *k == "curve25519-sha256").unwrap();
-        let legacy = kex.iter().position(|k| *k == "diffie-hellman-group14-sha1").unwrap();
+        let legacy = kex
+            .iter()
+            .position(|k| *k == "diffie-hellman-group14-sha1")
+            .unwrap();
         assert!(modern < legacy, "SHA-1 kex must sit below the modern ones");
 
         let macs: Vec<&str> = p.mac.iter().map(|m| m.as_ref()).collect();
         assert!(macs.contains(&"hmac-sha1"));
-        let modern = macs.iter().position(|m| *m == "hmac-sha2-256-etm@openssh.com").unwrap();
+        let modern = macs
+            .iter()
+            .position(|m| *m == "hmac-sha2-256-etm@openssh.com")
+            .unwrap();
         let legacy = macs.iter().position(|m| *m == "hmac-sha1").unwrap();
         assert!(modern < legacy, "SHA-1 MACs must sit below the modern ones");
 
         let ciphers: Vec<&str> = p.cipher.iter().map(|c| c.as_ref()).collect();
-        assert!(ciphers.contains(&"aes256-cbc"), "CBC is common on older IOS");
+        assert!(
+            ciphers.contains(&"aes256-cbc"),
+            "CBC is common on older IOS"
+        );
         let modern = ciphers.iter().position(|c| *c == "aes256-ctr").unwrap();
         let legacy = ciphers.iter().position(|c| *c == "aes256-cbc").unwrap();
         assert!(modern < legacy, "CBC must sit below CTR and GCM");
@@ -1866,8 +2175,17 @@ mod tests {
         let p = network_device_algorithms();
         let kex: Vec<&str> = p.kex.iter().map(|k| k.as_ref()).collect();
         assert!(kex.contains(&"diffie-hellman-group1-sha1"), "{kex:?}");
-        assert_eq!(kex.iter().rfind(|k| !k.starts_with("ext-info") && !k.starts_with("kex-strict")), Some(&"diffie-hellman-group1-sha1"), "group1 must be the very last kex: {kex:?}");
-        assert_eq!(kex.first(), Some(&Preferred::DEFAULT.kex[0].as_ref()), "the first choice is still russh's");
+        assert_eq!(
+            kex.iter()
+                .rfind(|k| !k.starts_with("ext-info") && !k.starts_with("kex-strict")),
+            Some(&"diffie-hellman-group1-sha1"),
+            "group1 must be the very last kex: {kex:?}"
+        );
+        assert_eq!(
+            kex.first(),
+            Some(&Preferred::DEFAULT.kex[0].as_ref()),
+            "the first choice is still russh's"
+        );
     }
 
     /// The lab 9300 tears the session down on a refused password
@@ -1878,7 +2196,10 @@ mod tests {
     fn password_only_when_the_server_takes_passwords() {
         use russh::{MethodKind, MethodSet};
         let none: MethodSet = MethodSet::empty();
-        assert!(!password_first(&none), "an empty advertisement must not invite a password");
+        assert!(
+            !password_first(&none),
+            "an empty advertisement must not invite a password"
+        );
         let ki_only = MethodSet::from(&[MethodKind::KeyboardInteractive][..]);
         assert!(!password_first(&ki_only));
         let both = MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..]);
@@ -1894,13 +2215,20 @@ mod tests {
     fn nist_ecdh_kex_is_offered_for_hardened_ios_xe() {
         let p = network_device_algorithms();
         let kex: Vec<&str> = p.kex.iter().map(|k| k.as_ref()).collect();
-        for want in ["ecdh-sha2-nistp521", "ecdh-sha2-nistp384", "ecdh-sha2-nistp256"] {
+        for want in [
+            "ecdh-sha2-nistp521",
+            "ecdh-sha2-nistp384",
+            "ecdh-sha2-nistp256",
+        ] {
             assert!(kex.contains(&want), "{want} missing: {kex:?}");
         }
         // Preference order: modern curves first, NIST ECDH next, SHA-1 last.
         let curve = kex.iter().position(|k| *k == "curve25519-sha256").unwrap();
         let nist = kex.iter().position(|k| *k == "ecdh-sha2-nistp521").unwrap();
-        let sha1 = kex.iter().position(|k| *k == "diffie-hellman-group14-sha1").unwrap();
+        let sha1 = kex
+            .iter()
+            .position(|k| *k == "diffie-hellman-group14-sha1")
+            .unwrap();
         assert!(curve < nist && nist < sha1, "order wrong: {kex:?}");
     }
 
@@ -1915,8 +2243,14 @@ mod tests {
         };
         let rendered = format!("{creds:?}");
         assert!(!rendered.contains("hunter2"), "password leaked: {rendered}");
-        assert!(!rendered.contains("enable-secret"), "enable password leaked: {rendered}");
-        assert!(rendered.contains("admin"), "the username is not secret and is useful");
+        assert!(
+            !rendered.contains("enable-secret"),
+            "enable password leaked: {rendered}"
+        );
+        assert!(
+            rendered.contains("admin"),
+            "the username is not secret and is useful"
+        );
     }
 
     #[test]
@@ -1927,7 +2261,9 @@ mod tests {
         assert!(looks_like_password("admin@10.1.1.1's password:"));
         assert!(!looks_like_password("Passcode or option (1-1): "));
         assert!(!looks_like_password("Duo two-factor login for admin"));
-        assert!(!looks_like_password("Enter a passcode or select one of the following options:"));
+        assert!(!looks_like_password(
+            "Enter a passcode or select one of the following options:"
+        ));
     }
 
     #[test]
@@ -1939,7 +2275,10 @@ mod tests {
 
         let m = second_factor_message("   ");
         assert!(m.contains("phone"));
-        assert!(!m.starts_with("—"), "an empty instruction should not leave a dangling dash");
+        assert!(
+            !m.starts_with("—"),
+            "an empty instruction should not leave a dangling dash"
+        );
     }
 
     #[test]
@@ -1953,8 +2292,14 @@ mod tests {
             o.auth_timeout,
             o.connect_timeout
         );
-        assert!(o.connect_timeout <= Duration::from_secs(10), "a dead device must fail fast");
-        assert!(o.auth_timeout >= Duration::from_secs(60), "a push needs time to be approved");
+        assert!(
+            o.connect_timeout <= Duration::from_secs(10),
+            "a dead device must fail fast"
+        );
+        assert!(
+            o.auth_timeout >= Duration::from_secs(60),
+            "a push needs time to be approved"
+        );
     }
 
     #[test]
@@ -1967,7 +2312,10 @@ mod tests {
         };
         let msg = e.to_string();
         assert!(msg.contains("10.1.1.1"));
-        assert!(msg.contains("Duo"), "the likely cause should be named: {msg}");
+        assert!(
+            msg.contains("Duo"),
+            "the likely cause should be named: {msg}"
+        );
 
         let e = SshError::ConnectTimeout {
             host: "10.1.1.2".into(),

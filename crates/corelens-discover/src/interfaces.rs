@@ -38,13 +38,18 @@ pub fn parse_ip_interface_brief(output: &str) -> Vec<Interface> {
         }
         // The header row and error lines both fail this: a real row always
         // names an interface starting with a letter and carries OK?/Method.
-        if fields[0].eq_ignore_ascii_case("Interface") || !fields[0].starts_with(char::is_alphabetic) {
+        if fields[0].eq_ignore_ascii_case("Interface")
+            || !fields[0].starts_with(char::is_alphabetic)
+        {
             continue;
         }
 
         let address = match fields[1] {
             "unassigned" | "unassigned," => None,
-            candidate => candidate.parse::<std::net::Ipv4Addr>().ok().map(|v| v.to_string()),
+            candidate => candidate
+                .parse::<std::net::Ipv4Addr>()
+                .ok()
+                .map(|v| v.to_string()),
         };
         // "OK?" is YES/NO on every platform that prints this table; requiring
         // it keeps stray text out.
@@ -132,7 +137,11 @@ Vlan999                10.99.9.1       YES NVRAM  administratively down down
     #[test]
     fn a_loopback_is_recognised() {
         let rows = parse_ip_interface_brief(IOS);
-        assert!(rows.iter().find(|r| r.name == "Loopback0").unwrap().is_loopback());
+        assert!(rows
+            .iter()
+            .find(|r| r.name == "Loopback0")
+            .unwrap()
+            .is_loopback());
         assert!(!rows[0].is_loopback());
     }
 
@@ -152,7 +161,9 @@ Vlan999                10.99.9.1       YES NVRAM  administratively down down
         let rows = parse_ip_interface_brief(IOS);
         let addrs = addresses_from(&rows, "10.1.1.1");
         assert!(!addrs.iter().any(|a| a.ip == "10.99.9.1"), "got {addrs:?}");
-        assert!(!addrs.iter().any(|a| a.interface.as_deref() == Some("GigabitEthernet0/1")));
+        assert!(!addrs
+            .iter()
+            .any(|a| a.interface.as_deref() == Some("GigabitEthernet0/1")));
     }
 
     #[test]

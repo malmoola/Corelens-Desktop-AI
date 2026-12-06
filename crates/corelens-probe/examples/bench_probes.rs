@@ -34,7 +34,8 @@ async fn main() {
     let (engine, mut events) = Engine::new(concurrency);
     let configs: Vec<ProbeConfig> = (0..probes)
         .map(|i| {
-            let mut c = ProbeConfig::defaults(&format!("p{i}"), "bench", &format!("n{i}"), "127.0.0.1");
+            let mut c =
+                ProbeConfig::defaults(&format!("p{i}"), "bench", &format!("n{i}"), "127.0.0.1");
             c.kind = ProbeKind::Tcp;
             c.tcp_port = Some(u32::from(port));
             c.interval_seconds = 1;
@@ -42,7 +43,10 @@ async fn main() {
             c
         })
         .collect();
-    engine.start("bench".into(), "bench".into(), configs).await.expect("start");
+    engine
+        .start("bench".into(), "bench".into(), configs)
+        .await
+        .expect("start");
 
     let mut seen: HashMap<String, Vec<i64>> = HashMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
@@ -59,12 +63,28 @@ async fn main() {
     engine.stop().await;
 
     let total: usize = seen.values().map(Vec::len).sum();
-    let mut gaps: Vec<i64> = seen.values().flat_map(|t| t.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()).collect();
+    let mut gaps: Vec<i64> = seen
+        .values()
+        .flat_map(|t| t.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>())
+        .collect();
     gaps.sort_unstable();
-    let pct = |p: f64| gaps.get(((gaps.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(0);
+    let pct = |p: f64| {
+        gaps.get(((gaps.len() as f64 - 1.0) * p).round() as usize)
+            .copied()
+            .unwrap_or(0)
+    };
     println!("{probes} TCP checks every 1 s for {seconds} s, at most {concurrency} at once");
     println!("results            {total}");
-    println!("results per second {:.1} (the schedule asks for {probes})", total as f64 / seconds as f64);
+    println!(
+        "results per second {:.1} (the schedule asks for {probes})",
+        total as f64 / seconds as f64
+    );
     println!("checks that ran    {} of {probes}", seen.len());
-    println!("gap between results, ms: p50 {}  p95 {}  p99 {}  max {}", pct(0.5), pct(0.95), pct(0.99), gaps.last().copied().unwrap_or(0));
+    println!(
+        "gap between results, ms: p50 {}  p95 {}  p99 {}  max {}",
+        pct(0.5),
+        pct(0.95),
+        pct(0.99),
+        gaps.last().copied().unwrap_or(0)
+    );
 }

@@ -81,30 +81,46 @@ impl Licence {
     /// and dashes, each once.
     pub fn check_fields(&self) -> Result<(), String> {
         if self.version != VERSION {
-            return Err(format!("format version {} is not version {VERSION}", self.version));
+            return Err(format!(
+                "format version {} is not version {VERSION}",
+                self.version
+            ));
         }
         text_field("customer", &self.customer, MAX_CUSTOMER)?;
         text_field("licence id", &self.id, MAX_ID)?;
-        let code = MachineCode::parse(&self.machine).map_err(|e| format!("its computer's request code cannot be used: {e}"))?;
+        let code = MachineCode::parse(&self.machine)
+            .map_err(|e| format!("its computer's request code cannot be used: {e}"))?;
         if code.to_string() != self.machine {
-            return Err(format!("its computer's request code is not written as {code}"));
+            return Err(format!(
+                "its computer's request code is not written as {code}"
+            ));
         }
         if self.seats == 0 {
             return Err("a licence grants at least one seat".into());
         }
         if self.seats > MAX_SEATS {
-            return Err(format!("{} seats is more than one licence grants ({MAX_SEATS})", self.seats));
+            return Err(format!(
+                "{} seats is more than one licence grants ({MAX_SEATS})",
+                self.seats
+            ));
         }
         if self.expiry < self.issued {
-            return Err(format!("it expires ({}) before it was issued ({})", self.expiry, self.issued));
+            return Err(format!(
+                "it expires ({}) before it was issued ({})",
+                self.expiry, self.issued
+            ));
         }
         if self.features.len() > MAX_FEATURES {
-            return Err(format!("{} features is more than one licence names ({MAX_FEATURES})", self.features.len()));
+            return Err(format!(
+                "{} features is more than one licence names ({MAX_FEATURES})",
+                self.features.len()
+            ));
         }
         for (i, f) in self.features.iter().enumerate() {
             let well_formed = !f.is_empty()
                 && f.len() <= MAX_FEATURE
-                && f.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && f.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
                 && !f.starts_with('-')
                 && !f.ends_with('-');
             if !well_formed {
@@ -252,7 +268,12 @@ const MAX_FILE: usize = 64 * 1024;
 /// formed, issued for `machine` and not past its expiry date; otherwise the
 /// reason it was refused. A licence for another computer is refused as that
 /// whatever its date.
-pub fn verify(file: &str, key: &VerifyingKey, machine: &MachineCode, today: Date) -> Result<Licence, Refusal> {
+pub fn verify(
+    file: &str,
+    key: &VerifyingKey,
+    machine: &MachineCode,
+    today: Date,
+) -> Result<Licence, Refusal> {
     let licence = verify_for(file, key, machine)?;
     if licence.is_expired(today) {
         let days_ago = -licence.days_left(today);
@@ -263,7 +284,11 @@ pub fn verify(file: &str, key: &VerifyingKey, machine: &MachineCode, today: Date
 
 /// Everything [`verify`] checks except the date: whether the file is a
 /// genuine, readable, well-formed licence for the computer `machine`.
-pub fn verify_for(file: &str, key: &VerifyingKey, machine: &MachineCode) -> Result<Licence, Refusal> {
+pub fn verify_for(
+    file: &str,
+    key: &VerifyingKey,
+    machine: &MachineCode,
+) -> Result<Licence, Refusal> {
     let licence = verify_signed(file, key)?;
     if licence.machine_code().as_ref() != Some(machine) {
         return Err(Refusal::OtherComputer { licence });
@@ -277,12 +302,18 @@ pub fn verify_for(file: &str, key: &VerifyingKey, machine: &MachineCode) -> Resu
 pub fn verify_signed(file: &str, key: &VerifyingKey) -> Result<Licence, Refusal> {
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     if file.len() > MAX_FILE {
-        return Err(Refusal::Malformed(format!("the file is larger than {} KB", MAX_FILE / 1024)));
+        return Err(Refusal::Malformed(format!(
+            "the file is larger than {} KB",
+            MAX_FILE / 1024
+        )));
     }
     let envelope: Envelope = serde_json::from_str(file)
         .map_err(|e| Refusal::Malformed(format!("it is not the expected JSON ({e})")))?;
     if envelope.format != FORMAT {
-        return Err(Refusal::Malformed(format!("its format is “{}”, not “{FORMAT}”", envelope.format)));
+        return Err(Refusal::Malformed(format!(
+            "its format is “{}”, not “{FORMAT}”",
+            envelope.format
+        )));
     }
     let payload = B64
         .decode(envelope.payload.trim())
@@ -290,9 +321,14 @@ pub fn verify_signed(file: &str, key: &VerifyingKey) -> Result<Licence, Refusal>
     let signature = B64
         .decode(envelope.signature.trim())
         .map_err(|e| Refusal::Malformed(format!("its signature is not base64 ({e})")))?;
-    let signature = Signature::from_slice(&signature)
-        .map_err(|_| Refusal::Malformed(format!("its signature is {} bytes, not 64", signature.len())))?;
-    key.verify_strict(&payload, &signature).map_err(|_| Refusal::BadSignature)?;
+    let signature = Signature::from_slice(&signature).map_err(|_| {
+        Refusal::Malformed(format!(
+            "its signature is {} bytes, not 64",
+            signature.len()
+        ))
+    })?;
+    key.verify_strict(&payload, &signature)
+        .map_err(|_| Refusal::BadSignature)?;
 
     // From here on the bytes are the publisher's own.
     let value: serde_json::Value = serde_json::from_slice(&payload)
@@ -308,10 +344,15 @@ pub fn verify_signed(file: &str, key: &VerifyingKey) -> Result<Licence, Refusal>
         return Err(Refusal::Unbound);
     }
     if version < u64::from(VERSION) {
-        return Err(Refusal::Malformed(format!("format version {version} does not exist")));
+        return Err(Refusal::Malformed(format!(
+            "format version {version} does not exist"
+        )));
     }
-    let licence: Licence = serde_json::from_value(value)
-        .map_err(|e| Refusal::Malformed(format!("its payload is not a version {VERSION} licence ({e})")))?;
+    let licence: Licence = serde_json::from_value(value).map_err(|e| {
+        Refusal::Malformed(format!(
+            "its payload is not a version {VERSION} licence ({e})"
+        ))
+    })?;
     licence.check_fields().map_err(Refusal::Invalid)?;
     Ok(licence)
 }

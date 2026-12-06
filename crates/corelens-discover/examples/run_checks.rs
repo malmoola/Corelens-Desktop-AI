@@ -71,10 +71,17 @@ fn main() {
         }
         Ok(results) => {
             for r in results {
-                let check = checks.iter().find(|c| c.id == r.check_id).map(|c| c.command.as_str()).unwrap_or("");
+                let check = checks
+                    .iter()
+                    .find(|c| c.id == r.check_id)
+                    .map(|c| c.command.as_str())
+                    .unwrap_or("");
                 println!("{:?}  {}  {check}  — {}", r.verdict, r.device, r.why);
                 if let Some(e) = r.evidence {
-                    println!("      line {}: {e}", r.line.map(|n| n.to_string()).unwrap_or_default());
+                    println!(
+                        "      line {}: {e}",
+                        r.line.map(|n| n.to_string()).unwrap_or_default()
+                    );
                 }
             }
         }

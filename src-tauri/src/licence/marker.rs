@@ -59,7 +59,8 @@ fn key(install: &str) -> [u8; 32] {
 }
 
 fn mac(place: &str, install: &str, m: Marker) -> Hmac<Sha256> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key(install)).expect("HMAC takes a key of any length");
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key(install))
+        .expect("HMAC takes a key of any length");
     mac.update(format!("{PREFIX}|{place}|{install}|{}|{}", m.first, m.latest).as_bytes());
     mac
 }
@@ -72,12 +73,17 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 /// An install id: 32 lower-case hex digits.
 fn is_install_id(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    s.len() == 32
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 /// A new random install id.
@@ -96,11 +102,16 @@ pub fn seal(place: &str, install: &str, m: Marker) -> String {
 /// that make no sense.
 pub fn open(place: &str, text: &str) -> Option<(String, Marker)> {
     let parts: Vec<&str> = text.trim().split(';').collect();
-    let [prefix, install, first, latest, tag] = parts.as_slice() else { return None };
+    let [prefix, install, first, latest, tag] = parts.as_slice() else {
+        return None;
+    };
     if *prefix != PREFIX || !is_install_id(install) {
         return None;
     }
-    let m = Marker { first: first.parse().ok()?, latest: latest.parse().ok()? };
+    let m = Marker {
+        first: first.parse().ok()?,
+        latest: latest.parse().ok()?,
+    };
     if m.first < 0 || m.latest < m.first {
         return None;
     }
@@ -132,7 +143,9 @@ pub struct DbPlace<'a>(pub &'a Connection);
 
 /// The table the database's marker lives in.
 pub fn table(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS licence_marker (place TEXT PRIMARY KEY, value TEXT NOT NULL);")
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS licence_marker (place TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )
 }
 
 impl Place for DbPlace<'_> {
@@ -140,7 +153,15 @@ impl Place for DbPlace<'_> {
         "database"
     }
     fn read(&self) -> Read {
-        match self.0.query_row("SELECT value FROM licence_marker WHERE place = 'trial'", [], |r| r.get::<_, String>(0)).optional() {
+        match self
+            .0
+            .query_row(
+                "SELECT value FROM licence_marker WHERE place = 'trial'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        {
             Ok(Some(v)) => Read::Present(v),
             Ok(None) => Read::Missing,
             // A table that is gone was removed: nothing there.
@@ -168,7 +189,9 @@ impl Place for FilePlace {
     }
     fn read(&self) -> Read {
         match std::fs::read(&self.0) {
-            Ok(bytes) if bytes.len() <= 4096 => Read::Present(String::from_utf8_lossy(&bytes).trim().to_string()),
+            Ok(bytes) if bytes.len() <= 4096 => {
+                Read::Present(String::from_utf8_lossy(&bytes).trim().to_string())
+            }
             // Something far larger than a marker is not one.
             Ok(_) => Read::Present(String::new()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Missing,
@@ -257,7 +280,12 @@ pub struct Reconciled {
 /// that jumps ahead for a while and is put right leaves nothing behind. The
 /// first check of a run has nothing to compare with and takes the clock as
 /// it is.
-pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64, held: Option<&Held>) -> Reconciled {
+pub fn reconcile(
+    places: &[&dyn Place],
+    clock_now: i64,
+    trial_secs: i64,
+    held: Option<&Held>,
+) -> Reconciled {
     let reads: Vec<Read> = places.iter().map(|p| p.read()).collect();
     let mut valid: Vec<(String, Marker)> = Vec::new();
     let mut tampered = false;
@@ -273,7 +301,15 @@ pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64, held: O
     // every place while the application runs does not start a new trial.
     valid.extend(held.map(|h| (h.install.clone(), h.marker)));
     let (install, first, latest) = match valid.iter().min_by_key(|(_, m)| m.first) {
-        Some((install, m)) => (install.clone(), m.first, valid.iter().map(|(_, m)| m.latest).max().unwrap_or(m.latest)),
+        Some((install, m)) => (
+            install.clone(),
+            m.first,
+            valid
+                .iter()
+                .map(|(_, m)| m.latest)
+                .max()
+                .unwrap_or(m.latest),
+        ),
         // Damaged and nothing valid beside it: not a fresh start.
         None if tampered => (new_install_id(), clock_now - trial_secs, clock_now),
         None => (new_install_id(), clock_now, clock_now),
@@ -287,13 +323,19 @@ pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64, held: O
                 let now = latest.max(since);
                 (now, now)
             } else {
-                (clock_now, latest.max(clock_now.min(since + DRIFT_TOLERANCE)))
+                (
+                    clock_now,
+                    latest.max(clock_now.min(since + DRIFT_TOLERANCE)),
+                )
             }
         }
         None if rolled_back => (latest, latest),
         None => (clock_now, latest.max(clock_now)),
     };
-    let kept = Marker { first: first.min(now), latest: seen };
+    let kept = Marker {
+        first: first.min(now),
+        latest: seen,
+    };
     for (place, read) in places.iter().zip(&reads) {
         if *read == Read::Unavailable {
             continue;
@@ -301,9 +343,24 @@ pub fn reconcile(places: &[&dyn Place], clock_now: i64, trial_secs: i64, held: O
         let text = seal(place.name(), &install, kept);
         if *read != Read::Present(text.clone()) {
             if let Err(e) = place.write(&text) {
-                crate::applog::warn("licence", &format!("the trial marker in the {} could not be written: {e}", place.name()));
+                crate::applog::warn(
+                    "licence",
+                    &format!(
+                        "the trial marker in the {} could not be written: {e}",
+                        place.name()
+                    ),
+                );
             }
         }
     }
-    Reconciled { clock: TrialClock { first: kept.first, now, rolled_back, tampered }, install, kept }
+    Reconciled {
+        clock: TrialClock {
+            first: kept.first,
+            now,
+            rolled_back,
+            tampered,
+        },
+        install,
+        kept,
+    }
 }

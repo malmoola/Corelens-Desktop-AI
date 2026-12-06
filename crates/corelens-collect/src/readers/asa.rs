@@ -146,7 +146,11 @@ fn port(t: &[&str], i: &mut usize) -> Option<(String, Option<u16>, Option<u16>)>
             Some(match op {
                 "eq" => (format!("eq {p}"), n, n),
                 "lt" => (format!("lt {p}"), Some(1), n.map(|n| n.saturating_sub(1))),
-                "gt" => (format!("gt {p}"), n.map(|n| n.saturating_add(1)), Some(65535)),
+                "gt" => (
+                    format!("gt {p}"),
+                    n.map(|n| n.saturating_add(1)),
+                    Some(65535),
+                ),
                 _ => (format!("neq {p}"), None, None),
             })
         }
@@ -301,7 +305,9 @@ pub fn nameif(raw: &str) -> Vec<Value> {
         if t.len() != 3 || t[0] == "Interface" {
             continue;
         }
-        let Ok(level) = t[2].parse::<u8>() else { continue };
+        let Ok(level) = t[2].parse::<u8>() else {
+            continue;
+        };
         if level > 100 {
             continue;
         }
@@ -320,22 +326,35 @@ pub fn nameif(raw: &str) -> Vec<Value> {
 /// captures from real units as well.
 pub fn failover(raw: &str) -> Vec<Value> {
     let lines: Vec<&str> = raw.lines().map(str::trim).collect();
-    if !lines.iter().any(|l| l.split_whitespace().collect::<Vec<_>>() == ["Failover", "On"]) {
+    if !lines
+        .iter()
+        .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["Failover", "On"])
+    {
         return Vec::new();
     }
-    let after = |prefix: &str| lines.iter().find_map(|l| l.strip_prefix(prefix)).map(str::trim);
+    let after = |prefix: &str| {
+        lines
+            .iter()
+            .find_map(|l| l.strip_prefix(prefix))
+            .map(str::trim)
+    };
     let link = after("Failover LAN Interface:").map(str::to_string);
     let (ours, mate) = match after("Serial Number:") {
         // `Ours JAF1610APKQ, Mate JAF1610ALGM`
         Some(v) => {
             let (o, m) = v.split_once(',').unwrap_or((v, ""));
-            (o.trim().strip_prefix("Ours").map(|x| x.trim().to_string()), m.trim().strip_prefix("Mate").map(|x| x.trim().to_string()))
+            (
+                o.trim().strip_prefix("Ours").map(|x| x.trim().to_string()),
+                m.trim().strip_prefix("Mate").map(|x| x.trim().to_string()),
+            )
         }
         None => (None, None),
     };
     let mut rows = Vec::new();
     for (head, serial, this) in [("This host:", ours, true), ("Other host:", mate, false)] {
-        let Some(at) = lines.iter().position(|l| l.starts_with(head)) else { continue };
+        let Some(at) = lines.iter().position(|l| l.starts_with(head)) else {
+            continue;
+        };
         let rest = lines[at][head.len()..].trim();
         let (unit, state) = match rest.split_once(" - ") {
             Some((u, s)) => (u.trim().to_string(), s.trim().to_string()),
@@ -344,7 +363,11 @@ pub fn failover(raw: &str) -> Vec<Value> {
                 let groups: Vec<String> = lines[at + 1..]
                     .iter()
                     .take_while(|l| !l.starts_with("Other host:") && !l.starts_with("Stateful"))
-                    .filter_map(|l| l.strip_prefix("Group ").and_then(|g| g.split_once(" State:")).map(|(n, st)| format!("group {} {}", n.trim(), st.trim())))
+                    .filter_map(|l| {
+                        l.strip_prefix("Group ")
+                            .and_then(|g| g.split_once(" State:"))
+                            .map(|(n, st)| format!("group {} {}", n.trim(), st.trim()))
+                    })
                     .collect();
                 (rest.to_string(), groups.join(", "))
             }
@@ -369,7 +392,19 @@ pub fn failover(raw: &str) -> Vec<Value> {
 }
 
 /// The words that may follow a NAT rule's addresses, each its own flag.
-const FLAG_WORDS: [&str; 11] = ["extended", "flat", "include-reserve", "round-robin", "net-to-net", "dns", "unidirectional", "no-proxy-arp", "route-lookup", "inactive", "ipv6"];
+const FLAG_WORDS: [&str; 11] = [
+    "extended",
+    "flat",
+    "include-reserve",
+    "round-robin",
+    "net-to-net",
+    "dns",
+    "unidirectional",
+    "no-proxy-arp",
+    "route-lookup",
+    "inactive",
+    "ipv6",
+];
 
 /// `show nat detail`: each rule as ntc's `show nat` template names its
 /// parts (section, line, interfaces, real and mapped source, destination
@@ -386,20 +421,29 @@ pub fn nat_detail(raw: &str) -> Vec<Value> {
     let mut section = String::new();
     for line in raw.lines() {
         let t = line.trim();
-        if let Some(n) = t.strip_suffix(')').and_then(|x| x.rsplit_once("(Section ")).map(|(_, n)| n.trim()) {
+        if let Some(n) = t
+            .strip_suffix(')')
+            .and_then(|x| x.rsplit_once("(Section "))
+            .map(|(_, n)| n.trim())
+        {
             if t.contains("NAT Policies") {
                 section = n.to_string();
                 continue;
             }
         }
         if let Some(rest) = t.strip_prefix("translate_hits = ") {
-            if let (Some(row), Some((a, b))) = (rows.last_mut(), rest.split_once(", untranslate_hits = ")) {
+            if let (Some(row), Some((a, b))) =
+                (rows.last_mut(), rest.split_once(", untranslate_hits = "))
+            {
                 row.insert("translate_hits".into(), json!(a.trim()));
                 row.insert("untranslate_hits".into(), json!(b.trim()));
             }
             continue;
         }
-        for (prefix, orig, trans) in [("Source - Origin:", "orig_src", "trans_src"), ("Destination - Origin:", "orig_dst", "trans_dst")] {
+        for (prefix, orig, trans) in [
+            ("Source - Origin:", "orig_src", "trans_src"),
+            ("Destination - Origin:", "orig_dst", "trans_dst"),
+        ] {
             if let (Some(rest), Some(row)) = (t.strip_prefix(prefix), rows.last_mut()) {
                 let (o, tr) = rest.split_once(", Translated:").unwrap_or((rest, ""));
                 row.insert(orig.into(), json!(o.trim()));
@@ -410,7 +454,13 @@ pub fn nat_detail(raw: &str) -> Vec<Value> {
         }
         let tok: Vec<&str> = t.split_whitespace().collect();
         // `1 (inside) to (outside) source static A B …`
-        let is_rule = tok.len() >= 7 && tok[0].chars().all(|c| c.is_ascii_digit()) && tok[1].starts_with('(') && tok[2] == "to" && tok[3].starts_with('(') && tok[4] == "source" && matches!(tok[5], "static" | "dynamic");
+        let is_rule = tok.len() >= 7
+            && tok[0].chars().all(|c| c.is_ascii_digit())
+            && tok[1].starts_with('(')
+            && tok[2] == "to"
+            && tok[3].starts_with('(')
+            && tok[4] == "source"
+            && matches!(tok[5], "static" | "dynamic");
         if !is_rule {
             continue;
         }
@@ -420,8 +470,16 @@ pub fn nat_detail(raw: &str) -> Vec<Value> {
         };
         put(&mut row, "nat_section_number", section.clone());
         put(&mut row, "line_number", tok[0].into());
-        put(&mut row, "source_interface", tok[1].trim_matches(['(', ')']).into());
-        put(&mut row, "destination_interface", tok[3].trim_matches(['(', ')']).into());
+        put(
+            &mut row,
+            "source_interface",
+            tok[1].trim_matches(['(', ')']).into(),
+        );
+        put(
+            &mut row,
+            "destination_interface",
+            tok[3].trim_matches(['(', ')']).into(),
+        );
         put(&mut row, "source_type", tok[5].into());
         // A mapped address may be two words: `interface ipv6`, `pat-pool <name>`.
         let take = |i: &mut usize| -> String {
@@ -431,7 +489,8 @@ pub fn nat_detail(raw: &str) -> Vec<Value> {
                 ("interface", Some("ipv6")) | ("pat-pool", Some(_)) => {
                     let second = tok[*i];
                     *i += 1;
-                    if first == "pat-pool" && second == "interface" && tok.get(*i) == Some(&"ipv6") {
+                    if first == "pat-pool" && second == "interface" && tok.get(*i) == Some(&"ipv6")
+                    {
                         *i += 1;
                         return "pat-pool interface ipv6".into();
                     }
@@ -461,8 +520,16 @@ pub fn nat_detail(raw: &str) -> Vec<Value> {
                         put(&mut row, "service_protocol", tok[i].into());
                         i += 1;
                     }
-                    put(&mut row, "service_real", tok.get(i).copied().unwrap_or("").into());
-                    put(&mut row, "service_mapped", tok.get(i + 1).copied().unwrap_or("").into());
+                    put(
+                        &mut row,
+                        "service_real",
+                        tok.get(i).copied().unwrap_or("").into(),
+                    );
+                    put(
+                        &mut row,
+                        "service_mapped",
+                        tok.get(i + 1).copied().unwrap_or("").into(),
+                    );
                     i += 2;
                 }
                 "description" => {
@@ -487,30 +554,51 @@ mod tests {
     /// read by the reader as its template reads it.
     #[test]
     fn a_nat_rule_line_reads_as_ntc_s_template_reads_it() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/templates/tests/cisco_asa/show_nat");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/templates/tests/cisco_asa/show_nat");
         let raw = std::fs::read_to_string(dir.join("cisco_asa_show_nat.raw")).unwrap();
-        let want: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(dir.join("cisco_asa_show_nat.yml")).unwrap()).unwrap();
+        let want: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            &std::fs::read_to_string(dir.join("cisco_asa_show_nat.yml")).unwrap(),
+        )
+        .unwrap();
         let want = want["parsed_sample"].as_sequence().unwrap();
         let got = nat_detail(&raw);
         assert_eq!(got.len(), want.len());
-        assert_eq!((got[20]["destination_real"].as_str(), got[20]["destination_mapped"].as_str()), (Some("interface ipv6"), Some("test9")));
+        assert_eq!(
+            (
+                got[20]["destination_real"].as_str(),
+                got[20]["destination_mapped"].as_str()
+            ),
+            (Some("interface ipv6"), Some("test9"))
+        );
         for (g, w) in got.iter().zip(want) {
             for (k, v) in w.as_mapping().unwrap() {
                 let (k, v) = (k.as_str().unwrap(), v.as_str().unwrap());
                 // ntc's template reads `destination static interface ipv6 test9`
                 // as real `interface`, mapped `ipv6`, and loses `test9`.
-                if w["destination_real"].as_str() == Some("interface") && w["destination_mapped"].as_str() == Some("ipv6") && k.starts_with("destination_") {
+                if w["destination_real"].as_str() == Some("interface")
+                    && w["destination_mapped"].as_str() == Some("ipv6")
+                    && k.starts_with("destination_")
+                {
                     assert_eq!(g["destination_real"], "interface ipv6");
                     continue;
                 }
                 let got = g.get(k).and_then(Value::as_str).unwrap_or("");
                 // Where the template drops a flag the line carries
                 // (`pat-pool test11 interface flat round-robin dns`), the reader keeps it.
-                let line = raw.lines().filter(|l| l.split_whitespace().next() == w["line_number"].as_str()).any(|l| l.split_whitespace().any(|t| t == got));
+                let line = raw
+                    .lines()
+                    .filter(|l| l.split_whitespace().next() == w["line_number"].as_str())
+                    .any(|l| l.split_whitespace().any(|t| t == got));
                 if v.is_empty() && !got.is_empty() && FLAG_WORDS.contains(&got) && line {
                     continue;
                 }
-                assert_eq!(got, v, "line {} field {k}: {g:?}", w["line_number"].as_str().unwrap());
+                assert_eq!(
+                    got,
+                    v,
+                    "line {} field {k}: {g:?}",
+                    w["line_number"].as_str().unwrap()
+                );
             }
         }
     }
@@ -527,13 +615,24 @@ mod tests {
         assert_eq!(rows[1]["source_mapped"], "interface");
         assert_eq!(rows[1]["trans_src"], "198.51.100.10/24");
         let n = crate::tables::normalise("nat_rule", &rows[1]);
-        assert_eq!(n.columns.get("orig_src").map(String::as_str), Some("10.50.10.0/24"));
-        assert_eq!(n.columns.get("trans_src").map(String::as_str), Some("198.51.100.10/24"));
+        assert_eq!(
+            n.columns.get("orig_src").map(String::as_str),
+            Some("10.50.10.0/24")
+        );
+        assert_eq!(
+            n.columns.get("trans_src").map(String::as_str),
+            Some("198.51.100.10/24")
+        );
         assert_eq!(n.columns.get("type").map(String::as_str), Some("dynamic"));
     }
 
     fn ntc_capture(name: &str) -> String {
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/templates/tests/cisco_asa/show_failover").join(name)).unwrap()
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../resources/templates/tests/cisco_asa/show_failover")
+                .join(name),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -556,13 +655,28 @@ mod tests {
         assert!(rows[1].get("peer_link").is_none());
 
         let aa = failover(&ntc_capture("cisco_asa_show_failoveractiveactive.raw"));
-        assert_eq!(aa[0]["role"], "group 1 Active, group 2 Standby Ready", "{aa:?}");
+        assert_eq!(
+            aa[0]["role"], "group 1 Active, group 2 Standby Ready",
+            "{aa:?}"
+        );
         assert_eq!(aa[1]["role"], "group 1 Standby Ready, group 2 Active");
 
-        for name in ["cisco_asa_show_failover1.raw", "cisco_asa_show_failover2.raw", "cisco_asa_show_failover5505.raw", "cisco_asa_show_failover_firepower.raw", "cisco_asa_show_failover_ips.raw"] {
+        for name in [
+            "cisco_asa_show_failover1.raw",
+            "cisco_asa_show_failover2.raw",
+            "cisco_asa_show_failover5505.raw",
+            "cisco_asa_show_failover_firepower.raw",
+            "cisco_asa_show_failover_ips.raw",
+        ] {
             let rows = failover(&ntc_capture(name));
             assert_eq!(rows.len(), 2, "{name}: {rows:?}");
-            assert!(rows.iter().all(|r| r.get("role").and_then(Value::as_str).is_some_and(|s| !s.is_empty())), "{name}: {rows:?}");
+            assert!(
+                rows.iter().all(|r| r
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())),
+                "{name}: {rows:?}"
+            );
         }
     }
 
@@ -586,36 +700,77 @@ access-list SPLIT standard permit 10.9.9.0 255.255.255.0
         let rows = access_list(ACL);
         assert_eq!(rows.len(), 9);
         let r = &rows[0];
-        assert_eq!((r["name"].as_str(), r["line"].as_str()), (Some("outside_in"), Some("2")), "a remark counts as a line");
-        assert_eq!((r["action"].as_str(), r["source"].as_str(), r["destination"].as_str(), r["service"].as_str()), (Some("permit"), Some("any"), Some("10.9.9.20"), Some("tcp/443")));
-        assert_eq!((rows[1]["destination"].as_str(), rows[1]["service"].as_str()), (Some("WEB-SERVERS"), Some("WEB-PORTS")));
-        assert_eq!((rows[2]["destination"].as_str(), rows[2]["service"].as_str()), (Some("10.9.9.0/24"), Some("udp/5000-5010")));
-        assert_eq!((rows[3]["service"].as_str(), rows[3]["destination"].as_str()), (Some("SVC-APP"), Some("APP-HOST")));
-        assert_eq!((rows[4]["action"].as_str(), rows[4]["service"].as_str()), (Some("deny"), Some("ip")));
+        assert_eq!(
+            (r["name"].as_str(), r["line"].as_str()),
+            (Some("outside_in"), Some("2")),
+            "a remark counts as a line"
+        );
+        assert_eq!(
+            (
+                r["action"].as_str(),
+                r["source"].as_str(),
+                r["destination"].as_str(),
+                r["service"].as_str()
+            ),
+            (
+                Some("permit"),
+                Some("any"),
+                Some("10.9.9.20"),
+                Some("tcp/443")
+            )
+        );
+        assert_eq!(
+            (rows[1]["destination"].as_str(), rows[1]["service"].as_str()),
+            (Some("WEB-SERVERS"), Some("WEB-PORTS"))
+        );
+        assert_eq!(
+            (rows[2]["destination"].as_str(), rows[2]["service"].as_str()),
+            (Some("10.9.9.0/24"), Some("udp/5000-5010"))
+        );
+        assert_eq!(
+            (rows[3]["service"].as_str(), rows[3]["destination"].as_str()),
+            (Some("SVC-APP"), Some("APP-HOST"))
+        );
+        assert_eq!(
+            (rows[4]["action"].as_str(), rows[4]["service"].as_str()),
+            (Some("deny"), Some("ip"))
+        );
         assert_eq!(rows[5]["enabled"], "no", "an inactive line is off");
         assert_eq!(rows[6]["line"], "1", "each list is numbered on its own");
-        assert_eq!(rows[7]["service"], "tcp/80 source eq 1024", "a source port is kept, not dropped");
-        assert_eq!((rows[8]["destination"].as_str(), rows[8]["service"].as_str()), (Some("10.9.9.0/24"), Some("ip")));
+        assert_eq!(
+            rows[7]["service"], "tcp/80 source eq 1024",
+            "a source port is kept, not dropped"
+        );
+        assert_eq!(
+            (rows[8]["destination"].as_str(), rows[8]["service"].as_str()),
+            (Some("10.9.9.0/24"), Some("ip"))
+        );
     }
 
     #[test]
     fn access_groups_in_out_and_global() {
         let rows = access_group("access-group outside_in in interface outside\naccess-group inside_out out interface inside\naccess-group GLOBAL-ACL global\n");
-        assert_eq!(rows, vec![
-            json!({"access_list": "outside_in", "direction": "in", "interface": "outside"}),
-            json!({"access_list": "inside_out", "direction": "out", "interface": "inside"}),
-            json!({"access_list": "GLOBAL-ACL", "direction": "global"}),
-        ]);
+        assert_eq!(
+            rows,
+            vec![
+                json!({"access_list": "outside_in", "direction": "in", "interface": "outside"}),
+                json!({"access_list": "inside_out", "direction": "out", "interface": "inside"}),
+                json!({"access_list": "GLOBAL-ACL", "direction": "global"}),
+            ]
+        );
     }
 
     #[test]
     fn nameif_joins_the_interface_to_its_name_and_level() {
         // Reconstructed from Cisco's ASA command reference, not captured.
         let raw = "Interface                Name                     Security\nGigabitEthernet0/0       outside                    0\nGigabitEthernet0/1       inside                   100\n";
-        assert_eq!(nameif(raw), vec![
-            json!({"name": "outside", "interfaces": "GigabitEthernet0/0, outside", "security": "0"}),
-            json!({"name": "inside", "interfaces": "GigabitEthernet0/1, inside", "security": "100"}),
-        ]);
+        assert_eq!(
+            nameif(raw),
+            vec![
+                json!({"name": "outside", "interfaces": "GigabitEthernet0/0, outside", "security": "0"}),
+                json!({"name": "inside", "interfaces": "GigabitEthernet0/1, inside", "security": "100"}),
+            ]
+        );
     }
 
     #[test]

@@ -28,13 +28,26 @@ pub enum Scope {
 impl Scope {
     /// The scope the page names, `app`, `workspace` or `project`, with its
     /// id, or the open project's (or its workspace) where none is given.
-    pub fn named(kind: &str, id: Option<String>, open_project: Option<String>, open_workspace: Option<String>) -> Result<Scope, String> {
+    pub fn named(
+        kind: &str,
+        id: Option<String>,
+        open_project: Option<String>,
+        open_workspace: Option<String>,
+    ) -> Result<Scope, String> {
         let id = id.filter(|s| !s.trim().is_empty());
         match kind {
             "app" => Ok(Scope::App),
-            "workspace" => id.or(open_workspace).map(Scope::Workspace).ok_or_else(|| "Choose the workspace whose records you want.".into()),
-            "project" => id.or(open_project).map(Scope::Project).ok_or_else(|| "Open the project whose records you want first.".into()),
-            other => Err(format!("The scope is app, workspace or project, not {other:?}.")),
+            "workspace" => id
+                .or(open_workspace)
+                .map(Scope::Workspace)
+                .ok_or_else(|| "Choose the workspace whose records you want.".into()),
+            "project" => id
+                .or(open_project)
+                .map(Scope::Project)
+                .ok_or_else(|| "Open the project whose records you want first.".into()),
+            other => Err(format!(
+                "The scope is app, workspace or project, not {other:?}."
+            )),
         }
     }
 }
@@ -105,7 +118,9 @@ fn devices_in(body: &Value) -> Vec<String> {
                 }
             }
             Value::Array(a) => a.iter().for_each(|x| walk(x, under_key, out)),
-            Value::Object(m) => m.iter().for_each(|(k, x)| walk(x, DEVICE_KEYS.contains(&k.as_str()), out)),
+            Value::Object(m) => m
+                .iter()
+                .for_each(|(k, x)| walk(x, DEVICE_KEYS.contains(&k.as_str()), out)),
             _ => {}
         }
     }
@@ -119,7 +134,9 @@ pub fn rows(conn: &Connection, scope: &Scope) -> Result<Vec<Row>, String> {
     let err = |e: rusqlite::Error| e.to_string();
     let names: HashMap<String, String> = {
         let mut q = conn.prepare("SELECT id, name FROM projects").map_err(err)?;
-        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)?
     };
     let bundle = match scope {
@@ -154,13 +171,20 @@ pub fn rows(conn: &Connection, scope: &Scope) -> Result<Vec<Row>, String> {
             let kind: String = r.get(2).map_err(err)?;
             let text: Option<String> = r.get(4).map_err(err)?;
             let erased: Option<String> = r.get(5).map_err(err)?;
-            let parsed = if erased.is_some() { None } else { text.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()) };
+            let parsed = if erased.is_some() {
+                None
+            } else {
+                text.as_deref()
+                    .and_then(|t| serde_json::from_str::<Value>(t).ok())
+            };
             let (body, redacted) = match &bundle {
-                Some(b) if erased.is_none() => match ledger_bundle::shown(b, chain, &kind, parsed.as_ref()) {
-                    Shown::Withheld => continue,
-                    Shown::Redacted(v) => (v, true),
-                    Shown::Whole => (parsed.unwrap_or(Value::Null), false),
-                },
+                Some(b) if erased.is_none() => {
+                    match ledger_bundle::shown(b, chain, &kind, parsed.as_ref()) {
+                        Shown::Withheld => continue,
+                        Shown::Redacted(v) => (v, true),
+                        Shown::Whole => (parsed.unwrap_or(Value::Null), false),
+                    }
+                }
                 _ => (parsed.unwrap_or(Value::Null), false),
             };
             out.push(Row {
@@ -189,23 +213,47 @@ fn matches(row: &Row, f: &Filter) -> bool {
         Some(k) if k.ends_with('.') => row.kind.starts_with(k),
         Some(k) => row.kind == k,
     };
-    let device = f.device.as_deref().map(|d| d.trim().to_lowercase()).filter(|d| !d.is_empty());
-    let device_ok = device.is_none_or(|d| row.devices.iter().any(|x| x.to_lowercase().contains(&d)));
-    kind_ok && device_ok && f.from_ms.is_none_or(|t| row.at_ms >= t) && f.to_ms.is_none_or(|t| row.at_ms <= t)
+    let device = f
+        .device
+        .as_deref()
+        .map(|d| d.trim().to_lowercase())
+        .filter(|d| !d.is_empty());
+    let device_ok =
+        device.is_none_or(|d| row.devices.iter().any(|x| x.to_lowercase().contains(&d)));
+    kind_ok
+        && device_ok
+        && f.from_ms.is_none_or(|t| row.at_ms >= t)
+        && f.to_ms.is_none_or(|t| row.at_ms <= t)
 }
 
 /// The records of a scope matching `filter`, newest first, at most
 /// `limit` of them.
-pub fn list(conn: &Connection, scope: &Scope, filter: &Filter, limit: usize) -> Result<Listing, String> {
+pub fn list(
+    conn: &Connection,
+    scope: &Scope,
+    filter: &Filter,
+    limit: usize,
+) -> Result<Listing, String> {
     let all = rows(conn, scope)?;
     let kinds: BTreeSet<String> = all.iter().map(|r| r.kind.clone()).collect();
     let devices: BTreeSet<String> = all.iter().flat_map(|r| r.devices.iter().cloned()).collect();
     let total = all.len();
     let mut found: Vec<Row> = all.into_iter().filter(|r| matches(r, filter)).collect();
-    found.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| b.chain.cmp(&a.chain)).then_with(|| b.seq.cmp(&a.seq)));
+    found.sort_by(|a, b| {
+        b.at_ms
+            .cmp(&a.at_ms)
+            .then_with(|| b.chain.cmp(&a.chain))
+            .then_with(|| b.seq.cmp(&a.seq))
+    });
     let matching = found.len();
     found.truncate(limit);
-    Ok(Listing { records: found, matching, total, kinds: kinds.into_iter().collect(), devices: devices.into_iter().take(1000).collect() })
+    Ok(Listing {
+        records: found,
+        matching,
+        total,
+        kinds: kinds.into_iter().collect(),
+        devices: devices.into_iter().take(1000).collect(),
+    })
 }
 
 /// The records of a scope matching `filter`, oldest first, as CSV with a
@@ -213,9 +261,23 @@ pub fn list(conn: &Connection, scope: &Scope, filter: &Filter, limit: usize) -> 
 /// who acted, the devices it names, whether its content was erased or
 /// redacted, and the content as JSON.
 pub fn csv(conn: &Connection, scope: &Scope, filter: &Filter) -> Result<String, String> {
-    let mut found: Vec<Row> = rows(conn, scope)?.into_iter().filter(|r| matches(r, filter)).collect();
-    found.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.chain.cmp(&b.chain)).then_with(|| a.seq.cmp(&b.seq)));
-    let mut table: Vec<Vec<String>> = vec![["time", "at_ms", "chain", "project", "seq", "kind", "actor", "devices", "erased", "redacted", "body"].iter().map(|c| c.to_string()).collect()];
+    let mut found: Vec<Row> = rows(conn, scope)?
+        .into_iter()
+        .filter(|r| matches(r, filter))
+        .collect();
+    found.sort_by(|a, b| {
+        a.at_ms
+            .cmp(&b.at_ms)
+            .then_with(|| a.chain.cmp(&b.chain))
+            .then_with(|| a.seq.cmp(&b.seq))
+    });
+    let mut table: Vec<Vec<String>> = vec![[
+        "time", "at_ms", "chain", "project", "seq", "kind", "actor", "devices", "erased",
+        "redacted", "body",
+    ]
+    .iter()
+    .map(|c| c.to_string())
+    .collect()];
     for r in found {
         table.push(vec![
             crate::tabular::iso_utc(r.at_ms),
@@ -227,8 +289,16 @@ pub fn csv(conn: &Connection, scope: &Scope, filter: &Filter) -> Result<String, 
             r.actor,
             r.devices.join("; "),
             r.erased.unwrap_or_default(),
-            if r.redacted { "yes".into() } else { String::new() },
-            if r.body.is_null() { String::new() } else { ledger::canonical(&r.body) },
+            if r.redacted {
+                "yes".into()
+            } else {
+                String::new()
+            },
+            if r.body.is_null() {
+                String::new()
+            } else {
+                ledger::canonical(&r.body)
+            },
         ]);
     }
     Ok(crate::tabular::to_csv(&table))
@@ -258,8 +328,12 @@ mod tests {
         let state = crate::mcp::roundtrip::app_state();
         let (a, b) = {
             let conn = state.db.lock().unwrap();
-            let a = crate::workspaces::create(&conn, "Example Corp A").unwrap().id;
-            let b = crate::workspaces::create(&conn, "Example Corp B").unwrap().id;
+            let a = crate::workspaces::create(&conn, "Example Corp A")
+                .unwrap()
+                .id;
+            let b = crate::workspaces::create(&conn, "Example Corp B")
+                .unwrap()
+                .id;
             crate::workspaces::move_project(&conn, "p1", &a).unwrap();
             project(&conn, "p2", "Branch refresh", &a);
             project(&conn, "p3", "Wireless survey", &b);
@@ -268,10 +342,26 @@ mod tests {
         let note = |p: Option<&str>, kind: &str, body: Value| {
             ledger::note(&state, &Secrets::default(), p, kind, "test", body).unwrap();
         };
-        note(Some("p1"), "tool.call", json!({ "device": "SW-EXAMPLE-1", "command": "show version" }));
-        note(Some("p1"), "change.proposed", json!({ "targets": [{ "device": "SW-EXAMPLE-2", "address": "192.0.2.2" }] }));
-        note(Some("p1"), "local_only", json!({ "workspace": b, "note": "moved from Example Corp B" }));
-        note(Some("p2"), "tool.call", json!({ "device": "RTR-EXAMPLE-1", "command": "=cmd|' /C calc'!A0" }));
+        note(
+            Some("p1"),
+            "tool.call",
+            json!({ "device": "SW-EXAMPLE-1", "command": "show version" }),
+        );
+        note(
+            Some("p1"),
+            "change.proposed",
+            json!({ "targets": [{ "device": "SW-EXAMPLE-2", "address": "192.0.2.2" }] }),
+        );
+        note(
+            Some("p1"),
+            "local_only",
+            json!({ "workspace": b, "note": "moved from Example Corp B" }),
+        );
+        note(
+            Some("p2"),
+            "tool.call",
+            json!({ "device": "RTR-EXAMPLE-1", "command": "=cmd|' /C calc'!A0" }),
+        );
         note(Some("p3"), "tool.call", json!({ "device": "SW-OTHER-1" }));
         note(None, "local_only", json!({ "workspace": a, "on": true }));
         note(None, "local_only", json!({ "workspace": b, "on": true }));
@@ -283,23 +373,40 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_lists_its_projects_and_the_applications_records_that_name_it_and_nothing_of_another() {
+    fn a_workspace_lists_its_projects_and_the_applications_records_that_name_it_and_nothing_of_another(
+    ) {
         let (state, a, b) = rig();
         let conn = state.db.lock().unwrap();
         let l = list(&conn, &Scope::Workspace(a.clone()), &Filter::default(), 500).unwrap();
         let text = serde_json::to_string(&l).unwrap();
-        for absent in ["SW-OTHER-1", "Example Corp B", b.as_str(), "project:p3", "Wireless survey"] {
+        for absent in [
+            "SW-OTHER-1",
+            "Example Corp B",
+            b.as_str(),
+            "project:p3",
+            "Wireless survey",
+        ] {
             assert!(!text.contains(absent), "{absent:?} is listed: {text}");
         }
         assert_eq!(l.total, 5, "{:?}", kinds(&l));
-        let moved = l.records.iter().find(|r| r.chain == "project:p1" && r.seq == 3).unwrap();
+        let moved = l
+            .records
+            .iter()
+            .find(|r| r.chain == "project:p1" && r.seq == 3)
+            .unwrap();
         assert!(moved.redacted);
         assert_eq!(moved.body["note"], "moved from [another workspace]");
         assert_eq!(moved.project.as_deref(), Some("Example project"));
-        assert!(l.records.iter().any(|r| r.chain == "app" && r.body["workspace"] == json!(a)));
+        assert!(l
+            .records
+            .iter()
+            .any(|r| r.chain == "app" && r.body["workspace"] == json!(a)));
         // Newest first.
         assert!(l.records.windows(2).all(|w| w[0].at_ms >= w[1].at_ms));
-        assert_eq!(l.devices, ["192.0.2.2", "RTR-EXAMPLE-1", "SW-EXAMPLE-1", "SW-EXAMPLE-2"]);
+        assert_eq!(
+            l.devices,
+            ["192.0.2.2", "RTR-EXAMPLE-1", "SW-EXAMPLE-1", "SW-EXAMPLE-2"]
+        );
     }
 
     #[test]
@@ -308,16 +415,63 @@ mod tests {
         let conn = state.db.lock().unwrap();
         let ws = Scope::Workspace(a);
         let by = |f: Filter| list(&conn, &ws, &f, 500).unwrap();
-        assert_eq!(kinds(&by(Filter { kind: Some("tool.call".into()), ..Default::default() })).len(), 2);
-        assert_eq!(kinds(&by(Filter { kind: Some("change.".into()), ..Default::default() })), [("project:p1".to_string(), 2)]);
-        assert_eq!(kinds(&by(Filter { device: Some("sw-example-2".into()), ..Default::default() })), [("project:p1".to_string(), 2)]);
-        assert_eq!(kinds(&by(Filter { device: Some("192.0.2".into()), ..Default::default() })), [("project:p1".to_string(), 2)]);
+        assert_eq!(
+            kinds(&by(Filter {
+                kind: Some("tool.call".into()),
+                ..Default::default()
+            }))
+            .len(),
+            2
+        );
+        assert_eq!(
+            kinds(&by(Filter {
+                kind: Some("change.".into()),
+                ..Default::default()
+            })),
+            [("project:p1".to_string(), 2)]
+        );
+        assert_eq!(
+            kinds(&by(Filter {
+                device: Some("sw-example-2".into()),
+                ..Default::default()
+            })),
+            [("project:p1".to_string(), 2)]
+        );
+        assert_eq!(
+            kinds(&by(Filter {
+                device: Some("192.0.2".into()),
+                ..Default::default()
+            })),
+            [("project:p1".to_string(), 2)]
+        );
         let all = by(Filter::default());
         let newest = all.records[0].at_ms;
         let oldest = all.records.last().unwrap().at_ms;
-        assert_eq!(by(Filter { from_ms: Some(newest + 1), ..Default::default() }).matching, 0);
-        assert_eq!(by(Filter { to_ms: Some(oldest - 1), ..Default::default() }).matching, 0);
-        assert_eq!(by(Filter { from_ms: Some(oldest), to_ms: Some(newest), ..Default::default() }).matching, all.matching);
+        assert_eq!(
+            by(Filter {
+                from_ms: Some(newest + 1),
+                ..Default::default()
+            })
+            .matching,
+            0
+        );
+        assert_eq!(
+            by(Filter {
+                to_ms: Some(oldest - 1),
+                ..Default::default()
+            })
+            .matching,
+            0
+        );
+        assert_eq!(
+            by(Filter {
+                from_ms: Some(oldest),
+                to_ms: Some(newest),
+                ..Default::default()
+            })
+            .matching,
+            all.matching
+        );
         // The limit keeps the newest and says how many matched.
         let two = list(&conn, &ws, &Filter::default(), 2).unwrap();
         assert_eq!((two.records.len(), two.matching), (2, 5));
@@ -328,12 +482,34 @@ mod tests {
         let (state, a, b) = rig();
         let conn = state.db.lock().unwrap();
         let app = list(&conn, &Scope::App, &Filter::default(), 500).unwrap();
-        assert!(app.records.iter().all(|r| r.chain == "app" && r.project.is_none()));
-        assert_eq!(app.records.iter().filter(|r| r.kind == "local_only").count(), 2, "both switches: the application's own view");
+        assert!(app
+            .records
+            .iter()
+            .all(|r| r.chain == "app" && r.project.is_none()));
+        assert_eq!(
+            app.records
+                .iter()
+                .filter(|r| r.kind == "local_only")
+                .count(),
+            2,
+            "both switches: the application's own view"
+        );
         let p2 = list(&conn, &Scope::Project("p2".into()), &Filter::default(), 500).unwrap();
         assert_eq!(kinds(&p2), [("project:p2".to_string(), 1)]);
-        assert!(list(&conn, &Scope::Project("nope".into()), &Filter::default(), 500).is_err());
-        assert!(list(&conn, &Scope::Workspace("nope".into()), &Filter::default(), 500).is_err());
+        assert!(list(
+            &conn,
+            &Scope::Project("nope".into()),
+            &Filter::default(),
+            500
+        )
+        .is_err());
+        assert!(list(
+            &conn,
+            &Scope::Workspace("nope".into()),
+            &Filter::default(),
+            500
+        )
+        .is_err());
         let _ = (a, b);
     }
 
@@ -343,18 +519,33 @@ mod tests {
         let conn = state.db.lock().unwrap();
         let text = csv(&conn, &Scope::Workspace(a), &Filter::default()).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].starts_with("time,at_ms,chain,project,seq,kind,actor,devices,erased,redacted,body"), "{}", lines[0]);
+        assert!(
+            lines[0].starts_with(
+                "time,at_ms,chain,project,seq,kind,actor,devices,erased,redacted,body"
+            ),
+            "{}",
+            lines[0]
+        );
         assert!(!text.contains("SW-OTHER-1"));
         assert!(text.contains("[another workspace]"));
-        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} in {text}"));
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle} in {text}"))
+        };
         assert!(at("SW-EXAMPLE-1") < at("RTR-EXAMPLE-1"), "oldest first");
     }
 
     #[test]
     fn a_scope_is_named_or_taken_from_what_is_open() {
         assert_eq!(Scope::named("app", None, None, None), Ok(Scope::App));
-        assert_eq!(Scope::named("project", None, Some("p1".into()), None), Ok(Scope::Project("p1".into())));
-        assert_eq!(Scope::named("workspace", Some("w".into()), None, Some("x".into())), Ok(Scope::Workspace("w".into())));
+        assert_eq!(
+            Scope::named("project", None, Some("p1".into()), None),
+            Ok(Scope::Project("p1".into()))
+        );
+        assert_eq!(
+            Scope::named("workspace", Some("w".into()), None, Some("x".into())),
+            Ok(Scope::Workspace("w".into()))
+        );
         assert!(Scope::named("workspace", None, None, None).is_err());
         assert!(Scope::named("project", Some(" ".into()), None, None).is_err());
         assert!(Scope::named("everything", None, None, None).is_err());

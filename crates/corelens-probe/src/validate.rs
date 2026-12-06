@@ -155,7 +155,10 @@ mod tests {
             parse_target("firewall.example.net."),
             Ok(Target::Host(_))
         ));
-        assert!(matches!(parse_target("_ldap.corp.local"), Ok(Target::Host(_))));
+        assert!(matches!(
+            parse_target("_ldap.corp.local"),
+            Ok(Target::Host(_))
+        ));
     }
 
     #[test]
@@ -210,7 +213,10 @@ mod tests {
 
     #[test]
     fn path_accepts_a_normal_route() {
-        assert_eq!(validate_path(Some("/health?deep=1")).unwrap(), "/health?deep=1");
+        assert_eq!(
+            validate_path(Some("/health?deep=1")).unwrap(),
+            "/health?deep=1"
+        );
     }
 
     /// A raw target string ends up on a request line this code writes by

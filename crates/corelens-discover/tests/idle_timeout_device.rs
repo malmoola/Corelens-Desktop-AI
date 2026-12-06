@@ -69,7 +69,11 @@ impl server::Handler for IdleDevice {
         Ok(())
     }
 
-    async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.data(channel, b"\r\nLEAF-01#".to_vec())?;
         *self.last_input.lock().unwrap() = Instant::now();
         let handle = session.handle();
@@ -79,7 +83,12 @@ impl server::Handler for IdleDevice {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let idle = last.lock().unwrap().elapsed();
                 if idle >= IDLE {
-                    let _ = handle.data(channel, b"\r\nInactive timeout reached, logging out.\r\n".to_vec()).await;
+                    let _ = handle
+                        .data(
+                            channel,
+                            b"\r\nInactive timeout reached, logging out.\r\n".to_vec(),
+                        )
+                        .await;
                     let _ = handle.eof(channel).await;
                     let _ = handle.close(channel).await;
                     return;
@@ -89,7 +98,12 @@ impl server::Handler for IdleDevice {
         Ok(())
     }
 
-    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         *self.last_input.lock().unwrap() = Instant::now();
         self.received.lock().unwrap().extend_from_slice(data);
         // Echo as a line editor does: a backspace rubs out, a return redraws
@@ -108,7 +122,8 @@ impl server::Handler for IdleDevice {
 }
 
 async fn start() -> (u16, Arc<Mutex<Vec<u8>>>) {
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let config = Arc::new(server::Config {
         inactivity_timeout: Some(Duration::from_secs(30)),
         auth_rejection_time: Duration::from_millis(1),
@@ -118,7 +133,10 @@ async fn start() -> (u16, Arc<Mutex<Vec<u8>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let received = Arc::new(Mutex::new(Vec::new()));
-    let device = IdleDevice { last_input: Arc::new(Mutex::new(Instant::now())), received: Arc::clone(&received) };
+    let device = IdleDevice {
+        last_input: Arc::new(Mutex::new(Instant::now())),
+        received: Arc::clone(&received),
+    };
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let config = Arc::clone(&config);
@@ -132,7 +150,11 @@ async fn start() -> (u16, Arc<Mutex<Vec<u8>>>) {
 }
 
 async fn open(port: u16) -> Shell {
-    let credentials = Credentials { username: "admin".into(), password: Secret::new("not-a-real-password"), enable_password: None };
+    let credentials = Credentials {
+        username: "admin".into(),
+        password: Secret::new("not-a-real-password"),
+        enable_password: None,
+    };
     let options = SshOptions {
         port,
         connect_timeout: Duration::from_secs(10),
@@ -143,13 +165,20 @@ async fn open(port: u16) -> Shell {
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
     };
     let store = Arc::new(Mutex::new(HostKeyStore::new()));
-    Shell::open("127.0.0.1", &credentials, options, store, 80, 24, None).await.expect("open a shell")
+    Shell::open("127.0.0.1", &credentials, options, store, 80, 24, None)
+        .await
+        .expect("open a shell")
 }
 
 /// Runs the session the way the terminal does for `window`, or until the
 /// device logs it out: output fed to the watcher, a tick every `TICK`.
 /// Returns whether the device logged it out, and everything it printed.
-async fn run(mut shell: Shell, mut awake: KeepAwake, typed_first: Option<&[u8]>, window: Duration) -> (bool, String) {
+async fn run(
+    mut shell: Shell,
+    mut awake: KeepAwake,
+    typed_first: Option<&[u8]>,
+    window: Duration,
+) -> (bool, String) {
     let mut seen = Vec::new();
     if let Some(bytes) = typed_first {
         shell.send(bytes).await.unwrap();
@@ -179,7 +208,10 @@ async fn the_keepalive_alone_is_logged_out_by_the_device() {
     let (port, received) = start().await;
     let shell = open(port).await;
     let (closed, seen) = run(shell, KeepAwake::new(false), None, UNTIL_LOGGED_OUT).await;
-    assert!(closed && seen.contains("Inactive timeout"), "the device should log out an idle session: {seen:?}");
+    assert!(
+        closed && seen.contains("Inactive timeout"),
+        "the device should log out an idle session: {seen:?}"
+    );
     assert!(received.lock().unwrap().is_empty(), "nothing was typed");
 }
 
@@ -190,14 +222,27 @@ async fn the_command_line_kept_awake_stays_up() {
     let (closed, seen) = run(shell, KeepAwake::new(true), None, RUN).await;
     assert!(!closed, "the session was logged out: {seen:?}");
     let got = received.lock().unwrap().clone();
-    assert!(!got.is_empty() && got.chunks(2).all(|c| c == b" \x08"), "only a space and a backspace, never a newline: {got:?}");
+    assert!(
+        !got.is_empty() && got.chunks(2).all(|c| c == b" \x08"),
+        "only a space and a backspace, never a newline: {got:?}"
+    );
 }
 
 #[tokio::test]
 async fn nothing_is_sent_into_a_half_typed_command() {
     let (port, received) = start().await;
     let shell = open(port).await;
-    let (closed, seen) = run(shell, KeepAwake::new(true), Some(b"show run"), UNTIL_LOGGED_OUT).await;
+    let (closed, seen) = run(
+        shell,
+        KeepAwake::new(true),
+        Some(b"show run"),
+        UNTIL_LOGGED_OUT,
+    )
+    .await;
     assert!(closed, "a half-typed line was nudged: {seen:?}");
-    assert_eq!(received.lock().unwrap().as_slice(), b"show run", "the line was touched");
+    assert_eq!(
+        received.lock().unwrap().as_slice(),
+        b"show run",
+        "the line was touched"
+    );
 }

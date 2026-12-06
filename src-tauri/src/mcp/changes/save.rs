@@ -1,23 +1,52 @@
 use super::*;
 
 /// `propose_save_config`, with the id the caller chose.
-pub async fn propose_save_as(host: &Host<'_>, project_id: &str, arguments: &Value, id: String) -> Raw {
-    let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
+pub async fn propose_save_as(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+    id: String,
+) -> Raw {
+    let mut raw = Raw {
+        result: Err(String::new()),
+        device: String::new(),
+        address: String::new(),
+        command: String::new(),
+    };
     raw.result = propose_save_inner(host, project_id, arguments, &mut raw, Some(id)).await;
     raw
 }
 
 /// `propose_save_config`.
 pub async fn propose_save(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
-    let mut raw = Raw { result: Err(String::new()), device: String::new(), address: String::new(), command: String::new() };
+    let mut raw = Raw {
+        result: Err(String::new()),
+        device: String::new(),
+        address: String::new(),
+        command: String::new(),
+    };
     raw.result = propose_save_inner(host, project_id, arguments, &mut raw, None).await;
     raw
 }
 
-pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, arguments: &Value, raw: &mut Raw, id: Option<String>) -> Result<String, String> {
-    let hub = host.changes.ok_or("Saving configurations is not available from here.")?;
+pub(super) async fn propose_save_inner(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+    raw: &mut Raw,
+    id: Option<String>,
+) -> Result<String, String> {
+    let hub = host
+        .changes
+        .ok_or("Saving configurations is not available from here.")?;
     let args: SaveArgs = tools::args("propose_save_config", arguments)?;
-    if host.state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
+    if host
+        .state
+        .vault_key
+        .lock()
+        .map(|k| k.is_none())
+        .unwrap_or(true)
+    {
         return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
     let secrets = super::super::vault_secrets(host.state);
@@ -33,7 +62,17 @@ pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, argume
         &proposer,
         json!({ "change": id, "kind": Kind::Save, "source": host.source.kind(), "reason": args.reason.trim(), "devices": [args.target] }),
     );
-    let mut s = open_session(host, project_id, &args.target, For { change: &id, step: "proposal", secrets: &secrets }).await?;
+    let mut s = open_session(
+        host,
+        project_id,
+        &args.target,
+        For {
+            change: &id,
+            step: "proposal",
+            secrets: &secrets,
+        },
+    )
+    .await?;
     raw.device = s.label.clone();
     raw.address = s.address.clone();
     // Only FortiOS's save depends on what is configured, and only there is
@@ -72,11 +111,19 @@ pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, argume
     // what would be saved, and says so.
     let predicted = if s.platform == Platform::FortiOs {
         let mut shown = vec![DiffLine { mark: " ".into(), text: "(FortiOS does not show its saved configuration to compare with: saving writes the running configuration below as it was read for this proposal)".into() }];
-        shown.extend(gate(&running, &secrets).lines().map(|l| DiffLine { mark: " ".into(), text: l.to_string() }));
+        shown.extend(gate(&running, &secrets).lines().map(|l| DiffLine {
+            mark: " ".into(),
+            text: l.to_string(),
+        }));
         s.wire.close().await;
         shown
     } else {
-        let startup = s.wire.run("show startup-config").await.unwrap_or_default().replace("\r\n", "\n");
+        let startup = s
+            .wire
+            .run("show startup-config")
+            .await
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         s.wire.close().await;
         diff::line_diff(&gate(&startup, &secrets), &gate(&running, &secrets))
     };
@@ -137,14 +184,25 @@ pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, argume
         parent: None,
         request: record::Request::default(),
     };
-    note_logged(host, &change, "change.shown", &proposer, shown(&change), &secrets);
+    note_logged(
+        host,
+        &change,
+        "change.shown",
+        &proposer,
+        shown(&change),
+        &secrets,
+    );
     let Some(decision) = await_decision(host, hub, &mut change).await else {
         return Ok(summary(&change));
     };
     match decision {
         Decision::Deny(note) | Decision::Withdraw(note) => {
             change.status = ChangeStatus::Denied;
-            change.note = if note.trim().is_empty() { "Denied by the engineer.".into() } else { note };
+            change.note = if note.trim().is_empty() {
+                "Denied by the engineer.".into()
+            } else {
+                note
+            };
             change.targets[0].status = TargetStatus::Denied;
             record(host, &change);
             note_decision_logged(host, &change, &[], &[], &secrets);
@@ -154,7 +212,8 @@ pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, argume
             if let Err(e) = note_decision(host, &change, &seqs, &typed, &secrets) {
                 refuse_unrecorded(host, &mut change, &seqs, &e);
                 change.targets[0].status = TargetStatus::SaveFailed;
-                change.targets[0].message = "Nothing was saved: the decision could not be recorded.".into();
+                change.targets[0].message =
+                    "Nothing was saved: the decision could not be recorded.".into();
                 record(host, &change);
                 return Ok(summary(&change));
             }
@@ -166,7 +225,11 @@ pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, argume
     change.targets[0].message = "Saving…".into();
     record(host, &change);
     let ok = save_on(host, hub, project_id, &mut change, &secrets).await;
-    change.status = if ok { ChangeStatus::Done } else { ChangeStatus::Failed };
+    change.status = if ok {
+        ChangeStatus::Done
+    } else {
+        ChangeStatus::Failed
+    };
     record(host, &change);
     note_device(host, &change, 0, "change.save", &secrets);
     note_finished(host, &change, &secrets);
@@ -177,23 +240,54 @@ pub(super) async fn propose_save_inner(host: &Host<'_>, project_id: &str, argume
 /// that: the device is read again in the session that saves, and where a
 /// change waits on its timer, or what is running moved since the proposal,
 /// nothing is written.
-pub(super) async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, change: &mut Change, secrets: &redact::Secrets) -> bool {
+pub(super) async fn save_on(
+    host: &Host<'_>,
+    hub: &ChangeHub,
+    project_id: &str,
+    change: &mut Change,
+    secrets: &redact::Secrets,
+) -> bool {
     let lock = hub.device_lock(&change.targets[0].address).await;
     let _held = lock.lock().await;
     let target = change.targets[0].device.clone();
-    if let Err(e) = not_held(host.state, &target, &change.targets[0].address, Some(&change.id)) {
+    if let Err(e) = not_held(
+        host.state,
+        &target,
+        &change.targets[0].address,
+        Some(&change.id),
+    ) {
         change.targets[0].status = TargetStatus::SaveFailed;
         change.targets[0].message = format!("Nothing was saved: {e}");
         return false;
     }
     // Nothing is sent before the ledger holds that the save started.
     let started = json!({ "seq": 0, "device": change.targets[0].device, "address": change.targets[0].address });
-    if let Err(e) = note(host, change, "change.save_started", ledger::CORELENS, started, secrets) {
+    if let Err(e) = note(
+        host,
+        change,
+        "change.save_started",
+        ledger::CORELENS,
+        started,
+        secrets,
+    ) {
         change.targets[0].status = TargetStatus::SaveFailed;
-        change.targets[0].message = format!("Nothing was saved: {e}, and nothing is written to a device before it is recorded.");
+        change.targets[0].message = format!(
+            "Nothing was saved: {e}, and nothing is written to a device before it is recorded."
+        );
         return false;
     }
-    let mut s = match open_session(host, project_id, &target, For { change: &change.id, step: "save", secrets }).await {
+    let mut s = match open_session(
+        host,
+        project_id,
+        &target,
+        For {
+            change: &change.id,
+            step: "save",
+            secrets,
+        },
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => {
             change.targets[0].status = TargetStatus::SaveFailed;
@@ -224,7 +318,11 @@ pub(super) async fn save_on(host: &Host<'_>, hub: &ChangeHub, project_id: &str, 
         return false;
     }
     // The save the engineer approved, as the dialog showed it.
-    let command = change.targets[0].commands.first().cloned().unwrap_or_default();
+    let command = change.targets[0]
+        .commands
+        .first()
+        .cloned()
+        .unwrap_or_default();
     let r = platform::save(&mut cli, &command).await;
     let t = &mut change.targets[0];
     t.push = reads;

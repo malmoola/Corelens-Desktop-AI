@@ -22,7 +22,12 @@ pub(crate) struct Lab {
 pub(crate) async fn lab_as(kind: FakeKind) -> Lab {
     let dev = FakeDevice::start_as(kind).await;
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-    Lab { dev, state, hub: ChangeHub::default(), shown: Arc::new(Mutex::new(Vec::new())) }
+    Lab {
+        dev,
+        state,
+        hub: ChangeHub::default(),
+        shown: Arc::new(Mutex::new(Vec::new())),
+    }
 }
 
 pub(crate) async fn lab() -> Lab {
@@ -34,7 +39,18 @@ impl Lab {
         let emit = |_: &Activity| {};
         let shown = Arc::clone(&self.shown);
         let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Mcp { client: Some("test-client 1".into()) }, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &emit,
+            changes: Some(&self.hub),
+            emit_change: &emit_change,
+            source: Source::Mcp {
+                client: Some("test-client 1".into()),
+            },
+            app: None,
+        };
         execute(&host, tool, arguments).await
     }
 
@@ -55,7 +71,16 @@ impl Lab {
     pub(crate) fn plan_rollback_result(&self, id: &str, seq: u32) -> CmdResult<Change> {
         let emit = |_: &Activity| {};
         let emit_change = |_: &Change| {};
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &emit,
+            changes: Some(&self.hub),
+            emit_change: &emit_change,
+            source: Source::Operator,
+            app: None,
+        };
         plan_rollback_as_operator(&host, id, seq)
     }
 
@@ -65,21 +90,45 @@ impl Lab {
         store::list(&self.state.db.lock().unwrap(), None, 1000)
             .unwrap()
             .into_iter()
-            .filter(|c| c.kind == kind && c.status == ChangeStatus::Pending && c.parent.as_ref().is_some_and(|p| p.id == id && p.seq == seq))
+            .filter(|c| {
+                c.kind == kind
+                    && c.status == ChangeStatus::Pending
+                    && c.parent
+                        .as_ref()
+                        .is_some_and(|p| p.id == id && p.seq == seq)
+            })
             .collect()
     }
 
     /// Waits for the decision on proposal `id` and decides it with
     /// `decide`, as the engineer would in the window; the proposal as it
     /// ended.
-    pub(crate) async fn settle(&self, id: &str, decide: impl FnOnce(&Change) -> (Vec<u32>, Vec<String>)) -> Change {
+    pub(crate) async fn settle(
+        &self,
+        id: &str,
+        decide: impl FnOnce(&Change) -> (Vec<u32>, Vec<String>),
+    ) -> Change {
         let emit = |_: &Activity| {};
         let shown = Arc::clone(&self.shown);
         let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
-        let host = Host { state: &self.state, templates: Some(ntc()), ssh_port: self.dev.port, emit: &emit, changes: Some(&self.hub), emit_change: &emit_change, source: Source::Operator, app: None };
+        let host = Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.dev.port,
+            emit: &emit,
+            changes: Some(&self.hub),
+            emit_change: &emit_change,
+            source: Source::Operator,
+            app: None,
+        };
         let call = rollback::settle(&host, id);
         tokio::pin!(call);
-        let c = crate::test_wait::while_running(&mut call, "the proposal to wait for its decision", || self.hub.is_waiting(id).then(|| self.stored(id))).await;
+        let c = crate::test_wait::while_running(
+            &mut call,
+            "the proposal to wait for its decision",
+            || self.hub.is_waiting(id).then(|| self.stored(id)),
+        )
+        .await;
         let (approve, typed) = decide(&c);
         decide_as_operator(&self.state, &self.hub, id, approve, &typed, None).unwrap();
         call.await.unwrap()
@@ -91,13 +140,26 @@ impl Lab {
     where
         F: Future<Output = corelens_mcp::Outcome> + Unpin,
     {
-        crate::test_wait::while_running(call, "a proposal to be shown", || self.shown.lock().unwrap().iter().rev().find(|c| c.status == ChangeStatus::Pending && self.hub.is_waiting(&c.id)).cloned()).await
+        crate::test_wait::while_running(call, "a proposal to be shown", || {
+            self.shown
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|c| c.status == ChangeStatus::Pending && self.hub.is_waiting(&c.id))
+                .cloned()
+        })
+        .await
     }
 
     /// Runs `call` and, once it shows a proposal, does `act` with it, as
     /// the engineer would in the window; what the call gave back and what
     /// `act` did.
-    pub(crate) async fn when_shown<T>(&self, call: impl Future<Output = corelens_mcp::Outcome>, act: impl FnOnce(Change) -> T) -> (corelens_mcp::Outcome, T) {
+    pub(crate) async fn when_shown<T>(
+        &self,
+        call: impl Future<Output = corelens_mcp::Outcome>,
+        act: impl FnOnce(Change) -> T,
+    ) -> (corelens_mcp::Outcome, T) {
         tokio::pin!(call);
         let c = self.pending(&mut call).await;
         let done = act(c);
@@ -105,13 +167,21 @@ impl Lab {
     }
 
     /// Proposes, and decides the way the engineer would, in the window.
-    pub(crate) async fn propose_and(&self, arguments: Value, decide: impl FnOnce(&Change) -> (Vec<u32>, Vec<String>)) -> (corelens_mcp::Outcome, Change) {
-        let (outcome, decided) = self.when_shown(self.call("propose_config_change", arguments), |c| {
-            let (approve, typed) = decide(&c);
-            decide_as_operator(&self.state, &self.hub, &c.id, approve, &typed, None).unwrap();
-            c.id
-        }).await;
-        let stored = store::get(&self.state.db.lock().unwrap(), &decided).unwrap().unwrap();
+    pub(crate) async fn propose_and(
+        &self,
+        arguments: Value,
+        decide: impl FnOnce(&Change) -> (Vec<u32>, Vec<String>),
+    ) -> (corelens_mcp::Outcome, Change) {
+        let (outcome, decided) = self
+            .when_shown(self.call("propose_config_change", arguments), |c| {
+                let (approve, typed) = decide(&c);
+                decide_as_operator(&self.state, &self.hub, &c.id, approve, &typed, None).unwrap();
+                c.id
+            })
+            .await;
+        let stored = store::get(&self.state.db.lock().unwrap(), &decided)
+            .unwrap()
+            .unwrap();
         (outcome, stored)
     }
 

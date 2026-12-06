@@ -41,7 +41,9 @@ pub fn table(conn: &Connection) -> rusqlite::Result<()> {
 /// that was one setting for the whole computer is given to every workspace
 /// that exists, with its bookmark.
 pub fn schema_30(conn: &Connection) -> rusqlite::Result<()> {
-    let has_owner = conn.prepare("SELECT 1 FROM pragma_table_info('folder_access') WHERE name = 'workspace_id'")?.exists([])?;
+    let has_owner = conn
+        .prepare("SELECT 1 FROM pragma_table_info('folder_access') WHERE name = 'workspace_id'")?
+        .exists([])?;
     if !has_owner {
         conn.execute_batch(
             "ALTER TABLE folder_access RENAME TO folder_access_old;
@@ -57,7 +59,14 @@ pub fn schema_30(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     let key = crate::workspace_settings::LIBRARY_FOLDER;
-    let folder: Option<String> = conn.query_row("SELECT value FROM app_settings WHERE key = ?1", params![key], |r| r.get(0)).optional()?.filter(|v: &String| !v.trim().is_empty());
+    let folder: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .filter(|v: &String| !v.trim().is_empty());
     if let Some(folder) = folder {
         conn.execute("INSERT OR IGNORE INTO workspace_settings (workspace_id, key, value) SELECT id, ?1, ?2 FROM workspaces", params![key, folder])?;
         conn.execute(
@@ -70,7 +79,13 @@ pub fn schema_30(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn put(conn: &Connection, owner: &str, path: &str, bookmark: &[u8], now_ms: i64) -> rusqlite::Result<()> {
+fn put(
+    conn: &Connection,
+    owner: &str,
+    path: &str,
+    bookmark: &[u8],
+    now_ms: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO folder_access (workspace_id, path, bookmark, kept_ms) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(workspace_id, path) DO UPDATE SET bookmark = excluded.bookmark, kept_ms = excluded.kept_ms",
@@ -81,22 +96,33 @@ fn put(conn: &Connection, owner: &str, path: &str, bookmark: &[u8], now_ms: i64)
 
 /// Every kept folder with its owner.
 fn all(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Vec<u8>)>> {
-    conn.prepare("SELECT workspace_id, path, bookmark FROM folder_access ORDER BY workspace_id, path")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect()
+    conn.prepare(
+        "SELECT workspace_id, path, bookmark FROM folder_access ORDER BY workspace_id, path",
+    )?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    .collect()
 }
 
 /// Lets go of one folder an owner kept, or of all of them (a workspace
 /// that is deleted).
 pub fn forget(conn: &Connection, owner: &str, path: Option<&str>) -> rusqlite::Result<usize> {
     match path {
-        Some(p) => conn.execute("DELETE FROM folder_access WHERE workspace_id = ?1 AND path = ?2", params![owner, p]),
-        None => conn.execute("DELETE FROM folder_access WHERE workspace_id = ?1", params![owner]),
+        Some(p) => conn.execute(
+            "DELETE FROM folder_access WHERE workspace_id = ?1 AND path = ?2",
+            params![owner, p],
+        ),
+        None => conn.execute(
+            "DELETE FROM folder_access WHERE workspace_id = ?1",
+            params![owner],
+        ),
     }
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Keeps a folder picked just now, in the store's build. False, and nothing
@@ -168,11 +194,14 @@ mod tests {
     #[test]
     fn a_database_from_before_gains_the_table() {
         let conn = db();
-        conn.execute_batch("DROP TABLE folder_access; UPDATE schema_info SET version = 13;").unwrap();
+        conn.execute_batch("DROP TABLE folder_access; UPDATE schema_info SET version = 13;")
+            .unwrap();
         assert!(all(&conn).is_err());
         crate::db::migrate_for_tests(&conn);
         assert!(all(&conn).unwrap().is_empty());
-        let v: i64 = conn.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        let v: i64 = conn
+            .query_row("SELECT version FROM schema_info", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, crate::db::SCHEMA_VERSION);
     }
 
@@ -192,7 +221,18 @@ mod tests {
         put(&conn, APP, "/Users/someone/Backups", b"other", 3).unwrap();
         assert_eq!(
             all(&conn).unwrap(),
-            vec![(String::new(), "/Users/someone/Backups".to_string(), b"other".to_vec()), (String::new(), "/Volumes/Share/Projects".to_string(), b"second".to_vec())]
+            vec![
+                (
+                    String::new(),
+                    "/Users/someone/Backups".to_string(),
+                    b"other".to_vec()
+                ),
+                (
+                    String::new(),
+                    "/Volumes/Share/Projects".to_string(),
+                    b"second".to_vec()
+                )
+            ]
         );
     }
 
@@ -205,7 +245,10 @@ mod tests {
         put(&conn, APP, "/Volumes/Share/Projects", b"not a bookmark", 1).unwrap();
         let problems = reopen_all(&conn, true);
         assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("/Volumes/Share/Projects: "), "{problems:?}");
+        assert!(
+            problems[0].starts_with("/Volumes/Share/Projects: "),
+            "{problems:?}"
+        );
         assert_eq!(all(&conn).unwrap().len(), 1);
         assert!(keep(&conn, APP, "/tmp", true).is_err());
     }
@@ -221,9 +264,19 @@ mod tests {
         put(&conn, APP, "/Volumes/Docs", b"app", 4).unwrap();
         assert_eq!(all(&conn).unwrap().len(), 4);
         assert_eq!(forget(&conn, "ws-a", Some("/Volumes/Docs")).unwrap(), 1);
-        assert_eq!(all(&conn).unwrap().iter().filter(|r| r.1 == "/Volumes/Docs").count(), 2);
+        assert_eq!(
+            all(&conn)
+                .unwrap()
+                .iter()
+                .filter(|r| r.1 == "/Volumes/Docs")
+                .count(),
+            2
+        );
         assert_eq!(forget(&conn, "ws-b", None).unwrap(), 2);
-        assert_eq!(all(&conn).unwrap(), vec![(String::new(), "/Volumes/Docs".to_string(), b"app".to_vec())]);
+        assert_eq!(
+            all(&conn).unwrap(),
+            vec![(String::new(), "/Volumes/Docs".to_string(), b"app".to_vec())]
+        );
     }
 
     /// A database from before the owner column keeps every bookmark as the
@@ -242,17 +295,40 @@ mod tests {
         )
         .unwrap();
         crate::db::migrate_for_tests(&conn);
-        let v: i64 = conn.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        let v: i64 = conn
+            .query_row("SELECT version FROM schema_info", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, crate::db::SCHEMA_VERSION);
         let rows = all(&conn).unwrap();
         assert!(rows.contains(&(String::new(), "/Volumes/Backups".into(), vec![2])));
         assert!(rows.contains(&(String::new(), "/Volumes/Docs".into(), vec![1])));
         for ws in [w.id.as_str(), crate::workspaces::UNASSIGNED] {
-            assert!(rows.contains(&(ws.to_string(), "/Volumes/Docs".into(), vec![1])), "{ws}");
-            assert!(!rows.iter().any(|r| r.0 == ws && r.1 == "/Volumes/Backups"), "{ws}");
-            assert_eq!(crate::workspace_settings::value_of(&conn, ws, crate::workspace_settings::LIBRARY_FOLDER).unwrap().as_deref(), Some("/Volumes/Docs"));
+            assert!(
+                rows.contains(&(ws.to_string(), "/Volumes/Docs".into(), vec![1])),
+                "{ws}"
+            );
+            assert!(
+                !rows.iter().any(|r| r.0 == ws && r.1 == "/Volumes/Backups"),
+                "{ws}"
+            );
+            assert_eq!(
+                crate::workspace_settings::value_of(
+                    &conn,
+                    ws,
+                    crate::workspace_settings::LIBRARY_FOLDER
+                )
+                .unwrap()
+                .as_deref(),
+                Some("/Volumes/Docs")
+            );
         }
-        let left: i64 = conn.query_row("SELECT count(*) FROM app_settings WHERE key = 'aiLibraryFolder'", [], |r| r.get(0)).unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM app_settings WHERE key = 'aiLibraryFolder'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(left, 0);
     }
 }

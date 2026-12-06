@@ -92,7 +92,10 @@ pub struct VaultStatus {
 const KEYCHAIN_SETTING: &str = "vaultKeyInKeychain";
 
 fn kept_in_keychain(conn: &rusqlite::Connection) -> CmdResult<bool> {
-    Ok(db::all_settings(conn).map_err(db_err)?.get(KEYCHAIN_SETTING).is_some_and(|v| v == "1"))
+    Ok(db::all_settings(conn)
+        .map_err(db_err)?
+        .get(KEYCHAIN_SETTING)
+        .is_some_and(|v| v == "1"))
 }
 
 /// Keeps the unlocked vault's key in the system keychain, so the vault
@@ -100,7 +103,9 @@ fn kept_in_keychain(conn: &rusqlite::Connection) -> CmdResult<bool> {
 #[tauri::command(async)]
 pub fn remember_vault_key(state: State<'_, AppState>) -> CmdResult<()> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or("Unlock the vault first; the key is kept only once it is open.")?;
+    let key = guard
+        .as_ref()
+        .ok_or("Unlock the vault first; the key is kept only once it is open.")?;
     crate::keychain::remember(&crate::keychain::entry()?, key)?;
     let conn = state.db.lock().map_err(db_err)?;
     db::set_setting(&conn, KEYCHAIN_SETTING, Some("1")).map_err(db_err)
@@ -132,7 +137,11 @@ pub fn unlock_vault_from_keychain(state: State<'_, AppState>) -> CmdResult<Strin
             None => return Ok("off".into()),
         }
     };
-    let outcome = crate::keychain::recall_or_adopt(&crate::keychain::entry()?, &crate::keychain::previous_entries(), &header)?;
+    let outcome = crate::keychain::recall_or_adopt(
+        &crate::keychain::entry()?,
+        &crate::keychain::previous_entries(),
+        &header,
+    )?;
     Ok(match outcome {
         crate::keychain::Recalled::Opened(key) => {
             *state.vault_key.lock().map_err(db_err)? = Some(key);
@@ -316,7 +325,10 @@ pub struct SaveCredential {
 }
 
 #[tauri::command(async)]
-pub fn save_credential(state: State<'_, AppState>, credential: SaveCredential) -> CmdResult<String> {
+pub fn save_credential(
+    state: State<'_, AppState>,
+    credential: SaveCredential,
+) -> CmdResult<String> {
     // Asked here, so every login command names the project it acts in.
     save(&state, crate::commands::open_project(&state), credential)
 }
@@ -328,7 +340,9 @@ pub fn save_credential(state: State<'_, AppState>, credential: SaveCredential) -
 /// both and never in neither.
 fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> CmdResult<String> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
 
     let id = credential
         .id
@@ -341,7 +355,11 @@ fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> C
     let conn = state.db.lock().map_err(db_err)?;
     let was = db::may_use_credential(&conn, Some(&project), &id).ok();
     let owner = match credential.for_workspace {
-        Some(true) => db::LoginOwner::Workspace(db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NOT_A_CUSTOMER)?),
+        Some(true) => db::LoginOwner::Workspace(
+            db::login_workspace(&conn, &project)
+                .map_err(db_err)?
+                .ok_or(NOT_A_CUSTOMER)?,
+        ),
         Some(false) => db::LoginOwner::Project(project),
         None => was.clone().unwrap_or(db::LoginOwner::Project(project)),
     };
@@ -400,7 +418,9 @@ pub fn list_credentials(state: State<'_, AppState>) -> CmdResult<Vec<CredentialS
 
 /// [`list_credentials`].
 fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSummary>> {
-    let Some(project) = open else { return Ok(Vec::new()) };
+    let Some(project) = open else {
+        return Ok(Vec::new());
+    };
     let conn = state.db.lock().map_err(db_err)?;
     let rows = db::list_credentials(&conn, &project).map_err(db_err)?;
     let mut out = Vec::with_capacity(rows.len());
@@ -410,7 +430,15 @@ fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSumma
             .map_err(db_err)?
             .map(|c| c.extra.is_some())
             .unwrap_or(false);
-        out.push(CredentialSummary { id, label, kind, username, detail, has_second_secret, for_workspace });
+        out.push(CredentialSummary {
+            id,
+            label,
+            kind,
+            username,
+            detail,
+            has_second_secret,
+            for_workspace,
+        });
     }
     Ok(out)
 }
@@ -462,24 +490,41 @@ fn delete(state: &AppState, open: Option<String>, id: &str) -> CmdResult<()> {
 /// The ledger's signing key is not carried: it stays in this machine's
 /// keychain, so the record this machine signed is never signed anywhere else.
 #[tauri::command(async)]
-pub fn export_vault(state: State<'_, AppState>, ids: Option<Vec<String>>) -> CmdResult<serde_json::Value> {
-    export_package(&state, crate::commands::open_project(&state), ids.as_deref())
+pub fn export_vault(
+    state: State<'_, AppState>,
+    ids: Option<Vec<String>>,
+) -> CmdResult<serde_json::Value> {
+    export_package(
+        &state,
+        crate::commands::open_project(&state),
+        ids.as_deref(),
+    )
 }
 
 /// [`export_vault`].
-fn export_package(state: &AppState, open: Option<String>, ids: Option<&[String]>) -> CmdResult<serde_json::Value> {
+fn export_package(
+    state: &AppState,
+    open: Option<String>,
+    ids: Option<&[String]>,
+) -> CmdResult<serde_json::Value> {
     // Only with the vault open. It hands out ciphertext and the salt, which
     // is everything a passphrase would be guessed against — not something to
     // give to whoever reaches a locked app.
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let conn = state.db.lock().map_err(db_err)?;
     let (salt, verifier) = db::vault_header(&conn)
         .map_err(db_err)?
         .ok_or("There is no vault to export.")?;
 
     let project = open.ok_or(NO_PROJECT_OPEN)?;
-    let all: Vec<String> = db::list_credentials(&conn, &project).map_err(db_err)?.into_iter().map(|(id, ..)| id).collect();
+    let all: Vec<String> = db::list_credentials(&conn, &project)
+        .map_err(db_err)?
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
     let mut items = Vec::new();
     for id in chosen(&all, ids) {
         if let Some(c) = db::credential(&conn, &project, &id).map_err(db_err)? {
@@ -537,7 +582,13 @@ pub fn import_vault(
     // Into the open project: an imported login is that project's. Asked
     // here and needed only for the writing, so a check works with none.
     let project = crate::commands::open_project(&state);
-    import_into(&state, project, &vault, &passphrase, check_only == Some(true))
+    import_into(
+        &state,
+        project,
+        &vault,
+        &passphrase,
+        check_only == Some(true),
+    )
 }
 
 /// What an import brought: how many logins, and the id each was exported
@@ -550,9 +601,17 @@ pub struct ImportedVault {
     pub ids: std::collections::BTreeMap<String, String>,
 }
 
-fn import_into(state: &AppState, project: Option<String>, vault: &serde_json::Value, passphrase: &str, check_only: bool) -> CmdResult<ImportedVault> {
+fn import_into(
+    state: &AppState,
+    project: Option<String>,
+    vault: &serde_json::Value,
+    passphrase: &str,
+    check_only: bool,
+) -> CmdResult<ImportedVault> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let local = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let local = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
 
     let bytes = |v: &serde_json::Value| -> Option<Vec<u8>> {
         v.as_array()?
@@ -576,7 +635,9 @@ fn import_into(state: &AppState, project: Option<String>, vault: &serde_json::Va
     let mut resealed = Vec::with_capacity(items.len());
     let mut ids = std::collections::BTreeMap::new();
     for item in items {
-        let reseal = |nonce: &serde_json::Value, cipher: &serde_json::Value| -> CmdResult<Option<(Vec<u8>, Vec<u8>)>> {
+        let reseal = |nonce: &serde_json::Value,
+                      cipher: &serde_json::Value|
+         -> CmdResult<Option<(Vec<u8>, Vec<u8>)>> {
             let (Some(nonce), Some(ciphertext)) = (bytes(nonce), bytes(cipher)) else {
                 return Ok(None);
             };
@@ -611,7 +672,10 @@ fn import_into(state: &AppState, project: Option<String>, vault: &serde_json::Va
         resealed.push(stored);
     }
     if check_only {
-        return Ok(ImportedVault { count: resealed.len(), ids: Default::default() });
+        return Ok(ImportedVault {
+            count: resealed.len(),
+            ids: Default::default(),
+        });
     }
 
     let project = project.ok_or(NO_PROJECT_OPEN)?;
@@ -619,7 +683,10 @@ fn import_into(state: &AppState, project: Option<String>, vault: &serde_json::Va
     for stored in &resealed {
         db::save_credential(&conn, &project, stored, now_ms()).map_err(db_err)?;
     }
-    Ok(ImportedVault { count: resealed.len(), ids })
+    Ok(ImportedVault {
+        count: resealed.len(),
+        ids,
+    })
 }
 
 /// What a file of one workspace's logins says it is, so that no other
@@ -629,11 +696,13 @@ const WORKSPACE_LOGINS_VERSION: u64 = 1;
 
 /// Exporting or importing a workspace's logins in Unassigned.
 const NO_WORKSPACE: &str = "This project is in Unassigned, which is no customer's, so no logins are kept for a whole workspace here. Move the project into its customer's workspace first.";
-const NOTHING_TO_EXPORT: &str = "This workspace keeps no logins for all its projects, so there is nothing to export.";
+const NOTHING_TO_EXPORT: &str =
+    "This workspace keeps no logins for all its projects, so there is nothing to export.";
 const NOT_WORKSPACE_LOGINS: &str = "That file is not an export of a workspace's logins.";
 const NEWER_WORKSPACE_LOGINS: &str = "That file of a workspace's logins was written by a newer Corelens. Update Corelens and import it again.";
 const WRONG_EXPORT_PASSPHRASE: &str = "That passphrase does not open this file. It is the passphrase typed when the logins were exported, not this vault's.";
-const CHANGED_FILE: &str = "This file has been changed or damaged since it was exported, so nothing in it was imported.";
+const CHANGED_FILE: &str =
+    "This file has been changed or damaged since it was exported, so nothing in it was imported.";
 
 /// One login as a workspace's export carries it. The whole list is sealed
 /// as one text under the export passphrase, so nothing of it — not even a
@@ -696,10 +765,21 @@ struct WorkspaceVaultExport {
 /// Open while the app is read-only: it reads what is kept and reaches no
 /// device.
 #[tauri::command(async)]
-pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String, passphrase: String, token: String) -> CmdResult<usize> {
+pub fn export_workspace_vault(
+    state: State<'_, AppState>,
+    vault_passphrase: String,
+    passphrase: String,
+    token: String,
+) -> CmdResult<usize> {
     let vault_passphrase = zeroize::Zeroizing::new(vault_passphrase);
     let passphrase = zeroize::Zeroizing::new(passphrase);
-    export_workspace_to(&state, crate::commands::open_project(&state), &vault_passphrase, &passphrase, &token)
+    export_workspace_to(
+        &state,
+        crate::commands::open_project(&state),
+        &vault_passphrase,
+        &passphrase,
+        &token,
+    )
 }
 
 /// What exporting a workspace's logins says when the vault's passphrase
@@ -712,7 +792,9 @@ const WRONG_VAULT_PASSPHRASE: &str = "That is not this vault's passphrase. Expor
 fn vault_passphrase_holds(state: &AppState, vault_passphrase: &str) -> CmdResult<()> {
     let (salt, verifier) = {
         let conn = state.db.lock().map_err(db_err)?;
-        db::vault_header(&conn).map_err(db_err)?.ok_or_else(|| vault::VaultError::Locked.to_string())?
+        db::vault_header(&conn)
+            .map_err(db_err)?
+            .ok_or_else(|| vault::VaultError::Locked.to_string())?
     };
     // Derived with no lock held: it takes a moment.
     match vault::unlock(vault_passphrase, &VaultHeader { salt, verifier }) {
@@ -727,13 +809,20 @@ fn vault_passphrase_holds(state: &AppState, vault_passphrase: &str) -> CmdResult
 /// for the dialog first, so a cancelled one seals nothing, and the sealed
 /// text never passes through the page. The log says the logins were
 /// exported only once the file is written.
-fn export_workspace_to(state: &AppState, open: Option<String>, vault_passphrase: &str, passphrase: &str, token: &str) -> CmdResult<usize> {
+fn export_workspace_to(
+    state: &AppState,
+    open: Option<String>,
+    vault_passphrase: &str,
+    passphrase: &str,
+    token: &str,
+) -> CmdResult<usize> {
     // Sealed before the dialog's token is spent, so a mistyped vault
     // passphrase can be typed again without choosing the file again.
     // Sealed and not written is not exported, and nothing is logged.
     let out = export_workspace(state, open, vault_passphrase, passphrase)?;
     let path = state.export_targets.take(token)?;
-    std::fs::write(&path, out.contents.as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    std::fs::write(&path, out.contents.as_bytes())
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     let count = out.count;
     crate::applog::info("vault", &format!("exported {count} logins kept for a workspace to a file, sealed under an export passphrase"));
     Ok(count)
@@ -741,7 +830,12 @@ fn export_workspace_to(state: &AppState, open: Option<String>, vault_passphrase:
 
 /// [`export_workspace_vault`], sealed and not written: nothing is opened
 /// before [`vault_passphrase_holds`] has.
-fn export_workspace(state: &AppState, open: Option<String>, vault_passphrase: &str, passphrase: &str) -> CmdResult<WorkspaceVaultExport> {
+fn export_workspace(
+    state: &AppState,
+    open: Option<String>,
+    vault_passphrase: &str,
+    passphrase: &str,
+) -> CmdResult<WorkspaceVaultExport> {
     use base64::Engine as _;
     let project = open.ok_or(NO_PROJECT_OPEN)?;
     if passphrase.chars().count() < vault::MIN_PASSPHRASE {
@@ -751,9 +845,13 @@ fn export_workspace(state: &AppState, open: Option<String>, vault_passphrase: &s
     let carried = {
         // The vault before the database, wherever both are held.
         let guard = state.vault_key.lock().map_err(db_err)?;
-        let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+        let key = guard
+            .as_ref()
+            .ok_or_else(|| vault::VaultError::Locked.to_string())?;
         let conn = state.db.lock().map_err(db_err)?;
-        let workspace = db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NO_WORKSPACE)?;
+        let workspace = db::login_workspace(&conn, &project)
+            .map_err(db_err)?
+            .ok_or(NO_WORKSPACE)?;
         let mut logins = Vec::new();
         for c in db::workspace_credentials(&conn, &workspace).map_err(db_err)? {
             let key = &login_key(&conn, key, &c)?;
@@ -789,7 +887,10 @@ fn export_workspace(state: &AppState, open: Option<String>, vault_passphrase: &s
         "sealed": b64(&sealed.sealed.ciphertext),
     });
     // Not logged here: sealed is not yet exported. The write logs it.
-    Ok(WorkspaceVaultExport { contents: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?, count: carried.logins.len() })
+    Ok(WorkspaceVaultExport {
+        contents: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?,
+        count: carried.logins.len(),
+    })
 }
 
 /// The sealed parts of a workspace's logins file, or why it is not one.
@@ -810,8 +911,14 @@ fn workspace_logins_file(contents: &str) -> CmdResult<vault::PassphraseSealed> {
             .ok_or_else(|| CHANGED_FILE.to_string())
     };
     Ok(vault::PassphraseSealed {
-        header: VaultHeader { salt: part("salt")?, verifier: part("verifier")? },
-        sealed: SealedSecret { nonce: part("nonce")?, ciphertext: part("sealed")? },
+        header: VaultHeader {
+            salt: part("salt")?,
+            verifier: part("verifier")?,
+        },
+        sealed: SealedSecret {
+            nonce: part("nonce")?,
+            ciphertext: part("sealed")?,
+        },
     })
 }
 
@@ -830,13 +937,27 @@ fn workspace_logins_file(contents: &str) -> CmdResult<vault::PassphraseSealed> {
 ///
 /// Open while the app is read-only: it reaches no device.
 #[tauri::command(async)]
-pub fn import_workspace_vault(state: State<'_, AppState>, contents: String, passphrase: String) -> CmdResult<ImportedVault> {
+pub fn import_workspace_vault(
+    state: State<'_, AppState>,
+    contents: String,
+    passphrase: String,
+) -> CmdResult<ImportedVault> {
     let passphrase = zeroize::Zeroizing::new(passphrase);
-    import_workspace(&state, crate::commands::open_project(&state), &contents, &passphrase)
+    import_workspace(
+        &state,
+        crate::commands::open_project(&state),
+        &contents,
+        &passphrase,
+    )
 }
 
 /// [`import_workspace_vault`].
-fn import_workspace(state: &AppState, open: Option<String>, contents: &str, passphrase: &str) -> CmdResult<ImportedVault> {
+fn import_workspace(
+    state: &AppState,
+    open: Option<String>,
+    contents: &str,
+    passphrase: &str,
+) -> CmdResult<ImportedVault> {
     let project = open.ok_or(NO_PROJECT_OPEN)?;
     let file = workspace_logins_file(contents)?;
     // Opened with no lock held: deriving the key takes a moment.
@@ -855,9 +976,13 @@ fn import_workspace(state: &AppState, open: Option<String>, contents: &str, pass
 
     // The vault before the database, wherever both are held.
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let conn = state.db.lock().map_err(db_err)?;
-    let workspace = db::login_workspace(&conn, &project).map_err(db_err)?.ok_or(NO_WORKSPACE)?;
+    let workspace = db::login_workspace(&conn, &project)
+        .map_err(db_err)?
+        .ok_or(NO_WORKSPACE)?;
     let owner = db::LoginOwner::Workspace(workspace);
     let mut ids = std::collections::BTreeMap::new();
     let tx = conn.unchecked_transaction().map_err(db_err)?;
@@ -873,7 +998,9 @@ fn import_workspace(state: &AppState, open: Option<String>, contents: &str, pass
             }
             None => None,
         };
-        let id = if !login.id.trim().is_empty() && !db::credential_id_in_use(&tx, &login.id).map_err(db_err)? {
+        let id = if !login.id.trim().is_empty()
+            && !db::credential_id_in_use(&tx, &login.id).map_err(db_err)?
+        {
             login.id.clone()
         } else {
             uuid::Uuid::new_v4().to_string()
@@ -895,7 +1022,10 @@ fn import_workspace(state: &AppState, open: Option<String>, contents: &str, pass
     }
     tx.commit().map_err(db_err)?;
     let count = carried.logins.len();
-    crate::applog::info("vault", &format!("imported {count} logins into a workspace from an export"));
+    crate::applog::info(
+        "vault",
+        &format!("imported {count} logins into a workspace from an export"),
+    );
     Ok(ImportedVault { count, ids })
 }
 
@@ -906,7 +1036,9 @@ fn import_workspace(state: &AppState, open: Option<String>, contents: &str, pass
 /// that distinction.
 pub fn ssh_credentials(state: &AppState, id: &str) -> CmdResult<Credentials> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
     let key = &login_key_of(state, key, &stored)?;
 
@@ -929,7 +1061,9 @@ pub fn ssh_credentials(state: &AppState, id: &str) -> CmdResult<Credentials> {
 /// `ssh_credentials`.
 pub fn sftp_credentials(state: &AppState, id: &str) -> CmdResult<(String, Secret)> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
     let key = &login_key_of(state, key, &stored)?;
     if stored.kind != "sftp" {
@@ -945,7 +1079,9 @@ pub fn sftp_credentials(state: &AppState, id: &str) -> CmdResult<(String, Secret
 /// same reason as `ssh_credentials`.
 pub fn api_credentials(state: &AppState, id: &str) -> CmdResult<corelens_collect::api::ApiLogin> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
     let key = &login_key_of(state, key, &stored)?;
     let kind = match stored.kind.as_str() {
@@ -956,8 +1092,17 @@ pub fn api_credentials(state: &AppState, id: &str) -> CmdResult<corelens_collect
     // An API login's `detail` is its HTTPS port; blank is 443. A key has
     // no username.
     let port = stored.detail.trim().parse::<u16>().ok().filter(|p| *p != 0);
-    let username = if kind == corelens_collect::api::ApiKind::PanosKey { String::new() } else { stored.username };
-    Ok(corelens_collect::api::ApiLogin { username, secret: open_secret(key, &stored.secret)?, port, kind })
+    let username = if kind == corelens_collect::api::ApiKind::PanosKey {
+        String::new()
+    } else {
+        stored.username
+    };
+    Ok(corelens_collect::api::ApiLogin {
+        username,
+        secret: open_secret(key, &stored.secret)?,
+        port,
+        kind,
+    })
 }
 
 /// What a periodic SNMP check notes its login's use as. Such a check may
@@ -980,7 +1125,13 @@ pub const SNMP_UPTIME_CHECK: &str = "SNMP uptime check";
 /// view of the log lists it; used where no project of that workspace is
 /// open, it is noted in the workspace's log alone, and in the
 /// application's chain naming that workspace.
-pub fn note_use(state: &AppState, project: Option<&str>, credential_id: &str, purpose: &str, target: &str) {
+pub fn note_use(
+    state: &AppState,
+    project: Option<&str>,
+    credential_id: &str,
+    purpose: &str,
+    target: &str,
+) {
     let noted = state.db.lock().ok().and_then(|conn| {
         let open = match project {
             Some(p) => Some(p.to_string()),
@@ -988,18 +1139,46 @@ pub fn note_use(state: &AppState, project: Option<&str>, credential_id: &str, pu
         };
         // A login no project and no workspace holds has no log to be
         // written to.
-        let place = db::credential_use_place(&conn, open.as_deref(), credential_id).ok().flatten()?;
-        let opened = db::record_credential_use_at(&conn, &place, credential_id, purpose, target, db::now_ms()).unwrap_or(true);
+        let place = db::credential_use_place(&conn, open.as_deref(), credential_id)
+            .ok()
+            .flatten()?;
+        let opened = db::record_credential_use_at(
+            &conn,
+            &place,
+            credential_id,
+            purpose,
+            target,
+            db::now_ms(),
+        )
+        .unwrap_or(true);
         let label = db::credential_use_label(&conn, &place, credential_id).unwrap_or_default();
         Some((place, label, opened))
     });
-    let Some((place, label, opened)) = noted else { return };
+    let Some((place, label, opened)) = noted else {
+        return;
+    };
     let periodic = purpose == SNMP_UPTIME_CHECK;
     if !periodic || opened {
         if place.project.is_empty() {
-            crate::device_ledger::workspace_credential_used(state, &place.workspace, credential_id, &label, purpose, target, periodic);
+            crate::device_ledger::workspace_credential_used(
+                state,
+                &place.workspace,
+                credential_id,
+                &label,
+                purpose,
+                target,
+                periodic,
+            );
         } else {
-            crate::device_ledger::credential_used(state, Some(&place.project), credential_id, &label, purpose, target, periodic);
+            crate::device_ledger::credential_used(
+                state,
+                Some(&place.project),
+                credential_id,
+                &label,
+                purpose,
+                target,
+                periodic,
+            );
         }
     }
 }
@@ -1016,18 +1195,40 @@ fn use_log_workspace(conn: &rusqlite::Connection, project: &str) -> CmdResult<Op
 /// project's workspace: every use of its logins, from any of its projects
 /// or from none.
 #[tauri::command(async)]
-pub fn list_credential_use(state: State<'_, AppState>, credential_id: Option<String>, limit: Option<i64>, workspace: Option<bool>) -> CmdResult<Vec<db::CredentialUseRow>> {
-    use_rows(&state, crate::commands::open_project(&state), credential_id, limit, workspace)
+pub fn list_credential_use(
+    state: State<'_, AppState>,
+    credential_id: Option<String>,
+    limit: Option<i64>,
+    workspace: Option<bool>,
+) -> CmdResult<Vec<db::CredentialUseRow>> {
+    use_rows(
+        &state,
+        crate::commands::open_project(&state),
+        credential_id,
+        limit,
+        workspace,
+    )
 }
 
 /// The log as `list_credential_use` reads it, `open` being the project open.
-fn use_rows(state: &AppState, open: Option<String>, credential_id: Option<String>, limit: Option<i64>, workspace: Option<bool>) -> CmdResult<Vec<db::CredentialUseRow>> {
-    let Some(project) = open else { return Ok(Vec::new()) };
+fn use_rows(
+    state: &AppState,
+    open: Option<String>,
+    credential_id: Option<String>,
+    limit: Option<i64>,
+    workspace: Option<bool>,
+) -> CmdResult<Vec<db::CredentialUseRow>> {
+    let Some(project) = open else {
+        return Ok(Vec::new());
+    };
     let conn = state.db.lock().map_err(db_err)?;
     let limit = limit.unwrap_or(500).clamp(1, 5_000);
     if workspace == Some(true) {
-        let Some(w) = use_log_workspace(&conn, &project)? else { return Ok(Vec::new()) };
-        return db::list_workspace_credential_use(&conn, &w, credential_id.as_deref(), limit).map_err(db_err);
+        let Some(w) = use_log_workspace(&conn, &project)? else {
+            return Ok(Vec::new());
+        };
+        return db::list_workspace_credential_use(&conn, &w, credential_id.as_deref(), limit)
+            .map_err(db_err);
     }
     db::list_credential_use(&conn, &project, credential_id.as_deref(), limit).map_err(db_err)
 }
@@ -1035,18 +1236,35 @@ fn use_rows(state: &AppState, open: Option<String>, credential_id: Option<String
 /// Clears the open project's log, or with `workspace` its workspace's:
 /// every line of a use of that workspace's logins.
 #[tauri::command(async)]
-pub fn clear_credential_use(state: State<'_, AppState>, workspace: Option<bool>) -> CmdResult<usize> {
-    let Some(project) = crate::commands::open_project(&state) else { return Ok(0) };
+pub fn clear_credential_use(
+    state: State<'_, AppState>,
+    workspace: Option<bool>,
+) -> CmdResult<usize> {
+    let Some(project) = crate::commands::open_project(&state) else {
+        return Ok(0);
+    };
     let conn = state.db.lock().map_err(db_err)?;
     if workspace == Some(true) {
-        let Some(w) = use_log_workspace(&conn, &project)? else { return Ok(0) };
+        let Some(w) = use_log_workspace(&conn, &project)? else {
+            return Ok(0);
+        };
         return db::clear_workspace_credential_use(&conn, &w).map_err(db_err);
     }
     db::clear_credential_use(&conn, &project).map_err(db_err)
 }
 
 /// The columns of the credential use log's CSV, in order.
-pub const CREDENTIAL_USE_COLUMNS: [&str; 9] = ["credential_id", "label", "purpose", "target", "first_time", "last_time", "first_ms", "last_ms", "uses"];
+pub const CREDENTIAL_USE_COLUMNS: [&str; 9] = [
+    "credential_id",
+    "label",
+    "purpose",
+    "target",
+    "first_time",
+    "last_time",
+    "first_ms",
+    "last_ms",
+    "uses",
+];
 
 /// One row of the JSON export: the row, and its times as ISO 8601.
 #[derive(serde::Serialize)]
@@ -1064,7 +1282,10 @@ struct UseLine<'a> {
 fn credential_use_export(rows: &[db::CredentialUseRow], format: &str) -> Result<String, String> {
     match format {
         "csv" => {
-            let mut table: Vec<Vec<String>> = vec![CREDENTIAL_USE_COLUMNS.iter().map(|c| c.to_string()).collect()];
+            let mut table: Vec<Vec<String>> = vec![CREDENTIAL_USE_COLUMNS
+                .iter()
+                .map(|c| c.to_string())
+                .collect()];
             for r in rows.iter().rev() {
                 table.push(vec![
                     r.credential_id.clone(),
@@ -1084,11 +1305,17 @@ fn credential_use_export(rows: &[db::CredentialUseRow], format: &str) -> Result<
             let lines: Vec<UseLine> = rows
                 .iter()
                 .rev()
-                .map(|r| UseLine { first_time: crate::tabular::iso_utc(r.first_ms), last_time: crate::tabular::iso_utc(r.last_ms), row: r })
+                .map(|r| UseLine {
+                    first_time: crate::tabular::iso_utc(r.first_ms),
+                    last_time: crate::tabular::iso_utc(r.last_ms),
+                    row: r,
+                })
                 .collect();
             serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())
         }
-        other => Err(format!("The use log exports as csv or json, not {other:?}.")),
+        other => Err(format!(
+            "The use log exports as csv or json, not {other:?}."
+        )),
     }
 }
 
@@ -1096,16 +1323,32 @@ fn credential_use_export(rows: &[db::CredentialUseRow], format: &str) -> Result<
 /// or `json`, or with `workspace` its workspace's. Another project's
 /// lines, or another workspace's, are never in it.
 #[tauri::command(async)]
-pub fn export_credential_use(state: State<'_, AppState>, format: String, workspace: Option<bool>) -> CmdResult<String> {
-    export_use(&state, crate::commands::open_project(&state), &format, workspace)
+pub fn export_credential_use(
+    state: State<'_, AppState>,
+    format: String,
+    workspace: Option<bool>,
+) -> CmdResult<String> {
+    export_use(
+        &state,
+        crate::commands::open_project(&state),
+        &format,
+        workspace,
+    )
 }
 
 /// The export as `export_credential_use` makes it, `open` being the project open.
-fn export_use(state: &AppState, open: Option<String>, format: &str, workspace: Option<bool>) -> CmdResult<String> {
+fn export_use(
+    state: &AppState,
+    open: Option<String>,
+    format: &str,
+    workspace: Option<bool>,
+) -> CmdResult<String> {
     let project = open.ok_or("Open the project whose log you want first.")?;
     let conn = state.db.lock().map_err(db_err)?;
     let rows = if workspace == Some(true) {
-        let w = use_log_workspace(&conn, &project)?.ok_or("This project is in no customer's workspace, so there is no workspace log to export.")?;
+        let w = use_log_workspace(&conn, &project)?.ok_or(
+            "This project is in no customer's workspace, so there is no workspace log to export.",
+        )?;
         // Every line the workspace keeps: each of its projects keeps its
         // own most recent lines, and so does the workspace for uses in none.
         db::list_workspace_credential_use(&conn, &w, None, i64::MAX).map_err(db_err)?
@@ -1123,7 +1366,14 @@ fn export_use(state: &AppState, open: Option<String>, format: &str, workspace: O
 pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str>) -> Vec<String> {
     let kept: Vec<String> = match crate::commands::open_project(state) {
         Some(p) => match state.db.lock() {
-            Ok(conn) => db::list_credentials(&conn, &p).map(|rows| rows.into_iter().filter(|(_, _, kind, ..)| kind == "ssh").map(|(id, ..)| id).collect()).unwrap_or_default(),
+            Ok(conn) => db::list_credentials(&conn, &p)
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|(_, _, kind, ..)| kind == "ssh")
+                        .map(|(id, ..)| id)
+                        .collect()
+                })
+                .unwrap_or_default(),
             Err(_) => Vec::new(),
         },
         None => Vec::new(),
@@ -1180,7 +1430,9 @@ pub fn credential_kind(state: &AppState, id: &str) -> CmdResult<String> {
 /// reason.
 pub fn snmp_credentials(state: &AppState, id: &str) -> CmdResult<SnmpAuth> {
     let guard = state.vault_key.lock().map_err(db_err)?;
-    let key = guard.as_ref().ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
     let key = &login_key_of(state, key, &stored)?;
 
@@ -1223,34 +1475,57 @@ pub fn open_secret(key: &VaultKey, parts: &(Vec<u8>, Vec<u8>)) -> CmdResult<Stri
 
 /// A workspace's key, unwrapped with the vault's; `None` where it has none
 /// yet. Zeroed when dropped.
-fn workspace_key(conn: &rusqlite::Connection, vault_key: &VaultKey, workspace: &str) -> CmdResult<Option<VaultKey>> {
+fn workspace_key(
+    conn: &rusqlite::Connection,
+    vault_key: &VaultKey,
+    workspace: &str,
+) -> CmdResult<Option<VaultKey>> {
     match db::workspace_key_row(conn, workspace).map_err(db_err)? {
         None => Ok(None),
-        Some((nonce, ciphertext)) => vault::unwrap_key(vault_key, &SealedSecret { nonce, ciphertext }, workspace)
-            .map(Some)
-            .map_err(|e| e.to_string()),
+        Some((nonce, ciphertext)) => {
+            vault::unwrap_key(vault_key, &SealedSecret { nonce, ciphertext }, workspace)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        }
     }
 }
 
 /// A workspace's key, made and stored wrapped the first time it is needed.
 /// Called inside the transaction that seals with it, so a key that is made
 /// and a login sealed under it are written together or not at all.
-fn workspace_key_or_new(conn: &rusqlite::Connection, vault_key: &VaultKey, workspace: &str) -> CmdResult<VaultKey> {
+fn workspace_key_or_new(
+    conn: &rusqlite::Connection,
+    vault_key: &VaultKey,
+    workspace: &str,
+) -> CmdResult<VaultKey> {
     if let Some(key) = workspace_key(conn, vault_key, workspace)? {
         return Ok(key);
     }
     let key = vault::new_data_key().map_err(|e| e.to_string())?;
     let wrapped = vault::wrap_key(vault_key, &key, workspace).map_err(|e| e.to_string())?;
-    db::store_workspace_key(conn, workspace, &wrapped.nonce, &wrapped.ciphertext, now_ms()).map_err(db_err)?;
+    db::store_workspace_key(
+        conn,
+        workspace,
+        &wrapped.nonce,
+        &wrapped.ciphertext,
+        now_ms(),
+    )
+    .map_err(db_err)?;
     Ok(key)
 }
 
 /// The key a login of `owner` is sealed with from now on, and the
 /// workspace to record as having sealed it: a workspace's own key, made on
 /// first need; for a project, the vault's.
-fn sealing_key(conn: &rusqlite::Connection, vault_key: &VaultKey, owner: &db::LoginOwner) -> CmdResult<(VaultKey, Option<String>)> {
+fn sealing_key(
+    conn: &rusqlite::Connection,
+    vault_key: &VaultKey,
+    owner: &db::LoginOwner,
+) -> CmdResult<(VaultKey, Option<String>)> {
     match owner {
-        db::LoginOwner::Workspace(w) => Ok((workspace_key_or_new(conn, vault_key, w)?, Some(w.clone()))),
+        db::LoginOwner::Workspace(w) => {
+            Ok((workspace_key_or_new(conn, vault_key, w)?, Some(w.clone())))
+        }
         db::LoginOwner::Project(_) => Ok((vault_key.clone(), None)),
     }
 }
@@ -1259,16 +1534,26 @@ fn sealing_key(conn: &rusqlite::Connection, vault_key: &VaultKey, owner: &db::Lo
 /// workspace's, unwrapped with the vault's. A login said to be sealed by a
 /// workspace that has no key is damaged: nothing can open it. Zeroed when
 /// dropped.
-pub(crate) fn login_key(conn: &rusqlite::Connection, vault_key: &VaultKey, stored: &db::StoredCredential) -> CmdResult<VaultKey> {
+pub(crate) fn login_key(
+    conn: &rusqlite::Connection,
+    vault_key: &VaultKey,
+    stored: &db::StoredCredential,
+) -> CmdResult<VaultKey> {
     match stored.workspace_key.as_deref() {
         None => Ok(vault_key.clone()),
-        Some(w) => workspace_key(conn, vault_key, w)?.ok_or_else(|| vault::VaultError::Corrupt.to_string()),
+        Some(w) => {
+            workspace_key(conn, vault_key, w)?.ok_or_else(|| vault::VaultError::Corrupt.to_string())
+        }
     }
 }
 
 /// [`login_key`], for a caller holding the vault and not the database,
 /// which it takes after the vault as everywhere else.
-pub(crate) fn login_key_of(state: &AppState, vault_key: &VaultKey, stored: &db::StoredCredential) -> CmdResult<VaultKey> {
+pub(crate) fn login_key_of(
+    state: &AppState,
+    vault_key: &VaultKey,
+    stored: &db::StoredCredential,
+) -> CmdResult<VaultKey> {
     let conn = state.db.lock().map_err(db_err)?;
     login_key(&conn, vault_key, stored)
 }
@@ -1276,7 +1561,11 @@ pub(crate) fn login_key_of(state: &AppState, vault_key: &VaultKey, stored: &db::
 /// A login sealed under its workspace's key, sealed again under the
 /// vault's, for a package that opens with the vault's passphrase. One
 /// already under the vault's key is returned as it is.
-fn under_the_vault_key(conn: &rusqlite::Connection, vault_key: &VaultKey, mut c: db::StoredCredential) -> CmdResult<db::StoredCredential> {
+fn under_the_vault_key(
+    conn: &rusqlite::Connection,
+    vault_key: &VaultKey,
+    mut c: db::StoredCredential,
+) -> CmdResult<db::StoredCredential> {
     if c.workspace_key.is_none() {
         return Ok(c);
     }
@@ -1316,7 +1605,9 @@ struct Resealed {
 /// and never which or what.
 pub(crate) fn reseal_workspace_logins(state: &AppState) {
     // The vault before the database, wherever both are held.
-    let Ok(guard) = state.vault_key.lock() else { return };
+    let Ok(guard) = state.vault_key.lock() else {
+        return;
+    };
     let Some(key) = guard.as_ref() else { return };
     let Ok(conn) = state.db.lock() else { return };
     match reseal_with(&conn, key, &mut |_| Ok(())) {
@@ -1335,8 +1626,13 @@ pub(crate) fn reseal_workspace_logins(state: &AppState) {
 /// [`reseal_workspace_logins`], with `after_each` called after each login
 /// is written and before its workspace's transaction commits: where a test
 /// stops it part-way, as a crash would.
-fn reseal_with(conn: &rusqlite::Connection, vault_key: &VaultKey, after_each: &mut dyn FnMut(usize) -> CmdResult<()>) -> CmdResult<Resealed> {
-    let mut by_workspace: std::collections::BTreeMap<String, Vec<db::StoredCredential>> = Default::default();
+fn reseal_with(
+    conn: &rusqlite::Connection,
+    vault_key: &VaultKey,
+    after_each: &mut dyn FnMut(usize) -> CmdResult<()>,
+) -> CmdResult<Resealed> {
+    let mut by_workspace: std::collections::BTreeMap<String, Vec<db::StoredCredential>> =
+        Default::default();
     for (workspace, stored) in db::workspace_logins_under_the_vault_key(conn).map_err(db_err)? {
         by_workspace.entry(workspace).or_default().push(stored);
     }
@@ -1347,7 +1643,8 @@ fn reseal_with(conn: &rusqlite::Connection, vault_key: &VaultKey, after_each: &m
         let reseal = |parts: &(Vec<u8>, Vec<u8>)| -> CmdResult<(Vec<u8>, Vec<u8>)> {
             let plain = zeroize::Zeroizing::new(open_secret(vault_key, parts)?);
             let sealed = vault::seal(&ws_key, &plain).map_err(|e| e.to_string())?;
-            let back = zeroize::Zeroizing::new(vault::open(&ws_key, &sealed).map_err(|e| e.to_string())?);
+            let back =
+                zeroize::Zeroizing::new(vault::open(&ws_key, &sealed).map_err(|e| e.to_string())?);
             if *back != *plain {
                 return Err(vault::VaultError::Corrupt.to_string());
             }
@@ -1358,14 +1655,19 @@ fn reseal_with(conn: &rusqlite::Connection, vault_key: &VaultKey, after_each: &m
         for stored in &logins {
             // A login the vault's key does not open was never readable;
             // it is left as it is rather than stopping the others.
-            let (secret, extra) = match (reseal(&stored.secret), stored.extra.as_ref().map(&reseal).transpose()) {
+            let (secret, extra) = match (
+                reseal(&stored.secret),
+                stored.extra.as_ref().map(&reseal).transpose(),
+            ) {
                 (Ok(secret), Ok(extra)) => (secret, extra),
                 _ => {
                     left += 1;
                     continue;
                 }
             };
-            if db::reseal_under_workspace_key(&tx, &workspace, &stored.id, &secret, extra.as_ref()).map_err(db_err)? {
+            if db::reseal_under_workspace_key(&tx, &workspace, &stored.id, &secret, extra.as_ref())
+                .map_err(db_err)?
+            {
                 moved += 1;
                 after_each(done.logins + moved)?;
             }
@@ -1386,7 +1688,11 @@ fn reseal_with(conn: &rusqlite::Connection, vault_key: &VaultKey, after_each: &m
 pub fn chosen(all: &[String], wanted: Option<&[String]>) -> Vec<String> {
     match wanted {
         None => all.to_vec(),
-        Some(ids) => all.iter().filter(|id| ids.iter().any(|w| w == *id)).cloned().collect(),
+        Some(ids) => all
+            .iter()
+            .filter(|id| ids.iter().any(|w| w == *id))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -1445,15 +1751,35 @@ mod import_tests {
         *state.open_project.lock().unwrap() = Some("p2".into());
         super::note_use(&state, None, "cred-1", "Get device info", "192.0.2.7");
         let conn = state.db.lock().unwrap();
-        assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty(), "nothing of p1's is in p2's log");
+        assert!(
+            db::list_credential_use(&conn, "p2", None, 10)
+                .unwrap()
+                .is_empty(),
+            "nothing of p1's is in p2's log"
+        );
         let own = db::list_credential_use(&conn, "p1", None, 10).unwrap();
-        assert_eq!(own.len(), 1, "it is in the log of the project the login is of");
-        assert_eq!((own[0].target.as_str(), own[0].label.is_empty()), ("192.0.2.7", false));
+        assert_eq!(
+            own.len(),
+            1,
+            "it is in the log of the project the login is of"
+        );
+        assert_eq!(
+            (own[0].target.as_str(), own[0].label.is_empty()),
+            ("192.0.2.7", false)
+        );
         // A login no project holds is logged nowhere.
         drop(conn);
-        super::note_use(&state, None, "no-such-login", "Get device info", "192.0.2.8");
+        super::note_use(
+            &state,
+            None,
+            "no-such-login",
+            "Get device info",
+            "192.0.2.8",
+        );
         let conn = state.db.lock().unwrap();
-        assert!(db::list_credential_use(&conn, "p2", None, 10).unwrap().is_empty());
+        assert!(db::list_credential_use(&conn, "p2", None, 10)
+            .unwrap()
+            .is_empty());
     }
 
     /// The use log exports as CSV and JSON with the open project's rows
@@ -1474,9 +1800,33 @@ mod import_tests {
                 workspace_key: None,
             };
             db::save_credential(&conn, "p2", &other, 1).unwrap();
-            db::record_credential_use(&conn, "p1", "cred-1", "Backup, running config", "192.0.2.7", 1_761_260_400_000).unwrap();
-            db::record_credential_use(&conn, "p1", "cred-1", "=cmd|' /C calc'!A0", "-host\nsecond line", 1_761_264_000_000).unwrap();
-            db::record_credential_use(&conn, "p2", "cred-9", "Backup", "OTHER-CUSTOMER", 1_761_262_000_000).unwrap();
+            db::record_credential_use(
+                &conn,
+                "p1",
+                "cred-1",
+                "Backup, running config",
+                "192.0.2.7",
+                1_761_260_400_000,
+            )
+            .unwrap();
+            db::record_credential_use(
+                &conn,
+                "p1",
+                "cred-1",
+                "=cmd|' /C calc'!A0",
+                "-host\nsecond line",
+                1_761_264_000_000,
+            )
+            .unwrap();
+            db::record_credential_use(
+                &conn,
+                "p2",
+                "cred-9",
+                "Backup",
+                "OTHER-CUSTOMER",
+                1_761_262_000_000,
+            )
+            .unwrap();
         }
         let rows = {
             let conn = state.db.lock().unwrap();
@@ -1488,10 +1838,16 @@ mod import_tests {
         let csv = super::credential_use_export(&rows, "csv").unwrap();
         let json = super::credential_use_export(&rows, "json").unwrap();
         for text in [&csv, &json] {
-            assert!(!text.contains("OTHER-CUSTOMER"), "another project's row: {text}");
+            assert!(
+                !text.contains("OTHER-CUSTOMER"),
+                "another project's row: {text}"
+            );
             assert!(!text.contains("not-a-real-password"), "a secret: {text}");
         }
-        assert!(csv.contains(",'=cmd|' /C calc'!A0,\"'-host\nsecond line\","), "{csv}");
+        assert!(
+            csv.contains(",'=cmd|' /C calc'!A0,\"'-host\nsecond line\","),
+            "{csv}"
+        );
 
         let table = crate::tabular::parse_csv(&csv);
         assert_eq!(table[0], super::CREDENTIAL_USE_COLUMNS);
@@ -1508,7 +1864,10 @@ mod import_tests {
             })
             .collect();
         assert_eq!(back, oldest_first);
-        assert_eq!((table[1][4].as_str(), table[1][5].as_str()), ("2025-10-23T23:00:00Z", "2025-10-23T23:00:00Z"));
+        assert_eq!(
+            (table[1][4].as_str(), table[1][5].as_str()),
+            ("2025-10-23T23:00:00Z", "2025-10-23T23:00:00Z")
+        );
 
         let parsed: Vec<db::CredentialUseRow> = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, oldest_first);
@@ -1530,7 +1889,9 @@ mod import_tests {
         })
     }
     fn count(state: &crate::commands::AppState, project: &str) -> usize {
-        db::list_credentials(&state.db.lock().unwrap(), project).unwrap().len()
+        db::list_credentials(&state.db.lock().unwrap(), project)
+            .unwrap()
+            .len()
     }
 
     /// The start screen imports a package's logins before the project they
@@ -1543,18 +1904,41 @@ mod import_tests {
 
         let wrong = import_into(&state, None, &pkg, "not the exporting passphrase", true);
         assert!(wrong.is_err(), "a wrong passphrase is refused by the check");
-        assert_eq!(import_into(&state, None, &pkg, "fixture vault passphrase", true).map(|x| x.count), Ok(1));
-        assert_eq!(count(&state, "p1") + count(&state, "fresh"), 1, "a check writes nothing");
-        assert_eq!(import_into(&state, None, &pkg, "fixture vault passphrase", false), Err(NO_PROJECT_OPEN.to_string()));
+        assert_eq!(
+            import_into(&state, None, &pkg, "fixture vault passphrase", true).map(|x| x.count),
+            Ok(1)
+        );
+        assert_eq!(
+            count(&state, "p1") + count(&state, "fresh"),
+            1,
+            "a check writes nothing"
+        );
+        assert_eq!(
+            import_into(&state, None, &pkg, "fixture vault passphrase", false),
+            Err(NO_PROJECT_OPEN.to_string())
+        );
 
-        let got = import_into(&state, Some("fresh".into()), &pkg, "fixture vault passphrase", false).unwrap();
+        let got = import_into(
+            &state,
+            Some("fresh".into()),
+            &pkg,
+            "fixture vault passphrase",
+            false,
+        )
+        .unwrap();
         assert_eq!(got.count, 1);
-        assert_eq!(count(&state, "fresh"), 1, "the login is the newly opened project's");
+        assert_eq!(
+            count(&state, "fresh"),
+            1,
+            "the login is the newly opened project's"
+        );
         // Under a fresh id, and the answer says which: the project's
         // references to `cred-1` are pointed at it.
         let now = got.ids.get("cred-1").expect("the exported id is mapped");
         assert_ne!(now, "cred-1");
-        assert!(db::credential(&state.db.lock().unwrap(), "fresh", now).unwrap().is_some());
+        assert!(db::credential(&state.db.lock().unwrap(), "fresh", now)
+            .unwrap()
+            .is_some());
         assert_eq!(count(&state, "p1"), 1, "and no other project's");
     }
 }
@@ -1581,12 +1965,21 @@ mod lock_order_tests {
             ("diagnose/mod.rs", include_str!("diagnose/mod.rs")),
             ("mcp/mod.rs", include_str!("mcp/mod.rs")),
             ("mcp/changes/mod.rs", include_str!("mcp/changes/mod.rs")),
-            ("mcp/changes/decide.rs", include_str!("mcp/changes/decide.rs")),
+            (
+                "mcp/changes/decide.rs",
+                include_str!("mcp/changes/decide.rs"),
+            ),
             ("mcp/changes/model.rs", include_str!("mcp/changes/model.rs")),
-            ("mcp/changes/propose.rs", include_str!("mcp/changes/propose.rs")),
+            (
+                "mcp/changes/propose.rs",
+                include_str!("mcp/changes/propose.rs"),
+            ),
             ("mcp/changes/run.rs", include_str!("mcp/changes/run.rs")),
             ("mcp/changes/save.rs", include_str!("mcp/changes/save.rs")),
-            ("mcp/changes/rollback.rs", include_str!("mcp/changes/rollback.rs")),
+            (
+                "mcp/changes/rollback.rs",
+                include_str!("mcp/changes/rollback.rs"),
+            ),
             ("mcp/ledger_sign.rs", include_str!("mcp/ledger_sign.rs")),
         ];
         let mut wrong = Vec::new();
@@ -1599,13 +1992,22 @@ mod lock_order_tests {
                 let code = line.split("//").next().unwrap_or("");
                 if code.contains("vault_key.lock()") && !code.contains("fn the_vault_is_locked") {
                     if !held.is_empty() {
-                        wrong.push(format!("{file}:{}: the vault is locked while `{}` holds the database", number + 1, held[0].0));
+                        wrong.push(format!(
+                            "{file}:{}: the vault is locked while `{}` holds the database",
+                            number + 1,
+                            held[0].0
+                        ));
                     }
                     both += 1;
                 }
                 if let Some(rest) = code.trim_start().strip_prefix("let ") {
                     if code.contains(".db.lock()") && code.trim_end().ends_with(';') {
-                        let name = rest.trim_start_matches("mut ").split([' ', ':', '=']).next().unwrap_or("").to_string();
+                        let name = rest
+                            .trim_start_matches("mut ")
+                            .split([' ', ':', '='])
+                            .next()
+                            .unwrap_or("")
+                            .to_string();
                         held.push((name, depth));
                     }
                 }
@@ -1614,7 +2016,10 @@ mod lock_order_tests {
                 held.retain(|(_, at)| *at <= depth);
             }
         }
-        assert!(both > 5, "the sources were read: {both} places lock the vault");
+        assert!(
+            both > 5,
+            "the sources were read: {both} places lock the vault"
+        );
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
@@ -1629,7 +2034,10 @@ mod lock_order_tests {
                 if line.contains("vault_key.lock()") && !held.is_empty() {
                     found = true;
                 }
-                if line.trim_start().starts_with("let ") && line.contains(".db.lock()") && line.trim_end().ends_with(';') {
+                if line.trim_start().starts_with("let ")
+                    && line.contains(".db.lock()")
+                    && line.trim_end().ends_with(';')
+                {
                     held.push(depth);
                 }
                 depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
@@ -1650,11 +2058,24 @@ mod chosen_tests {
     /// other; one it names that the vault no longer holds is simply absent.
     #[test]
     fn a_package_carries_the_credentials_its_project_refers_to_only() {
-        let all: Vec<String> = ["cred-a", "cred-b", "cred-c"].iter().map(|s| s.to_string()).collect();
-        let wanted: Vec<String> = ["cred-c", "cred-a", "cred-gone"].iter().map(|s| s.to_string()).collect();
+        let all: Vec<String> = ["cred-a", "cred-b", "cred-c"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let wanted: Vec<String> = ["cred-c", "cred-a", "cred-gone"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert_eq!(chosen(&all, Some(&wanted)), ["cred-a", "cred-c"]);
-        assert!(chosen(&all, Some(&[])).is_empty(), "a project with no logins exports none");
-        assert_eq!(chosen(&all, None), all, "only a caller that asked for everything gets everything");
+        assert!(
+            chosen(&all, Some(&[])).is_empty(),
+            "a project with no logins exports none"
+        );
+        assert_eq!(
+            chosen(&all, None),
+            all,
+            "only a caller that asked for everything gets everything"
+        );
     }
 }
 
@@ -1666,9 +2087,18 @@ mod tests {
     #[test]
     fn every_login_the_project_keeps_follows_the_ones_sent() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::login_order(&s(&["b", "c"]), &s(&["a", "b", "c", "d", "e"]), Some("a")), s(&["b", "c", "d", "e"]));
-        assert_eq!(super::login_order(&s(&[]), &s(&["a", "d"]), None), s(&["a", "d"]));
-        assert_eq!(super::login_order(&s(&["x", "x", " "]), &s(&[]), Some("y")), s(&["x"]));
+        assert_eq!(
+            super::login_order(&s(&["b", "c"]), &s(&["a", "b", "c", "d", "e"]), Some("a")),
+            s(&["b", "c", "d", "e"])
+        );
+        assert_eq!(
+            super::login_order(&s(&[]), &s(&["a", "d"]), None),
+            s(&["a", "d"])
+        );
+        assert_eq!(
+            super::login_order(&s(&["x", "x", " "]), &s(&[]), Some("y")),
+            s(&["x"])
+        );
     }
 
     /// The commands of this file, each as (name, return type).
@@ -1680,8 +2110,18 @@ mod tests {
             .skip(1)
             .map(|block| {
                 let signature: String = block.chars().take(600).collect();
-                let name = signature.split("pub fn ").nth(1).and_then(|s| s.split('(').next()).unwrap_or("?").to_string();
-                let returns = signature.split("->").nth(1).and_then(|s| s.split('{').next()).unwrap_or("").to_string();
+                let name = signature
+                    .split("pub fn ")
+                    .nth(1)
+                    .and_then(|s| s.split('(').next())
+                    .unwrap_or("?")
+                    .to_string();
+                let returns = signature
+                    .split("->")
+                    .nth(1)
+                    .and_then(|s| s.split('{').next())
+                    .unwrap_or("")
+                    .to_string();
                 (name, returns)
             })
             .collect()
@@ -1699,12 +2139,27 @@ mod tests {
         let commands = commands();
         // The check once split on an attribute spelling no command used, saw
         // no commands, and passed whatever they returned.
-        assert!(commands.len() >= 12, "the commands were not found: {commands:?}");
-        assert!(commands.iter().any(|(n, _)| n == "list_credentials") && commands.iter().any(|(n, _)| n == "save_credential"));
+        assert!(
+            commands.len() >= 12,
+            "the commands were not found: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|(n, _)| n == "list_credentials")
+                && commands.iter().any(|(n, _)| n == "save_credential")
+        );
 
         let mut offenders = Vec::new();
         for (name, returns) in &commands {
-            for forbidden in ["Credentials", "SnmpAuth", "VaultKey", "SealedSecret", "StoredCredential", "Revealed", "Secret", "ApiLogin"] {
+            for forbidden in [
+                "Credentials",
+                "SnmpAuth",
+                "VaultKey",
+                "SealedSecret",
+                "StoredCredential",
+                "Revealed",
+                "Secret",
+                "ApiLogin",
+            ] {
                 if returns.contains(forbidden) {
                     offenders.push(format!("{name} returns {forbidden}"));
                 }
@@ -1715,7 +2170,10 @@ mod tests {
                 }
             }
         }
-        assert!(offenders.is_empty(), "a command returns something secret: {offenders:?}");
+        assert!(
+            offenders.is_empty(),
+            "a command returns something secret: {offenders:?}"
+        );
     }
 
     /// What the interface is told about a login has no field a secret could
@@ -1724,10 +2182,15 @@ mod tests {
     fn what_a_listing_carries_has_no_secret_in_it() {
         let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
-        let at = code.find("pub struct CredentialSummary").expect("the listing's shape");
+        let at = code
+            .find("pub struct CredentialSummary")
+            .expect("the listing's shape");
         let shape = &code[at..at + code[at..].find("\n}").unwrap()];
         for field in ["secret:", "password", "community", "cipher", "nonce"] {
-            assert!(!shape.contains(&format!("pub {field}")), "CredentialSummary has a field `{field}`");
+            assert!(
+                !shape.contains(&format!("pub {field}")),
+                "CredentialSummary has a field `{field}`"
+            );
         }
     }
 
@@ -1738,62 +2201,163 @@ mod tests {
     fn every_login_command_is_scoped_to_the_open_project() {
         let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
-        for name in ["save_credential", "list_credentials", "delete_credential", "export_vault", "import_vault", "export_workspace_vault", "import_workspace_vault", "list_credential_use", "clear_credential_use", "export_credential_use"] {
-            let at = code.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("{name} is missing"));
+        for name in [
+            "save_credential",
+            "list_credentials",
+            "delete_credential",
+            "export_vault",
+            "import_vault",
+            "export_workspace_vault",
+            "import_workspace_vault",
+            "list_credential_use",
+            "clear_credential_use",
+            "export_credential_use",
+        ] {
+            let at = code
+                .find(&format!("pub fn {name}("))
+                .unwrap_or_else(|| panic!("{name} is missing"));
             let body = &code[at..at + code[at..].find("\n}\n").unwrap()];
-            assert!(body.contains("open_project("), "{name} does not ask which project is open");
+            assert!(
+                body.contains("open_project("),
+                "{name} does not ask which project is open"
+            );
         }
-        assert!(!code.contains("fn assign_credential"), "a login is not handed from one project to another");
+        assert!(
+            !code.contains("fn assign_credential"),
+            "a login is not handed from one project to another"
+        );
 
         // And what they do: a login kept for every project of workspace A
         // is refused while a project of B is open, and refused to a
         // project of A once that project has moved to B.
         let (state, a, b) = two_customers();
         let open = |p: &str| *state.open_project.lock().unwrap() = Some(p.to_string());
-        let shared = super::save(&state, Some("pa1".into()), login(None, "api", WORKSPACE_SECRET, Some(true))).unwrap();
-        assert!(super::list(&state, Some("pa1".into())).unwrap().iter().any(|l| l.id == shared && l.for_workspace));
+        let shared = super::save(
+            &state,
+            Some("pa1".into()),
+            login(None, "api", WORKSPACE_SECRET, Some(true)),
+        )
+        .unwrap();
+        assert!(super::list(&state, Some("pa1".into()))
+            .unwrap()
+            .iter()
+            .any(|l| l.id == shared && l.for_workspace));
         open("pa2");
-        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, WORKSPACE_SECRET, "every project of A uses it");
+        assert_eq!(
+            super::api_credentials(&state, &shared).unwrap().secret,
+            WORKSPACE_SECRET,
+            "every project of A uses it"
+        );
         assert!(super::credential_exists(&state, &shared));
 
         for other in ["pb1", "pu"] {
             open(other);
-            assert!(super::api_credentials(&state, &shared).is_err(), "{other} is not A's");
+            assert!(
+                super::api_credentials(&state, &shared).is_err(),
+                "{other} is not A's"
+            );
             assert!(!super::credential_exists(&state, &shared));
             assert!(super::credential_kind(&state, &shared).is_err());
             assert!(super::ssh_login_chain(&state, &shared).is_err());
             assert!(super::list(&state, Some(other.into())).unwrap().is_empty());
-            assert!(super::delete(&state, Some(other.into()), &shared).is_err(), "{other} cannot delete A's");
+            assert!(
+                super::delete(&state, Some(other.into()), &shared).is_err(),
+                "{other} cannot delete A's"
+            );
         }
         // A save from B naming A's id is B's own login, and A's is untouched.
         open("pb1");
-        super::save(&state, Some("pb1".into()), login(Some(&shared), "api", "fixture-other-customer-secret", None)).unwrap();
-        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, "fixture-other-customer-secret");
+        super::save(
+            &state,
+            Some("pb1".into()),
+            login(Some(&shared), "api", "fixture-other-customer-secret", None),
+        )
+        .unwrap();
+        assert_eq!(
+            super::api_credentials(&state, &shared).unwrap().secret,
+            "fixture-other-customer-secret"
+        );
         open("pa2");
-        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, WORKSPACE_SECRET);
+        assert_eq!(
+            super::api_credentials(&state, &shared).unwrap().secret,
+            WORKSPACE_SECRET
+        );
         // Unassigned is no customer's: nothing can be kept for all of it.
-        assert_eq!(super::save(&state, Some("pu".into()), login(None, "ssh", "fixture-unassigned-secret", Some(true))), Err(super::NOT_A_CUSTOMER.to_string()));
+        assert_eq!(
+            super::save(
+                &state,
+                Some("pu".into()),
+                login(None, "ssh", "fixture-unassigned-secret", Some(true))
+            ),
+            Err(super::NOT_A_CUSTOMER.to_string())
+        );
 
         // pa1 moves from A to B, with the window still on it.
         open("pa1");
         assert!(super::api_credentials(&state, &shared).is_ok());
         crate::workspaces::move_project(&state.db.lock().unwrap(), "pa1", &b).unwrap();
-        assert!(super::api_credentials(&state, &shared).is_err(), "refused once its project is in B");
-        assert!(super::list(&state, Some("pa1".into())).unwrap().iter().all(|l| l.id != shared));
+        assert!(
+            super::api_credentials(&state, &shared).is_err(),
+            "refused once its project is in B"
+        );
+        assert!(super::list(&state, Some("pa1".into()))
+            .unwrap()
+            .iter()
+            .all(|l| l.id != shared));
         crate::workspaces::move_project(&state.db.lock().unwrap(), "pa1", &a).unwrap();
 
         // A changed login stays whose it was; saved for the project, it
         // moves down to the project, and back up when saved for the
         // workspace.
-        super::save(&state, Some("pa1".into()), login(Some(&shared), "api", "fixture-workspace-secret-2", None)).unwrap();
+        super::save(
+            &state,
+            Some("pa1".into()),
+            login(Some(&shared), "api", "fixture-workspace-secret-2", None),
+        )
+        .unwrap();
         open("pa2");
-        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, "fixture-workspace-secret-2");
-        super::save(&state, Some("pa2".into()), login(Some(&shared), "api", "fixture-workspace-secret-3", Some(false))).unwrap();
+        assert_eq!(
+            super::api_credentials(&state, &shared).unwrap().secret,
+            "fixture-workspace-secret-2"
+        );
+        super::save(
+            &state,
+            Some("pa2".into()),
+            login(
+                Some(&shared),
+                "api",
+                "fixture-workspace-secret-3",
+                Some(false),
+            ),
+        )
+        .unwrap();
         open("pa1");
-        assert!(super::api_credentials(&state, &shared).is_err(), "now pa2's alone");
-        super::save(&state, Some("pa2".into()), login(Some(&shared), "api", "fixture-workspace-secret-4", Some(true))).unwrap();
-        assert_eq!(super::api_credentials(&state, &shared).unwrap().secret, "fixture-workspace-secret-4");
-        assert_eq!(crate::db::list_credentials(&state.db.lock().unwrap(), "pa2").unwrap().len(), 1, "never in both");
+        assert!(
+            super::api_credentials(&state, &shared).is_err(),
+            "now pa2's alone"
+        );
+        super::save(
+            &state,
+            Some("pa2".into()),
+            login(
+                Some(&shared),
+                "api",
+                "fixture-workspace-secret-4",
+                Some(true),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            super::api_credentials(&state, &shared).unwrap().secret,
+            "fixture-workspace-secret-4"
+        );
+        assert_eq!(
+            crate::db::list_credentials(&state.db.lock().unwrap(), "pa2")
+                .unwrap()
+                .len(),
+            1,
+            "never in both"
+        );
 
         // Deleting it from any project of A deletes it for all of them.
         super::delete(&state, Some("pa1".into()), &shared).unwrap();
@@ -1803,7 +2367,12 @@ mod tests {
 
     const WORKSPACE_SECRET: &str = "fixture-workspace-secret-1";
 
-    fn login(id: Option<&str>, kind: &str, secret: &str, for_workspace: Option<bool>) -> super::SaveCredential {
+    fn login(
+        id: Option<&str>,
+        kind: &str,
+        secret: &str,
+        for_workspace: Option<bool>,
+    ) -> super::SaveCredential {
         super::SaveCredential {
             id: id.map(str::to_string),
             label: "Example login".into(),
@@ -1826,7 +2395,12 @@ mod tests {
         crate::db::create_vault(&conn, &header.salt, &header.verifier, 1).unwrap();
         let a = crate::workspaces::create(&conn, "Customer A").unwrap().id;
         let b = crate::workspaces::create(&conn, "Customer B").unwrap().id;
-        for (p, w) in [("pa1", Some(&a)), ("pa2", Some(&a)), ("pb1", Some(&b)), ("pu", None)] {
+        for (p, w) in [
+            ("pa1", Some(&a)),
+            ("pa2", Some(&a)),
+            ("pb1", Some(&b)),
+            ("pu", None),
+        ] {
             let pkg: crate::db::ProjectPackage = serde_json::from_value(serde_json::json!({
                 "meta": { "id": p, "name": p, "customer": "", "created_at": 1, "updated_at": 1 },
                 "document_version": 1,
@@ -1860,7 +2434,14 @@ mod tests {
         // ssh_credentials and snmp_credentials exist and hand back plaintext;
         // the point is that they are plain Rust functions.
         let source = include_str!("vault_commands.rs");
-        for name in ["fn ssh_credentials", "fn snmp_credentials", "fn sftp_credentials", "fn api_credentials", "fn own_login", "fn open_secret"] {
+        for name in [
+            "fn ssh_credentials",
+            "fn snmp_credentials",
+            "fn sftp_credentials",
+            "fn api_credentials",
+            "fn own_login",
+            "fn open_secret",
+        ] {
             let at = source.find(name).expect("function missing");
             let before = &source[at.saturating_sub(200)..at];
             assert!(
@@ -1876,7 +2457,13 @@ mod tests {
     /// The passphrase [`two_customers`]'s vault was made with.
     const VAULT_PASSPHRASE: &str = "fixture vault passphrase";
 
-    fn named(label: &str, kind: &str, secret: &str, second: Option<&str>, for_workspace: Option<bool>) -> super::SaveCredential {
+    fn named(
+        label: &str,
+        kind: &str,
+        secret: &str,
+        second: Option<&str>,
+        for_workspace: Option<bool>,
+    ) -> super::SaveCredential {
         super::SaveCredential {
             id: None,
             label: label.into(),
@@ -1894,11 +2481,60 @@ mod tests {
     /// state, with pa1 open, and A's two ids.
     fn four_owners() -> (crate::commands::AppState, Vec<String>) {
         let (state, _a, _b) = two_customers();
-        let a1 = super::save(&state, Some("pa1".into()), named("CANARY-HOST-7 core", "ssh", "fixture-a-shared-pass", Some("fixture-a-shared-enable"), Some(true))).unwrap();
-        let a2 = super::save(&state, Some("pa2".into()), named("A snmp", "snmp", "fixture-a-shared-community", None, Some(true))).unwrap();
-        super::save(&state, Some("pa1".into()), named("A project own", "ssh", "fixture-pa1-own-pass", None, Some(false))).unwrap();
-        super::save(&state, Some("pb1".into()), named("B shared", "ssh", "fixture-b-shared-pass", None, Some(true))).unwrap();
-        super::save(&state, Some("pb1".into()), named("B project own", "ssh", "fixture-pb1-own-pass", None, Some(false))).unwrap();
+        let a1 = super::save(
+            &state,
+            Some("pa1".into()),
+            named(
+                "CANARY-HOST-7 core",
+                "ssh",
+                "fixture-a-shared-pass",
+                Some("fixture-a-shared-enable"),
+                Some(true),
+            ),
+        )
+        .unwrap();
+        let a2 = super::save(
+            &state,
+            Some("pa2".into()),
+            named(
+                "A snmp",
+                "snmp",
+                "fixture-a-shared-community",
+                None,
+                Some(true),
+            ),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pa1".into()),
+            named(
+                "A project own",
+                "ssh",
+                "fixture-pa1-own-pass",
+                None,
+                Some(false),
+            ),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pb1".into()),
+            named("B shared", "ssh", "fixture-b-shared-pass", None, Some(true)),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pb1".into()),
+            named(
+                "B project own",
+                "ssh",
+                "fixture-pb1-own-pass",
+                None,
+                Some(false),
+            ),
+        )
+        .unwrap();
         *state.open_project.lock().unwrap() = Some("pa1".into());
         (state, vec![a1, a2])
     }
@@ -1910,9 +2546,12 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&conn);
-        let (header, key) = corelens_discover::vault::create("another machine's vault passphrase").unwrap();
+        let (header, key) =
+            corelens_discover::vault::create("another machine's vault passphrase").unwrap();
         crate::db::create_vault(&conn, &header.salt, &header.verifier, 1).unwrap();
-        let w = crate::workspaces::create(&conn, "Customer A here").unwrap().id;
+        let w = crate::workspaces::create(&conn, "Customer A here")
+            .unwrap()
+            .id;
         for (p, w) in [("qa1", Some(&w)), ("qa2", Some(&w)), ("qu", None)] {
             let pkg: crate::db::ProjectPackage = serde_json::from_value(serde_json::json!({
                 "meta": { "id": p, "name": p, "customer": "", "created_at": 1, "updated_at": 1 },
@@ -1947,10 +2586,23 @@ mod tests {
         let stored = super::own_login(state, id).unwrap();
         let guard = state.vault_key.lock().unwrap();
         let key = &super::login_key_of(state, guard.as_ref().unwrap(), &stored).unwrap();
-        (super::open_secret(key, &stored.secret).unwrap(), stored.extra.as_ref().map(|e| super::open_secret(key, e).unwrap()))
+        (
+            super::open_secret(key, &stored.secret).unwrap(),
+            stored
+                .extra
+                .as_ref()
+                .map(|e| super::open_secret(key, e).unwrap()),
+        )
     }
 
-    const EVERY_OTHER: [&str; 6] = ["fixture-pa1-own-pass", "A project own", "fixture-b-shared-pass", "B shared", "fixture-pb1-own-pass", "B project own"];
+    const EVERY_OTHER: [&str; 6] = [
+        "fixture-pa1-own-pass",
+        "A project own",
+        "fixture-b-shared-pass",
+        "B shared",
+        "fixture-pb1-own-pass",
+        "B project own",
+    ];
 
     /// A workspace's logins go into a fresh vault on another computer and
     /// come out there as that workspace's, every secret as it was typed,
@@ -1958,11 +2610,19 @@ mod tests {
     #[test]
     fn a_workspaces_logins_round_trip_into_a_fresh_vault() {
         let (state, ids) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
         assert_eq!(out.count, 2);
 
         let there = fresh_machine();
-        let got = super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap();
+        let got =
+            super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap();
         assert_eq!(got.count, 2);
         for id in &ids {
             assert_eq!(got.ids.get(id), Some(id), "an id free there is kept");
@@ -1970,26 +2630,45 @@ mod tests {
         // Every project of the workspace there may use them, as the
         // workspace's; the project in Unassigned may not.
         *there.open_project.lock().unwrap() = Some("qa2".into());
-        assert_eq!(opened(&there, &ids[0]), ("fixture-a-shared-pass".to_string(), Some("fixture-a-shared-enable".to_string())));
-        assert_eq!(opened(&there, &ids[1]), ("fixture-a-shared-community".to_string(), None));
+        assert_eq!(
+            opened(&there, &ids[0]),
+            (
+                "fixture-a-shared-pass".to_string(),
+                Some("fixture-a-shared-enable".to_string())
+            )
+        );
+        assert_eq!(
+            opened(&there, &ids[1]),
+            ("fixture-a-shared-community".to_string(), None)
+        );
         assert!(super::ssh_credentials(&there, &ids[0]).is_ok());
         {
             // Sealed there under that workspace's own key, made there.
             let conn = there.db.lock().unwrap();
-            assert!(crate::db::workspace_logins_under_the_vault_key(&conn).unwrap().is_empty());
-            let keys: i64 = conn.query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0)).unwrap();
+            assert!(crate::db::workspace_logins_under_the_vault_key(&conn)
+                .unwrap()
+                .is_empty());
+            let keys: i64 = conn
+                .query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(keys, 1);
         }
         let listed = super::list(&there, Some("qa2".into())).unwrap();
         assert_eq!(listed.len(), 2);
-        assert!(listed.iter().all(|l| l.for_workspace && l.username == "reader" && l.detail == "sha|aes 256"));
-        assert!(listed.iter().any(|l| l.label == "A snmp" && l.kind == "snmp" && !l.has_second_secret));
+        assert!(listed
+            .iter()
+            .all(|l| l.for_workspace && l.username == "reader" && l.detail == "sha|aes 256"));
+        assert!(listed
+            .iter()
+            .any(|l| l.label == "A snmp" && l.kind == "snmp" && !l.has_second_secret));
         *there.open_project.lock().unwrap() = Some("qu".into());
         assert!(super::ssh_credentials(&there, &ids[0]).is_err());
 
         // A second import into the same workspace keeps the first: what
         // comes in again is given fresh ids, and the answer says which.
-        let again = super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap();
+        let again =
+            super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap();
         assert_eq!(again.count, 2);
         for id in &ids {
             assert_ne!(again.ids.get(id), Some(id));
@@ -2003,23 +2682,57 @@ mod tests {
     #[test]
     fn a_workspace_export_holds_no_other_workspaces_or_projects_login() {
         let (state, _) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
-        for clear in ["fixture-", "CANARY-HOST-7", "A snmp", "reader", "sha|aes"].iter().chain(EVERY_OTHER.iter()) {
-            assert!(!out.contents.contains(clear), "{clear} is readable in the file");
+        let out = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
+        for clear in ["fixture-", "CANARY-HOST-7", "A snmp", "reader", "sha|aes"]
+            .iter()
+            .chain(EVERY_OTHER.iter())
+        {
+            assert!(
+                !out.contents.contains(clear),
+                "{clear} is readable in the file"
+            );
         }
-        let text = corelens_discover::vault::open_under_passphrase(EXPORT_PASSPHRASE, &super::workspace_logins_file(&out.contents).unwrap()).unwrap();
+        let text = corelens_discover::vault::open_under_passphrase(
+            EXPORT_PASSPHRASE,
+            &super::workspace_logins_file(&out.contents).unwrap(),
+        )
+        .unwrap();
         for other in EVERY_OTHER {
             assert!(!text.contains(other), "{other} is in the file");
         }
-        for own in ["fixture-a-shared-pass", "fixture-a-shared-enable", "fixture-a-shared-community"] {
+        for own in [
+            "fixture-a-shared-pass",
+            "fixture-a-shared-enable",
+            "fixture-a-shared-community",
+        ] {
             assert!(text.contains(own), "{own} is missing");
         }
         // From B, B's own shared login alone.
         *state.open_project.lock().unwrap() = Some("pb1".into());
-        let b = super::export_workspace(&state, Some("pb1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
+        let b = super::export_workspace(
+            &state,
+            Some("pb1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
         assert_eq!(b.count, 1);
-        let text = corelens_discover::vault::open_under_passphrase(EXPORT_PASSPHRASE, &super::workspace_logins_file(&b.contents).unwrap()).unwrap();
-        assert!(text.contains("fixture-b-shared-pass") && !text.contains("fixture-a-shared") && !text.contains("fixture-pb1-own-pass"));
+        let text = corelens_discover::vault::open_under_passphrase(
+            EXPORT_PASSPHRASE,
+            &super::workspace_logins_file(&b.contents).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            text.contains("fixture-b-shared-pass")
+                && !text.contains("fixture-a-shared")
+                && !text.contains("fixture-pb1-own-pass")
+        );
     }
 
     /// Unassigned has no workspace's logins to export or to take in; a
@@ -2028,20 +2741,76 @@ mod tests {
     #[test]
     fn a_workspace_export_is_refused_where_there_is_nothing_to_take() {
         let (state, _) = four_owners();
-        assert_eq!(super::export_workspace(&state, Some("pu".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
-        assert_eq!(super::export_workspace(&state, None, VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
-        assert!(super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, "short").unwrap_err().contains("at least"));
+        assert_eq!(
+            super::export_workspace(
+                &state,
+                Some("pu".into()),
+                VAULT_PASSPHRASE,
+                EXPORT_PASSPHRASE
+            )
+            .unwrap_err(),
+            super::NO_WORKSPACE
+        );
+        assert_eq!(
+            super::export_workspace(&state, None, VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err(),
+            super::NO_PROJECT_OPEN
+        );
+        assert!(
+            super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, "short")
+                .unwrap_err()
+                .contains("at least")
+        );
         let there = fresh_machine();
-        assert_eq!(super::export_workspace(&there, Some("qa1".into()), "another machine's vault passphrase", EXPORT_PASSPHRASE).unwrap_err(), super::NOTHING_TO_EXPORT);
+        assert_eq!(
+            super::export_workspace(
+                &there,
+                Some("qa1".into()),
+                "another machine's vault passphrase",
+                EXPORT_PASSPHRASE
+            )
+            .unwrap_err(),
+            super::NOTHING_TO_EXPORT
+        );
 
-        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
-        assert_eq!(super::import_workspace(&there, Some("qu".into()), &out.contents, EXPORT_PASSPHRASE).unwrap_err(), super::NO_WORKSPACE);
-        assert_eq!(super::import_workspace(&there, None, &out.contents, EXPORT_PASSPHRASE).unwrap_err(), super::NO_PROJECT_OPEN);
+        let out = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
+        assert_eq!(
+            super::import_workspace(&there, Some("qu".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap_err(),
+            super::NO_WORKSPACE
+        );
+        assert_eq!(
+            super::import_workspace(&there, None, &out.contents, EXPORT_PASSPHRASE).unwrap_err(),
+            super::NO_PROJECT_OPEN
+        );
         *there.vault_key.lock().unwrap() = None;
-        assert!(super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
+        assert!(super::import_workspace(
+            &there,
+            Some("qa1".into()),
+            &out.contents,
+            EXPORT_PASSPHRASE
+        )
+        .unwrap_err()
+        .contains("locked"));
         *state.vault_key.lock().unwrap() = None;
-        assert!(super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap_err().contains("locked"));
-        assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0, "nothing was written");
+        assert!(super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE
+        )
+        .unwrap_err()
+        .contains("locked"));
+        assert_eq!(
+            crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(),
+            0,
+            "nothing was written"
+        );
     }
 
     /// A wrong passphrase is refused, and so is this vault's own: the file
@@ -2049,12 +2818,29 @@ mod tests {
     #[test]
     fn a_wrong_passphrase_imports_nothing() {
         let (state, _) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
         let there = fresh_machine();
-        for wrong in ["not the export passphrase", "fixture vault passphrase", "another machine's vault passphrase"] {
-            assert_eq!(super::import_workspace(&there, Some("qa1".into()), &out.contents, wrong).unwrap_err(), super::WRONG_EXPORT_PASSPHRASE);
+        for wrong in [
+            "not the export passphrase",
+            "fixture vault passphrase",
+            "another machine's vault passphrase",
+        ] {
+            assert_eq!(
+                super::import_workspace(&there, Some("qa1".into()), &out.contents, wrong)
+                    .unwrap_err(),
+                super::WRONG_EXPORT_PASSPHRASE
+            );
         }
-        assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0);
+        assert_eq!(
+            crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(),
+            0
+        );
     }
 
     /// A file changed after it was written is refused whole: a byte of the
@@ -2065,10 +2851,22 @@ mod tests {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
         let (state, _) = four_owners();
-        let out = super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
+        let out = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
         let other = {
             *state.open_project.lock().unwrap() = Some("pb1".into());
-            super::export_workspace(&state, Some("pb1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap()
+            super::export_workspace(
+                &state,
+                Some("pb1".into()),
+                VAULT_PASSPHRASE,
+                EXPORT_PASSPHRASE,
+            )
+            .unwrap()
         };
         let file: serde_json::Value = serde_json::from_str(&out.contents).unwrap();
         let flip = |part: &str, at: usize| {
@@ -2087,27 +2885,98 @@ mod tests {
         let other_file: serde_json::Value = serde_json::from_str(&other.contents).unwrap();
         let there = fresh_machine();
         let cases = [
-            ("a byte of the list", flip("sealed", 10), super::CHANGED_FILE),
-            ("its last byte", flip("sealed", usize::MAX), super::CHANGED_FILE),
+            (
+                "a byte of the list",
+                flip("sealed", 10),
+                super::CHANGED_FILE,
+            ),
+            (
+                "its last byte",
+                flip("sealed", usize::MAX),
+                super::CHANGED_FILE,
+            ),
             ("the nonce", flip("nonce", 0), super::CHANGED_FILE),
-            ("the check", flip("verifier", 30), super::WRONG_EXPORT_PASSPHRASE),
+            (
+                "the check",
+                flip("verifier", 30),
+                super::WRONG_EXPORT_PASSPHRASE,
+            ),
             ("the salt", flip("salt", 0), super::WRONG_EXPORT_PASSPHRASE),
-            ("the list cut short", with("sealed", serde_json::Value::String(b64.encode([1u8, 2, 3]))), super::CHANGED_FILE),
-            ("the check cut short", with("verifier", serde_json::Value::String(b64.encode([1u8, 2, 3]))), super::CHANGED_FILE),
-            ("a part left out", with("nonce", serde_json::Value::Null), super::CHANGED_FILE),
-            ("a part that is not base64", with("sealed", serde_json::Value::String("not base64 at all!".into())), super::CHANGED_FILE),
-            ("another file's list", with("sealed", other_file["sealed"].clone()), super::CHANGED_FILE),
-            ("another kind of file", with("format", serde_json::Value::String("corelens-project".into())), super::NOT_WORKSPACE_LOGINS),
-            ("a newer version", with("version", serde_json::json!(2)), super::NEWER_WORKSPACE_LOGINS),
-            ("no version", with("version", serde_json::Value::Null), super::CHANGED_FILE),
-            ("not JSON", "{\"format\": ".to_string(), super::NOT_WORKSPACE_LOGINS),
+            (
+                "the list cut short",
+                with("sealed", serde_json::Value::String(b64.encode([1u8, 2, 3]))),
+                super::CHANGED_FILE,
+            ),
+            (
+                "the check cut short",
+                with(
+                    "verifier",
+                    serde_json::Value::String(b64.encode([1u8, 2, 3])),
+                ),
+                super::CHANGED_FILE,
+            ),
+            (
+                "a part left out",
+                with("nonce", serde_json::Value::Null),
+                super::CHANGED_FILE,
+            ),
+            (
+                "a part that is not base64",
+                with(
+                    "sealed",
+                    serde_json::Value::String("not base64 at all!".into()),
+                ),
+                super::CHANGED_FILE,
+            ),
+            (
+                "another file's list",
+                with("sealed", other_file["sealed"].clone()),
+                super::CHANGED_FILE,
+            ),
+            (
+                "another kind of file",
+                with(
+                    "format",
+                    serde_json::Value::String("corelens-project".into()),
+                ),
+                super::NOT_WORKSPACE_LOGINS,
+            ),
+            (
+                "a newer version",
+                with("version", serde_json::json!(2)),
+                super::NEWER_WORKSPACE_LOGINS,
+            ),
+            (
+                "no version",
+                with("version", serde_json::Value::Null),
+                super::CHANGED_FILE,
+            ),
+            (
+                "not JSON",
+                "{\"format\": ".to_string(),
+                super::NOT_WORKSPACE_LOGINS,
+            ),
         ];
         for (what, contents, why) in cases {
-            assert_eq!(super::import_workspace(&there, Some("qa1".into()), &contents, EXPORT_PASSPHRASE).unwrap_err(), why, "{what}");
+            assert_eq!(
+                super::import_workspace(&there, Some("qa1".into()), &contents, EXPORT_PASSPHRASE)
+                    .unwrap_err(),
+                why,
+                "{what}"
+            );
         }
-        assert_eq!(crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(), 0, "nothing was written");
+        assert_eq!(
+            crate::db::count_credentials(&there.db.lock().unwrap()).unwrap(),
+            0,
+            "nothing was written"
+        );
         // And the file as it was still imports.
-        assert_eq!(super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE).unwrap().count, 2);
+        assert_eq!(
+            super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap()
+                .count,
+            2
+        );
     }
 
     /// The log says that logins went and came, how many, and nothing of
@@ -2116,30 +2985,88 @@ mod tests {
     /// the scrubber knows, and a device's name seeded into a login's.
     #[test]
     fn no_secret_or_name_of_a_login_reaches_the_log() {
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         crate::applog::tests::into(tmp.path());
         let (state, _) = four_owners();
-        super::save(&state, Some("pa1".into()), named("192.0.2.77 edge", "api", "sk-ant-api03-FIXTUREfixtureFIXTUREfixture", None, Some(true))).unwrap();
+        super::save(
+            &state,
+            Some("pa1".into()),
+            named(
+                "192.0.2.77 edge",
+                "api",
+                "sk-ant-api03-FIXTUREfixtureFIXTUREfixture",
+                None,
+                Some(true),
+            ),
+        )
+        .unwrap();
         super::save(&state, Some("pa1".into()), named("priv", "ssh", "-----BEGIN RSA PRIVATE KEY-----\nMIIfixturefixturefixture\n-----END RSA PRIVATE KEY-----", Some("$9$fixturefixturefixture"), Some(true))).unwrap();
         let file = tmp.path().join("192.0.2.77 edge logins.json");
         let token = state.export_targets.keep(file.clone());
-        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).unwrap(), 4);
+        assert_eq!(
+            super::export_workspace_to(
+                &state,
+                Some("pa1".into()),
+                VAULT_PASSPHRASE,
+                EXPORT_PASSPHRASE,
+                &token
+            )
+            .unwrap(),
+            4
+        );
         let contents = std::fs::read_to_string(&file).unwrap();
         let there = fresh_machine();
-        super::import_workspace(&there, Some("qa1".into()), &contents, "a wrong passphrase here").unwrap_err();
+        super::import_workspace(
+            &there,
+            Some("qa1".into()),
+            &contents,
+            "a wrong passphrase here",
+        )
+        .unwrap_err();
         super::import_workspace(&there, Some("qa1".into()), &contents, EXPORT_PASSPHRASE).unwrap();
         let all = crate::applog::tests::everything_written(tmp.path());
         let ours: Vec<&str> = all.lines().filter(|l| l.contains(" [vault] ")).collect();
         assert!(ours.iter().any(|l| l.ends_with("exported 4 logins kept for a workspace to a file, sealed under an export passphrase")), "{all}");
-        assert!(ours.iter().any(|l| l.ends_with("imported 4 logins into a workspace from an export")), "{all}");
+        assert!(
+            ours.iter()
+                .any(|l| l.ends_with("imported 4 logins into a workspace from an export")),
+            "{all}"
+        );
         // The log is the whole test process's, so another test may write
         // a line of its own meanwhile: these secrets are this test's alone.
-        for s in ["fixture-a-shared", "fixture-pa1-own", "fixture-b-shared", "fixture-pb1-own", "sk-ant-api03-FIXTUREfixture", "MIIfixturefixture", "$9$fixturefixture", EXPORT_PASSPHRASE, "a wrong passphrase here"] {
+        for s in [
+            "fixture-a-shared",
+            "fixture-pa1-own",
+            "fixture-b-shared",
+            "fixture-pb1-own",
+            "sk-ant-api03-FIXTUREfixture",
+            "MIIfixturefixture",
+            "$9$fixturefixture",
+            EXPORT_PASSPHRASE,
+            "a wrong passphrase here",
+        ] {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
-        for s in ["fixture", "sk-ant", "MII", "$9$", "CANARY", "192.0.2.77", "reader", "Customer A", "edge", "snmp", "passphrase here"] {
-            assert!(ours.iter().all(|l| !l.contains(s)), "{s} reached the log: {ours:?}");
+        for s in [
+            "fixture",
+            "sk-ant",
+            "MII",
+            "$9$",
+            "CANARY",
+            "192.0.2.77",
+            "reader",
+            "Customer A",
+            "edge",
+            "snmp",
+            "passphrase here",
+        ] {
+            assert!(
+                ours.iter().all(|l| !l.contains(s)),
+                "{s} reached the log: {ours:?}"
+            );
         }
     }
 
@@ -2149,34 +3076,99 @@ mod tests {
     /// or the write fails, nothing is said to have gone.
     #[test]
     fn the_log_says_exported_only_once_the_file_is_written() {
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         crate::applog::tests::into(tmp.path());
         let (state, _) = four_owners();
-        let exported = |all: &str| all.lines().filter(|l| l.contains(" [vault] ") && l.contains("exported")).count();
+        let exported = |all: &str| {
+            all.lines()
+                .filter(|l| l.contains(" [vault] ") && l.contains("exported"))
+                .count()
+        };
         let before = exported(&crate::applog::tests::everything_written(tmp.path()));
-        super::export_workspace(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE).unwrap();
-        assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before, "sealed, not yet written: nothing went");
+        super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
+        assert_eq!(
+            exported(&crate::applog::tests::everything_written(tmp.path())),
+            before,
+            "sealed, not yet written: nothing went"
+        );
 
         // A token no dialog gave writes nothing and logs nothing.
-        assert!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, "no dialog gave this").is_err());
-        assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before);
+        assert!(super::export_workspace_to(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+            "no dialog gave this"
+        )
+        .is_err());
+        assert_eq!(
+            exported(&crate::applog::tests::everything_written(tmp.path())),
+            before
+        );
         // A write that fails logs nothing either.
-        let token = state.export_targets.keep(tmp.path().join("no such folder").join("logins.json"));
-        assert!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).is_err());
-        assert_eq!(exported(&crate::applog::tests::everything_written(tmp.path())), before);
+        let token = state
+            .export_targets
+            .keep(tmp.path().join("no such folder").join("logins.json"));
+        assert!(super::export_workspace_to(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+            &token
+        )
+        .is_err());
+        assert_eq!(
+            exported(&crate::applog::tests::everything_written(tmp.path())),
+            before
+        );
 
         let file = tmp.path().join("logins.json");
         let token = state.export_targets.keep(file.clone());
-        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).unwrap(), 2);
+        assert_eq!(
+            super::export_workspace_to(
+                &state,
+                Some("pa1".into()),
+                VAULT_PASSPHRASE,
+                EXPORT_PASSPHRASE,
+                &token
+            )
+            .unwrap(),
+            2
+        );
         let all = crate::applog::tests::everything_written(tmp.path());
         assert_eq!(exported(&all), before + 1, "{all}");
         assert!(all.lines().any(|l| l.ends_with("exported 2 logins kept for a workspace to a file, sealed under an export passphrase")), "{all}");
         // What was written is the sealed file, which opens elsewhere.
         let written = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(super::import_workspace(&fresh_machine(), Some("qa1".into()), &written, EXPORT_PASSPHRASE).unwrap().count, 2);
+        assert_eq!(
+            super::import_workspace(
+                &fresh_machine(),
+                Some("qa1".into()),
+                &written,
+                EXPORT_PASSPHRASE
+            )
+            .unwrap()
+            .count,
+            2
+        );
         // The token is spent by the write.
-        assert!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).is_err());
+        assert!(super::export_workspace_to(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+            &token
+        )
+        .is_err());
     }
 
     /// The vault being open is not enough to export a workspace's logins:
@@ -2190,20 +3182,58 @@ mod tests {
         // The export writes a line to the process's log, which a test that
         // counts that log's lines has pointed at a file of its own: it waits
         // its turn rather than add a line to theirs.
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (state, _) = four_owners();
-        for wrong in ["", "a wrong vault passphrase", EXPORT_PASSPHRASE, "another machine's vault passphrase"] {
-            assert_eq!(super::export_workspace(&state, Some("pa1".into()), wrong, EXPORT_PASSPHRASE).unwrap_err(), super::WRONG_VAULT_PASSPHRASE, "{wrong:?}");
+        for wrong in [
+            "",
+            "a wrong vault passphrase",
+            EXPORT_PASSPHRASE,
+            "another machine's vault passphrase",
+        ] {
+            assert_eq!(
+                super::export_workspace(&state, Some("pa1".into()), wrong, EXPORT_PASSPHRASE)
+                    .unwrap_err(),
+                super::WRONG_VAULT_PASSPHRASE,
+                "{wrong:?}"
+            );
         }
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("logins.json");
         let token = state.export_targets.keep(file.clone());
-        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), "a wrong vault passphrase", EXPORT_PASSPHRASE, &token).unwrap_err(), super::WRONG_VAULT_PASSPHRASE);
+        assert_eq!(
+            super::export_workspace_to(
+                &state,
+                Some("pa1".into()),
+                "a wrong vault passphrase",
+                EXPORT_PASSPHRASE,
+                &token
+            )
+            .unwrap_err(),
+            super::WRONG_VAULT_PASSPHRASE
+        );
         assert!(!file.exists(), "nothing is written");
-        assert_eq!(super::export_workspace_to(&state, Some("pa1".into()), VAULT_PASSPHRASE, EXPORT_PASSPHRASE, &token).unwrap(), 2, "the token is still good");
+        assert_eq!(
+            super::export_workspace_to(
+                &state,
+                Some("pa1".into()),
+                VAULT_PASSPHRASE,
+                EXPORT_PASSPHRASE,
+                &token
+            )
+            .unwrap(),
+            2,
+            "the token is still good"
+        );
         // The command asks for it by name.
-        let code = include_str!("vault_commands.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(code.contains("pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String,"));
+        let code = include_str!("vault_commands.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(code.contains(
+            "pub fn export_workspace_vault(state: State<'_, AppState>, vault_passphrase: String,"
+        ));
     }
 
     /// The count of a workspace's logins is only a number, and is answered
@@ -2211,17 +3241,31 @@ mod tests {
     #[test]
     fn a_workspaces_login_count_is_a_number_and_asks_no_licence() {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
-        let w = crate::workspaces::create(&state.db.lock().unwrap(), "Customer A").unwrap().id;
+        let w = crate::workspaces::create(&state.db.lock().unwrap(), "Customer A")
+            .unwrap()
+            .id;
         assert_eq!(super::login_count(&state, &w).unwrap(), 0);
         crate::db::save_credential_of(
             &state.db.lock().unwrap(),
             &crate::db::LoginOwner::Workspace(w.clone()),
-            &crate::db::StoredCredential { id: "x".into(), label: "a label".into(), kind: "ssh".into(), username: "reader".into(), secret: (vec![1], vec![2]), extra: None, detail: String::new(), workspace_key: None },
+            &crate::db::StoredCredential {
+                id: "x".into(),
+                label: "a label".into(),
+                kind: "ssh".into(),
+                username: "reader".into(),
+                secret: (vec![1], vec![2]),
+                extra: None,
+                detail: String::new(),
+                workspace_key: None,
+            },
             1,
         )
         .unwrap();
         assert_eq!(super::login_count(&state, &w).unwrap(), 1);
-        assert_eq!(super::login_count(&state, crate::workspaces::UNASSIGNED).unwrap(), 0);
+        assert_eq!(
+            super::login_count(&state, crate::workspaces::UNASSIGNED).unwrap(),
+            0
+        );
         let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
         let at = code.find("fn login_count(").unwrap();
@@ -2236,9 +3280,17 @@ mod tests {
     fn a_workspaces_logins_move_while_the_app_is_read_only() {
         let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
-        for f in ["fn export_workspace_vault(", "fn export_workspace(", "fn import_workspace_vault(", "fn import_workspace("] {
+        for f in [
+            "fn export_workspace_vault(",
+            "fn export_workspace(",
+            "fn import_workspace_vault(",
+            "fn import_workspace(",
+        ] {
             let at = code.find(f).unwrap_or_else(|| panic!("{f} is missing"));
-            assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"), "{f} asks the licence");
+            assert!(
+                !code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"),
+                "{f} asks the licence"
+            );
         }
     }
 }
@@ -2301,7 +3353,12 @@ mod workspace_key_tests {
         (key, a, b)
     }
 
-    fn typed(label: &str, secret: &str, enable: Option<&str>, for_workspace: bool) -> super::SaveCredential {
+    fn typed(
+        label: &str,
+        secret: &str,
+        enable: Option<&str>,
+        for_workspace: bool,
+    ) -> super::SaveCredential {
         super::SaveCredential {
             id: Some(format!("id-{label}")),
             label: label.into(),
@@ -2316,22 +3373,47 @@ mod workspace_key_tests {
 
     /// A login as a vault from before keys per workspace kept it: sealed
     /// under the vault's key, whoever's it is.
-    fn legacy(conn: &rusqlite::Connection, key: &VaultKey, owner: db::LoginOwner, id: &str, secret: &str, enable: Option<&str>) {
+    fn legacy(
+        conn: &rusqlite::Connection,
+        key: &VaultKey,
+        owner: db::LoginOwner,
+        id: &str,
+        secret: &str,
+        enable: Option<&str>,
+    ) {
         let s = vault::seal(key, secret).unwrap();
         let extra = enable.map(|e| {
             let e = vault::seal(key, e).unwrap();
             (e.nonce, e.ciphertext)
         });
-        let login = db::StoredCredential { id: id.into(), label: id.into(), kind: "api".into(), username: format!("user-{id}"), secret: (s.nonce, s.ciphertext), extra, detail: String::new(), workspace_key: None };
+        let login = db::StoredCredential {
+            id: id.into(),
+            label: id.into(),
+            kind: "api".into(),
+            username: format!("user-{id}"),
+            secret: (s.nonce, s.ciphertext),
+            extra,
+            detail: String::new(),
+            workspace_key: None,
+        };
         db::save_credential_of(conn, &owner, &login, 1).unwrap();
     }
 
     fn row(conn: &rusqlite::Connection, owner: &db::LoginOwner, id: &str) -> db::StoredCredential {
-        db::credential_of(conn, owner, id).unwrap().unwrap_or_else(|| panic!("{id} is gone"))
+        db::credential_of(conn, owner, id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{id} is gone"))
     }
 
     fn opens(key: &VaultKey, parts: &(Vec<u8>, Vec<u8>)) -> Option<String> {
-        vault::open(key, &SealedSecret { nonce: parts.0.clone(), ciphertext: parts.1.clone() }).ok()
+        vault::open(
+            key,
+            &SealedSecret {
+                nonce: parts.0.clone(),
+                ciphertext: parts.1.clone(),
+            },
+        )
+        .ok()
     }
 
     /// The secret a login gives where it is used, through the opener an
@@ -2342,7 +3424,8 @@ mod workspace_key_tests {
     }
 
     fn keys_kept(conn: &rusqlite::Connection) -> i64 {
-        conn.query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0)).unwrap()
+        conn.query_row("SELECT count(*) FROM workspace_keys", [], |r| r.get(0))
+            .unwrap()
     }
 
     /// Each use of a workspace's login is a record in the chain of the
@@ -2362,10 +3445,19 @@ mod workspace_key_tests {
         .unwrap();
         db::save_project_into(&conn, &pkg, None, Some(&a)).unwrap();
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, None, true),
+        )
+        .unwrap();
         let uses = |project: &str| {
             let conn = state.db.lock().unwrap();
-            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain(project)).unwrap().into_iter().filter(|r| r.1 == crate::device_ledger::CREDENTIAL_USED).count()
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain(project))
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.1 == crate::device_ledger::CREDENTIAL_USED)
+                .count()
         };
         super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.7");
         *state.open_project.lock().unwrap() = Some("pb".into());
@@ -2373,10 +3465,21 @@ mod workspace_key_tests {
         *state.open_project.lock().unwrap() = Some("pa2".into());
         super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.9");
         assert_eq!(uses("pa"), 3, "every use is in the run's project's chain");
-        assert_eq!((uses("pb"), uses("pa2")), (0, 0), "and none in the project open meanwhile");
+        assert_eq!(
+            (uses("pb"), uses("pa2")),
+            (0, 0),
+            "and none in the project open meanwhile"
+        );
         let conn = state.db.lock().unwrap();
-        assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 3);
-        assert!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().is_empty());
+        assert_eq!(
+            db::list_credential_use(&conn, "pa", None, 10)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(db::list_credential_use(&conn, "pa2", None, 10)
+            .unwrap()
+            .is_empty());
     }
 
     /// A workspace's login used while a project of another workspace is
@@ -2391,27 +3494,63 @@ mod workspace_key_tests {
         db::migrate_for_tests(&conn);
         let (key, a, b) = customers(&conn);
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, Some(A_ENABLE), true),
+        )
+        .unwrap();
         *state.open_project.lock().unwrap() = Some("pb".into());
         super::note_use(&state, None, "id-a-shared", "Credential test", "192.0.2.20");
         {
             let conn = state.db.lock().unwrap();
-            assert!(db::list_credential_use(&conn, "pb", None, 10).unwrap().is_empty(), "nothing of A's is in B's project's log");
-            assert!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().is_empty(), "nor in B's workspace log");
+            assert!(
+                db::list_credential_use(&conn, "pb", None, 10)
+                    .unwrap()
+                    .is_empty(),
+                "nothing of A's is in B's project's log"
+            );
+            assert!(
+                db::list_workspace_credential_use(&conn, &b, None, 10)
+                    .unwrap()
+                    .is_empty(),
+                "nor in B's workspace log"
+            );
             let rows = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap();
             assert_eq!(rows.len(), 1, "the use is in its workspace's log");
-            assert_eq!((rows[0].label.as_str(), rows[0].target.as_str()), ("a-shared", "192.0.2.20"));
+            assert_eq!(
+                (rows[0].label.as_str(), rows[0].target.as_str()),
+                ("a-shared", "192.0.2.20")
+            );
         }
         *state.open_project.lock().unwrap() = Some("pa".into());
         super::note_use(&state, None, "id-a-shared", "Credential test", "192.0.2.21");
         super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.22");
         let conn = state.db.lock().unwrap();
-        assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 2, "a use in pa is in pa's log");
+        assert_eq!(
+            db::list_credential_use(&conn, "pa", None, 10)
+                .unwrap()
+                .len(),
+            2,
+            "a use in pa is in pa's log"
+        );
         let rows = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap();
-        assert_eq!(rows.len(), 3, "and in the workspace's, with the one from no project");
-        assert_eq!(db::list_workspace_credential_use(&conn, &a, Some("id-a-shared"), 10).unwrap().len(), 3);
+        assert_eq!(
+            rows.len(),
+            3,
+            "and in the workspace's, with the one from no project"
+        );
+        assert_eq!(
+            db::list_workspace_credential_use(&conn, &a, Some("id-a-shared"), 10)
+                .unwrap()
+                .len(),
+            3
+        );
         let text = serde_json::to_string(&rows).unwrap();
-        assert!(!text.contains(A_SECRET) && !text.contains(A_ENABLE), "no secret in the log: {text}");
+        assert!(
+            !text.contains(A_SECRET) && !text.contains(A_ENABLE),
+            "no secret in the log: {text}"
+        );
     }
 
     /// The use log read and exported by workspace: the open project's
@@ -2425,9 +3564,24 @@ mod workspace_key_tests {
         db::migrate_for_tests(&conn);
         let (key, a, _b) = customers(&conn);
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
-        super::save(&state, Some("pa".into()), typed("a-own", OWN_SECRET, None, false)).unwrap();
-        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, None, true),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-own", OWN_SECRET, None, false),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pb".into()),
+            typed("b-shared", B_SECRET, None, true),
+        )
+        .unwrap();
         super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.30");
         super::note_use(&state, Some("pa"), "id-a-own", "Crawl", "192.0.2.31");
         super::note_use(&state, Some("pb"), "id-b-shared", "Crawl", "192.0.2.32");
@@ -2440,38 +3594,135 @@ mod workspace_key_tests {
             t.sort();
             t
         };
-        assert_eq!(targets(super::use_rows(&state, crate::commands::open_project(&state), None, None, None).unwrap()), ["192.0.2.30", "192.0.2.31"], "the project's own log");
-        assert_eq!(targets(super::use_rows(&state, crate::commands::open_project(&state), None, None, Some(true)).unwrap()), ["192.0.2.30", "192.0.2.33"], "the workspace's");
-        assert!(super::use_rows(&state, crate::commands::open_project(&state), Some("id-a-own".into()), None, Some(true)).unwrap().is_empty(), "a project's own login is not the workspace's");
-        let csv = super::export_use(&state, crate::commands::open_project(&state), "csv", Some(true)).unwrap();
-        assert!(csv.contains("192.0.2.30") && csv.contains("192.0.2.33") && !csv.contains("192.0.2.31") && !csv.contains("192.0.2.32"), "{csv}");
-        let json = super::export_use(&state, crate::commands::open_project(&state), "json", Some(true)).unwrap();
+        assert_eq!(
+            targets(
+                super::use_rows(
+                    &state,
+                    crate::commands::open_project(&state),
+                    None,
+                    None,
+                    None
+                )
+                .unwrap()
+            ),
+            ["192.0.2.30", "192.0.2.31"],
+            "the project's own log"
+        );
+        assert_eq!(
+            targets(
+                super::use_rows(
+                    &state,
+                    crate::commands::open_project(&state),
+                    None,
+                    None,
+                    Some(true)
+                )
+                .unwrap()
+            ),
+            ["192.0.2.30", "192.0.2.33"],
+            "the workspace's"
+        );
+        assert!(
+            super::use_rows(
+                &state,
+                crate::commands::open_project(&state),
+                Some("id-a-own".into()),
+                None,
+                Some(true)
+            )
+            .unwrap()
+            .is_empty(),
+            "a project's own login is not the workspace's"
+        );
+        let csv = super::export_use(
+            &state,
+            crate::commands::open_project(&state),
+            "csv",
+            Some(true),
+        )
+        .unwrap();
+        assert!(
+            csv.contains("192.0.2.30")
+                && csv.contains("192.0.2.33")
+                && !csv.contains("192.0.2.31")
+                && !csv.contains("192.0.2.32"),
+            "{csv}"
+        );
+        let json = super::export_use(
+            &state,
+            crate::commands::open_project(&state),
+            "json",
+            Some(true),
+        )
+        .unwrap();
         let lines: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|l| l["label"] == "a-shared"));
         for secret in [A_SECRET, B_SECRET, OWN_SECRET] {
-            assert!(!csv.contains(secret) && !json.contains(secret), "no secret in an export");
+            assert!(
+                !csv.contains(secret) && !json.contains(secret),
+                "no secret in an export"
+            );
         }
-        let project_csv = super::export_use(&state, crate::commands::open_project(&state), "csv", None).unwrap();
-        assert!(!project_csv.contains("192.0.2.33"), "a use in no project is not in a project's export");
+        let project_csv =
+            super::export_use(&state, crate::commands::open_project(&state), "csv", None).unwrap();
+        assert!(
+            !project_csv.contains("192.0.2.33"),
+            "a use in no project is not in a project's export"
+        );
 
         *state.open_project.lock().unwrap() = Some("pu".into());
-        assert!(super::use_rows(&state, crate::commands::open_project(&state), None, None, Some(true)).unwrap().is_empty(), "Unassigned keeps no workspace log");
-        assert!(super::export_use(&state, crate::commands::open_project(&state), "csv", Some(true)).is_err());
+        assert!(
+            super::use_rows(
+                &state,
+                crate::commands::open_project(&state),
+                None,
+                None,
+                Some(true)
+            )
+            .unwrap()
+            .is_empty(),
+            "Unassigned keeps no workspace log"
+        );
+        assert!(super::export_use(
+            &state,
+            crate::commands::open_project(&state),
+            "csv",
+            Some(true)
+        )
+        .is_err());
 
         {
             let conn = state.db.lock().unwrap();
             assert_eq!(db::clear_workspace_credential_use(&conn, &a).unwrap(), 2);
-            assert!(db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().is_empty());
-            assert_eq!(db::list_credential_use(&conn, "pa", None, 10).unwrap().len(), 1, "the project's own login's line stays");
+            assert!(db::list_workspace_credential_use(&conn, &a, None, 10)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                db::list_credential_use(&conn, "pa", None, 10)
+                    .unwrap()
+                    .len(),
+                1,
+                "the project's own login's line stays"
+            );
         }
         super::note_use(&state, Some("pb"), "id-b-shared", "Crawl", "192.0.2.34");
         let data = std::env::temp_dir().join(format!("cl-use-log-{}", std::process::id()));
         let conn = state.db.lock().unwrap();
         let b = db::login_workspace(&conn, "pb").unwrap().unwrap();
-        assert_eq!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().len(), 2);
+        assert_eq!(
+            db::list_workspace_credential_use(&conn, &b, None, 10)
+                .unwrap()
+                .len(),
+            2
+        );
         crate::workspaces::delete(&conn, &data, &b).unwrap();
-        assert!(db::list_workspace_credential_use(&conn, &b, None, 10).unwrap().is_empty(), "a deleted workspace's lines go with it");
+        assert!(
+            db::list_workspace_credential_use(&conn, &b, None, 10)
+                .unwrap()
+                .is_empty(),
+            "a deleted workspace's lines go with it"
+        );
     }
 
     /// A project moved to another workspace takes its log with it: the
@@ -2492,23 +3743,55 @@ mod workspace_key_tests {
         .unwrap();
         db::save_project_into(&conn, &pkg, None, Some(&a)).unwrap();
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, None, true),
+        )
+        .unwrap();
         super::note_use(&state, Some("pa"), "id-a-shared", "Crawl", "192.0.2.50");
         super::note_use(&state, Some("pa2"), "id-a-shared", "Crawl", "192.0.2.51");
         {
             let conn = state.db.lock().unwrap();
             crate::workspaces::move_project(&conn, "pa2", &b).unwrap();
-            let listed: Vec<String> = db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().into_iter().map(|r| r.target).collect();
-            assert_eq!(listed, ["192.0.2.50"], "A's log no longer lists a project now in B");
+            let listed: Vec<String> = db::list_workspace_credential_use(&conn, &a, None, 10)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.target)
+                .collect();
+            assert_eq!(
+                listed,
+                ["192.0.2.50"],
+                "A's log no longer lists a project now in B"
+            );
             db::clear_workspace_credential_use(&conn, &a).unwrap();
-            assert!(db::list_workspace_credential_use(&conn, &a, None, 10).unwrap().is_empty());
-            assert!(db::list_credential_use(&conn, "pa", None, 10).unwrap().is_empty(), "A's own project's line is cleared");
-            assert_eq!(db::list_credential_use(&conn, "pa2", None, 10).unwrap().len(), 1, "the moved project's own log keeps its line");
+            assert!(db::list_workspace_credential_use(&conn, &a, None, 10)
+                .unwrap()
+                .is_empty());
+            assert!(
+                db::list_credential_use(&conn, "pa", None, 10)
+                    .unwrap()
+                    .is_empty(),
+                "A's own project's line is cleared"
+            );
+            assert_eq!(
+                db::list_credential_use(&conn, "pa2", None, 10)
+                    .unwrap()
+                    .len(),
+                1,
+                "the moved project's own log keeps its line"
+            );
         }
         let data = std::env::temp_dir().join(format!("cl-use-log-moved-{}", std::process::id()));
         let conn = state.db.lock().unwrap();
         crate::workspaces::delete(&conn, &data, &a).unwrap();
-        let left: i64 = conn.query_row("SELECT count(*) FROM credential_use WHERE workspace_id = ?1", [&a], |r| r.get(0)).unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM credential_use WHERE workspace_id = ?1",
+                [&a],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(left, 0, "deleting A takes every line of its logins");
     }
 
@@ -2524,20 +3807,50 @@ mod workspace_key_tests {
         db::migrate_for_tests(&conn);
         let (key, a, _b) = customers(&conn);
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, None, true),
+        )
+        .unwrap();
         *state.open_project.lock().unwrap() = Some("pb".into());
-        super::note_use(&state, None, "id-a-shared", "Crawl", "SW-A-EDGE (192.0.2.40)");
+        super::note_use(
+            &state,
+            None,
+            "id-a-shared",
+            "Crawl",
+            "SW-A-EDGE (192.0.2.40)",
+        );
         // A use from B's own project stays where it is.
-        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pb".into()),
+            typed("b-shared", B_SECRET, None, true),
+        )
+        .unwrap();
         *state.open_project.lock().unwrap() = Some("pa".into());
-        super::note_use(&state, None, "id-b-shared", "Crawl", "SW-B-EDGE (192.0.2.41)");
+        super::note_use(
+            &state,
+            None,
+            "id-b-shared",
+            "Crawl",
+            "SW-B-EDGE (192.0.2.41)",
+        );
         *state.open_project.lock().unwrap() = Some("pb".into());
         let app_text = |state: &AppState| {
             let conn = state.db.lock().unwrap();
-            ledger::records(&conn, APP_CHAIN).unwrap().into_iter().map(|r| r.3.to_string()).collect::<Vec<_>>().join("\n")
+            ledger::records(&conn, APP_CHAIN)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.3.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         let before = app_text(&state);
-        assert!(before.contains("SW-A-EDGE") && before.contains(&a), "the use is recorded in the application's chain: {before}");
+        assert!(
+            before.contains("SW-A-EDGE") && before.contains(&a),
+            "the use is recorded in the application's chain: {before}"
+        );
         let data = std::env::temp_dir().join(format!("cl-ws-app-chain-{}", std::process::id()));
         {
             let conn = state.db.lock().unwrap();
@@ -2546,13 +3859,26 @@ mod workspace_key_tests {
         let conn = state.db.lock().unwrap();
         let bodies: Vec<String> = {
             let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
-            let rows: Vec<String> = q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            let rows: Vec<String> = q
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
             rows
         };
         let all = bodies.join("\n");
-        assert!(!all.contains("SW-A-EDGE") && !all.contains("192.0.2.40") && !all.contains("a-shared"), "a deleted workspace's login use outlived it: {all}");
-        assert!(all.contains("SW-B-EDGE"), "another workspace's use stays: {all}");
-        assert!(ledger::verify(&conn, APP_CHAIN).unwrap().ok(), "the application's chain still verifies");
+        assert!(
+            !all.contains("SW-A-EDGE") && !all.contains("192.0.2.40") && !all.contains("a-shared"),
+            "a deleted workspace's login use outlived it: {all}"
+        );
+        assert!(
+            all.contains("SW-B-EDGE"),
+            "another workspace's use stays: {all}"
+        );
+        assert!(
+            ledger::verify(&conn, APP_CHAIN).unwrap().ok(),
+            "the application's chain still verifies"
+        );
     }
 
     /// A workspace's login is sealed under a key of the workspace's own,
@@ -2565,40 +3891,84 @@ mod workspace_key_tests {
         db::migrate_for_tests(&conn);
         let (key, a, b) = customers(&conn);
         let state = state_over(conn, Some(key.clone()), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
-        super::save(&state, Some("pa".into()), typed("a-own", OWN_SECRET, None, false)).unwrap();
-        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, Some(A_ENABLE), true),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-own", OWN_SECRET, None, false),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pb".into()),
+            typed("b-shared", B_SECRET, None, true),
+        )
+        .unwrap();
         // Unassigned holds no workspace's login, and has no key.
-        assert!(super::save(&state, Some("pu".into()), typed("u", "fixture-u-0401", None, true)).is_err());
+        assert!(super::save(
+            &state,
+            Some("pu".into()),
+            typed("u", "fixture-u-0401", None, true)
+        )
+        .is_err());
 
         let conn = state.db.lock().unwrap();
-        assert_eq!(keys_kept(&conn), 2, "one key for each workspace that keeps a login");
+        assert_eq!(
+            keys_kept(&conn),
+            2,
+            "one key for each workspace that keeps a login"
+        );
         let shared = row(&conn, &db::LoginOwner::Workspace(a.clone()), "id-a-shared");
         assert_eq!(shared.workspace_key.as_deref(), Some(a.as_str()));
-        assert_eq!(opens(&key, &shared.secret), None, "the vault's key does not open a workspace's login");
+        assert_eq!(
+            opens(&key, &shared.secret),
+            None,
+            "the vault's key does not open a workspace's login"
+        );
         assert_eq!(opens(&key, shared.extra.as_ref().unwrap()), None);
         let a_key = super::login_key(&conn, &key, &shared).unwrap();
         assert_eq!(opens(&a_key, &shared.secret).as_deref(), Some(A_SECRET));
         let theirs = row(&conn, &db::LoginOwner::Workspace(b.clone()), "id-b-shared");
-        assert_eq!(opens(&a_key, &theirs.secret), None, "A's key does not open B's");
+        assert_eq!(
+            opens(&a_key, &theirs.secret),
+            None,
+            "A's key does not open B's"
+        );
         let own = row(&conn, &db::LoginOwner::Project("pa".into()), "id-a-own");
         assert_eq!(own.workspace_key, None);
         assert_eq!(opens(&key, &own.secret).as_deref(), Some(OWN_SECRET));
         // A login is never written under another workspace's key.
         let mut stolen = theirs;
         stolen.id = "moved".into();
-        assert!(db::save_credential_of(&conn, &db::LoginOwner::Workspace(a.clone()), &stolen, 2).is_err());
+        assert!(
+            db::save_credential_of(&conn, &db::LoginOwner::Workspace(a.clone()), &stolen, 2)
+                .is_err()
+        );
         drop(conn);
 
         assert_eq!(used(&state, "id-a-shared"), A_SECRET);
-        assert!(super::api_credentials(&state, "id-b-shared").is_err(), "B's is not A's project's to use");
+        assert!(
+            super::api_credentials(&state, "id-b-shared").is_err(),
+            "B's is not A's project's to use"
+        );
 
         // Redaction knows every workspace's, whichever project is open, or none.
         for open in [Some("pa"), Some("pb"), None] {
             *state.open_project.lock().unwrap() = open.map(str::to_string);
-            let known: Vec<String> = crate::mcp::vault_secrets(&state).values().map(|v| v.to_string()).collect();
+            let known: Vec<String> = crate::mcp::vault_secrets(&state)
+                .values()
+                .map(|v| v.to_string())
+                .collect();
             for s in [A_SECRET, A_ENABLE, B_SECRET, OWN_SECRET] {
-                assert!(known.iter().any(|k| k == s), "{s} is not known to redaction with {open:?} open");
+                assert!(
+                    known.iter().any(|k| k == s),
+                    "{s} is not known to redaction with {open:?} open"
+                );
             }
         }
     }
@@ -2643,16 +4013,32 @@ mod workspace_key_tests {
         put(("", &b), "b-1", B_SECRET, None);
         put(("pa", ""), "own", OWN_SECRET, None);
         let bytes = |c: &rusqlite::Connection| -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
-            c.prepare("SELECT id, secret_cipher, extra_cipher FROM credentials ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+            c.prepare("SELECT id, secret_cipher, extra_cipher FROM credentials ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
         };
         let before = bytes(&conn);
 
         db::migrate_for_tests(&conn);
-        let version: i64 = conn.query_row("SELECT version FROM schema_info", [], |r| r.get(0)).unwrap();
+        let version: i64 = conn
+            .query_row("SELECT version FROM schema_info", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, db::SCHEMA_VERSION);
         assert_eq!(bytes(&conn), before, "the upgrade changes no sealed byte");
-        assert_eq!(keys_kept(&conn), 0, "no key is made before the vault is open");
-        assert!(db::workspace_logins_under_the_vault_key(&conn).unwrap().len() == 3);
+        assert_eq!(
+            keys_kept(&conn),
+            0,
+            "no key is made before the vault is open"
+        );
+        assert!(
+            db::workspace_logins_under_the_vault_key(&conn)
+                .unwrap()
+                .len()
+                == 3
+        );
 
         // The vault as the app finds it at start: locked.
         let state = state_over(conn, None, "pa");
@@ -2660,19 +4046,43 @@ mod workspace_key_tests {
         {
             let conn = state.db.lock().unwrap();
             assert_eq!(keys_kept(&conn), 2);
-            assert!(db::workspace_logins_under_the_vault_key(&conn).unwrap().is_empty(), "every workspace's login moved");
-            for (ws, id, secret) in [(&a, "a-1", A_SECRET), (&a, "a-2", A_SECOND), (&b, "b-1", B_SECRET)] {
+            assert!(
+                db::workspace_logins_under_the_vault_key(&conn)
+                    .unwrap()
+                    .is_empty(),
+                "every workspace's login moved"
+            );
+            for (ws, id, secret) in [
+                (&a, "a-1", A_SECRET),
+                (&a, "a-2", A_SECOND),
+                (&b, "b-1", B_SECRET),
+            ] {
                 let r = row(&conn, &db::LoginOwner::Workspace(ws.clone()), id);
                 assert_eq!(r.workspace_key.as_deref(), Some(ws.as_str()));
-                assert_eq!(opens(&key, &r.secret), None, "{id} is no longer under the vault's key");
-                assert_eq!(opens(&super::login_key(&conn, &key, &r).unwrap(), &r.secret).as_deref(), Some(secret));
+                assert_eq!(
+                    opens(&key, &r.secret),
+                    None,
+                    "{id} is no longer under the vault's key"
+                );
+                assert_eq!(
+                    opens(&super::login_key(&conn, &key, &r).unwrap(), &r.secret).as_deref(),
+                    Some(secret)
+                );
             }
             let a1 = row(&conn, &db::LoginOwner::Workspace(a.clone()), "a-1");
             let a1_key = super::login_key(&conn, &key, &a1).unwrap();
-            assert_eq!(opens(&a1_key, a1.extra.as_ref().unwrap()).as_deref(), Some(A_ENABLE), "the second secret moved with the first");
+            assert_eq!(
+                opens(&a1_key, a1.extra.as_ref().unwrap()).as_deref(),
+                Some(A_ENABLE),
+                "the second secret moved with the first"
+            );
             assert_eq!(opens(&key, a1.extra.as_ref().unwrap()), None);
             let own = row(&conn, &db::LoginOwner::Project("pa".into()), "own");
-            assert_eq!(own.secret.1, before.iter().find(|r| r.0 == "own").unwrap().1, "a project's own login is untouched");
+            assert_eq!(
+                own.secret.1,
+                before.iter().find(|r| r.0 == "own").unwrap().1,
+                "a project's own login is untouched"
+            );
         }
         assert_eq!(used(&state, "a-1"), A_SECRET);
         assert_eq!(used(&state, "a-2"), A_SECOND);
@@ -2686,7 +4096,11 @@ mod workspace_key_tests {
         };
         *state.vault_key.lock().unwrap() = None;
         super::unlock(&state, PASSPHRASE).unwrap();
-        assert_eq!(bytes(&state.db.lock().unwrap()), after, "a second unlock seals nothing again");
+        assert_eq!(
+            bytes(&state.db.lock().unwrap()),
+            after,
+            "a second unlock seals nothing again"
+        );
     }
 
     /// A copy of the database files as they are at this moment, as the
@@ -2714,10 +4128,26 @@ mod workspace_key_tests {
             let conn = db::open(&path).unwrap();
             let (key, a, b) = customers(&conn);
             // The workspaces in the order they are sealed: by id.
-            let (first, second) = if a < b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
-            let logins = [(&first, "f-1", A_SECRET, Some(A_ENABLE)), (&first, "f-2", A_SECOND, None), (&second, "s-1", B_SECRET, None), (&second, "s-2", OWN_SECRET, None)];
+            let (first, second) = if a < b {
+                (a.clone(), b.clone())
+            } else {
+                (b.clone(), a.clone())
+            };
+            let logins = [
+                (&first, "f-1", A_SECRET, Some(A_ENABLE)),
+                (&first, "f-2", A_SECOND, None),
+                (&second, "s-1", B_SECRET, None),
+                (&second, "s-2", OWN_SECRET, None),
+            ];
             for (ws, id, secret, enable) in logins {
-                legacy(&conn, &key, db::LoginOwner::Workspace(ws.clone()), id, secret, enable);
+                legacy(
+                    &conn,
+                    &key,
+                    db::LoginOwner::Workspace(ws.clone()),
+                    id,
+                    secret,
+                    enable,
+                );
             }
 
             let crashed = tmp.path().join("crashed").join("corelens.db");
@@ -2733,23 +4163,43 @@ mod workspace_key_tests {
             // What a crash at that moment leaves, opened as the next start
             // opens it.
             let after = db::open(&crashed).unwrap();
-            assert_eq!(keys_kept(&after), if first_done { 1 } else { 0 }, "stop at {stop_at}");
+            assert_eq!(
+                keys_kept(&after),
+                if first_done { 1 } else { 0 },
+                "stop at {stop_at}"
+            );
             for (ws, id, secret, enable) in logins {
                 let r = row(&after, &db::LoginOwner::Workspace(ws.clone()), id);
                 let moved = first_done && *ws == first;
-                assert_eq!(r.workspace_key.is_some(), moved, "{id} after a stop at {stop_at}");
+                assert_eq!(
+                    r.workspace_key.is_some(),
+                    moved,
+                    "{id} after a stop at {stop_at}"
+                );
                 let k = super::login_key(&after, &key, &r).unwrap();
-                assert_eq!(opens(&k, &r.secret).as_deref(), Some(secret), "{id} after a stop at {stop_at}");
-                assert_eq!(r.extra.as_ref().and_then(|e| opens(&k, e)).as_deref(), enable);
+                assert_eq!(
+                    opens(&k, &r.secret).as_deref(),
+                    Some(secret),
+                    "{id} after a stop at {stop_at}"
+                );
+                assert_eq!(
+                    r.extra.as_ref().and_then(|e| opens(&k, e)).as_deref(),
+                    enable
+                );
             }
             // And the next unlock finishes the work.
             let state = state_over(after, None, "pa");
             super::unlock(&state, PASSPHRASE).unwrap();
             let conn = state.db.lock().unwrap();
-            assert!(db::workspace_logins_under_the_vault_key(&conn).unwrap().is_empty());
+            assert!(db::workspace_logins_under_the_vault_key(&conn)
+                .unwrap()
+                .is_empty());
             for (ws, id, secret, _) in logins {
                 let r = row(&conn, &db::LoginOwner::Workspace(ws.clone()), id);
-                assert_eq!(opens(&super::login_key(&conn, &key, &r).unwrap(), &r.secret).as_deref(), Some(secret));
+                assert_eq!(
+                    opens(&super::login_key(&conn, &key, &r).unwrap(), &r.secret).as_deref(),
+                    Some(secret)
+                );
             }
         }
     }
@@ -2759,29 +4209,79 @@ mod workspace_key_tests {
     /// no workspace and no key.
     #[test]
     fn sealing_again_logs_how_many_and_nothing_of_them() {
-        let _turn = crate::applog::tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::applog::tests::TURN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         crate::applog::tests::into(tmp.path());
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         db::migrate_for_tests(&conn);
         let (key, a, b) = customers(&conn);
-        legacy(&conn, &key, db::LoginOwner::Workspace(a.clone()), "canary-login-192.0.2.91", A_SECRET, Some("sk-ant-api03-FIXTUREfixtureFIXTUREfixture"));
-        legacy(&conn, &key, db::LoginOwner::Workspace(b.clone()), "edge-sw-canary", B_SECRET, None);
+        legacy(
+            &conn,
+            &key,
+            db::LoginOwner::Workspace(a.clone()),
+            "canary-login-192.0.2.91",
+            A_SECRET,
+            Some("sk-ant-api03-FIXTUREfixtureFIXTUREfixture"),
+        );
+        legacy(
+            &conn,
+            &key,
+            db::LoginOwner::Workspace(b.clone()),
+            "edge-sw-canary",
+            B_SECRET,
+            None,
+        );
         let state = state_over(conn, None, "pa");
         super::unlock(&state, PASSPHRASE).unwrap();
         let wrapped: Vec<String> = {
             let conn = state.db.lock().unwrap();
-            [&a, &b].iter().map(|w| db::workspace_key_row(&conn, w).unwrap().unwrap().1.iter().map(|x| format!("{x:02x}")).collect()).collect()
+            [&a, &b]
+                .iter()
+                .map(|w| {
+                    db::workspace_key_row(&conn, w)
+                        .unwrap()
+                        .unwrap()
+                        .1
+                        .iter()
+                        .map(|x| format!("{x:02x}"))
+                        .collect()
+                })
+                .collect()
         };
 
         let all = crate::applog::tests::everything_written(tmp.path());
-        let ours: Vec<&str> = all.lines().filter(|l| l.contains(" [vault] ") && l.contains("sealed again")).collect();
-        assert!(ours.iter().any(|l| l.ends_with("logins sealed again under their workspace's own key: 2 in 2 workspaces")), "{all}");
-        for s in [A_SECRET, B_SECRET, "sk-ant-api03-FIXTURE", PASSPHRASE, "canary-login", "192.0.2.91", "edge-sw-canary", a.as_str(), b.as_str(), wrapped[0].as_str(), wrapped[1].as_str()] {
+        let ours: Vec<&str> = all
+            .lines()
+            .filter(|l| l.contains(" [vault] ") && l.contains("sealed again"))
+            .collect();
+        assert!(
+            ours.iter().any(|l| l.ends_with(
+                "logins sealed again under their workspace's own key: 2 in 2 workspaces"
+            )),
+            "{all}"
+        );
+        for s in [
+            A_SECRET,
+            B_SECRET,
+            "sk-ant-api03-FIXTURE",
+            PASSPHRASE,
+            "canary-login",
+            "192.0.2.91",
+            "edge-sw-canary",
+            a.as_str(),
+            b.as_str(),
+            wrapped[0].as_str(),
+            wrapped[1].as_str(),
+        ] {
             assert!(!all.contains(s), "{s} reached the log: {all}");
         }
         for s in ["Customer", crate::mcp::redact::MARK, "fixture", "reader"] {
-            assert!(ours.iter().all(|l| !l.contains(s)), "{s} reached the log: {ours:?}");
+            assert!(
+                ours.iter().all(|l| !l.contains(s)),
+                "{s} reached the log: {ours:?}"
+            );
         }
     }
 
@@ -2796,9 +4296,18 @@ mod workspace_key_tests {
         let conn = db::open(&path).unwrap();
         let (key, a, b) = customers(&conn);
         let state = state_over(conn, Some(key.clone()), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, Some(A_ENABLE), true),
+        )
+        .unwrap();
         let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
-        let holds = |file: &std::path::Path, needle: &[u8]| std::fs::read(file).map(|b| b.windows(needle.len()).any(|w| w == needle)).unwrap_or(false);
+        let holds = |file: &std::path::Path, needle: &[u8]| {
+            std::fs::read(file)
+                .map(|b| b.windows(needle.len()).any(|w| w == needle))
+                .unwrap_or(false)
+        };
 
         let (wrapped, copy) = {
             let conn = state.db.lock().unwrap();
@@ -2806,27 +4315,59 @@ mod workspace_key_tests {
             let copy = row(&conn, &db::LoginOwner::Workspace(a.clone()), "id-a-shared");
             // In the file itself, so that its absence later means something.
             assert!(db::erase_deleted(&conn).unwrap());
-            assert!(holds(&path, &wrapped), "the wrapped key was written to the file");
+            assert!(
+                holds(&path, &wrapped),
+                "the wrapped key was written to the file"
+            );
             (wrapped, copy)
         };
         // And in the log too: B's key lands on the same page, which goes
         // to the write-ahead log with A's still on it.
         *state.open_project.lock().unwrap() = Some("pb".into());
-        super::save(&state, Some("pb".into()), typed("b-shared", B_SECRET, None, true)).unwrap();
-        assert!(holds(&wal, &wrapped), "the page with the wrapped key is in the write-ahead log");
+        super::save(
+            &state,
+            Some("pb".into()),
+            typed("b-shared", B_SECRET, None, true),
+        )
+        .unwrap();
+        assert!(
+            holds(&wal, &wrapped),
+            "the page with the wrapped key is in the write-ahead log"
+        );
 
         {
             let conn = state.db.lock().unwrap();
             crate::workspaces::delete(&conn, tmp.path(), &a).unwrap();
             assert!(db::workspace_key_row(&conn, &a).unwrap().is_none());
-            assert_eq!(super::login_key(&conn, &key, &copy).unwrap_err(), vault::VaultError::Corrupt.to_string(), "nothing unwraps a key that is gone");
+            assert_eq!(
+                super::login_key(&conn, &key, &copy).unwrap_err(),
+                vault::VaultError::Corrupt.to_string(),
+                "nothing unwraps a key that is gone"
+            );
         }
-        assert!(!holds(&path, &wrapped), "the wrapped key is still in the database file");
-        assert!(!holds(&wal, &wrapped), "the wrapped key is still in the write-ahead log");
-        assert!(!holds(&path, &copy.secret.1) && !holds(&wal, &copy.secret.1), "the login's ciphertext is overwritten too");
-        assert_eq!(opens(&key, &copy.secret), None, "the vault's key never opened it");
+        assert!(
+            !holds(&path, &wrapped),
+            "the wrapped key is still in the database file"
+        );
+        assert!(
+            !holds(&wal, &wrapped),
+            "the wrapped key is still in the write-ahead log"
+        );
+        assert!(
+            !holds(&path, &copy.secret.1) && !holds(&wal, &copy.secret.1),
+            "the login's ciphertext is overwritten too"
+        );
+        assert_eq!(
+            opens(&key, &copy.secret),
+            None,
+            "the vault's key never opened it"
+        );
 
-        assert_eq!(used(&state, "id-b-shared"), B_SECRET, "B keeps its key and its login");
+        assert_eq!(
+            used(&state, "id-b-shared"),
+            B_SECRET,
+            "B keeps its key and its login"
+        );
         let conn = state.db.lock().unwrap();
         assert!(db::workspace_key_row(&conn, &b).unwrap().is_some());
         // A key left by a workspace that went some other way goes at the
@@ -2834,7 +4375,9 @@ mod workspace_key_tests {
         db::store_workspace_key(&conn, "a-workspace-gone-before", &[7; 24], &[8; 48], 1).unwrap();
         crate::workspaces::purge_orphans(&conn).unwrap();
         assert_eq!(keys_kept(&conn), 1, "B's stays");
-        assert!(db::workspace_key_row(&conn, "a-workspace-gone-before").unwrap().is_none());
+        assert!(db::workspace_key_row(&conn, "a-workspace-gone-before")
+            .unwrap()
+            .is_none());
     }
 
     /// Discarding the vault discards every workspace's key with it, so a
@@ -2845,17 +4388,36 @@ mod workspace_key_tests {
         db::migrate_for_tests(&conn);
         let (key, a, _) = customers(&conn);
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, None, true),
+        )
+        .unwrap();
         assert_eq!(super::discard(&state).unwrap(), 1);
-        assert_eq!(keys_kept(&state.db.lock().unwrap()), 0, "the keys went with the vault that wrapped them");
+        assert_eq!(
+            keys_kept(&state.db.lock().unwrap()),
+            0,
+            "the keys went with the vault that wrapped them"
+        );
         assert!(super::api_credentials(&state, "id-a-shared").is_err());
 
         super::create(&state, "another fixture passphrase").unwrap();
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECOND, None, true)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECOND, None, true),
+        )
+        .unwrap();
         assert_eq!(used(&state, "id-a-shared"), A_SECOND);
         let conn = state.db.lock().unwrap();
         assert_eq!(keys_kept(&conn), 1);
-        assert!(row(&conn, &db::LoginOwner::Workspace(a), "id-a-shared").workspace_key.is_some(), "under the new vault's workspace key");
+        assert!(
+            row(&conn, &db::LoginOwner::Workspace(a), "id-a-shared")
+                .workspace_key
+                .is_some(),
+            "under the new vault's workspace key"
+        );
     }
 
     /// A project's package still opens with the vault's passphrase alone:
@@ -2867,8 +4429,18 @@ mod workspace_key_tests {
         db::migrate_for_tests(&conn);
         let (key, _, _) = customers(&conn);
         let state = state_over(conn, Some(key), "pa");
-        super::save(&state, Some("pa".into()), typed("a-shared", A_SECRET, Some(A_ENABLE), true)).unwrap();
-        super::save(&state, Some("pa".into()), typed("a-own", OWN_SECRET, None, false)).unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-shared", A_SECRET, Some(A_ENABLE), true),
+        )
+        .unwrap();
+        super::save(
+            &state,
+            Some("pa".into()),
+            typed("a-own", OWN_SECRET, None, false),
+        )
+        .unwrap();
         let package = super::export_package(&state, Some("pa".into()), None).unwrap();
         assert_eq!(package["vaultVersion"], 1);
         assert_eq!(package["credentials"].as_array().unwrap().len(), 2);
@@ -2877,7 +4449,8 @@ mod workspace_key_tests {
         db::migrate_for_tests(&there);
         let (there_key, _, _) = customers(&there);
         let there = state_over(there, Some(there_key.clone()), "pa");
-        let got = super::import_into(&there, Some("pa".into()), &package, PASSPHRASE, false).unwrap();
+        let got =
+            super::import_into(&there, Some("pa".into()), &package, PASSPHRASE, false).unwrap();
         assert_eq!(got.count, 2);
         let mut opened: Vec<String> = Vec::new();
         for id in got.ids.values() {

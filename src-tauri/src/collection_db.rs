@@ -10,43 +10,268 @@ use serde::{Deserialize, Serialize};
 
 /// The typed tables and their columns — the same names `corelens_collect::tables` emits.
 pub const TABLES: &[(&str, &[&str])] = &[
-    ("device", &["hostname", "vendor", "os_version", "model", "serial", "mgmt_ip", "uptime", "base_mac"]),
-    ("interface", &["name", "admin", "oper", "speed", "duplex", "mac", "descr", "mtu", "vlan", "mode", "lag_parent"]),
-    ("ip_address", &["interface", "ip", "prefixlen", "vrf", "kind"]),
-    ("neighbor", &["local_if", "proto", "rem_sysname", "rem_chassis_id", "rem_port_id", "rem_port_descr", "rem_mgmt_ip", "rem_platform", "rem_caps"]),
+    (
+        "device",
+        &[
+            "hostname",
+            "vendor",
+            "os_version",
+            "model",
+            "serial",
+            "mgmt_ip",
+            "uptime",
+            "base_mac",
+        ],
+    ),
+    (
+        "interface",
+        &[
+            "name",
+            "admin",
+            "oper",
+            "speed",
+            "duplex",
+            "mac",
+            "descr",
+            "mtu",
+            "vlan",
+            "mode",
+            "lag_parent",
+        ],
+    ),
+    (
+        "ip_address",
+        &["interface", "ip", "prefixlen", "vrf", "kind"],
+    ),
+    (
+        "neighbor",
+        &[
+            "local_if",
+            "proto",
+            "rem_sysname",
+            "rem_chassis_id",
+            "rem_port_id",
+            "rem_port_descr",
+            "rem_mgmt_ip",
+            "rem_platform",
+            "rem_caps",
+        ],
+    ),
     ("mac_table", &["vlan", "mac", "interface", "type", "age"]),
     ("arp", &["vrf", "ip", "mac", "interface", "age"]),
     ("vlan", &["vlan_id", "name", "state", "ports"]),
     ("lag", &["name", "proto", "members", "state"]),
-    ("stp", &["instance", "root_bridge", "root_port", "bridge_prio", "interface", "role", "state", "cost"]),
-    ("vrf", &["name", "rd", "rt_import", "rt_export", "interfaces"]),
-    ("route", &["vrf", "prefix", "mask", "proto", "ad", "metric", "next_hop", "interface", "age"]),
+    (
+        "stp",
+        &[
+            "instance",
+            "root_bridge",
+            "root_port",
+            "bridge_prio",
+            "interface",
+            "role",
+            "state",
+            "cost",
+        ],
+    ),
+    (
+        "vrf",
+        &["name", "rd", "rt_import", "rt_export", "interfaces"],
+    ),
+    (
+        "route",
+        &[
+            "vrf",
+            "prefix",
+            "mask",
+            "proto",
+            "ad",
+            "metric",
+            "next_hop",
+            "interface",
+            "age",
+        ],
+    ),
     // The forwarding table, the RIB's columns plus a label and the adjacency kind.
-    ("fib", &["vrf", "prefix", "mask", "proto", "ad", "metric", "next_hop", "interface", "label", "adjacency"]),
-    ("routing_neighbor", &["vrf", "proto", "neighbor_id", "neighbor_ip", "local_if", "state", "area_or_as", "uptime"]),
-    ("fhrp", &["proto", "group", "interface", "vip", "prio", "state", "peer_ip"]),
+    (
+        "fib",
+        &[
+            "vrf",
+            "prefix",
+            "mask",
+            "proto",
+            "ad",
+            "metric",
+            "next_hop",
+            "interface",
+            "label",
+            "adjacency",
+        ],
+    ),
+    (
+        "routing_neighbor",
+        &[
+            "vrf",
+            "proto",
+            "neighbor_id",
+            "neighbor_ip",
+            "local_if",
+            "state",
+            "area_or_as",
+            "uptime",
+        ],
+    ),
+    (
+        "fhrp",
+        &[
+            "proto",
+            "group",
+            "interface",
+            "vip",
+            "prio",
+            "state",
+            "peer_ip",
+        ],
+    ),
     // A policy that sends the packet to another table (Junos's
     // filter-based forwarding, IOS's `set vrf`).
-    ("policy_route", &["vrf", "seq", "in_if", "src", "dst", "proto", "port", "action_nh", "action_if", "action_vrf"]),
-    ("nat_rule", &["seq", "type", "orig_src", "orig_dst", "trans_src", "trans_dst", "in_zone_if", "out_zone_if", "service"]),
+    (
+        "policy_route",
+        &[
+            "vrf",
+            "seq",
+            "in_if",
+            "src",
+            "dst",
+            "proto",
+            "port",
+            "action_nh",
+            "action_if",
+            "action_vrf",
+        ],
+    ),
+    (
+        "nat_rule",
+        &[
+            "seq",
+            "type",
+            "orig_src",
+            "orig_dst",
+            "trans_src",
+            "trans_dst",
+            "in_zone_if",
+            "out_zone_if",
+            "service",
+        ],
+    ),
     ("fw_zone", &["name", "interfaces"]),
-    ("fw_policy", &["seq", "name", "src_zones", "dst_zones", "src_addr", "dst_addr", "services", "action", "enabled"]),
+    (
+        "fw_policy",
+        &[
+            "seq",
+            "name",
+            "src_zones",
+            "dst_zones",
+            "src_addr",
+            "dst_addr",
+            "services",
+            "action",
+            "enabled",
+        ],
+    ),
     // Where a policy applies, and the objects rules name.
     ("fw_binding", &["policy", "interface", "direction"]),
-    ("fw_object", &["name", "kind", "type", "host", "network", "mask", "range_start", "range_end", "member", "protocol", "port_op", "port_start", "port_end", "fqdn"]),
-    ("tunnel", &["name", "kind", "local_ip", "remote_ip", "state"]),
+    (
+        "fw_object",
+        &[
+            "name",
+            "kind",
+            "type",
+            "host",
+            "network",
+            "mask",
+            "range_start",
+            "range_end",
+            "member",
+            "protocol",
+            "port_op",
+            "port_start",
+            "port_end",
+            "fqdn",
+        ],
+    ),
+    (
+        "tunnel",
+        &["name", "kind", "local_ip", "remote_ip", "state"],
+    ),
     // A trunk's VLANs, as the switch reports them: allowed, active, and
     // forwarding and not pruned, beside its native VLAN.
-    ("trunk", &["interface", "mode", "encapsulation", "status", "native_vlan", "allowed_vlans", "active_vlans", "forwarding_vlans"]),
+    (
+        "trunk",
+        &[
+            "interface",
+            "mode",
+            "encapsulation",
+            "status",
+            "native_vlan",
+            "allowed_vlans",
+            "active_vlans",
+            "forwarding_vlans",
+        ],
+    ),
     // Access lists, a rule a row with its hit count.
-    ("acl", &["name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port", "hits"]),
+    (
+        "acl",
+        &[
+            "name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port", "hits",
+        ],
+    ),
     // RADIUS and TACACS+ servers and whether the device holds them up.
-    ("aaa_server", &["proto", "name", "address", "auth_port", "acct_port", "state"]),
-    ("ha_pair", &["kind", "member", "role", "mac", "model", "serial", "peer_link"]),
+    (
+        "aaa_server",
+        &[
+            "proto",
+            "name",
+            "address",
+            "auth_port",
+            "acct_port",
+            "state",
+        ],
+    ),
+    (
+        "ha_pair",
+        &[
+            "kind",
+            "member",
+            "role",
+            "mac",
+            "model",
+            "serial",
+            "peer_link",
+        ],
+    ),
     // Nbr_ip, nbr_chassis, nbr_platform and local_port, which the
     // builder read and nothing stored.
-    ("ap", &["ap_name", "ap_ip", "ap_mac", "model", "nbr_switch", "nbr_port", "state", "nbr_ip", "nbr_chassis", "nbr_platform", "local_port"]),
-    ("endpoint", &["mac", "ip", "vlan", "switch", "port", "seen_via"]),
+    (
+        "ap",
+        &[
+            "ap_name",
+            "ap_ip",
+            "ap_mac",
+            "model",
+            "nbr_switch",
+            "nbr_port",
+            "state",
+            "nbr_ip",
+            "nbr_chassis",
+            "nbr_platform",
+            "local_port",
+        ],
+    ),
+    (
+        "endpoint",
+        &["mac", "ip", "vlan", "switch", "port", "seen_via"],
+    ),
 ];
 
 /// The migration: the run, device and command log tables, and one typed
@@ -133,10 +358,17 @@ pub fn discovery_tables(conn: &Connection) -> rusqlite::Result<()> {
 /// of `TABLES`' columns is checked for and added.
 pub fn typed_columns(conn: &Connection) -> rusqlite::Result<()> {
     for (table, columns) in TABLES {
-        let have: Vec<String> = conn.prepare(&format!("PRAGMA table_info(d_{table})"))?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+        let have: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info(d_{table})"))?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
         for col in *columns {
             if !have.iter().any(|c| c == col) {
-                conn.execute(&format!("ALTER TABLE d_{table} ADD COLUMN \"{col}\" TEXT"), [])?;
+                conn.execute(
+                    &format!("ALTER TABLE d_{table} ADD COLUMN \"{col}\" TEXT"),
+                    [],
+                )?;
             }
         }
     }
@@ -162,21 +394,46 @@ pub fn raw_table(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-pub fn write_raw(conn: &Connection, run_id: &str, raw_ref: &str, text: &str) -> rusqlite::Result<()> {
+pub fn write_raw(
+    conn: &Connection,
+    run_id: &str,
+    raw_ref: &str,
+    text: &str,
+) -> rusqlite::Result<()> {
     use std::io::Write;
     let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    z.write_all(text.as_bytes()).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    let body = z.finish().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    conn.execute("INSERT OR REPLACE INTO command_raw (run_id, raw_ref, body) VALUES (?1, ?2, ?3)", params![run_id, raw_ref, body])?;
+    z.write_all(text.as_bytes())
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let body = z
+        .finish()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO command_raw (run_id, raw_ref, body) VALUES (?1, ?2, ?3)",
+        params![run_id, raw_ref, body],
+    )?;
     Ok(())
 }
 
-pub fn read_raw(conn: &Connection, run_id: &str, raw_ref: &str) -> rusqlite::Result<Option<String>> {
+pub fn read_raw(
+    conn: &Connection,
+    run_id: &str,
+    raw_ref: &str,
+) -> rusqlite::Result<Option<String>> {
     use std::io::Read;
-    let body: Option<Vec<u8>> = conn.query_row("SELECT body FROM command_raw WHERE run_id = ?1 AND raw_ref = ?2", params![run_id, raw_ref], |r| r.get(0)).optional()?;
+    let body: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT body FROM command_raw WHERE run_id = ?1 AND raw_ref = ?2",
+            params![run_id, raw_ref],
+            |r| r.get(0),
+        )
+        .optional()?;
     let Some(body) = body else { return Ok(None) };
     let mut text = String::new();
-    flate2::read::DeflateDecoder::new(body.as_slice()).read_to_string(&mut text).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e)))?;
+    flate2::read::DeflateDecoder::new(body.as_slice())
+        .read_to_string(&mut text)
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e))
+        })?;
     Ok(Some(text))
 }
 
@@ -225,12 +482,25 @@ pub struct RunMark {
 }
 
 /// Every mark of a project's runs, by run.
-pub fn run_marks(conn: &Connection, project_id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, RunMark>> {
+pub fn run_marks(
+    conn: &Connection,
+    project_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, RunMark>> {
     let mut stmt = conn.prepare(
         "SELECT m.run_id, m.known_good, m.pinned, m.note, m.marked_at FROM run_marks m
          JOIN collection_runs r ON r.id = m.run_id WHERE r.project_id = ?1",
     )?;
-    let rows = stmt.query_map(params![project_id], |r| Ok((r.get::<_, String>(0)?, RunMark { known_good: r.get::<_, i64>(1)? != 0, pinned: r.get::<_, i64>(2)? != 0, note: r.get(3)?, marked_at: r.get(4)? })))?;
+    let rows = stmt.query_map(params![project_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            RunMark {
+                known_good: r.get::<_, i64>(1)? != 0,
+                pinned: r.get::<_, i64>(2)? != 0,
+                note: r.get(3)?,
+                marked_at: r.get(4)?,
+            },
+        ))
+    })?;
     rows.collect()
 }
 
@@ -239,19 +509,31 @@ pub fn run_marks(conn: &Connection, project_id: &str) -> rusqlite::Result<std::c
 /// longer than `MARK_NOTE_MAX`, a new pin on a finished run that holds no
 /// reply any more, and a pin past `MAX_PINNED_RUNS` in its project. The
 /// note is stored as given: the caller makes it safe first.
-pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: bool, note: &str, at: i64) -> Result<Option<RunMark>, String> {
+pub fn set_run_mark(
+    conn: &Connection,
+    run_id: &str,
+    known_good: bool,
+    pinned: bool,
+    note: &str,
+    at: i64,
+) -> Result<Option<RunMark>, String> {
     let err = |e: rusqlite::Error| e.to_string();
     let run: Option<(String, bool, bool)> = conn
         .query_row("SELECT project_id, plan_only, finished_ms IS NOT NULL FROM collection_runs WHERE id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)))
         .optional()
         .map_err(err)?;
-    let Some((project_id, plan_only, finished)) = run else { return Err("That collection run no longer exists.".into()) };
+    let Some((project_id, plan_only, finished)) = run else {
+        return Err("That collection run no longer exists.".into());
+    };
     let note = note.trim();
     if note.chars().count() > MARK_NOTE_MAX {
-        return Err(format!("A run's note is at most {MARK_NOTE_MAX} characters."));
+        return Err(format!(
+            "A run's note is at most {MARK_NOTE_MAX} characters."
+        ));
     }
     if !known_good && !pinned && note.is_empty() {
-        conn.execute("DELETE FROM run_marks WHERE run_id = ?1", params![run_id]).map_err(err)?;
+        conn.execute("DELETE FROM run_marks WHERE run_id = ?1", params![run_id])
+            .map_err(err)?;
         return Ok(None);
     }
     if plan_only {
@@ -261,8 +543,20 @@ pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: b
         // A finished run with no reply kept has nothing a pin could keep:
         // pushed out of the newest runs before it was pinned, or none
         // stored. One already pinned keeps its pin.
-        let already: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM run_marks WHERE run_id = ?1 AND pinned = 1)", params![run_id], |r| r.get(0)).map_err(err)?;
-        let holds: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM command_raw WHERE run_id = ?1)", params![run_id], |r| r.get(0)).map_err(err)?;
+        let already: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM run_marks WHERE run_id = ?1 AND pinned = 1)",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let holds: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM command_raw WHERE run_id = ?1)",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
         if !already && !holds {
             return Err("That run no longer holds its replies, so pinning it would keep nothing. It can still be marked known-good.".into());
         }
@@ -281,7 +575,12 @@ pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: b
         params![run_id, known_good as i64, pinned as i64, note, at],
     )
     .map_err(err)?;
-    Ok(Some(RunMark { known_good, pinned, note: note.to_string(), marked_at: at }))
+    Ok(Some(RunMark {
+        known_good,
+        pinned,
+        note: note.to_string(),
+        marked_at: at,
+    }))
 }
 
 /// What a run did not visit, kept with the run: a column added to
@@ -292,7 +591,11 @@ pub fn set_run_mark(conn: &Connection, run_id: &str, known_good: bool, pinned: b
 /// command and the moment it rests on.
 pub fn provenance_columns(conn: &Connection) -> rusqlite::Result<()> {
     let has = |table: &str, col: &str| -> rusqlite::Result<bool> {
-        let cols: Vec<String> = conn.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+        let cols: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
         Ok(cols.iter().any(|c| c == col))
     };
     if !has("command_log", "ran_at")? {
@@ -301,7 +604,10 @@ pub fn provenance_columns(conn: &Connection) -> rusqlite::Result<()> {
     for (table, _) in TABLES {
         let t = format!("d_{table}");
         if !has(&t, "command_seq")? {
-            conn.execute(&format!("ALTER TABLE {t} ADD COLUMN command_seq INTEGER"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE {t} ADD COLUMN command_seq INTEGER"),
+                [],
+            )?;
         }
         if !has(&t, "ran_at")? {
             conn.execute(&format!("ALTER TABLE {t} ADD COLUMN ran_at INTEGER"), [])?;
@@ -311,7 +617,11 @@ pub fn provenance_columns(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn run_columns(conn: &Connection) -> rusqlite::Result<()> {
-    let have: Vec<String> = conn.prepare("PRAGMA table_info(collection_runs)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+    let have: Vec<String> = conn
+        .prepare("PRAGMA table_info(collection_runs)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
     if !have.iter().any(|c| c == "left_out") {
         conn.execute("ALTER TABLE collection_runs ADD COLUMN left_out TEXT", [])?;
     }
@@ -340,23 +650,42 @@ pub struct LeftOut {
 
 pub fn set_left_out(conn: &Connection, run_id: &str, left: &LeftOut) -> rusqlite::Result<()> {
     let json = serde_json::to_string(left).unwrap_or_else(|_| "{}".into());
-    conn.execute("UPDATE collection_runs SET left_out = ?2 WHERE id = ?1", params![run_id, json])?;
+    conn.execute(
+        "UPDATE collection_runs SET left_out = ?2 WHERE id = ?1",
+        params![run_id, json],
+    )?;
     Ok(())
 }
 
 /// What the run left unvisited; nothing, for a run from before this was kept.
 pub fn left_out(conn: &Connection, run_id: &str) -> rusqlite::Result<LeftOut> {
-    let json: Option<String> = conn.query_row("SELECT left_out FROM collection_runs WHERE id = ?1", params![run_id], |r| r.get(0)).optional()?.flatten();
-    Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT left_out FROM collection_runs WHERE id = ?1",
+            params![run_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(json
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default())
 }
 
 /// Schema 7: the shadow verdict per command — `match`, `mismatch`
 /// or `error`, what differed first, and which parser produced the rows.
 pub fn shadow_columns(conn: &Connection) -> rusqlite::Result<()> {
-    let have: Vec<String> = conn.prepare("PRAGMA table_info(command_log)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+    let have: Vec<String> = conn
+        .prepare("PRAGMA table_info(command_log)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
     for col in ["shadow", "shadow_detail", "engine"] {
         if !have.iter().any(|c| c == col) {
-            conn.execute(&format!("ALTER TABLE command_log ADD COLUMN {col} TEXT"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE command_log ADD COLUMN {col} TEXT"),
+                [],
+            )?;
         }
     }
     Ok(())
@@ -377,7 +706,10 @@ pub struct ShadowLine {
 }
 
 /// Across every run of a project, or every project when `project_id` is `None`.
-pub fn shadow_report(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<Vec<ShadowLine>> {
+pub fn shadow_report(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> rusqlite::Result<Vec<ShadowLine>> {
     let mut stmt = conn.prepare(
         "SELECT COALESCE(d.os, '?'), l.cmd, l.parser,
                 COUNT(*),
@@ -392,7 +724,15 @@ pub fn shadow_report(conn: &Connection, project_id: Option<&str>) -> rusqlite::R
          ORDER BY d.os, l.cmd",
     )?;
     let rows = stmt.query_map(params![project_id], |r| {
-        Ok(ShadowLine { os: r.get(0)?, cmd: r.get(1)?, parser: r.get(2)?, compared: r.get(3)?, mismatches: r.get(4)?, errors: r.get(5)?, last_detail: r.get(6)? })
+        Ok(ShadowLine {
+            os: r.get(0)?,
+            cmd: r.get(1)?,
+            parser: r.get(2)?,
+            compared: r.get(3)?,
+            mismatches: r.get(4)?,
+            errors: r.get(5)?,
+            last_detail: r.get(6)?,
+        })
     })?;
     rows.collect()
 }
@@ -474,11 +814,23 @@ pub struct Source<'a> {
 /// stands behind): no log line, no time.
 impl<'a> From<&'a str> for Source<'a> {
     fn from(step_id: &'a str) -> Self {
-        Source { step_id, seq: 0, ran_at: None }
+        Source {
+            step_id,
+            seq: 0,
+            ran_at: None,
+        }
     }
 }
 
-pub fn open_run(conn: &Connection, id: &str, project_id: &str, seed: &str, plan_only: bool, diagnostic_dir: Option<&str>, source: &str) -> rusqlite::Result<()> {
+pub fn open_run(
+    conn: &Connection,
+    id: &str,
+    project_id: &str,
+    seed: &str,
+    plan_only: bool,
+    diagnostic_dir: Option<&str>,
+    source: &str,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO collection_runs (id, project_id, seed, started_ms, status, plan_only, diagnostic_dir, source) VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)",
         params![id, project_id, seed, crate::db::now_ms(), plan_only as i64, diagnostic_dir, source],
@@ -487,7 +839,10 @@ pub fn open_run(conn: &Connection, id: &str, project_id: &str, seed: &str, plan_
 }
 
 pub fn finish_run(conn: &Connection, id: &str, status: &str) -> rusqlite::Result<()> {
-    conn.execute("UPDATE collection_runs SET status = ?2, finished_ms = ?3 WHERE id = ?1", params![id, status, crate::db::now_ms()])?;
+    conn.execute(
+        "UPDATE collection_runs SET status = ?2, finished_ms = ?3 WHERE id = ?1",
+        params![id, status, crate::db::now_ms()],
+    )?;
     Ok(())
 }
 
@@ -515,7 +870,12 @@ pub fn list_runs(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<Ru
 }
 
 pub fn run_project(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT project_id FROM collection_runs WHERE id = ?1", params![run_id], |r| r.get(0)).optional()
+    conn.query_row(
+        "SELECT project_id FROM collection_runs WHERE id = ?1",
+        params![run_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// One device's outcome, written whole when its run ends (a run that dies
@@ -587,7 +947,13 @@ pub fn list_devices(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<Dev
 }
 
 #[allow(clippy::too_many_arguments)] // one row, one call
-pub fn write_log(conn: &Connection, run_id: &str, device_id: &str, seq: i64, e: &LogEntry) -> rusqlite::Result<()> {
+pub fn write_log(
+    conn: &Connection,
+    run_id: &str,
+    device_id: &str,
+    seq: i64,
+    e: &LogEntry,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO command_log (run_id, device_id, seq, step_id, cmd, kind, context_kind, context_name, gate, parser, feeds, status, duration_ms, rows, raw_ref, error, verified, collected_at, shadow, shadow_detail, engine, ran_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
@@ -622,8 +988,12 @@ pub fn write_log(conn: &Connection, run_id: &str, device_id: &str, seq: i64, e: 
 /// Per host, the step ids its latest run in this project marked
 /// `unsupported` — the device said it has no such command — so the next run
 /// does not ask them again.
-pub fn unsupported_by_host(conn: &Connection, project_id: &str) -> rusqlite::Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
-    let mut out: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
+pub fn unsupported_by_host(
+    conn: &Connection,
+    project_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
     let mut stmt = conn.prepare(
         "SELECT d.host, l.step_id
          FROM command_log l
@@ -635,7 +1005,9 @@ pub fn unsupported_by_host(conn: &Connection, project_id: &str) -> rusqlite::Res
              WHERE r2.project_id = ?1 AND d2.host = d.host AND d2.failure IS NULL
              ORDER BY d2.collected_at DESC LIMIT 1)",
     )?;
-    let rows = stmt.query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([project_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     for row in rows {
         let (host, step) = row?;
         out.entry(host).or_default().insert(step);
@@ -643,7 +1015,11 @@ pub fn unsupported_by_host(conn: &Connection, project_id: &str) -> rusqlite::Res
     Ok(out)
 }
 
-pub fn list_log(conn: &Connection, run_id: &str, device_id: Option<&str>) -> rusqlite::Result<Vec<LogEntry>> {
+pub fn list_log(
+    conn: &Connection,
+    run_id: &str,
+    device_id: Option<&str>,
+) -> rusqlite::Result<Vec<LogEntry>> {
     let mut stmt = conn.prepare("SELECT device_id, seq, step_id, cmd, kind, context_kind, context_name, gate, parser, feeds, status, duration_ms, rows, raw_ref, error, verified, shadow, shadow_detail, engine, ran_at FROM command_log WHERE run_id = ?1 AND (?2 IS NULL OR device_id = ?2) ORDER BY device_id, seq")?;
     let rows = stmt.query_map(params![run_id, device_id], |r| {
         let feeds: String = r.get(9)?;
@@ -675,11 +1051,21 @@ pub fn list_log(conn: &Connection, run_id: &str, device_id: Option<&str>) -> rus
 
 /// One normalised row into its typed table. Unknown tables are refused —
 /// the catalog test already holds `feeds` to the spec's list.
-pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: impl Into<Source<'a>>, row: &corelens_collect::tables::Normalised) -> rusqlite::Result<bool> {
+pub fn write_row<'a>(
+    conn: &Connection,
+    run_id: &str,
+    device_id: &str,
+    source: impl Into<Source<'a>>,
+    row: &corelens_collect::tables::Normalised,
+) -> rusqlite::Result<bool> {
     let source = source.into();
-    let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == row.table) else { return Ok(false) };
+    let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == row.table) else {
+        return Ok(false);
+    };
     let names: Vec<&str> = columns.to_vec();
-    let placeholders: Vec<String> = (0..names.len() + 7).map(|i| format!("?{}", i + 1)).collect();
+    let placeholders: Vec<String> = (0..names.len() + 7)
+        .map(|i| format!("?{}", i + 1))
+        .collect();
     // Quoted, because `group` and `state` are SQL words as well as column names.
     let quoted: Vec<String> = names.iter().map(|c| format!("\"{c}\"")).collect();
     let sql = format!(
@@ -691,8 +1077,15 @@ pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: i
         rusqlite::types::Value::Text(run_id.to_string()),
         rusqlite::types::Value::Text(device_id.to_string()),
         rusqlite::types::Value::Text(source.step_id.to_string()),
-        if source.seq > 0 { rusqlite::types::Value::Integer(source.seq) } else { rusqlite::types::Value::Null },
-        source.ran_at.map(rusqlite::types::Value::Integer).unwrap_or(rusqlite::types::Value::Null),
+        if source.seq > 0 {
+            rusqlite::types::Value::Integer(source.seq)
+        } else {
+            rusqlite::types::Value::Null
+        },
+        source
+            .ran_at
+            .map(rusqlite::types::Value::Integer)
+            .unwrap_or(rusqlite::types::Value::Null),
     ];
     for c in &names {
         values.push(match row.columns.get(*c) {
@@ -700,7 +1093,11 @@ pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: i
             None => rusqlite::types::Value::Null,
         });
     }
-    values.push(serde_json::Value::Object(row.extra.clone()).to_string().into());
+    values.push(
+        serde_json::Value::Object(row.extra.clone())
+            .to_string()
+            .into(),
+    );
     values.push(crate::db::now_ms().into());
     conn.execute(&sql, rusqlite::params_from_iter(values))?;
     Ok(true)
@@ -708,8 +1105,15 @@ pub fn write_row<'a>(conn: &Connection, run_id: &str, device_id: &str, source: i
 
 /// Every row of one table for a run, as JSON objects (columns and extra merged, `_device` and `_command` added).
 /// `_h` is the row's hash, which its evidence handle names it by (`cite`).
-pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Option<&str>) -> rusqlite::Result<Vec<serde_json::Value>> {
-    let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == table) else { return Ok(Vec::new()) };
+pub fn read_table(
+    conn: &Connection,
+    run_id: &str,
+    table: &str,
+    device_id: Option<&str>,
+) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let Some((table, columns)) = TABLES.iter().find(|(t, _)| *t == table) else {
+        return Ok(Vec::new());
+    };
     let quoted: Vec<String> = columns.iter().map(|c| format!("d.\"{c}\"")).collect();
     // Each fact with the command it rests on and when its reply arrived:
     // its line in the command log.
@@ -743,8 +1147,12 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
             obj.insert("_cmd".into(), serde_json::Value::String(cmd));
         }
         let extra: String = r.get(columns.len() + 2)?;
-        let extra = serde_json::from_str::<serde_json::Value>(&extra).unwrap_or(serde_json::Value::String(extra));
-        obj.insert("_h".into(), serde_json::Value::String(crate::cite::row_hash(&stored, &extra)));
+        let extra = serde_json::from_str::<serde_json::Value>(&extra)
+            .unwrap_or(serde_json::Value::String(extra));
+        obj.insert(
+            "_h".into(),
+            serde_json::Value::String(crate::cite::row_hash(&stored, &extra)),
+        );
         if let serde_json::Value::Object(e) = extra {
             if !e.is_empty() {
                 obj.insert("_extra".into(), serde_json::Value::Object(e));
@@ -759,7 +1167,11 @@ pub fn read_table(conn: &Connection, run_id: &str, table: &str, device_id: Optio
 pub fn table_counts(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<(String, i64)>> {
     let mut out = Vec::new();
     for (table, _) in TABLES {
-        let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM d_{table} WHERE run_id = ?1"), params![run_id], |r| r.get(0))?;
+        let n: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM d_{table} WHERE run_id = ?1"),
+            params![run_id],
+            |r| r.get(0),
+        )?;
         out.push(((*table).to_string(), n));
     }
     Ok(out)
@@ -792,30 +1204,71 @@ mod tests {
         let reply = "Cisco IOS XE Software, Version 17.09.04a\n".repeat(200);
         for (n, run) in ["r1", "r2", "r3"].iter().enumerate() {
             open_run(&c, run, "p1", "seed", false, None, "live").unwrap();
-            c.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![run, 1000 + n as i64]).unwrap();
+            c.execute(
+                "UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1",
+                params![run, 1000 + n as i64],
+            )
+            .unwrap();
             write_raw(&c, run, "h/001-show-version.txt", &reply).unwrap();
         }
         open_run(&c, "other", "p2", "seed", false, None, "live").unwrap();
         write_raw(&c, "other", "h/001-show-version.txt", "x").unwrap();
-        assert_eq!(read_raw(&c, "r1", "h/001-show-version.txt").unwrap().as_deref(), Some(reply.as_str()));
-        let stored: i64 = c.query_row("SELECT length(body) FROM command_raw WHERE run_id = 'r1'", [], |r| r.get(0)).unwrap();
-        assert!((stored as usize) < reply.len() / 4, "kept compressed: {stored} bytes for {}", reply.len());
+        assert_eq!(
+            read_raw(&c, "r1", "h/001-show-version.txt")
+                .unwrap()
+                .as_deref(),
+            Some(reply.as_str())
+        );
+        let stored: i64 = c
+            .query_row(
+                "SELECT length(body) FROM command_raw WHERE run_id = 'r1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            (stored as usize) < reply.len() / 4,
+            "kept compressed: {stored} bytes for {}",
+            reply.len()
+        );
         assert_eq!(read_raw(&c, "r1", "h/002-show-clock.txt").unwrap(), None);
 
         prune_raw(&c, "p1", 2).unwrap();
-        assert_eq!(read_raw(&c, "r1", "h/001-show-version.txt").unwrap(), None, "the oldest run's replies go");
-        assert!(read_raw(&c, "r2", "h/001-show-version.txt").unwrap().is_some());
-        assert!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap().is_some());
-        assert!(read_raw(&c, "other", "h/001-show-version.txt").unwrap().is_some(), "another project's are its own");
+        assert_eq!(
+            read_raw(&c, "r1", "h/001-show-version.txt").unwrap(),
+            None,
+            "the oldest run's replies go"
+        );
+        assert!(read_raw(&c, "r2", "h/001-show-version.txt")
+            .unwrap()
+            .is_some());
+        assert!(read_raw(&c, "r3", "h/001-show-version.txt")
+            .unwrap()
+            .is_some());
+        assert!(
+            read_raw(&c, "other", "h/001-show-version.txt")
+                .unwrap()
+                .is_some(),
+            "another project's are its own"
+        );
 
-        c.execute("DELETE FROM collection_runs WHERE id = 'r3'", []).unwrap();
-        assert_eq!(read_raw(&c, "r3", "h/001-show-version.txt").unwrap(), None, "a run's replies go with it");
+        c.execute("DELETE FROM collection_runs WHERE id = 'r3'", [])
+            .unwrap();
+        assert_eq!(
+            read_raw(&c, "r3", "h/001-show-version.txt").unwrap(),
+            None,
+            "a run's replies go with it"
+        );
     }
 
     /// A run opened at `n` with one reply, pruned as a run's end prunes.
     fn a_run_with_a_reply(c: &Connection, run: &str, n: i64) {
         open_run(c, run, "p1", "seed", false, None, "live").unwrap();
-        c.execute("UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1", params![run, 1000 + n]).unwrap();
+        c.execute(
+            "UPDATE collection_runs SET started_ms = ?2 WHERE id = ?1",
+            params![run, 1000 + n],
+        )
+        .unwrap();
         write_raw(c, run, "h/001-show-version.txt", "Cisco IOS XE Software").unwrap();
         prune_raw(c, "p1", RAW_KEPT_RUNS).unwrap();
     }
@@ -831,16 +1284,37 @@ mod tests {
         for n in 0..11 {
             a_run_with_a_reply(&c, &format!("later-{n:02}"), 2 + n);
         }
-        assert!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap().is_some(), "the pinned run keeps its replies");
-        assert_eq!(read_raw(&c, "plain", "h/001-show-version.txt").unwrap(), None, "the unpinned run's replies go");
-        assert_eq!(read_raw(&c, "later-00", "h/001-show-version.txt").unwrap(), None, "the newest ten are counted without the pin");
-        assert!(read_raw(&c, "later-01", "h/001-show-version.txt").unwrap().is_some());
+        assert!(
+            read_raw(&c, "pinned", "h/001-show-version.txt")
+                .unwrap()
+                .is_some(),
+            "the pinned run keeps its replies"
+        );
+        assert_eq!(
+            read_raw(&c, "plain", "h/001-show-version.txt").unwrap(),
+            None,
+            "the unpinned run's replies go"
+        );
+        assert_eq!(
+            read_raw(&c, "later-00", "h/001-show-version.txt").unwrap(),
+            None,
+            "the newest ten are counted without the pin"
+        );
+        assert!(read_raw(&c, "later-01", "h/001-show-version.txt")
+            .unwrap()
+            .is_some());
 
         // Unpinned, it is pruned with the rest at the next run's end.
         set_run_mark(&c, "pinned", true, false, "", 6).unwrap();
         a_run_with_a_reply(&c, "later-11", 13);
-        assert_eq!(read_raw(&c, "pinned", "h/001-show-version.txt").unwrap(), None);
-        assert!(run_marks(&c, "p1").unwrap()["pinned"].known_good, "the mark itself stays");
+        assert_eq!(
+            read_raw(&c, "pinned", "h/001-show-version.txt").unwrap(),
+            None
+        );
+        assert!(
+            run_marks(&c, "p1").unwrap()["pinned"].known_good,
+            "the mark itself stays"
+        );
     }
 
     /// A run whose replies are already gone cannot be pinned: the pin
@@ -851,20 +1325,37 @@ mod tests {
     fn a_pin_on_a_run_whose_replies_are_gone_is_refused() {
         let c = conn();
         a_run_with_a_reply(&c, "old", 0);
-        c.execute("UPDATE collection_runs SET finished_ms = 1001, status = 'done' WHERE id = 'old'", []).unwrap();
+        c.execute(
+            "UPDATE collection_runs SET finished_ms = 1001, status = 'done' WHERE id = 'old'",
+            [],
+        )
+        .unwrap();
         a_run_with_a_reply(&c, "kept-pin", 1);
-        c.execute("UPDATE collection_runs SET finished_ms = 1002, status = 'done' WHERE id = 'kept-pin'", []).unwrap();
+        c.execute(
+            "UPDATE collection_runs SET finished_ms = 1002, status = 'done' WHERE id = 'kept-pin'",
+            [],
+        )
+        .unwrap();
         set_run_mark(&c, "kept-pin", false, true, "", 1).unwrap();
         for n in 0..10 {
             a_run_with_a_reply(&c, &format!("later-{n:02}"), 2 + n);
         }
-        assert_eq!(read_raw(&c, "old", "h/001-show-version.txt").unwrap(), None, "pushed out of the newest ten");
+        assert_eq!(
+            read_raw(&c, "old", "h/001-show-version.txt").unwrap(),
+            None,
+            "pushed out of the newest ten"
+        );
         let refused = set_run_mark(&c, "old", true, true, "", 2).unwrap_err();
         assert!(refused.contains("no longer holds its replies"), "{refused}");
-        assert!(!run_marks(&c, "p1").unwrap().contains_key("old"), "nothing was written");
+        assert!(
+            !run_marks(&c, "p1").unwrap().contains_key("old"),
+            "nothing was written"
+        );
         set_run_mark(&c, "old", true, false, "", 2).expect("marked known-good without a pin");
-        set_run_mark(&c, "kept-pin", true, true, "still pinned", 3).expect("a pinned run marked again");
-        set_run_mark(&c, "later-09", false, true, "", 3).expect("a run that still holds its replies");
+        set_run_mark(&c, "kept-pin", true, true, "still pinned", 3)
+            .expect("a pinned run marked again");
+        set_run_mark(&c, "later-09", false, true, "", 3)
+            .expect("a run that still holds its replies");
         open_run(&c, "running", "p1", "seed", false, None, "live").unwrap();
         set_run_mark(&c, "running", false, true, "", 3).expect("a run still collecting");
     }
@@ -884,14 +1375,27 @@ mod tests {
         }
         let refused = set_run_mark(&c, "r20", false, true, "", 2).unwrap_err();
         assert!(refused.contains("At most 20 runs"), "{refused}");
-        assert!(!run_marks(&c, "p1").unwrap().contains_key("r20"), "nothing was written");
+        assert!(
+            !run_marks(&c, "p1").unwrap().contains_key("r20"),
+            "nothing was written"
+        );
         set_run_mark(&c, "r20", true, false, "", 2).expect("marked known-good without a pin");
         set_run_mark(&c, "r00", true, true, "still pinned", 3).expect("a pinned run marked again");
         set_run_mark(&c, "elsewhere", false, true, "", 3).expect("another project's pin");
         set_run_mark(&c, "r01", false, false, "", 4).unwrap();
-        assert!(!run_marks(&c, "p1").unwrap().contains_key("r01"), "a mark that says nothing is removed");
+        assert!(
+            !run_marks(&c, "p1").unwrap().contains_key("r01"),
+            "a mark that says nothing is removed"
+        );
         set_run_mark(&c, "r20", true, true, "", 5).expect("a pin freed by unpinning");
-        assert_eq!(run_marks(&c, "p1").unwrap().values().filter(|m| m.pinned).count(), MAX_PINNED_RUNS);
+        assert_eq!(
+            run_marks(&c, "p1")
+                .unwrap()
+                .values()
+                .filter(|m| m.pinned)
+                .count(),
+            MAX_PINNED_RUNS
+        );
     }
 
     /// A mark belongs to a run that exists and collected something, and
@@ -901,14 +1405,38 @@ mod tests {
         let c = conn();
         open_run(&c, "plan", "p1", "seed", true, None, "live").unwrap();
         open_run(&c, "real", "p1", "seed", false, None, "live").unwrap();
-        assert!(set_run_mark(&c, "missing", true, false, "", 1).unwrap_err().contains("no longer exists"));
-        assert!(set_run_mark(&c, "plan", true, false, "", 1).unwrap_err().contains("only planned"));
-        assert!(set_run_mark(&c, "real", true, false, &"x".repeat(MARK_NOTE_MAX + 1), 1).unwrap_err().contains("at most 500"));
-        let mark = set_run_mark(&c, "real", true, false, "  after the core swap  ", 7).unwrap().unwrap();
-        assert_eq!(mark, RunMark { known_good: true, pinned: false, note: "after the core swap".into(), marked_at: 7 });
+        assert!(set_run_mark(&c, "missing", true, false, "", 1)
+            .unwrap_err()
+            .contains("no longer exists"));
+        assert!(set_run_mark(&c, "plan", true, false, "", 1)
+            .unwrap_err()
+            .contains("only planned"));
+        assert!(
+            set_run_mark(&c, "real", true, false, &"x".repeat(MARK_NOTE_MAX + 1), 1)
+                .unwrap_err()
+                .contains("at most 500")
+        );
+        let mark = set_run_mark(&c, "real", true, false, "  after the core swap  ", 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            mark,
+            RunMark {
+                known_good: true,
+                pinned: false,
+                note: "after the core swap".into(),
+                marked_at: 7
+            }
+        );
         assert_eq!(run_marks(&c, "p1").unwrap()["real"], mark);
-        c.execute("DELETE FROM collection_runs WHERE id = 'real'", []).unwrap();
-        assert_eq!(c.query_row("SELECT COUNT(*) FROM run_marks", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "the mark goes with its run");
+        c.execute("DELETE FROM collection_runs WHERE id = 'real'", [])
+            .unwrap();
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM run_marks", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "the mark goes with its run"
+        );
     }
 
     /// A fact read back names the command it came from, as sent (the VRF
@@ -918,10 +1446,45 @@ mod tests {
         let c = conn();
         open_run(&c, "run-1", "p1", "seed", false, None, "live").unwrap();
         let at = 1_796_000_000_123_i64;
-        let e = LogEntry { device_id: "dev-1".into(), seq: 7, step_id: "show_ip_arp_vrf".into(), cmd: "show ip arp vrf BLUE".into(), kind: "command".into(), context_kind: Some("vrf".into()), context_name: Some("BLUE".into()), gate: "cap.vrf".into(), parser: "textfsm:x".into(), feeds: vec!["arp".into()], status: "ok".into(), duration_ms: 12, rows: 1, raw_ref: None, error: None, verified: None, shadow: None, shadow_detail: None, engine: None, ran_at: Some(at) };
+        let e = LogEntry {
+            device_id: "dev-1".into(),
+            seq: 7,
+            step_id: "show_ip_arp_vrf".into(),
+            cmd: "show ip arp vrf BLUE".into(),
+            kind: "command".into(),
+            context_kind: Some("vrf".into()),
+            context_name: Some("BLUE".into()),
+            gate: "cap.vrf".into(),
+            parser: "textfsm:x".into(),
+            feeds: vec!["arp".into()],
+            status: "ok".into(),
+            duration_ms: 12,
+            rows: 1,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: Some(at),
+        };
         write_log(&c, "run-1", "dev-1", 7, &e).unwrap();
-        let arp = normalise("arp", &json!({"address": "192.0.2.5", "mac": "0200.0000.0005", "interface": "Vlan10"}));
-        write_row(&c, "run-1", "dev-1", Source { step_id: "show_ip_arp_vrf", seq: 7, ran_at: Some(at) }, &arp).unwrap();
+        let arp = normalise(
+            "arp",
+            &json!({"address": "192.0.2.5", "mac": "0200.0000.0005", "interface": "Vlan10"}),
+        );
+        write_row(
+            &c,
+            "run-1",
+            "dev-1",
+            Source {
+                step_id: "show_ip_arp_vrf",
+                seq: 7,
+                ran_at: Some(at),
+            },
+            &arp,
+        )
+        .unwrap();
         let rows = read_table(&c, "run-1", "arp", None).unwrap();
         assert_eq!(rows[0]["_cmd"], "show ip arp vrf BLUE");
         assert_eq!(rows[0]["_seq"], 7);
@@ -937,32 +1500,127 @@ mod tests {
     fn the_shadow_report_counts_per_os_and_command() {
         let c = conn();
         open_run(&c, "run-1", "p1", "seed", false, None, "live").unwrap();
-        write_device(&c, "run-1", "dev-1", "h", Some("cisco_ios"), None, &[], "", "", None, &[], None, &[], None).unwrap();
+        write_device(
+            &c,
+            "run-1",
+            "dev-1",
+            "h",
+            Some("cisco_ios"),
+            None,
+            &[],
+            "",
+            "",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         let entry = |seq: i64, cmd: &str, shadow: Option<&str>, detail: Option<&str>| LogEntry {
-            device_id: "dev-1".into(), seq, step_id: cmd.replace(' ', "_"), cmd: cmd.into(), kind: "command".into(), context_kind: None, context_name: None,
-            gate: "always".into(), parser: "textfsm:t".into(), feeds: vec![], status: "ok".into(), duration_ms: 1, rows: 1, raw_ref: None, error: None,
-            verified: None, shadow: shadow.map(Into::into), shadow_detail: detail.map(Into::into), engine: Some("sidecar".into()), ran_at: None,
+            device_id: "dev-1".into(),
+            seq,
+            step_id: cmd.replace(' ', "_"),
+            cmd: cmd.into(),
+            kind: "command".into(),
+            context_kind: None,
+            context_name: None,
+            gate: "always".into(),
+            parser: "textfsm:t".into(),
+            feeds: vec![],
+            status: "ok".into(),
+            duration_ms: 1,
+            rows: 1,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: shadow.map(Into::into),
+            shadow_detail: detail.map(Into::into),
+            engine: Some("sidecar".into()),
+            ran_at: None,
         };
-        write_log(&c, "run-1", "dev-1", 1, &entry(1, "show ip arp", Some("match"), None)).unwrap();
-        write_log(&c, "run-1", "dev-1", 2, &entry(2, "show ip arp", Some("mismatch"), Some("row 0 field age: \"0\" vs \"-\""))).unwrap();
-        write_log(&c, "run-1", "dev-1", 3, &entry(3, "show version", Some("match"), None)).unwrap();
+        write_log(
+            &c,
+            "run-1",
+            "dev-1",
+            1,
+            &entry(1, "show ip arp", Some("match"), None),
+        )
+        .unwrap();
+        write_log(
+            &c,
+            "run-1",
+            "dev-1",
+            2,
+            &entry(
+                2,
+                "show ip arp",
+                Some("mismatch"),
+                Some("row 0 field age: \"0\" vs \"-\""),
+            ),
+        )
+        .unwrap();
+        write_log(
+            &c,
+            "run-1",
+            "dev-1",
+            3,
+            &entry(3, "show version", Some("match"), None),
+        )
+        .unwrap();
         write_log(&c, "run-1", "dev-1", 4, &entry(4, "show clock", None, None)).unwrap();
         let report = shadow_report(&c, Some("p1")).unwrap();
-        assert_eq!(report.len(), 2, "the command with no shadow verdict is not counted");
+        assert_eq!(
+            report.len(),
+            2,
+            "the command with no shadow verdict is not counted"
+        );
         let arp = report.iter().find(|l| l.cmd == "show ip arp").unwrap();
-        assert_eq!((arp.os.as_str(), arp.compared, arp.mismatches, arp.errors), ("cisco_ios", 2, 1, 0));
+        assert_eq!(
+            (arp.os.as_str(), arp.compared, arp.mismatches, arp.errors),
+            ("cisco_ios", 2, 1, 0)
+        );
         assert!(arp.last_detail.as_deref().unwrap().contains("field age"));
-        assert_eq!(report.iter().find(|l| l.cmd == "show version").unwrap().mismatches, 0);
+        assert_eq!(
+            report
+                .iter()
+                .find(|l| l.cmd == "show version")
+                .unwrap()
+                .mismatches,
+            0
+        );
         assert!(shadow_report(&c, Some("other")).unwrap().is_empty());
-        assert_eq!(list_log(&c, "run-1", None).unwrap()[1].shadow.as_deref(), Some("mismatch"));
+        assert_eq!(
+            list_log(&c, "run-1", None).unwrap()[1].shadow.as_deref(),
+            Some("mismatch")
+        );
     }
 
     #[test]
     fn every_typed_table_exists_and_takes_a_normalised_row() {
         let c = conn();
         open_run(&c, "run-1", "p1", "192.0.2.10", false, None, "live").unwrap();
-        write_device(&c, "run-1", "dev-1", "192.0.2.10", Some("cisco_ios"), Some("switch"), &["switching".into()], "Cisco IOS", "SW#", None, &[], None, &[], None).unwrap();
-        let arp = normalise("arp", &json!({"ip_address": "192.0.2.1", "mac_address": "0000.0000.0001", "interface": "Vlan10", "age": "0", "protocol": "Internet"}));
+        write_device(
+            &c,
+            "run-1",
+            "dev-1",
+            "192.0.2.10",
+            Some("cisco_ios"),
+            Some("switch"),
+            &["switching".into()],
+            "Cisco IOS",
+            "SW#",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        let arp = normalise(
+            "arp",
+            &json!({"ip_address": "192.0.2.1", "mac_address": "0000.0000.0001", "interface": "Vlan10", "age": "0", "protocol": "Internet"}),
+        );
         assert!(write_row(&c, "run-1", "dev-1", "show_ip_arp", &arp).unwrap());
         let got = read_table(&c, "run-1", "arp", None).unwrap();
         assert_eq!(got.len(), 1);
@@ -970,36 +1628,122 @@ mod tests {
         assert_eq!(got[0]["_extra"]["protocol"], "Internet");
         assert_eq!(got[0]["_device"], "dev-1");
         for (table, _) in TABLES {
-            let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM d_{table}"), [], |r| r.get(0)).unwrap();
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM d_{table}"), [], |r| r.get(0))
+                .unwrap();
             assert_eq!(n, if *table == "arp" { 1 } else { 0 }, "{table}");
         }
         let counts = table_counts(&c, "run-1").unwrap();
         assert_eq!(counts.iter().find(|(t, _)| t == "arp").unwrap().1, 1);
-        assert!(!write_row(&c, "run-1", "dev-1", "x", &normalise("no_such_table", &json!({}))).unwrap());
+        assert!(!write_row(
+            &c,
+            "run-1",
+            "dev-1",
+            "x",
+            &normalise("no_such_table", &json!({}))
+        )
+        .unwrap());
     }
 
     /// What a host refused on its latest run, and only its latest.
     #[test]
     fn what_each_host_refused_on_its_latest_run() {
         let c = conn();
-        let entry = |step: &str, status: &str| LogEntry { device_id: "dev-1".into(), seq: 1, step_id: step.into(), cmd: step.into(), kind: "command".into(), context_kind: None, context_name: None, gate: "always".into(), parser: "none".into(), feeds: vec![], status: status.into(), duration_ms: 1, rows: 0, raw_ref: None, error: None, verified: None, shadow: None, shadow_detail: None, engine: None, ran_at: None };
+        let entry = |step: &str, status: &str| LogEntry {
+            device_id: "dev-1".into(),
+            seq: 1,
+            step_id: step.into(),
+            cmd: step.into(),
+            kind: "command".into(),
+            context_kind: None,
+            context_name: None,
+            gate: "always".into(),
+            parser: "none".into(),
+            feeds: vec![],
+            status: status.into(),
+            duration_ms: 1,
+            rows: 0,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: None,
+        };
         // Run 1: the switch refused `show switch`.
         open_run(&c, "run-1", "p1", "h", false, None, "live").unwrap();
-        write_device(&c, "run-1", "dev-1", "192.0.2.7", Some("cisco_ios"), None, &[], "", "", None, &[], None, &[], None).unwrap();
-        write_log(&c, "run-1", "dev-1", 1, &entry("show_switch", "unsupported")).unwrap();
+        write_device(
+            &c,
+            "run-1",
+            "dev-1",
+            "192.0.2.7",
+            Some("cisco_ios"),
+            None,
+            &[],
+            "",
+            "",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        write_log(
+            &c,
+            "run-1",
+            "dev-1",
+            1,
+            &entry("show_switch", "unsupported"),
+        )
+        .unwrap();
         write_log(&c, "run-1", "dev-1", 2, &entry("show_version", "ok")).unwrap();
         finish_run(&c, "run-1", "finished").unwrap();
         let first = unsupported_by_host(&c, "p1").unwrap();
-        assert_eq!(first.get("192.0.2.7").map(|s| s.iter().cloned().collect::<Vec<_>>()), Some(vec!["show_switch".to_string()]));
+        assert_eq!(
+            first
+                .get("192.0.2.7")
+                .map(|s| s.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["show_switch".to_string()])
+        );
         // Run 2, later: `show switch` answered after all, and `show module` was refused.
         c.execute("UPDATE collection_devices SET collected_at = collected_at - 10000 WHERE run_id = 'run-1'", []).unwrap();
         open_run(&c, "run-2", "p1", "h", false, None, "live").unwrap();
-        write_device(&c, "run-2", "dev-1", "192.0.2.7", Some("cisco_ios"), None, &[], "", "", None, &[], None, &[], None).unwrap();
+        write_device(
+            &c,
+            "run-2",
+            "dev-1",
+            "192.0.2.7",
+            Some("cisco_ios"),
+            None,
+            &[],
+            "",
+            "",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
         write_log(&c, "run-2", "dev-1", 1, &entry("show_switch", "ok")).unwrap();
-        write_log(&c, "run-2", "dev-1", 2, &entry("show_module", "unsupported")).unwrap();
+        write_log(
+            &c,
+            "run-2",
+            "dev-1",
+            2,
+            &entry("show_module", "unsupported"),
+        )
+        .unwrap();
         finish_run(&c, "run-2", "finished").unwrap();
         let latest = unsupported_by_host(&c, "p1").unwrap();
-        assert_eq!(latest.get("192.0.2.7").map(|s| s.iter().cloned().collect::<Vec<_>>()), Some(vec!["show_module".to_string()]));
+        assert_eq!(
+            latest
+                .get("192.0.2.7")
+                .map(|s| s.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["show_module".to_string()])
+        );
         // Another project's hosts are not consulted.
         assert!(unsupported_by_host(&c, "p2").unwrap().is_empty());
     }
@@ -1008,13 +1752,55 @@ mod tests {
     fn a_run_its_devices_and_its_log_read_back_and_cascade() {
         let c = conn();
         open_run(&c, "run-1", "p1", "seed", true, Some("/tmp/diag"), "live").unwrap();
-        write_device(&c, "run-1", "dev-1", "h", None, None, &[], "", "", Some("vdom"), &["root".into()], Some("auth"), &["no".into()], Some(&json!({"steps": []}))).unwrap();
-        let e = LogEntry { device_id: "dev-1".into(), seq: 1, step_id: "show_version".into(), cmd: "show version".into(), kind: "command".into(), context_kind: None, context_name: None, gate: "always".into(), parser: "textfsm:x".into(), feeds: vec!["device".into()], status: "ok".into(), duration_ms: 12, rows: 1, raw_ref: Some("h/001-show-version.txt".into()), error: None, verified: Some("lab".into()), shadow: None, shadow_detail: None, engine: Some("sidecar".into()), ran_at: None };
+        write_device(
+            &c,
+            "run-1",
+            "dev-1",
+            "h",
+            None,
+            None,
+            &[],
+            "",
+            "",
+            Some("vdom"),
+            &["root".into()],
+            Some("auth"),
+            &["no".into()],
+            Some(&json!({"steps": []})),
+        )
+        .unwrap();
+        let e = LogEntry {
+            device_id: "dev-1".into(),
+            seq: 1,
+            step_id: "show_version".into(),
+            cmd: "show version".into(),
+            kind: "command".into(),
+            context_kind: None,
+            context_name: None,
+            gate: "always".into(),
+            parser: "textfsm:x".into(),
+            feeds: vec!["device".into()],
+            status: "ok".into(),
+            duration_ms: 12,
+            rows: 1,
+            raw_ref: Some("h/001-show-version.txt".into()),
+            error: None,
+            verified: Some("lab".into()),
+            shadow: None,
+            shadow_detail: None,
+            engine: Some("sidecar".into()),
+            ran_at: None,
+        };
         write_log(&c, "run-1", "dev-1", 1, &e).unwrap();
         finish_run(&c, "run-1", "finished").unwrap();
         let runs = list_runs(&c, "p1").unwrap();
         assert_eq!(runs.len(), 1);
-        assert!(runs[0].plan_only && runs[0].devices == 1 && runs[0].status == "finished" && runs[0].finished_ms.is_some());
+        assert!(
+            runs[0].plan_only
+                && runs[0].devices == 1
+                && runs[0].status == "finished"
+                && runs[0].finished_ms.is_some()
+        );
         let devices = list_devices(&c, "run-1").unwrap();
         assert_eq!(devices[0].contexts, vec!["root"]);
         assert_eq!(devices[0].failure.as_deref(), Some("auth"));
@@ -1022,7 +1808,8 @@ mod tests {
         let log = list_log(&c, "run-1", Some("dev-1")).unwrap();
         assert_eq!(log[0].raw_ref.as_deref(), Some("h/001-show-version.txt"));
         assert_eq!(run_project(&c, "run-1").unwrap().as_deref(), Some("p1"));
-        c.execute("DELETE FROM collection_runs WHERE id = 'run-1'", []).unwrap();
+        c.execute("DELETE FROM collection_runs WHERE id = 'run-1'", [])
+            .unwrap();
         assert!(list_devices(&c, "run-1").unwrap().is_empty());
         assert!(list_log(&c, "run-1", None).unwrap().is_empty());
     }
@@ -1036,15 +1823,44 @@ mod tests {
 mod fresh {
     #[test]
     fn a_brand_new_database_has_the_collection_tables_and_the_shadow_columns() {
-        let dir = std::env::temp_dir().join(format!("cv-fresh-{}-{}", std::process::id(), crate::db::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "cv-fresh-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
         let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
-        for table in ["collection_runs", "collection_devices", "command_log", "command_raw", "d_arp", "d_route", "d_neighbor", "d_link", "d_l3_adjacency"] {
-            let n: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0)).unwrap();
+        for table in [
+            "collection_runs",
+            "collection_devices",
+            "command_log",
+            "command_raw",
+            "d_arp",
+            "d_route",
+            "d_neighbor",
+            "d_link",
+            "d_l3_adjacency",
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert_eq!(n, 1, "a fresh database has no {table}");
         }
-        let cols: Vec<String> = conn.prepare("PRAGMA table_info(command_log)").unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap().filter_map(|r| r.ok()).collect();
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(command_log)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
         for c in ["shadow", "shadow_detail", "engine"] {
-            assert!(cols.iter().any(|x| x == c), "a fresh command_log has no {c}");
+            assert!(
+                cols.iter().any(|x| x == c),
+                "a fresh command_log has no {c}"
+            );
         }
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1058,9 +1874,24 @@ mod fresh {
         conn.execute_batch("CREATE TABLE d_ap (run_id TEXT NOT NULL, device_id TEXT NOT NULL, command_id TEXT NOT NULL, ap_name TEXT, ap_ip TEXT, extra TEXT NOT NULL DEFAULT '{}', collected_at INTEGER NOT NULL);").unwrap();
         super::discovery_tables(&conn).unwrap();
         super::typed_columns(&conn).unwrap();
-        let cols: Vec<String> = conn.prepare("PRAGMA table_info(d_ap)").unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap().filter_map(|r| r.ok()).collect();
-        for c in ["nbr_switch", "nbr_ip", "nbr_chassis", "nbr_platform", "local_port"] {
-            assert!(cols.iter().any(|x| x == c), "d_ap still has no {c}: {cols:?}");
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(d_ap)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        for c in [
+            "nbr_switch",
+            "nbr_ip",
+            "nbr_chassis",
+            "nbr_platform",
+            "local_port",
+        ] {
+            assert!(
+                cols.iter().any(|x| x == c),
+                "d_ap still has no {c}: {cols:?}"
+            );
         }
     }
 }
@@ -1088,10 +1919,22 @@ pub fn topology_tables(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Replace a run's links and layer-3 adjacencies with the graph's.
-pub fn write_topology(conn: &Connection, run_id: &str, graph: &corelens_topology::Graph) -> rusqlite::Result<()> {
-    let name = |id: &str| graph.node(id).map(|n| n.name.clone()).unwrap_or_else(|| id.to_string());
+pub fn write_topology(
+    conn: &Connection,
+    run_id: &str,
+    graph: &corelens_topology::Graph,
+) -> rusqlite::Result<()> {
+    let name = |id: &str| {
+        graph
+            .node(id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
     conn.execute("DELETE FROM d_link WHERE run_id = ?1", params![run_id])?;
-    conn.execute("DELETE FROM d_l3_adjacency WHERE run_id = ?1", params![run_id])?;
+    conn.execute(
+        "DELETE FROM d_l3_adjacency WHERE run_id = ?1",
+        params![run_id],
+    )?;
     for l in &graph.links {
         conn.execute(
             "INSERT INTO d_link (run_id, a_dev, a_if, b_dev, b_if, kind, confidence, both_directions, lag_group, evidence) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -1119,18 +1962,28 @@ pub fn write_topology(conn: &Connection, run_id: &str, graph: &corelens_topology
 }
 
 /// Everything the builder reads for one run: each device and its rows by table.
-pub fn topology_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
+pub fn topology_input(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
     run_input(conn, run_id, false)
 }
 
 /// `topology_input` with each row's hash kept beside its extra
 /// (`corelens_query::cite::HASH`), so a question asked of the run cites
 /// each row by the handle `read_table` gives it.
-pub fn query_input(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
+pub fn query_input(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
     run_input(conn, run_id, true)
 }
 
-fn run_input(conn: &Connection, run_id: &str, keep_hash: bool) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
+fn run_input(
+    conn: &Connection,
+    run_id: &str,
+    keep_hash: bool,
+) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
     let mut out = Vec::new();
     for d in list_devices(conn, run_id)? {
         if d.failure.is_some() && d.os.is_none() {
@@ -1138,33 +1991,56 @@ fn run_input(conn: &Connection, run_id: &str, keep_hash: bool) -> rusqlite::Resu
         }
         let mut tables = std::collections::BTreeMap::new();
         for (table, _) in TABLES {
-            let rows: Vec<corelens_topology::Row> = read_table(conn, run_id, table, Some(&d.device_id))?
-                .into_iter()
-                .filter_map(|v| {
-                    let mut o = v.as_object()?.clone();
-                    let command = o.remove("_command").and_then(|c| c.as_str().map(str::to_string)).unwrap_or_default();
-                    o.remove("_device");
-                    let hash = o.remove("_h");
-                    let mut extra = o.remove("_extra").and_then(|e| e.as_object().cloned()).unwrap_or_default();
-                    if let Some(h) = hash.filter(|_| keep_hash) {
-                        extra.insert(corelens_query::cite::HASH.into(), h);
-                    }
-                    // The row's line in the command log, which `reply_of` reads.
-                    if let Some(seq) = o.remove("_seq") {
-                        extra.insert(SEQ.into(), seq);
-                    }
-                    // When the reply arrived: forwarding tables read minutes
-                    // apart may disagree, and the builder says so.
-                    let at = o.remove("_ran_at").and_then(|v| v.as_i64());
-                    let columns = o.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect();
-                    Some(corelens_topology::Row { command, columns, extra, at })
-                })
-                .collect();
+            let rows: Vec<corelens_topology::Row> =
+                read_table(conn, run_id, table, Some(&d.device_id))?
+                    .into_iter()
+                    .filter_map(|v| {
+                        let mut o = v.as_object()?.clone();
+                        let command = o
+                            .remove("_command")
+                            .and_then(|c| c.as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        o.remove("_device");
+                        let hash = o.remove("_h");
+                        let mut extra = o
+                            .remove("_extra")
+                            .and_then(|e| e.as_object().cloned())
+                            .unwrap_or_default();
+                        if let Some(h) = hash.filter(|_| keep_hash) {
+                            extra.insert(corelens_query::cite::HASH.into(), h);
+                        }
+                        // The row's line in the command log, which `reply_of` reads.
+                        if let Some(seq) = o.remove("_seq") {
+                            extra.insert(SEQ.into(), seq);
+                        }
+                        // When the reply arrived: forwarding tables read minutes
+                        // apart may disagree, and the builder says so.
+                        let at = o.remove("_ran_at").and_then(|v| v.as_i64());
+                        let columns = o
+                            .into_iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+                            .collect();
+                        Some(corelens_topology::Row {
+                            command,
+                            columns,
+                            extra,
+                            at,
+                        })
+                    })
+                    .collect();
             if !rows.is_empty() {
                 tables.insert((*table).to_string(), rows);
             }
         }
-        out.push(corelens_topology::DeviceIn { device_id: d.device_id, host: d.host, os: d.os, role: d.role, prompt: d.prompt, version_text: d.version_text, tables });
+        out.push(corelens_topology::DeviceIn {
+            device_id: d.device_id,
+            host: d.host,
+            os: d.os,
+            role: d.role,
+            prompt: d.prompt,
+            version_text: d.version_text,
+            tables,
+        });
     }
     Ok(out)
 }
@@ -1210,8 +2086,12 @@ pub fn reply_of(row: &corelens_topology::Row) -> Reply {
 /// VRF cites each VRF's reply, and a reply that produced no row (one that
 /// failed or timed out) is cited by nothing. A row with a time of its own
 /// and no log line is known by its step, at the latest such time.
-pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::collections::BTreeMap<(String, Reply), RanAt>> {
-    let mut out: std::collections::BTreeMap<(String, Reply), RanAt> = std::collections::BTreeMap::new();
+pub fn run_times(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<(String, Reply), RanAt>> {
+    let mut out: std::collections::BTreeMap<(String, Reply), RanAt> =
+        std::collections::BTreeMap::new();
     for (table, _) in TABLES {
         // The same time and command `read_table` gives the row.
         let mut stmt = conn.prepare(&format!(
@@ -1219,14 +2099,32 @@ pub fn run_times(conn: &Connection, run_id: &str) -> rusqlite::Result<std::colle
              FROM d_{table} d LEFT JOIN command_log l ON l.run_id = d.run_id AND l.device_id = d.device_id AND l.seq = d.command_seq
              WHERE d.run_id = ?1 AND d.command_seq IS NOT NULL AND COALESCE(d.ran_at, l.ran_at) IS NOT NULL"
         ))?;
-        for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
+        for r in stmt.query_map(params![run_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })? {
             let (device, seq, at, cmd) = r?;
             out.insert((device, Reply::Line(seq)), RanAt { cmd, at });
         }
         let mut stmt = conn.prepare(&format!("SELECT device_id, command_id, MAX(ran_at) FROM d_{table} WHERE run_id = ?1 AND command_seq IS NULL AND ran_at IS NOT NULL GROUP BY device_id, command_id"))?;
-        for r in stmt.query_map(params![run_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
+        for r in stmt.query_map(params![run_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })? {
             let (device, step, at) = r?;
-            let slot = out.entry((device, Reply::Step(step.clone()))).or_insert(RanAt { cmd: step.clone(), at });
+            let slot = out
+                .entry((device, Reply::Step(step.clone())))
+                .or_insert(RanAt {
+                    cmd: step.clone(),
+                    at,
+                });
             if at > slot.at {
                 slot.at = at;
             }
@@ -1246,13 +2144,66 @@ mod topology_tests {
 
     #[test]
     fn a_runs_rows_become_links_and_a_crawl_run() {
-        let dir = std::env::temp_dir().join(format!("cv-topo-{}-{}", std::process::id(), crate::db::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "cv-topo-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
         let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
-        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
         open_run(&conn, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
-        for (dev, host, name, peer, peer_ip, local, remote) in [("dev-a", "192.0.2.1", "SW-A", "SW-B", "192.0.2.2", "Gi1/0/1", "Gi1/0/2"), ("dev-b", "192.0.2.2", "SW-B", "SW-A", "192.0.2.1", "Gi1/0/2", "Gi1/0/1")] {
-            write_device(&conn, "col-1", dev, host, Some("cisco_ios"), Some("switch"), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
-            write_row(&conn, "col-1", dev, "show_version", &normalise("device", &json!({"hostname": name, "serial": format!("FAKE-{name}")}))).unwrap();
+        for (dev, host, name, peer, peer_ip, local, remote) in [
+            (
+                "dev-a",
+                "192.0.2.1",
+                "SW-A",
+                "SW-B",
+                "192.0.2.2",
+                "Gi1/0/1",
+                "Gi1/0/2",
+            ),
+            (
+                "dev-b",
+                "192.0.2.2",
+                "SW-B",
+                "SW-A",
+                "192.0.2.1",
+                "Gi1/0/2",
+                "Gi1/0/1",
+            ),
+        ] {
+            write_device(
+                &conn,
+                "col-1",
+                dev,
+                host,
+                Some("cisco_ios"),
+                Some("switch"),
+                &[],
+                "",
+                &format!("{name}#"),
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            write_row(
+                &conn,
+                "col-1",
+                dev,
+                "show_version",
+                &normalise(
+                    "device",
+                    &json!({"hostname": name, "serial": format!("FAKE-{name}")}),
+                ),
+            )
+            .unwrap();
             write_row(&conn, "col-1", dev, "show_cdp_neighbors_detail", &{
                 let mut n = normalise("neighbor", &json!({"neighbor_name": peer, "local_interface": local, "neighbor_interface": remote, "mgmt_address": peer_ip}));
                 n.columns.insert("proto".into(), "cdp".into());
@@ -1263,28 +2214,50 @@ mod topology_tests {
         }
         let input = topology_input(&conn, "col-1").unwrap();
         assert_eq!(input.len(), 2);
-        assert_eq!(input[0].rows("neighbor")[0].command, "show_cdp_neighbors_detail");
+        assert_eq!(
+            input[0].rows("neighbor")[0].command,
+            "show_cdp_neighbors_detail"
+        );
         let graph = corelens_topology::build(&input);
         assert_eq!(graph.links.len(), 1);
         assert!(graph.links[0].both_directions);
         write_topology(&conn, "col-1", &graph).unwrap();
-        let (n, conf): (i64, f64) = conn.query_row("SELECT COUNT(*), MAX(confidence) FROM d_link WHERE run_id = 'col-1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let (n, conf): (i64, f64) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(confidence) FROM d_link WHERE run_id = 'col-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
         assert_eq!((n, conf), (1, 1.0));
         // Stored as a crawl run the way collection_topology stores it, and read back as the review reads one.
         let view = corelens_topology::crawl_view::view(&graph);
         crate::db::open_crawl_run(&conn, "topo-1", "p1", 1, "collection col-1").unwrap();
         for d in &view.devices {
-            crate::db::append_crawl_device(&conn, "topo-1", &serde_json::to_string(d).unwrap()).unwrap();
+            crate::db::append_crawl_device(&conn, "topo-1", &serde_json::to_string(d).unwrap())
+                .unwrap();
         }
-        crate::db::close_crawl_run(&conn, "topo-1", "complete", &json!({"notVisited": view.not_visited, "failures": [], "cancelled": false}).to_string()).unwrap();
-        let back = crate::db::crawl_run_result(&conn, "topo-1", "p1").unwrap().unwrap();
+        crate::db::close_crawl_run(
+            &conn,
+            "topo-1",
+            "complete",
+            &json!({"notVisited": view.not_visited, "failures": [], "cancelled": false})
+                .to_string(),
+        )
+        .unwrap();
+        let back = crate::db::crawl_run_result(&conn, "topo-1", "p1")
+            .unwrap()
+            .unwrap();
         let devices = back["devices"].as_array().unwrap();
         assert_eq!(devices.len(), 2);
         let a = devices.iter().find(|d| d["hostname"] == "SW-A").unwrap();
         assert_eq!(a["neighbors"][0]["shortName"], "SW-B");
         assert_eq!(a["neighbors"][0]["localInterface"], "Gi1/0/1");
         // `details` is flattened into the device, as the crawl writes it.
-        assert_eq!(a["routes"][0]["prefix"], "0.0.0.0/0", "Path-Trace reads routes from the newest run");
+        assert_eq!(
+            a["routes"][0]["prefix"], "0.0.0.0/0",
+            "Path-Trace reads routes from the newest run"
+        );
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1293,30 +2266,135 @@ mod topology_tests {
     /// stores them (the IOS templates' own field names), read back and traced.
     #[test]
     fn a_runs_stored_rows_are_traced() {
-        let dir = std::env::temp_dir().join(format!("cv-path-{}-{}", std::process::id(), crate::db::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "cv-path-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
         let conn = crate::db::open(&dir.join("corelens.db")).unwrap();
-        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)", []).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
         open_run(&conn, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
-        let row = |dev: &str, cmd: &str, table: &str, v: serde_json::Value| write_row(&conn, "col-2", dev, cmd, &normalise(table, &v)).unwrap();
-        write_device(&conn, "col-2", "r1", "192.0.2.1", Some("cisco_ios"), Some("router"), &[], "", "R1#", None, &[], None, &[], None).unwrap();
-        row("r1", "show_version", "device", json!({"hostname": "R1", "serial": "FAKE-R1"}));
-        row("r1", "show_ip_route", "route", json!({"protocol": "C", "network": "192.0.2.0", "prefix_length": "24", "nexthop_if": "GigabitEthernet0/0"}));
-        row("r1", "show_ip_route", "route", json!({"protocol": "C", "network": "198.51.100.0", "prefix_length": "30", "nexthop_if": "GigabitEthernet0/1"}));
-        row("r1", "show_ip_route", "route", json!({"protocol": "S", "network": "203.0.113.0", "prefix_length": "24", "nexthop_ip": "198.51.100.2"}));
-        write_device(&conn, "col-2", "r2", "198.51.100.2", Some("cisco_ios"), Some("router"), &[], "", "R2#", None, &[], None, &[], None).unwrap();
-        row("r2", "show_version", "device", json!({"hostname": "R2", "serial": "FAKE-R2"}));
-        row("r2", "show_ip_interface_brief", "ip_address", json!({"interface": "GigabitEthernet0/1", "ip_address": "198.51.100.2"}));
-        row("r2", "show_ip_route", "route", json!({"protocol": "C", "network": "198.51.100.0", "prefix_length": "30", "nexthop_if": "GigabitEthernet0/1"}));
-        row("r2", "show_ip_route", "route", json!({"protocol": "C", "network": "203.0.113.0", "prefix_length": "24", "nexthop_if": "GigabitEthernet0/2"}));
-        row("r2", "show_ip_arp", "arp", json!({"address": "203.0.113.9", "mac_address": "0000.0000.0309", "interface": "GigabitEthernet0/2"}));
+        let row = |dev: &str, cmd: &str, table: &str, v: serde_json::Value| {
+            write_row(&conn, "col-2", dev, cmd, &normalise(table, &v)).unwrap()
+        };
+        write_device(
+            &conn,
+            "col-2",
+            "r1",
+            "192.0.2.1",
+            Some("cisco_ios"),
+            Some("router"),
+            &[],
+            "",
+            "R1#",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        row(
+            "r1",
+            "show_version",
+            "device",
+            json!({"hostname": "R1", "serial": "FAKE-R1"}),
+        );
+        row(
+            "r1",
+            "show_ip_route",
+            "route",
+            json!({"protocol": "C", "network": "192.0.2.0", "prefix_length": "24", "nexthop_if": "GigabitEthernet0/0"}),
+        );
+        row(
+            "r1",
+            "show_ip_route",
+            "route",
+            json!({"protocol": "C", "network": "198.51.100.0", "prefix_length": "30", "nexthop_if": "GigabitEthernet0/1"}),
+        );
+        row(
+            "r1",
+            "show_ip_route",
+            "route",
+            json!({"protocol": "S", "network": "203.0.113.0", "prefix_length": "24", "nexthop_ip": "198.51.100.2"}),
+        );
+        write_device(
+            &conn,
+            "col-2",
+            "r2",
+            "198.51.100.2",
+            Some("cisco_ios"),
+            Some("router"),
+            &[],
+            "",
+            "R2#",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        row(
+            "r2",
+            "show_version",
+            "device",
+            json!({"hostname": "R2", "serial": "FAKE-R2"}),
+        );
+        row(
+            "r2",
+            "show_ip_interface_brief",
+            "ip_address",
+            json!({"interface": "GigabitEthernet0/1", "ip_address": "198.51.100.2"}),
+        );
+        row(
+            "r2",
+            "show_ip_route",
+            "route",
+            json!({"protocol": "C", "network": "198.51.100.0", "prefix_length": "30", "nexthop_if": "GigabitEthernet0/1"}),
+        );
+        row(
+            "r2",
+            "show_ip_route",
+            "route",
+            json!({"protocol": "C", "network": "203.0.113.0", "prefix_length": "24", "nexthop_if": "GigabitEthernet0/2"}),
+        );
+        row(
+            "r2",
+            "show_ip_arp",
+            "arp",
+            json!({"address": "203.0.113.9", "mac_address": "0000.0000.0309", "interface": "GigabitEthernet0/2"}),
+        );
         let input = topology_input(&conn, "col-2").unwrap();
-        let out = corelens_path::trace_run(&input, &corelens_path::Request { from: "192.0.2.10".into(), to: "203.0.113.9".into(), ..Default::default() });
+        let out = corelens_path::trace_run(
+            &input,
+            &corelens_path::Request {
+                from: "192.0.2.10".into(),
+                to: "203.0.113.9".into(),
+                ..Default::default()
+            },
+        );
         let p = &out.forward.paths[0];
-        assert_eq!(p.hops.iter().map(|h| h.device.as_str()).collect::<Vec<_>>(), vec!["R1", "R2"], "{:#?}", out.forward);
+        assert_eq!(
+            p.hops.iter().map(|h| h.device.as_str()).collect::<Vec<_>>(),
+            vec!["R1", "R2"],
+            "{:#?}",
+            out.forward
+        );
         assert_eq!(p.hops[0].next_hop.as_deref(), Some("198.51.100.2"));
-        assert_eq!(p.hops[0].out_interface.as_deref(), Some("GigabitEthernet0/1"));
+        assert_eq!(
+            p.hops[0].out_interface.as_deref(),
+            Some("GigabitEthernet0/1")
+        );
         assert_eq!(p.hops[1].next_hop_mac.as_deref(), Some("000000000309"));
-        assert!(matches!(p.ending, corelens_path::walk::Ending::Delivered { .. }));
+        assert!(matches!(
+            p.ending,
+            corelens_path::walk::Ending::Delivered { .. }
+        ));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

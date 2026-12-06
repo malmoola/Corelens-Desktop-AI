@@ -39,25 +39,56 @@ impl server::Handler for Fake {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if password == "not-a-real-password" { Auth::Accept } else { Auth::Reject { proceed_with_methods: None, partial_success: false } })
+        Ok(if password == "not-a-real-password" {
+            Auth::Accept
+        } else {
+            Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            }
+        })
     }
 
-    async fn channel_open_session(&mut self, _c: Channel<Msg>, reply: server::ChannelOpenHandle, _s: &mut Session) -> Result<(), Self::Error> {
+    async fn channel_open_session(
+        &mut self,
+        _c: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _s: &mut Session,
+    ) -> Result<(), Self::Error> {
         reply.accept().await;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn pty_request(&mut self, _c: ChannelId, _t: &str, _a: u32, _b: u32, _d: u32, _e: u32, _m: &[(russh::Pty, u32)], _s: &mut Session) -> Result<(), Self::Error> {
+    async fn pty_request(
+        &mut self,
+        _c: ChannelId,
+        _t: &str,
+        _a: u32,
+        _b: u32,
+        _d: u32,
+        _e: u32,
+        _m: &[(russh::Pty, u32)],
+        _s: &mut Session,
+    ) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.data(channel, format!("\r\nSW{}#", self.n).into_bytes())?;
         Ok(())
     }
 
-    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).trim().to_string();
         tokio::time::sleep(self.delay).await;
         let body = match command.as_str() {
@@ -75,7 +106,10 @@ impl server::Handler for Fake {
             "terminal length 0" | "enable" => String::new(),
             _ => "% Invalid input detected at '^' marker.\r\n".into(),
         };
-        session.data(channel, format!("{command}\r\n{body}SW{}#", self.n).into_bytes())?;
+        session.data(
+            channel,
+            format!("{command}\r\n{body}SW{}#", self.n).into_bytes(),
+        )?;
         Ok(())
     }
 }
@@ -87,13 +121,23 @@ async fn main() {
     let delay = Duration::from_millis(args.next().and_then(|a| a.parse().ok()).unwrap_or(50));
 
     let port = {
-        let l = tokio::net::TcpListener::bind("127.1.0.1:0").await.expect("loopback");
+        let l = tokio::net::TcpListener::bind("127.1.0.1:0")
+            .await
+            .expect("loopback");
         l.local_addr().unwrap().port()
     };
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
-    let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(60)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], ..Default::default() });
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(60)),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![key],
+        ..Default::default()
+    });
     for n in 1..=total {
-        let listener = tokio::net::TcpListener::bind((address(n).as_str(), port)).await.expect("bind");
+        let listener = tokio::net::TcpListener::bind((address(n).as_str(), port))
+            .await
+            .expect("bind");
         let (config, fake) = (Arc::clone(&config), Fake { n, total, delay });
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -105,25 +149,66 @@ async fn main() {
         });
     }
 
-    println!("{total} fake switches, {} ms per command", delay.as_millis());
-    println!("{:>12} {:>10} {:>10} {:>14}", "concurrency", "devices", "seconds", "devices / s");
+    println!(
+        "{total} fake switches, {} ms per command",
+        delay.as_millis()
+    );
+    println!(
+        "{:>12} {:>10} {:>10} {:>14}",
+        "concurrency", "devices", "seconds", "devices / s"
+    );
     for concurrency in [1usize, 4, 16, 32] {
         let options = CrawlOptions {
-            filter: DiscoveryFilter { subnets: vec![parse_cidr("127.1.0.0/16").unwrap()], ..Default::default() },
-            ssh: SshOptions { port, connect_timeout: Duration::from_secs(5), auth_timeout: Duration::from_secs(10), command_timeout: Duration::from_secs(10), max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES, login_transcript: None, support_capture: None },
+            filter: DiscoveryFilter {
+                subnets: vec![parse_cidr("127.1.0.0/16").unwrap()],
+                ..Default::default()
+            },
+            ssh: SshOptions {
+                port,
+                connect_timeout: Duration::from_secs(5),
+                auth_timeout: Duration::from_secs(10),
+                command_timeout: Duration::from_secs(10),
+                max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
+                login_transcript: None,
+                support_capture: None,
+            },
             max_hops: 64,
             max_devices: total + 10,
             concurrency,
-            details: corelens_discover::crawl::DetailOptions { routes: false, spanning_tree: false, vlans: false, vrfs: false, overlay: false },
+            details: corelens_discover::crawl::DetailOptions {
+                routes: false,
+                spanning_tree: false,
+                vlans: false,
+                vrfs: false,
+                overlay: false,
+            },
             ..Default::default()
         };
-        let creds = Credentials { username: "bench".into(), password: Secret::new("not-a-real-password"), enable_password: None };
+        let creds = Credentials {
+            username: "bench".into(),
+            password: Secret::new("not-a-real-password"),
+            enable_password: None,
+        };
         let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
         let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let started = Instant::now();
-        let result = crawl_from(&[address(1)], creds, options, store, tx, CancellationToken::new()).await;
+        let result = crawl_from(
+            &[address(1)],
+            creds,
+            options,
+            store,
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
         let secs = started.elapsed().as_secs_f64();
-        println!("{:>12} {:>10} {:>10.2} {:>14.1}", concurrency, result.devices.len(), secs, result.devices.len() as f64 / secs);
+        println!(
+            "{:>12} {:>10} {:>10.2} {:>14.1}",
+            concurrency,
+            result.devices.len(),
+            secs,
+            result.devices.len() as f64 / secs
+        );
     }
 }

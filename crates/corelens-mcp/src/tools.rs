@@ -781,7 +781,15 @@ pub fn list() -> Value {
 pub fn fingerprint() -> &'static str {
     use sha2::{Digest, Sha256};
     static F: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    F.get_or_init(|| hex::encode(&Sha256::digest(serde_json::to_string(&list()).unwrap_or_default().as_bytes())[..8]))
+    F.get_or_init(|| {
+        hex::encode(
+            &Sha256::digest(
+                serde_json::to_string(&list())
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )[..8],
+        )
+    })
 }
 
 /// Cuts a result to [`MAX_RESULT_CHARS`] on a line boundary and says so.
@@ -805,7 +813,9 @@ mod tests {
     /// Argument names a client or a bridge between it and this server may
     /// keep for itself. One was seen removed on the way — a call arrived
     /// with `command` and without `device` — so none of these is used.
-    const RESERVED: &[&str] = &["device", "computer", "host", "path", "file", "url", "session", "id"];
+    const RESERVED: &[&str] = &[
+        "device", "computer", "host", "path", "file", "url", "session", "id",
+    ];
 
     fn argument_names(schema: &Value, out: &mut Vec<String>) {
         if let Some(props) = schema.get("properties").and_then(Value::as_object) {
@@ -825,13 +835,40 @@ mod tests {
             let mut names = Vec::new();
             argument_names(&(t.schema)(), &mut names);
             for n in &names {
-                assert!(!RESERVED.contains(&n.to_ascii_lowercase().as_str()), "{} takes `{n}`, a name a client may strip on the way", t.name);
+                assert!(
+                    !RESERVED.contains(&n.to_ascii_lowercase().as_str()),
+                    "{} takes `{n}`, a name a client may strip on the way",
+                    t.name
+                );
             }
-            let required = (t.schema)()["required"].as_array().cloned().unwrap_or_default();
-            assert!(required.iter().all(|r| !RESERVED.contains(&r.as_str().unwrap_or(""))), "{} requires a reserved name", t.name);
+            let required = (t.schema)()["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                required
+                    .iter()
+                    .all(|r| !RESERVED.contains(&r.as_str().unwrap_or(""))),
+                "{} requires a reserved name",
+                t.name
+            );
         }
-        let device_tools: Vec<&str> = TOOLS.iter().filter(|t| (t.schema)()["properties"].get("target").is_some()).map(|t| t.name).collect();
-        assert_eq!(device_tools, ["get_device", "get_topology", "get_config", "run_show_command", "propose_config_change", "propose_save_config"]);
+        let device_tools: Vec<&str> = TOOLS
+            .iter()
+            .filter(|t| (t.schema)()["properties"].get("target").is_some())
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(
+            device_tools,
+            [
+                "get_device",
+                "get_topology",
+                "get_config",
+                "run_show_command",
+                "propose_config_change",
+                "propose_save_config"
+            ]
+        );
     }
 
     #[test]
@@ -839,7 +876,14 @@ mod tests {
         let mut names = std::collections::HashSet::new();
         for t in TOOLS {
             assert!(names.insert(t.name), "{} twice", t.name);
-            assert!(t.name.len() <= 128 && t.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{}", t.name);
+            assert!(
+                t.name.len() <= 128
+                    && t.name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "{}",
+                t.name
+            );
             let schema = (t.schema)();
             assert_eq!(schema["type"], "object", "{}", t.name);
             assert_eq!(schema["additionalProperties"], false, "{}", t.name);
@@ -850,13 +894,61 @@ mod tests {
         for t in list().as_array().unwrap() {
             let changes = changing.contains(&t["name"].as_str().unwrap());
             let records = ["record_step", "write_report"].contains(&t["name"].as_str().unwrap());
-            assert_eq!(t["annotations"]["readOnlyHint"], !changes && !records, "{}", t["name"]);
-            assert_eq!(t["annotations"]["destructiveHint"], changes, "{}", t["name"]);
+            assert_eq!(
+                t["annotations"]["readOnlyHint"],
+                !changes && !records,
+                "{}",
+                t["name"]
+            );
+            assert_eq!(
+                t["annotations"]["destructiveHint"], changes,
+                "{}",
+                t["name"]
+            );
         }
-        assert_eq!(TOOLS.iter().filter(|t| t.changes).map(|t| t.name).collect::<Vec<_>>(), changing);
-        assert_eq!(TOOLS.iter().filter(|t| t.records).map(|t| t.name).collect::<Vec<_>>(), ["record_step", "write_report"]);
-        assert_eq!(TOOLS.iter().filter(|t| t.open_world).map(|t| t.name).collect::<Vec<_>>(), ["run_show_command", "propose_config_change", "propose_save_config", "run_diagnostic"]);
-        assert_eq!(TOOLS.iter().filter(|t| t.long_running).map(|t| t.name).collect::<Vec<_>>(), ["propose_investigation", "propose_config_change", "propose_save_config", "get_change_status", "run_diagnostic"]);
+        assert_eq!(
+            TOOLS
+                .iter()
+                .filter(|t| t.changes)
+                .map(|t| t.name)
+                .collect::<Vec<_>>(),
+            changing
+        );
+        assert_eq!(
+            TOOLS
+                .iter()
+                .filter(|t| t.records)
+                .map(|t| t.name)
+                .collect::<Vec<_>>(),
+            ["record_step", "write_report"]
+        );
+        assert_eq!(
+            TOOLS
+                .iter()
+                .filter(|t| t.open_world)
+                .map(|t| t.name)
+                .collect::<Vec<_>>(),
+            [
+                "run_show_command",
+                "propose_config_change",
+                "propose_save_config",
+                "run_diagnostic"
+            ]
+        );
+        assert_eq!(
+            TOOLS
+                .iter()
+                .filter(|t| t.long_running)
+                .map(|t| t.name)
+                .collect::<Vec<_>>(),
+            [
+                "propose_investigation",
+                "propose_config_change",
+                "propose_save_config",
+                "get_change_status",
+                "run_diagnostic"
+            ]
+        );
     }
 
     /// A trace can be asked with devices and links taken down, each link a
@@ -871,11 +963,20 @@ mod tests {
         let link = &p["down_links"]["items"];
         assert_eq!(link["type"], "object");
         assert_eq!(link["additionalProperties"], false);
-        let mut fields: Vec<&str> = link["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        let mut fields: Vec<&str> = link["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         fields.sort();
         assert_eq!(fields, ["interface", "target"]);
         assert_eq!(link["required"], json!(["target", "interface"]));
-        assert_eq!(schema["required"], json!(["from", "to"]), "what is down is optional");
+        assert_eq!(
+            schema["required"],
+            json!(["from", "to"]),
+            "what is down is optional"
+        );
     }
 
     /// A what-if is asked by operation, with what is down named the way a
@@ -885,14 +986,23 @@ mod tests {
         let t = find("what_if").unwrap();
         assert!(!t.open_world && !t.changes && !t.records && !t.long_running);
         let schema = (t.schema)();
-        assert_eq!(schema["properties"]["op"]["enum"], json!(["failure", "change"]));
+        assert_eq!(
+            schema["properties"]["op"]["enum"],
+            json!(["failure", "change"])
+        );
         assert_eq!(schema["properties"]["lines"]["items"]["type"], "string");
         assert_eq!(schema["required"], json!(["op"]));
         let trace = (find("trace_path").unwrap().schema)();
         let fields = |s: &Value| s["properties"]["down_links"]["items"]["required"].clone();
         assert_eq!(fields(&schema), fields(&trace));
-        assert_eq!(schema["properties"]["down_links"]["items"]["additionalProperties"], false);
-        assert_eq!(schema["properties"]["flows"]["items"]["additionalProperties"], false);
+        assert_eq!(
+            schema["properties"]["down_links"]["items"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            schema["properties"]["flows"]["items"]["additionalProperties"],
+            false
+        );
         // Appended after the tools before it; intents came after it.
         assert_eq!(TOOLS.iter().rev().nth(1).map(|t| t.name), Some("what_if"));
     }
@@ -905,19 +1015,31 @@ mod tests {
     #[test]
     fn the_list_stays_within_its_budget() {
         let size = serde_json::to_string(&list()).unwrap().len();
-        assert!(size <= LIST_BUDGET, "the tool list is {size} bytes, over its budget of {LIST_BUDGET}");
+        assert!(
+            size <= LIST_BUDGET,
+            "the tool list is {size} bytes, over its budget of {LIST_BUDGET}"
+        );
     }
 
     #[test]
     fn the_instructions_say_to_cite_handles_and_that_an_assistant_s_answers_are_not_checked() {
-        for must in ["evidence handle", "get_evidence", "never write one no tool returned", "your answers are not checked", "never a pass"] {
+        for must in [
+            "evidence handle",
+            "get_evidence",
+            "never write one no tool returned",
+            "your answers are not checked",
+            "never a pass",
+        ] {
             assert!(INSTRUCTIONS.contains(must), "{must}");
         }
     }
 
     #[test]
     fn the_list_is_the_same_every_time() {
-        assert_eq!(serde_json::to_string(&list()).unwrap(), serde_json::to_string(&list()).unwrap());
+        assert_eq!(
+            serde_json::to_string(&list()).unwrap(),
+            serde_json::to_string(&list()).unwrap()
+        );
     }
 
     #[test]

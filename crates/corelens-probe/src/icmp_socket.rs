@@ -119,7 +119,15 @@ fn icmp_part(packet: &[u8]) -> &[u8] {
 /// identifier, sequence and token sent to `target`. `id_set_by_kernel` is
 /// true where the kernel gives the socket an identifier of its own (Linux),
 /// so the one written here is not the one that comes back.
-pub fn read_answer(packet: &[u8], from: IpAddr, target: IpAddr, id: u16, seq: u16, token: &[u8; 16], id_set_by_kernel: bool) -> Heard {
+pub fn read_answer(
+    packet: &[u8],
+    from: IpAddr,
+    target: IpAddr,
+    id: u16,
+    seq: u16,
+    token: &[u8; 16],
+    id_set_by_kernel: bool,
+) -> Heard {
     let v6 = target.is_ipv6();
     let icmp = icmp_part(packet);
     if icmp.len() < 8 {
@@ -131,7 +139,10 @@ pub fn read_answer(packet: &[u8], from: IpAddr, target: IpAddr, id: u16, seq: u1
 
     let reply = if v6 { 129 } else { 0 };
     if kind == reply {
-        let ours = word(icmp, 6) == seq && same_id(word(icmp, 4)) && rest.get(..16) == Some(&token[..]) && from == target;
+        let ours = word(icmp, 6) == seq
+            && same_id(word(icmp, 4))
+            && rest.get(..16) == Some(&token[..])
+            && from == target;
         return if ours { Heard::Reply } else { Heard::NotOurs };
     }
 
@@ -157,10 +168,18 @@ pub fn read_answer(packet: &[u8], from: IpAddr, target: IpAddr, id: u16, seq: u1
         if ihl < 20 || rest.len() < ihl {
             return Heard::NotOurs;
         }
-        (IpAddr::from([rest[16], rest[17], rest[18], rest[19]]), &rest[ihl..])
+        (
+            IpAddr::from([rest[16], rest[17], rest[18], rest[19]]),
+            &rest[ihl..],
+        )
     };
     let request = if v6 { 128 } else { 8 };
-    if inner.len() < 8 || inner[0] != request || dest != target || word(inner, 6) != seq || !same_id(word(inner, 4)) {
+    if inner.len() < 8
+        || inner[0] != request
+        || dest != target
+        || word(inner, 6) != seq
+        || !same_id(word(inner, 4))
+    {
         return Heard::NotOurs;
     }
     Heard::Error { kind: error, from }
@@ -227,7 +246,11 @@ fn fresh() -> (u16, u16, [u8; 16]) {
 async fn address_of(target: &crate::validate::Target) -> Option<IpAddr> {
     match target {
         crate::validate::Target::Ip(ip) => Some(*ip),
-        crate::validate::Target::Host(name) => tokio::net::lookup_host((name.as_str(), 0)).await.ok()?.next().map(|a| a.ip()),
+        crate::validate::Target::Host(name) => tokio::net::lookup_host((name.as_str(), 0))
+            .await
+            .ok()?
+            .next()
+            .map(|a| a.ip()),
     }
 }
 
@@ -244,7 +267,10 @@ enum Looked {
 /// of seconds, which no check's timeout allows: the program this replaces
 /// was stopped at its timeout, the lookup with it.
 #[cfg(unix)]
-async fn looked_up(lookup: impl std::future::Future<Output = Option<IpAddr>>, deadline: tokio::time::Instant) -> Looked {
+async fn looked_up(
+    lookup: impl std::future::Future<Output = Option<IpAddr>>,
+    deadline: tokio::time::Instant,
+) -> Looked {
     match tokio::time::timeout_at(deadline, lookup).await {
         Err(_) => Looked::TimedOut,
         Ok(None) => Looked::Unknown,
@@ -258,7 +284,11 @@ async fn looked_up(lookup: impl std::future::Future<Output = Option<IpAddr>>, de
 #[cfg(unix)]
 fn open(ip: IpAddr) -> Result<tokio::net::UdpSocket, Refused> {
     use socket2::{Domain, Protocol, Socket, Type};
-    let (domain, protocol) = if ip.is_ipv6() { (Domain::IPV6, Protocol::ICMPV6) } else { (Domain::IPV4, Protocol::ICMPV4) };
+    let (domain, protocol) = if ip.is_ipv6() {
+        (Domain::IPV6, Protocol::ICMPV6)
+    } else {
+        (Domain::IPV4, Protocol::ICMPV4)
+    };
     let socket = Socket::new(domain, Type::DGRAM, Some(protocol)).map_err(Refused)?;
     socket.set_nonblocking(true).map_err(Refused)?;
     tokio::net::UdpSocket::from_std(std::net::UdpSocket::from(socket)).map_err(Refused)
@@ -267,7 +297,15 @@ fn open(ip: IpAddr) -> Result<tokio::net::UdpSocket, Refused> {
 /// Waits until `deadline` for this request's answer: what was heard and
 /// how long after `sent`, or nothing.
 #[cfg(unix)]
-async fn listen(socket: &tokio::net::UdpSocket, ip: IpAddr, id: u16, seq: u16, token: &[u8; 16], sent: std::time::Instant, deadline: tokio::time::Instant) -> Result<Option<(Heard, f64)>, std::io::Error> {
+async fn listen(
+    socket: &tokio::net::UdpSocket,
+    ip: IpAddr,
+    id: u16,
+    seq: u16,
+    token: &[u8; 16],
+    sent: std::time::Instant,
+    deadline: tokio::time::Instant,
+) -> Result<Option<(Heard, f64)>, std::io::Error> {
     let id_set_by_kernel = cfg!(target_os = "linux");
     let mut buf = vec![0u8; 2048];
     loop {
@@ -291,15 +329,35 @@ pub async fn ping(target: &crate::validate::Target, timeout_ms: u64) -> Result<P
 /// [`ping`], to the address `lookup` finds: each of finding it and waiting
 /// for the answer has `timeout_ms`.
 #[cfg(unix)]
-async fn ping_at(lookup: impl std::future::Future<Output = Option<IpAddr>>, timeout_ms: u64) -> Result<PingParse, Refused> {
+async fn ping_at(
+    lookup: impl std::future::Future<Output = Option<IpAddr>>,
+    timeout_ms: u64,
+) -> Result<PingParse, Refused> {
     use std::net::SocketAddr;
     use std::time::{Duration, Instant};
 
-    let ip = match looked_up(lookup, tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1))).await {
+    let ip = match looked_up(
+        lookup,
+        tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1)),
+    )
+    .await
+    {
         Looked::Address(ip) => ip,
-        Looked::Unknown => return Ok(PingParse { outcome: Outcome::DnsFailure, rtt_ms: None, summary: "Host name could not be resolved".into() }),
+        Looked::Unknown => {
+            return Ok(PingParse {
+                outcome: Outcome::DnsFailure,
+                rtt_ms: None,
+                summary: "Host name could not be resolved".into(),
+            })
+        }
         // In the words of the DNS check, which is cut off the same way.
-        Looked::TimedOut => return Ok(PingParse { outcome: Outcome::Timeout, rtt_ms: None, summary: "DNS lookup timed out".into() }),
+        Looked::TimedOut => {
+            return Ok(PingParse {
+                outcome: Outcome::Timeout,
+                rtt_ms: None,
+                summary: "DNS lookup timed out".into(),
+            })
+        }
     };
     let socket = open(ip)?;
     let (id, seq, token) = fresh();
@@ -307,28 +365,57 @@ async fn ping_at(lookup: impl std::future::Future<Output = Option<IpAddr>>, time
     let sent = Instant::now();
     if let Err(e) = socket.send_to(&packet, SocketAddr::new(ip, 0)).await {
         return Ok(if no_way_there(&e) {
-            PingParse { outcome: Outcome::Unreachable, rtt_ms: None, summary: format!("Destination unreachable ({e})") }
+            PingParse {
+                outcome: Outcome::Unreachable,
+                rtt_ms: None,
+                summary: format!("Destination unreachable ({e})"),
+            }
         } else {
-            PingParse { outcome: Outcome::OsError, rtt_ms: None, summary: format!("Could not send the ping: {e}") }
+            PingParse {
+                outcome: Outcome::OsError,
+                rtt_ms: None,
+                summary: format!("Could not send the ping: {e}"),
+            }
         });
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1));
     match listen(&socket, ip, id, seq, &token, sent, deadline).await {
-        Ok(Some((heard, rtt))) => Ok(outcome_of(Some(heard), (heard == Heard::Reply).then_some(rtt), ip)),
+        Ok(Some((heard, rtt))) => Ok(outcome_of(
+            Some(heard),
+            (heard == Heard::Reply).then_some(rtt),
+            ip,
+        )),
         Ok(None) => Ok(outcome_of(None, None, ip)),
-        Err(e) => Ok(PingParse { outcome: Outcome::OsError, rtt_ms: None, summary: format!("Could not read the answer: {e}") }),
+        Err(e) => Ok(PingParse {
+            outcome: Outcome::OsError,
+            rtt_ms: None,
+            summary: format!("Could not read the answer: {e}"),
+        }),
     }
 }
 
 /// Whether a hop's answers end the trace: the target answered, or a router
 /// said there is no way on.
 pub fn ends_trace(answers: &[Option<Heard>]) -> bool {
-    answers.iter().flatten().any(|h| matches!(h, Heard::Reply | Heard::Error { kind: ErrorKind::Unreachable, .. }))
+    answers.iter().flatten().any(|h| {
+        matches!(
+            h,
+            Heard::Reply
+                | Heard::Error {
+                    kind: ErrorKind::Unreachable,
+                    ..
+                }
+        )
+    })
 }
 
 /// A hop as the system's traceroute reports one: who answered each probe,
 /// and when.
-pub fn hop_from(hop: u32, probes: &[(Option<Heard>, Option<f64>)], target: IpAddr) -> crate::traceroute::TracerouteHop {
+pub fn hop_from(
+    hop: u32,
+    probes: &[(Option<Heard>, Option<f64>)],
+    target: IpAddr,
+) -> crate::traceroute::TracerouteHop {
     let probes = probes
         .iter()
         .map(|(heard, rtt)| {
@@ -337,7 +424,10 @@ pub fn hop_from(hop: u32, probes: &[(Option<Heard>, Option<f64>)], target: IpAdd
                 Some(Heard::Error { from, .. }) => Some(from.to_string()),
                 _ => None,
             };
-            crate::traceroute::TracerouteProbe { rtt_ms: if host.is_some() { *rtt } else { None }, host }
+            crate::traceroute::TracerouteProbe {
+                rtt_ms: if host.is_some() { *rtt } else { None },
+                host,
+            }
         })
         .collect();
     crate::traceroute::TracerouteHop { hop, probes }
@@ -358,7 +448,10 @@ const TRACE_MAX_HOPS: u32 = 30;
 /// time ran out first. A Mac hands the routers' errors to the socket; Linux
 /// does not, which is why Linux keeps its traceroute program.
 #[cfg(unix)]
-pub async fn trace(target: &crate::validate::Target, timeout_ms: u64) -> Result<crate::traceroute::TracerouteResult, Refused> {
+pub async fn trace(
+    target: &crate::validate::Target,
+    timeout_ms: u64,
+) -> Result<crate::traceroute::TracerouteResult, Refused> {
     trace_at(target.as_str(), address_of(target), timeout_ms).await
 }
 
@@ -366,7 +459,11 @@ pub async fn trace(target: &crate::validate::Target, timeout_ms: u64) -> Result<
 /// `timeout_ms`. No hops are returned only where no probe was sent: the
 /// name is not known (finished), or the time went on asking (not finished).
 #[cfg(unix)]
-async fn trace_at(name: String, lookup: impl std::future::Future<Output = Option<IpAddr>>, timeout_ms: u64) -> Result<crate::traceroute::TracerouteResult, Refused> {
+async fn trace_at(
+    name: String,
+    lookup: impl std::future::Future<Output = Option<IpAddr>>,
+    timeout_ms: u64,
+) -> Result<crate::traceroute::TracerouteResult, Refused> {
     use socket2::SockRef;
     use std::net::SocketAddr;
     use std::time::{Duration, Instant};
@@ -374,21 +471,41 @@ async fn trace_at(name: String, lookup: impl std::future::Future<Output = Option
     let end = tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1));
     let ip = match looked_up(lookup, end).await {
         Looked::Address(ip) => ip,
-        Looked::Unknown => return Ok(crate::traceroute::TracerouteResult { target: name, hops: Vec::new(), complete: true }),
-        Looked::TimedOut => return Ok(crate::traceroute::TracerouteResult { target: name, hops: Vec::new(), complete: false }),
+        Looked::Unknown => {
+            return Ok(crate::traceroute::TracerouteResult {
+                target: name,
+                hops: Vec::new(),
+                complete: true,
+            })
+        }
+        Looked::TimedOut => {
+            return Ok(crate::traceroute::TracerouteResult {
+                target: name,
+                hops: Vec::new(),
+                complete: false,
+            })
+        }
     };
     let socket = open(ip)?;
     let (id, first, token) = fresh();
     let mut seq = first;
     let mut hops = Vec::new();
     for ttl in 1..=TRACE_MAX_HOPS {
-        let set = if ip.is_ipv6() { SockRef::from(&socket).set_unicast_hops_v6(ttl) } else { socket.set_ttl(ttl) };
+        let set = if ip.is_ipv6() {
+            SockRef::from(&socket).set_unicast_hops_v6(ttl)
+        } else {
+            socket.set_ttl(ttl)
+        };
         set.map_err(Refused)?;
         let mut answers = Vec::new();
         for _ in 0..TRACE_PROBES {
             if tokio::time::Instant::now() >= end {
                 hops.push(hop_from(ttl, &answers, ip));
-                return Ok(crate::traceroute::TracerouteResult { target: name, hops, complete: false });
+                return Ok(crate::traceroute::TracerouteResult {
+                    target: name,
+                    hops,
+                    complete: false,
+                });
             }
             seq = seq.wrapping_add(1);
             let packet = echo_request(ip.is_ipv6(), id, seq, &token);
@@ -401,7 +518,9 @@ async fn trace_at(name: String, lookup: impl std::future::Future<Output = Option
                 Err(e) if no_way_there(&e) => None,
                 Err(e) => return Err(Refused(e)),
                 Ok(_) => {
-                    let deadline = (tokio::time::Instant::now() + Duration::from_millis(TRACE_WAIT_MS)).min(end);
+                    let deadline = (tokio::time::Instant::now()
+                        + Duration::from_millis(TRACE_WAIT_MS))
+                    .min(end);
                     match listen(&socket, ip, id, seq, &token, sent, deadline).await {
                         Err(e) if no_way_there(&e) => None,
                         read => read.map_err(Refused)?,
@@ -416,7 +535,11 @@ async fn trace_at(name: String, lookup: impl std::future::Future<Output = Option
             break;
         }
     }
-    Ok(crate::traceroute::TracerouteResult { target: name, hops, complete: true })
+    Ok(crate::traceroute::TracerouteResult {
+        target: name,
+        hops,
+        complete: true,
+    })
 }
 
 /// Whether a send's or a read's error is news of the address (no route to
@@ -424,24 +547,69 @@ async fn trace_at(name: String, lookup: impl std::future::Future<Output = Option
 /// for it) and not the socket being refused.
 #[cfg(unix)]
 fn no_way_there(e: &std::io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(libc_codes::EHOSTUNREACH | libc_codes::ENETUNREACH | libc_codes::EHOSTDOWN))
+    matches!(
+        e.raw_os_error(),
+        Some(libc_codes::EHOSTUNREACH | libc_codes::ENETUNREACH | libc_codes::EHOSTDOWN)
+    )
 }
 
 /// The three errors a send can give that mean "no way there", by number, so
 /// this needs no binding to the C library for three constants.
 #[cfg(unix)]
 mod libc_codes {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
     pub const EHOSTDOWN: i32 = 64;
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
     pub const EHOSTDOWN: i32 = 112;
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
     pub const EHOSTUNREACH: i32 = 65;
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
     pub const ENETUNREACH: i32 = 51;
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
     pub const EHOSTUNREACH: i32 = 113;
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
     pub const ENETUNREACH: i32 = 101;
 }
 
@@ -457,7 +625,20 @@ mod tests {
     /// An IPv4 header as the kernel puts it in front, on macOS and the BSDs.
     fn ipv4_header(src: Ipv4Addr, dst: Ipv4Addr, payload_len: usize) -> Vec<u8> {
         let total = (20 + payload_len) as u16;
-        let mut h = vec![0x45, 0, (total >> 8) as u8, total as u8, 0, 0, 0, 0, 64, 1, 0, 0];
+        let mut h = vec![
+            0x45,
+            0,
+            (total >> 8) as u8,
+            total as u8,
+            0,
+            0,
+            0,
+            0,
+            64,
+            1,
+            0,
+            0,
+        ];
         h.extend_from_slice(&src.octets());
         h.extend_from_slice(&dst.octets());
         h
@@ -486,10 +667,20 @@ mod tests {
     #[test]
     fn a_reply_is_read_with_or_without_the_ip_header_in_front() {
         let linux = reply4(0x1234, 7, &TOKEN);
-        assert_eq!(read_answer(&linux, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::Reply);
-        let mut bsd = ipv4_header(Ipv4Addr::new(192, 0, 2, 7), Ipv4Addr::new(192, 0, 2, 100), linux.len());
+        assert_eq!(
+            read_answer(&linux, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::Reply
+        );
+        let mut bsd = ipv4_header(
+            Ipv4Addr::new(192, 0, 2, 7),
+            Ipv4Addr::new(192, 0, 2, 100),
+            linux.len(),
+        );
         bsd.extend_from_slice(&linux);
-        assert_eq!(read_answer(&bsd, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::Reply);
+        assert_eq!(
+            read_answer(&bsd, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::Reply
+        );
     }
 
     #[test]
@@ -497,19 +688,48 @@ mod tests {
         // Every ICMP socket on a Mac is given every echo reply: another ping
         // running at the same time is not this one's answer.
         let other_seq = reply4(0x1234, 8, &TOKEN);
-        assert_eq!(read_answer(&other_seq, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&other_seq, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
         let other_id = reply4(0x9999, 7, &TOKEN);
-        assert_eq!(read_answer(&other_id, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&other_id, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
         let other_token = reply4(0x1234, 7, b"somebody-else-01");
-        assert_eq!(read_answer(&other_token, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&other_token, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
         // From another address: not the target answering.
-        assert_eq!(read_answer(&reply4(0x1234, 7, &TOKEN), ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(
+                &reply4(0x1234, 7, &TOKEN),
+                ROUTER4,
+                TARGET4,
+                0x1234,
+                7,
+                &TOKEN,
+                false
+            ),
+            Heard::NotOurs
+        );
         // Our own request, looped back to us on the way out, is not a reply.
         let ours = echo_request(false, 0x1234, 7, &TOKEN);
-        assert_eq!(read_answer(&ours, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&ours, TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
         // Short or empty: nothing.
-        assert_eq!(read_answer(&[0, 0, 0], TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
-        assert_eq!(read_answer(&[], TARGET4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&[0, 0, 0], TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
+        assert_eq!(
+            read_answer(&[], TARGET4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
     }
 
     #[test]
@@ -517,8 +737,22 @@ mod tests {
         // Linux gives a datagram ICMP socket its own identifier and hands it
         // only its own replies; the sequence and the token still have to match.
         let rewritten = reply4(0x0042, 7, &TOKEN);
-        assert_eq!(read_answer(&rewritten, TARGET4, TARGET4, 0x1234, 7, &TOKEN, true), Heard::Reply);
-        assert_eq!(read_answer(&reply4(0x0042, 8, &TOKEN), TARGET4, TARGET4, 0x1234, 7, &TOKEN, true), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&rewritten, TARGET4, TARGET4, 0x1234, 7, &TOKEN, true),
+            Heard::Reply
+        );
+        assert_eq!(
+            read_answer(
+                &reply4(0x0042, 8, &TOKEN),
+                TARGET4,
+                TARGET4,
+                0x1234,
+                7,
+                &TOKEN,
+                true
+            ),
+            Heard::NotOurs
+        );
     }
 
     /// A router's error carries the start of the packet it is about: our
@@ -534,25 +768,56 @@ mod tests {
     #[test]
     fn a_routers_error_about_our_request_is_the_answer() {
         let expired = error4(11, 0, 0x1234, 7, Ipv4Addr::new(192, 0, 2, 7));
-        assert_eq!(read_answer(&expired, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::Error { kind: ErrorKind::TimeExceeded, from: ROUTER4 });
+        assert_eq!(
+            read_answer(&expired, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::Error {
+                kind: ErrorKind::TimeExceeded,
+                from: ROUTER4
+            }
+        );
         let unreachable = error4(3, 1, 0x1234, 7, Ipv4Addr::new(192, 0, 2, 7));
-        assert_eq!(read_answer(&unreachable, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::Error { kind: ErrorKind::Unreachable, from: ROUTER4 });
+        assert_eq!(
+            read_answer(&unreachable, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::Error {
+                kind: ErrorKind::Unreachable,
+                from: ROUTER4
+            }
+        );
         // With the outer header in front, as a Mac delivers it.
-        let mut bsd = ipv4_header(Ipv4Addr::new(198, 51, 100, 1), Ipv4Addr::new(192, 0, 2, 100), expired.len());
+        let mut bsd = ipv4_header(
+            Ipv4Addr::new(198, 51, 100, 1),
+            Ipv4Addr::new(192, 0, 2, 100),
+            expired.len(),
+        );
         bsd.extend_from_slice(&expired);
-        assert_eq!(read_answer(&bsd, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::Error { kind: ErrorKind::TimeExceeded, from: ROUTER4 });
+        assert_eq!(
+            read_answer(&bsd, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::Error {
+                kind: ErrorKind::TimeExceeded,
+                from: ROUTER4
+            }
+        );
     }
 
     #[test]
     fn an_error_about_someone_elses_packet_is_not_ours() {
         let other_seq = error4(11, 0, 0x1234, 8, Ipv4Addr::new(192, 0, 2, 7));
-        assert_eq!(read_answer(&other_seq, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&other_seq, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
         let other_dest = error4(3, 1, 0x1234, 7, Ipv4Addr::new(192, 0, 2, 8));
-        assert_eq!(read_answer(&other_dest, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&other_dest, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
         // Cut short before the request's sequence: not enough to say.
         let mut short = error4(11, 0, 0x1234, 7, Ipv4Addr::new(192, 0, 2, 7));
         short.truncate(8 + 20 + 4);
-        assert_eq!(read_answer(&short, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false), Heard::NotOurs);
+        assert_eq!(
+            read_answer(&short, ROUTER4, TARGET4, 0x1234, 7, &TOKEN, false),
+            Heard::NotOurs
+        );
     }
 
     #[test]
@@ -561,7 +826,10 @@ mod tests {
         let router: IpAddr = "2001:db8:ffff::1".parse().unwrap();
         let mut reply = echo_request(true, 0x1234, 7, &TOKEN);
         reply[0] = 129;
-        assert_eq!(read_answer(&reply, target, target, 0x1234, 7, &TOKEN, false), Heard::Reply);
+        assert_eq!(
+            read_answer(&reply, target, target, 0x1234, 7, &TOKEN, false),
+            Heard::Reply
+        );
         // Time exceeded: the error, our request's IPv6 header, its first eight bytes.
         let mut err = vec![3, 0, 0, 0, 0, 0, 0, 0];
         let mut ip6 = vec![0x60, 0, 0, 0, 0, 24, 58, 1];
@@ -569,24 +837,67 @@ mod tests {
         ip6.extend_from_slice(&"2001:db8::7".parse::<Ipv6Addr>().unwrap().octets());
         err.extend_from_slice(&ip6);
         err.extend_from_slice(&echo_request(true, 0x1234, 7, &TOKEN)[..8]);
-        assert_eq!(read_answer(&err, router, target, 0x1234, 7, &TOKEN, false), Heard::Error { kind: ErrorKind::TimeExceeded, from: router });
+        assert_eq!(
+            read_answer(&err, router, target, 0x1234, 7, &TOKEN, false),
+            Heard::Error {
+                kind: ErrorKind::TimeExceeded,
+                from: router
+            }
+        );
         err[0] = 1;
-        assert_eq!(read_answer(&err, router, target, 0x1234, 7, &TOKEN, false), Heard::Error { kind: ErrorKind::Unreachable, from: router });
+        assert_eq!(
+            read_answer(&err, router, target, 0x1234, 7, &TOKEN, false),
+            Heard::Error {
+                kind: ErrorKind::Unreachable,
+                from: router
+            }
+        );
     }
 
     #[test]
     fn what_was_heard_is_said_as_the_spawned_ping_says_it() {
         let ok = outcome_of(Some(Heard::Reply), Some(2.25), TARGET4);
-        assert_eq!((ok.outcome, ok.rtt_ms, ok.summary.as_str()), (Outcome::Success, Some(2.25), "Reply, 2.2 ms"));
-        assert_eq!(outcome_of(Some(Heard::Reply), Some(0.2), TARGET4).summary, "Reply, <1 ms");
+        assert_eq!(
+            (ok.outcome, ok.rtt_ms, ok.summary.as_str()),
+            (Outcome::Success, Some(2.25), "Reply, 2.2 ms")
+        );
+        assert_eq!(
+            outcome_of(Some(Heard::Reply), Some(0.2), TARGET4).summary,
+            "Reply, <1 ms"
+        );
         let t = outcome_of(None, None, TARGET4);
-        assert_eq!((t.outcome, t.summary.as_str()), (Outcome::Timeout, "Request timed out"));
-        let e = outcome_of(Some(Heard::Error { kind: ErrorKind::TimeExceeded, from: ROUTER4 }), None, TARGET4);
+        assert_eq!(
+            (t.outcome, t.summary.as_str()),
+            (Outcome::Timeout, "Request timed out")
+        );
+        let e = outcome_of(
+            Some(Heard::Error {
+                kind: ErrorKind::TimeExceeded,
+                from: ROUTER4,
+            }),
+            None,
+            TARGET4,
+        );
         assert_eq!(e.outcome, Outcome::Unreachable);
-        assert!(e.summary.contains("time to live") && e.summary.contains("198.51.100.1"), "{}", e.summary);
-        let u = outcome_of(Some(Heard::Error { kind: ErrorKind::Unreachable, from: ROUTER4 }), None, TARGET4);
+        assert!(
+            e.summary.contains("time to live") && e.summary.contains("198.51.100.1"),
+            "{}",
+            e.summary
+        );
+        let u = outcome_of(
+            Some(Heard::Error {
+                kind: ErrorKind::Unreachable,
+                from: ROUTER4,
+            }),
+            None,
+            TARGET4,
+        );
         assert_eq!(u.outcome, Outcome::Unreachable);
-        assert!(u.summary.starts_with("Destination unreachable") && u.summary.contains("198.51.100.1"), "{}", u.summary);
+        assert!(
+            u.summary.starts_with("Destination unreachable") && u.summary.contains("198.51.100.1"),
+            "{}",
+            u.summary
+        );
     }
 
     /// The real socket, to this machine's own address: what macOS does with
@@ -604,16 +915,30 @@ mod tests {
             // them the socket is refused, which is what sends ping_once to the
             // system's ping instead. Refused is right there, and nowhere else.
             Err(Refused(e)) => {
-                assert_eq!(std::env::consts::OS, "linux", "the socket was refused on a platform that always allows it: {e}");
-                let range = std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range").unwrap_or_default();
+                assert_eq!(
+                    std::env::consts::OS,
+                    "linux",
+                    "the socket was refused on a platform that always allows it: {e}"
+                );
+                let range = std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range")
+                    .unwrap_or_default();
                 let gid = std::fs::read_to_string("/proc/self/status")
                     .unwrap_or_default()
                     .lines()
-                    .find_map(|l| l.strip_prefix("Gid:").and_then(|r| r.split_whitespace().next()).and_then(|g| g.parse::<u64>().ok()))
+                    .find_map(|l| {
+                        l.strip_prefix("Gid:")
+                            .and_then(|r| r.split_whitespace().next())
+                            .and_then(|g| g.parse::<u64>().ok())
+                    })
                     .unwrap_or(0);
-                let mut it = range.split_whitespace().filter_map(|n| n.parse::<u64>().ok());
+                let mut it = range
+                    .split_whitespace()
+                    .filter_map(|n| n.parse::<u64>().ok());
                 let (lo, hi) = (it.next().unwrap_or(1), it.next().unwrap_or(0));
-                assert!(!(lo..=hi).contains(&gid), "refused although group {gid} is in ping_group_range {range}: {e}");
+                assert!(
+                    !(lo..=hi).contains(&gid),
+                    "refused although group {gid} is in ping_group_range {range}: {e}"
+                );
             }
         }
     }
@@ -628,27 +953,72 @@ mod tests {
         let started = tokio::time::Instant::now();
         if let Ok(p) = ping(&target, 300).await {
             assert_ne!(p.outcome, Outcome::Success, "{}", p.summary);
-            assert!(started.elapsed() < std::time::Duration::from_millis(1_500), "{:?}", started.elapsed());
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(1_500),
+                "{:?}",
+                started.elapsed()
+            );
         }
     }
 
     #[test]
     fn a_trace_ends_at_the_target_or_where_the_way_is_shut() {
         let router = ROUTER4;
-        assert!(!ends_trace(&[Some(Heard::Error { kind: ErrorKind::TimeExceeded, from: router }), None]));
+        assert!(!ends_trace(&[
+            Some(Heard::Error {
+                kind: ErrorKind::TimeExceeded,
+                from: router
+            }),
+            None
+        ]));
         assert!(!ends_trace(&[None, None, None]));
         assert!(ends_trace(&[None, Some(Heard::Reply)]));
-        assert!(ends_trace(&[Some(Heard::Error { kind: ErrorKind::Unreachable, from: router })]));
+        assert!(ends_trace(&[Some(Heard::Error {
+            kind: ErrorKind::Unreachable,
+            from: router
+        })]));
     }
 
     #[test]
     fn a_hops_probes_name_who_answered_and_how_long_it_took() {
-        let hop = hop_from(3, &[(Some(Heard::Error { kind: ErrorKind::TimeExceeded, from: ROUTER4 }), Some(4.5)), (None, None), (Some(Heard::Reply), Some(6.0))], TARGET4);
+        let hop = hop_from(
+            3,
+            &[
+                (
+                    Some(Heard::Error {
+                        kind: ErrorKind::TimeExceeded,
+                        from: ROUTER4,
+                    }),
+                    Some(4.5),
+                ),
+                (None, None),
+                (Some(Heard::Reply), Some(6.0)),
+            ],
+            TARGET4,
+        );
         assert_eq!(hop.hop, 3);
         use crate::traceroute::TracerouteProbe;
-        assert_eq!(hop.probes[0], TracerouteProbe { host: Some("198.51.100.1".into()), rtt_ms: Some(4.5) });
-        assert_eq!(hop.probes[1], TracerouteProbe { host: None, rtt_ms: None });
-        assert_eq!(hop.probes[2], TracerouteProbe { host: Some("192.0.2.7".into()), rtt_ms: Some(6.0) });
+        assert_eq!(
+            hop.probes[0],
+            TracerouteProbe {
+                host: Some("198.51.100.1".into()),
+                rtt_ms: Some(4.5)
+            }
+        );
+        assert_eq!(
+            hop.probes[1],
+            TracerouteProbe {
+                host: None,
+                rtt_ms: None
+            }
+        );
+        assert_eq!(
+            hop.probes[2],
+            TracerouteProbe {
+                host: Some("192.0.2.7".into()),
+                rtt_ms: Some(6.0)
+            }
+        );
     }
 
     /// "Host is down" is what a Mac answers a send to an address on its own
@@ -657,16 +1027,41 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_address_that_is_down_or_out_of_reach_is_no_way_there_and_not_a_refusal() {
-        for code in [libc_codes::EHOSTUNREACH, libc_codes::ENETUNREACH, libc_codes::EHOSTDOWN] {
-            assert!(no_way_there(&std::io::Error::from_raw_os_error(code)), "{code}");
+        for code in [
+            libc_codes::EHOSTUNREACH,
+            libc_codes::ENETUNREACH,
+            libc_codes::EHOSTDOWN,
+        ] {
+            assert!(
+                no_way_there(&std::io::Error::from_raw_os_error(code)),
+                "{code}"
+            );
         }
         // The numbers are each platform's own: the system says what they mean.
-        let said = |code| std::io::Error::from_raw_os_error(code).to_string().to_lowercase();
-        assert!(said(libc_codes::EHOSTDOWN).contains("host is down"), "{}", said(libc_codes::EHOSTDOWN));
-        assert!(said(libc_codes::EHOSTUNREACH).contains("no route to host"), "{}", said(libc_codes::EHOSTUNREACH));
-        assert!(said(libc_codes::ENETUNREACH).contains("network is unreachable"), "{}", said(libc_codes::ENETUNREACH));
+        let said = |code| {
+            std::io::Error::from_raw_os_error(code)
+                .to_string()
+                .to_lowercase()
+        };
+        assert!(
+            said(libc_codes::EHOSTDOWN).contains("host is down"),
+            "{}",
+            said(libc_codes::EHOSTDOWN)
+        );
+        assert!(
+            said(libc_codes::EHOSTUNREACH).contains("no route to host"),
+            "{}",
+            said(libc_codes::EHOSTUNREACH)
+        );
+        assert!(
+            said(libc_codes::ENETUNREACH).contains("network is unreachable"),
+            "{}",
+            said(libc_codes::ENETUNREACH)
+        );
         // What a sandbox answers is a refusal, and so is anything else.
-        assert!(!no_way_there(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        assert!(!no_way_there(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
         assert!(!no_way_there(&std::io::Error::other("something else")));
     }
 
@@ -679,21 +1074,33 @@ mod tests {
         let never = || std::future::pending::<Option<IpAddr>>();
         // The runtime's clock, as above: the waits measured are the lookups'.
         let started = tokio::time::Instant::now();
-        let p = ping_at(never(), 200).await.expect("no socket is opened before the address is known");
+        let p = ping_at(never(), 200)
+            .await
+            .expect("no socket is opened before the address is known");
         assert_eq!(p.outcome, Outcome::Timeout, "{}", p.summary);
         assert_eq!(p.summary, "DNS lookup timed out");
-        let t = trace_at("core.example".into(), never(), 200).await.expect("no socket is opened before the address is known");
+        let t = trace_at("core.example".into(), never(), 200)
+            .await
+            .expect("no socket is opened before the address is known");
         assert!(t.hops.is_empty() && !t.complete, "{t:?}");
-        assert!(started.elapsed() < std::time::Duration::from_millis(2_000), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(2_000),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_name_nobody_knows_is_said_so() {
-        let p = ping_at(async { None }, 200).await.expect("no socket is opened before the address is known");
+        let p = ping_at(async { None }, 200)
+            .await
+            .expect("no socket is opened before the address is known");
         assert_eq!(p.outcome, Outcome::DnsFailure, "{}", p.summary);
         // Finished, with nothing sent: `traceroute::socket_trace_answer` says why.
-        let t = trace_at("core.example".into(), async { None }, 200).await.expect("no socket is opened before the address is known");
+        let t = trace_at("core.example".into(), async { None }, 200)
+            .await
+            .expect("no socket is opened before the address is known");
         assert!(t.hops.is_empty() && t.complete, "{t:?}");
     }
 
@@ -705,7 +1112,13 @@ mod tests {
         if let Ok(r) = trace(&target, 10_000).await {
             assert!(r.complete, "{r:?}");
             assert_eq!(r.hops.len(), 1, "{r:?}");
-            assert!(r.hops[0].probes.iter().any(|p| p.host.as_deref() == Some("127.0.0.1") && p.rtt_ms.is_some()), "{r:?}");
+            assert!(
+                r.hops[0]
+                    .probes
+                    .iter()
+                    .any(|p| p.host.as_deref() == Some("127.0.0.1") && p.rtt_ms.is_some()),
+                "{r:?}"
+            );
         }
     }
 

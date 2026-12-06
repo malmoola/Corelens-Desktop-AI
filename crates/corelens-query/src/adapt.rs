@@ -47,7 +47,10 @@ pub const TABLE_MAP: &[(&str, &[&str], &str)] = &[
 /// what each holds.
 pub const NOT_KEPT: &[(&str, &str)] = &[
     ("counters", "per-port error counters or MTU"),
-    ("acl_entries", "access-list lines as the device expanded them"),
+    (
+        "acl_entries",
+        "access-list lines as the device expanded them",
+    ),
     ("nat_rules", "NAT rules with the zone each applies in"),
     ("fw_sessions", "firewall sessions"),
     ("vpn_peers", "site-to-site tunnel groups"),
@@ -117,9 +120,15 @@ impl Adapted {
                 for (i, from) in rows.iter().enumerate() {
                     for s in from {
                         let asked_ms = s.at.unwrap_or(0);
-                        match filled.iter_mut().find(|f| f.command == s.command && f.asked_ms == asked_ms && f.rows.end == i) {
+                        match filled.iter_mut().find(|f| {
+                            f.command == s.command && f.asked_ms == asked_ms && f.rows.end == i
+                        }) {
                             Some(f) => f.rows.end = i + 1,
-                            None => filled.push(corelens_diagnose::model::Source { command: s.command.clone(), asked_ms, rows: i..i + 1 }),
+                            None => filled.push(corelens_diagnose::model::Source {
+                                command: s.command.clone(),
+                                asked_ms,
+                                rows: i..i + 1,
+                            }),
                         }
                     }
                 }
@@ -132,13 +141,20 @@ impl Adapted {
 
     /// The devices with at least one row of the analyses' `table`.
     pub fn holding(&self, table: &str) -> BTreeSet<&str> {
-        self.now.iter().filter(|(_, t)| t.get(table).is_some_and(|r| !r.is_empty())).map(|(d, _)| d.as_str()).collect()
+        self.now
+            .iter()
+            .filter(|(_, t)| t.get(table).is_some_and(|r| !r.is_empty()))
+            .map(|(d, _)| d.as_str())
+            .collect()
     }
 
     /// The device of this run that `name` means, case and domain aside.
     pub fn device(&self, name: &str) -> Option<&str> {
         let key = name_key(name);
-        self.now.keys().find(|d| name_key(d) == key).map(String::as_str)
+        self.now
+            .keys()
+            .find(|d| name_key(d) == key)
+            .map(String::as_str)
     }
 }
 
@@ -151,7 +167,11 @@ pub fn device_name(d: &DeviceIn) -> String {
     }
     let p = d.prompt.trim().trim_end_matches(['#', '>', '$', ' ']);
     let p = p.rsplit('@').next().unwrap_or(p);
-    let p = p.split([':', '(', ' ']).next().unwrap_or("").trim_matches(['[', ']', '<', '>']);
+    let p = p
+        .split([':', '(', ' '])
+        .next()
+        .unwrap_or("")
+        .trim_matches(['[', ']', '<', '>']);
     if p.is_empty() {
         d.host.clone()
     } else {
@@ -167,19 +187,41 @@ fn field(r: &Row, key: &str) -> String {
     }
     match r.extra.get(key) {
         Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string()))).collect::<Vec<_>>().join(","),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .collect::<Vec<_>>()
+            .join(","),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
 }
 
 fn source(table: &str, r: &Row) -> Source {
-    let command = r.columns.get("_cmd").filter(|c| !c.trim().is_empty()).cloned().unwrap_or_else(|| r.command.clone());
-    Source { table: table.to_string(), command, seq: r.extra.get("_seq").and_then(Value::as_i64), at: r.at, hash: crate::cite::hash_of(r) }
+    let command = r
+        .columns
+        .get("_cmd")
+        .filter(|c| !c.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| r.command.clone());
+    Source {
+        table: table.to_string(),
+        command,
+        seq: r.extra.get("_seq").and_then(Value::as_i64),
+        at: r.at,
+        hash: crate::cite::hash_of(r),
+    }
 }
 
 fn row(pairs: &[(&str, String)]) -> BTreeMap<String, String> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect()
 }
 
 /// A port's state in the analyses' words (`up`, `down`, `admin-down`,
@@ -192,12 +234,16 @@ fn port_state(admin: &str, oper: &str) -> Option<&'static str> {
     if a == "err-disabled" || o == "err-disabled" {
         return Some("err-disabled");
     }
-    if a.contains("administratively") || matches!(a.as_str(), "admin down" | "admin-down" | "disabled") {
+    if a.contains("administratively")
+        || matches!(a.as_str(), "admin down" | "admin-down" | "disabled")
+    {
         return Some("admin-down");
     }
     match a.as_str() {
         "connected" | "monitoring" => return Some("up"),
-        "notconnect" | "not connected" | "sfpabsent" | "inactive" | "suspended" => return Some("down"),
+        "notconnect" | "not connected" | "sfpabsent" | "inactive" | "suspended" => {
+            return Some("down")
+        }
         _ => {}
     }
     let link = match o.as_str() {
@@ -245,11 +291,31 @@ fn interfaces(d: &DeviceIn) -> Built {
     for key in order {
         let mut rows = ports.remove(&key).unwrap_or_default();
         rows.sort_by_key(|r| rank(r));
-        let first = |col: &str| rows.iter().find_map(|r| r.get(col)).unwrap_or("").to_string();
-        let status = rows.iter().find_map(|r| port_state(r.get("admin").unwrap_or(""), r.get("oper").unwrap_or(""))).unwrap_or("").to_string();
-        let port = rows.first().and_then(|r| r.get("name")).unwrap_or("").to_string();
+        let first = |col: &str| {
+            rows.iter()
+                .find_map(|r| r.get(col))
+                .unwrap_or("")
+                .to_string()
+        };
+        let status = rows
+            .iter()
+            .find_map(|r| port_state(r.get("admin").unwrap_or(""), r.get("oper").unwrap_or("")))
+            .unwrap_or("")
+            .to_string();
+        let port = rows
+            .first()
+            .and_then(|r| r.get("name"))
+            .unwrap_or("")
+            .to_string();
         out.push((
-            row(&[("port", port), ("status", status), ("vlan", first("vlan")), ("duplex", first("duplex")), ("speed", first("speed")), ("description", first("descr"))]),
+            row(&[
+                ("port", port),
+                ("status", status),
+                ("vlan", first("vlan")),
+                ("duplex", first("duplex")),
+                ("speed", first("speed")),
+                ("description", first("descr")),
+            ]),
             rows.iter().map(|r| source("interface", r)).collect(),
         ));
     }
@@ -260,7 +326,15 @@ fn interfaces(d: &DeviceIn) -> Built {
 /// which VLANs the port trunks, its native VLAN, or its administrative
 /// switchport mode.
 fn is_switchport(r: &Row) -> bool {
-    ["trunking_vlans", "native_vlan", "admin_mode", "allowed_vlans", "trunk_vlans"].iter().any(|k| r.extra.contains_key(*k))
+    [
+        "trunking_vlans",
+        "native_vlan",
+        "admin_mode",
+        "allowed_vlans",
+        "trunk_vlans",
+    ]
+    .iter()
+    .any(|k| r.extra.contains_key(*k))
 }
 
 fn switchport(d: &DeviceIn) -> Built {
@@ -268,17 +342,29 @@ fn switchport(d: &DeviceIn) -> Built {
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
     for r in d.rows("interface").iter().filter(|r| is_switchport(r)) {
         let Some(name) = r.get("name") else { continue };
-        let allowed = ["trunking_vlans", "allowed_vlans", "trunk_vlans"].iter().map(|k| field(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
+        let allowed = ["trunking_vlans", "allowed_vlans", "trunk_vlans"]
+            .iter()
+            .map(|k| field(r, k))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default();
         at.insert(canon_port(name), out.len());
         out.push((
-            row(&[("port", name.to_string()), ("mode", field(r, "mode")), ("access_vlan", field(r, "vlan")), ("native", field(r, "native_vlan")), ("allowed", allowed)]),
+            row(&[
+                ("port", name.to_string()),
+                ("mode", field(r, "mode")),
+                ("access_vlan", field(r, "vlan")),
+                ("native", field(r, "native_vlan")),
+                ("allowed", allowed),
+            ]),
             vec![source("interface", r)],
         ));
     }
     // Each trunk as the switch lists its trunks: it fills what the port's
     // settings left unsaid, and is the row where there were none.
     for r in d.rows("trunk") {
-        let Some(name) = r.get("interface") else { continue };
+        let Some(name) = r.get("interface") else {
+            continue;
+        };
         let (native, allowed) = (field(r, "native_vlan"), field(r, "allowed_vlans"));
         match at.get(&canon_port(name)) {
             Some(&i) => {
@@ -290,7 +376,10 @@ fn switchport(d: &DeviceIn) -> Built {
                         used = true;
                     }
                 }
-                if !t.get("mode").is_some_and(|m| m.to_ascii_lowercase().contains("trunk")) {
+                if !t
+                    .get("mode")
+                    .is_some_and(|m| m.to_ascii_lowercase().contains("trunk"))
+                {
                     t.insert("mode".into(), "trunk".into());
                     used = true;
                 }
@@ -300,7 +389,16 @@ fn switchport(d: &DeviceIn) -> Built {
             }
             None => {
                 at.insert(canon_port(name), out.len());
-                out.push((row(&[("port", name.to_string()), ("mode", "trunk".into()), ("access_vlan", String::new()), ("native", native), ("allowed", allowed)]), vec![source("trunk", r)]));
+                out.push((
+                    row(&[
+                        ("port", name.to_string()),
+                        ("mode", "trunk".into()),
+                        ("access_vlan", String::new()),
+                        ("native", native),
+                        ("allowed", allowed),
+                    ]),
+                    vec![source("trunk", r)],
+                ));
             }
         }
     }
@@ -310,45 +408,184 @@ fn switchport(d: &DeviceIn) -> Built {
 /// Rows of one run table, one adapted row each, read by `fields` (the
 /// analyses' field ← the run's column or kept key), where `keep` says so.
 fn each(d: &DeviceIn, table: &str, keep: impl Fn(&Row) -> bool, fields: &[(&str, &str)]) -> Built {
-    d.rows(table).iter().filter(|r| keep(r)).map(|r| (fields.iter().map(|(to, from)| (to.to_string(), field(r, from))).collect(), vec![source(table, r)])).collect()
+    d.rows(table)
+        .iter()
+        .filter(|r| keep(r))
+        .map(|r| {
+            (
+                fields
+                    .iter()
+                    .map(|(to, from)| (to.to_string(), field(r, from)))
+                    .collect(),
+                vec![source(table, r)],
+            )
+        })
+        .collect()
 }
 
 fn is_ipv4(ip: &str) -> bool {
-    ip.split('/').next().is_some_and(|a| a.trim().parse::<std::net::Ipv4Addr>().is_ok())
+    ip.split('/')
+        .next()
+        .is_some_and(|a| a.trim().parse::<std::net::Ipv4Addr>().is_ok())
 }
 
 /// The default routing table: a row that names no VRF, or the default one.
 fn default_vrf(r: &Row) -> bool {
-    r.get("vrf").is_none_or(|v| matches!(v.to_ascii_lowercase().as_str(), "default" | "global" | "main"))
+    r.get("vrf").is_none_or(|v| {
+        matches!(
+            v.to_ascii_lowercase().as_str(),
+            "default" | "global" | "main"
+        )
+    })
 }
 
 /// One device's tables in the analyses' names.
 fn tables_of(d: &DeviceIn) -> BTreeMap<&'static str, Built> {
     let ifs = interfaces(d);
-    let state_of: BTreeMap<String, String> = ifs.iter().map(|(r, _)| (canon_port(&r["port"]), r["status"].clone())).collect();
+    let state_of: BTreeMap<String, String> = ifs
+        .iter()
+        .map(|(r, _)| (canon_port(&r["port"]), r["status"].clone()))
+        .collect();
     let mut t: BTreeMap<&'static str, Built> = BTreeMap::new();
     t.insert("switchport", switchport(d));
-    t.insert("vlans", each(d, "vlan", |r| r.get("vlan_id").is_some(), &[("vlan", "vlan_id"), ("name", "name"), ("status", "state"), ("ports", "ports")]));
+    t.insert(
+        "vlans",
+        each(
+            d,
+            "vlan",
+            |r| r.get("vlan_id").is_some(),
+            &[
+                ("vlan", "vlan_id"),
+                ("name", "name"),
+                ("status", "state"),
+                ("ports", "ports"),
+            ],
+        ),
+    );
     t.insert(
         "neighbors",
-        each(d, "neighbor", |r| r.get("rem_sysname").is_some(), &[("local_port", "local_if"), ("remote", "rem_sysname"), ("remote_port", "rem_port_id"), ("address", "rem_mgmt_ip"), ("platform", "rem_platform")]),
+        each(
+            d,
+            "neighbor",
+            |r| r.get("rem_sysname").is_some(),
+            &[
+                ("local_port", "local_if"),
+                ("remote", "rem_sysname"),
+                ("remote_port", "rem_port_id"),
+                ("address", "rem_mgmt_ip"),
+                ("platform", "rem_platform"),
+            ],
+        ),
     );
     // The root as each switch sees it, one row per instance: a row of the
     // spanning tree that names no port.
-    t.insert("stp_root", each(d, "stp", |r| r.get("interface").is_none() && r.get("root_bridge").is_some(), &[("vlan", "instance"), ("root_id", "root_bridge"), ("priority", "bridge_prio"), ("root_port", "root_port"), ("cost", "root_cost")]));
-    t.insert("fhrp", each(d, "fhrp", |_| true, &[("interface", "interface"), ("group", "group"), ("state", "state"), ("vip", "vip"), ("active", "active"), ("standby", "standby")]));
+    t.insert(
+        "stp_root",
+        each(
+            d,
+            "stp",
+            |r| r.get("interface").is_none() && r.get("root_bridge").is_some(),
+            &[
+                ("vlan", "instance"),
+                ("root_id", "root_bridge"),
+                ("priority", "bridge_prio"),
+                ("root_port", "root_port"),
+                ("cost", "root_cost"),
+            ],
+        ),
+    );
+    t.insert(
+        "fhrp",
+        each(
+            d,
+            "fhrp",
+            |_| true,
+            &[
+                ("interface", "interface"),
+                ("group", "group"),
+                ("state", "state"),
+                ("vip", "vip"),
+                ("active", "active"),
+                ("standby", "standby"),
+            ],
+        ),
+    );
     // ARP in the default table, as Diagnose reads it: the same address in
     // two VRFs is two hosts, not one answering from two MACs.
-    t.insert("arp", each(d, "arp", default_vrf, &[("ip", "ip"), ("mac", "mac"), ("interface", "interface")]));
-    let mut ips = each(d, "ip_address", |r| r.get("ip").is_some_and(|ip| is_ipv4(ip) || ip.eq_ignore_ascii_case("unassigned")), &[("interface", "interface"), ("ip", "ip"), ("prefix_length", "prefixlen")]);
+    t.insert(
+        "arp",
+        each(
+            d,
+            "arp",
+            default_vrf,
+            &[("ip", "ip"), ("mac", "mac"), ("interface", "interface")],
+        ),
+    );
+    let mut ips = each(
+        d,
+        "ip_address",
+        |r| {
+            r.get("ip")
+                .is_some_and(|ip| is_ipv4(ip) || ip.eq_ignore_ascii_case("unassigned"))
+        },
+        &[
+            ("interface", "interface"),
+            ("ip", "ip"),
+            ("prefix_length", "prefixlen"),
+        ],
+    );
     for (r, _) in &mut ips {
-        let status = state_of.get(&canon_port(&r["interface"])).cloned().unwrap_or_default();
+        let status = state_of
+            .get(&canon_port(&r["interface"]))
+            .cloned()
+            .unwrap_or_default();
         r.insert("status".into(), status);
     }
     t.insert("ip_interfaces", ips);
-    t.insert("ospf", each(d, "routing_neighbor", |r| r.get("proto").is_some_and(|p| p.eq_ignore_ascii_case("ospf")), &[("neighbor", "neighbor_id"), ("state", "state"), ("interface", "local_if"), ("address", "neighbor_ip")]));
-    t.insert("vrf_rt", each(d, "vrf", |r| r.get("name").is_some(), &[("vrf", "name"), ("import", "rt_import"), ("export", "rt_export")]));
-    t.insert("aps", each(d, "ap", |r| r.get("ap_name").is_some(), &[("name", "ap_name"), ("state", "state"), ("ip", "ap_ip"), ("model", "model")]));
+    t.insert(
+        "ospf",
+        each(
+            d,
+            "routing_neighbor",
+            |r| {
+                r.get("proto")
+                    .is_some_and(|p| p.eq_ignore_ascii_case("ospf"))
+            },
+            &[
+                ("neighbor", "neighbor_id"),
+                ("state", "state"),
+                ("interface", "local_if"),
+                ("address", "neighbor_ip"),
+            ],
+        ),
+    );
+    t.insert(
+        "vrf_rt",
+        each(
+            d,
+            "vrf",
+            |r| r.get("name").is_some(),
+            &[
+                ("vrf", "name"),
+                ("import", "rt_import"),
+                ("export", "rt_export"),
+            ],
+        ),
+    );
+    t.insert(
+        "aps",
+        each(
+            d,
+            "ap",
+            |r| r.get("ap_name").is_some(),
+            &[
+                ("name", "ap_name"),
+                ("state", "state"),
+                ("ip", "ap_ip"),
+                ("model", "model"),
+            ],
+        ),
+    );
     t.insert("interfaces", ifs);
     t
 }
@@ -364,7 +601,9 @@ fn bare(name: &str) -> String {
 pub(crate) fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for r in d.rows("lag") {
-        let Some(name) = r.get("name").map(bare).filter(|n| !n.is_empty()) else { continue };
+        let Some(name) = r.get("name").map(bare).filter(|n| !n.is_empty()) else {
+            continue;
+        };
         for m in r.list("members") {
             let m = bare(&m);
             if !m.is_empty() {
@@ -377,7 +616,9 @@ pub(crate) fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
         let parent = r.get("lag_parent").map(bare).or_else(|| {
             let mode = r.get("mode")?;
             let at = mode.find("member of bundle ")?;
-            Some(bare(mode[at + "member of bundle ".len()..].trim_end_matches(')')))
+            Some(bare(
+                mode[at + "member of bundle ".len()..].trim_end_matches(')'),
+            ))
         });
         if let Some(p) = parent.filter(|p| !p.is_empty() && canon_port(p) != canon_port(port)) {
             out.entry(canon_port(port)).or_insert(p);
@@ -404,15 +645,28 @@ pub fn adapt(devices: &[DeviceIn], links: &[TopoLink]) -> Adapted {
             tables.insert(table.to_string(), rows);
             sources.insert(table.to_string(), srcs);
         }
-        out.roles.insert(name.clone(), d.role.clone().unwrap_or_default());
+        out.roles
+            .insert(name.clone(), d.role.clone().unwrap_or_default());
         members.insert(name.clone(), bundles(d));
         out.now.insert(name.clone(), tables);
         out.sources.insert(name, sources);
     }
     // A link names its devices as the run's links do; held to the names
     // used here, case and domain aside.
-    let named = |n: &str| out.device(n).map(str::to_string).unwrap_or_else(|| n.to_string());
-    let mut given: Vec<TopoLink> = links.iter().map(|l| TopoLink { a: named(&l.a), a_port: l.a_port.clone(), b: named(&l.b), b_port: l.b_port.clone() }).collect();
+    let named = |n: &str| {
+        out.device(n)
+            .map(str::to_string)
+            .unwrap_or_else(|| n.to_string())
+    };
+    let mut given: Vec<TopoLink> = links
+        .iter()
+        .map(|l| TopoLink {
+            a: named(&l.a),
+            a_port: l.a_port.clone(),
+            b: named(&l.b),
+            b_port: l.b_port.clone(),
+        })
+        .collect();
     // The cables the devices' own neighbour tables show, so a bundle is
     // found where the run's links leave a member out.
     let mut cables: Vec<TopoLink> = given.clone();
@@ -421,15 +675,30 @@ pub fn adapt(devices: &[DeviceIn], links: &[TopoLink]) -> Adapted {
             let remote = n.get("remote").map(String::as_str).unwrap_or("");
             let base = remote.split(['.', '(']).next().unwrap_or("");
             if let Some(peer) = out.device(remote).or_else(|| out.device(base)) {
-                cables.push(TopoLink { a: dev.clone(), a_port: n.get("local_port").cloned().unwrap_or_default(), b: peer.to_string(), b_port: n.get("remote_port").cloned().unwrap_or_default() });
+                cables.push(TopoLink {
+                    a: dev.clone(),
+                    a_port: n.get("local_port").cloned().unwrap_or_default(),
+                    b: peer.to_string(),
+                    b_port: n.get("remote_port").cloned().unwrap_or_default(),
+                });
             }
         }
     }
     let mut seen: BTreeSet<[(String, String); 2]> = given.iter().map(link_key).collect();
     for c in &cables {
-        let bundle = |dev: &str, port: &str| members.get(dev).and_then(|m| m.get(&canon_port(port))).cloned();
+        let bundle = |dev: &str, port: &str| {
+            members
+                .get(dev)
+                .and_then(|m| m.get(&canon_port(port)))
+                .cloned()
+        };
         if let (Some(a), Some(b)) = (bundle(&c.a, &c.a_port), bundle(&c.b, &c.b_port)) {
-            let l = TopoLink { a: c.a.clone(), a_port: a, b: c.b.clone(), b_port: b };
+            let l = TopoLink {
+                a: c.a.clone(),
+                a_port: a,
+                b: c.b.clone(),
+                b_port: b,
+            };
             if seen.insert(link_key(&l)) {
                 given.push(l);
             }
@@ -440,7 +709,10 @@ pub fn adapt(devices: &[DeviceIn], links: &[TopoLink]) -> Adapted {
 }
 
 fn link_key(l: &TopoLink) -> [(String, String); 2] {
-    let mut k = [(l.a.to_lowercase(), canon_port(&l.a_port)), (l.b.to_lowercase(), canon_port(&l.b_port))];
+    let mut k = [
+        (l.a.to_lowercase(), canon_port(&l.a_port)),
+        (l.b.to_lowercase(), canon_port(&l.b_port)),
+    ];
     k.sort();
     k
 }
@@ -494,17 +766,28 @@ impl Analysed {
 
 /// The word a message uses for an analyses table.
 fn word(table: &str) -> String {
-    TABLE_MAP.iter().find(|(t, _, _)| *t == table).map(|(_, _, w)| w.to_string()).unwrap_or_else(|| table.to_string())
+    TABLE_MAP
+        .iter()
+        .find(|(t, _, _)| *t == table)
+        .map(|(_, _, w)| w.to_string())
+        .unwrap_or_else(|| table.to_string())
 }
 
 /// Why `spec` cannot be run over this run, if it cannot; otherwise the
 /// devices it judges without one of its tables.
-fn availability(spec: &AnalysisSpec, now: &Adapted, before: Option<&Adapted>) -> Result<BTreeMap<String, Vec<String>>, String> {
+fn availability(
+    spec: &AnalysisSpec,
+    now: &Adapted,
+    before: Option<&Adapted>,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
     if DIAGRAM.contains(&spec.id.as_str()) {
         return Err("not available over this run: it compares the project's diagram with what the devices say, and a collection run's links are what the devices said".into());
     }
     if NEEDS_PREVIOUS.contains(&spec.id.as_str()) && before.is_none() {
-        return Err("not available over this run: it compares with the run before, and none was given".into());
+        return Err(
+            "not available over this run: it compares with the run before, and none was given"
+                .into(),
+        );
     }
     let mut missing: Vec<String> = Vec::new();
     let mut kept_nowhere: Vec<String> = Vec::new();
@@ -522,7 +805,10 @@ fn availability(spec: &AnalysisSpec, now: &Adapted, before: Option<&Adapted>) ->
         why.push(format!("{} not collected", missing.join(" and ")));
     }
     if !kept_nowhere.is_empty() {
-        why.push(format!("a collection keeps no {}", kept_nowhere.join(" and no ")));
+        why.push(format!(
+            "a collection keeps no {}",
+            kept_nowhere.join(" and no ")
+        ));
     }
     if !why.is_empty() {
         return Err(format!("not available over this run: {}", why.join("; ")));
@@ -543,8 +829,17 @@ fn availability(spec: &AnalysisSpec, now: &Adapted, before: Option<&Adapted>) ->
 /// passed, had nothing to compare, or is not available over this run.
 pub fn analyse(specs: &Analyses, now: &Adapted, before: Option<&Adapted>) -> Analysed {
     let sources = now.cited_sources();
-    let earlier = before.filter(|b| !b.run.is_empty()).map(|b| (b.run.as_str(), b.cited_sources()));
-    let input = Input { now: &now.now, before: before.map(|b| &b.now), links: &now.links, roles: &now.roles, sources: &sources, before_sources: earlier.as_ref().map(|(id, s)| (*id, s)) };
+    let earlier = before
+        .filter(|b| !b.run.is_empty())
+        .map(|b| (b.run.as_str(), b.cited_sources()));
+    let input = Input {
+        now: &now.now,
+        before: before.map(|b| &b.now),
+        links: &now.links,
+        roles: &now.roles,
+        sources: &sources,
+        before_sources: earlier.as_ref().map(|(id, s)| (*id, s)),
+    };
     let (findings, ran) = corelens_diagnose::analyses::run(specs, &input);
     let mut out = Analysed::default();
     for spec in specs.analyses.iter().filter(|a| !a.needs.is_empty()) {
@@ -553,9 +848,13 @@ pub fn analyse(specs: &Analyses, now: &Adapted, before: Option<&Adapted>) -> Ana
             Ok(without) => {
                 let found: Vec<&Finding> = findings.iter().filter(|f| f.check == spec.id).collect();
                 let state = if !found.is_empty() {
-                    State::Found { findings: found.len() }
+                    State::Found {
+                        findings: found.len(),
+                    }
                 } else if ran.contains(&spec.id) {
-                    State::Passed { says: spec.passed.clone() }
+                    State::Passed {
+                        says: spec.passed.clone(),
+                    }
                 } else {
                     State::NothingToCompare
                 };
@@ -563,7 +862,12 @@ pub fn analyse(specs: &Analyses, now: &Adapted, before: Option<&Adapted>) -> Ana
                 (state, without)
             }
         };
-        out.outcomes.push(Outcome { id: spec.id.clone(), title: spec.title.clone(), state, without });
+        out.outcomes.push(Outcome {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            state,
+            without,
+        });
     }
     out
 }
@@ -578,7 +882,10 @@ mod tests {
         assert_eq!(port_state("notconnect", ""), Some("down"));
         assert_eq!(port_state("disabled", ""), Some("admin-down"));
         assert_eq!(port_state("", "err-disabled"), Some("err-disabled"));
-        assert_eq!(port_state("administratively down", "down"), Some("admin-down"));
+        assert_eq!(
+            port_state("administratively down", "down"),
+            Some("admin-down")
+        );
         assert_eq!(port_state("up", "down"), Some("down"));
         assert_eq!(port_state("up", "up"), Some("up"));
         assert_eq!(port_state("down", "down"), Some("down"));
@@ -600,11 +907,18 @@ mod tests {
             for t in &a.needs {
                 let mapped = TABLE_MAP.iter().any(|(n, _, _)| n == t);
                 let not_kept = NOT_KEPT.iter().any(|(n, _)| n == t);
-                assert!(mapped != not_kept, "{}: {t} must be in exactly one of TABLE_MAP and NOT_KEPT", a.id);
+                assert!(
+                    mapped != not_kept,
+                    "{}: {t} must be in exactly one of TABLE_MAP and NOT_KEPT",
+                    a.id
+                );
             }
         }
         for id in NEEDS_PREVIOUS.iter().chain(DIAGRAM) {
-            assert!(lib.analyses.get(id).is_some_and(|a| !a.needs.is_empty()), "{id} is no analysis across devices");
+            assert!(
+                lib.analyses.get(id).is_some_and(|a| !a.needs.is_empty()),
+                "{id} is no analysis across devices"
+            );
         }
     }
 }

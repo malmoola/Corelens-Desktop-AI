@@ -54,16 +54,24 @@ pub fn parse_seeds(text: &str) -> (Vec<Seed>, Vec<SkippedSeed>) {
                 Ok(c) if c.host_count() <= MAX_RANGE_HOSTS => seeds.push(Seed::Range(c)),
                 Ok(_) => skipped.push(SkippedSeed {
                     seed: item.into(),
-                    reason: format!("larger than a /20 ({MAX_RANGE_HOSTS} addresses); sweep it first"),
+                    reason: format!(
+                        "larger than a /20 ({MAX_RANGE_HOSTS} addresses); sweep it first"
+                    ),
                 }),
-                Err(e) => skipped.push(SkippedSeed { seed: item.into(), reason: e.to_string() }),
+                Err(e) => skipped.push(SkippedSeed {
+                    seed: item.into(),
+                    reason: e.to_string(),
+                }),
             }
         } else if item.parse::<IpAddr>().is_ok() {
             seeds.push(Seed::Address(item.into()));
         } else if is_hostname(item) {
             seeds.push(Seed::Hostname(item.into()));
         } else {
-            skipped.push(SkippedSeed { seed: item.into(), reason: "not an address, a range or a hostname".into() });
+            skipped.push(SkippedSeed {
+                seed: item.into(),
+                reason: "not an address, a range or a hostname".into(),
+            });
         }
     }
     (seeds, skipped)
@@ -104,7 +112,10 @@ pub async fn resolve_seeds(
                 if allowed(a) {
                     push(a.clone(), &mut out);
                 } else {
-                    skipped.push(SkippedSeed { seed: a.clone(), reason: "outside the subnets this crawl may enter".into() });
+                    skipped.push(SkippedSeed {
+                        seed: a.clone(),
+                        reason: "outside the subnets this crawl may enter".into(),
+                    });
                 }
             }
             Seed::Hostname(name) => match tokio::net::lookup_host((name.as_str(), port)).await {
@@ -112,14 +123,24 @@ pub async fn resolve_seeds(
                     Some(a) if allowed(&a.ip().to_string()) => push(a.ip().to_string(), &mut out),
                     Some(a) => skipped.push(SkippedSeed {
                         seed: name.clone(),
-                        reason: format!("resolves to {}, outside the subnets this crawl may enter", a.ip()),
+                        reason: format!(
+                            "resolves to {}, outside the subnets this crawl may enter",
+                            a.ip()
+                        ),
                     }),
-                    None => skipped.push(SkippedSeed { seed: name.clone(), reason: "has no IPv4 address".into() }),
+                    None => skipped.push(SkippedSeed {
+                        seed: name.clone(),
+                        reason: "has no IPv4 address".into(),
+                    }),
                 },
-                Err(_) => skipped.push(SkippedSeed { seed: name.clone(), reason: "does not resolve".into() }),
+                Err(_) => skipped.push(SkippedSeed {
+                    seed: name.clone(),
+                    reason: "does not resolve".into(),
+                }),
             },
             Seed::Range(cidr) => {
-                let candidates: Vec<Ipv4Addr> = cidr.hosts().filter(|ip| allowed(&ip.to_string())).collect();
+                let candidates: Vec<Ipv4Addr> =
+                    cidr.hosts().filter(|ip| allowed(&ip.to_string())).collect();
                 let answering = listening(&candidates, port).await;
                 if answering.is_empty() {
                     skipped.push(SkippedSeed {
@@ -155,7 +176,13 @@ async fn listening(addresses: &[Ipv4Addr], port: u16) -> Vec<Ipv4Addr> {
         while let Some(Ok((i, yes))) = set.join_next().await {
             open[i] = yes;
         }
-        found.extend(chunk.iter().zip(open).filter(|(_, o)| *o).map(|(ip, _)| *ip));
+        found.extend(
+            chunk
+                .iter()
+                .zip(open)
+                .filter(|(_, o)| *o)
+                .map(|(ip, _)| *ip),
+        );
     }
     found
 }
@@ -166,7 +193,9 @@ mod tests {
 
     #[test]
     fn reads_addresses_ranges_and_names_from_any_separator() {
-        let (seeds, skipped) = parse_seeds("192.0.2.1, core-sw1.example.test;198.51.100.0/30\n  bad_name!  10.0.0.0/8");
+        let (seeds, skipped) = parse_seeds(
+            "192.0.2.1, core-sw1.example.test;198.51.100.0/30\n  bad_name!  10.0.0.0/8",
+        );
         assert_eq!(seeds.len(), 3);
         assert_eq!(seeds[0], Seed::Address("192.0.2.1".into()));
         assert_eq!(seeds[1], Seed::Hostname("core-sw1.example.test".into()));
@@ -184,11 +213,17 @@ mod tests {
         let mut tries = 0;
         let (listener, port, _held) = loop {
             tries += 1;
-            assert!(tries <= 1_000, "no port was free on both 127.0.0.1 and 127.0.0.2");
+            assert!(
+                tries <= 1_000,
+                "no port was free on both 127.0.0.1 and 127.0.0.2"
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let held = tokio::net::TcpSocket::new_v4().unwrap();
-            if held.bind(std::net::SocketAddr::from(([127, 0, 0, 2], port))).is_ok() {
+            if held
+                .bind(std::net::SocketAddr::from(([127, 0, 0, 2], port)))
+                .is_ok()
+            {
                 break (listener, port, held);
             }
         };
@@ -207,7 +242,13 @@ mod tests {
         let (addrs, skipped) = resolve_seeds(&seeds, 22, |a| a.starts_with("127.")).await;
         assert_eq!(addrs, vec!["127.0.0.1"]);
         let reasons: Vec<&str> = skipped.iter().map(|s| s.reason.as_str()).collect();
-        assert!(reasons.iter().any(|r| r.contains("outside the subnets")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("does not resolve")), "{reasons:?}");
+        assert!(
+            reasons.iter().any(|r| r.contains("outside the subnets")),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|r| r.contains("does not resolve")),
+            "{reasons:?}"
+        );
     }
 }

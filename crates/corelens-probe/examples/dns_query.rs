@@ -9,6 +9,9 @@ async fn main() {
     let server = std::env::var("CV_SERVER").expect("set CV_SERVER");
     let name = std::env::var("CV_NAME").expect("set CV_NAME");
     let record = std::env::var("CV_RECORD").unwrap_or_else(|_| "A".into());
-    let r = corelens_probe::dnsquery::probe_dns_query("example", &name, &server, &record, None, 2_000, 0).await;
+    let r = corelens_probe::dnsquery::probe_dns_query(
+        "example", &name, &server, &record, None, 2_000, 0,
+    )
+    .await;
     println!("{:?}: {}", r.outcome, r.summary);
 }

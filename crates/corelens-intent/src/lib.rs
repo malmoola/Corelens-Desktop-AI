@@ -28,8 +28,11 @@ pub mod expand;
 pub mod model;
 pub mod path;
 
+pub use corelens_path::walk::DownLink;
 pub use eval::{evaluate, evaluate_with, Over};
 pub use expand::{Endpoint, Representative, Stands, HOSTS_PER_PREFIX};
-pub use model::{Assertion, AtKind, Check, Cite, Compare, Condition, Count, Coverage, Document, Evaluated, Failure, Gap, Match, Run, RunSource, Verdict, KINDS, VERSION};
+pub use model::{
+    Assertion, AtKind, Check, Cite, Compare, Condition, Count, Coverage, Document, Evaluated,
+    Failure, Gap, Match, Run, RunSource, Verdict, KINDS, VERSION,
+};
 pub use path::{Via, WhatIf};
-pub use corelens_path::walk::DownLink;

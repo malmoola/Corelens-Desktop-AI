@@ -93,7 +93,11 @@ impl Session {
             None => "",
         };
         match (&self.name, self.plain) {
-            (Some(n), _) => format!("SW1(config-s-{}{})#", n.chars().take(6).collect::<String>(), sub(&self.block)),
+            (Some(n), _) => format!(
+                "SW1(config-s-{}{})#",
+                n.chars().take(6).collect::<String>(),
+                sub(&self.block)
+            ),
             (None, true) => format!("SW1(config{})#", sub(&self.block)),
             (None, false) => "SW1#".into(),
         }
@@ -102,7 +106,9 @@ impl Session {
 
 /// A configuration as EOS prints it, three spaces a level.
 fn render(lines: &[String]) -> String {
-    let mut out = String::from("! Command: show running-config\r\n! device: SW1 (vEOS-lab, EOS-4.28.0F)\r\n!\r\n");
+    let mut out = String::from(
+        "! Command: show running-config\r\n! device: SW1 (vEOS-lab, EOS-4.28.0F)\r\n!\r\n",
+    );
     for l in lines {
         let depth = l.len() - l.trim_start().len();
         out.push_str(&format!("{}{}\r\n", "   ".repeat(depth), l.trim_start()));
@@ -115,7 +121,10 @@ fn render(lines: &[String]) -> String {
 /// what only the first holds and `+` for what only the second does, three
 /// lines of context, each hunk under an `@@` line.
 fn unified(first: &[String], second: &[String], from: &str, to: &str) -> String {
-    let (a, b) = (render(first).replace("\r\n", "\n"), render(second).replace("\r\n", "\n"));
+    let (a, b) = (
+        render(first).replace("\r\n", "\n"),
+        render(second).replace("\r\n", "\n"),
+    );
     let d = diff::line_diff(&a, &b);
     if d.is_empty() {
         return String::new();
@@ -133,7 +142,11 @@ fn unified(first: &[String], second: &[String], from: &str, to: &str) -> String 
 
 /// `commit timer hh:mm:ss` as a time.
 fn hhmmss(text: &str) -> Option<Duration> {
-    let parts: Vec<u64> = text.trim().split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let parts: Vec<u64> = text
+        .trim()
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
     match parts.as_slice() {
         [h, m, s] if *m < 60 && *s < 60 => Some(Duration::from_secs(h * 3600 + m * 60 + s)),
         _ => None,
@@ -142,10 +155,18 @@ fn hhmmss(text: &str) -> Option<Duration> {
 
 /// `show configuration sessions`.
 fn sessions(s: &Shared) -> String {
-    let mut out = String::from("Maximum number of completed sessions: 1\r\nMaximum number of pending sessions: 5\r\n");
-    let waiting = s.eos.sessions.iter().find(|k| k.state == "pendingCommitTimer");
+    let mut out = String::from(
+        "Maximum number of completed sessions: 1\r\nMaximum number of pending sessions: 5\r\n",
+    );
+    let waiting = s
+        .eos
+        .sessions
+        .iter()
+        .find(|k| k.state == "pendingCommitTimer");
     if s.eos.named_line {
-        out.push_str("Merge on commit is disabled\r\nAutosave to startup-config on commit is disabled\r\n");
+        out.push_str(
+            "Merge on commit is disabled\r\nAutosave to startup-config on commit is disabled\r\n",
+        );
         if let (Some(k), Some(left)) = (waiting, s.left()) {
             let secs = left.as_secs();
             out.push_str(&format!("Session with pending commit timer: {}\r\nTime left until commit timer expiry: {}m{}s\r\n", k.name, secs / 60, secs % 60));
@@ -153,7 +174,11 @@ fn sessions(s: &Shared) -> String {
     }
     out.push_str("\r\n  Name              State                    User       Terminal\r\n  -------------- ------------------------ ---------- --------\r\n");
     for k in &s.eos.sessions {
-        let state = if s.eos.named_line && k.state == "pendingCommitTimer" { "committed" } else { k.state.as_str() };
+        let state = if s.eos.named_line && k.state == "pendingCommitTimer" {
+            "committed"
+        } else {
+            k.state.as_str()
+        };
         out.push_str(&format!("  {:<17} {}\r\n", k.name, state));
     }
     out
@@ -161,7 +186,12 @@ fn sessions(s: &Shared) -> String {
 
 /// The confirm timer ran out: the session waiting on it is over.
 pub(super) fn expired(s: &mut Shared) {
-    for k in s.eos.sessions.iter_mut().filter(|k| k.state == "pendingCommitTimer") {
+    for k in s
+        .eos
+        .sessions
+        .iter_mut()
+        .filter(|k| k.state == "pendingCommitTimer")
+    {
         k.state = "completed".into();
     }
 }
@@ -169,19 +199,33 @@ pub(super) fn expired(s: &mut Shared) {
 /// Another administrator's session left waiting on its commit timer.
 pub(super) fn pending_elsewhere(s: &mut Shared, name: &str) {
     let running = s.running.clone();
-    s.eos.sessions.push(Kept { name: name.into(), state: "pendingCommitTimer".into(), candidate: running });
+    s.eos.sessions.push(Kept {
+        name: name.into(),
+        state: "pendingCommitTimer".into(),
+        candidate: running,
+    });
 }
 
 /// Another administrator confirms what waits on the timer.
 pub(super) fn confirmed_elsewhere(s: &mut Shared) {
-    for k in s.eos.sessions.iter_mut().filter(|k| k.state == "pendingCommitTimer") {
+    for k in s
+        .eos
+        .sessions
+        .iter_mut()
+        .filter(|k| k.state == "pendingCommitTimer")
+    {
         k.state = "completed".into();
     }
 }
 
 /// A configuration line typed into `lines`, inside `block`: the lines
 /// after it, and the block open after it.
-fn typed(s: &mut Shared, lines: &[String], block: Option<String>, c: &str) -> (Vec<String>, Option<String>) {
+fn typed(
+    s: &mut Shared,
+    lines: &[String],
+    block: Option<String>,
+    c: &str,
+) -> (Vec<String>, Option<String>) {
     let lower = c.to_ascii_lowercase();
     let ignored = s.ignore.iter().any(|r| c.contains(r.as_str()));
     let opens = diff::opens_block(c);
@@ -193,14 +237,27 @@ fn typed(s: &mut Shared, lines: &[String], block: Option<String>, c: &str) -> (V
     let mut out = lines.to_vec();
     if !ignored {
         out = tree_lines(&diff::apply(&diff::parse(&out.join("\n")), &line));
-        let more: Vec<Vec<String>> = s.knock_on.iter().filter(|(t, _)| lower.contains(t.as_str())).map(|(_, l)| l.clone()).collect();
+        let more: Vec<Vec<String>> = s
+            .knock_on
+            .iter()
+            .filter(|(t, _)| lower.contains(t.as_str()))
+            .map(|(_, l)| l.clone())
+            .collect();
         for extra in more {
             out = tree_lines(&diff::apply(&diff::parse(&out.join("\n")), &extra));
         }
     }
     let block = if opens {
         Some(diff::canonical(c))
-    } else if block.is_some() && diff::apply(&diff::Tree::default(), &[block.clone().unwrap_or_default(), c.to_string()]).lines.iter().any(|n| !n.text.eq_ignore_ascii_case(block.as_deref().unwrap_or(""))) {
+    } else if block.is_some()
+        && diff::apply(
+            &diff::Tree::default(),
+            &[block.clone().unwrap_or_default(), c.to_string()],
+        )
+        .lines
+        .iter()
+        .any(|n| !n.text.eq_ignore_ascii_case(block.as_deref().unwrap_or("")))
+    {
         None
     } else {
         block
@@ -247,12 +304,16 @@ pub(super) fn answer(here: &mut Session, s: &mut Shared, command: &str) -> Strin
         return f(&running).replace('\n', "\r\n");
     }
     match lower.as_str() {
-        "" | "terminal length 0" | "terminal width 512" | "terminal width 511" | "enable" => return String::new(),
+        "" | "terminal length 0" | "terminal width 512" | "terminal width 511" | "enable" => {
+            return String::new()
+        }
         "show version" => return VERSION.into(),
         "show running-config" => return render(&s.running),
         "show startup-config" => return render(&s.startup),
         "show configuration sessions" => return sessions(s),
-        "show interfaces description | json" => return state::eos_interfaces_description_json(&s.running),
+        "show interfaces description | json" => {
+            return state::eos_interfaces_description_json(&s.running)
+        }
         "show interfaces status | json" => return state::eos_interfaces_status_json(&s.running),
         "show ip interface brief | json" => return state::eos_ip_interface_brief_json(&s.running),
         "show lldp neighbors detail | json" => return "{\"lldpNeighbors\": {}}\r\n".into(),
@@ -272,7 +333,9 @@ pub(super) fn answer(here: &mut Session, s: &mut Shared, command: &str) -> Strin
             return INVALID.into();
         }
         if s.flash_full {
-            return format!("% Error copying system:/running-config to {file} (No space left on device)\r\n");
+            return format!(
+                "% Error copying system:/running-config to {file} (No space left on device)\r\n"
+            );
         }
         let running = s.running.clone();
         s.flash.insert(file, running);
@@ -287,7 +350,11 @@ pub(super) fn answer(here: &mut Session, s: &mut Shared, command: &str) -> Strin
     }
     if lower.starts_with("configure replace ") {
         let file = c["configure replace ".len()..].trim().to_string();
-        if s.eos.sessions.iter().any(|k| k.state == "pendingCommitTimer") {
+        if s.eos
+            .sessions
+            .iter()
+            .any(|k| k.state == "pendingCommitTimer")
+        {
             return "% Cannot replace the configuration while a commit timer is pending\r\n".into();
         }
         return match s.flash.get(&file).cloned() {
@@ -304,21 +371,33 @@ pub(super) fn answer(here: &mut Session, s: &mut Shared, command: &str) -> Strin
             [name] => {
                 let name = name.to_string();
                 match s.eos.get(&name).map(|k| k.state.clone()) {
-                    Some(state) if state == "pendingCommitTimer" => format!("% Cannot enter session {name} while it is pending its commit timer\r\n"),
-                    Some(state) if state != "pending" => format!("% Session {name} has already been {state}\r\n"),
+                    Some(state) if state == "pendingCommitTimer" => format!(
+                        "% Cannot enter session {name} while it is pending its commit timer\r\n"
+                    ),
+                    Some(state) if state != "pending" => {
+                        format!("% Session {name} has already been {state}\r\n")
+                    }
                     Some(_) => {
                         here.name = Some(name);
                         String::new()
                     }
                     None => {
                         let running = s.running.clone();
-                        s.eos.sessions.push(Kept { name: name.clone(), state: "pending".into(), candidate: running });
+                        s.eos.sessions.push(Kept {
+                            name: name.clone(),
+                            state: "pending".into(),
+                            candidate: running,
+                        });
                         here.name = Some(name);
                         String::new()
                     }
                 }
             }
-            [name, "commit"] => match s.eos.get(name).map(|k| (k.state.clone(), k.candidate.clone())) {
+            [name, "commit"] => match s
+                .eos
+                .get(name)
+                .map(|k| (k.state.clone(), k.candidate.clone()))
+            {
                 Some((state, _)) if state == "pendingCommitTimer" => {
                     s.stop_timer();
                     if let Some(k) = s.eos.get(name) {
@@ -382,11 +461,24 @@ fn in_session(here: &mut Session, s: &mut Shared, name: &str, c: &str, lower: &s
             return String::new();
         }
         "show session-config diffs" => {
-            let candidate = s.eos.get(name).map(|k| k.candidate.clone()).unwrap_or_default();
-            return unified(&s.running, &candidate, "system:/running-config", &format!("session:/{name}-session-config"));
+            let candidate = s
+                .eos
+                .get(name)
+                .map(|k| k.candidate.clone())
+                .unwrap_or_default();
+            return unified(
+                &s.running,
+                &candidate,
+                "system:/running-config",
+                &format!("session:/{name}-session-config"),
+            );
         }
         "commit" => {
-            let candidate = s.eos.get(name).map(|k| k.candidate.clone()).unwrap_or_default();
+            let candidate = s
+                .eos
+                .get(name)
+                .map(|k| k.candidate.clone())
+                .unwrap_or_default();
             s.running = candidate;
             if let Some(k) = s.eos.get(name) {
                 k.state = "completed".into();
@@ -397,11 +489,21 @@ fn in_session(here: &mut Session, s: &mut Shared, name: &str, c: &str, lower: &s
         _ => {}
     }
     if let Some(time) = lower.strip_prefix("commit timer ") {
-        let Some(given) = hhmmss(time) else { return INVALID.into() };
-        if s.eos.sessions.iter().any(|k| k.state == "pendingCommitTimer") {
+        let Some(given) = hhmmss(time) else {
+            return INVALID.into();
+        };
+        if s.eos
+            .sessions
+            .iter()
+            .any(|k| k.state == "pendingCommitTimer")
+        {
             return "% Cannot commit: another session is pending its commit timer\r\n".into();
         }
-        let candidate = s.eos.get(name).map(|k| k.candidate.clone()).unwrap_or_default();
+        let candidate = s
+            .eos
+            .get(name)
+            .map(|k| k.candidate.clone())
+            .unwrap_or_default();
         let before = s.running.clone();
         s.start_timer(before, given);
         s.running = candidate;
@@ -414,7 +516,11 @@ fn in_session(here: &mut Session, s: &mut Shared, name: &str, c: &str, lower: &s
     if s.refuse.iter().any(|r| c.contains(r.as_str())) {
         return INVALID.into();
     }
-    let candidate = s.eos.get(name).map(|k| k.candidate.clone()).unwrap_or_default();
+    let candidate = s
+        .eos
+        .get(name)
+        .map(|k| k.candidate.clone())
+        .unwrap_or_default();
     let (after, block) = typed(s, &candidate, here.block.take(), c);
     if let Some(k) = s.eos.get(name) {
         k.candidate = after;

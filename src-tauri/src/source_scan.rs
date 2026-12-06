@@ -37,7 +37,13 @@ mod tests {
 
     #[test]
     fn a_path_reads_with_forward_slashes() {
-        assert_eq!(path(Path::new(r"src\mcp\investigations.rs")), "src/mcp/investigations.rs");
-        assert_eq!(path(Path::new("src/mcp/investigations.rs")), "src/mcp/investigations.rs");
+        assert_eq!(
+            path(Path::new(r"src\mcp\investigations.rs")),
+            "src/mcp/investigations.rs"
+        );
+        assert_eq!(
+            path(Path::new("src/mcp/investigations.rs")),
+            "src/mcp/investigations.rs"
+        );
     }
 }

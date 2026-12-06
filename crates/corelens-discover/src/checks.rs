@@ -117,11 +117,18 @@ pub struct CheckResult {
 
 fn label(check: &Check) -> String {
     let name = check.name.trim();
-    if name.is_empty() { check.command.trim().to_string() } else { name.to_string() }
+    if name.is_empty() {
+        check.command.trim().to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 fn normal_command(c: &str) -> String {
-    c.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()
+    c.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 fn clip(line: &str) -> String {
@@ -143,7 +150,9 @@ pub fn compile(check: &Check) -> Result<Regex, String> {
         return Err(format!("check `{who}` has nothing to look for"));
     }
     if check.pattern.len() > MAX_PATTERN {
-        return Err(format!("check `{who}`: the pattern is longer than {MAX_PATTERN} characters"));
+        return Err(format!(
+            "check `{who}`: the pattern is longer than {MAX_PATTERN} characters"
+        ));
     }
     let source = match check.expect {
         Expect::Contains | Expect::NotContains => regex::escape(&check.pattern),
@@ -201,7 +210,17 @@ pub fn stanzas<'a>(output: &'a str, block: &str) -> Vec<(usize, &'a str, String)
 
 /// One check against every stanza of its block. The first stanza
 /// that decides the verdict is named; a pass says how many were read.
-pub fn evaluate_blocks(check: &Check, re: &Regex, output: &str) -> (Verdict, Option<usize>, Option<String>, Option<String>, String) {
+pub fn evaluate_blocks(
+    check: &Check,
+    re: &Regex,
+    output: &str,
+) -> (
+    Verdict,
+    Option<usize>,
+    Option<String>,
+    Option<String>,
+    String,
+) {
     let found = stanzas(output, &check.block);
     if found.is_empty() {
         return (
@@ -219,7 +238,13 @@ pub fn evaluate_blocks(check: &Check, re: &Regex, output: &str) -> (Verdict, Opt
             // The line within the stanza, as a line of the whole output.
             let line = line.map(|l| at + l - 1).or(Some(*at));
             let evidence = evidence.or_else(|| Some(clip(heading)));
-            return (Verdict::Fail, line, evidence, Some(heading.to_string()), format!("{why} in `{}`", clip(heading)));
+            return (
+                Verdict::Fail,
+                line,
+                evidence,
+                Some(heading.to_string()),
+                format!("{why} in `{}`", clip(heading)),
+            );
         }
     }
     let n = found.len();
@@ -229,7 +254,11 @@ pub fn evaluate_blocks(check: &Check, re: &Regex, output: &str) -> (Verdict, Opt
         None,
         None,
         None,
-        format!("every `{}` block ({n}) {what} {}", check.block.trim(), describe(check)),
+        format!(
+            "every `{}` block ({n}) {what} {}",
+            check.block.trim(),
+            describe(check)
+        ),
     )
 }
 
@@ -241,10 +270,16 @@ fn describe(check: &Check) -> String {
 }
 
 /// One check against one command's output.
-pub fn evaluate(check: &Check, re: &Regex, output: &str) -> (Verdict, Option<usize>, Option<String>, String) {
+pub fn evaluate(
+    check: &Check,
+    re: &Regex,
+    output: &str,
+) -> (Verdict, Option<usize>, Option<String>, String) {
     let hit = re.find(output).map(|m| {
         let start = output[..m.start()].rfind('\n').map_or(0, |i| i + 1);
-        let end = output[m.end()..].find('\n').map_or(output.len(), |i| m.end() + i);
+        let end = output[m.end()..]
+            .find('\n')
+            .map_or(output.len(), |i| m.end() + i);
         let line = output[..m.start()].matches('\n').count() + 1;
         (line, clip(&output[start..end.max(start)]))
     });
@@ -274,7 +309,11 @@ pub fn evaluate(check: &Check, re: &Regex, output: &str) -> (Verdict, Option<usi
 /// folder is named after what the device calls itself. So the folder's own
 /// name is tried, then the address its capture says it was taken from, then
 /// a drawn name that makes the same folder name, whatever the case.
-fn role_of<'a>(folder: &str, capture: &str, roles: &'a std::collections::HashMap<String, String>) -> &'a str {
+fn role_of<'a>(
+    folder: &str,
+    capture: &str,
+    roles: &'a std::collections::HashMap<String, String>,
+) -> &'a str {
     if let Some(role) = roles.get(folder) {
         return role;
     }
@@ -289,7 +328,9 @@ fn role_of<'a>(folder: &str, capture: &str, roles: &'a std::collections::HashMap
     }
     roles
         .iter()
-        .filter(|(name, _)| crate::backup::safe_component(name).is_some_and(|c| c.eq_ignore_ascii_case(folder)))
+        .filter(|(name, _)| {
+            crate::backup::safe_component(name).is_some_and(|c| c.eq_ignore_ascii_case(folder))
+        })
         .min_by_key(|(name, _)| name.as_str())
         .map(|(_, role)| role.as_str())
         .unwrap_or("")
@@ -317,9 +358,15 @@ pub fn run_checks(
     let mut out = Vec::new();
     // Each device of each folder: two that call themselves the same share one.
     for (folder, device, caps) in device_dirs(root).into_iter().flat_map(|(folder, dir)| {
-        devices_in(&folder, &dir).into_iter().map(move |(device, caps)| (folder.clone(), device, caps)).collect::<Vec<_>>()
+        devices_in(&folder, &dir)
+            .into_iter()
+            .map(move |(device, caps)| (folder.clone(), device, caps))
+            .collect::<Vec<_>>()
     }) {
-        let Some((_, _, path)) = caps.into_iter().find(|(s, k, _)| s == stamp && *k == BackupKind::ShowCommands) else {
+        let Some((_, _, path)) = caps
+            .into_iter()
+            .find(|(s, k, _)| s == stamp && *k == BackupKind::ShowCommands)
+        else {
             continue;
         };
         let text = std::fs::read_to_string(&path)
@@ -341,7 +388,11 @@ pub fn run_checks(
             if !check.roles.is_empty() {
                 let role = role_of(&folder, &text, roles);
                 if !check.roles.iter().any(|r| r.eq_ignore_ascii_case(role)) {
-                    let named = if role.is_empty() { "a device with no role".to_string() } else { format!("a {role}") };
+                    let named = if role.is_empty() {
+                        "a device with no role".to_string()
+                    } else {
+                        format!("a {role}")
+                    };
                     out.push(base(
                         Verdict::NotApplicable,
                         None,
@@ -351,28 +402,34 @@ pub fn run_checks(
                     continue;
                 }
             }
-            out.push(match found.iter().find(|s| normal_command(&s.command) == want) {
-                None => base(
-                    Verdict::NotCaptured,
-                    None,
-                    None,
-                    format!("`{}` is not in this device's capture", check.command.trim()),
-                ),
-                Some(s) if s.rejected => base(
-                    Verdict::Rejected,
-                    None,
-                    s.output.lines().next().map(clip),
-                    "the device did not accept this command".into(),
-                ),
-                Some(s) if !check.block.trim().is_empty() => {
-                    let (verdict, line, evidence, block, why) = evaluate_blocks(check, re, &s.output);
-                    CheckResult { block, ..base(verdict, line, evidence, why) }
-                }
-                Some(s) => {
-                    let (verdict, line, evidence, why) = evaluate(check, re, &s.output);
-                    base(verdict, line, evidence, why)
-                }
-            });
+            out.push(
+                match found.iter().find(|s| normal_command(&s.command) == want) {
+                    None => base(
+                        Verdict::NotCaptured,
+                        None,
+                        None,
+                        format!("`{}` is not in this device's capture", check.command.trim()),
+                    ),
+                    Some(s) if s.rejected => base(
+                        Verdict::Rejected,
+                        None,
+                        s.output.lines().next().map(clip),
+                        "the device did not accept this command".into(),
+                    ),
+                    Some(s) if !check.block.trim().is_empty() => {
+                        let (verdict, line, evidence, block, why) =
+                            evaluate_blocks(check, re, &s.output);
+                        CheckResult {
+                            block,
+                            ..base(verdict, line, evidence, why)
+                        }
+                    }
+                    Some(s) => {
+                        let (verdict, line, evidence, why) = evaluate(check, re, &s.output);
+                        base(verdict, line, evidence, why)
+                    }
+                },
+            );
         }
     }
     Ok(out)
@@ -416,7 +473,11 @@ mod tests {
         let (v, line, evidence, block, why) = evaluate_blocks(&c, &re, CONFIG);
         assert_eq!(v, Verdict::Fail);
         assert_eq!(block.as_deref(), Some("interface GigabitEthernet0/2"));
-        assert_eq!(line, Some(7), "the heading of the stanza that lacks it, as a line of the output");
+        assert_eq!(
+            line,
+            Some(7),
+            "the heading of the stanza that lacks it, as a line of the output"
+        );
         assert!(why.contains("GigabitEthernet0/2"), "{why}");
         assert!(evidence.is_some());
 
@@ -432,8 +493,15 @@ mod tests {
         n.block = "interface".into();
         let re = compile(&n).unwrap();
         let (v, line, evidence, block, _) = evaluate_blocks(&n, &re, CONFIG);
-        assert_eq!((v, block.as_deref()), (Verdict::Fail, Some("interface Vlan1")));
-        assert_eq!(line, Some(12), "the `shutdown` line, counted through the whole output");
+        assert_eq!(
+            (v, block.as_deref()),
+            (Verdict::Fail, Some("interface Vlan1"))
+        );
+        assert_eq!(
+            line,
+            Some(12),
+            "the `shutdown` line, counted through the whole output"
+        );
         assert_eq!(evidence.as_deref(), Some(" shutdown"));
 
         // A block the output has none of is not an answer.
@@ -448,11 +516,21 @@ mod tests {
     #[test]
     fn stanzas_are_headings_with_their_indented_lines() {
         let found = stanzas(CONFIG, "interface");
-        assert_eq!(found.iter().map(|(_, h, _)| *h).collect::<Vec<_>>(), ["interface GigabitEthernet0/1", "interface GigabitEthernet0/2", "interface Vlan1"]);
+        assert_eq!(
+            found.iter().map(|(_, h, _)| *h).collect::<Vec<_>>(),
+            [
+                "interface GigabitEthernet0/1",
+                "interface GigabitEthernet0/2",
+                "interface Vlan1"
+            ]
+        );
         assert_eq!(found[0].0, 3);
         assert!(found[0].2.contains("bpduguard"));
         assert!(!found[0].2.contains("Vlan1"));
-        assert!(stanzas(CONFIG, "INTERFACE  vlan").len() == 1, "case and spacing are ignored");
+        assert!(
+            stanzas(CONFIG, "INTERFACE  vlan").len() == 1,
+            "case and spacing are ignored"
+        );
     }
 
     fn run(c: &Check, output: &str) -> (Verdict, Option<usize>, Option<String>, String) {
@@ -461,27 +539,47 @@ mod tests {
 
     #[test]
     fn contains_passes_and_quotes_the_line_that_decided_it() {
-        let (v, line, evidence, _) = run(&check(Expect::Contains, "show ip route", "0.0.0.0/0"), ROUTES);
+        let (v, line, evidence, _) = run(
+            &check(Expect::Contains, "show ip route", "0.0.0.0/0"),
+            ROUTES,
+        );
         assert_eq!(v, Verdict::Pass);
         assert_eq!(line, Some(3));
-        assert_eq!(evidence.as_deref(), Some("S*    0.0.0.0/0 [1/0] via 192.0.2.254"));
+        assert_eq!(
+            evidence.as_deref(),
+            Some("S*    0.0.0.0/0 [1/0] via 192.0.2.254")
+        );
     }
 
     #[test]
     fn contains_is_literal_so_dots_and_brackets_mean_themselves() {
         // As a regex `0.0.0.0/0` would also match `010203040/0`.
-        assert_eq!(run(&check(Expect::Contains, "x", "0.0.0.0/0"), "010203040/0").0, Verdict::Fail);
-        assert_eq!(run(&check(Expect::Contains, "x", "[1/0]"), ROUTES).0, Verdict::Pass);
+        assert_eq!(
+            run(&check(Expect::Contains, "x", "0.0.0.0/0"), "010203040/0").0,
+            Verdict::Fail
+        );
+        assert_eq!(
+            run(&check(Expect::Contains, "x", "[1/0]"), ROUTES).0,
+            Verdict::Pass
+        );
     }
 
     #[test]
     fn does_not_contain_fails_on_the_offending_line() {
-        let (v, line, evidence, why) = run(&check(Expect::NotContains, "show logging", "UPDOWN"), LOG);
+        let (v, line, evidence, why) =
+            run(&check(Expect::NotContains, "show logging", "UPDOWN"), LOG);
         assert_eq!(v, Verdict::Fail);
         assert_eq!(line, Some(2));
         assert!(evidence.unwrap().contains("Gi0/1, changed state to down"));
         assert!(why.contains("found"));
-        assert_eq!(run(&check(Expect::NotContains, "show logging", "TRACEBACK"), LOG).0, Verdict::Pass);
+        assert_eq!(
+            run(
+                &check(Expect::NotContains, "show logging", "TRACEBACK"),
+                LOG
+            )
+            .0,
+            Verdict::Pass
+        );
     }
 
     #[test]
@@ -494,9 +592,26 @@ mod tests {
 
     #[test]
     fn matches_anchors_to_lines() {
-        assert_eq!(run(&check(Expect::Matches, "show ip route", r"^C\s+192\.0\.2\.0/24"), ROUTES).0, Verdict::Pass);
-        assert_eq!(run(&check(Expect::Matches, "show ip route", r"^0\.0\.0\.0"), ROUTES).0, Verdict::Fail);
-        let (v, line, _, _) = run(&check(Expect::NotMatches, "show ip route", r"via 192\.0\.2\.\d+$"), ROUTES);
+        assert_eq!(
+            run(
+                &check(Expect::Matches, "show ip route", r"^C\s+192\.0\.2\.0/24"),
+                ROUTES
+            )
+            .0,
+            Verdict::Pass
+        );
+        assert_eq!(
+            run(
+                &check(Expect::Matches, "show ip route", r"^0\.0\.0\.0"),
+                ROUTES
+            )
+            .0,
+            Verdict::Fail
+        );
+        let (v, line, _, _) = run(
+            &check(Expect::NotMatches, "show ip route", r"via 192\.0\.2\.\d+$"),
+            ROUTES,
+        );
         assert_eq!((v, line), (Verdict::Fail, Some(3)));
     }
 
@@ -509,15 +624,20 @@ mod tests {
         // One line, ending in what is wrong — not the library's caret diagram.
         assert!(!err.contains('\n'), "{err}");
         assert!(err.ends_with("unclosed group"), "{err}");
-        assert!(compile(&check(Expect::Contains, "show ip route", "")).unwrap_err().contains("nothing to look for"));
-        assert!(compile(&check(Expect::Contains, "  ", "x")).unwrap_err().contains("no command"));
+        assert!(compile(&check(Expect::Contains, "show ip route", ""))
+            .unwrap_err()
+            .contains("nothing to look for"));
+        assert!(compile(&check(Expect::Contains, "  ", "x"))
+            .unwrap_err()
+            .contains("no command"));
         assert!(compile(&check(Expect::Matches, "x", &"a".repeat(1001))).is_err());
         // Enormous once compiled, though short to type.
         assert!(compile(&check(Expect::Matches, "x", r"\w{1000}{1000}")).is_err());
     }
 
     fn temp_root(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("corelens-checks-{label}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("corelens-checks-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -528,9 +648,22 @@ mod tests {
     fn show(root: &Path, device: &str, parts: &[(&str, &str, bool)]) {
         let secs: Vec<Section> = parts
             .iter()
-            .map(|(c, o, r)| Section { command: c.to_string(), output: o.to_string(), rejected: *r })
+            .map(|(c, o, r)| Section {
+                command: c.to_string(),
+                output: o.to_string(),
+                rejected: *r,
+            })
             .collect();
-        write_show_capture(root, device, "", "", None, STAMP, &render(device, "", STAMP, &secs)).unwrap();
+        write_show_capture(
+            root,
+            device,
+            "",
+            "",
+            None,
+            STAMP,
+            &render(device, "", STAMP, &secs),
+        )
+        .unwrap();
     }
 
     /// The page names a device by what it is drawn as; its backups are
@@ -540,27 +673,66 @@ mod tests {
     #[test]
     fn a_devices_role_is_found_by_its_address_or_its_name_whatever_the_case() {
         let root = temp_root("roles");
-        let secs = vec![Section { command: "show ip route".into(), output: ROUTES.into(), rejected: false }];
+        let secs = vec![Section {
+            command: "show ip route".into(),
+            output: ROUTES.into(),
+            rejected: false,
+        }];
         // Filed under the device's own name, with the address it was reached at.
-        write_show_capture(&root, "CORE-SW-01", "192.0.2.10", "", None, STAMP, &render("CORE-SW-01", "192.0.2.10", STAMP, &secs)).unwrap();
-        write_show_capture(&root, "edge-rtr-02", "192.0.2.20", "", None, STAMP, &render("edge-rtr-02", "192.0.2.20", STAMP, &secs)).unwrap();
-        write_show_capture(&root, "LAB-FW", "192.0.2.30", "", None, STAMP, &render("LAB-FW", "192.0.2.30", STAMP, &secs)).unwrap();
+        write_show_capture(
+            &root,
+            "CORE-SW-01",
+            "192.0.2.10",
+            "",
+            None,
+            STAMP,
+            &render("CORE-SW-01", "192.0.2.10", STAMP, &secs),
+        )
+        .unwrap();
+        write_show_capture(
+            &root,
+            "edge-rtr-02",
+            "192.0.2.20",
+            "",
+            None,
+            STAMP,
+            &render("edge-rtr-02", "192.0.2.20", STAMP, &secs),
+        )
+        .unwrap();
+        write_show_capture(
+            &root,
+            "LAB-FW",
+            "192.0.2.30",
+            "",
+            None,
+            STAMP,
+            &render("LAB-FW", "192.0.2.30", STAMP, &secs),
+        )
+        .unwrap();
         let mut c = check(Expect::Contains, "show ip route", "0.0.0.0/0");
         c.roles = vec!["core".into()];
         // The page's map: the drawn label, and each of the device's addresses.
         let roles: std::collections::HashMap<String, String> = [
-            ("Core 1", "core"),       // drawn under another name ...
-            ("192.0.2.10", "core"),   // ... and found by its address
-            ("Edge RTR 02", "core"),  // the same name, with a space and in capitals
-            ("LAB-FW", "firewall"),   // another role: still not applicable
+            ("Core 1", "core"),      // drawn under another name ...
+            ("192.0.2.10", "core"),  // ... and found by its address
+            ("Edge RTR 02", "core"), // the same name, with a space and in capitals
+            ("LAB-FW", "firewall"),  // another role: still not applicable
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         let got = run_checks(&root, STAMP, &[c], &roles).unwrap();
         let verdict = |d: &str| got.iter().find(|r| r.device == d).unwrap().verdict;
-        assert_eq!(verdict("CORE-SW-01"), Verdict::Pass, "by the address in its capture");
-        assert_eq!(verdict("edge-rtr-02"), Verdict::Pass, "by its name, as a folder is named and whatever the case");
+        assert_eq!(
+            verdict("CORE-SW-01"),
+            Verdict::Pass,
+            "by the address in its capture"
+        );
+        assert_eq!(
+            verdict("edge-rtr-02"),
+            Verdict::Pass,
+            "by its name, as a folder is named and whatever the case"
+        );
         assert_eq!(verdict("LAB-FW"), Verdict::NotApplicable);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -568,21 +740,60 @@ mod tests {
     #[test]
     fn a_run_is_checked_on_every_device_with_show_commands() {
         let root = temp_root("run");
-        show(&root, "SW-A", &[("show ip route", ROUTES, false), ("show logging", LOG, false)]);
-        show(&root, "SW-B", &[("show ip route", "C 198.51.100.0/24", false), ("show bogus", "% Invalid input", true)]);
+        show(
+            &root,
+            "SW-A",
+            &[
+                ("show ip route", ROUTES, false),
+                ("show logging", LOG, false),
+            ],
+        );
+        show(
+            &root,
+            "SW-B",
+            &[
+                ("show ip route", "C 198.51.100.0/24", false),
+                ("show bogus", "% Invalid input", true),
+            ],
+        );
         // A device with only a configuration in this run has nothing to check.
-        write_capture(&root, "SW-C", "", STAMP, BackupKind::Running, "version 15.2\n!\nhostname SW-C\n!\nend").unwrap();
+        write_capture(
+            &root,
+            "SW-C",
+            "",
+            STAMP,
+            BackupKind::Running,
+            "version 15.2\n!\nhostname SW-C\n!\nend",
+        )
+        .unwrap();
 
         let checks = vec![
-            Check { id: "route".into(), ..check(Expect::Contains, "SHOW  ip route", "0.0.0.0/0") },
-            Check { id: "log".into(), ..check(Expect::NotContains, "show logging", "UPDOWN") },
-            Check { id: "bogus".into(), ..check(Expect::Contains, "show bogus", "x") },
+            Check {
+                id: "route".into(),
+                ..check(Expect::Contains, "SHOW  ip route", "0.0.0.0/0")
+            },
+            Check {
+                id: "log".into(),
+                ..check(Expect::NotContains, "show logging", "UPDOWN")
+            },
+            Check {
+                id: "bogus".into(),
+                ..check(Expect::Contains, "show bogus", "x")
+            },
         ];
         let got = run_checks(&root, STAMP, &checks, &Default::default()).unwrap();
-        let find = |d: &str, id: &str| got.iter().find(|r| r.device == d && r.check_id == id).unwrap();
+        let find = |d: &str, id: &str| {
+            got.iter()
+                .find(|r| r.device == d && r.check_id == id)
+                .unwrap()
+        };
 
         assert_eq!(got.len(), 6, "two devices, three checks — SW-C left out");
-        assert_eq!(find("SW-A", "route").verdict, Verdict::Pass, "command matched with case and spacing ignored");
+        assert_eq!(
+            find("SW-A", "route").verdict,
+            Verdict::Pass,
+            "command matched with case and spacing ignored"
+        );
         assert_eq!(find("SW-B", "route").verdict, Verdict::Fail);
         assert_eq!(find("SW-A", "log").verdict, Verdict::Fail);
         assert_eq!(find("SW-B", "log").verdict, Verdict::NotCaptured);
@@ -596,7 +807,9 @@ mod tests {
         let root = temp_root("refuse");
         let c = vec![check(Expect::Contains, "show version", "x")];
         assert!(run_checks(&root, "../../etc", &c, &Default::default()).is_err());
-        assert!(run_checks(&root, STAMP, &[], &Default::default()).unwrap_err().contains("add a check"));
+        assert!(run_checks(&root, STAMP, &[], &Default::default())
+            .unwrap_err()
+            .contains("add a check"));
         let bad = vec![check(Expect::Matches, "show version", "(")];
         assert!(run_checks(&root, STAMP, &bad, &Default::default()).is_err());
         let _ = std::fs::remove_dir_all(&root);

@@ -26,13 +26,20 @@ use std::net::Ipv4Addr;
 pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
     let p = platform_hint.to_ascii_lowercase();
     if p.contains("forti") {
-        &["get router info routing-table details 0.0.0.0", "get router info routing-table all"]
+        &[
+            "get router info routing-table details 0.0.0.0",
+            "get router info routing-table all",
+        ]
     } else if p.contains("pan-os") {
         &["show routing route"]
     } else if p.contains("cumulus") {
         // NVUE's RIB for the one route on Cumulus 5, NCLU's on 4,
         // and the kernel's `default via` on either.
-        &["nv show vrf default router rib ipv4 route 0.0.0.0/0 -o json", "net show route 0.0.0.0/0", "ip route show default"]
+        &[
+            "nv show vrf default router rib ipv4 route 0.0.0.0/0 -o json",
+            "net show route 0.0.0.0/0",
+            "ip route show default",
+        ]
     } else if p.contains("comware") || p.contains("huawei") {
         &["display ip routing-table"]
     } else if p.contains("routeros") {
@@ -96,7 +103,9 @@ pub fn parse_default_route(output: &str) -> Option<Ipv4Addr> {
         // kernel's `default via`. The `via` of the first route in a table
         // was once taken whatever it was a route to, and a device with no
         // default route was given one.
-        let the_default = low.contains("0.0.0.0/0") || low.contains("0.0.0.0 0.0.0.0") || low.starts_with("default ");
+        let the_default = low.contains("0.0.0.0/0")
+            || low.contains("0.0.0.0 0.0.0.0")
+            || low.starts_with("default ");
         if let Some(at) = low.find(" via ").filter(|_| the_default) {
             if let Some(ip) = first_usable_address(&l[at + 5..]) {
                 return Some(ip);
@@ -136,7 +145,9 @@ fn first_usable_address(text: &str) -> Option<Ipv4Addr> {
         if cleaned.contains('/') {
             continue;
         }
-        let Ok(ip) = cleaned.parse::<Ipv4Addr>() else { continue };
+        let Ok(ip) = cleaned.parse::<Ipv4Addr>() else {
+            continue;
+        };
         if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.is_loopback() {
             continue;
         }
@@ -160,7 +171,10 @@ Routing entry for 0.0.0.0/0, supernet
   * 192.168.77.1
       Route metric is 0, traffic share count is 1
 ";
-        assert_eq!(parse_default_route(real), Some(Ipv4Addr::new(192, 168, 77, 1)));
+        assert_eq!(
+            parse_default_route(real),
+            Some(Ipv4Addr::new(192, 168, 77, 1))
+        );
     }
 
     /// Also captured from the same switch, same day: the piped form.
@@ -170,7 +184,10 @@ Routing entry for 0.0.0.0/0, supernet
 Gateway of last resort is 192.168.77.1 to network 0.0.0.0
 S*    0.0.0.0/0 [1/0] via 192.168.77.1
 ";
-        assert_eq!(parse_default_route(real), Some(Ipv4Addr::new(192, 168, 77, 1)));
+        assert_eq!(
+            parse_default_route(real),
+            Some(Ipv4Addr::new(192, 168, 77, 1))
+        );
     }
 
     /// The failure that would point every arrow at nothing: `0.0.0.0` is on
@@ -183,19 +200,35 @@ S*    0.0.0.0/0 [1/0] via 192.168.77.1
             "Routing entry for 0.0.0.0/0, supernet",
         ] {
             let got = parse_default_route(text);
-            assert_ne!(got, Some(Ipv4Addr::UNSPECIFIED), "took the destination from {text:?}");
+            assert_ne!(
+                got,
+                Some(Ipv4Addr::UNSPECIFIED),
+                "took the destination from {text:?}"
+            );
         }
         // The bare destination line alone yields nothing, rather than 0.0.0.0.
-        assert_eq!(parse_default_route("Routing entry for 0.0.0.0/0, supernet"), None);
+        assert_eq!(
+            parse_default_route("Routing entry for 0.0.0.0/0, supernet"),
+            None
+        );
     }
 
     /// A device with no way out says so, and must not be given one.
     #[test]
     fn no_default_route_is_no_next_hop() {
-        assert_eq!(parse_default_route("Gateway of last resort is not set"), None);
+        assert_eq!(
+            parse_default_route("Gateway of last resort is not set"),
+            None
+        );
         assert_eq!(parse_default_route(""), None);
-        assert_eq!(parse_default_route("% Invalid input detected at '^' marker."), None);
-        assert_eq!(parse_default_route("Codes: L - local, C - connected, S - static"), None);
+        assert_eq!(
+            parse_default_route("% Invalid input detected at '^' marker."),
+            None
+        );
+        assert_eq!(
+            parse_default_route("Codes: L - local, C - connected, S - static"),
+            None
+        );
     }
 
     /// The FortiOS and AOS-CX wording of the same line. Shaped, not captured —
@@ -210,30 +243,52 @@ S*    0.0.0.0/0 [1/0] via 192.168.77.1
         let asa = "Gateway of last resort is not set\n\nC        10.0.0.0 255.255.255.0 is directly connected, inside\nS        192.168.50.0 255.255.255.0 [1/0] via 10.0.0.9, inside\n";
         assert_eq!(parse_default_route(asa), None);
         // What `| include 0.0.0.0` lets through: the pattern's dots match any character.
-        assert_eq!(parse_default_route("S     10.0.0.0/8 [1/0] via 192.168.77.254\n"), None);
+        assert_eq!(
+            parse_default_route("S     10.0.0.0/8 [1/0] via 192.168.77.254\n"),
+            None
+        );
         // The default route, in the spellings that put the prefix on the line.
-        assert_eq!(parse_default_route("S*       0.0.0.0 0.0.0.0 [1/0] via 203.0.113.1, outside\n"), Some(Ipv4Addr::new(203, 0, 113, 1)));
+        assert_eq!(
+            parse_default_route("S*       0.0.0.0 0.0.0.0 [1/0] via 203.0.113.1, outside\n"),
+            Some(Ipv4Addr::new(203, 0, 113, 1))
+        );
         assert_eq!(parse_default_route("C  10.0.0.0/24 is directly connected\nS  192.168.50.0/24 [1/0] via 10.0.0.9\nS* 0.0.0.0/0 [1/0] via 10.0.0.1\n"), Some(Ipv4Addr::new(10, 0, 0, 1)));
-        assert_eq!(parse_default_route("192.0.2.0/24 dev eth0 scope link\ndefault via 192.0.2.1 dev eth0\n"), Some(Ipv4Addr::new(192, 0, 2, 1)));
+        assert_eq!(
+            parse_default_route(
+                "192.0.2.0/24 dev eth0 scope link\ndefault via 192.0.2.1 dev eth0\n"
+            ),
+            Some(Ipv4Addr::new(192, 0, 2, 1))
+        );
     }
 
     #[test]
     fn reads_a_via_line_with_an_interface_after_it() {
         let text = "S*      0.0.0.0/0 [10/0] via 192.168.77.1, wan1\n";
-        assert_eq!(parse_default_route(text), Some(Ipv4Addr::new(192, 168, 77, 1)));
+        assert_eq!(
+            parse_default_route(text),
+            Some(Ipv4Addr::new(192, 168, 77, 1))
+        );
     }
 
     /// Loopback and multicast are not somewhere traffic leaves by.
     #[test]
     fn ignores_addresses_that_cannot_be_a_next_hop() {
-        assert_eq!(parse_default_route("S*  0.0.0.0/0 [1/0] via 127.0.0.1"), None);
-        assert_eq!(parse_default_route("S*  0.0.0.0/0 [1/0] via 224.0.0.5"), None);
+        assert_eq!(
+            parse_default_route("S*  0.0.0.0/0 [1/0] via 127.0.0.1"),
+            None
+        );
+        assert_eq!(
+            parse_default_route("S*  0.0.0.0/0 [1/0] via 224.0.0.5"),
+            None
+        );
     }
 
     #[test]
     fn asks_each_platform_in_its_own_words() {
         assert!(commands_for("WS-C2960CX").contains(&"show ip route 0.0.0.0"));
-        assert!(commands_for("FortiGate 60F").iter().any(|c| c.contains("get router info")));
+        assert!(commands_for("FortiGate 60F")
+            .iter()
+            .any(|c| c.contains("get router info")));
         assert!(commands_for("Junos ex4300").contains(&"show route 0.0.0.0/0"));
         assert!(commands_for("Aruba AOS-CX").contains(&"show ip route 0.0.0.0/0"));
     }

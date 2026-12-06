@@ -139,7 +139,9 @@ impl Transport {
             "tls" => Ok(Transport::Tls),
             "tcp" => Ok(Transport::Tcp),
             "udp" => Ok(Transport::Udp),
-            other => Err(format!("Forwarding goes over tls, tcp or udp, not {other:?}.")),
+            other => Err(format!(
+                "Forwarding goes over tls, tcp or udp, not {other:?}."
+            )),
         }
     }
 
@@ -180,12 +182,25 @@ pub struct Destination {
 impl Destination {
     /// A destination as typed, checked: a host name or address alone, a
     /// port, and for TLS a CA certificate that parses and holds no key.
-    pub fn checked(host: &str, port: Option<u16>, transport: Transport, ca_pem: Option<&str>) -> Result<Destination, String> {
-        let host = host.trim().trim_start_matches('[').trim_end_matches(']').to_string();
+    pub fn checked(
+        host: &str,
+        port: Option<u16>,
+        transport: Transport,
+        ca_pem: Option<&str>,
+    ) -> Result<Destination, String> {
+        let host = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
         if host.is_empty() {
             return Err("Name the syslog server: a host name or an address.".into());
         }
-        if host.len() > 253 || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_')) {
+        if host.len() > 253
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'))
+        {
             return Err("The syslog server is a host name or an address alone, without a scheme, a path or a port.".into());
         }
         if host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err() {
@@ -195,7 +210,10 @@ impl Destination {
         if port == 0 {
             return Err("The port is a number from 1 to 65535.".into());
         }
-        let ca_pem = ca_pem.map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+        let ca_pem = ca_pem
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string);
         if let Some(pem) = &ca_pem {
             if transport != Transport::Tls {
                 return Err("A CA certificate is used only over TLS.".into());
@@ -207,8 +225,17 @@ impl Destination {
         // Only the certificates found are kept, written out again: whatever
         // else was pasted beside them (a key in a form without that header
         // among it) is neither stored nor shown back.
-        let ca_pem = ca_pem.as_deref().map(certificates).transpose()?.map(|certs| as_pem(&certs));
-        Ok(Destination { host, port, transport, ca_pem })
+        let ca_pem = ca_pem
+            .as_deref()
+            .map(certificates)
+            .transpose()?
+            .map(|certs| as_pem(&certs));
+        Ok(Destination {
+            host,
+            port,
+            transport,
+            ca_pem,
+        })
     }
 }
 
@@ -322,9 +349,13 @@ fn config(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<Config
 }
 
 fn head(conn: &Connection, chain: &str) -> rusqlite::Result<(i64, Option<String>)> {
-    conn.query_row("SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1", params![chain], |r| Ok((r.get(0)?, Some(r.get(1)?))))
-        .optional()
-        .map(|h| h.unwrap_or((0, None)))
+    conn.query_row(
+        "SELECT seq, hash FROM ledger WHERE chain = ?1 ORDER BY seq DESC LIMIT 1",
+        params![chain],
+        |r| Ok((r.get(0)?, Some(r.get(1)?))),
+    )
+    .optional()
+    .map(|h| h.unwrap_or((0, None)))
 }
 
 /// A project's forwarding as the page shows it.
@@ -349,8 +380,17 @@ pub fn status(conn: &Connection, project_id: &str) -> rusqlite::Result<Status> {
             off_reason: None,
         });
     };
-    let off_reason = (!c.enabled && c.last_error.as_deref() == Some(LOCAL_ONLY_TURNED_OFF)).then(|| "localOnly".to_string());
-    let pending = if c.enabled { conn.query_row("SELECT count(*) FROM ledger WHERE chain = ?1 AND seq > ?2", params![chain, c.sent_seq], |r| r.get(0))? } else { 0 };
+    let off_reason = (!c.enabled && c.last_error.as_deref() == Some(LOCAL_ONLY_TURNED_OFF))
+        .then(|| "localOnly".to_string());
+    let pending = if c.enabled {
+        conn.query_row(
+            "SELECT count(*) FROM ledger WHERE chain = ?1 AND seq > ?2",
+            params![chain, c.sent_seq],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
     Ok(Status {
         configured: true,
         enabled: c.enabled,
@@ -374,10 +414,19 @@ pub fn status(conn: &Connection, project_id: &str) -> rusqlite::Result<Status> {
 /// changes and nothing queued is skipped; on to another place is refused,
 /// so no record queued for one server is quietly dropped or sent to another.
 /// Returns whether it was turned on now.
-pub fn turn_on(conn: &Connection, project_id: &str, to: &Destination, now_ms: i64) -> Result<bool, String> {
+pub fn turn_on(
+    conn: &Connection,
+    project_id: &str,
+    to: &Destination,
+    now_ms: i64,
+) -> Result<bool, String> {
     if let Some(c) = config(conn, project_id).map_err(db_err)? {
         if c.enabled {
-            return if c.destination == *to { Ok(false) } else { Err("Forwarding is on. Turn it off before changing where it sends.".into()) };
+            return if c.destination == *to {
+                Ok(false)
+            } else {
+                Err("Forwarding is on. Turn it off before changing where it sends.".into())
+            };
         }
     }
     let (seq, hash) = head(conn, &ledger::project_chain(project_id)).map_err(db_err)?;
@@ -403,12 +452,19 @@ pub fn turn_off(conn: &Connection, project_id: &str) -> Result<bool, String> {
 
 /// A deleted project's forwarding goes with it.
 pub fn forget(conn: &Connection, project_id: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM syslog_forward WHERE project_id = ?1", params![project_id]).map(|_| ())
+    conn.execute(
+        "DELETE FROM syslog_forward WHERE project_id = ?1",
+        params![project_id],
+    )
+    .map(|_| ())
 }
 
 /// The rows of projects that are gone.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM syslog_forward WHERE project_id NOT IN (SELECT id FROM projects)", [])
+    conn.execute(
+        "DELETE FROM syslog_forward WHERE project_id NOT IN (SELECT id FROM projects)",
+        [],
+    )
 }
 
 /// Why nothing is forwarded while local only is on.
@@ -422,7 +478,10 @@ pub const LOCAL_ONLY_TURNED_OFF: &str = "Local only was turned on for this proje
 /// the project's gate. Returns whether it was on.
 fn off_for_local_only(state: &AppState, project_id: &str) -> Result<bool, String> {
     let (was_on, before) = {
-        let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database is busy".to_string())?;
         let before = status(&conn, project_id).map_err(db_err)?;
         let n = conn
             .execute(
@@ -434,7 +493,14 @@ fn off_for_local_only(state: &AppState, project_id: &str) -> Result<bool, String
     };
     if was_on {
         let body = json!({ "host": before.host, "port": before.port, "transport": before.transport.word(), "sentSeq": before.sent_seq, "notSent": before.pending, "reason": "localOnly", "osAccount": ledger::os_account() });
-        ledger::note_logged(state, &redact::Secrets::default(), Some(project_id), OFF_KIND, ledger::CORELENS, body);
+        ledger::note_logged(
+            state,
+            &redact::Secrets::default(),
+            Some(project_id),
+            OFF_KIND,
+            ledger::CORELENS,
+            body,
+        );
     }
     Ok(was_on)
 }
@@ -452,7 +518,11 @@ pub fn follow_local_only(state: &AppState) -> usize {
     for (project, _) in on {
         let gate = gate(&project);
         let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
-        let kept_here = state.db.lock().map(|conn| local_only(&conn, &project)).unwrap_or(true);
+        let kept_here = state
+            .db
+            .lock()
+            .map(|conn| local_only(&conn, &project))
+            .unwrap_or(true);
         if kept_here {
             match off_for_local_only(state, &project) {
                 Ok(true) => turned += 1,
@@ -499,7 +569,9 @@ pub(crate) mod writing {
     /// written now.
     pub(crate) fn to(port: u16) -> (u64, bool) {
         let w = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-        w.as_ref().and_then(|m| m.get(&port).copied()).unwrap_or_default()
+        w.as_ref()
+            .and_then(|m| m.get(&port).copied())
+            .unwrap_or_default()
     }
 }
 
@@ -522,7 +594,9 @@ fn local_only(conn: &Connection, project_id: &str) -> bool {
 }
 
 fn enabled_projects(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
-    let mut q = conn.prepare("SELECT project_id, generation FROM syslog_forward WHERE enabled = 1 ORDER BY project_id")?;
+    let mut q = conn.prepare(
+        "SELECT project_id, generation FROM syslog_forward WHERE enabled = 1 ORDER BY project_id",
+    )?;
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
@@ -572,12 +646,20 @@ fn next_record(conn: &Connection, chain: &str, after: i64) -> rusqlite::Result<O
 
 /// RFC 5424's time: UTC, to the millisecond.
 fn timestamp(ms: i64) -> String {
-    format!("{}.{:03}Z", crate::tabular::iso_utc(ms).trim_end_matches('Z'), ms.rem_euclid(1000))
+    format!(
+        "{}.{:03}Z",
+        crate::tabular::iso_utc(ms).trim_end_matches('Z'),
+        ms.rem_euclid(1000)
+    )
 }
 
 /// A MSGID: printable US-ASCII without spaces, at most 32 characters.
 fn msgid(kind: &str) -> String {
-    let id: String = kind.chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
+    let id: String = kind
+        .chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(32)
+        .collect();
     if id.is_empty() {
         "-".into()
     } else {
@@ -601,7 +683,11 @@ pub fn message(r: &Kept, limit: usize) -> Vec<u8> {
     fields.insert("bodyHash".into(), json!(r.body_hash));
     fields.insert("prevHash".into(), json!(r.prev_hash));
     fields.insert("hash".into(), json!(r.hash));
-    let header = format!("<{PRI}>1 {} - {APP_NAME} - {} - \u{feff}", timestamp(r.at_ms), msgid(&r.kind));
+    let header = format!(
+        "<{PRI}>1 {} - {APP_NAME} - {} - \u{feff}",
+        timestamp(r.at_ms),
+        msgid(&r.kind)
+    );
     let build = |fields: &Map<String, Value>| {
         let mut out = header.clone().into_bytes();
         out.extend_from_slice(ledger::canonical(&Value::Object(fields.clone())).as_bytes());
@@ -618,7 +704,10 @@ pub fn message(r: &Kept, limit: usize) -> Vec<u8> {
             if out.len() <= limit {
                 return out;
             }
-            fields.insert("bodyOmitted".into(), json!({ "length": body.len(), "limit": limit }));
+            fields.insert(
+                "bodyOmitted".into(),
+                json!({ "length": body.len(), "limit": limit }),
+            );
         }
         (None, None) => {}
     }
@@ -649,7 +738,9 @@ fn tls_config(ca_pem: Option<&str>) -> Result<Arc<rustls::ClientConfig>, String>
     };
     // The system's trusted certificates and the one CA the person gave;
     // the name and the chain are always checked.
-    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider.clone()).map_err(|e| format!("The system’s trusted certificates could not be read: {e}"))?;
+    let verifier =
+        rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider.clone())
+            .map_err(|e| format!("The system’s trusted certificates could not be read: {e}"))?;
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -660,7 +751,10 @@ fn tls_config(ca_pem: Option<&str>) -> Result<Arc<rustls::ClientConfig>, String>
 }
 
 fn addresses(to: &Destination) -> Result<Vec<SocketAddr>, String> {
-    let found: Vec<SocketAddr> = (to.host.as_str(), to.port).to_socket_addrs().map_err(|e| format!("{} could not be found: {e}", to.host))?.collect();
+    let found: Vec<SocketAddr> = (to.host.as_str(), to.port)
+        .to_socket_addrs()
+        .map_err(|e| format!("{} could not be found: {e}", to.host))?
+        .collect();
     if found.is_empty() {
         return Err(format!("{} could not be found.", to.host));
     }
@@ -672,8 +766,10 @@ fn connect(to: &Destination) -> Result<TcpStream, String> {
     for addr in addresses(to)? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
             Ok(s) => {
-                s.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
-                s.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+                s.set_read_timeout(Some(IO_TIMEOUT))
+                    .map_err(|e| e.to_string())?;
+                s.set_write_timeout(Some(IO_TIMEOUT))
+                    .map_err(|e| e.to_string())?;
                 let _ = s.set_nodelay(true);
                 return Ok(s);
             }
@@ -689,20 +785,33 @@ impl Link {
             Transport::Tcp => Ok(Link::Tcp(connect(to)?)),
             Transport::Udp => {
                 let addr = addresses(to)?[0];
-                let local: SocketAddr = if addr.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { (std::net::Ipv6Addr::UNSPECIFIED, 0).into() };
+                let local: SocketAddr = if addr.is_ipv4() {
+                    ([0, 0, 0, 0], 0).into()
+                } else {
+                    (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+                };
                 let s = UdpSocket::bind(local).map_err(|e| e.to_string())?;
                 s.connect(addr).map_err(|e| e.to_string())?;
                 Ok(Link::Udp(s))
             }
             Transport::Tls => {
                 let config = tls_config(to.ca_pem.as_deref())?;
-                let name = rustls_pki_types::ServerName::try_from(to.host.clone()).map_err(|_| format!("{} is not a name a certificate can be checked against.", to.host))?;
-                let conn = rustls::ClientConnection::new(config, name).map_err(|e| e.to_string())?;
+                let name =
+                    rustls_pki_types::ServerName::try_from(to.host.clone()).map_err(|_| {
+                        format!(
+                            "{} is not a name a certificate can be checked against.",
+                            to.host
+                        )
+                    })?;
+                let conn =
+                    rustls::ClientConnection::new(config, name).map_err(|e| e.to_string())?;
                 let mut tls = rustls::StreamOwned::new(conn, connect(to)?);
                 // The handshake now, so a certificate that is refused is
                 // said before any record is counted as sent.
                 while tls.conn.is_handshaking() {
-                    tls.conn.complete_io(&mut tls.sock).map_err(|e| format!("The TLS connection to {}:{} failed: {e}", to.host, to.port))?;
+                    tls.conn.complete_io(&mut tls.sock).map_err(|e| {
+                        format!("The TLS connection to {}:{} failed: {e}", to.host, to.port)
+                    })?;
                 }
                 Ok(Link::Tls(Box::new(tls)))
             }
@@ -734,7 +843,13 @@ impl Link {
         };
         // A reset that came after the end of the stream is kept as the
         // socket's error, not returned by the read.
-        let ended = || if matches!(sock.take_error(), Ok(None)) { Health::Closed } else { Health::Broken };
+        let ended = || {
+            if matches!(sock.take_error(), Ok(None)) {
+                Health::Closed
+            } else {
+                Health::Broken
+            }
+        };
         let health = match outcome {
             Ok(0) => ended(),
             Ok(_) => Health::Open,
@@ -793,13 +908,20 @@ impl Link {
 
 /// Writes all of `data` before `deadline`, or fails: each write is given
 /// only the time left.
-fn write_by(sock: &mut TcpStream, mut data: &[u8], deadline: std::time::Instant) -> std::io::Result<()> {
+fn write_by(
+    sock: &mut TcpStream,
+    mut data: &[u8],
+    deadline: std::time::Instant,
+) -> std::io::Result<()> {
     while !data.is_empty() {
         #[cfg(test)]
         let looked = std::time::Instant::now();
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the message was not taken in time"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the message was not taken in time",
+            ));
         }
         sock.set_write_timeout(Some(left))?;
         #[cfg(test)]
@@ -842,7 +964,11 @@ pub(crate) mod write_times {
     pub(crate) fn given(looked: Instant, timeout: Option<Duration>, deadline: Instant) {
         GIVEN.with(|g| {
             if let Some(kept) = g.borrow_mut().as_mut() {
-                kept.push(Given { looked, timeout, deadline });
+                kept.push(Given {
+                    looked,
+                    timeout,
+                    deadline,
+                });
             }
         });
     }
@@ -877,7 +1003,8 @@ pub struct Links(HashMap<String, Open>);
 
 impl Links {
     fn drop_all_but(&mut self, keep: &[(String, i64)]) {
-        self.0.retain(|p, o| keep.iter().any(|(k, kg)| k == p && *kg == o.generation));
+        self.0
+            .retain(|p, o| keep.iter().any(|(k, kg)| k == p && *kg == o.generation));
     }
 }
 
@@ -885,16 +1012,28 @@ impl Links {
 /// forwarding is turned off, so that once turning off returns nothing more
 /// is written.
 fn gate(project_id: &str) -> Arc<Mutex<()>> {
-    static GATES: std::sync::OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
-    let mut gates = GATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    static GATES: std::sync::OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let mut gates = GATES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     gates.entry(project_id.to_string()).or_default().clone()
 }
 
 /// The cursor goes back to before the first record sent over a connection
 /// the server reset, so those records are sent again; only under the same
 /// generation, and never forward.
-fn send_again_from(state: &AppState, project_id: &str, generation: i64, (seq, hash): &(i64, String)) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+fn send_again_from(
+    state: &AppState,
+    project_id: &str,
+    generation: i64,
+    (seq, hash): &(i64, String),
+) -> Result<(), String> {
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database is busy".to_string())?;
     conn.execute(
         "UPDATE syslog_forward SET sent_seq = ?1, sent_hash = ?2 WHERE project_id = ?3 AND generation = ?4 AND enabled = 1 AND sent_seq > ?1",
         params![seq, hash, project_id, generation],
@@ -923,8 +1062,16 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
     let mut sent = 0;
     while sent < BATCH {
         let (c, kept_here) = {
-            let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
-            (config(&conn, project_id).map_err(db_err)?.filter(|c| c.enabled), local_only(&conn, project_id))
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "the database is busy".to_string())?;
+            (
+                config(&conn, project_id)
+                    .map_err(db_err)?
+                    .filter(|c| c.enabled),
+                local_only(&conn, project_id),
+            )
         };
         let Some(c) = c else {
             links.0.remove(project_id);
@@ -938,25 +1085,43 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
             return Err(LOCAL_ONLY_TURNED_OFF.into());
         }
         if let Some(open) = links.0.get_mut(project_id) {
-            let health = if open.generation == c.generation { open.link.health() } else { Health::Closed };
+            let health = if open.generation == c.generation {
+                open.link.health()
+            } else {
+                Health::Closed
+            };
             if health != Health::Open {
                 let gone = links.0.remove(project_id);
-                if let Some(first) = gone.filter(|o| health == Health::Broken && o.generation == c.generation).and_then(|o| o.first) {
+                if let Some(first) = gone
+                    .filter(|o| health == Health::Broken && o.generation == c.generation)
+                    .and_then(|o| o.first)
+                {
                     send_again_from(state, project_id, c.generation, &first)?;
                     continue;
                 }
             }
         }
         let next = {
-            let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "the database is busy".to_string())?;
             next_record(&conn, &chain, c.sent_seq).map_err(db_err)?
         };
         if next.is_none() {
             return Ok(sent);
         }
         if !links.0.contains_key(project_id) {
-            let link = Link::open(&c.destination).map_err(|e| failed(state, project_id, c.generation, &e))?;
-            links.0.insert(project_id.to_string(), Open { generation: c.generation, link, first: None });
+            let link = Link::open(&c.destination)
+                .map_err(|e| failed(state, project_id, c.generation, &e))?;
+            links.0.insert(
+                project_id.to_string(),
+                Open {
+                    generation: c.generation,
+                    link,
+                    first: None,
+                },
+            );
         }
         let gate = gate(project_id);
         let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -966,7 +1131,10 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
         // record again, so a turning off, on again or an erasure meanwhile
         // is honoured.
         let record = {
-            let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "the database is busy".to_string())?;
             if local_only(&conn, project_id) {
                 drop(conn);
                 links.0.remove(project_id);
@@ -974,7 +1142,13 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
                 return Err(LOCAL_ONLY_TURNED_OFF.into());
             }
             match config(&conn, project_id).map_err(db_err)? {
-                Some(now) if now.enabled && now.generation == c.generation && now.sent_seq == c.sent_seq => next_record(&conn, &chain, c.sent_seq).map_err(db_err)?,
+                Some(now)
+                    if now.enabled
+                        && now.generation == c.generation
+                        && now.sent_seq == c.sent_seq =>
+                {
+                    next_record(&conn, &chain, c.sent_seq).map_err(db_err)?
+                }
                 _ => None,
             }
         };
@@ -982,23 +1156,38 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
             // Changed meanwhile: the next turn reads what is on now.
             continue;
         };
-        let Some(open) = links.0.get_mut(project_id) else { continue };
+        let Some(open) = links.0.get_mut(project_id) else {
+            continue;
+        };
         #[cfg(test)]
         writing::began(c.destination.port);
-        let written = open.link.send(&message(&record, c.destination.transport.limit()));
+        let written = open
+            .link
+            .send(&message(&record, c.destination.transport.limit()));
         #[cfg(test)]
         writing::ended(c.destination.port);
         if let Err(e) = written {
             if let Some(first) = links.0.remove(project_id).and_then(|o| o.first) {
                 send_again_from(state, project_id, c.generation, &first)?;
             }
-            return Err(failed(state, project_id, c.generation, &format!("Sending to {}:{} failed: {e}", c.destination.host, c.destination.port)));
+            return Err(failed(
+                state,
+                project_id,
+                c.generation,
+                &format!(
+                    "Sending to {}:{} failed: {e}",
+                    c.destination.host, c.destination.port
+                ),
+            ));
         }
         if c.destination.transport != Transport::Udp && open.first.is_none() {
             open.first = Some((record.seq - 1, record.prev_hash.clone()));
         }
         let moved = {
-            let conn = state.db.lock().map_err(|_| "the database is busy".to_string())?;
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| "the database is busy".to_string())?;
             conn.execute(
                 "UPDATE syslog_forward SET sent_seq = ?1, sent_hash = ?2, last_sent_ms = ?3, last_error = NULL, last_error_ms = NULL
                  WHERE project_id = ?4 AND generation = ?5 AND enabled = 1 AND sent_seq = ?6",
@@ -1046,39 +1235,52 @@ fn wait() {
 /// closes a connection on its first pass after its forwarding is turned
 /// off.
 pub fn start(app: AppHandle) {
-    let spawned = std::thread::Builder::new().name("ledger-forward".into()).spawn(move || {
-        let mut links = Links::default();
-        // Per project: the generation, when to try next, how long to wait after that.
-        let mut retry: HashMap<String, (i64, i64, i64)> = HashMap::new();
-        loop {
-            let state = app.state::<AppState>();
-            // Local only that came on since the last pass, written to or
-            // not, and whatever the wait before the next attempt.
-            follow_local_only(&state);
-            let on = state.db.lock().ok().and_then(|c| enabled_projects(&c).ok()).unwrap_or_default();
-            links.drop_all_but(&on);
-            retry.retain(|p, (g, _, _)| on.iter().any(|(k, kg)| k == p && kg == g));
-            for (project, generation) in &on {
-                let now = super::now_ms();
-                if retry.get(project).is_some_and(|(_, at, _)| now < *at) {
-                    continue;
-                }
-                match pump(&state, project, &mut links) {
-                    Ok(_) => {
-                        retry.remove(project);
+    let spawned = std::thread::Builder::new()
+        .name("ledger-forward".into())
+        .spawn(move || {
+            let mut links = Links::default();
+            // Per project: the generation, when to try next, how long to wait after that.
+            let mut retry: HashMap<String, (i64, i64, i64)> = HashMap::new();
+            loop {
+                let state = app.state::<AppState>();
+                // Local only that came on since the last pass, written to or
+                // not, and whatever the wait before the next attempt.
+                follow_local_only(&state);
+                let on = state
+                    .db
+                    .lock()
+                    .ok()
+                    .and_then(|c| enabled_projects(&c).ok())
+                    .unwrap_or_default();
+                links.drop_all_but(&on);
+                retry.retain(|p, (g, _, _)| on.iter().any(|(k, kg)| k == p && kg == g));
+                for (project, generation) in &on {
+                    let now = super::now_ms();
+                    if retry.get(project).is_some_and(|(_, at, _)| now < *at) {
+                        continue;
                     }
-                    Err(e) => {
-                        let wait = retry.get(project).map(|(_, _, w)| (w * 2).min(MAX_BACKOFF_MS)).unwrap_or(2_000);
-                        retry.insert(project.clone(), (*generation, now + wait, wait));
-                        crate::applog::warn("forward", &e);
+                    match pump(&state, project, &mut links) {
+                        Ok(_) => {
+                            retry.remove(project);
+                        }
+                        Err(e) => {
+                            let wait = retry
+                                .get(project)
+                                .map(|(_, _, w)| (w * 2).min(MAX_BACKOFF_MS))
+                                .unwrap_or(2_000);
+                            retry.insert(project.clone(), (*generation, now + wait, wait));
+                            crate::applog::warn("forward", &e);
+                        }
                     }
                 }
+                wait();
             }
-            wait();
-        }
-    });
+        });
     if let Err(e) = spawned {
-        crate::applog::warn("forward", &format!("the forwarding worker could not start: {e}"));
+        crate::applog::warn(
+            "forward",
+            &format!("the forwarding worker could not start: {e}"),
+        );
     }
 }
 
@@ -1088,7 +1290,8 @@ pub fn start(app: AppHandle) {
 /// a page left over from a project since closed, or a switch that ran
 /// first, never reads or sets another project's forwarding.
 fn the_pages_project(state: &AppState, project_id: &str) -> CmdResult<String> {
-    let open = open_project(state).ok_or_else(|| "Open a project first: forwarding is set per project.".to_string())?;
+    let open = open_project(state)
+        .ok_or_else(|| "Open a project first: forwarding is set per project.".to_string())?;
     crate::commands::not_another_project(state, project_id)?;
     Ok(open)
 }
@@ -1111,25 +1314,60 @@ pub fn forward_status_for(state: &AppState, project_id: &str) -> CmdResult<Statu
 /// turning on is the first record the server receives, and turning off is
 /// written after the last.
 #[tauri::command(async)]
-pub fn forward_set(state: State<'_, AppState>, project_id: String, enabled: bool, host: Option<String>, port: Option<u16>, transport: Option<String>, ca_pem: Option<String>) -> CmdResult<Status> {
-    forward_set_for(&state, &project_id, enabled, host.as_deref(), port, transport.as_deref(), ca_pem.as_deref())
+pub fn forward_set(
+    state: State<'_, AppState>,
+    project_id: String,
+    enabled: bool,
+    host: Option<String>,
+    port: Option<u16>,
+    transport: Option<String>,
+    ca_pem: Option<String>,
+) -> CmdResult<Status> {
+    forward_set_for(
+        &state,
+        &project_id,
+        enabled,
+        host.as_deref(),
+        port,
+        transport.as_deref(),
+        ca_pem.as_deref(),
+    )
 }
 
 /// [`forward_set`], without the window.
-pub fn forward_set_for(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>, port: Option<u16>, transport: Option<&str>, ca_pem: Option<&str>) -> CmdResult<Status> {
+pub fn forward_set_for(
+    state: &AppState,
+    project_id: &str,
+    enabled: bool,
+    host: Option<&str>,
+    port: Option<u16>,
+    transport: Option<&str>,
+    ca_pem: Option<&str>,
+) -> CmdResult<Status> {
     let project = the_pages_project(state, project_id)?;
     set(state, &project, enabled, host, port, transport, ca_pem)
 }
 
 /// [`forward_set`] for a project named.
-pub fn set(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>, port: Option<u16>, transport: Option<&str>, ca_pem: Option<&str>) -> CmdResult<Status> {
+pub fn set(
+    state: &AppState,
+    project_id: &str,
+    enabled: bool,
+    host: Option<&str>,
+    port: Option<u16>,
+    transport: Option<&str>,
+    ca_pem: Option<&str>,
+) -> CmdResult<Status> {
     let none = redact::Secrets::default();
     if enabled {
         let transport = Transport::parse(transport.unwrap_or("tls"))?;
         let to = Destination::checked(host.unwrap_or_default(), port, transport, ca_pem)?;
         let turned = {
             let conn = state.db.lock().map_err(db_err)?;
-            if crate::db::load_project(&conn, project_id).map_err(db_err)?.is_none() {
+            if crate::db::load_project(&conn, project_id)
+                .map_err(db_err)?
+                .is_none()
+            {
                 return Err("That project no longer exists.".into());
             }
             if local_only(&conn, project_id) {
@@ -1139,7 +1377,14 @@ pub fn set(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>
         };
         if turned {
             let body = json!({ "host": to.host, "port": to.port, "transport": to.transport.word(), "caCertificate": to.ca_pem.is_some(), "osAccount": ledger::os_account() });
-            ledger::note_logged(state, &none, Some(project_id), ON_KIND, ledger::ENGINEER, body);
+            ledger::note_logged(
+                state,
+                &none,
+                Some(project_id),
+                ON_KIND,
+                ledger::ENGINEER,
+                body,
+            );
         }
     } else {
         let gate = gate(project_id);
@@ -1151,7 +1396,14 @@ pub fn set(state: &AppState, project_id: &str, enabled: bool, host: Option<&str>
         };
         if was_on {
             let body = json!({ "host": before.host, "port": before.port, "transport": before.transport.word(), "sentSeq": before.sent_seq, "notSent": before.pending, "osAccount": ledger::os_account() });
-            ledger::note_logged(state, &none, Some(project_id), OFF_KIND, ledger::ENGINEER, body);
+            ledger::note_logged(
+                state,
+                &none,
+                Some(project_id),
+                OFF_KIND,
+                ledger::ENGINEER,
+                body,
+            );
         }
     }
     wake();

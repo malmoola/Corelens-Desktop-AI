@@ -27,7 +27,10 @@
 
 use std::collections::HashMap;
 
-use crate::visio_import::{addresses_in, name_without_address, ImportedDevice, ImportedLink, ImportedPage, TextStyle, VisioImport};
+use crate::visio_import::{
+    addresses_in, name_without_address, ImportedDevice, ImportedLink, ImportedPage, TextStyle,
+    VisioImport,
+};
 
 /// Diagram pixels to the inches the shared model measures in.
 const PX_PER_INCH: f64 = 96.0;
@@ -42,7 +45,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            if let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(b);
                 i += 3;
                 continue;
@@ -83,13 +89,24 @@ fn style_map(style: &str) -> HashMap<String, String> {
 
 /// A label's text: HTML tags gone, line breaks as spaces, entities read.
 fn plain_label(value: &str) -> String {
-    let with_breaks = value.replace("<br>", " ").replace("<br/>", " ").replace("<div>", " ").replace("</div>", " ").replace("<p>", " ").replace("</p>", " ");
+    let with_breaks = value
+        .replace("<br>", " ")
+        .replace("<br/>", " ")
+        .replace("<div>", " ")
+        .replace("</div>", " ")
+        .replace("<p>", " ")
+        .replace("</p>", " ");
     // Only what looks like a tag is a tag: `Gi0/0 <> Gi1/0/1` is a label.
     let mut out = String::new();
     let mut in_tag = false;
     let chars: Vec<char> = with_breaks.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
-        if !in_tag && c == '<' && chars.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == '/' || *n == '!') {
+        if !in_tag
+            && c == '<'
+            && chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_ascii_alphabetic() || *n == '/' || *n == '!')
+        {
             in_tag = true;
         } else if in_tag && c == '>' {
             in_tag = false;
@@ -97,16 +114,38 @@ fn plain_label(value: &str) -> String {
             out.push(c);
         }
     }
-    let decoded = out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A Corelens device type from a draw.io shape name and label.
 pub fn device_type_for_shape(shape: &str, label: &str) -> &'static str {
-    let s = format!("{} {}", shape.to_ascii_lowercase().replace(['.', '_'], " "), label.to_ascii_lowercase());
+    let s = format!(
+        "{} {}",
+        shape.to_ascii_lowercase().replace(['.', '_'], " "),
+        label.to_ascii_lowercase()
+    );
     const RULES: &[(&[&str], &str)] = &[
-        (&["wireless lan controller", "wlc", "wireless controller"], "wireless-controller"),
-        (&["access point", "wireless hub", "wireless router", "antenna", "wifi"], "access-point"),
+        (
+            &["wireless lan controller", "wlc", "wireless controller"],
+            "wireless-controller",
+        ),
+        (
+            &[
+                "access point",
+                "wireless hub",
+                "wireless router",
+                "antenna",
+                "wifi",
+            ],
+            "access-point",
+        ),
         (&["firewall"], "firewall"),
         (&["load balancer", "netscaler"], "load-balancer"),
         (&["router"], "router"),
@@ -119,14 +158,41 @@ pub fn device_type_for_shape(shape: &str, label: &str) -> &'static str {
         (&["storage", " nas", " san", "disk"], "storage"),
         (&["database"], "database"),
         (&["virtual", " vm "], "vm"),
-        (&["server", "mainframe", "blade", "rack ibm", "rack oracle", "rack dell", "rack hp"], "server"),
+        (
+            &[
+                "server",
+                "mainframe",
+                "blade",
+                "rack ibm",
+                "rack oracle",
+                "rack dell",
+                "rack hp",
+            ],
+            "server",
+        ),
         (&["printer"], "printer"),
         (&["phone"], "ip-phone"),
         (&["camera", "cctv"], "camera"),
         (&["cloud", "internet"], "internet"),
-        (&["laptop", "desktop", " pc", "workstation", "terminal", "client", "monitor", "tablet", "mobile"], "endpoint"),
+        (
+            &[
+                "laptop",
+                "desktop",
+                " pc",
+                "workstation",
+                "terminal",
+                "client",
+                "monitor",
+                "tablet",
+                "mobile",
+            ],
+            "endpoint",
+        ),
     ];
-    RULES.iter().find(|(words, _)| words.iter().any(|w| s.contains(w))).map_or("generic", |(_, t)| t)
+    RULES
+        .iter()
+        .find(|(words, _)| words.iter().any(|w| s.contains(w)))
+        .map_or("generic", |(_, t)| t)
 }
 
 struct Cell<'a> {
@@ -142,7 +208,9 @@ struct Cell<'a> {
 }
 
 fn num(n: roxmltree::Node, name: &str) -> f64 {
-    n.attribute(name).and_then(|v| v.parse().ok()).unwrap_or(0.0)
+    n.attribute(name)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0)
 }
 
 fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), String> {
@@ -151,9 +219,18 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
     for node in doc.descendants().filter(|n| n.has_tag_name("mxCell")) {
         // A cell wrapped in <object> or <UserObject> takes its id and label
         // from the wrapper, which is where custom data lives too.
-        let wrapper = node.parent_element().filter(|p| p.has_tag_name("object") || p.has_tag_name("UserObject"));
-        let id = wrapper.and_then(|w| w.attribute("id")).or_else(|| node.attribute("id")).unwrap_or_default().to_string();
-        let label = wrapper.and_then(|w| w.attribute("label")).or_else(|| node.attribute("value")).unwrap_or_default();
+        let wrapper = node
+            .parent_element()
+            .filter(|p| p.has_tag_name("object") || p.has_tag_name("UserObject"));
+        let id = wrapper
+            .and_then(|w| w.attribute("id"))
+            .or_else(|| node.attribute("id"))
+            .unwrap_or_default()
+            .to_string();
+        let label = wrapper
+            .and_then(|w| w.attribute("label"))
+            .or_else(|| node.attribute("value"))
+            .unwrap_or_default();
         cells.push(Cell {
             id,
             parent: node.attribute("parent").unwrap_or_default().to_string(),
@@ -194,16 +271,29 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
         .filter_map(|c| {
             let g = c.geometry?;
             let (ox, oy) = origin(&c.id);
-            Some((c.id.as_str(), (ox + num(g, "x"), oy + num(g, "y"), num(g, "width"), num(g, "height"))))
+            Some((
+                c.id.as_str(),
+                (
+                    ox + num(g, "x"),
+                    oy + num(g, "y"),
+                    num(g, "width"),
+                    num(g, "height"),
+                ),
+            ))
         })
         .collect();
 
-    let is_text = |c: &Cell| c.style.contains_key("text") || c.style.get("shape").is_some_and(|s| s == "text") || c.style.contains_key("edgeLabel");
+    let is_text = |c: &Cell| {
+        c.style.contains_key("text")
+            || c.style.get("shape").is_some_and(|s| s == "text")
+            || c.style.contains_key("edgeLabel")
+    };
     // A stencil shape, but not a group: an AWS VPC or subnet is drawn as
     // `mxgraph.aws4.group` and is an area, not a device.
     let has_shape = |c: &Cell| {
         let shape = c.style.get("shape").map(String::as_str).unwrap_or("");
-        !shape.contains("group") && (shape.starts_with("mxgraph.") || shape == "image" || c.style.contains_key("image"))
+        !shape.contains("group")
+            && (shape.starts_with("mxgraph.") || shape == "image" || c.style.contains_key("image"))
     };
     // The shape a loose line's end touches: the smallest box within reach
     // that is a drawn shape, so a zone behind a device does not win.
@@ -228,14 +318,25 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
     let mut loose = 0;
     for e in cells.iter().filter(|c| c.edge) {
         let point = |role: &str| {
-            e.geometry.and_then(|g| g.children().find(|p| p.has_tag_name("mxPoint") && p.attribute("as") == Some(role))).map(|p| {
-                let (ox, oy) = origin(&e.id);
-                (ox + num(p, "x"), oy + num(p, "y"))
-            })
+            e.geometry
+                .and_then(|g| {
+                    g.children()
+                        .find(|p| p.has_tag_name("mxPoint") && p.attribute("as") == Some(role))
+                })
+                .map(|p| {
+                    let (ox, oy) = origin(&e.id);
+                    (ox + num(p, "x"), oy + num(p, "y"))
+                })
         };
         let glued = e.source.is_some() && e.target.is_some();
-        let a = e.source.clone().or_else(|| point("sourcePoint").and_then(|(x, y)| touching(x, y)));
-        let b = e.target.clone().or_else(|| point("targetPoint").and_then(|(x, y)| touching(x, y)));
+        let a = e
+            .source
+            .clone()
+            .or_else(|| point("sourcePoint").and_then(|(x, y)| touching(x, y)));
+        let b = e
+            .target
+            .clone()
+            .or_else(|| point("targetPoint").and_then(|(x, y)| touching(x, y)));
         let (Some(a), Some(b)) = (a, b) else {
             loose += 1;
             continue;
@@ -247,19 +348,41 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
         let (ox, oy) = origin(&e.id);
         let waypoints = e
             .geometry
-            .and_then(|g| g.children().find(|c| c.has_tag_name("Array") && c.attribute("as") == Some("points")))
-            .map(|arr| arr.children().filter(|p| p.has_tag_name("mxPoint")).map(|p| [(ox + num(p, "x")) / PX_PER_INCH, -(oy + num(p, "y")) / PX_PER_INCH]).collect())
+            .and_then(|g| {
+                g.children()
+                    .find(|c| c.has_tag_name("Array") && c.attribute("as") == Some("points"))
+            })
+            .map(|arr| {
+                arr.children()
+                    .filter(|p| p.has_tag_name("mxPoint"))
+                    .map(|p| {
+                        [
+                            (ox + num(p, "x")) / PX_PER_INCH,
+                            -(oy + num(p, "y")) / PX_PER_INCH,
+                        ]
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let (sp, tp) = crate::visio_import::split_port_pair(&e.label).unwrap_or_default();
         of_line.insert(e.id.as_str(), links.len());
         links.push(ImportedLink {
             source: a,
             target: b,
-            label: if sp.is_empty() { e.label.clone() } else { String::new() },
+            label: if sp.is_empty() {
+                e.label.clone()
+            } else {
+                String::new()
+            },
             source_port: sp,
             target_port: tp,
             glued,
-            color: e.style.get("strokeColor").filter(|c| c.starts_with('#')).map(|c| c.to_ascii_lowercase()).unwrap_or_default(),
+            color: e
+                .style
+                .get("strokeColor")
+                .filter(|c| c.starts_with('#'))
+                .map(|c| c.to_ascii_lowercase())
+                .unwrap_or_default(),
             waypoints,
         });
     }
@@ -268,8 +391,16 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
     // 1 its end. At an end it is that end's port, and anywhere else the
     // line's label. Such text was passed over as a caption, so a link whose
     // label or port was written this way arrived without it.
-    for c in cells.iter().filter(|c| c.style.contains_key("edgeLabel") && !c.label.trim().is_empty()) {
-        let Some(link) = of_line.get(c.parent.as_str()).and_then(|i| links.get_mut(*i)) else { continue };
+    for c in cells
+        .iter()
+        .filter(|c| c.style.contains_key("edgeLabel") && !c.label.trim().is_empty())
+    {
+        let Some(link) = of_line
+            .get(c.parent.as_str())
+            .and_then(|i| links.get_mut(*i))
+        else {
+            continue;
+        };
         let along = c.geometry.map(|g| num(g, "x")).unwrap_or(0.0);
         let text = c.label.trim().to_string();
         let place = if along <= -0.5 {
@@ -290,12 +421,18 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
         ));
     }
 
-    let ends: std::collections::HashSet<&str> = links.iter().flat_map(|l| [l.source.as_str(), l.target.as_str()]).collect();
+    let ends: std::collections::HashSet<&str> = links
+        .iter()
+        .flat_map(|l| [l.source.as_str(), l.target.as_str()])
+        .collect();
     let mut devices = Vec::new();
     let mut skipped = 0;
     for c in cells.iter().filter(|c| c.vertex) {
-        let Some(&(x, y, w, h)) = boxes.get(c.id.as_str()) else { continue };
-        let is_device = ends.contains(c.id.as_str()) || (has_shape(c) && !is_text(c) && !c.style.contains_key("container"));
+        let Some(&(x, y, w, h)) = boxes.get(c.id.as_str()) else {
+            continue;
+        };
+        let is_device = ends.contains(c.id.as_str())
+            || (has_shape(c) && !is_text(c) && !c.style.contains_key("container"));
         if !is_device {
             if !c.label.is_empty() || has_shape(c) {
                 skipped += 1;
@@ -305,17 +442,39 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
         let shape = c.style.get("shape").cloned().unwrap_or_default();
         let readable_shape = shape.rsplit('.').next().unwrap_or("").replace('_', " ");
         let name = name_without_address(&c.label);
-        let bits = c.style.get("fontStyle").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        let bits = c
+            .style
+            .get("fontStyle")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
         let style = TextStyle {
             bold: bits & 1 != 0,
             italic: bits & 2 != 0,
-            size: c.style.get("fontSize").and_then(|v| v.parse::<f64>().ok()).map(|px| px * 0.75),
-            color: c.style.get("fontColor").filter(|v| v.starts_with('#')).map(|v| v.to_ascii_lowercase()).unwrap_or_default(),
-            align: c.style.get("align").filter(|a| ["left", "center", "right"].contains(&a.as_str())).cloned().unwrap_or_default(),
+            size: c
+                .style
+                .get("fontSize")
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|px| px * 0.75),
+            color: c
+                .style
+                .get("fontColor")
+                .filter(|v| v.starts_with('#'))
+                .map(|v| v.to_ascii_lowercase())
+                .unwrap_or_default(),
+            align: c
+                .style
+                .get("align")
+                .filter(|a| ["left", "center", "right"].contains(&a.as_str()))
+                .cloned()
+                .unwrap_or_default(),
         };
         devices.push(ImportedDevice {
             id: c.id.clone(),
-            label: if name.is_empty() { readable_shape.clone() } else { name },
+            label: if name.is_empty() {
+                readable_shape.clone()
+            } else {
+                name
+            },
             addresses: addresses_in(&c.label),
             device_type: device_type_for_shape(&shape, &c.label).to_string(),
             model: readable_shape,
@@ -330,28 +489,49 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
     if skipped > 0 {
         warnings.push(format!("{name}: {skipped} area{}, caption{} and other shape{} that are not devices were left out.", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "" } else { "s" }, if skipped == 1 { "" } else { "s" }));
     }
-    Ok((ImportedPage { name: name.to_string(), devices, links }, warnings))
+    Ok((
+        ImportedPage {
+            name: name.to_string(),
+            devices,
+            links,
+        },
+        warnings,
+    ))
 }
 
 /// A whole `.drawio` file, every page.
 pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
-    let doc = roxmltree::Document::parse(text).map_err(|e| format!("This is not a draw.io file: {e}"))?;
+    let doc =
+        roxmltree::Document::parse(text).map_err(|e| format!("This is not a draw.io file: {e}"))?;
     let root = doc.root_element();
     let mut pages = Vec::new();
     let mut warnings = Vec::new();
     let diagrams: Vec<_> = if root.has_tag_name("mxfile") {
-        root.children().filter(|n| n.has_tag_name("diagram")).collect()
+        root.children()
+            .filter(|n| n.has_tag_name("diagram"))
+            .collect()
     } else if root.has_tag_name("mxGraphModel") {
         let (page, w) = read_page(text, "Page-1")?;
-        return Ok(VisioImport { pages: vec![page], warnings: w });
+        return Ok(VisioImport {
+            pages: vec![page],
+            warnings: w,
+        });
     } else {
-        return Err(format!("This is XML, but not a draw.io drawing (it starts with <{}>).", root.tag_name().name()));
+        return Err(format!(
+            "This is XML, but not a draw.io drawing (it starts with <{}>).",
+            root.tag_name().name()
+        ));
     };
     for (i, d) in diagrams.iter().enumerate() {
-        let name = d.attribute("name").map(str::to_string).unwrap_or_else(|| format!("Page-{}", i + 1));
+        let name = d
+            .attribute("name")
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Page-{}", i + 1));
         let result = match d.children().find(|n| n.has_tag_name("mxGraphModel")) {
             Some(model) => read_page(&text[model.range()], &name),
-            None => inflate_page(d.text().unwrap_or_default()).and_then(|xml| read_page(&xml, &name)),
+            None => {
+                inflate_page(d.text().unwrap_or_default()).and_then(|xml| read_page(&xml, &name))
+            }
         };
         match result {
             Ok((page, w)) => {
@@ -362,7 +542,10 @@ pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
         }
     }
     if pages.is_empty() {
-        return Err(warnings.first().cloned().unwrap_or_else(|| "The file has no pages.".into()));
+        return Err(warnings
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "The file has no pages.".into()));
     }
     Ok(VisioImport { pages, warnings })
 }
@@ -389,7 +572,16 @@ mod tests {
     fn compressed(xml: &str) -> String {
         use base64::Engine;
         use std::io::Write;
-        let encoded: String = xml.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let encoded: String = xml
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect();
         let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all(encoded.as_bytes()).unwrap();
         base64::engine::general_purpose::STANDARD.encode(z.finish().unwrap())
@@ -397,30 +589,79 @@ mod tests {
 
     #[test]
     fn a_page_reads_as_devices_and_links() {
-        let file = format!(r#"<mxfile host="app.diagrams.net" version="24.8.3"><diagram name="Core" id="a">{PAGE}</diagram><diagram name="Copy" id="b">{}</diagram></mxfile>"#, compressed(PAGE));
+        let file = format!(
+            r#"<mxfile host="app.diagrams.net" version="24.8.3"><diagram name="Core" id="a">{PAGE}</diagram><diagram name="Copy" id="b">{}</diagram></mxfile>"#,
+            compressed(PAGE)
+        );
         let r = import_drawio(&file).unwrap();
         assert_eq!(r.pages.len(), 2, "{:?}", r.warnings);
-        assert_eq!(r.pages[0], r.pages[1].clone().tap_name("Core"), "a compressed page reads the same as a plain one");
+        assert_eq!(
+            r.pages[0],
+            r.pages[1].clone().tap_name("Core"),
+            "a compressed page reads the same as a plain one"
+        );
         let p = &r.pages[0];
 
         let rtr = p.devices.iter().find(|d| d.id == "rtr").unwrap();
-        assert_eq!((rtr.label.as_str(), rtr.device_type.as_str()), ("EDGE-RTR1", "router"));
+        assert_eq!(
+            (rtr.label.as_str(), rtr.device_type.as_str()),
+            ("EDGE-RTR1", "router")
+        );
         assert_eq!(rtr.addresses, vec!["192.0.2.1"]);
-        assert_eq!(rtr.label_style.as_ref().map(|s| (s.bold, s.size, s.color.as_str())), Some((true, Some(12.0), "#ff0000")));
-        assert!((rtr.x - 130.0 / 96.0).abs() < 1e-9 && (rtr.y + 120.0 / 96.0).abs() < 1e-9, "centre, in inches, y up");
-        assert_eq!(p.devices.iter().find(|d| d.id == "sw").unwrap().device_type, "l3-switch");
+        assert_eq!(
+            rtr.label_style
+                .as_ref()
+                .map(|s| (s.bold, s.size, s.color.as_str())),
+            Some((true, Some(12.0), "#ff0000"))
+        );
+        assert!(
+            (rtr.x - 130.0 / 96.0).abs() < 1e-9 && (rtr.y + 120.0 / 96.0).abs() < 1e-9,
+            "centre, in inches, y up"
+        );
+        assert_eq!(
+            p.devices.iter().find(|d| d.id == "sw").unwrap().device_type,
+            "l3-switch"
+        );
         let srv = p.devices.iter().find(|d| d.id == "srv").unwrap();
-        assert!((srv.x - (400.0 + 33.0 + 84.0) / 96.0).abs() < 1e-9, "inside the rack, offset by it");
+        assert!(
+            (srv.x - (400.0 + 33.0 + 84.0) / 96.0).abs() < 1e-9,
+            "inside the rack, offset by it"
+        );
         assert_eq!(srv.device_type, "server");
-        assert!(!p.devices.iter().any(|d| d.id == "zone" || d.id == "cap"), "a zone and a caption are not devices");
+        assert!(
+            !p.devices.iter().any(|d| d.id == "zone" || d.id == "cap"),
+            "a zone and a caption are not devices"
+        );
 
         let glued = p.links.iter().find(|l| l.glued).unwrap();
-        assert_eq!((glued.source_port.as_str(), glued.target_port.as_str(), glued.color.as_str()), ("Gi0/0", "Gi1/0/1", "#0070c0"));
-        assert_eq!(glued.waypoints, vec![[130.0 / 96.0, -60.0 / 96.0], [430.0 / 96.0, -60.0 / 96.0]]);
+        assert_eq!(
+            (
+                glued.source_port.as_str(),
+                glued.target_port.as_str(),
+                glued.color.as_str()
+            ),
+            ("Gi0/0", "Gi1/0/1", "#0070c0")
+        );
+        assert_eq!(
+            glued.waypoints,
+            vec![[130.0 / 96.0, -60.0 / 96.0], [430.0 / 96.0, -60.0 / 96.0]]
+        );
         let loose = p.links.iter().find(|l| !l.glued).unwrap();
-        assert_eq!((loose.source.as_str(), loose.target.as_str()), ("sw", "srv"), "a loose line joins what its ends touch — the server, not the rack round it");
-        assert!(r.warnings.iter().any(|w| w.contains("1 line not joined")), "{:?}", r.warnings);
-        assert!(r.warnings.iter().any(|w| w.contains("not devices")), "{:?}", r.warnings);
+        assert_eq!(
+            (loose.source.as_str(), loose.target.as_str()),
+            ("sw", "srv"),
+            "a loose line joins what its ends touch — the server, not the rack round it"
+        );
+        assert!(
+            r.warnings.iter().any(|w| w.contains("1 line not joined")),
+            "{:?}",
+            r.warnings
+        );
+        assert!(
+            r.warnings.iter().any(|w| w.contains("not devices")),
+            "{:?}",
+            r.warnings
+        );
     }
 
     /// Text written beside a line is the line's: a label along it, a port
@@ -439,12 +680,33 @@ mod tests {
             <mxCell id="e2-mid" value="PoE" style="edgeLabel;html=0;" parent="e2" vertex="1" connectable="0"><mxGeometry relative="1" as="geometry"><mxPoint as="offset"/></mxGeometry></mxCell>
             <mxCell id="e2-to" value="uplink" style="edgeLabel;html=0;" parent="e2" vertex="1" connectable="0"><mxGeometry x="0.9" relative="1" as="geometry"><mxPoint as="offset"/></mxGeometry></mxCell>
             </root></mxGraphModel>"#;
-        let r = import_drawio(&format!(r#"<mxfile><diagram name="P" id="p">{page}</diagram></mxfile>"#)).unwrap();
+        let r = import_drawio(&format!(
+            r#"<mxfile><diagram name="P" id="p">{page}</diagram></mxfile>"#
+        ))
+        .unwrap();
         let links = &r.pages[0].links;
         assert_eq!(links.len(), 2, "{:?}", r.warnings);
-        assert_eq!((links[0].source_port.as_str(), links[0].target_port.as_str(), links[0].label.as_str()), ("port1", "Gi1/0/48", "Trunk VLAN 10,20,30"));
-        assert_eq!((links[1].source_port.as_str(), links[1].target_port.as_str(), links[1].label.as_str()), ("Gi1/0/1", "uplink", "PoE"));
-        assert_eq!(r.pages[0].devices.len(), 2, "what is written beside a line is not a device");
+        assert_eq!(
+            (
+                links[0].source_port.as_str(),
+                links[0].target_port.as_str(),
+                links[0].label.as_str()
+            ),
+            ("port1", "Gi1/0/48", "Trunk VLAN 10,20,30")
+        );
+        assert_eq!(
+            (
+                links[1].source_port.as_str(),
+                links[1].target_port.as_str(),
+                links[1].label.as_str()
+            ),
+            ("Gi1/0/1", "uplink", "PoE")
+        );
+        assert_eq!(
+            r.pages[0].devices.len(),
+            2,
+            "what is written beside a line is not a device"
+        );
     }
 
     /// A real drawing: `CV_DRAWIO=file.drawio cargo test -p corelens-formats
@@ -455,7 +717,13 @@ mod tests {
         let text = std::fs::read_to_string(std::env::var("CV_DRAWIO").expect("CV_DRAWIO")).unwrap();
         let r = import_drawio(&text).unwrap();
         for p in &r.pages {
-            println!("page {}: {} devices, {} links ({} glued)", p.name, p.devices.len(), p.links.len(), p.links.iter().filter(|l| l.glued).count());
+            println!(
+                "page {}: {} devices, {} links ({} glued)",
+                p.name,
+                p.devices.len(),
+                p.links.len(),
+                p.links.iter().filter(|l| l.glued).count()
+            );
             for d in p.devices.iter().take(6) {
                 println!("  {} [{}] {:?}", d.label, d.device_type, d.addresses);
             }
@@ -465,10 +733,17 @@ mod tests {
 
     #[test]
     fn other_files_are_named_for_what_they_are() {
-        assert!(import_drawio("<nmaprun/>").unwrap_err().contains("not a draw.io"));
-        assert!(import_drawio("not xml").unwrap_err().contains("not a draw.io"));
+        assert!(import_drawio("<nmaprun/>")
+            .unwrap_err()
+            .contains("not a draw.io"));
+        assert!(import_drawio("not xml")
+            .unwrap_err()
+            .contains("not a draw.io"));
         // As an attribute arrives once the XML reader has decoded it.
-        assert_eq!(plain_label("Enterprise&nbsp;<div>Location</div>"), "Enterprise Location");
+        assert_eq!(
+            plain_label("Enterprise&nbsp;<div>Location</div>"),
+            "Enterprise Location"
+        );
         assert_eq!(plain_label("Gi0/0 <> Gi1/0/1"), "Gi0/0 <> Gi1/0/1");
         assert_eq!(percent_decode("a%20b%C3%A9"), "a bé");
     }

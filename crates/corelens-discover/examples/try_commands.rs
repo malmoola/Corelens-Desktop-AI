@@ -37,7 +37,10 @@ async fn main() {
     let host = std::env::var("CV_HOST").expect("set CV_HOST");
     let user = std::env::var("CV_USER").expect("set CV_USER");
     let pass = std::env::var("CV_PASS").expect("set CV_PASS");
-    let port: u16 = std::env::var("CV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(22);
+    let port: u16 = std::env::var("CV_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(22);
     let commands: Vec<String> = std::env::var("CV_CMDS")
         .expect("set CV_CMDS, semicolon separated")
         .split(';')
@@ -52,10 +55,20 @@ async fn main() {
     let options = SshOptions {
         port,
         // CV_CONNECT: seconds to wait for the banner; a PAN-OS management plane took 15.
-        connect_timeout: Duration::from_secs(std::env::var("CV_CONNECT").ok().and_then(|t| t.parse().ok()).unwrap_or(10)),
+        connect_timeout: Duration::from_secs(
+            std::env::var("CV_CONNECT")
+                .ok()
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(10),
+        ),
         auth_timeout: Duration::from_secs(90),
         // CV_TIMEOUT: seconds per command; a traceroute wants minutes.
-        command_timeout: Duration::from_secs(std::env::var("CV_TIMEOUT").ok().and_then(|t| t.parse().ok()).unwrap_or(45)),
+        command_timeout: Duration::from_secs(
+            std::env::var("CV_TIMEOUT")
+                .ok()
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(45),
+        ),
         login_transcript: None,
         support_capture: None,
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
@@ -66,13 +79,14 @@ async fn main() {
         enable_password: std::env::var("CV_ENABLE").ok().map(Secret::new),
     };
 
-    let mut device = match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
-        Ok(d) => d,
-        Err(e) => {
-            println!("FAILED to connect: {e}");
-            return;
-        }
-    };
+    let mut device =
+        match Device::connect(&host, &credentials, options, Arc::clone(&store), Some(tx)).await {
+            Ok(d) => d,
+            Err(e) => {
+                println!("FAILED to connect: {e}");
+                return;
+            }
+        };
     println!("prompt: {:?}\n", device.prompt.text);
 
     // CV_WATCH=1: each chunk as it arrives, timed, and what a timed-out
@@ -87,7 +101,11 @@ async fn main() {
                 let began = std::time::Instant::now();
                 while let Some(chunk) = rx.recv().await {
                     for line in chunk.lines().filter(|l| !l.trim().is_empty()) {
-                        println!("    [{:>5.1}s] {}", began.elapsed().as_secs_f32(), line.trim_end());
+                        println!(
+                            "    [{:>5.1}s] {}",
+                            began.elapsed().as_secs_f32(),
+                            line.trim_end()
+                        );
                     }
                 }
             });
@@ -104,9 +122,16 @@ async fn main() {
             Ok(out) => {
                 let trimmed = out.trim();
                 if rejected(trimmed) {
-                    println!("--- {command}\n    NOT UNDERSTOOD: {}", trimmed.lines().next().unwrap_or(""));
+                    println!(
+                        "--- {command}\n    NOT UNDERSTOOD: {}",
+                        trimmed.lines().next().unwrap_or("")
+                    );
                 } else {
-                    println!("--- {command}\n    {} bytes, {} lines", trimmed.len(), trimmed.lines().count());
+                    println!(
+                        "--- {command}\n    {} bytes, {} lines",
+                        trimmed.len(),
+                        trimmed.lines().count()
+                    );
                     for line in trimmed.lines().take(400) {
                         println!("    | {line}");
                     }

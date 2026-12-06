@@ -37,7 +37,8 @@ pub fn model_of(version: &str) -> Option<String> {
     let labelled = |label: &str| {
         version.lines().find_map(|l| {
             let (k, v) = l.trim().split_once(':')?;
-            (k.trim().eq_ignore_ascii_case(label) && !v.trim().is_empty()).then(|| v.trim().to_ascii_uppercase())
+            (k.trim().eq_ignore_ascii_case(label) && !v.trim().is_empty())
+                .then(|| v.trim().to_ascii_uppercase())
         })
     };
     labelled("HW model").or_else(|| labelled("Version").filter(|v| v.starts_with("VYOS")))
@@ -66,7 +67,9 @@ pub fn parse_interfaces(out: &str) -> Vec<Interface> {
         }
         let indented = line.starts_with(' ');
         let (name, address, state) = if indented {
-            let Some((name, up)) = current.clone() else { continue };
+            let Some((name, up)) = current.clone() else {
+                continue;
+            };
             (name, f[0], up)
         } else {
             if f.len() < 3 {
@@ -78,7 +81,11 @@ pub fn parse_interfaces(out: &str) -> Vec<Interface> {
         };
         let ip = address.split('/').next().unwrap_or("");
         if ip.parse::<std::net::Ipv4Addr>().is_ok() {
-            found.push(Interface { name, address: Some(ip.to_string()), up: state });
+            found.push(Interface {
+                name,
+                address: Some(ip.to_string()),
+                up: state,
+            });
         }
     }
     found
@@ -110,7 +117,10 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
     let mut descr: Vec<Option<String>> = Vec::new();
     let value = |line: &str, label: &str| -> Option<String> {
         let (k, v) = line.trim().split_once(':')?;
-        k.trim().eq_ignore_ascii_case(label).then(|| v.trim().to_string()).filter(|v| !v.is_empty())
+        k.trim()
+            .eq_ignore_ascii_case(label)
+            .then(|| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     };
     for line in out.lines() {
         let t = line.trim();
@@ -118,7 +128,9 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
             let mut parts = rest.split(',');
             let local = parts.next().map(|s| s.trim().to_string());
             // Lldpd hears CDP as well, and says which it heard.
-            let via = parts.find_map(|p| p.trim().strip_prefix("via:").map(str::trim)).unwrap_or("LLDP");
+            let via = parts
+                .find_map(|p| p.trim().strip_prefix("via:").map(str::trim))
+                .unwrap_or("LLDP");
             found.push(Neighbor {
                 serial: None,
                 short_name: String::new(),
@@ -130,7 +142,11 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
                 capabilities: Vec::new(),
                 version: None,
                 class: DeviceClass::Unknown,
-                discovered_by: if via.starts_with("CDP") { Protocol::Cdp } else { Protocol::Lldp },
+                discovered_by: if via.starts_with("CDP") {
+                    Protocol::Cdp
+                } else {
+                    Protocol::Lldp
+                },
                 vendor: None,
                 chassis_id: None,
             });
@@ -141,7 +157,11 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
         if let Some(v) = value(t, "ChassisID") {
             let id = v.split_whitespace().last().unwrap_or("").to_string();
             n.chassis_id = normalise_mac(&id);
-            n.vendor = n.chassis_id.as_deref().and_then(crate::oui::vendor).map(str::to_string);
+            n.vendor = n
+                .chassis_id
+                .as_deref()
+                .and_then(crate::oui::vendor)
+                .map(str::to_string);
             if n.device_id.is_empty() {
                 n.device_id = id;
             }
@@ -155,9 +175,17 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
             match v.parse::<std::net::IpAddr>() {
                 Ok(std::net::IpAddr::V6(v6)) if (v6.segments()[0] & 0xffc0) == 0xfe80 => {}
                 Ok(ip) => {
-                    let a = DeviceAddress { ip: v, interface: None, is_management: true };
+                    let a = DeviceAddress {
+                        ip: v,
+                        interface: None,
+                        is_management: true,
+                    };
                     if ip.is_ipv4() {
-                        let at = n.addresses.iter().position(|x| x.ip.contains(':')).unwrap_or(n.addresses.len());
+                        let at = n
+                            .addresses
+                            .iter()
+                            .position(|x| x.ip.contains(':'))
+                            .unwrap_or(n.addresses.len());
                         n.addresses.insert(at, a);
                     } else {
                         n.addresses.push(a);
@@ -185,13 +213,18 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
         }
     }
     for (n, d) in found.iter_mut().zip(descr) {
-        if n.remote_interface.as_deref().and_then(normalise_mac).is_some() {
+        if n.remote_interface
+            .as_deref()
+            .and_then(normalise_mac)
+            .is_some()
+        {
             if let Some(d) = d {
                 n.remote_interface = Some(d);
             }
         }
         n.short_name = short_name(&n.device_id);
-        n.class = crate::classify::classify(n.platform.as_deref(), &n.capabilities, n.version.as_deref());
+        n.class =
+            crate::classify::classify(n.platform.as_deref(), &n.capabilities, n.version.as_deref());
     }
     found.retain(|n| !n.device_id.is_empty());
     found
@@ -211,8 +244,14 @@ mod tests {
 
     #[test]
     fn both_banners_name_the_family_and_the_model_where_there_is_one() {
-        assert_eq!(crate::dialect::family_of(EDGEOS), crate::dialect::Family::Vyatta);
-        assert_eq!(crate::dialect::family_of(VYOS), crate::dialect::Family::Vyatta);
+        assert_eq!(
+            crate::dialect::family_of(EDGEOS),
+            crate::dialect::Family::Vyatta
+        );
+        assert_eq!(
+            crate::dialect::family_of(VYOS),
+            crate::dialect::Family::Vyatta
+        );
         assert_eq!(model_of(EDGEOS).as_deref(), Some("EDGEROUTER X 5-PORT"));
         assert_eq!(model_of(VYOS).as_deref(), Some("VYOS 1.4.0"));
         assert!(!verified_against_hardware());
@@ -221,10 +260,27 @@ mod tests {
     #[test]
     fn interfaces_and_neighbours_are_read() {
         let i = parse_interfaces(INTERFACES);
-        assert_eq!(i.iter().map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up)).collect::<Vec<_>>(), [("eth0", "203.0.113.2", true), ("eth1", "10.0.0.1", true), ("eth1", "10.0.1.1", true), ("lo", "127.0.0.1", true)]);
+        assert_eq!(
+            i.iter()
+                .map(|i| (i.name.as_str(), i.address.as_deref().unwrap(), i.up))
+                .collect::<Vec<_>>(),
+            [
+                ("eth0", "203.0.113.2", true),
+                ("eth1", "10.0.0.1", true),
+                ("eth1", "10.0.1.1", true),
+                ("lo", "127.0.0.1", true)
+            ]
+        );
         let n = parse_lldp_detail(LLDP);
         assert_eq!(n.len(), 1);
-        assert_eq!((n[0].short_name.as_str(), n[0].local_interface.as_deref(), n[0].remote_interface.as_deref()), ("leaf1", Some("eth1"), Some("Ethernet3")));
+        assert_eq!(
+            (
+                n[0].short_name.as_str(),
+                n[0].local_interface.as_deref(),
+                n[0].remote_interface.as_deref()
+            ),
+            ("leaf1", Some("eth1"), Some("Ethernet3"))
+        );
         assert_eq!(n[0].addresses[0].ip, "10.0.0.2");
         assert_eq!(n[0].capabilities, ["Bridge", "Router"]);
         assert_eq!(n[0].chassis_id.as_deref(), Some("001c73aabbcc"));
@@ -233,12 +289,32 @@ mod tests {
     #[test]
     fn the_quagga_route_table_and_the_linux_arp_table_read_with_the_ordinary_readers() {
         let got = crate::routes::parse_routes(ROUTE);
-        let rows: Vec<(&str, &str, Vec<String>)> = got.iter().map(|r| (r.prefix.as_str(), r.protocol.as_str(), r.next_hops.clone())).collect();
-        assert!(rows.contains(&("0.0.0.0/0", "static", vec!["203.0.113.1".to_string()])), "{rows:?}");
-        assert!(rows.contains(&("10.0.0.0/24", "connected", vec![])), "{rows:?}");
-        assert!(rows.contains(&("192.168.50.0/24", "ospf", vec!["10.0.0.9".to_string()])), "{rows:?}");
-        assert_eq!(crate::defaultroute::parse_default_route(ROUTE).map(|a| a.to_string()).as_deref(), Some("203.0.113.1"));
+        let rows: Vec<(&str, &str, Vec<String>)> = got
+            .iter()
+            .map(|r| (r.prefix.as_str(), r.protocol.as_str(), r.next_hops.clone()))
+            .collect();
+        assert!(
+            rows.contains(&("0.0.0.0/0", "static", vec!["203.0.113.1".to_string()])),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("10.0.0.0/24", "connected", vec![])),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("192.168.50.0/24", "ospf", vec!["10.0.0.9".to_string()])),
+            "{rows:?}"
+        );
+        assert_eq!(
+            crate::defaultroute::parse_default_route(ROUTE)
+                .map(|a| a.to_string())
+                .as_deref(),
+            Some("203.0.113.1")
+        );
         let arp = crate::arp::parse_arp_table(ARP);
-        assert_eq!(arp.get("005056aabbcc").map(String::as_str), Some("10.0.0.10"));
+        assert_eq!(
+            arp.get("005056aabbcc").map(String::as_str),
+            Some("10.0.0.10")
+        );
     }
 }

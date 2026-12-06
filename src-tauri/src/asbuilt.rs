@@ -123,10 +123,32 @@ pub struct AsBuilt {
 }
 
 /// The tables the document reads.
-const READS: &[&str] = &["device", "ha_pair", "ip_address", "interface", "vrf", "fhrp", "routing_neighbor", "route", "vlan", "trunk", "acl", "nat_rule", "fw_policy"];
+const READS: &[&str] = &[
+    "device",
+    "ha_pair",
+    "ip_address",
+    "interface",
+    "vrf",
+    "fhrp",
+    "routing_neighbor",
+    "route",
+    "vlan",
+    "trunk",
+    "acl",
+    "nat_rule",
+    "fw_policy",
+];
 
 /// The tables a device's configuration summary rests on, in its order.
-const CONFIG_TABLES: &[&str] = &["routing_neighbor", "route", "vlan", "trunk", "acl", "nat_rule", "fw_policy"];
+const CONFIG_TABLES: &[&str] = &[
+    "routing_neighbor",
+    "route",
+    "vlan",
+    "trunk",
+    "acl",
+    "nat_rule",
+    "fw_policy",
+];
 
 /// What a table is called in the document.
 pub fn table_label(table: &str) -> &str {
@@ -155,7 +177,10 @@ fn cell_text(text: &str) -> String {
 }
 
 fn val(row: &Value, col: &str) -> String {
-    row.get(col).and_then(Value::as_str).map(cell_text).unwrap_or_default()
+    row.get(col)
+        .and_then(Value::as_str)
+        .map(cell_text)
+        .unwrap_or_default()
 }
 
 struct Dev {
@@ -184,7 +209,11 @@ impl Fact<'_> {
 
 /// A row's columns as a device gave them: not the reader's own fields.
 fn columns(row: &Value) -> impl Iterator<Item = (&String, &str)> {
-    row.as_object().into_iter().flatten().filter(|(k, _)| !k.starts_with('_')).filter_map(|(k, v)| v.as_str().filter(|v| !v.trim().is_empty()).map(|v| (k, v)))
+    row.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !k.starts_with('_'))
+        .filter_map(|(k, v)| v.as_str().filter(|v| !v.trim().is_empty()).map(|v| (k, v)))
 }
 
 /// What names one fact of `table` among a device's rows, or `None` for a
@@ -192,9 +221,17 @@ fn columns(row: &Value) -> impl Iterator<Item = (&String, &str)> {
 /// line), a VLAN without an id (a switchport's settings), a routing
 /// neighbour named by neither address nor router id.
 fn fact_key(table: &str, row: &Value) -> Option<String> {
-    let v = |c: &str| row.get(c).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
+    let v = |c: &str| {
+        row.get(c)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
     let all = || {
-        let cols: Vec<String> = columns(row).map(|(k, v)| format!("{k}={}", v.trim())).collect();
+        let cols: Vec<String> = columns(row)
+            .map(|(k, v)| format!("{k}={}", v.trim()))
+            .collect();
         (!cols.is_empty()).then(|| cols.join("\u{1f}"))
     };
     let required = |c: &str| Some(v(c)).filter(|x| !x.is_empty());
@@ -205,8 +242,21 @@ fn fact_key(table: &str, row: &Value) -> Option<String> {
         "vlan" => required("vlan_id"),
         "vrf" => required("name"),
         "trunk" => required("interface").map(|i| corelens_topology::ifname::key(&i)),
-        "routing_neighbor" => required("neighbor_ip").or_else(|| required("neighbor_id")).map(|who| format!("{}|{}|{who}", vrf_name(&v("vrf")), v("proto").to_ascii_lowercase())),
-        "fhrp" if !v("group").is_empty() || !v("interface").is_empty() => Some(format!("{}|{}|{}", v("proto").to_ascii_lowercase(), v("group"), corelens_topology::ifname::key(&v("interface")))),
+        "routing_neighbor" => required("neighbor_ip")
+            .or_else(|| required("neighbor_id"))
+            .map(|who| {
+                format!(
+                    "{}|{}|{who}",
+                    vrf_name(&v("vrf")),
+                    v("proto").to_ascii_lowercase()
+                )
+            }),
+        "fhrp" if !v("group").is_empty() || !v("interface").is_empty() => Some(format!(
+            "{}|{}|{}",
+            v("proto").to_ascii_lowercase(),
+            v("group"),
+            corelens_topology::ifname::key(&v("interface"))
+        )),
         "ha_pair" if !v("member").is_empty() => Some(format!("{}|{}", v("kind"), v("member"))),
         "acl" if !v("seq").is_empty() => Some(format!("{}|{}", v("name"), v("seq"))),
         _ => all(),
@@ -218,10 +268,15 @@ fn facts<'r>(table: &str, rows: &[&'r Value]) -> Vec<Fact<'r>> {
     let mut order: Vec<String> = Vec::new();
     let mut by_key: BTreeMap<String, Fact<'r>> = BTreeMap::new();
     for r in rows {
-        let Some(key) = fact_key(table, r) else { continue };
+        let Some(key) = fact_key(table, r) else {
+            continue;
+        };
         let fact = by_key.entry(key.clone()).or_insert_with(|| {
             order.push(key);
-            Fact { cols: BTreeMap::new(), rows: Vec::new() }
+            Fact {
+                cols: BTreeMap::new(),
+                rows: Vec::new(),
+            }
         });
         let mut gave = false;
         for (k, raw) in columns(r) {
@@ -237,7 +292,10 @@ fn facts<'r>(table: &str, rows: &[&'r Value]) -> Vec<Fact<'r>> {
             fact.rows.push(r);
         }
     }
-    order.into_iter().filter_map(|k| by_key.remove(&k)).collect()
+    order
+        .into_iter()
+        .filter_map(|k| by_key.remove(&k))
+        .collect()
 }
 
 struct Ctx<'a> {
@@ -253,7 +311,11 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn rows(&self, table: &str, device: &str) -> Vec<&Value> {
-        self.tables.get(table).and_then(|t| t.get(device)).map(|rows| rows.iter().collect()).unwrap_or_default()
+        self.tables
+            .get(table)
+            .and_then(|t| t.get(device))
+            .map(|rows| rows.iter().collect())
+            .unwrap_or_default()
     }
 
     fn facts(&self, table: &str, device: &str) -> Vec<Fact<'_>> {
@@ -261,37 +323,82 @@ impl Ctx<'_> {
     }
 
     fn cite(&self, table: &str, row: &Value) -> Option<Cite> {
-        cite::row_cite(&self.run.id, &self.run.source, self.run.started_ms, table, row)
+        cite::row_cite(
+            &self.run.id,
+            &self.run.source,
+            self.run.started_ms,
+            table,
+            row,
+        )
     }
 
     fn cites<'r>(&self, table: &str, rows: impl IntoIterator<Item = &'r Value>) -> Vec<Cite> {
         let mut seen = BTreeSet::new();
-        rows.into_iter().filter_map(|r| self.cite(table, r)).filter(|c| seen.insert(c.handle.clone())).collect()
+        rows.into_iter()
+            .filter_map(|r| self.cite(table, r))
+            .filter(|c| seen.insert(c.handle.clone()))
+            .collect()
     }
 
     /// One cite per command log line among `rows`: what a count rests on.
     fn per_command<'r>(&self, table: &str, rows: impl IntoIterator<Item = &'r Value>) -> Vec<Cite> {
         let mut seen = BTreeSet::new();
-        rows.into_iter().filter(|r| seen.insert(r.get("_seq").and_then(Value::as_i64).unwrap_or(0))).filter_map(|r| self.cite(table, r)).collect()
+        rows.into_iter()
+            .filter(|r| seen.insert(r.get("_seq").and_then(Value::as_i64).unwrap_or(0)))
+            .filter_map(|r| self.cite(table, r))
+            .collect()
     }
 
     /// Why `table` shows nothing for `dev` when `held` of its facts are
     /// shown; `None` when some are.
     fn gap(&self, dev: &Dev, table: &str, held: usize) -> Result<Option<Gap>, String> {
         let log = self.log.get(&dev.id).map(Vec::as_slice).unwrap_or_default();
-        Ok(match cite::coverage_of(&self.run.source, self.run.started_ms, held as i64, log, self.records.get(&dev.id), table, self.catalogs)? {
-            Coverage::Collected { .. } => None,
-            coverage => Some(Gap { device: dev.label.clone(), table: table.to_string(), coverage }),
-        })
+        Ok(
+            match cite::coverage_of(
+                &self.run.source,
+                self.run.started_ms,
+                held as i64,
+                log,
+                self.records.get(&dev.id),
+                table,
+                self.catalogs,
+            )? {
+                Coverage::Collected { .. } => None,
+                coverage => Some(Gap {
+                    device: dev.label.clone(),
+                    table: table.to_string(),
+                    coverage,
+                }),
+            },
+        )
     }
 
     fn label_of(&self, device: &str) -> String {
-        self.devices.iter().find(|d| d.id == device).map(|d| d.label.clone()).unwrap_or_else(|| device.to_string())
+        self.devices
+            .iter()
+            .find(|d| d.id == device)
+            .map(|d| d.label.clone())
+            .unwrap_or_else(|| device.to_string())
     }
 }
 
-fn part(key: String, group: Group, title: String, device: Option<String>, columns: &[&str]) -> Part {
-    Part { key, group, title, device, columns: columns.iter().map(|c| (*c).to_string()).collect(), rows: Vec::new(), gaps: Vec::new(), withheld: false }
+fn part(
+    key: String,
+    group: Group,
+    title: String,
+    device: Option<String>,
+    columns: &[&str],
+) -> Part {
+    Part {
+        key,
+        group,
+        title,
+        device,
+        columns: columns.iter().map(|c| (*c).to_string()).collect(),
+        rows: Vec::new(),
+        gaps: Vec::new(),
+        withheld: false,
+    }
 }
 
 /// Adds a row where at least one fact stands behind it.
@@ -304,7 +411,9 @@ fn push(p: &mut Part, cells: Vec<String>, cites: Vec<Cite>) {
 fn vrf_name(v: &str) -> String {
     match v.trim() {
         "" => "default".into(),
-        v if v.eq_ignore_ascii_case("global") || v.eq_ignore_ascii_case("default") => "default".into(),
+        v if v.eq_ignore_ascii_case("global") || v.eq_ignore_ascii_case("default") => {
+            "default".into()
+        }
         v => v.to_string(),
     }
 }
@@ -317,7 +426,10 @@ fn address_of(ip: &str, prefixlen: &str) -> Option<(IpAddr, u8)> {
         None => (ip.trim(), None),
     };
     let addr: IpAddr = addr.parse().ok()?;
-    let len_text = inline.filter(|l| !l.is_empty()).unwrap_or(prefixlen.trim()).trim_start_matches('/');
+    let len_text = inline
+        .filter(|l| !l.is_empty())
+        .unwrap_or(prefixlen.trim())
+        .trim_start_matches('/');
     let len = match len_text.parse::<u8>() {
         Ok(l) => l,
         Err(_) => {
@@ -336,11 +448,19 @@ fn address_of(ip: &str, prefixlen: &str) -> Option<(IpAddr, u8)> {
 fn network(addr: IpAddr, len: u8) -> IpAddr {
     match addr {
         IpAddr::V4(a) => {
-            let mask = if len == 0 { 0 } else { u32::MAX << (32 - u32::from(len)) };
+            let mask = if len == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(len))
+            };
             IpAddr::V4((u32::from(a) & mask).into())
         }
         IpAddr::V6(a) => {
-            let mask = if len == 0 { 0 } else { u128::MAX << (128 - u32::from(len)) };
+            let mask = if len == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(len))
+            };
             IpAddr::V6((u128::from(a) & mask).into())
         }
     }
@@ -348,7 +468,9 @@ fn network(addr: IpAddr, len: u8) -> IpAddr {
 
 fn is_virtual(kind: &str) -> bool {
     let k = kind.to_ascii_lowercase();
-    ["virtual", "vip", "anycast", "hsrp", "vrrp", "glbp"].iter().any(|w| k.contains(w))
+    ["virtual", "vip", "anycast", "hsrp", "vrrp", "glbp"]
+        .iter()
+        .any(|w| k.contains(w))
 }
 
 fn is_link_local(addr: IpAddr) -> bool {
@@ -376,8 +498,38 @@ struct Held {
 }
 
 fn inventory(c: &Ctx) -> Result<Vec<Part>, String> {
-    let mut inv = part("inventory".into(), Group::Inventory, "Inventory".into(), None, &["Device", "Hostname", "Vendor", "Model", "Serial", "OS version", "Management IP", "Role", "Platform"]);
-    let mut ha = part("membership".into(), Group::Inventory, "HA and stack membership".into(), None, &["Device", "Kind", "Member", "Role", "Model", "Serial", "Peer link"]);
+    let mut inv = part(
+        "inventory".into(),
+        Group::Inventory,
+        "Inventory".into(),
+        None,
+        &[
+            "Device",
+            "Hostname",
+            "Vendor",
+            "Model",
+            "Serial",
+            "OS version",
+            "Management IP",
+            "Role",
+            "Platform",
+        ],
+    );
+    let mut ha = part(
+        "membership".into(),
+        Group::Inventory,
+        "HA and stack membership".into(),
+        None,
+        &[
+            "Device",
+            "Kind",
+            "Member",
+            "Role",
+            "Model",
+            "Serial",
+            "Peer link",
+        ],
+    );
     for d in &c.devices {
         let facts = c.facts("device", &d.id);
         for f in &facts {
@@ -397,7 +549,15 @@ fn inventory(c: &Ctx) -> Result<Vec<Part>, String> {
         inv.gaps.extend(c.gap(d, "device", facts.len())?);
         let members = c.facts("ha_pair", &d.id);
         for f in &members {
-            let cells = vec![d.label.clone(), f.get("kind"), f.get("member"), f.get("role"), f.get("model"), f.get("serial"), f.get("peer_link")];
+            let cells = vec![
+                d.label.clone(),
+                f.get("kind"),
+                f.get("member"),
+                f.get("role"),
+                f.get("model"),
+                f.get("serial"),
+                f.get("peer_link"),
+            ];
             push(&mut ha, cells, c.cites("ha_pair", f.rows.iter().copied()));
         }
         ha.gaps.extend(c.gap(d, "ha_pair", members.len())?);
@@ -407,19 +567,31 @@ fn inventory(c: &Ctx) -> Result<Vec<Part>, String> {
 
 fn is_connected(proto: &str) -> bool {
     let p = proto.trim().to_ascii_lowercase();
-    p == "c" || p == "connected" || p == "direct" || p == "attached" || p.starts_with("connected") || p.starts_with("direct")
+    p == "c"
+        || p == "connected"
+        || p == "direct"
+        || p == "attached"
+        || p.starts_with("connected")
+        || p.starts_with("direct")
 }
 
 /// The prefix length of `addr` in `vrf` as the device's connected route
 /// over it says, and the route's rows, where a row of its own gave none.
-fn connected_len<'r>(routes: &'r [Fact<'r>], vrf: &str, addr: IpAddr) -> Option<(u8, &'r [&'r Value])> {
+fn connected_len<'r>(
+    routes: &'r [Fact<'r>],
+    vrf: &str,
+    addr: IpAddr,
+) -> Option<(u8, &'r [&'r Value])> {
     routes
         .iter()
         .filter(|r| is_connected(&r.get("proto")) && vrf_name(&r.get("vrf")) == vrf)
         .filter_map(|r| {
             let (net, len) = address_of(&r.get("prefix"), &r.get("mask"))?;
             let max = if net.is_ipv4() { 32 } else { 128 };
-            (len < max && net.is_ipv4() == addr.is_ipv4() && network(net, len) == network(addr, len)).then_some((len, r.rows.as_slice()))
+            (len < max
+                && net.is_ipv4() == addr.is_ipv4()
+                && network(net, len) == network(addr, len))
+            .then_some((len, r.rows.as_slice()))
         })
         .max_by_key(|(len, _)| *len)
 }
@@ -451,7 +623,13 @@ fn addressing(c: &Ctx, totals: &mut Totals) -> Result<Vec<Part>, String> {
     let mut parts = Vec::new();
     let mut held: Vec<Held> = Vec::new();
     for d in &c.devices {
-        let mut p = part(format!("addresses:{}", d.id), Group::Addressing, format!("Addresses: {}", d.label), Some(d.label.clone()), &["Interface", "Address", "VRF", "Kind", "Description"]);
+        let mut p = part(
+            format!("addresses:{}", d.id),
+            Group::Addressing,
+            format!("Addresses: {}", d.label),
+            Some(d.label.clone()),
+            &["Interface", "Address", "VRF", "Kind", "Description"],
+        );
         let interfaces = c.rows("interface", &d.id);
         let routes = c.facts("route", &d.id);
         // One address on one interface, however many commands gave it.
@@ -461,7 +639,11 @@ fn addressing(c: &Ctx, totals: &mut Totals) -> Result<Vec<Part>, String> {
             let vrf = vrf_name(&val(r, "vrf"));
             for (addr, len) in addresses_in(&val(r, "ip"), &val(r, "prefixlen")) {
                 let key = corelens_topology::ifname::key(&iface);
-                match mine.iter_mut().find(|m| m.addr == addr && m.vrf == vrf && corelens_topology::ifname::key(&m.iface) == key) {
+                match mine.iter_mut().find(|m| {
+                    m.addr == addr
+                        && m.vrf == vrf
+                        && corelens_topology::ifname::key(&m.iface) == key
+                }) {
                     Some(m) => {
                         if m.len.is_none() {
                             m.len = len;
@@ -471,14 +653,34 @@ fn addressing(c: &Ctx, totals: &mut Totals) -> Result<Vec<Part>, String> {
                         }
                         m.rows.push(r);
                     }
-                    None => mine.push(OnInterface { iface: iface.clone(), vrf: vrf.clone(), addr, len, kind: val(r, "kind"), rows: vec![r] }),
+                    None => mine.push(OnInterface {
+                        iface: iface.clone(),
+                        vrf: vrf.clone(),
+                        addr,
+                        len,
+                        kind: val(r, "kind"),
+                        rows: vec![r],
+                    }),
                 }
             }
         }
-        for OnInterface { iface, vrf, addr, len, kind, rows } in mine {
+        for OnInterface {
+            iface,
+            vrf,
+            addr,
+            len,
+            kind,
+            rows,
+        } in mine
+        {
             let key = corelens_topology::ifname::key(&iface);
             // The first row of this interface that carries a description.
-            let described = interfaces.iter().find(|i| i.get("name").and_then(Value::as_str).is_some_and(|n| corelens_topology::ifname::key(n) == key) && !val(i, "descr").is_empty());
+            let described = interfaces.iter().find(|i| {
+                i.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| corelens_topology::ifname::key(n) == key)
+                    && !val(i, "descr").is_empty()
+            });
             let mut cites = c.cites("ip_address", rows.iter().copied());
             let len = match len {
                 Some(l) => Some(l),
@@ -490,55 +692,129 @@ fn addressing(c: &Ctx, totals: &mut Totals) -> Result<Vec<Part>, String> {
             let address = len.map_or_else(|| addr.to_string(), |l| format!("{addr}/{l}"));
             let mut row_cites = cites.clone();
             row_cites.extend(described.and_then(|i| c.cite("interface", i)));
-            let cells = vec![iface.clone(), address, vrf.clone(), kind.clone(), described.map(|i| val(i, "descr")).unwrap_or_default()];
+            let cells = vec![
+                iface.clone(),
+                address,
+                vrf.clone(),
+                kind.clone(),
+                described.map(|i| val(i, "descr")).unwrap_or_default(),
+            ];
             push(&mut p, cells, row_cites);
             totals.addresses += 1;
-            held.push(Held { device: d.id.clone(), label: d.label.clone(), interface: iface, vrf, addr, len, kind, cites });
+            held.push(Held {
+                device: d.id.clone(),
+                label: d.label.clone(),
+                interface: iface,
+                vrf,
+                addr,
+                len,
+                kind,
+                cites,
+            });
         }
         p.gaps.extend(c.gap(d, "ip_address", p.rows.len())?);
         parts.push(p);
     }
 
     // Subnets: the networks the addresses make, per VRF.
-    let mut subnets = part("subnets".into(), Group::Addressing, "Subnets".into(), None, &["Subnet", "VRF", "Members"]);
+    let mut subnets = part(
+        "subnets".into(),
+        Group::Addressing,
+        "Subnets".into(),
+        None,
+        &["Subnet", "VRF", "Members"],
+    );
     let mut by_net: BTreeMap<Net, Vec<&Held>> = BTreeMap::new();
     let mut unknown: BTreeMap<String, Vec<&Held>> = BTreeMap::new();
     for h in &held {
         match h.len {
-            Some(len) => by_net.entry((h.vrf.clone(), network(h.addr, len), len)).or_default().push(h),
+            Some(len) => by_net
+                .entry((h.vrf.clone(), network(h.addr, len), len))
+                .or_default()
+                .push(h),
             None => unknown.entry(h.vrf.clone()).or_default().push(h),
         }
     }
     for ((vrf, net, len), members) in &by_net {
-        let names: Vec<String> = members.iter().map(|m| format!("{} {} {}", m.label, m.interface, m.addr)).collect();
-        push(&mut subnets, vec![format!("{net}/{len}"), vrf.clone(), names.join("; ")], members.iter().flat_map(|m| m.cites.clone()).collect());
+        let names: Vec<String> = members
+            .iter()
+            .map(|m| format!("{} {} {}", m.label, m.interface, m.addr))
+            .collect();
+        push(
+            &mut subnets,
+            vec![format!("{net}/{len}"), vrf.clone(), names.join("; ")],
+            members.iter().flat_map(|m| m.cites.clone()).collect(),
+        );
     }
     totals.subnets = subnets.rows.len();
     // An address whose length no row gave and no connected route says
     // makes no subnet that can be named; it is listed as such.
     for (vrf, members) in &unknown {
-        let names: Vec<String> = members.iter().map(|m| format!("{} {} {}", m.label, m.interface, m.addr)).collect();
-        push(&mut subnets, vec!["prefix length not collected".into(), vrf.clone(), names.join("; ")], members.iter().flat_map(|m| m.cites.clone()).collect());
+        let names: Vec<String> = members
+            .iter()
+            .map(|m| format!("{} {} {}", m.label, m.interface, m.addr))
+            .collect();
+        push(
+            &mut subnets,
+            vec![
+                "prefix length not collected".into(),
+                vrf.clone(),
+                names.join("; "),
+            ],
+            members.iter().flat_map(|m| m.cites.clone()).collect(),
+        );
     }
 
     // Conflicts: one address on two interfaces, and one network written
     // with two prefix lengths.
-    let mut conflicts = part("conflicts".into(), Group::Addressing, "Address conflicts".into(), None, &["Address", "VRF", "Where", "Problem"]);
+    let mut conflicts = part(
+        "conflicts".into(),
+        Group::Addressing,
+        "Address conflicts".into(),
+        None,
+        &["Address", "VRF", "Where", "Problem"],
+    );
     let mut by_addr: BTreeMap<(String, IpAddr), Vec<&Held>> = BTreeMap::new();
-    for h in held.iter().filter(|h| !is_virtual(&h.kind) && !is_link_local(h.addr)) {
+    for h in held
+        .iter()
+        .filter(|h| !is_virtual(&h.kind) && !is_link_local(h.addr))
+    {
         by_addr.entry((h.vrf.clone(), h.addr)).or_default().push(h);
     }
     for ((vrf, addr), on) in &by_addr {
         // A place is a device and an interface: two devices that report
         // one hostname are still two places.
-        let places: BTreeSet<(String, String)> = on.iter().map(|h| (h.device.clone(), corelens_topology::ifname::key(&h.interface))).collect();
+        let places: BTreeSet<(String, String)> = on
+            .iter()
+            .map(|h| {
+                (
+                    h.device.clone(),
+                    corelens_topology::ifname::key(&h.interface),
+                )
+            })
+            .collect();
         if places.len() < 2 {
             continue;
         }
-        let names: Vec<String> = on.iter().map(|h| format!("{} {}", h.label, h.interface)).collect();
-        push(&mut conflicts, vec![addr.to_string(), vrf.clone(), names.join("; "), format!("the same address on {} interfaces", places.len())], on.iter().flat_map(|h| h.cites.clone()).collect());
+        let names: Vec<String> = on
+            .iter()
+            .map(|h| format!("{} {}", h.label, h.interface))
+            .collect();
+        push(
+            &mut conflicts,
+            vec![
+                addr.to_string(),
+                vrf.clone(),
+                names.join("; "),
+                format!("the same address on {} interfaces", places.len()),
+            ],
+            on.iter().flat_map(|h| h.cites.clone()).collect(),
+        );
     }
-    let nets: Vec<(&Net, &Vec<&Held>)> = by_net.iter().filter(|((_, a, l), _)| *l < if a.is_ipv4() { 32 } else { 128 }).collect();
+    let nets: Vec<(&Net, &Vec<&Held>)> = by_net
+        .iter()
+        .filter(|((_, a, l), _)| *l < if a.is_ipv4() { 32 } else { 128 })
+        .collect();
     for (i, ((vrf, net, len), members)) in nets.iter().enumerate() {
         for ((vrf2, net2, len2), members2) in &nets[i + 1..] {
             if vrf != vrf2 || len == len2 || net.is_ipv4() != net2.is_ipv4() {
@@ -549,27 +825,88 @@ fn addressing(c: &Ctx, totals: &mut Totals) -> Result<Vec<Part>, String> {
                 continue;
             }
             let all: Vec<&&Held> = members.iter().chain(members2.iter()).collect();
-            let names: Vec<String> = all.iter().map(|h| format!("{} {} {}/{}", h.label, h.interface, h.addr, h.len.unwrap_or_default())).collect();
+            let names: Vec<String> = all
+                .iter()
+                .map(|h| {
+                    format!(
+                        "{} {} {}/{}",
+                        h.label,
+                        h.interface,
+                        h.addr,
+                        h.len.unwrap_or_default()
+                    )
+                })
+                .collect();
             push(
                 &mut conflicts,
-                vec![format!("{}/{shorter}", network(*net, shorter)), vrf.clone(), names.join("; "), format!("one network with prefix lengths /{len} and /{len2}")],
+                vec![
+                    format!("{}/{shorter}", network(*net, shorter)),
+                    vrf.clone(),
+                    names.join("; "),
+                    format!("one network with prefix lengths /{len} and /{len2}"),
+                ],
                 all.iter().flat_map(|h| h.cites.clone()).collect(),
             );
         }
     }
     totals.conflicts = conflicts.rows.len();
 
-    let mut vrfs = part("vrfs".into(), Group::Addressing, "VRFs".into(), None, &["Device", "VRF", "RD", "Import", "Export", "Interfaces"]);
-    let mut fhrp = part("fhrp".into(), Group::Addressing, "Gateway redundancy".into(), None, &["Device", "Protocol", "Group", "Interface", "Virtual IP", "Priority", "State", "Peer"]);
+    let mut vrfs = part(
+        "vrfs".into(),
+        Group::Addressing,
+        "VRFs".into(),
+        None,
+        &["Device", "VRF", "RD", "Import", "Export", "Interfaces"],
+    );
+    let mut fhrp = part(
+        "fhrp".into(),
+        Group::Addressing,
+        "Gateway redundancy".into(),
+        None,
+        &[
+            "Device",
+            "Protocol",
+            "Group",
+            "Interface",
+            "Virtual IP",
+            "Priority",
+            "State",
+            "Peer",
+        ],
+    );
     for d in &c.devices {
         let found = c.facts("vrf", &d.id);
         for f in &found {
-            push(&mut vrfs, vec![d.label.clone(), f.get("name"), f.get("rd"), f.get("rt_import"), f.get("rt_export"), f.get("interfaces")], c.cites("vrf", f.rows.iter().copied()));
+            push(
+                &mut vrfs,
+                vec![
+                    d.label.clone(),
+                    f.get("name"),
+                    f.get("rd"),
+                    f.get("rt_import"),
+                    f.get("rt_export"),
+                    f.get("interfaces"),
+                ],
+                c.cites("vrf", f.rows.iter().copied()),
+            );
         }
         vrfs.gaps.extend(c.gap(d, "vrf", found.len())?);
         let groups = c.facts("fhrp", &d.id);
         for f in &groups {
-            push(&mut fhrp, vec![d.label.clone(), f.get("proto"), f.get("group"), f.get("interface"), f.get("vip"), f.get("prio"), f.get("state"), f.get("peer_ip")], c.cites("fhrp", f.rows.iter().copied()));
+            push(
+                &mut fhrp,
+                vec![
+                    d.label.clone(),
+                    f.get("proto"),
+                    f.get("group"),
+                    f.get("interface"),
+                    f.get("vip"),
+                    f.get("prio"),
+                    f.get("state"),
+                    f.get("peer_ip"),
+                ],
+                c.cites("fhrp", f.rows.iter().copied()),
+            );
         }
         fhrp.gaps.extend(c.gap(d, "fhrp", groups.len())?);
     }
@@ -596,18 +933,39 @@ fn area_or_as_label(proto: &str) -> Option<&'static str> {
 fn configuration(c: &Ctx) -> Result<Vec<Part>, String> {
     let mut parts = Vec::new();
     for d in &c.devices {
-        let mut p = part(format!("configuration:{}", d.id), Group::Configuration, format!("Configuration: {}", d.label), Some(d.label.clone()), &["Item", "Detail"]);
+        let mut p = part(
+            format!("configuration:{}", d.id),
+            Group::Configuration,
+            format!("Configuration: {}", d.label),
+            Some(d.label.clone()),
+            &["Item", "Detail"],
+        );
         let mut held: BTreeMap<&str, usize> = BTreeMap::new();
         // A device is not its own neighbour: a row that names one of its
         // own addresses (an OSPF interface table) states no adjacency.
-        let own: BTreeSet<IpAddr> = c.rows("ip_address", &d.id).iter().flat_map(|r| addresses_in(&val(r, "ip"), "")).map(|(a, _)| a).collect();
-        let neighbours: Vec<Fact> = c.facts("routing_neighbor", &d.id).into_iter().filter(|f| f.get("neighbor_ip").parse::<IpAddr>().map_or(true, |ip| !own.contains(&ip))).collect();
+        let own: BTreeSet<IpAddr> = c
+            .rows("ip_address", &d.id)
+            .iter()
+            .flat_map(|r| addresses_in(&val(r, "ip"), ""))
+            .map(|(a, _)| a)
+            .collect();
+        let neighbours: Vec<Fact> = c
+            .facts("routing_neighbor", &d.id)
+            .into_iter()
+            .filter(|f| {
+                f.get("neighbor_ip")
+                    .parse::<IpAddr>()
+                    .map_or(true, |ip| !own.contains(&ip))
+            })
+            .collect();
         held.insert("routing_neighbor", neighbours.len());
         // Per protocol and VRF: the areas or ASes named, and the neighbours.
         type Areas<'f, 'r> = (BTreeSet<String>, Vec<&'f Fact<'r>>);
         let mut protocols: BTreeMap<(String, String), Areas> = BTreeMap::new();
         for f in &neighbours {
-            let e = protocols.entry((f.get("proto"), vrf_name(&f.get("vrf")))).or_default();
+            let e = protocols
+                .entry((f.get("proto"), vrf_name(&f.get("vrf"))))
+                .or_default();
             let area = f.get("area_or_as");
             if !area.is_empty() {
                 e.0.insert(area);
@@ -616,25 +974,62 @@ fn configuration(c: &Ctx) -> Result<Vec<Part>, String> {
         }
         for ((proto, vrf), (areas, facts)) in &protocols {
             let named = match area_or_as_label(proto) {
-                Some(label) if !areas.is_empty() => format!(" ({label} {})", areas.iter().cloned().collect::<Vec<_>>().join(", ")),
+                Some(label) if !areas.is_empty() => format!(
+                    " ({label} {})",
+                    areas.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
                 _ => String::new(),
             };
             push(
                 &mut p,
-                vec!["Routing protocol".into(), format!("{proto} in VRF {vrf}: {}{named}", plural(facts.len(), "neighbour", "neighbours"))],
-                c.cites("routing_neighbor", facts.iter().flat_map(|f| f.rows.iter().copied())),
+                vec![
+                    "Routing protocol".into(),
+                    format!(
+                        "{proto} in VRF {vrf}: {}{named}",
+                        plural(facts.len(), "neighbour", "neighbours")
+                    ),
+                ],
+                c.cites(
+                    "routing_neighbor",
+                    facts.iter().flat_map(|f| f.rows.iter().copied()),
+                ),
             );
         }
         for f in &neighbours {
             let id = f.get("neighbor_id");
-            let id = if id.is_empty() || id == f.get("neighbor_ip") { String::new() } else { format!(" (router id {id})") };
+            let id = if id.is_empty() || id == f.get("neighbor_ip") {
+                String::new()
+            } else {
+                format!(" (router id {id})")
+            };
             let on = f.get("local_if");
-            let on = if on.is_empty() { String::new() } else { format!(" on {on}") };
-            let who = Some(f.get("neighbor_ip")).filter(|w| !w.is_empty()).unwrap_or_else(|| f.get("neighbor_id"));
-            let id = if who == f.get("neighbor_id") { String::new() } else { id };
+            let on = if on.is_empty() {
+                String::new()
+            } else {
+                format!(" on {on}")
+            };
+            let who = Some(f.get("neighbor_ip"))
+                .filter(|w| !w.is_empty())
+                .unwrap_or_else(|| f.get("neighbor_id"));
+            let id = if who == f.get("neighbor_id") {
+                String::new()
+            } else {
+                id
+            };
             let state = f.get("state");
-            let state = if state.is_empty() { String::new() } else { format!(", {state}") };
-            push(&mut p, vec!["Routing neighbour".into(), format!("{} {who}{id}{on}{state}", f.get("proto"))], c.cites("routing_neighbor", f.rows.iter().copied()));
+            let state = if state.is_empty() {
+                String::new()
+            } else {
+                format!(", {state}")
+            };
+            push(
+                &mut p,
+                vec![
+                    "Routing neighbour".into(),
+                    format!("{} {who}{id}{on}{state}", f.get("proto")),
+                ],
+                c.cites("routing_neighbor", f.rows.iter().copied()),
+            );
         }
         let routes = c.facts("route", &d.id);
         held.insert("route", routes.len());
@@ -642,54 +1037,129 @@ fn configuration(c: &Ctx) -> Result<Vec<Part>, String> {
         for f in &routes {
             let e = by_vrf.entry(vrf_name(&f.get("vrf"))).or_default();
             let proto = f.get("proto");
-            *e.0.entry(if proto.is_empty() { "unnamed".into() } else { proto }).or_default() += 1;
+            *e.0.entry(if proto.is_empty() {
+                "unnamed".into()
+            } else {
+                proto
+            })
+            .or_default() += 1;
             e.1.push(f);
         }
         for (vrf, (protos, facts)) in &by_vrf {
             let counts: Vec<String> = protos.iter().map(|(p, n)| format!("{p} {n}")).collect();
-            push(&mut p, vec!["Routes".into(), format!("VRF {vrf}: {} ({})", plural(facts.len(), "route", "routes"), counts.join(", "))], c.per_command("route", facts.iter().flat_map(|f| f.rows.iter().copied())));
+            push(
+                &mut p,
+                vec![
+                    "Routes".into(),
+                    format!(
+                        "VRF {vrf}: {} ({})",
+                        plural(facts.len(), "route", "routes"),
+                        counts.join(", ")
+                    ),
+                ],
+                c.per_command("route", facts.iter().flat_map(|f| f.rows.iter().copied())),
+            );
         }
         let vlans = c.facts("vlan", &d.id);
         held.insert("vlan", vlans.len());
         for f in &vlans {
             let name = f.get("name");
-            let name = if name.is_empty() { String::new() } else { format!(" {name}") };
+            let name = if name.is_empty() {
+                String::new()
+            } else {
+                format!(" {name}")
+            };
             let state = f.get("state");
-            let state = if state.is_empty() { String::new() } else { format!(" ({state})") };
-            push(&mut p, vec!["VLAN".into(), format!("{}{name}{state}", f.get("vlan_id"))], c.cites("vlan", f.rows.iter().copied()));
+            let state = if state.is_empty() {
+                String::new()
+            } else {
+                format!(" ({state})")
+            };
+            push(
+                &mut p,
+                vec!["VLAN".into(), format!("{}{name}{state}", f.get("vlan_id"))],
+                c.cites("vlan", f.rows.iter().copied()),
+            );
         }
         let trunks = c.facts("trunk", &d.id);
         held.insert("trunk", trunks.len());
         for f in &trunks {
             let mut detail = vec![f.get("interface")];
-            for (label, col) in [("native", "native_vlan"), ("allowed", "allowed_vlans"), ("active", "active_vlans"), ("forwarding", "forwarding_vlans")] {
+            for (label, col) in [
+                ("native", "native_vlan"),
+                ("allowed", "allowed_vlans"),
+                ("active", "active_vlans"),
+                ("forwarding", "forwarding_vlans"),
+            ] {
                 let v = f.get(col);
                 if !v.is_empty() {
                     detail.push(format!("{label} {v}"));
                 }
             }
-            push(&mut p, vec!["Trunk".into(), detail.join("; ")], c.cites("trunk", f.rows.iter().copied()));
+            push(
+                &mut p,
+                vec!["Trunk".into(), detail.join("; ")],
+                c.cites("trunk", f.rows.iter().copied()),
+            );
         }
         let acl = c.facts("acl", &d.id);
         held.insert("acl", acl.len());
         if !acl.is_empty() {
             let lists: BTreeSet<String> = acl.iter().map(|f| f.get("name")).collect();
-            push(&mut p, vec!["Access lists".into(), format!("{}, {}", plural(lists.len(), "list", "lists"), plural(acl.len(), "rule", "rules"))], c.per_command("acl", acl.iter().flat_map(|f| f.rows.iter().copied())));
+            push(
+                &mut p,
+                vec![
+                    "Access lists".into(),
+                    format!(
+                        "{}, {}",
+                        plural(lists.len(), "list", "lists"),
+                        plural(acl.len(), "rule", "rules")
+                    ),
+                ],
+                c.per_command("acl", acl.iter().flat_map(|f| f.rows.iter().copied())),
+            );
         }
         let nat = c.facts("nat_rule", &d.id);
         held.insert("nat_rule", nat.len());
         if !nat.is_empty() {
-            push(&mut p, vec!["NAT rules".into(), plural(nat.len(), "rule", "rules")], c.per_command("nat_rule", nat.iter().flat_map(|f| f.rows.iter().copied())));
+            push(
+                &mut p,
+                vec!["NAT rules".into(), plural(nat.len(), "rule", "rules")],
+                c.per_command("nat_rule", nat.iter().flat_map(|f| f.rows.iter().copied())),
+            );
         }
         let policies = c.facts("fw_policy", &d.id);
         held.insert("fw_policy", policies.len());
         if !policies.is_empty() {
-            let disabled = policies.iter().filter(|f| matches!(f.get("enabled").to_ascii_lowercase().as_str(), "no" | "false" | "disabled" | "disable" | "0")).count();
-            let detail = if disabled > 0 { format!("{}, {disabled} disabled", plural(policies.len(), "policy", "policies")) } else { plural(policies.len(), "policy", "policies") };
-            push(&mut p, vec!["Firewall policies".into(), detail], c.per_command("fw_policy", policies.iter().flat_map(|f| f.rows.iter().copied())));
+            let disabled = policies
+                .iter()
+                .filter(|f| {
+                    matches!(
+                        f.get("enabled").to_ascii_lowercase().as_str(),
+                        "no" | "false" | "disabled" | "disable" | "0"
+                    )
+                })
+                .count();
+            let detail = if disabled > 0 {
+                format!(
+                    "{}, {disabled} disabled",
+                    plural(policies.len(), "policy", "policies")
+                )
+            } else {
+                plural(policies.len(), "policy", "policies")
+            };
+            push(
+                &mut p,
+                vec!["Firewall policies".into(), detail],
+                c.per_command(
+                    "fw_policy",
+                    policies.iter().flat_map(|f| f.rows.iter().copied()),
+                ),
+            );
         }
         for t in CONFIG_TABLES {
-            p.gaps.extend(c.gap(d, t, held.get(t).copied().unwrap_or_default())?);
+            p.gaps
+                .extend(c.gap(d, t, held.get(t).copied().unwrap_or_default())?);
         }
         parts.push(p);
     }
@@ -718,7 +1188,11 @@ fn body(p: &Part) -> String {
     let mut out = String::new();
     if p.rows.is_empty() {
         // Asked and empty is not the same as not collected.
-        let ran_empty = p.gaps.iter().filter(|g| matches!(g.coverage, Coverage::RanEmpty { .. })).count();
+        let ran_empty = p
+            .gaps
+            .iter()
+            .filter(|g| matches!(g.coverage, Coverage::RanEmpty { .. }))
+            .count();
         out.push_str(match (p.gaps.len(), ran_empty) {
             (0, _) => "None in this run.\n",
             (n, e) if n == e => "None found in this run.\n",
@@ -731,13 +1205,22 @@ fn body(p: &Part) -> String {
         for r in &p.rows {
             let cells: Vec<String> = r.cells.iter().map(|c| escape(c)).collect();
             let handles: Vec<String> = r.cites.iter().map(|c| format!("`{}`", c.handle)).collect();
-            out.push_str(&format!("| {} | {} |\n", cells.join(" | "), handles.join(" ")));
+            out.push_str(&format!(
+                "| {} | {} |\n",
+                cells.join(" | "),
+                handles.join(" ")
+            ));
         }
     }
     if !p.gaps.is_empty() {
         out.push_str("\nWhat this run does not show, and why:\n\n");
         for g in &p.gaps {
-            out.push_str(&format!("- {}, {}: {}\n", g.device, table_label(&g.table), coverage_text(&g.coverage)));
+            out.push_str(&format!(
+                "- {}, {}: {}\n",
+                g.device,
+                table_label(&g.table),
+                coverage_text(&g.coverage)
+            ));
         }
     }
     out
@@ -768,7 +1251,9 @@ fn clean_part(p: &mut Part, secrets: &Secrets) {
                     clean(e, secrets);
                 }
             }
-            Coverage::NotRun { command, reason, .. } => {
+            Coverage::NotRun {
+                command, reason, ..
+            } => {
                 if let Some(c) = command.as_mut() {
                     clean(c, secrets);
                 }
@@ -785,7 +1270,10 @@ fn clean_part(p: &mut Part, secrets: &Secrets) {
 /// its rows and gaps; a kept part's strings are cleaned one by one too.
 fn gate_parts(parts: &mut [Part], secrets: &Secrets) {
     let bodies: Vec<(String, String)> = parts.iter().map(|p| (p.title.clone(), body(p))).collect();
-    let refs: Vec<(&str, &str)> = bodies.iter().map(|(t, b)| (t.as_str(), b.as_str())).collect();
+    let refs: Vec<(&str, &str)> = bodies
+        .iter()
+        .map(|(t, b)| (t.as_str(), b.as_str()))
+        .collect();
     for (p, section) in parts.iter_mut().zip(redact::gate_sections(&refs, secrets)) {
         if section.withheld {
             p.rows.clear();
@@ -798,33 +1286,60 @@ fn gate_parts(parts: &mut [Part], secrets: &Secrets) {
 
 /// Every handle the kept parts cite, with its device, command and time.
 fn citations(parts: &[Part], c: &Ctx) -> Part {
-    let mut p = part("citations".into(), Group::Citations, "Citations".into(), None, &["Device", "Command", "Log line", "When"]);
+    let mut p = part(
+        "citations".into(),
+        Group::Citations,
+        "Citations".into(),
+        None,
+        &["Device", "Command", "Log line", "When"],
+    );
     let mut seen: BTreeMap<String, Cite> = BTreeMap::new();
     for r in parts.iter().flat_map(|p| &p.rows) {
         for cite in &r.cites {
-            seen.entry(cite.handle.clone()).or_insert_with(|| cite.clone());
+            seen.entry(cite.handle.clone())
+                .or_insert_with(|| cite.clone());
         }
     }
     for cite in seen.into_values() {
         let line = cite.seq.map(|s| s.to_string()).unwrap_or_default();
-        let cells = vec![c.label_of(&cite.device), cite.command.clone().unwrap_or_default(), line, when(cite.at, cite.at_kind)];
+        let cells = vec![
+            c.label_of(&cite.device),
+            cite.command.clone().unwrap_or_default(),
+            line,
+            when(cite.at, cite.at_kind),
+        ];
         push(&mut p, cells, vec![cite]);
     }
     p
 }
 
 /// The as-built of `run_id`. Reads only what the run collected.
-pub fn build(conn: &Connection, run_id: &str, catalogs: &[corelens_catalog::Catalog], secrets: &Secrets) -> Result<AsBuilt, String> {
+pub fn build(
+    conn: &Connection,
+    run_id: &str,
+    catalogs: &[corelens_catalog::Catalog],
+    secrets: &Secrets,
+) -> Result<AsBuilt, String> {
     let err = |e: rusqlite::Error| e.to_string();
-    let project = cdb::run_project(conn, run_id).map_err(err)?.ok_or("That collection run no longer exists.")?;
-    let run = cdb::list_runs(conn, &project).map_err(err)?.into_iter().find(|r| r.id == run_id).ok_or("That collection run no longer exists.")?;
+    let project = cdb::run_project(conn, run_id)
+        .map_err(err)?
+        .ok_or("That collection run no longer exists.")?;
+    let run = cdb::list_runs(conn, &project)
+        .map_err(err)?
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .ok_or("That collection run no longer exists.")?;
     // Every table read once and grouped by device, and every device's log
     // lines and record read once, so the work grows with the run.
     let mut tables: BTreeMap<&'static str, BTreeMap<String, Vec<Value>>> = BTreeMap::new();
     for t in READS {
         let by_dev = tables.entry(*t).or_default();
         for r in cdb::read_table(conn, run_id, t, None).map_err(err)? {
-            let dev = r.get("_device").and_then(Value::as_str).unwrap_or_default().to_string();
+            let dev = r
+                .get("_device")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
             by_dev.entry(dev).or_default().push(r);
         }
     }
@@ -833,13 +1348,35 @@ pub fn build(conn: &Connection, run_id: &str, catalogs: &[corelens_catalog::Cata
         log.entry(l.device_id.clone()).or_default().push(l);
     }
     let records: Vec<cdb::DeviceSummary> = cdb::list_devices(conn, run_id).map_err(err)?;
-    let hostname_of = |id: &str| tables["device"].get(id).into_iter().flatten().find_map(|r| r.get("hostname").and_then(Value::as_str).map(cell_text).filter(|h| !h.is_empty()));
+    let hostname_of = |id: &str| {
+        tables["device"]
+            .get(id)
+            .into_iter()
+            .flatten()
+            .find_map(|r| {
+                r.get("hostname")
+                    .and_then(Value::as_str)
+                    .map(cell_text)
+                    .filter(|h| !h.is_empty())
+            })
+    };
     let mut devices: Vec<(Dev, String)> = records
         .iter()
         .map(|d| {
             let from_prompt = crate::mcp::project::hostname_from_prompt(&d.prompt);
-            let label = hostname_of(&d.device_id).or_else(|| Some(cell_text(&from_prompt)).filter(|h| !h.is_empty())).unwrap_or_else(|| cell_text(&d.host));
-            (Dev { id: d.device_id.clone(), label, os: d.os.clone(), role: d.role.clone(), reached: d.failure.is_none() }, cell_text(&d.host))
+            let label = hostname_of(&d.device_id)
+                .or_else(|| Some(cell_text(&from_prompt)).filter(|h| !h.is_empty()))
+                .unwrap_or_else(|| cell_text(&d.host));
+            (
+                Dev {
+                    id: d.device_id.clone(),
+                    label,
+                    os: d.os.clone(),
+                    role: d.role.clone(),
+                    reached: d.failure.is_none(),
+                },
+                cell_text(&d.host),
+            )
         })
         .collect();
     // Two devices that report one name (a factory default, or one name
@@ -852,16 +1389,43 @@ pub fn build(conn: &Connection, run_id: &str, catalogs: &[corelens_catalog::Cata
         }
         for (d, host) in &mut devices {
             if count[&d.label.to_lowercase()] > 1 {
-                d.label = if round == 0 && !host.is_empty() { format!("{} ({host})", d.label) } else { format!("{} [{}]", d.label, cell_text(&d.id)) };
+                d.label = if round == 0 && !host.is_empty() {
+                    format!("{} ({host})", d.label)
+                } else {
+                    format!("{} [{}]", d.label, cell_text(&d.id))
+                };
             }
         }
     }
     let mut devices: Vec<Dev> = devices.into_iter().map(|(d, _)| d).collect();
-    devices.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
-    let records = records.into_iter().map(|d| (d.device_id.clone(), d)).collect();
-    let at_kind = if run.source == "import" { AtKind::Import } else { AtKind::Reply };
-    let ctx = Ctx { run: &run, catalogs, devices, tables, log, records };
-    let mut totals = Totals { devices: ctx.devices.len(), reached: ctx.devices.iter().filter(|d| d.reached).count(), ..Default::default() };
+    devices.sort_by(|a, b| {
+        a.label
+            .to_lowercase()
+            .cmp(&b.label.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let records = records
+        .into_iter()
+        .map(|d| (d.device_id.clone(), d))
+        .collect();
+    let at_kind = if run.source == "import" {
+        AtKind::Import
+    } else {
+        AtKind::Reply
+    };
+    let ctx = Ctx {
+        run: &run,
+        catalogs,
+        devices,
+        tables,
+        log,
+        records,
+    };
+    let mut totals = Totals {
+        devices: ctx.devices.len(),
+        reached: ctx.devices.iter().filter(|d| d.reached).count(),
+        ..Default::default()
+    };
     let mut parts = inventory(&ctx)?;
     parts.extend(addressing(&ctx, &mut totals)?);
     parts.extend(configuration(&ctx)?);
@@ -871,23 +1435,51 @@ pub fn build(conn: &Connection, run_id: &str, catalogs: &[corelens_catalog::Cata
     parts.push(cited);
     totals.gaps = parts.iter().map(|p| p.gaps.len()).sum();
     totals.withheld = parts.iter().filter(|p| p.withheld).count();
-    let info = RunInfo { id: run.id.clone(), source: run.source.clone(), seed: run.seed.clone(), started_ms: run.started_ms, finished_ms: run.finished_ms, status: run.status.clone(), at_kind };
-    Ok(AsBuilt { run: info, parts, totals })
+    let info = RunInfo {
+        id: run.id.clone(),
+        source: run.source.clone(),
+        seed: run.seed.clone(),
+        started_ms: run.started_ms,
+        finished_ms: run.finished_ms,
+        status: run.status.clone(),
+        at_kind,
+    };
+    Ok(AsBuilt {
+        run: info,
+        parts,
+        totals,
+    })
 }
 
 /// The as-built as a Markdown document, gated whole, with a model's
 /// summary of it under its label where one is given with whether the
 /// engineer has read it. A summary nobody has read is refused.
-pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Option<(&Summary, bool)>) -> Result<String, String> {
+pub fn markdown(
+    a: &AsBuilt,
+    project_name: &str,
+    secrets: &Secrets,
+    summary: Option<(&Summary, bool)>,
+) -> Result<String, String> {
     if let Some((s, _)) = summary.filter(|(s, _)| s.run_id != a.run.id) {
-        return Err(format!("That summary is of collection run {}, not {}.", s.run_id, a.run.id));
+        return Err(format!(
+            "That summary is of collection run {}, not {}.",
+            s.run_id, a.run.id
+        ));
     }
     if summary.is_some_and(|(_, read)| !read) {
         return Err("This as-built carries a summary a model wrote. It is written only once the engineer has read it.".into());
     }
     let summary = summary.map(|(s, _)| s);
-    let how = if a.run.source == "import" { "imported from files".to_string() } else { format!("collected live from {}", a.run.seed) };
-    let finished = a.run.finished_ms.map(|f| format!(", finished {}", crate::mcp::audit::when(f))).unwrap_or_default();
+    let how = if a.run.source == "import" {
+        "imported from files".to_string()
+    } else {
+        format!("collected live from {}", a.run.seed)
+    };
+    let finished = a
+        .run
+        .finished_ms
+        .map(|f| format!(", finished {}", crate::mcp::audit::when(f)))
+        .unwrap_or_default();
     let times = match a.run.at_kind {
         AtKind::Reply => "Each time is Corelens's clock when the device's reply arrived.",
         AtKind::Import => "A capture file does not say when the device answered, so each time is when the files were imported.",
@@ -909,7 +1501,10 @@ pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Opt
         a.run.status,
     );
     if let Some(sum) = summary {
-        out.push_str(&format!("## Summary\n\n*{}*\n\n", summary_label(&sum.model)));
+        out.push_str(&format!(
+            "## Summary\n\n*{}*\n\n",
+            summary_label(&sum.model)
+        ));
         for line in &sum.sentences {
             out.push_str(&format!("- {}\n", line.text.replace('\n', " ")));
         }
@@ -918,7 +1513,10 @@ pub fn markdown(a: &AsBuilt, project_name: &str, secrets: &Secrets, summary: Opt
     for p in &a.parts {
         out.push_str(&format!("## {}\n\n", p.title));
         if p.withheld {
-            out.push_str(&format!("withheld: {} held something that looks like a secret\n\n", p.title));
+            out.push_str(&format!(
+                "withheld: {} held something that looks like a secret\n\n",
+                p.title
+            ));
         } else {
             out.push_str(&body(p));
             out.push('\n');
@@ -942,17 +1540,44 @@ pub(crate) fn reports_dir(project: &str) -> PathBuf {
 /// Writes `text` into `dir` under a name Corelens chooses from the kind of
 /// report, what it is of (a run, an investigation) and the time, never
 /// over another report.
-pub(crate) fn write_file(dir: &Path, kind: &str, run_id: &str, text: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("The reports folder could not be made: {e}"))?;
-    let safe: String = run_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let stamp = crate::mcp::audit::when(crate::db::now_ms()).replace([' ', ':'], "-").trim_end_matches("-UTC").to_string();
+pub(crate) fn write_file(
+    dir: &Path,
+    kind: &str,
+    run_id: &str,
+    text: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("The reports folder could not be made: {e}"))?;
+    let safe: String = run_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stamp = crate::mcp::audit::when(crate::db::now_ms())
+        .replace([' ', ':'], "-")
+        .trim_end_matches("-UTC")
+        .to_string();
     for n in 1..1000 {
-        let suffix = if n == 1 { String::new() } else { format!("-{n}") };
+        let suffix = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
         let path = dir.join(format!("{kind}-{safe}-{stamp}{suffix}.md"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(mut f) => {
                 use std::io::Write;
-                f.write_all(text.as_bytes()).map_err(|e| format!("The report could not be written: {e}"))?;
+                f.write_all(text.as_bytes())
+                    .map_err(|e| format!("The report could not be written: {e}"))?;
                 crate::db::owner_only(&path);
                 return Ok(path);
             }
@@ -963,20 +1588,31 @@ pub(crate) fn write_file(dir: &Path, kind: &str, run_id: &str, text: &str) -> Re
     Err("The reports folder already holds a report of this for every name tried.".into())
 }
 
-pub(crate) fn catalogs(app: Option<&tauri::AppHandle>) -> Result<Vec<corelens_catalog::Catalog>, String> {
+pub(crate) fn catalogs(
+    app: Option<&tauri::AppHandle>,
+) -> Result<Vec<corelens_catalog::Catalog>, String> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app)?,
-        None => crate::collection::repo_root().map(|r| r.join("resources/catalog")).ok_or("The discovery catalogs are not installed.")?,
+        None => crate::collection::repo_root()
+            .map(|r| r.join("resources/catalog"))
+            .ok_or("The discovery catalogs are not installed.")?,
     };
-    corelens_catalog::load_dir(&dir).map_err(|e| format!("The discovery catalogs could not be read: {e}"))
+    corelens_catalog::load_dir(&dir)
+        .map_err(|e| format!("The discovery catalogs could not be read: {e}"))
 }
 
 /// `write_report`: writes the open project's as-built of a run (the newest
 /// when none is named), the incident report of one of its investigations,
 /// or a firewall's migration report, as Markdown into the project's reports folder, under a
 /// name Corelens chooses, and says where and what it holds.
-pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Value) -> Result<String, String> {
-    let obj = args.as_object().ok_or("write_report takes an object of arguments: kind, and run if not the newest.")?;
+pub(crate) fn report_tool(
+    host: &crate::mcp::Host<'_>,
+    project: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let obj = args
+        .as_object()
+        .ok_or("write_report takes an object of arguments: kind, and run if not the newest.")?;
     match obj.get("kind").and_then(Value::as_str) {
         Some("asbuilt") => {}
         Some("incident") => return crate::incident::report_tool(host, project, args),
@@ -1007,14 +1643,21 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
     let secrets = crate::mcp::vault_secrets(host.state);
     let (asbuilt, text) = {
         let conn = host.state.db.lock().map_err(|e| e.to_string())?;
-        let name = crate::db::load_project(&conn, project).map_err(|e| e.to_string())?.map(|p| p.meta.name).unwrap_or_default();
+        let name = crate::db::load_project(&conn, project)
+            .map_err(|e| e.to_string())?
+            .map(|p| p.meta.name)
+            .unwrap_or_default();
         let asbuilt = build(&conn, &run_id, &catalogs, &secrets)?;
         let text = markdown(&asbuilt, &name, &secrets, None)?;
         (asbuilt, text)
     };
     let path = write_file(&reports_dir(project), "asbuilt", &run_id, &text)?;
     let t = &asbuilt.totals;
-    let how = if asbuilt.run.source == "import" { "imported from files" } else { "collected live" };
+    let how = if asbuilt.run.source == "import" {
+        "imported from files"
+    } else {
+        "collected live"
+    };
     Ok(format!(
         "Wrote the as-built of collection run {run_id} ({how}) to {}.\n\
          Devices: {} ({} reached). Addresses: {} in {} subnets; conflicts: {}.\n\
@@ -1032,18 +1675,28 @@ pub(crate) fn report_tool(host: &crate::mcp::Host<'_>, project: &str, args: &Val
 }
 
 /// The as-built of one of the open project's runs, and that project.
-fn open_projects_asbuilt(app: &tauri::AppHandle, state: &AppState, run_id: &str) -> Result<(String, AsBuilt), String> {
+fn open_projects_asbuilt(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    run_id: &str,
+) -> Result<(String, AsBuilt), String> {
     let catalogs = catalogs(Some(app))?;
     let secrets = crate::mcp::vault_secrets(state);
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let project = cdb::run_project(&conn, run_id).map_err(|e| e.to_string())?.ok_or("That collection run no longer exists.")?;
+    let project = cdb::run_project(&conn, run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("That collection run no longer exists.")?;
     crate::commands::not_another_project(state, &project)?;
     build(&conn, run_id, &catalogs, &secrets).map(|a| (project, a))
 }
 
 /// The as-built of one of the open project's runs, for the report.
 #[tauri::command(async)]
-pub fn asbuilt_data(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String) -> Result<AsBuilt, String> {
+pub fn asbuilt_data(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<AsBuilt, String> {
     open_projects_asbuilt(&app, &state, run_id.trim()).map(|(_, a)| a)
 }
 
@@ -1052,7 +1705,11 @@ pub fn asbuilt_data(app: tauri::AppHandle, state: State<'_, AppState>, run_id: S
 /// held to that project: sent only while it is open, and under local only
 /// as its own workspace has it.
 #[tauri::command]
-pub async fn asbuilt_summary(app: tauri::AppHandle, state: State<'_, AppState>, run_id: String) -> Result<Summary, String> {
+pub async fn asbuilt_summary(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    run_id: String,
+) -> Result<Summary, String> {
     let (project, asbuilt) = open_projects_asbuilt(&app, &state, run_id.trim())?;
     summarise(&state, &project, &asbuilt).await
 }
@@ -1098,9 +1755,19 @@ Name devices, interfaces, addresses and numbers only as the facts give them.";
 pub fn summary_facts(a: &AsBuilt) -> (Vec<(String, String)>, usize) {
     let mut order: Vec<String> = Vec::new();
     let mut text: BTreeMap<String, String> = BTreeMap::new();
-    for p in a.parts.iter().filter(|p| p.group != Group::Citations && !p.withheld) {
+    for p in a
+        .parts
+        .iter()
+        .filter(|p| p.group != Group::Citations && !p.withheld)
+    {
         for r in &p.rows {
-            let cells: Vec<String> = p.columns.iter().zip(&r.cells).filter(|(_, v)| !v.is_empty()).map(|(c, v)| format!("{c}: {v}")).collect();
+            let cells: Vec<String> = p
+                .columns
+                .iter()
+                .zip(&r.cells)
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(c, v)| format!("{c}: {v}"))
+                .collect();
             let line = format!("{}: {}.", p.title, cells.join("; "));
             for cite in &r.cites {
                 match text.get_mut(&cite.handle) {
@@ -1123,7 +1790,12 @@ pub fn summary_facts(a: &AsBuilt) -> (Vec<(String, String)>, usize) {
         .into_iter()
         .take(SUMMARY_FACTS)
         .map(|h| {
-            let t: String = text.remove(&h).unwrap_or_default().chars().take(SUMMARY_FACT_CHARS).collect();
+            let t: String = text
+                .remove(&h)
+                .unwrap_or_default()
+                .chars()
+                .take(SUMMARY_FACT_CHARS)
+                .collect();
             (h, t)
         })
         .collect();
@@ -1137,7 +1809,13 @@ pub fn summary_facts(a: &AsBuilt) -> (Vec<(String, String)>, usize) {
 fn device_names(a: &AsBuilt) -> Vec<String> {
     let mut names: Vec<String> = a.parts.iter().filter_map(|p| p.device.clone()).collect();
     for p in a.parts.iter().filter(|p| p.key == "inventory") {
-        let wanted: Vec<usize> = p.columns.iter().enumerate().filter(|(_, c)| matches!(c.as_str(), "Device" | "Hostname")).map(|(i, _)| i).collect();
+        let wanted: Vec<usize> = p
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c.as_str(), "Device" | "Hostname"))
+            .map(|(i, _)| i)
+            .collect();
         for r in &p.rows {
             names.extend(wanted.iter().filter_map(|&i| r.cells.get(i)).cloned());
         }
@@ -1156,14 +1834,29 @@ pub async fn summarise(state: &AppState, project: &str, a: &AsBuilt) -> Result<S
     if facts.is_empty() {
         return Err("This run's as-built has no row to summarise, so nothing was sent.".into());
     }
-    let got = grounded::complete(state, project, "asbuilt_summary", &facts, SUMMARY_ASK, &device_names(a)).await?;
+    let got = grounded::complete(
+        state,
+        project,
+        "asbuilt_summary",
+        &facts,
+        SUMMARY_ASK,
+        &device_names(a),
+    )
+    .await?;
     if got.sentences.is_empty() {
         return Err(format!(
             "{} wrote no sentence that cites the run's facts and holds to them ({} left out), so there is no summary to add.",
             got.model, got.dropped
         ));
     }
-    Ok(Summary { run_id: a.run.id.clone(), model: got.model, sentences: got.sentences, dropped: got.dropped, withheld_facts: got.withheld_facts, left_out_facts })
+    Ok(Summary {
+        run_id: a.run.id.clone(),
+        model: got.model,
+        sentences: got.sentences,
+        dropped: got.dropped,
+        withheld_facts: got.withheld_facts,
+        left_out_facts,
+    })
 }
 
 #[cfg(test)]
@@ -1177,18 +1870,32 @@ pub(crate) mod tests {
     /// process's own, never the data folder of whoever runs the tests.
     pub(crate) fn scratch_projects() -> PathBuf {
         static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        DIR.get_or_init(|| std::env::temp_dir().join(format!("cv-asbuilt-{}", std::process::id()))).clone()
+        DIR.get_or_init(|| std::env::temp_dir().join(format!("cv-asbuilt-{}", std::process::id())))
+            .clone()
     }
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&conn);
-        conn.execute("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P', 0, 0)", []).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P', 0, 0)",
+            [],
+        )
+        .unwrap();
         conn
     }
 
     #[allow(clippy::too_many_arguments)] // one command log line, as written
-    fn line(device: &str, seq: i64, step: &str, cmd: &str, feeds: &[&str], status: &str, rows: i64, at: Option<i64>) -> LogEntry {
+    fn line(
+        device: &str,
+        seq: i64,
+        step: &str,
+        cmd: &str,
+        feeds: &[&str],
+        status: &str,
+        rows: i64,
+        at: Option<i64>,
+    ) -> LogEntry {
         LogEntry {
             device_id: device.into(),
             seq,
@@ -1215,10 +1922,38 @@ pub(crate) mod tests {
 
     /// One command's rows on one device, with their log line.
     #[allow(clippy::too_many_arguments)] // one command and what it returned
-    fn rows(c: &Connection, run: &str, dev: &str, seq: i64, step: &str, cmd: &str, table: &str, values: &[serde_json::Value], at: Option<i64>) {
-        write_log(c, run, dev, seq, &line(dev, seq, step, cmd, &[table], "ok", values.len() as i64, at)).unwrap();
+    fn rows(
+        c: &Connection,
+        run: &str,
+        dev: &str,
+        seq: i64,
+        step: &str,
+        cmd: &str,
+        table: &str,
+        values: &[serde_json::Value],
+        at: Option<i64>,
+    ) {
+        write_log(
+            c,
+            run,
+            dev,
+            seq,
+            &line(dev, seq, step, cmd, &[table], "ok", values.len() as i64, at),
+        )
+        .unwrap();
         for v in values {
-            write_row(c, run, dev, Source { step_id: step, seq, ran_at: at }, &normalise(table, v)).unwrap();
+            write_row(
+                c,
+                run,
+                dev,
+                Source {
+                    step_id: step,
+                    seq,
+                    ran_at: at,
+                },
+                &normalise(table, v),
+            )
+            .unwrap();
         }
     }
 
@@ -1231,21 +1966,180 @@ pub(crate) mod tests {
     pub(crate) fn a_run(c: &Connection, run: &str, source: &str, descr_b: &str) {
         open_run(c, run, "p1", "192.0.2.1", false, None, source).unwrap();
         let at = |n: i64| (source != "import").then_some(AT + n);
-        for (dev, host, os, role, name) in [("dev-a", "192.0.2.1", "cisco_ios", "switch", "SW-A"), ("dev-b", "192.0.2.2", "cisco_ios", "switch", "SW-B"), ("dev-f", "192.0.2.3", "cisco_asa", "firewall", "FW-1")] {
-            write_device(c, run, dev, host, Some(os), Some(role), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
-            rows(c, run, dev, 1, "show_version", "show version", "device", &[json!({"hostname": name, "serial": format!("FAKE-{name}"), "hardware": "FAKE-MODEL", "version": "17.9.4a"})], at(1));
+        for (dev, host, os, role, name) in [
+            ("dev-a", "192.0.2.1", "cisco_ios", "switch", "SW-A"),
+            ("dev-b", "192.0.2.2", "cisco_ios", "switch", "SW-B"),
+            ("dev-f", "192.0.2.3", "cisco_asa", "firewall", "FW-1"),
+        ] {
+            write_device(
+                c,
+                run,
+                dev,
+                host,
+                Some(os),
+                Some(role),
+                &[],
+                "",
+                &format!("{name}#"),
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            rows(
+                c,
+                run,
+                dev,
+                1,
+                "show_version",
+                "show version",
+                "device",
+                &[
+                    json!({"hostname": name, "serial": format!("FAKE-{name}"), "hardware": "FAKE-MODEL", "version": "17.9.4a"}),
+                ],
+                at(1),
+            );
         }
-        rows(c, run, "dev-a", 2, "show_ip_interface", "show ip interface", "ip_address", &[json!({"interface": "Vlan10", "ip_address": "192.0.2.10", "prefix_length": "24"}), json!({"interface": "Loopback0", "ip_address": "198.51.100.1", "prefix_length": "32"})], at(2));
-        rows(c, run, "dev-a", 3, "show_interfaces", "show interfaces", "interface", &[json!({"interface": "Vlan10", "description": "users fixture-pass-0001"})], at(3));
-        rows(c, run, "dev-a", 4, "show_vlan", "show vlan brief", "vlan", &[json!({"vlan_id": "10", "name": "USERS", "status": "active"})], at(4));
-        rows(c, run, "dev-a", 5, "show_ip_ospf_neighbor", "show ip ospf neighbor", "routing_neighbor", &[json!({"neighbor_id": "198.51.100.2", "address": "192.0.2.11", "interface": "Vlan10", "state": "FULL", "proto": "ospf", "area": "0"})], at(5));
-        rows(c, run, "dev-a", 6, "show_interfaces_trunk", "show interfaces trunk", "trunk", &[json!({"interface": "Po13", "native_vlan": "1", "allowed_vlans": "10,20"})], at(6));
-        rows(c, run, "dev-b", 2, "show_ip_interface", "show ip interface", "ip_address", &[json!({"interface": "Vlan10", "ip_address": "192.0.2.10", "prefix_length": "24"}), json!({"interface": "Vlan20", "ip_address": "203.0.113.1", "prefix_length": "24"})], at(2));
-        rows(c, run, "dev-b", 3, "show_interfaces", "show interfaces", "interface", &[json!({"interface": "Vlan20", "description": descr_b})], at(3));
-        write_log(c, run, "dev-b", 4, &line("dev-b", 4, "show_vlan", "show vlan brief", &["vlan"], "ok", 0, at(4))).unwrap();
-        rows(c, run, "dev-f", 2, "show_interface_ip", "show interface ip brief", "ip_address", &[json!({"interface": "inside", "ip_address": "192.0.2.129", "prefix_length": "25"})], at(2));
-        rows(c, run, "dev-f", 3, "show_access_list", "show access-list", "acl", &[json!({"name": "OUTSIDE_IN", "seq": "1", "action": "permit"}), json!({"name": "OUTSIDE_IN", "seq": "2", "action": "deny"}), json!({"name": "INSIDE_IN", "seq": "1", "action": "permit"})], at(3));
-        let mut failed = line("dev-f", 4, "show_trunk", "show interface trunk", &["trunk"], "timeout", 0, at(4));
+        rows(
+            c,
+            run,
+            "dev-a",
+            2,
+            "show_ip_interface",
+            "show ip interface",
+            "ip_address",
+            &[
+                json!({"interface": "Vlan10", "ip_address": "192.0.2.10", "prefix_length": "24"}),
+                json!({"interface": "Loopback0", "ip_address": "198.51.100.1", "prefix_length": "32"}),
+            ],
+            at(2),
+        );
+        rows(
+            c,
+            run,
+            "dev-a",
+            3,
+            "show_interfaces",
+            "show interfaces",
+            "interface",
+            &[json!({"interface": "Vlan10", "description": "users fixture-pass-0001"})],
+            at(3),
+        );
+        rows(
+            c,
+            run,
+            "dev-a",
+            4,
+            "show_vlan",
+            "show vlan brief",
+            "vlan",
+            &[json!({"vlan_id": "10", "name": "USERS", "status": "active"})],
+            at(4),
+        );
+        rows(
+            c,
+            run,
+            "dev-a",
+            5,
+            "show_ip_ospf_neighbor",
+            "show ip ospf neighbor",
+            "routing_neighbor",
+            &[
+                json!({"neighbor_id": "198.51.100.2", "address": "192.0.2.11", "interface": "Vlan10", "state": "FULL", "proto": "ospf", "area": "0"}),
+            ],
+            at(5),
+        );
+        rows(
+            c,
+            run,
+            "dev-a",
+            6,
+            "show_interfaces_trunk",
+            "show interfaces trunk",
+            "trunk",
+            &[json!({"interface": "Po13", "native_vlan": "1", "allowed_vlans": "10,20"})],
+            at(6),
+        );
+        rows(
+            c,
+            run,
+            "dev-b",
+            2,
+            "show_ip_interface",
+            "show ip interface",
+            "ip_address",
+            &[
+                json!({"interface": "Vlan10", "ip_address": "192.0.2.10", "prefix_length": "24"}),
+                json!({"interface": "Vlan20", "ip_address": "203.0.113.1", "prefix_length": "24"}),
+            ],
+            at(2),
+        );
+        rows(
+            c,
+            run,
+            "dev-b",
+            3,
+            "show_interfaces",
+            "show interfaces",
+            "interface",
+            &[json!({"interface": "Vlan20", "description": descr_b})],
+            at(3),
+        );
+        write_log(
+            c,
+            run,
+            "dev-b",
+            4,
+            &line(
+                "dev-b",
+                4,
+                "show_vlan",
+                "show vlan brief",
+                &["vlan"],
+                "ok",
+                0,
+                at(4),
+            ),
+        )
+        .unwrap();
+        rows(
+            c,
+            run,
+            "dev-f",
+            2,
+            "show_interface_ip",
+            "show interface ip brief",
+            "ip_address",
+            &[json!({"interface": "inside", "ip_address": "192.0.2.129", "prefix_length": "25"})],
+            at(2),
+        );
+        rows(
+            c,
+            run,
+            "dev-f",
+            3,
+            "show_access_list",
+            "show access-list",
+            "acl",
+            &[
+                json!({"name": "OUTSIDE_IN", "seq": "1", "action": "permit"}),
+                json!({"name": "OUTSIDE_IN", "seq": "2", "action": "deny"}),
+                json!({"name": "INSIDE_IN", "seq": "1", "action": "permit"}),
+            ],
+            at(3),
+        );
+        let mut failed = line(
+            "dev-f",
+            4,
+            "show_trunk",
+            "show interface trunk",
+            &["trunk"],
+            "timeout",
+            0,
+            at(4),
+        );
         failed.error = Some("no reply in 30 s".into());
         write_log(c, run, "dev-f", 4, &failed).unwrap();
         cdb::finish_run(c, run, "done").unwrap();
@@ -1260,7 +2154,12 @@ pub(crate) mod tests {
     }
 
     fn find<'a>(a: &'a AsBuilt, key: &str) -> &'a Part {
-        a.parts.iter().find(|p| p.key == key).unwrap_or_else(|| panic!("no part {key}: {:?}", a.parts.iter().map(|p| &p.key).collect::<Vec<_>>()))
+        a.parts.iter().find(|p| p.key == key).unwrap_or_else(|| {
+            panic!(
+                "no part {key}: {:?}",
+                a.parts.iter().map(|p| &p.key).collect::<Vec<_>>()
+            )
+        })
     }
 
     #[test]
@@ -1273,9 +2172,18 @@ pub(crate) mod tests {
         for p in &a.parts {
             for r in &p.rows {
                 rows += 1;
-                assert!(!r.cites.is_empty(), "{} has a row citing nothing: {:?}", p.key, r.cells);
+                assert!(
+                    !r.cites.is_empty(),
+                    "{} has a row citing nothing: {:?}",
+                    p.key,
+                    r.cells
+                );
                 for cite in &r.cites {
-                    let cite::Resolved::Found { cite: resolved, .. } = cite::resolve(&c, "p1", &cite.handle).unwrap() else { panic!("{} does not resolve", cite.handle) };
+                    let cite::Resolved::Found { cite: resolved, .. } =
+                        cite::resolve(&c, "p1", &cite.handle).unwrap()
+                    else {
+                        panic!("{} does not resolve", cite.handle)
+                    };
                     assert_eq!(*resolved, *cite, "{}", p.key);
                     assert!(cite.command.is_some() && cite.at.is_some(), "{cite:?}");
                 }
@@ -1283,18 +2191,52 @@ pub(crate) mod tests {
         }
         assert!(rows > 15, "{rows}");
         let inv = find(&a, "inventory");
-        assert_eq!(inv.rows.iter().map(|r| r.cells[0].as_str()).collect::<Vec<_>>(), ["FW-1", "SW-A", "SW-B"]);
+        assert_eq!(
+            inv.rows
+                .iter()
+                .map(|r| r.cells[0].as_str())
+                .collect::<Vec<_>>(),
+            ["FW-1", "SW-A", "SW-B"]
+        );
         let cfg = find(&a, "configuration:dev-a");
-        let items: Vec<String> = cfg.rows.iter().map(|r| format!("{}: {}", r.cells[0], r.cells[1])).collect();
-        for want in ["Routing protocol: ospf in VRF default: 1 neighbour (area 0)", "Routing neighbour: ospf 192.0.2.11 (router id 198.51.100.2) on Vlan10, FULL", "VLAN: 10 USERS (active)", "Trunk: Po13; native 1; allowed 10,20"] {
+        let items: Vec<String> = cfg
+            .rows
+            .iter()
+            .map(|r| format!("{}: {}", r.cells[0], r.cells[1]))
+            .collect();
+        for want in [
+            "Routing protocol: ospf in VRF default: 1 neighbour (area 0)",
+            "Routing neighbour: ospf 192.0.2.11 (router id 198.51.100.2) on Vlan10, FULL",
+            "VLAN: 10 USERS (active)",
+            "Trunk: Po13; native 1; allowed 10,20",
+        ] {
             assert!(items.iter().any(|i| i == want), "{want} in {items:?}");
         }
         let fw = find(&a, "configuration:dev-f");
-        let acl = fw.rows.iter().find(|r| r.cells[0] == "Access lists").unwrap();
+        let acl = fw
+            .rows
+            .iter()
+            .find(|r| r.cells[0] == "Access lists")
+            .unwrap();
         assert_eq!(acl.cells[1], "2 lists, 3 rules");
-        assert_eq!(acl.cites.len(), 1, "a count cites each command it was read from once");
+        assert_eq!(
+            acl.cites.len(),
+            1,
+            "a count cites each command it was read from once"
+        );
         let cited = find(&a, "citations");
-        assert!(cited.rows.iter().any(|r| r.cells[1] == "show ip ospf neighbor" && r.cells[2] == "5" && r.cites[0].handle.starts_with("ev:col-1/dev-a/5/routing_neighbor/")), "{:?}", cited.rows);
+        assert!(
+            cited
+                .rows
+                .iter()
+                .any(|r| r.cells[1] == "show ip ospf neighbor"
+                    && r.cells[2] == "5"
+                    && r.cites[0]
+                        .handle
+                        .starts_with("ev:col-1/dev-a/5/routing_neighbor/")),
+            "{:?}",
+            cited.rows
+        );
     }
 
     #[test]
@@ -1302,14 +2244,48 @@ pub(crate) mod tests {
         let c = db();
         a_run(&c, "col-1", "live", "printers");
         let a = build(&c, "col-1", &catalogs(), &secrets()).unwrap();
-        let subnets: Vec<&str> = find(&a, "subnets").rows.iter().map(|r| r.cells[0].as_str()).collect();
-        assert_eq!(subnets, ["192.0.2.0/24", "192.0.2.128/25", "198.51.100.1/32", "203.0.113.0/24"]);
+        let subnets: Vec<&str> = find(&a, "subnets")
+            .rows
+            .iter()
+            .map(|r| r.cells[0].as_str())
+            .collect();
+        assert_eq!(
+            subnets,
+            [
+                "192.0.2.0/24",
+                "192.0.2.128/25",
+                "198.51.100.1/32",
+                "203.0.113.0/24"
+            ]
+        );
         let shared = &find(&a, "subnets").rows[0];
-        assert_eq!(shared.cells[2], "SW-A Vlan10 192.0.2.10; SW-B Vlan10 192.0.2.10");
+        assert_eq!(
+            shared.cells[2],
+            "SW-A Vlan10 192.0.2.10; SW-B Vlan10 192.0.2.10"
+        );
         assert_eq!(shared.cites.len(), 2);
-        let conflicts: Vec<(String, String)> = find(&a, "conflicts").rows.iter().map(|r| (r.cells[0].clone(), r.cells[3].clone())).collect();
-        assert_eq!(conflicts, [("192.0.2.10".to_string(), "the same address on 2 interfaces".to_string()), ("192.0.2.0/24".to_string(), "one network with prefix lengths /24 and /25".to_string())]);
-        assert_eq!((a.totals.addresses, a.totals.subnets, a.totals.conflicts), (5, 4, 2));
+        let conflicts: Vec<(String, String)> = find(&a, "conflicts")
+            .rows
+            .iter()
+            .map(|r| (r.cells[0].clone(), r.cells[3].clone()))
+            .collect();
+        assert_eq!(
+            conflicts,
+            [
+                (
+                    "192.0.2.10".to_string(),
+                    "the same address on 2 interfaces".to_string()
+                ),
+                (
+                    "192.0.2.0/24".to_string(),
+                    "one network with prefix lengths /24 and /25".to_string()
+                )
+            ]
+        );
+        assert_eq!(
+            (a.totals.addresses, a.totals.subnets, a.totals.conflicts),
+            (5, 4, 2)
+        );
     }
 
     #[test]
@@ -1317,38 +2293,98 @@ pub(crate) mod tests {
         let c = db();
         a_run(&c, "col-1", "live", "printers");
         let a = build(&c, "col-1", &catalogs(), &secrets()).unwrap();
-        let gap = |key: &str, table: &str| find(&a, key).gaps.iter().find(|g| g.table == table).map(|g| g.coverage.clone());
-        assert!(matches!(gap("configuration:dev-b", "vlan"), Some(Coverage::RanEmpty { command, .. }) if command == "show vlan brief"));
-        assert!(matches!(gap("configuration:dev-f", "trunk"), Some(Coverage::Failed { status, .. }) if status == "timeout"));
-        assert!(gap("configuration:dev-a", "vlan").is_none(), "a collected table is not a gap");
+        let gap = |key: &str, table: &str| {
+            find(&a, key)
+                .gaps
+                .iter()
+                .find(|g| g.table == table)
+                .map(|g| g.coverage.clone())
+        };
+        assert!(
+            matches!(gap("configuration:dev-b", "vlan"), Some(Coverage::RanEmpty { command, .. }) if command == "show vlan brief")
+        );
+        assert!(
+            matches!(gap("configuration:dev-f", "trunk"), Some(Coverage::Failed { status, .. }) if status == "timeout")
+        );
+        assert!(
+            gap("configuration:dev-a", "vlan").is_none(),
+            "a collected table is not a gap"
+        );
         // Nothing fed the FHRP table on any device: a section with no rows says it was not collected.
         let fhrp = find(&a, "fhrp");
         assert!(fhrp.rows.is_empty() && fhrp.gaps.len() == 3, "{fhrp:?}");
         let md = markdown(&a, "Example project", &secrets(), None).unwrap();
-        let section = md.split("## Gateway redundancy").nth(1).unwrap().split("\n## ").next().unwrap();
+        let section = md
+            .split("## Gateway redundancy")
+            .nth(1)
+            .unwrap()
+            .split("\n## ")
+            .next()
+            .unwrap();
         assert!(section.contains("Not collected in this run."), "{section}");
-        assert!(section.contains("- SW-A, gateway redundancy: "), "{section}");
-        let vlan_b = md.split("## Configuration: SW-B").nth(1).unwrap().split("\n## ").next().unwrap();
-        assert!(vlan_b.contains("- SW-B, VLANs: none found by `show vlan brief` at 2026-"), "{vlan_b}");
-        let trunk_f = md.split("## Configuration: FW-1").nth(1).unwrap().split("\n## ").next().unwrap();
-        assert!(trunk_f.contains("- FW-1, trunks: `show interface trunk` failed (timeout): no reply in 30 s"), "{trunk_f}");
+        assert!(
+            section.contains("- SW-A, gateway redundancy: "),
+            "{section}"
+        );
+        let vlan_b = md
+            .split("## Configuration: SW-B")
+            .nth(1)
+            .unwrap()
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            vlan_b.contains("- SW-B, VLANs: none found by `show vlan brief` at 2026-"),
+            "{vlan_b}"
+        );
+        let trunk_f = md
+            .split("## Configuration: FW-1")
+            .nth(1)
+            .unwrap()
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            trunk_f.contains(
+                "- FW-1, trunks: `show interface trunk` failed (timeout): no reply in 30 s"
+            ),
+            "{trunk_f}"
+        );
     }
 
     #[test]
     fn a_keyword_secret_in_a_description_and_a_vault_value_are_removed() {
         let c = db();
-        a_run(&c, "col-1", "live", "snmp-server community fixture-ro-community RO");
+        a_run(
+            &c,
+            "col-1",
+            "live",
+            "snmp-server community fixture-ro-community RO",
+        );
         let a = build(&c, "col-1", &catalogs(), &secrets()).unwrap();
         let b = find(&a, "addresses:dev-b");
         assert!(!b.withheld);
-        let descr = &b.rows.iter().find(|r| r.cells[0] == "Vlan20").unwrap().cells[4];
+        let descr = &b
+            .rows
+            .iter()
+            .find(|r| r.cells[0] == "Vlan20")
+            .unwrap()
+            .cells[4];
         assert_eq!(descr, "snmp-server community <removed-by-corelens> RO");
-        let a_descr = &find(&a, "addresses:dev-a").rows.iter().find(|r| r.cells[0] == "Vlan10").unwrap().cells[4];
+        let a_descr = &find(&a, "addresses:dev-a")
+            .rows
+            .iter()
+            .find(|r| r.cells[0] == "Vlan10")
+            .unwrap()
+            .cells[4];
         assert_eq!(a_descr, "users <removed-by-corelens>");
         let md = markdown(&a, "Example project", &secrets(), None).unwrap();
         for gone in ["fixture-ro-community", "fixture-pass-0001"] {
             assert!(!md.contains(gone), "{gone} survived");
-            assert!(!serde_json::to_string(&a).unwrap().contains(gone), "{gone} survived in the data");
+            assert!(
+                !serde_json::to_string(&a).unwrap().contains(gone),
+                "{gone} survived in the data"
+            );
         }
         assert!(md.contains("snmp-server community <removed-by-corelens> RO"));
     }
@@ -1361,12 +2397,20 @@ pub(crate) mod tests {
         let b = find(&a, "addresses:dev-b");
         assert!(b.withheld && b.rows.is_empty(), "{b:?}");
         assert_eq!(a.totals.withheld, 1);
-        assert!(!find(&a, "addresses:dev-a").withheld && !find(&a, "addresses:dev-a").rows.is_empty());
+        assert!(
+            !find(&a, "addresses:dev-a").withheld && !find(&a, "addresses:dev-a").rows.is_empty()
+        );
         assert!(!find(&a, "inventory").withheld && find(&a, "inventory").rows.len() == 3);
         let md = markdown(&a, "Example project", &secrets(), None).unwrap();
-        assert!(md.contains("withheld: Addresses: SW-B held something that looks like a secret"), "{md}");
+        assert!(
+            md.contains("withheld: Addresses: SW-B held something that looks like a secret"),
+            "{md}"
+        );
         assert!(!md.contains("$9$") && !serde_json::to_string(&a).unwrap().contains("$9$"));
-        assert!(md.contains("## Addresses: SW-A") && md.contains("| Vlan10 | 192.0.2.10/24 |"), "{md}");
+        assert!(
+            md.contains("## Addresses: SW-A") && md.contains("| Vlan10 | 192.0.2.10/24 |"),
+            "{md}"
+        );
     }
 
     #[test]
@@ -1379,7 +2423,10 @@ pub(crate) mod tests {
         assert_eq!(row.cites[0].at_kind, AtKind::Import);
         assert_eq!(row.cites[0].at, Some(a.run.started_ms));
         let md = markdown(&a, "Example project", &secrets(), None).unwrap();
-        assert!(md.contains("imported from files") && md.contains("when the files were imported"), "{md}");
+        assert!(
+            md.contains("imported from files") && md.contains("when the files were imported"),
+            "{md}"
+        );
     }
 
     /// One IOS command's rows stored the way a collection stores them: the
@@ -1387,7 +2434,14 @@ pub(crate) mod tests {
     /// catalog, each row normalised into each of those tables.
     fn ios(c: &Connection, run: &str, dev: &str, seq: i64, id: &str, values: &[serde_json::Value]) {
         let catalogs = catalogs();
-        let command = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap().commands.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("no IOS command {id}"));
+        let command = catalogs
+            .iter()
+            .find(|c| c.os == "cisco_ios")
+            .unwrap()
+            .commands
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("no IOS command {id}"));
         let step = corelens_catalog::Step {
             id: command.id.clone(),
             cmd: command.cmd.clone(),
@@ -1403,9 +2457,36 @@ pub(crate) mod tests {
         };
         let feeds: Vec<&str> = step.feeds.iter().map(String::as_str).collect();
         let at = Some(AT + seq);
-        write_log(c, run, dev, seq, &line(dev, seq, &step.id, &step.cmd, &feeds, "ok", values.len() as i64, at)).unwrap();
+        write_log(
+            c,
+            run,
+            dev,
+            seq,
+            &line(
+                dev,
+                seq,
+                &step.id,
+                &step.cmd,
+                &feeds,
+                "ok",
+                values.len() as i64,
+                at,
+            ),
+        )
+        .unwrap();
         for n in corelens_collect::tables::rows_for_step(&step, values) {
-            write_row(c, run, dev, Source { step_id: &step.id, seq, ran_at: at }, &n).unwrap();
+            write_row(
+                c,
+                run,
+                dev,
+                Source {
+                    step_id: &step.id,
+                    seq,
+                    ran_at: at,
+                },
+                &n,
+            )
+            .unwrap();
         }
     }
 
@@ -1417,35 +2498,171 @@ pub(crate) mod tests {
     fn an_ios_run(c: &Connection) {
         open_run(c, "col-i", "p1", "192.0.2.10", false, None, "live").unwrap();
         for (dev, name) in [("dev-i", "SW-I"), ("dev-j", "SW-J")] {
-            write_device(c, "col-i", dev, "192.0.2.10", Some("cisco_ios"), Some("switch"), &[], "", &format!("{name}#"), None, &[], None, &[], None).unwrap();
-            ios(c, "col-i", dev, 1, "show_version", &[json!({"HOSTNAME": name, "VERSION": "17.9.4a", "HARDWARE": ["FAKE-MODEL"], "SERIAL": [format!("FAKE-{name}")]})]);
-            ios(c, "col-i", dev, 2, "show_inventory", &[json!({"NAME": "Chassis", "DESCR": "Fake chassis", "PID": "FAKE-MODEL", "VID": "V01", "SN": format!("FAKE-{name}")}), json!({"NAME": "Power Supply 1", "DESCR": "Fake supply", "PID": "FAKE-PWR", "VID": "V01", "SN": "FAKE-PSU-0001"})]);
-            ios(c, "col-i", dev, 3, "show_vtp_status", &[json!({"VERSION": "2", "DOMAIN": "fake", "MODE": "Transparent", "MAX_VLANS": "1005"})]);
-            ios(c, "col-i", dev, 4, "show_ip_interface_brief", &[json!({"INTERFACE": "Vlan99", "IP_ADDRESS": "192.0.2.10", "STATUS": "up", "PROTO": "up"}), json!({"INTERFACE": "GigabitEthernet1/0/2", "IP_ADDRESS": "unassigned", "STATUS": "up", "PROTO": "up"})]);
-            ios(c, "col-i", dev, 5, "show_interfaces_description", &[json!({"PORT": "Vl99", "STATUS": "up", "PROTOCOL": "up", "DESCRIPTION": "mgmt"})]);
-            ios(c, "col-i", dev, 6, "show_interfaces_switchport", &[json!({"INTERFACE": "Gi1/0/1", "SWITCHPORT": "Enabled", "MODE": "static access", "ADMIN_MODE": "static access", "ACCESS_VLAN": "99", "NATIVE_VLAN": "1", "TRUNKING_VLANS": ["ALL"]})]);
-            ios(c, "col-i", dev, 7, "show_vlan_brief", &[json!({"VLAN_ID": "99", "VLAN_NAME": "MGMT", "STATUS": "active", "INTERFACES": ["Gi1/0/1"]})]);
+            write_device(
+                c,
+                "col-i",
+                dev,
+                "192.0.2.10",
+                Some("cisco_ios"),
+                Some("switch"),
+                &[],
+                "",
+                &format!("{name}#"),
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            ios(
+                c,
+                "col-i",
+                dev,
+                1,
+                "show_version",
+                &[
+                    json!({"HOSTNAME": name, "VERSION": "17.9.4a", "HARDWARE": ["FAKE-MODEL"], "SERIAL": [format!("FAKE-{name}")]}),
+                ],
+            );
+            ios(
+                c,
+                "col-i",
+                dev,
+                2,
+                "show_inventory",
+                &[
+                    json!({"NAME": "Chassis", "DESCR": "Fake chassis", "PID": "FAKE-MODEL", "VID": "V01", "SN": format!("FAKE-{name}")}),
+                    json!({"NAME": "Power Supply 1", "DESCR": "Fake supply", "PID": "FAKE-PWR", "VID": "V01", "SN": "FAKE-PSU-0001"}),
+                ],
+            );
+            ios(
+                c,
+                "col-i",
+                dev,
+                3,
+                "show_vtp_status",
+                &[
+                    json!({"VERSION": "2", "DOMAIN": "fake", "MODE": "Transparent", "MAX_VLANS": "1005"}),
+                ],
+            );
+            ios(
+                c,
+                "col-i",
+                dev,
+                4,
+                "show_ip_interface_brief",
+                &[
+                    json!({"INTERFACE": "Vlan99", "IP_ADDRESS": "192.0.2.10", "STATUS": "up", "PROTO": "up"}),
+                    json!({"INTERFACE": "GigabitEthernet1/0/2", "IP_ADDRESS": "unassigned", "STATUS": "up", "PROTO": "up"}),
+                ],
+            );
+            ios(
+                c,
+                "col-i",
+                dev,
+                5,
+                "show_interfaces_description",
+                &[json!({"PORT": "Vl99", "STATUS": "up", "PROTOCOL": "up", "DESCRIPTION": "mgmt"})],
+            );
+            ios(
+                c,
+                "col-i",
+                dev,
+                6,
+                "show_interfaces_switchport",
+                &[
+                    json!({"INTERFACE": "Gi1/0/1", "SWITCHPORT": "Enabled", "MODE": "static access", "ADMIN_MODE": "static access", "ACCESS_VLAN": "99", "NATIVE_VLAN": "1", "TRUNKING_VLANS": ["ALL"]}),
+                ],
+            );
+            ios(
+                c,
+                "col-i",
+                dev,
+                7,
+                "show_vlan_brief",
+                &[
+                    json!({"VLAN_ID": "99", "VLAN_NAME": "MGMT", "STATUS": "active", "INTERFACES": ["Gi1/0/1"]}),
+                ],
+            );
         }
         // SW-I routes: the connected route over its address, and a static
         // route that both the whole table and the static table show.
-        ios(c, "col-i", "dev-i", 8, "show_ip_route_summary", &[json!({"ROUTE_SOURCE": "connected", "NETWORKS": "0", "SUBNETS": "2"}), json!({"ROUTE_SOURCE": "static", "NETWORKS": "1", "SUBNETS": "0"}), json!({"ROUTE_SOURCE": "Total", "NETWORKS": "1", "SUBNETS": "2"})]);
-        ios(c, "col-i", "dev-i", 9, "show_ip_route", &[
-            json!({"PROTOCOL": "S", "NETWORK": "198.51.100.0", "PREFIX_LENGTH": "24", "DISTANCE": "1", "METRIC": "0", "NEXTHOP_IP": "192.0.2.1"}),
-            json!({"PROTOCOL": "C", "NETWORK": "192.0.2.0", "PREFIX_LENGTH": "24", "NEXTHOP_IF": "Vlan99"}),
-            json!({"PROTOCOL": "L", "NETWORK": "192.0.2.10", "PREFIX_LENGTH": "32", "NEXTHOP_IF": "Vlan99"}),
-        ]);
-        ios(c, "col-i", "dev-i", 10, "show_ip_route_static", &[json!({"PROTOCOL": "S", "NETWORK": "198.51.100.0", "PREFIX_LENGTH": "24", "DISTANCE": "1", "METRIC": "0", "NEXTHOP_IP": "192.0.2.1"})]);
+        ios(
+            c,
+            "col-i",
+            "dev-i",
+            8,
+            "show_ip_route_summary",
+            &[
+                json!({"ROUTE_SOURCE": "connected", "NETWORKS": "0", "SUBNETS": "2"}),
+                json!({"ROUTE_SOURCE": "static", "NETWORKS": "1", "SUBNETS": "0"}),
+                json!({"ROUTE_SOURCE": "Total", "NETWORKS": "1", "SUBNETS": "2"}),
+            ],
+        );
+        ios(
+            c,
+            "col-i",
+            "dev-i",
+            9,
+            "show_ip_route",
+            &[
+                json!({"PROTOCOL": "S", "NETWORK": "198.51.100.0", "PREFIX_LENGTH": "24", "DISTANCE": "1", "METRIC": "0", "NEXTHOP_IP": "192.0.2.1"}),
+                json!({"PROTOCOL": "C", "NETWORK": "192.0.2.0", "PREFIX_LENGTH": "24", "NEXTHOP_IF": "Vlan99"}),
+                json!({"PROTOCOL": "L", "NETWORK": "192.0.2.10", "PREFIX_LENGTH": "32", "NEXTHOP_IF": "Vlan99"}),
+            ],
+        );
+        ios(
+            c,
+            "col-i",
+            "dev-i",
+            10,
+            "show_ip_route_static",
+            &[
+                json!({"PROTOCOL": "S", "NETWORK": "198.51.100.0", "PREFIX_LENGTH": "24", "DISTANCE": "1", "METRIC": "0", "NEXTHOP_IP": "192.0.2.1"}),
+            ],
+        );
         // One OSPF neighbour, the interface table that OSPF runs on (the
         // switch's own address in it), and a VPNv4 table read by the BGP
         // route template, which names no neighbour.
-        ios(c, "col-i", "dev-i", 11, "show_ip_ospf_neighbor", &[json!({"NEIGHBOR_ID": "198.51.100.2", "PRIORITY": "1", "STATE": "FULL/DR", "DEAD_TIME": "00:00:35", "IP_ADDRESS": "192.0.2.11", "INTERFACE": "Vlan99"})]);
-        ios(c, "col-i", "dev-i", 12, "show_ip_ospf_interface_brief", &[json!({"INTERFACE": "Vl99", "PROCESS": "1", "AREA": "0", "IP_ADDRESS": "192.0.2.10", "PREFIX_LENGTH": "24", "COST": "1", "STATE": "DR", "NEIGHBORS_FC": "1/1"})]);
-        ios(c, "col-i", "dev-i", 13, "show_ip_bgp_vpnv4_all_summary", &[json!({"STATUS": "*", "PATH_SELECTION": ">", "NETWORK": "203.0.113.0", "NEXT_HOP": "192.0.2.11", "METRIC": "0", "WEIGHT": "0", "AS_PATH": "65001", "ORIGIN": "i"})]);
+        ios(
+            c,
+            "col-i",
+            "dev-i",
+            11,
+            "show_ip_ospf_neighbor",
+            &[
+                json!({"NEIGHBOR_ID": "198.51.100.2", "PRIORITY": "1", "STATE": "FULL/DR", "DEAD_TIME": "00:00:35", "IP_ADDRESS": "192.0.2.11", "INTERFACE": "Vlan99"}),
+            ],
+        );
+        ios(
+            c,
+            "col-i",
+            "dev-i",
+            12,
+            "show_ip_ospf_interface_brief",
+            &[
+                json!({"INTERFACE": "Vl99", "PROCESS": "1", "AREA": "0", "IP_ADDRESS": "192.0.2.10", "PREFIX_LENGTH": "24", "COST": "1", "STATE": "DR", "NEIGHBORS_FC": "1/1"}),
+            ],
+        );
+        ios(
+            c,
+            "col-i",
+            "dev-i",
+            13,
+            "show_ip_bgp_vpnv4_all_summary",
+            &[
+                json!({"STATUS": "*", "PATH_SELECTION": ">", "NETWORK": "203.0.113.0", "NEXT_HOP": "192.0.2.11", "METRIC": "0", "WEIGHT": "0", "AS_PATH": "65001", "ORIGIN": "i"}),
+            ],
+        );
         cdb::finish_run(c, "col-i", "done").unwrap();
     }
 
     fn items(p: &Part) -> Vec<String> {
-        p.rows.iter().map(|r| format!("{}: {}", r.cells[0], r.cells[1])).collect()
+        p.rows
+            .iter()
+            .map(|r| format!("{}: {}", r.cells[0], r.cells[1]))
+            .collect()
     }
 
     #[test]
@@ -1454,32 +2671,86 @@ pub(crate) mod tests {
         an_ios_run(&c);
         let a = build(&c, "col-i", &catalogs(), &secrets()).unwrap();
         // One inventory row per device, from the version and the chassis.
-        let inv: Vec<Vec<&str>> = find(&a, "inventory").rows.iter().map(|r| r.cells[..5].iter().map(String::as_str).collect()).collect();
-        assert_eq!(inv, [["SW-I", "SW-I", "", "FAKE-MODEL", "FAKE-SW-I"], ["SW-J", "SW-J", "", "FAKE-MODEL", "FAKE-SW-J"]]);
+        let inv: Vec<Vec<&str>> = find(&a, "inventory")
+            .rows
+            .iter()
+            .map(|r| r.cells[..5].iter().map(String::as_str).collect())
+            .collect();
+        assert_eq!(
+            inv,
+            [
+                ["SW-I", "SW-I", "", "FAKE-MODEL", "FAKE-SW-I"],
+                ["SW-J", "SW-J", "", "FAKE-MODEL", "FAKE-SW-J"]
+            ]
+        );
         // An interface with no address is not an address; the description
         // comes from the command that has one, and is cited.
         let addrs = find(&a, "addresses:dev-i");
-        assert_eq!(addrs.rows.iter().map(|r| r.cells.clone()).collect::<Vec<_>>(), [["Vlan99", "192.0.2.10/24", "default", "", "mgmt"]]);
-        assert!(addrs.rows[0].cites.iter().any(|c| c.table == "interface" && c.command.as_deref() == Some("show interfaces description")), "{:?}", addrs.rows[0].cites);
-        assert!(addrs.rows[0].cites.iter().any(|c| c.table == "route"), "the prefix length rests on the connected route: {:?}", addrs.rows[0].cites);
+        assert_eq!(
+            addrs
+                .rows
+                .iter()
+                .map(|r| r.cells.clone())
+                .collect::<Vec<_>>(),
+            [["Vlan99", "192.0.2.10/24", "default", "", "mgmt"]]
+        );
+        assert!(
+            addrs.rows[0].cites.iter().any(|c| c.table == "interface"
+                && c.command.as_deref() == Some("show interfaces description")),
+            "{:?}",
+            addrs.rows[0].cites
+        );
+        assert!(
+            addrs.rows[0].cites.iter().any(|c| c.table == "route"),
+            "the prefix length rests on the connected route: {:?}",
+            addrs.rows[0].cites
+        );
         assert_eq!(a.totals.addresses, 2);
         // SW-J's length is unknown: its subnet says so rather than nothing.
         let subnets = items(find(&a, "subnets"));
-        assert_eq!(subnets, ["192.0.2.0/24: default", "prefix length not collected: default"], "{:?}", find(&a, "subnets").rows);
-        assert_eq!(find(&a, "subnets").rows[1].cells[2], "SW-J Vlan99 192.0.2.10");
+        assert_eq!(
+            subnets,
+            [
+                "192.0.2.0/24: default",
+                "prefix length not collected: default"
+            ],
+            "{:?}",
+            find(&a, "subnets").rows
+        );
+        assert_eq!(
+            find(&a, "subnets").rows[1].cells[2],
+            "SW-J Vlan99 192.0.2.10"
+        );
         // The same address on two switches is a conflict without a length.
-        let conflicts: Vec<(String, String, String)> = find(&a, "conflicts").rows.iter().map(|r| (r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone())).collect();
-        assert_eq!(conflicts, [("192.0.2.10".to_string(), "SW-I Vlan99; SW-J Vlan99".to_string(), "the same address on 2 interfaces".to_string())]);
+        let conflicts: Vec<(String, String, String)> = find(&a, "conflicts")
+            .rows
+            .iter()
+            .map(|r| (r.cells[0].clone(), r.cells[2].clone(), r.cells[3].clone()))
+            .collect();
+        assert_eq!(
+            conflicts,
+            [(
+                "192.0.2.10".to_string(),
+                "SW-I Vlan99; SW-J Vlan99".to_string(),
+                "the same address on 2 interfaces".to_string()
+            )]
+        );
         // Configuration: a static route counted once, no summary line as a
         // route, one VLAN, and only the neighbour that is a neighbour.
         let cfg = items(find(&a, "configuration:dev-i"));
-        assert_eq!(cfg, [
-            "Routing protocol: ospf in VRF default: 1 neighbour",
-            "Routing neighbour: ospf 192.0.2.11 (router id 198.51.100.2) on Vlan99, FULL/DR",
-            "Routes: VRF default: 3 routes (C 1, L 1, S 1)",
-            "VLAN: 99 MGMT (active)",
-        ]);
-        assert_eq!(items(find(&a, "configuration:dev-j")), ["VLAN: 99 MGMT (active)"]);
+        assert_eq!(
+            cfg,
+            [
+                "Routing protocol: ospf in VRF default: 1 neighbour",
+                "Routing neighbour: ospf 192.0.2.11 (router id 198.51.100.2) on Vlan99, FULL/DR",
+                "Routes: VRF default: 3 routes (C 1, L 1, S 1)",
+                "VLAN: 99 MGMT (active)",
+            ]
+        );
+        assert_eq!(
+            items(find(&a, "configuration:dev-j")),
+            ["VLAN: 99 MGMT (active)"]
+        );
     }
 
     /// Two boxes that report one hostname (a factory default) are two
@@ -1490,16 +2761,62 @@ pub(crate) mod tests {
         let c = db();
         open_run(&c, "col-s", "p1", "192.0.2.21", false, None, "live").unwrap();
         for (dev, host) in [("dev-x", "192.0.2.21"), ("dev-y", "192.0.2.22")] {
-            write_device(&c, "col-s", dev, host, Some("arista_eos"), Some("switch"), &[], "", "Switch#", None, &[], None, &[], None).unwrap();
-            rows(&c, "col-s", dev, 1, "show_version", "show version", "device", &[json!({"hostname": "Switch", "serial": format!("FAKE-{dev}")})], Some(AT));
-            rows(&c, "col-s", dev, 2, "show_ip_interface", "show ip interface", "ip_address", &[json!({"interface": "Vlan1", "ip_address": "192.0.2.5/24"})], Some(AT));
+            write_device(
+                &c,
+                "col-s",
+                dev,
+                host,
+                Some("arista_eos"),
+                Some("switch"),
+                &[],
+                "",
+                "Switch#",
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            rows(
+                &c,
+                "col-s",
+                dev,
+                1,
+                "show_version",
+                "show version",
+                "device",
+                &[json!({"hostname": "Switch", "serial": format!("FAKE-{dev}")})],
+                Some(AT),
+            );
+            rows(
+                &c,
+                "col-s",
+                dev,
+                2,
+                "show_ip_interface",
+                "show ip interface",
+                "ip_address",
+                &[json!({"interface": "Vlan1", "ip_address": "192.0.2.5/24"})],
+                Some(AT),
+            );
         }
         cdb::finish_run(&c, "col-s", "done").unwrap();
         let a = build(&c, "col-s", &catalogs(), &secrets()).unwrap();
         let conflicts = &find(&a, "conflicts").rows;
         assert_eq!(conflicts.len(), 1, "{conflicts:?}");
-        assert_eq!(conflicts[0].cells[2], "Switch (192.0.2.21) Vlan1; Switch (192.0.2.22) Vlan1");
-        assert_eq!(find(&a, "inventory").rows.iter().map(|r| r.cells[0].as_str()).collect::<Vec<_>>(), ["Switch (192.0.2.21)", "Switch (192.0.2.22)"]);
+        assert_eq!(
+            conflicts[0].cells[2],
+            "Switch (192.0.2.21) Vlan1; Switch (192.0.2.22) Vlan1"
+        );
+        assert_eq!(
+            find(&a, "inventory")
+                .rows
+                .iter()
+                .map(|r| r.cells[0].as_str())
+                .collect::<Vec<_>>(),
+            ["Switch (192.0.2.21)", "Switch (192.0.2.22)"]
+        );
     }
 
     /// A BGP neighbour's AS is its peer's, not a process of this router;
@@ -1508,18 +2825,70 @@ pub(crate) mod tests {
     fn a_peer_as_and_an_area_are_named_as_what_they_are() {
         let c = db();
         open_run(&c, "col-b", "p1", "192.0.2.1", false, None, "live").unwrap();
-        write_device(&c, "col-b", "dev-r", "192.0.2.1", Some("cisco_ios"), Some("router"), &[], "", "R1#", None, &[], None, &[], None).unwrap();
-        rows(&c, "col-b", "dev-r", 1, "show_bgp", "show bgp all summary", "routing_neighbor", &[
-            json!({"proto": "bgp", "neighbor_id": "192.0.2.21", "address": "192.0.2.21", "remote_as": "65001", "state": "Established"}),
-            json!({"proto": "bgp", "neighbor_id": "192.0.2.22", "address": "192.0.2.22", "remote_as": "65002", "state": "Established"}),
-        ], Some(AT));
-        rows(&c, "col-b", "dev-r", 2, "show_ospf", "show ip ospf neighbor", "routing_neighbor", &[json!({"proto": "ospf", "neighbor_id": "198.51.100.2", "address": "192.0.2.11", "area": "0", "state": "FULL"})], Some(AT));
+        write_device(
+            &c,
+            "col-b",
+            "dev-r",
+            "192.0.2.1",
+            Some("cisco_ios"),
+            Some("router"),
+            &[],
+            "",
+            "R1#",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        rows(
+            &c,
+            "col-b",
+            "dev-r",
+            1,
+            "show_bgp",
+            "show bgp all summary",
+            "routing_neighbor",
+            &[
+                json!({"proto": "bgp", "neighbor_id": "192.0.2.21", "address": "192.0.2.21", "remote_as": "65001", "state": "Established"}),
+                json!({"proto": "bgp", "neighbor_id": "192.0.2.22", "address": "192.0.2.22", "remote_as": "65002", "state": "Established"}),
+            ],
+            Some(AT),
+        );
+        rows(
+            &c,
+            "col-b",
+            "dev-r",
+            2,
+            "show_ospf",
+            "show ip ospf neighbor",
+            "routing_neighbor",
+            &[
+                json!({"proto": "ospf", "neighbor_id": "198.51.100.2", "address": "192.0.2.11", "area": "0", "state": "FULL"}),
+            ],
+            Some(AT),
+        );
         cdb::finish_run(&c, "col-b", "done").unwrap();
         let a = build(&c, "col-b", &catalogs(), &secrets()).unwrap();
         let cfg = items(find(&a, "configuration:dev-r"));
-        assert!(cfg.contains(&"Routing protocol: bgp in VRF default: 2 neighbours (peer AS 65001, 65002)".to_string()), "{cfg:?}");
-        assert!(cfg.contains(&"Routing protocol: ospf in VRF default: 1 neighbour (area 0)".to_string()), "{cfg:?}");
-        assert!(!cfg.iter().any(|i| i.starts_with("Routing process")), "{cfg:?}");
+        assert!(
+            cfg.contains(
+                &"Routing protocol: bgp in VRF default: 2 neighbours (peer AS 65001, 65002)"
+                    .to_string()
+            ),
+            "{cfg:?}"
+        );
+        assert!(
+            cfg.contains(
+                &"Routing protocol: ospf in VRF default: 1 neighbour (area 0)".to_string()
+            ),
+            "{cfg:?}"
+        );
+        assert!(
+            !cfg.iter().any(|i| i.starts_with("Routing process")),
+            "{cfg:?}"
+        );
     }
 
     /// A table every device was asked for and held nothing in was
@@ -1529,12 +2898,37 @@ pub(crate) mod tests {
         let c = db();
         a_run(&c, "col-1", "live", "printers");
         for (dev, seq) in [("dev-a", 20), ("dev-b", 20), ("dev-f", 20)] {
-            write_log(&c, "col-1", dev, seq, &line(dev, seq, "show_vrf", "show vrf", &["vrf"], "ok", 0, Some(AT))).unwrap();
+            write_log(
+                &c,
+                "col-1",
+                dev,
+                seq,
+                &line(
+                    dev,
+                    seq,
+                    "show_vrf",
+                    "show vrf",
+                    &["vrf"],
+                    "ok",
+                    0,
+                    Some(AT),
+                ),
+            )
+            .unwrap();
         }
         let a = build(&c, "col-1", &catalogs(), &secrets()).unwrap();
         let md = markdown(&a, "Example project", &secrets(), None).unwrap();
-        let section = md.split("## VRFs").nth(1).unwrap().split("\n## ").next().unwrap();
-        assert!(section.contains("None found in this run.") && !section.contains("Not collected"), "{section}");
+        let section = md
+            .split("## VRFs")
+            .nth(1)
+            .unwrap()
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            section.contains("None found in this run.") && !section.contains("Not collected"),
+            "{section}"
+        );
     }
 
     /// The report through the tool, as an assistant calls it: written into
@@ -1546,23 +2940,57 @@ pub(crate) mod tests {
         {
             let c = state.db.lock().unwrap();
             // The vault's own login, written into a description.
-            a_run(&c, "col-1", "live", &format!("lab {}", crate::mcp::fake_device::PASSWORD));
+            a_run(
+                &c,
+                "col-1",
+                "live",
+                &format!("lab {}", crate::mcp::fake_device::PASSWORD),
+            );
         }
         let emit = |_: &crate::mcp::Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let host = crate::mcp::Host { state: &state, templates: None, ssh_port: 22, emit: &emit, changes: None, emit_change: &emit_change, source: crate::mcp::Source::Mcp { client: Some("test".into()) }, app: None };
+        let host = crate::mcp::Host {
+            state: &state,
+            templates: None,
+            ssh_port: 22,
+            emit: &emit,
+            changes: None,
+            emit_change: &emit_change,
+            source: crate::mcp::Source::Mcp {
+                client: Some("test".into()),
+            },
+            app: None,
+        };
         // The chat is off and no provider is set: the report is whole anyway.
         let out = crate::mcp::execute(&host, "write_report", json!({ "kind": "asbuilt" })).await;
         assert!(!out.is_error, "{}", out.text);
         let dir = scratch_projects().join("p1").join("reports");
-        let path = out.text.split(" to ").nth(1).unwrap().split(".\n").next().unwrap();
+        let path = out
+            .text
+            .split(" to ")
+            .nth(1)
+            .unwrap()
+            .split(".\n")
+            .next()
+            .unwrap();
         let path = PathBuf::from(path);
         assert_eq!(path.parent(), Some(dir.as_path()), "{}", out.text);
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("asbuilt-col-1-") && name.ends_with(".md"), "{name}");
+        assert!(
+            name.starts_with("asbuilt-col-1-") && name.ends_with(".md"),
+            "{name}"
+        );
         let md = std::fs::read_to_string(&path).unwrap();
-        assert!(md.contains("# As-built: Example project") && md.contains("## Citations") && !md.contains(crate::mcp::fake_device::PASSWORD), "{md}");
-        assert!(md.contains("| Vlan20 | 203.0.113.1/24 | default |  | lab <removed-by-corelens> |"), "{md}");
+        assert!(
+            md.contains("# As-built: Example project")
+                && md.contains("## Citations")
+                && !md.contains(crate::mcp::fake_device::PASSWORD),
+            "{md}"
+        );
+        assert!(
+            md.contains("| Vlan20 | 203.0.113.1/24 | default |  | lab <removed-by-corelens> |"),
+            "{md}"
+        );
         assert!(out.text.contains("Devices: 3 (3 reached)"), "{}", out.text);
 
         for bad in [
@@ -1578,10 +3006,17 @@ pub(crate) mod tests {
             let refused = crate::mcp::execute(&host, "write_report", bad.clone()).await;
             assert!(refused.is_error, "{bad}: {}", refused.text);
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the one report was written");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "only the one report was written"
+        );
         let schema = (corelens_mcp::tools::find("write_report").unwrap().schema)();
         let props: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
-        assert_eq!(props, ["firewall", "investigation", "kind", "map", "run", "to"]);
+        assert_eq!(
+            props,
+            ["firewall", "investigation", "kind", "map", "run", "to"]
+        );
         assert_eq!(schema["additionalProperties"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }

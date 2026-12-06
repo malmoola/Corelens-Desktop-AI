@@ -108,7 +108,10 @@ impl Collected {
     pub fn offline(&self, kind: DeviceKind) -> Vec<&Device> {
         self.devices_of(kind)
             .into_iter()
-            .filter(|d| self.status_of(&d.serial).is_some_and(|s| !s.eq_ignore_ascii_case("online")))
+            .filter(|d| {
+                self.status_of(&d.serial)
+                    .is_some_and(|s| !s.eq_ignore_ascii_case("online"))
+            })
             .collect()
     }
 
@@ -117,18 +120,30 @@ impl Collected {
         let Some(id) = self.network.as_ref().map(|n| n.id.as_str()) else {
             return Vec::new();
         };
-        rows.iter().filter(|r| r.get("networkId").and_then(|v| v.as_str()) == Some(id)).collect()
+        rows.iter()
+            .filter(|r| r.get("networkId").and_then(|v| v.as_str()) == Some(id))
+            .collect()
     }
 
     /// The event log for one product type.
     pub fn events_for(&self, product: &str) -> &[Value] {
-        self.events.iter().find(|(p, _)| p == product).map(|(_, e)| e.as_slice()).unwrap_or(&[])
+        self.events
+            .iter()
+            .find(|(p, _)| p == product)
+            .map(|(_, e)| e.as_slice())
+            .unwrap_or(&[])
     }
 }
 
 impl Client {
     /// One optional read: an answer, or nothing and a note about why.
-    async fn maybe(&self, path: &str, query: &[(&str, String)], notes: &mut Vec<String>, label: &str) -> Option<Value> {
+    async fn maybe(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        notes: &mut Vec<String>,
+        label: &str,
+    ) -> Option<Value> {
         match self.get::<Value>(path, query).await {
             Ok(v) => Some(v),
             Err(e) => {
@@ -138,7 +153,13 @@ impl Client {
         }
     }
 
-    async fn maybe_paged(&self, path: &str, query: &[(&str, String)], notes: &mut Vec<String>, label: &str) -> Option<Vec<Value>> {
+    async fn maybe_paged(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        notes: &mut Vec<String>,
+        label: &str,
+    ) -> Option<Vec<Value>> {
         match self.get_paged::<Value>(path, query).await {
             Ok(v) => Some(v),
             Err(e) => {
@@ -161,8 +182,11 @@ impl Client {
     ) -> Collected {
         let nid = &network.id;
         let oid = &organization.id;
-        let (appliance, wireless, switch) =
-            (network.has("appliance"), network.has("wireless"), network.has("switch"));
+        let (appliance, wireless, switch) = (
+            network.has("appliance"),
+            network.has("wireless"),
+            network.has("switch"),
+        );
         let mut notes: Vec<String> = Vec::new();
         let day = || vec![("timespan", DAY.to_string())];
         let week = || vec![("timespan", WEEK.to_string())];
@@ -173,9 +197,21 @@ impl Client {
         };
 
         progress("devices");
-        let devices_raw = self.maybe(&format!("/networks/{nid}/devices"), &[], &mut notes, "devices").await;
+        let devices_raw = self
+            .maybe(
+                &format!("/networks/{nid}/devices"),
+                &[],
+                &mut notes,
+                "devices",
+            )
+            .await;
         let statuses = self
-            .maybe_paged(&format!("/organizations/{oid}/devices/statuses"), &paged(vec![]), &mut notes, "device statuses")
+            .maybe_paged(
+                &format!("/organizations/{oid}/devices/statuses"),
+                &paged(vec![]),
+                &mut notes,
+                "device statuses",
+            )
             .await
             .unwrap_or_default();
 
@@ -186,16 +222,63 @@ impl Client {
 
         progress("clients");
         let clients = self
-            .maybe_paged(&format!("/networks/{nid}/clients"), &paged(day()), &mut notes, "clients")
+            .maybe_paged(
+                &format!("/networks/{nid}/clients"),
+                &paged(day()),
+                &mut notes,
+                "clients",
+            )
             .await;
 
         progress("settings");
-        let alert_settings = self.maybe(&format!("/networks/{nid}/alerts/settings"), &[], &mut notes, "alert settings").await;
-        let firmware = self.maybe(&format!("/networks/{nid}/firmwareUpgrades"), &[], &mut notes, "firmware").await;
-        let licenses = self.maybe(&format!("/organizations/{oid}/licenses/overview"), &[], &mut notes, "licences").await;
-        let traffic_analysis = self.maybe(&format!("/networks/{nid}/trafficAnalysis"), &[], &mut notes, "traffic analysis").await;
-        let traffic = self.maybe(&format!("/networks/{nid}/traffic"), &week(), &mut notes, "traffic").await;
-        let topology = self.maybe(&format!("/networks/{nid}/topology/linkLayer"), &[], &mut notes, "topology").await;
+        let alert_settings = self
+            .maybe(
+                &format!("/networks/{nid}/alerts/settings"),
+                &[],
+                &mut notes,
+                "alert settings",
+            )
+            .await;
+        let firmware = self
+            .maybe(
+                &format!("/networks/{nid}/firmwareUpgrades"),
+                &[],
+                &mut notes,
+                "firmware",
+            )
+            .await;
+        let licenses = self
+            .maybe(
+                &format!("/organizations/{oid}/licenses/overview"),
+                &[],
+                &mut notes,
+                "licences",
+            )
+            .await;
+        let traffic_analysis = self
+            .maybe(
+                &format!("/networks/{nid}/trafficAnalysis"),
+                &[],
+                &mut notes,
+                "traffic analysis",
+            )
+            .await;
+        let traffic = self
+            .maybe(
+                &format!("/networks/{nid}/traffic"),
+                &week(),
+                &mut notes,
+                "traffic",
+            )
+            .await;
+        let topology = self
+            .maybe(
+                &format!("/networks/{nid}/topology/linkLayer"),
+                &[],
+                &mut notes,
+                "topology",
+            )
+            .await;
 
         let mut out = Collected {
             organization: Some(organization.clone()),
@@ -215,36 +298,152 @@ impl Client {
         if appliance {
             progress("appliance");
             out.uplink_statuses = self
-                .maybe_paged(&format!("/organizations/{oid}/appliance/uplink/statuses"), &paged(vec![]), &mut notes, "uplink statuses")
+                .maybe_paged(
+                    &format!("/organizations/{oid}/appliance/uplink/statuses"),
+                    &paged(vec![]),
+                    &mut notes,
+                    "uplink statuses",
+                )
                 .await;
             out.loss_and_latency = self
-                .maybe(&format!("/organizations/{oid}/devices/uplinksLossAndLatency"), &[("timespan", "300".into())], &mut notes, "loss and latency")
+                .maybe(
+                    &format!("/organizations/{oid}/devices/uplinksLossAndLatency"),
+                    &[("timespan", "300".into())],
+                    &mut notes,
+                    "loss and latency",
+                )
                 .await;
             out.vpn_statuses = self
-                .maybe_paged(&format!("/organizations/{oid}/appliance/vpn/statuses"), &[("perPage", "300".into())], &mut notes, "VPN statuses")
+                .maybe_paged(
+                    &format!("/organizations/{oid}/appliance/vpn/statuses"),
+                    &[("perPage", "300".into())],
+                    &mut notes,
+                    "VPN statuses",
+                )
                 .await;
-            out.site_to_site_vpn = self.maybe(&format!("/networks/{nid}/appliance/vpn/siteToSiteVpn"), &[], &mut notes, "site-to-site VPN").await;
-            out.third_party_vpn = self.maybe(&format!("/organizations/{oid}/appliance/vpn/thirdPartyVPNPeers"), &[], &mut notes, "third-party VPN").await;
-            out.l3_firewall_rules = self.maybe(&format!("/networks/{nid}/appliance/firewall/l3FirewallRules"), &[], &mut notes, "L3 firewall rules").await;
-            out.l7_firewall_rules = self.maybe(&format!("/networks/{nid}/appliance/firewall/l7FirewallRules"), &[], &mut notes, "L7 firewall rules").await;
-            out.firewall_settings = self.maybe(&format!("/networks/{nid}/appliance/firewall/settings"), &[], &mut notes, "firewall settings").await;
-            out.intrusion = self.maybe(&format!("/networks/{nid}/appliance/security/intrusion"), &[], &mut notes, "intrusion settings").await;
-            out.malware = self.maybe(&format!("/networks/{nid}/appliance/security/malware"), &[], &mut notes, "malware settings").await;
+            out.site_to_site_vpn = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/vpn/siteToSiteVpn"),
+                    &[],
+                    &mut notes,
+                    "site-to-site VPN",
+                )
+                .await;
+            out.third_party_vpn = self
+                .maybe(
+                    &format!("/organizations/{oid}/appliance/vpn/thirdPartyVPNPeers"),
+                    &[],
+                    &mut notes,
+                    "third-party VPN",
+                )
+                .await;
+            out.l3_firewall_rules = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/firewall/l3FirewallRules"),
+                    &[],
+                    &mut notes,
+                    "L3 firewall rules",
+                )
+                .await;
+            out.l7_firewall_rules = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/firewall/l7FirewallRules"),
+                    &[],
+                    &mut notes,
+                    "L7 firewall rules",
+                )
+                .await;
+            out.firewall_settings = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/firewall/settings"),
+                    &[],
+                    &mut notes,
+                    "firewall settings",
+                )
+                .await;
+            out.intrusion = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/security/intrusion"),
+                    &[],
+                    &mut notes,
+                    "intrusion settings",
+                )
+                .await;
+            out.malware = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/security/malware"),
+                    &[],
+                    &mut notes,
+                    "malware settings",
+                )
+                .await;
             out.security_events = self
-                .maybe_paged(&format!("/networks/{nid}/appliance/security/events"), &paged(week()), &mut notes, "security events")
+                .maybe_paged(
+                    &format!("/networks/{nid}/appliance/security/events"),
+                    &paged(week()),
+                    &mut notes,
+                    "security events",
+                )
                 .await;
-            out.content_filtering = self.maybe(&format!("/networks/{nid}/appliance/contentFiltering"), &[], &mut notes, "content filtering").await;
-            out.vlans = self.maybe(&format!("/networks/{nid}/appliance/vlans"), &[], &mut notes, "VLANs").await;
+            out.content_filtering = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/contentFiltering"),
+                    &[],
+                    &mut notes,
+                    "content filtering",
+                )
+                .await;
+            out.vlans = self
+                .maybe(
+                    &format!("/networks/{nid}/appliance/vlans"),
+                    &[],
+                    &mut notes,
+                    "VLANs",
+                )
+                .await;
         }
 
         if wireless {
             progress("wireless");
-            out.ssids = self.maybe(&format!("/networks/{nid}/wireless/ssids"), &[], &mut notes, "SSIDs").await;
-            out.connection_stats = self.maybe(&format!("/networks/{nid}/wireless/connectionStats"), &day(), &mut notes, "connection stats").await;
-            out.failed_connections = self.maybe(&format!("/networks/{nid}/wireless/failedConnections"), &day(), &mut notes, "failed connections").await;
-            out.latency_stats = self.maybe(&format!("/networks/{nid}/wireless/latencyStats"), &day(), &mut notes, "latency stats").await;
+            out.ssids = self
+                .maybe(
+                    &format!("/networks/{nid}/wireless/ssids"),
+                    &[],
+                    &mut notes,
+                    "SSIDs",
+                )
+                .await;
+            out.connection_stats = self
+                .maybe(
+                    &format!("/networks/{nid}/wireless/connectionStats"),
+                    &day(),
+                    &mut notes,
+                    "connection stats",
+                )
+                .await;
+            out.failed_connections = self
+                .maybe(
+                    &format!("/networks/{nid}/wireless/failedConnections"),
+                    &day(),
+                    &mut notes,
+                    "failed connections",
+                )
+                .await;
+            out.latency_stats = self
+                .maybe(
+                    &format!("/networks/{nid}/wireless/latencyStats"),
+                    &day(),
+                    &mut notes,
+                    "latency stats",
+                )
+                .await;
             out.client_connection_stats = self
-                .maybe(&format!("/networks/{nid}/wireless/clients/connectionStats"), &day(), &mut notes, "client connection stats")
+                .maybe(
+                    &format!("/networks/{nid}/wireless/clients/connectionStats"),
+                    &day(),
+                    &mut notes,
+                    "client connection stats",
+                )
                 .await;
             // RSSI/SNR over time — what makes the −67 dBm roaming target
             // measurable rather than something the reader has to go and look at.
@@ -256,7 +455,14 @@ impl Client {
                     "signal quality",
                 )
                 .await;
-            out.rf_profiles = self.maybe(&format!("/networks/{nid}/wireless/rfProfiles"), &[], &mut notes, "RF profiles").await;
+            out.rf_profiles = self
+                .maybe(
+                    &format!("/networks/{nid}/wireless/rfProfiles"),
+                    &[],
+                    &mut notes,
+                    "RF profiles",
+                )
+                .await;
             out.channel_utilization = self
                 .maybe(
                     &format!("/networks/{nid}/networkHealth/channelUtilization"),
@@ -269,22 +475,67 @@ impl Client {
 
         if switch {
             progress("switching");
-            out.stp = self.maybe(&format!("/networks/{nid}/switch/stp"), &[], &mut notes, "STP").await;
-            out.stacks = self.maybe(&format!("/networks/{nid}/switch/stacks"), &[], &mut notes, "stacks").await;
+            out.stp = self
+                .maybe(
+                    &format!("/networks/{nid}/switch/stp"),
+                    &[],
+                    &mut notes,
+                    "STP",
+                )
+                .await;
+            out.stacks = self
+                .maybe(
+                    &format!("/networks/{nid}/switch/stacks"),
+                    &[],
+                    &mut notes,
+                    "stacks",
+                )
+                .await;
 
-            let switches: Vec<String> = out.devices_of(DeviceKind::Switch).iter().map(|d| d.serial.clone()).collect();
+            let switches: Vec<String> = out
+                .devices_of(DeviceKind::Switch)
+                .iter()
+                .map(|d| d.serial.clone())
+                .collect();
             let take = switches.len().min(DEVICE_FANOUT_CAP);
             if switches.len() > take {
-                notes.push(format!("Port-level data was read for the first {take} of {} switches.", switches.len()));
+                notes.push(format!(
+                    "Port-level data was read for the first {take} of {} switches.",
+                    switches.len()
+                ));
             }
             for serial in switches.iter().take(take) {
-                if let Some(v) = self.maybe(&format!("/devices/{serial}/switch/ports"), &[], &mut notes, "switch ports").await {
+                if let Some(v) = self
+                    .maybe(
+                        &format!("/devices/{serial}/switch/ports"),
+                        &[],
+                        &mut notes,
+                        "switch ports",
+                    )
+                    .await
+                {
                     out.ports.push((serial.clone(), v));
                 }
-                if let Some(v) = self.maybe(&format!("/devices/{serial}/switch/ports/statuses"), &day(), &mut notes, "port statuses").await {
+                if let Some(v) = self
+                    .maybe(
+                        &format!("/devices/{serial}/switch/ports/statuses"),
+                        &day(),
+                        &mut notes,
+                        "port statuses",
+                    )
+                    .await
+                {
                     out.port_statuses.push((serial.clone(), v));
                 }
-                if let Some(v) = self.maybe(&format!("/devices/{serial}/switch/routing/interfaces"), &[], &mut notes, "routing interfaces").await {
+                if let Some(v) = self
+                    .maybe(
+                        &format!("/devices/{serial}/switch/routing/interfaces"),
+                        &[],
+                        &mut notes,
+                        "routing interfaces",
+                    )
+                    .await
+                {
                     out.routing_interfaces.push((serial.clone(), v));
                 }
             }
@@ -300,7 +551,15 @@ impl Client {
             if network.product_types.len() > 1 {
                 q.push(("productType", product.to_string()));
             }
-            if let Some(v) = self.maybe(&format!("/networks/{nid}/events"), &q, &mut notes, &format!("{product} events")).await {
+            if let Some(v) = self
+                .maybe(
+                    &format!("/networks/{nid}/events"),
+                    &q,
+                    &mut notes,
+                    &format!("{product} events"),
+                )
+                .await
+            {
                 if let Some(list) = v.get("events").and_then(|e| e.as_array()) {
                     out.events.push((product.to_string(), list.clone()));
                 }
@@ -331,7 +590,11 @@ mod tests {
                 time_zone: None,
                 tags: Vec::new(),
             }),
-            devices: vec![device("Q1", "MX68"), device("Q2", "MS120-8"), device("Q3", "MR46")],
+            devices: vec![
+                device("Q1", "MX68"),
+                device("Q2", "MS120-8"),
+                device("Q3", "MR46"),
+            ],
             statuses: vec![
                 json!({"serial": "Q1", "status": "online"}),
                 json!({"serial": "Q2", "status": "offline"}),
@@ -346,7 +609,10 @@ mod tests {
         // calling it an outage would invent a fault.
         let c = collected();
         assert_eq!(c.offline(DeviceKind::Switch).len(), 1, "Q2 is offline");
-        assert!(c.offline(DeviceKind::Wireless).is_empty(), "Q3 was never reported on");
+        assert!(
+            c.offline(DeviceKind::Wireless).is_empty(),
+            "Q3 was never reported on"
+        );
         assert!(c.offline(DeviceKind::Appliance).is_empty(), "Q1 is online");
     }
 

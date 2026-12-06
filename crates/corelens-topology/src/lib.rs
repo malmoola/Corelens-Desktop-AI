@@ -34,17 +34,17 @@
 pub mod aps;
 pub mod crawl_view;
 pub mod diff;
-pub mod filters;
 pub mod fdb;
+pub mod filters;
 pub mod ha;
 pub mod identity;
 pub mod ifname;
 pub mod inferred;
-pub mod lastresort;
 pub mod l3;
+pub mod lastresort;
 pub mod links;
-pub mod stp;
 pub mod model;
+pub mod stp;
 
 pub use model::*;
 
@@ -92,7 +92,12 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     // After the forwarding tables have placed what they can: a description
     // takes only ports nothing else cabled, and never makes a port an
     // uplink that hides what the forwarding table learned there.
-    if let Some(p) = options.description_pattern.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(p) = options
+        .description_pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         lastresort::description_links(devices, &mut graph, &ids, p);
     }
     lastresort::keep_manual(&mut graph);
@@ -102,6 +107,8 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     filters::duplicates(devices, &mut graph, &ids);
     filters::not_collected(&mut graph);
     filters::tables_apart(devices, &mut graph, &ids);
-    graph.nodes.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    graph
+        .nodes
+        .sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     graph
 }

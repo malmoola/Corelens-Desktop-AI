@@ -70,21 +70,39 @@ async fn telnet_switch() -> (u16, Arc<AtomicUsize>) {
     let counted = Arc::clone(&connections);
     tokio::spawn(async move {
         loop {
-            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
             counted.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
-                socket.write_all(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SGA]).await.unwrap();
-                socket.write_all(b"\r\nUser Access Verification\r\n\r\nUsername: ").await.unwrap();
-                let Some(user) = line(&mut socket).await else { return };
+                socket
+                    .write_all(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SGA])
+                    .await
+                    .unwrap();
+                socket
+                    .write_all(b"\r\nUser Access Verification\r\n\r\nUsername: ")
+                    .await
+                    .unwrap();
+                let Some(user) = line(&mut socket).await else {
+                    return;
+                };
                 socket.write_all(b"\r\nPassword: ").await.unwrap();
-                let Some(password) = line(&mut socket).await else { return };
+                let Some(password) = line(&mut socket).await else {
+                    return;
+                };
                 if user != "fake-user" || password != "not-a-real-password" {
-                    socket.write_all(b"\r\n% Login invalid\r\n\r\nUsername: ").await.unwrap();
+                    socket
+                        .write_all(b"\r\n% Login invalid\r\n\r\nUsername: ")
+                        .await
+                        .unwrap();
                     let _ = line(&mut socket).await;
                     return;
                 }
                 let mut prompt = "SW-TELNET>";
-                socket.write_all(format!("\r\n{prompt}").as_bytes()).await.unwrap();
+                socket
+                    .write_all(format!("\r\n{prompt}").as_bytes())
+                    .await
+                    .unwrap();
                 while let Some(command) = line(&mut socket).await {
                     let body = match command.as_str() {
                         "terminal length 0" | "terminal width 0" => String::new(),
@@ -112,7 +130,10 @@ async fn telnet_switch() -> (u16, Arc<AtomicUsize>) {
                         "show clock" => "*12:00:00.000 UTC Wed Dec 2 2026\r\n".into(),
                         other => format!("              ^\r\n% Invalid input detected at '^' marker: {other}\r\n"),
                     };
-                    socket.write_all(format!("{command}\r\n{body}{prompt}").as_bytes()).await.unwrap();
+                    socket
+                        .write_all(format!("{command}\r\n{body}{prompt}").as_bytes())
+                        .await
+                        .unwrap();
                 }
             });
         }
@@ -131,7 +152,10 @@ fn closed_port() -> (tokio::net::TcpSocket, u16) {
 }
 
 fn temp_root(label: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("corelens-telnet-backup-{label}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "corelens-telnet-backup-{label}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -145,7 +169,12 @@ fn login() -> Credentials {
     }
 }
 
-fn options(root: std::path::PathBuf, transport: Transport, ssh_port: u16, telnet_port: u16) -> BackupOptions {
+fn options(
+    root: std::path::PathBuf,
+    transport: Transport,
+    ssh_port: u16,
+    telnet_port: u16,
+) -> BackupOptions {
     BackupOptions {
         root,
         kinds: vec![BackupKind::Running, BackupKind::Startup],
@@ -156,7 +185,10 @@ fn options(root: std::path::PathBuf, transport: Transport, ssh_port: u16, telnet
             command_timeout: Duration::from_secs(10),
             ..SshOptions::default()
         },
-        show: Some(ShowPlan { commands: vec!["show clock".into()], paging: corelens_discover::showcmd::Paging::Auto }),
+        show: Some(ShowPlan {
+            commands: vec!["show clock".into()],
+            paging: corelens_discover::showcmd::Paging::Auto,
+        }),
         transport,
         telnet_port,
         ..BackupOptions::default()
@@ -175,7 +207,11 @@ async fn back_up(options: BackupOptions) -> (corelens_discover::capture::BackupR
         said
     });
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "sw-telnet".into(), ..Default::default() }],
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "sw-telnet".into(),
+            ..Default::default()
+        }],
         login(),
         options,
         Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
@@ -193,22 +229,54 @@ async fn a_telnet_only_device_is_backed_up_whole_when_telnet_is_chosen() {
     let root = temp_root("only");
     let (run, _) = back_up(options(root.clone(), Transport::Telnet, 22, port)).await;
     assert!(run.failed.is_empty(), "{:?}", run.failed);
-    assert_eq!(run.saved.len(), 3, "running, startup and the show commands: {:?}", run.saved);
+    assert_eq!(
+        run.saved.len(),
+        3,
+        "running, startup and the show commands: {:?}",
+        run.saved
+    );
 
-    let running = run.saved.iter().find(|s| s.kind == BackupKind::Running).unwrap();
+    let running = run
+        .saved
+        .iter()
+        .find(|s| s.kind == BackupKind::Running)
+        .unwrap();
     let text = std::fs::read_to_string(&running.path).unwrap();
-    assert!(text.contains("interface GigabitEthernet1/0/200"), "cut short: …{}", &text[text.len().saturating_sub(200)..]);
+    assert!(
+        text.contains("interface GigabitEthernet1/0/200"),
+        "cut short: …{}",
+        &text[text.len().saturating_sub(200)..]
+    );
     assert!(text.trim_end().ends_with("end"), "does not reach its end");
     assert!(!running.ends_early);
-    assert!(!text.contains("SW-TELNET#"), "the prompt is not part of the configuration");
-    assert_eq!(running.name, "SW-TELNET", "filed under the device's own name");
+    assert!(
+        !text.contains("SW-TELNET#"),
+        "the prompt is not part of the configuration"
+    );
+    assert_eq!(
+        running.name, "SW-TELNET",
+        "filed under the device's own name"
+    );
 
-    let startup = run.saved.iter().find(|s| s.kind == BackupKind::Startup).unwrap();
-    assert!(std::fs::read_to_string(&startup.path).unwrap().contains("hostname SW-TELNET"));
+    let startup = run
+        .saved
+        .iter()
+        .find(|s| s.kind == BackupKind::Startup)
+        .unwrap();
+    assert!(std::fs::read_to_string(&startup.path)
+        .unwrap()
+        .contains("hostname SW-TELNET"));
 
-    let shown = run.saved.iter().find(|s| s.path.contains("show")).expect("the show commands are filed");
+    let shown = run
+        .saved
+        .iter()
+        .find(|s| s.path.contains("show"))
+        .expect("the show commands are filed");
     let shown = std::fs::read_to_string(&shown.path).unwrap();
-    assert!(shown.contains("show clock") && shown.contains("12:00:00.000 UTC"), "{shown}");
+    assert!(
+        shown.contains("show clock") && shown.contains("12:00:00.000 UTC"),
+        "{shown}"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -218,8 +286,16 @@ async fn telnet_is_never_tried_unless_it_was_asked_for() {
     let root = temp_root("never");
     let (_held, ssh_port) = closed_port();
     let (run, _) = back_up(options(root.clone(), Transport::Ssh, ssh_port, telnet)).await;
-    assert!(run.saved.is_empty() && run.failed.len() == 1, "{:?}", run.failed);
-    assert_eq!(connections.load(Ordering::SeqCst), 0, "nothing went to the telnet port");
+    assert!(
+        run.saved.is_empty() && run.failed.len() == 1,
+        "{:?}",
+        run.failed
+    );
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "nothing went to the telnet port"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -228,11 +304,22 @@ async fn where_nothing_answers_on_ssh_telnet_is_tried_and_said() {
     let (telnet, connections) = telnet_switch().await;
     let root = temp_root("fallback");
     let (_held, ssh_port) = closed_port();
-    let (run, notes) = back_up(options(root.clone(), Transport::SshThenTelnet, ssh_port, telnet)).await;
+    let (run, notes) = back_up(options(
+        root.clone(),
+        Transport::SshThenTelnet,
+        ssh_port,
+        telnet,
+    ))
+    .await;
     assert!(run.failed.is_empty(), "{:?}", run.failed);
     assert_eq!(run.saved.len(), 3);
     assert_eq!(connections.load(Ordering::SeqCst), 1);
-    assert!(notes.iter().any(|n| n.contains("trying telnet") && n.contains("clear text")), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("trying telnet") && n.contains("clear text")),
+        "{notes:?}"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -244,8 +331,16 @@ async fn a_refused_login_over_telnet_fails_the_device_and_says_so() {
     wrong.kinds = vec![BackupKind::Running];
     let (tx, _rx) = mpsc::channel(256);
     let run = run_backups(
-        vec![BackupTarget { address: "127.0.0.1".into(), name: "sw-telnet".into(), ..Default::default() }],
-        Credentials { username: "fake-user".into(), password: Secret::new("not-the-password"), enable_password: None },
+        vec![BackupTarget {
+            address: "127.0.0.1".into(),
+            name: "sw-telnet".into(),
+            ..Default::default()
+        }],
+        Credentials {
+            username: "fake-user".into(),
+            password: Secret::new("not-the-password"),
+            enable_password: None,
+        },
         wrong,
         Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
         "20261202-120000".into(),

@@ -33,12 +33,23 @@ pub fn put(conn: &Connection, project_id: &str, source: &str, r: &Report) -> rus
 }
 
 pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<(String, Report)>> {
-    let row: Option<(String, String)> = conn.query_row("SELECT project_id, body FROM diagnostic_runs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT project_id, body FROM diagnostic_runs WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
     Ok(row.and_then(|(p, b)| serde_json::from_str(&b).ok().map(|r| (p, r))))
 }
 
 /// The newest finished run of this scope before `before_ms`.
-pub fn previous(conn: &Connection, project_id: &str, scope_key: &str, before_ms: i64) -> rusqlite::Result<Option<Report>> {
+pub fn previous(
+    conn: &Connection,
+    project_id: &str,
+    scope_key: &str,
+    before_ms: i64,
+) -> rusqlite::Result<Option<Report>> {
     let body: Option<String> = conn
         .query_row(
             "SELECT body FROM diagnostic_runs WHERE project_id = ?1 AND scope_key = ?2 AND started_ms < ?3 ORDER BY started_ms DESC LIMIT 1",
@@ -70,7 +81,9 @@ pub struct Summary {
 
 pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Summary>> {
     let mut stmt = conn.prepare("SELECT source, body FROM diagnostic_runs WHERE project_id = ?1 ORDER BY started_ms DESC LIMIT ?2")?;
-    let rows = stmt.query_map(params![project_id, limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map(params![project_id, limit], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     Ok(rows
         .filter_map(Result::ok)
         .filter_map(|(source, b)| serde_json::from_str::<Report>(&b).ok().map(|r| (source, r)))
@@ -81,8 +94,16 @@ pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result
                 scope: r.scope.describe(),
                 started_ms: r.started_ms,
                 source,
-                critical: r.findings.iter().filter(|f| f.severity == Severity::Critical).count(),
-                warning: r.findings.iter().filter(|f| f.severity == Severity::Warning).count(),
+                critical: r
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Critical)
+                    .count(),
+                warning: r
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Warning)
+                    .count(),
                 top_cause: r.causes.first().map(|c| c.title.clone()),
                 cancelled: r.cancelled,
             }
@@ -92,22 +113,37 @@ pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result
 
 /// The reports of a project's diagnoses run inside investigation
 /// `investigation_id` that started at or after `since_ms`, oldest first.
-pub fn inside(conn: &Connection, project_id: &str, investigation_id: &str, since_ms: i64) -> rusqlite::Result<Vec<Report>> {
+pub fn inside(
+    conn: &Connection,
+    project_id: &str,
+    investigation_id: &str,
+    since_ms: i64,
+) -> rusqlite::Result<Vec<Report>> {
     if investigation_id.is_empty() {
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare("SELECT body FROM diagnostic_runs WHERE project_id = ?1 AND started_ms >= ?2 ORDER BY started_ms, id")?;
     let rows = stmt.query_map(params![project_id, since_ms], |r| r.get::<_, String>(0))?;
-    Ok(rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str::<Report>(&b).ok()).filter(|r| r.inside.as_deref() == Some(investigation_id)).collect())
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter_map(|b| serde_json::from_str::<Report>(&b).ok())
+        .filter(|r| r.inside.as_deref() == Some(investigation_id))
+        .collect())
 }
 
 pub fn clear(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM diagnostic_runs WHERE (?1 IS NULL OR project_id = ?1)", params![project_id])
+    conn.execute(
+        "DELETE FROM diagnostic_runs WHERE (?1 IS NULL OR project_id = ?1)",
+        params![project_id],
+    )
 }
 
 /// Runs older than the retention.
 pub fn prune(conn: &Connection, now_ms: i64, days: i64) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM diagnostic_runs WHERE started_ms < ?1", params![now_ms - days * 86_400_000])
+    conn.execute(
+        "DELETE FROM diagnostic_runs WHERE started_ms < ?1",
+        params![now_ms - days * 86_400_000],
+    )
 }
 
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
@@ -116,7 +152,10 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     // commands go with the project, and so does the project's id, so that
     // a project brought back under the same id is not shown them.
     conn.execute("UPDATE diagnose_patterns SET project_id = '', symptom = '', commands = '[]' WHERE project_id != '' AND project_id NOT IN (SELECT id FROM projects)", [])?;
-    conn.execute("DELETE FROM diagnostic_runs WHERE project_id NOT IN (SELECT id FROM projects)", [])
+    conn.execute(
+        "DELETE FROM diagnostic_runs WHERE project_id NOT IN (SELECT id FROM projects)",
+        [],
+    )
 }
 
 /// A project being deleted: its saved patterns keep their general part
@@ -168,12 +207,19 @@ pub fn save_pattern(conn: &Connection, p: &NewPattern<'_>) -> rusqlite::Result<i
          ON CONFLICT(run_id, step) DO UPDATE SET saved_ms = excluded.saved_ms",
         params![p.saved_ms, p.project_id, p.playbook, p.cause, p.platform, p.symptom, serde_json::to_string(p.commands).unwrap_or_else(|_| "[]".into()), p.run_id, p.step],
     )?;
-    conn.query_row("SELECT id FROM diagnose_patterns WHERE run_id = ?1 AND step = ?2", params![p.run_id, p.step], |r| r.get(0))
+    conn.query_row(
+        "SELECT id FROM diagnose_patterns WHERE run_id = ?1 AND step = ?2",
+        params![p.run_id, p.step],
+        |r| r.get(0),
+    )
 }
 
 /// Every saved pattern, newest first, as `project_id` may see it: the
 /// complaint's words, the commands and the run only for its own.
-pub fn patterns_for(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<corelens_diagnose::model::PatternIn>> {
+pub fn patterns_for(
+    conn: &Connection,
+    project_id: &str,
+) -> rusqlite::Result<Vec<corelens_diagnose::model::PatternIn>> {
     let mut stmt = conn.prepare("SELECT id, saved_ms, project_id, playbook, cause, platform, symptom, commands, run_id FROM diagnose_patterns ORDER BY saved_ms DESC, id DESC")?;
     let rows = stmt.query_map([], |r| {
         let own = r.get::<_, String>(2)? == project_id;
@@ -186,7 +232,11 @@ pub fn patterns_for(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec
             platform: r.get(5)?,
             same_project: own,
             symptom: if own { r.get(6)? } else { String::new() },
-            commands: if own { serde_json::from_str(&commands).unwrap_or_default() } else { Vec::new() },
+            commands: if own {
+                serde_json::from_str(&commands).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             run_id: if own { r.get(8)? } else { String::new() },
         })
     })?;

@@ -17,7 +17,9 @@ use tokio::time::timeout;
 
 use crate::hostkeys::HostKeyStore;
 use crate::snmp_backup::SftpServer;
-use crate::ssh::{authenticate, network_device_algorithms, Credentials, SshError, SshProgress, Verifier};
+use crate::ssh::{
+    authenticate, network_device_algorithms, Credentials, SshError, SshProgress, Verifier,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SftpError {
@@ -29,7 +31,11 @@ pub enum SftpError {
     #[error("the SFTP server {host} has no file at {path}: the device said it sent one — did it reach the server?")]
     NoSuchFile { host: String, path: String },
     #[error("reading {path} from the SFTP server {host}: {why}")]
-    Read { host: String, path: String, why: String },
+    Read {
+        host: String,
+        path: String,
+        why: String,
+    },
 }
 
 /// Reads `path` from `server`.
@@ -47,7 +53,12 @@ pub async fn fetch(
     read_timeout: Duration,
 ) -> Result<Vec<u8>, SftpError> {
     let host = server.host.trim();
-    crate::say!(crate::debuglog::Area::Ssh, "{host}:{} fetching {path} as {}", server.port, server.username);
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{host}:{} fetching {path} as {}",
+        server.port,
+        server.username
+    );
 
     let rejection = Arc::new(std::sync::Mutex::new(None));
     let verifier = Verifier {
@@ -64,12 +75,20 @@ pub async fn fetch(
 
     let connect = client::connect(config, (host, server.port), verifier);
     let mut handle = match timeout(connect_timeout, connect).await {
-        Err(_) => return Err(SftpError::Ssh(SshError::ConnectTimeout { host: host.to_string(), timeout: connect_timeout })),
+        Err(_) => {
+            return Err(SftpError::Ssh(SshError::ConnectTimeout {
+                host: host.to_string(),
+                timeout: connect_timeout,
+            }))
+        }
         Ok(Err(e)) => {
             if let Some(why) = rejection.lock().unwrap().take() {
                 return Err(SftpError::Ssh(SshError::HostKeyChanged(why)));
             }
-            return Err(SftpError::Ssh(SshError::Protocol { host: host.to_string(), source: e }));
+            return Err(SftpError::Ssh(SshError::Protocol {
+                host: host.to_string(),
+                source: e,
+            }));
         }
         Ok(Ok(h)) => h,
     };
@@ -82,18 +101,36 @@ pub async fn fetch(
     // Progress is a device's affair; a server's login is quick or it is a
     // failure, so nobody watches it.
     let quiet = |_: SshProgress| {};
-    match timeout(auth_timeout, authenticate(&mut handle, host, &credentials, &quiet)).await {
-        Err(_) => return Err(SftpError::Ssh(SshError::AuthTimeout { host: host.to_string(), timeout: auth_timeout })),
+    match timeout(
+        auth_timeout,
+        authenticate(&mut handle, host, &credentials, &quiet),
+    )
+    .await
+    {
+        Err(_) => {
+            return Err(SftpError::Ssh(SshError::AuthTimeout {
+                host: host.to_string(),
+                timeout: auth_timeout,
+            }))
+        }
         Ok(Err(e)) => return Err(SftpError::Ssh(e)),
         Ok(Ok(())) => {}
     }
 
-    let protocol = |e: russh::Error| SftpError::Ssh(SshError::Protocol { host: host.to_string(), source: e });
+    let protocol = |e: russh::Error| {
+        SftpError::Ssh(SshError::Protocol {
+            host: host.to_string(),
+            source: e,
+        })
+    };
     let channel = handle.channel_open_session().await.map_err(protocol)?;
     channel
         .request_subsystem(true, "sftp")
         .await
-        .map_err(|e| SftpError::NoSubsystem { host: host.to_string(), source: e })?;
+        .map_err(|e| SftpError::NoSubsystem {
+            host: host.to_string(),
+            source: e,
+        })?;
 
     let read = async {
         let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
@@ -107,9 +144,18 @@ pub async fn fetch(
             Err(russh_sftp::client::error::Error::Status(s))
                 if s.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
             {
-                return Err(SftpError::NoSuchFile { host: host.to_string(), path: path.to_string() })
+                return Err(SftpError::NoSuchFile {
+                    host: host.to_string(),
+                    path: path.to_string(),
+                })
             }
-            Err(e) => return Err(SftpError::Read { host: host.to_string(), path: path.to_string(), why: e.to_string() }),
+            Err(e) => {
+                return Err(SftpError::Read {
+                    host: host.to_string(),
+                    path: path.to_string(),
+                    why: e.to_string(),
+                })
+            }
         };
         let _ = sftp.close().await;
         Ok(bytes)
@@ -122,9 +168,15 @@ pub async fn fetch(
         }),
         Ok(r) => r,
     };
-    let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+    let _ = handle
+        .disconnect(russh::Disconnect::ByApplication, "", "en")
+        .await;
     match &result {
-        Ok(bytes) => crate::say!(crate::debuglog::Area::Ssh, "{host}: fetched {path}, {} bytes", bytes.len()),
+        Ok(bytes) => crate::say!(
+            crate::debuglog::Area::Ssh,
+            "{host}: fetched {path}, {} bytes",
+            bytes.len()
+        ),
         Err(e) => crate::say!(crate::debuglog::Area::Ssh, "{host}: {e}"),
     }
     result

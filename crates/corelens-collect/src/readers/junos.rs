@@ -17,11 +17,19 @@
 use serde_json::{json, Value};
 
 fn text_of<'a>(n: roxmltree::Node<'a, 'a>, tag: &str) -> Option<String> {
-    n.children().find(|c| c.is_element() && c.tag_name().name() == tag).and_then(|c| c.text()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == tag)
+        .and_then(|c| c.text())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
 }
 
-fn children<'a>(n: roxmltree::Node<'a, 'a>, tag: &'a str) -> impl Iterator<Item = roxmltree::Node<'a, 'a>> {
-    n.children().filter(move |c| c.is_element() && c.tag_name().name() == tag)
+fn children<'a>(
+    n: roxmltree::Node<'a, 'a>,
+    tag: &'a str,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'a>> {
+    n.children()
+        .filter(move |c| c.is_element() && c.tag_name().name() == tag)
 }
 
 /// `show configuration security address-book | display xml`: every
@@ -30,12 +38,19 @@ fn children<'a>(n: roxmltree::Node<'a, 'a>, tag: &'a str) -> impl Iterator<Item 
 /// `address-set` as one row per member. The book's name rides along in
 /// `book`; a zone-attached book (pre-11.2 style) is read the same way.
 pub fn address_book(raw: &str) -> Vec<Value> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for book in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "book") {
+    for book in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "book")
+    {
         let book_name = text_of(book, "name").unwrap_or_else(|| "global".into());
         for a in children(book, "address") {
-            let Some(name) = text_of(a, "name") else { continue };
+            let Some(name) = text_of(a, "name") else {
+                continue;
+            };
             let mut row = json!({"name": name, "book": book_name});
             if let Some(p) = text_of(a, "ip-prefix") {
                 match p.split_once('/') {
@@ -45,14 +60,30 @@ pub fn address_book(raw: &str) -> Vec<Value> {
                     }
                     None => row["host"] = json!(p),
                 }
-            } else if let Some(d) = text_of(a, "dns-name").or_else(|| a.children().find(|c| c.is_element() && c.tag_name().name() == "dns-name").and_then(|c| text_of(c, "name"))) {
+            } else if let Some(d) = text_of(a, "dns-name").or_else(|| {
+                a.children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "dns-name")
+                    .and_then(|c| text_of(c, "name"))
+            }) {
                 row["fqdn"] = json!(d);
-            } else if let Some(r) = a.children().find(|c| c.is_element() && c.tag_name().name() == "range-address") {
-                if let (Some(f), Some(t)) = (text_of(r, "name").or_else(|| text_of(r, "from")), r.children().find(|c| c.is_element() && c.tag_name().name() == "to").and_then(|c| text_of(c, "name")).or_else(|| text_of(r, "to"))) {
+            } else if let Some(r) = a
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "range-address")
+            {
+                if let (Some(f), Some(t)) = (
+                    text_of(r, "name").or_else(|| text_of(r, "from")),
+                    r.children()
+                        .find(|c| c.is_element() && c.tag_name().name() == "to")
+                        .and_then(|c| text_of(c, "name"))
+                        .or_else(|| text_of(r, "to")),
+                ) {
                     row["range_start"] = json!(f);
                     row["range_end"] = json!(t);
                 }
-            } else if let Some(w) = a.children().find(|c| c.is_element() && c.tag_name().name() == "wildcard-address") {
+            } else if let Some(w) = a
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "wildcard-address")
+            {
                 if let Some(n) = text_of(w, "name") {
                     row["wildcard"] = json!(n);
                 }
@@ -60,8 +91,13 @@ pub fn address_book(raw: &str) -> Vec<Value> {
             out.push(row);
         }
         for set in children(book, "address-set") {
-            let Some(name) = text_of(set, "name") else { continue };
-            for m in set.children().filter(|c| c.is_element() && (c.tag_name().name() == "address" || c.tag_name().name() == "address-set")) {
+            let Some(name) = text_of(set, "name") else {
+                continue;
+            };
+            for m in set.children().filter(|c| {
+                c.is_element()
+                    && (c.tag_name().name() == "address" || c.tag_name().name() == "address-set")
+            }) {
                 if let Some(member) = text_of(m, "name") {
                     out.push(json!({"name": name, "book": book_name, "member": member}));
                 }
@@ -80,21 +116,50 @@ pub fn address_book(raw: &str) -> Vec<Value> {
 /// are not policy routes and are left out. Which interfaces apply the
 /// filter is in `show configuration interfaces`, not here.
 pub fn fbf(raw: &str) -> Vec<Value> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter" && is_definition(*n)) {
-        let Some(fname) = text_of(filter, "name") else { continue };
+    for filter in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "filter" && is_definition(*n))
+    {
+        let Some(fname) = text_of(filter, "name") else {
+            continue;
+        };
         for term in children(filter, "term") {
-            let Some(tname) = text_of(term, "name") else { continue };
-            let Some(then) = term.children().find(|c| c.is_element() && c.tag_name().name() == "then") else { continue };
+            let Some(tname) = text_of(term, "name") else {
+                continue;
+            };
+            let Some(then) = term
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "then")
+            else {
+                continue;
+            };
             let instance = routing_instance_of(then);
-            let next_ip = then.children().find(|c| c.is_element() && c.tag_name().name() == "next-ip").and_then(|c| text_of(c, "address").or_else(|| c.text().map(|t| t.trim().to_string())));
+            let next_ip = then
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "next-ip")
+                .and_then(|c| {
+                    text_of(c, "address").or_else(|| c.text().map(|t| t.trim().to_string()))
+                });
             if instance.is_none() && next_ip.is_none() {
                 continue;
             }
             let mut row = json!({"seq": format!("{fname} {tname}")});
-            if let Some(from) = term.children().find(|c| c.is_element() && c.tag_name().name() == "from") {
-                let list = |tag: &str| -> Vec<String> { children(from, tag).filter_map(|c| text_of(c, "name").or_else(|| c.text().map(|t| t.trim().to_string()))).filter(|s| !s.is_empty()).collect() };
+            if let Some(from) = term
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "from")
+            {
+                let list = |tag: &str| -> Vec<String> {
+                    children(from, tag)
+                        .filter_map(|c| {
+                            text_of(c, "name").or_else(|| c.text().map(|t| t.trim().to_string()))
+                        })
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                };
                 let src = list("source-address");
                 let dst = list("destination-address");
                 let any = list("address");
@@ -128,14 +193,22 @@ pub fn fbf(raw: &str) -> Vec<Value> {
 }
 
 fn element<'a>(n: roxmltree::Node<'a, 'a>, tag: &str) -> Option<roxmltree::Node<'a, 'a>> {
-    n.children().find(|c| c.is_element() && c.tag_name().name() == tag)
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == tag)
 }
 
 /// A leaf's value as Junos writes a list entry or a named argument: its
 /// `name` (or `filter-name`, `routing-instance-name`) child, or its own
 /// text.
 fn value_of(n: roxmltree::Node) -> Option<String> {
-    text_of(n, "name").or_else(|| text_of(n, "filter-name")).or_else(|| text_of(n, "routing-instance-name")).or_else(|| n.text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
+    text_of(n, "name")
+        .or_else(|| text_of(n, "filter-name"))
+        .or_else(|| text_of(n, "routing-instance-name"))
+        .or_else(|| {
+            n.text()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        })
 }
 
 /// The routing instance a term's `then` steers into, written as the
@@ -147,7 +220,9 @@ fn routing_instance_of(then: roxmltree::Node) -> Option<String> {
 /// Whether a `filter` element is a filter's definition rather than a
 /// term's reference to another filter (`term t { filter OTHER; }`).
 fn is_definition(filter: roxmltree::Node) -> bool {
-    filter.parent_element().is_none_or(|p| p.tag_name().name() != "term")
+    filter
+        .parent_element()
+        .is_none_or(|p| p.tag_name().name() != "term")
 }
 
 /// A filter family as the access-list facts name it.
@@ -162,10 +237,23 @@ fn family_kind(family: &str) -> String {
 /// Junos port values (`ssh`, `22`, `1024-65535`) as one port test: the
 /// single ports as `eq a b`, each range as `range a b`.
 fn port_spec(values: &[String]) -> Option<String> {
-    let (ranges, singles): (Vec<&String>, Vec<&String>) = values.iter().partition(|v| v.split_once('-').is_some_and(|(a, b)| a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) && !a.is_empty()));
+    let (ranges, singles): (Vec<&String>, Vec<&String>) = values.iter().partition(|v| {
+        v.split_once('-').is_some_and(|(a, b)| {
+            a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+                && !a.is_empty()
+        })
+    });
     let mut parts = Vec::new();
     if !singles.is_empty() {
-        parts.push(format!("eq {}", singles.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")));
+        parts.push(format!(
+            "eq {}",
+            singles
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
     for r in ranges {
         let (a, b) = r.split_once('-').unwrap_or((r, r));
@@ -189,22 +277,50 @@ fn port_spec(values: &[String]) -> Option<String> {
 /// counter a term counts into is kept, since `show firewall` gives hits
 /// by counter, not by term. Every other match condition is a modifier.
 pub fn filters(raw: &str) -> Vec<Value> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     const SRC: &[&str] = &["source-address", "ip-source-address", "source-mac-address"];
-    const DST: &[&str] = &["destination-address", "ip-destination-address", "destination-mac-address"];
+    const DST: &[&str] = &[
+        "destination-address",
+        "ip-destination-address",
+        "destination-mac-address",
+    ];
     const SRC_LISTS: &[&str] = &["source-prefix-list", "ip-source-prefix-list"];
     const DST_LISTS: &[&str] = &["destination-prefix-list", "ip-destination-prefix-list"];
     // What matches the packet's source or its destination, either.
     const EITHER: &[&str] = &["address", "ip-address"];
     const EITHER_LISTS: &[&str] = &["prefix-list", "ip-prefix-list"];
-    const PROTO: &[&str] = &["protocol", "ip-protocol", "next-header", "payload-protocol", "ether-type"];
+    const PROTO: &[&str] = &[
+        "protocol",
+        "ip-protocol",
+        "next-header",
+        "payload-protocol",
+        "ether-type",
+    ];
     const PORTS: &[&str] = &["source-port", "destination-port", "port"];
-    for filter in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter" && is_definition(*n) && n.ancestors().any(|a| a.tag_name().name() == "firewall")) {
-        let Some(fname) = text_of(filter, "name") else { continue };
-        let family = filter.parent_element().filter(|p| p.parent_element().is_some_and(|g| g.tag_name().name() == "family")).map(|p| p.tag_name().name().to_string()).unwrap_or_else(|| "inet".into());
+    for filter in doc.descendants().filter(|n| {
+        n.is_element()
+            && n.tag_name().name() == "filter"
+            && is_definition(*n)
+            && n.ancestors().any(|a| a.tag_name().name() == "firewall")
+    }) {
+        let Some(fname) = text_of(filter, "name") else {
+            continue;
+        };
+        let family = filter
+            .parent_element()
+            .filter(|p| {
+                p.parent_element()
+                    .is_some_and(|g| g.tag_name().name() == "family")
+            })
+            .map(|p| p.tag_name().name().to_string())
+            .unwrap_or_else(|| "inet".into());
         for (pos, term) in children(filter, "term").enumerate() {
-            let Some(tname) = text_of(term, "name") else { continue };
+            let Some(tname) = text_of(term, "name") else {
+                continue;
+            };
             let from = element(term, "from");
             let list = |tags: &[&str]| -> Vec<String> {
                 let Some(f) = from else { return Vec::new() };
@@ -212,7 +328,11 @@ pub fn filters(raw: &str) -> Vec<Value> {
                     .filter(|c| c.is_element() && tags.contains(&c.tag_name().name()))
                     .filter_map(|c| {
                         let v = value_of(c)?;
-                        Some(if element(c, "except").is_some() { format!("except {v}") } else { v })
+                        Some(if element(c, "except").is_some() {
+                            format!("except {v}")
+                        } else {
+                            v
+                        })
                     })
                     .collect()
             };
@@ -237,7 +357,11 @@ pub fn filters(raw: &str) -> Vec<Value> {
             let either_addr = (!either.is_empty()).then(|| either.join(", "));
             let end = |addrs: &[&str], lists: &[&str]| -> String {
                 let own = addresses(addrs, lists);
-                side((!own.is_empty()).then(|| own.join(", ")), either_addr.as_ref()).unwrap_or_else(|| "any".into())
+                side(
+                    (!own.is_empty()).then(|| own.join(", ")),
+                    either_addr.as_ref(),
+                )
+                .unwrap_or_else(|| "any".into())
             };
             let mut row = serde_json::Map::new();
             row.insert("acl_name".into(), json!(fname));
@@ -257,7 +381,10 @@ pub fn filters(raw: &str) -> Vec<Value> {
             if let Some(p) = side(port_spec(&list(&["source-port"])), either_port.as_ref()) {
                 row.insert("src_port_spec".into(), json!(p));
             }
-            if let Some(p) = side(port_spec(&list(&["destination-port"])), either_port.as_ref()) {
+            if let Some(p) = side(
+                port_spec(&list(&["destination-port"])),
+                either_port.as_ref(),
+            ) {
                 row.insert("dst_port_spec".into(), json!(p));
             }
             if let Some(p) = &either_port {
@@ -269,7 +396,14 @@ pub fn filters(raw: &str) -> Vec<Value> {
                         .filter(|c| c.is_element())
                         .filter(|c| {
                             let t = c.tag_name().name();
-                            !SRC.contains(&t) && !DST.contains(&t) && !SRC_LISTS.contains(&t) && !DST_LISTS.contains(&t) && !EITHER.contains(&t) && !EITHER_LISTS.contains(&t) && !PROTO.contains(&t) && !PORTS.contains(&t)
+                            !SRC.contains(&t)
+                                && !DST.contains(&t)
+                                && !SRC_LISTS.contains(&t)
+                                && !DST_LISTS.contains(&t)
+                                && !EITHER.contains(&t)
+                                && !EITHER_LISTS.contains(&t)
+                                && !PROTO.contains(&t)
+                                && !PORTS.contains(&t)
                         })
                         .map(|c| match value_of(c) {
                             Some(v) => format!("{} {v}", c.tag_name().name()),
@@ -338,12 +472,21 @@ pub fn firewall(raw: &str) -> Vec<Value> {
 /// `tables::across_commands` makes each counter the hits of its term, so
 /// a counter is a row of its own only where no term read names it.
 pub fn firewall_counters(raw: &str) -> Vec<Value> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for fi in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "filter-information") {
-        let Some(fname) = text_of(fi, "filter-name") else { continue };
+    for fi in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "filter-information")
+    {
+        let Some(fname) = text_of(fi, "filter-name") else {
+            continue;
+        };
         for c in children(fi, "counter") {
-            let Some(cname) = text_of(c, "counter-name") else { continue };
+            let Some(cname) = text_of(c, "counter-name") else {
+                continue;
+            };
             let mut row = json!({"acl_name": fname, "acl_type": "counter", "seq": format!("counter {cname}"), "counter": cname});
             if let Some(p) = text_of(c, "packet-count") {
                 row["hits"] = json!(p);
@@ -402,39 +545,63 @@ fn member_range(start: &str, end: &str) -> Option<Vec<String>> {
 /// by its name, with the members as written. Groups appear in the reply
 /// only with `display inheritance`, which is why the command asks for it.
 pub fn filter_bindings(raw: &str) -> Vec<Value> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else {
+        return Vec::new();
+    };
     let mut out: Vec<Value> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    let places = doc.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "interface" | "interface-range") && n.parent_element().is_some_and(|p| p.tag_name().name() == "interfaces"));
+    let places = doc.descendants().filter(|n| {
+        n.is_element()
+            && matches!(n.tag_name().name(), "interface" | "interface-range")
+            && n.parent_element()
+                .is_some_and(|p| p.tag_name().name() == "interfaces")
+    });
     for iface in places {
-        let Some(iname) = text_of(iface, "name") else { continue };
-        let guards = if iname == "lo0" { "control-plane" } else { "interface" };
-        // The ports this applies on, and for a range what it could not list.
-        let (ports, range, unlisted): (Vec<String>, Option<&str>, Vec<String>) = if iface.tag_name().name() == "interface-range" {
-            let mut ports = Vec::new();
-            let mut unlisted = Vec::new();
-            for m in children(iface, "member").filter_map(value_of) {
-                match member_ports(&m) {
-                    Some(p) => ports.extend(p),
-                    None => unlisted.push(m),
-                }
-            }
-            for r in children(iface, "member-range") {
-                let (Some(start), Some(end)) = (text_of(r, "name"), text_of(r, "end-range")) else { continue };
-                match member_range(&start, &end) {
-                    Some(p) => ports.extend(p),
-                    None => unlisted.push(format!("{start} to {end}")),
-                }
-            }
-            (ports, Some(iname.as_str()), unlisted)
-        } else {
-            (vec![iname.clone()], None, Vec::new())
+        let Some(iname) = text_of(iface, "name") else {
+            continue;
         };
+        let guards = if iname == "lo0" {
+            "control-plane"
+        } else {
+            "interface"
+        };
+        // The ports this applies on, and for a range what it could not list.
+        let (ports, range, unlisted): (Vec<String>, Option<&str>, Vec<String>) =
+            if iface.tag_name().name() == "interface-range" {
+                let mut ports = Vec::new();
+                let mut unlisted = Vec::new();
+                for m in children(iface, "member").filter_map(value_of) {
+                    match member_ports(&m) {
+                        Some(p) => ports.extend(p),
+                        None => unlisted.push(m),
+                    }
+                }
+                for r in children(iface, "member-range") {
+                    let (Some(start), Some(end)) = (text_of(r, "name"), text_of(r, "end-range"))
+                    else {
+                        continue;
+                    };
+                    match member_range(&start, &end) {
+                        Some(p) => ports.extend(p),
+                        None => unlisted.push(format!("{start} to {end}")),
+                    }
+                }
+                (ports, Some(iname.as_str()), unlisted)
+            } else {
+                (vec![iname.clone()], None, Vec::new())
+            };
         for unit in children(iface, "unit") {
             let unit_name = text_of(unit, "name").unwrap_or_else(|| "0".into());
-            for fam in children(unit, "family").flat_map(|f| f.children().filter(|c| c.is_element())) {
+            for fam in
+                children(unit, "family").flat_map(|f| f.children().filter(|c| c.is_element()))
+            {
                 for filter in children(fam, "filter") {
-                    for (tag, dir) in [("input", "in"), ("output", "out"), ("input-list", "in"), ("output-list", "out")] {
+                    for (tag, dir) in [
+                        ("input", "in"),
+                        ("output", "out"),
+                        ("input-list", "in"),
+                        ("output-list", "out"),
+                    ] {
                         for (k, el) in children(filter, tag).enumerate() {
                             let Some(name) = value_of(el) else { continue };
                             let family = family_kind(fam.tag_name().name());
@@ -446,7 +613,12 @@ pub fn filter_bindings(raw: &str) -> Vec<Value> {
                                 row
                             };
                             let mut push = |mut r: Value| {
-                                let key = (name.clone(), r["interface"].as_str().unwrap_or("").to_string(), dir, family.clone());
+                                let key = (
+                                    name.clone(),
+                                    r["interface"].as_str().unwrap_or("").to_string(),
+                                    dir,
+                                    family.clone(),
+                                );
                                 if seen.insert(key) {
                                     if let Some(range) = range {
                                         r["interface_range"] = json!(range);
@@ -477,14 +649,36 @@ pub fn filter_bindings(raw: &str) -> Vec<Value> {
 /// address. A shared secret is never read. Junos's configuration says
 /// nothing of whether a server answers, so no row has a state.
 pub fn aaa_servers(raw: &str) -> Vec<Value> {
-    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(raw.trim()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for el in doc.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "radius-server" | "tacplus-server") && n.parent_element().is_some_and(|p| p.tag_name().name() == "system")) {
-        let Some(address) = text_of(el, "name") else { continue };
+    for el in doc.descendants().filter(|n| {
+        n.is_element()
+            && matches!(n.tag_name().name(), "radius-server" | "tacplus-server")
+            && n.parent_element()
+                .is_some_and(|p| p.tag_name().name() == "system")
+    }) {
+        let Some(address) = text_of(el, "name") else {
+            continue;
+        };
         let mut row = serde_json::Map::new();
-        row.insert("proto".into(), json!(if el.tag_name().name() == "radius-server" { "radius" } else { "tacacs+" }));
+        row.insert(
+            "proto".into(),
+            json!(if el.tag_name().name() == "radius-server" {
+                "radius"
+            } else {
+                "tacacs+"
+            }),
+        );
         row.insert("address".into(), json!(address));
-        for (tag, col) in [("port", "auth_port"), ("accounting-port", "acct_port"), ("routing-instance", "vrf"), ("timeout", "timeout"), ("source-address", "source_address")] {
+        for (tag, col) in [
+            ("port", "auth_port"),
+            ("accounting-port", "acct_port"),
+            ("routing-instance", "vrf"),
+            ("timeout", "timeout"),
+            ("source-address", "source_address"),
+        ] {
             if let Some(v) = text_of(el, tag) {
                 row.insert(col.into(), json!(v));
             }
@@ -507,7 +701,9 @@ pub fn network_access_radius_servers(raw: &str) -> Vec<Value> {
     let mut out: Vec<serde_json::Map<String, Value>> = Vec::new();
     let mut profile: Option<String> = None;
     for line in raw.replace("\r\n", "\n").lines() {
-        let Some((key, value)) = line.trim().split_once(':') else { continue };
+        let Some((key, value)) = line.trim().split_once(':') else {
+            continue;
+        };
         let value = value.trim();
         match key.trim() {
             "Profile" => profile = Some(value.to_string()).filter(|v| !v.is_empty()),
@@ -530,7 +726,8 @@ pub fn network_access_radius_servers(raw: &str) -> Vec<Value> {
                         row.insert("acct_port".into(), json!(value));
                     }
                     "Status" => {
-                        let (state, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+                        let (state, rest) =
+                            value.split_once(char::is_whitespace).unwrap_or((value, ""));
                         row.insert("state".into(), json!(state.to_ascii_lowercase()));
                         let secs: String = rest.chars().filter(char::is_ascii_digit).collect();
                         if !secs.is_empty() {
@@ -619,16 +816,55 @@ mod tests {
     fn every_term_of_every_filter_is_an_access_list_rule() {
         use crate::tables::normalise_all;
         let n = normalise_all(&["acl".to_string()], &filters(FIREWALL));
-        let r = |i: usize| ["name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port", "hits"].map(|c| n[i].columns.get(c).cloned().unwrap_or_default());
+        let r = |i: usize| {
+            [
+                "name", "type", "seq", "action", "proto", "src", "src_port", "dst", "dst_port",
+                "hits",
+            ]
+            .map(|c| n[i].columns.get(c).cloned().unwrap_or_default())
+        };
         assert_eq!(n.len(), 6, "{n:#?}");
-        assert_eq!(r(0), ["MGMT-IN", "ipv4", "allow-ssh", "permit", "tcp", "10.255.7.0/24, except 10.255.7.99/32", "", "any", "eq ssh", ""].map(String::from));
+        assert_eq!(
+            r(0),
+            [
+                "MGMT-IN",
+                "ipv4",
+                "allow-ssh",
+                "permit",
+                "tcp",
+                "10.255.7.0/24, except 10.255.7.99/32",
+                "",
+                "any",
+                "eq ssh",
+                ""
+            ]
+            .map(String::from)
+        );
         assert_eq!(n[0].extra.get("counter"), Some(&json!("ssh-accepted")));
         assert_eq!(n[0].extra.get("position"), Some(&json!("1")));
-        assert_eq!((r(1)[5].as_str(), r(1)[8].as_str()), ("prefix-list NMS", "eq 161, range 1024 65535"));
+        assert_eq!(
+            (r(1)[5].as_str(), r(1)[8].as_str()),
+            ("prefix-list NMS", "eq 161, range 1024 65535")
+        );
         assert_eq!((r(2)[3].as_str(), r(2)[5].as_str()), ("deny", "any"));
         assert_eq!(n[2].extra.get("modifiers"), Some(&json!("syslog")));
         assert_eq!(r(3)[3], "routing-instance ISP-B");
-        assert_eq!(r(4), ["USERS-IN", "ethernet-switching", "block-mgmt", "deny", "", "any", "", "10.255.7.0/24", "", ""].map(String::from));
+        assert_eq!(
+            r(4),
+            [
+                "USERS-IN",
+                "ethernet-switching",
+                "block-mgmt",
+                "deny",
+                "",
+                "any",
+                "",
+                "10.255.7.0/24",
+                "",
+                ""
+            ]
+            .map(String::from)
+        );
         assert_eq!(r(5)[3], "permit");
     }
 
@@ -646,10 +882,38 @@ mod tests {
           </filter>
         </inet></family></firewall></configuration></rpc-reply>"#;
         let n = normalise_all(&["acl".to_string()], &filters(xml));
-        let r = |i: usize| ["action", "proto", "src", "src_port", "dst", "dst_port"].map(|c| n[i].columns.get(c).cloned().unwrap_or_default());
-        assert_eq!(r(0), ["permit", "tcp", "either prefix-list BGP-PEERS", "either eq bgp", "either prefix-list BGP-PEERS", "either eq bgp"].map(String::from));
-        assert_eq!(r(1), ["deny", "", "either 10.0.0.0/8", "", "either 10.0.0.0/8", ""].map(String::from));
-        assert_eq!(r(2), ["permit", "udp", "192.0.2.0/24; either 10.9.0.0/16", "either eq 161", "either 10.9.0.0/16", "eq snmp; either eq 161"].map(String::from));
+        let r = |i: usize| {
+            ["action", "proto", "src", "src_port", "dst", "dst_port"]
+                .map(|c| n[i].columns.get(c).cloned().unwrap_or_default())
+        };
+        assert_eq!(
+            r(0),
+            [
+                "permit",
+                "tcp",
+                "either prefix-list BGP-PEERS",
+                "either eq bgp",
+                "either prefix-list BGP-PEERS",
+                "either eq bgp"
+            ]
+            .map(String::from)
+        );
+        assert_eq!(
+            r(1),
+            ["deny", "", "either 10.0.0.0/8", "", "either 10.0.0.0/8", ""].map(String::from)
+        );
+        assert_eq!(
+            r(2),
+            [
+                "permit",
+                "udp",
+                "192.0.2.0/24; either 10.9.0.0/16",
+                "either eq 161",
+                "either 10.9.0.0/16",
+                "eq snmp; either eq 161"
+            ]
+            .map(String::from)
+        );
     }
 
     /// One read of the firewall configuration fills both tables, each with
@@ -657,10 +921,31 @@ mod tests {
     #[test]
     fn the_firewall_configuration_gives_rules_and_policy_routes_apart() {
         use crate::tables::normalise_all;
-        let n = normalise_all(&["acl".to_string(), "policy_route".to_string()], &firewall(FIREWALL));
-        let acl: Vec<&str> = n.iter().filter(|n| n.table == "acl").map(|n| n.columns["seq"].as_str()).collect();
-        let pbr: Vec<&str> = n.iter().filter(|n| n.table == "policy_route").map(|n| n.columns["seq"].as_str()).collect();
-        assert_eq!(acl, ["allow-ssh", "allow-high", "deny-rest", "to-isp-b", "block-mgmt", "allow-rest"]);
+        let n = normalise_all(
+            &["acl".to_string(), "policy_route".to_string()],
+            &firewall(FIREWALL),
+        );
+        let acl: Vec<&str> = n
+            .iter()
+            .filter(|n| n.table == "acl")
+            .map(|n| n.columns["seq"].as_str())
+            .collect();
+        let pbr: Vec<&str> = n
+            .iter()
+            .filter(|n| n.table == "policy_route")
+            .map(|n| n.columns["seq"].as_str())
+            .collect();
+        assert_eq!(
+            acl,
+            [
+                "allow-ssh",
+                "allow-high",
+                "deny-rest",
+                "to-isp-b",
+                "block-mgmt",
+                "allow-rest"
+            ]
+        );
         assert_eq!(pbr, ["FBF to-isp-b"]);
     }
 
@@ -679,8 +964,20 @@ mod tests {
     </firewall-information>
 </rpc-reply>"#;
         let n = crate::tables::normalise_all(&["acl".to_string()], &firewall_counters(xml));
-        let got: Vec<[&str; 4]> = n.iter().map(|n| ["name", "type", "seq", "hits"].map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))).collect();
-        assert_eq!(got, vec![["MGMT-IN", "counter", "counter mgmt-denied", "212"], ["MGMT-IN", "counter", "counter ssh-accepted", "4801"]]);
+        let got: Vec<[&str; 4]> = n
+            .iter()
+            .map(|n| {
+                ["name", "type", "seq", "hits"]
+                    .map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ["MGMT-IN", "counter", "counter mgmt-denied", "212"],
+                ["MGMT-IN", "counter", "counter ssh-accepted", "4801"]
+            ]
+        );
         assert_eq!(n[1].extra.get("bytes"), Some(&json!("392170")));
     }
 
@@ -697,10 +994,29 @@ mod tests {
         </interfaces></configuration></rpc-reply>"#;
         let rows = filter_bindings(xml);
         let n = crate::tables::normalise_all(&["fw_binding".to_string()], &rows);
-        let got: Vec<[&str; 3]> = n.iter().map(|n| ["policy", "interface", "direction"].map(|c| n.columns[c].as_str())).collect();
-        assert_eq!(got, vec![["USERS-IN", "ge-0/0/12.0", "in"], ["MGMT-IN", "irb.99", "in"], ["COUNT-OUT", "irb.99", "out"], ["POLICE-OUT", "irb.99", "out"], ["PROTECT-RE", "lo0.0", "in"], ["PROTECT-RE6", "lo0.0", "in"]]);
-        assert_eq!((rows[0]["family"].as_str(), rows[3]["position"].as_str()), (Some("ethernet-switching"), Some("2")));
-        assert_eq!((rows[4]["applies_to"].as_str(), rows[5]["family"].as_str()), (Some("control-plane"), Some("ipv6")));
+        let got: Vec<[&str; 3]> = n
+            .iter()
+            .map(|n| ["policy", "interface", "direction"].map(|c| n.columns[c].as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ["USERS-IN", "ge-0/0/12.0", "in"],
+                ["MGMT-IN", "irb.99", "in"],
+                ["COUNT-OUT", "irb.99", "out"],
+                ["POLICE-OUT", "irb.99", "out"],
+                ["PROTECT-RE", "lo0.0", "in"],
+                ["PROTECT-RE6", "lo0.0", "in"]
+            ]
+        );
+        assert_eq!(
+            (rows[0]["family"].as_str(), rows[3]["position"].as_str()),
+            (Some("ethernet-switching"), Some("2"))
+        );
+        assert_eq!(
+            (rows[4]["applies_to"].as_str(), rows[5]["family"].as_str()),
+            (Some("control-plane"), Some("ipv6"))
+        );
     }
 
     /// Reconstructed from the interface-range configuration schema: a
@@ -725,7 +1041,10 @@ mod tests {
         </interfaces></configuration></rpc-reply>"#;
         let rows = filter_bindings(xml);
         let n = crate::tables::normalise_all(&["fw_binding".to_string()], &rows);
-        let got: Vec<[&str; 3]> = n.iter().map(|n| ["policy", "interface", "direction"].map(|c| n.columns[c].as_str())).collect();
+        let got: Vec<[&str; 3]> = n
+            .iter()
+            .map(|n| ["policy", "interface", "direction"].map(|c| n.columns[c].as_str()))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -738,7 +1057,13 @@ mod tests {
                 ["STACK-OUT", "STACK.0", "out"],
             ]
         );
-        assert_eq!((rows[0]["interface_range"].as_str(), rows[6]["members"].as_str()), (Some("USERS"), Some("ge-0/0/40 to ge-1/0/47")));
+        assert_eq!(
+            (
+                rows[0]["interface_range"].as_str(),
+                rows[6]["members"].as_str()
+            ),
+            (Some("USERS"), Some("ge-0/0/40 to ge-1/0/47"))
+        );
     }
 
     /// Reconstructed from the system authentication configuration schema,
@@ -751,10 +1076,24 @@ mod tests {
         </system></configuration></rpc-reply>"#;
         let rows = aaa_servers(xml);
         let n = crate::tables::normalise_all(&["aaa_server".to_string()], &rows);
-        let got: Vec<[&str; 4]> = n.iter().map(|n| ["proto", "address", "auth_port", "acct_port"].map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))).collect();
-        assert_eq!(got, vec![["radius", "10.100.0.11", "1812", "1813"], ["tacacs+", "10.100.0.21", "49", ""]]);
+        let got: Vec<[&str; 4]> = n
+            .iter()
+            .map(|n| {
+                ["proto", "address", "auth_port", "acct_port"]
+                    .map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ["radius", "10.100.0.11", "1812", "1813"],
+                ["tacacs+", "10.100.0.21", "49", ""]
+            ]
+        );
         assert_eq!(rows[1]["vrf"], "mgmt_junos");
-        assert!(!serde_json::to_string(&rows).unwrap().contains("FAKE-NOT-A-SECRET"));
+        assert!(!serde_json::to_string(&rows)
+            .unwrap()
+            .contains("FAKE-NOT-A-SECRET"));
     }
 
     /// Reconstructed from the firewall filter configuration schema, not
@@ -775,8 +1114,15 @@ mod tests {
           </filter>
         </inet></family></firewall></configuration></rpc-reply>"#;
         let n = normalise_all(&["acl".to_string()], &filters(xml));
-        assert_eq!(n[0].columns.get("action").map(String::as_str), Some("routing-instance ISP-B"), "{n:#?}");
-        assert_eq!(fbf(xml), vec![json!({"seq": "FBF to-isp-b", "src": "10.1.0.0/16", "action_vrf": "ISP-B"})]);
+        assert_eq!(
+            n[0].columns.get("action").map(String::as_str),
+            Some("routing-instance ISP-B"),
+            "{n:#?}"
+        );
+        assert_eq!(
+            fbf(xml),
+            vec![json!({"seq": "FBF to-isp-b", "src": "10.1.0.0/16", "action_vrf": "ISP-B"})]
+        );
     }
 
     /// Reconstructed from the nested firewall filter documentation, not
@@ -795,8 +1141,21 @@ mod tests {
           </filter>
         </inet></family></firewall></configuration></rpc-reply>"#;
         let n = normalise_all(&["acl".to_string()], &filters(xml));
-        let got: Vec<[&str; 3]> = n.iter().map(|n| ["name", "seq", "action"].map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))).collect();
-        assert_eq!(got, vec![["ACCEPT-SSH", "ssh", "permit"], ["PROTECT-RE", "1", "filter ACCEPT-SSH"], ["PROTECT-RE", "2", "filter DISCARD-ALL"]]);
+        let got: Vec<[&str; 3]> = n
+            .iter()
+            .map(|n| {
+                ["name", "seq", "action"]
+                    .map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ["ACCEPT-SSH", "ssh", "permit"],
+                ["PROTECT-RE", "1", "filter ACCEPT-SSH"],
+                ["PROTECT-RE", "2", "filter DISCARD-ALL"]
+            ]
+        );
         assert!(fbf(xml).is_empty());
     }
 
@@ -819,9 +1178,28 @@ Profile: SUBSCRIBERS
 ";
         let rows = network_access_radius_servers(raw);
         let n = crate::tables::normalise_all(&["aaa_server".to_string()], &rows);
-        let got: Vec<[&str; 5]> = n.iter().map(|n| ["proto", "address", "auth_port", "acct_port", "state"].map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))).collect();
-        assert_eq!(got, vec![["radius", "192.0.2.188", "1645", "1646", "up"], ["radius", "192.0.2.190", "1812", "1813", "down"]]);
-        assert_eq!((rows[0]["group"].as_str(), rows[1]["group"].as_str(), rows[1]["state_seconds"].as_str()), (Some("SUBSCRIBERS"), Some("DOT1X"), Some("60")));
+        let got: Vec<[&str; 5]> = n
+            .iter()
+            .map(|n| {
+                ["proto", "address", "auth_port", "acct_port", "state"]
+                    .map(|c| n.columns.get(c).map(String::as_str).unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ["radius", "192.0.2.188", "1645", "1646", "up"],
+                ["radius", "192.0.2.190", "1812", "1813", "down"]
+            ]
+        );
+        assert_eq!(
+            (
+                rows[0]["group"].as_str(),
+                rows[1]["group"].as_str(),
+                rows[1]["state_seconds"].as_str()
+            ),
+            (Some("SUBSCRIBERS"), Some("DOT1X"), Some("60"))
+        );
     }
 
     #[test]
@@ -835,14 +1213,33 @@ Profile: SUBSCRIBERS
         </book></address-book></security></configuration></rpc-reply>"#;
         let rows = address_book(xml);
         assert_eq!(rows.len(), 6, "{rows:#?}");
-        assert_eq!(rows[0], json!({"name": "web-srv", "book": "global", "network": "192.0.2.10", "mask": "32"}));
-        assert_eq!(rows[2], json!({"name": "vendor", "book": "global", "fqdn": "vendor.example.test"}));
-        assert_eq!(rows[3], json!({"name": "dhcp-pool", "book": "global", "range_start": "198.51.100.10", "range_end": "198.51.100.50"}));
-        assert_eq!(rows[4], json!({"name": "servers", "book": "global", "member": "web-srv"}));
+        assert_eq!(
+            rows[0],
+            json!({"name": "web-srv", "book": "global", "network": "192.0.2.10", "mask": "32"})
+        );
+        assert_eq!(
+            rows[2],
+            json!({"name": "vendor", "book": "global", "fqdn": "vendor.example.test"})
+        );
+        assert_eq!(
+            rows[3],
+            json!({"name": "dhcp-pool", "book": "global", "range_start": "198.51.100.10", "range_end": "198.51.100.50"})
+        );
+        assert_eq!(
+            rows[4],
+            json!({"name": "servers", "book": "global", "member": "web-srv"})
+        );
         assert_eq!(rows[5]["member"], "lan");
         use crate::tables::normalise_all;
         let n = normalise_all(&["fw_object".into()], &rows);
-        assert_eq!((n[0].columns["name"].as_str(), n[0].columns["network"].as_str(), n[0].columns["mask"].as_str()), ("web-srv", "192.0.2.10", "32"));
+        assert_eq!(
+            (
+                n[0].columns["name"].as_str(),
+                n[0].columns["network"].as_str(),
+                n[0].columns["mask"].as_str()
+            ),
+            ("web-srv", "192.0.2.10", "32")
+        );
         assert_eq!(n[4].columns["member"], "web-srv");
     }
 
@@ -857,9 +1254,12 @@ Profile: SUBSCRIBERS
           <filter><name>PROTECT</name><term><name>drop</name><from><protocol>icmp</protocol></from><then><discard/></then></term></filter>
         </inet></family></firewall></configuration></rpc-reply>"#;
         let rows = fbf(xml);
-        assert_eq!(rows, vec![
-            json!({"seq": "FBF to-isp-b", "src": "10.1.0.0/16", "dst": "0.0.0.0/0", "proto": "tcp", "port": "443", "action_vrf": "ISP-B"}),
-            json!({"seq": "FBF steer", "src": "10.2.0.0/16", "action_nh": "198.51.100.1"}),
-        ]);
+        assert_eq!(
+            rows,
+            vec![
+                json!({"seq": "FBF to-isp-b", "src": "10.1.0.0/16", "dst": "0.0.0.0/0", "proto": "tcp", "port": "443", "action_vrf": "ISP-B"}),
+                json!({"seq": "FBF steer", "src": "10.2.0.0/16", "action_nh": "198.51.100.1"}),
+            ]
+        );
     }
 }

@@ -36,7 +36,9 @@ fn proto_of(word: &str) -> Option<&'static str> {
 
 /// The value after `key` among a line's words.
 fn after<'a>(w: &[&'a str], key: &str) -> Option<&'a str> {
-    w.iter().position(|x| *x == key).and_then(|i| w.get(i + 1).copied())
+    w.iter()
+        .position(|x| *x == key)
+        .and_then(|i| w.get(i + 1).copied())
 }
 
 /// The server of this protocol at this address in this VRF, made if it is
@@ -44,11 +46,23 @@ fn after<'a>(w: &[&'a str], key: &str) -> Option<&'a str> {
 /// apart), so a line that names its VRF is that VRF's server, and a line
 /// that names none is the server named without one (on NX-OS, whose group
 /// gives its servers' VRF in `use-vrf`, every line is such a line).
-fn server<'a>(servers: &'a mut Vec<Server>, proto: &'static str, address: &str, vrf: Option<&str>) -> &'a mut Server {
-    let at = match servers.iter().position(|s| s.proto == proto && s.address.as_deref() == Some(address) && s.vrf.as_deref() == vrf) {
+fn server<'a>(
+    servers: &'a mut Vec<Server>,
+    proto: &'static str,
+    address: &str,
+    vrf: Option<&str>,
+) -> &'a mut Server {
+    let at = match servers.iter().position(|s| {
+        s.proto == proto && s.address.as_deref() == Some(address) && s.vrf.as_deref() == vrf
+    }) {
         Some(i) => i,
         None => {
-            servers.push(Server { proto, address: Some(address.to_string()), vrf: vrf.map(str::to_string), ..Default::default() });
+            servers.push(Server {
+                proto,
+                address: Some(address.to_string()),
+                vrf: vrf.map(str::to_string),
+                ..Default::default()
+            });
             servers.len() - 1
         }
     };
@@ -57,7 +71,12 @@ fn server<'a>(servers: &'a mut Vec<Server>, proto: &'static str, address: &str, 
 
 /// A host line's options: the ports, VRF and timeout. A key is never read.
 fn options(s: &mut Server, w: &[&str]) {
-    for (k, slot) in [("auth-port", &mut s.auth_port), ("acct-port", &mut s.acct_port), ("vrf", &mut s.vrf), ("timeout", &mut s.timeout)] {
+    for (k, slot) in [
+        ("auth-port", &mut s.auth_port),
+        ("acct-port", &mut s.acct_port),
+        ("vrf", &mut s.vrf),
+        ("timeout", &mut s.timeout),
+    ] {
         if let Some(v) = after(w, k) {
             *slot = Some(v.to_string());
         }
@@ -101,7 +120,12 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
             ctx = Context::None;
             match w.as_slice() {
                 [kind @ ("radius-server" | "tacacs-server"), "host", addr, rest @ ..] => {
-                    let s = server(&mut servers, proto_of(kind).unwrap_or("radius"), addr, after(rest, "vrf"));
+                    let s = server(
+                        &mut servers,
+                        proto_of(kind).unwrap_or("radius"),
+                        addr,
+                        after(rest, "vrf"),
+                    );
                     options(s, rest);
                 }
                 ["aaa", "group", "server", kind, name, ..] => {
@@ -111,8 +135,15 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
                 }
                 [kind @ ("radius" | "tacacs"), "server", name, ..] => {
                     let p = proto_of(kind).unwrap_or("radius");
-                    if !servers.iter().any(|s| s.proto == p && s.name.as_deref() == Some(*name)) {
-                        servers.push(Server { proto: p, name: Some(name.to_string()), ..Default::default() });
+                    if !servers
+                        .iter()
+                        .any(|s| s.proto == p && s.name.as_deref() == Some(*name))
+                    {
+                        servers.push(Server {
+                            proto: p,
+                            name: Some(name.to_string()),
+                            ..Default::default()
+                        });
                     }
                     ctx = Context::Named(p, name.to_string());
                 }
@@ -123,7 +154,9 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
         match &ctx {
             Context::None => {}
             Context::Group(p, group) => match (*p, w.as_slice()) {
-                (p, ["server", "name", name, ..]) => by_name.push((p, name.to_string(), group.clone())),
+                (p, ["server", "name", name, ..]) => {
+                    by_name.push((p, name.to_string(), group.clone()))
+                }
                 (p, ["server" | "server-private", addr, rest @ ..]) => {
                     let s = server(&mut servers, p, addr, after(rest, "vrf"));
                     if !s.groups.contains(group) {
@@ -131,11 +164,18 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
                     }
                     options(s, rest);
                 }
-                (p, ["use-vrf", v, ..] | ["vrf", v, ..] | ["ip", "vrf", "forwarding", v, ..]) => group_vrf.push((p, group.clone(), v.to_string())),
+                (p, ["use-vrf", v, ..] | ["vrf", v, ..] | ["ip", "vrf", "forwarding", v, ..]) => {
+                    group_vrf.push((p, group.clone(), v.to_string()))
+                }
                 _ => {}
             },
             Context::Named(p, name) => {
-                let Some(s) = servers.iter_mut().find(|s| s.proto == *p && s.name.as_deref() == Some(name.as_str())) else { continue };
+                let Some(s) = servers
+                    .iter_mut()
+                    .find(|s| s.proto == *p && s.name.as_deref() == Some(name.as_str()))
+                else {
+                    continue;
+                };
                 match w.as_slice() {
                     ["address", "ipv4" | "ipv6", addr, rest @ ..] => {
                         s.address = Some(addr.to_string());
@@ -149,7 +189,10 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
         }
     }
     for (p, name, group) in by_name {
-        if let Some(s) = servers.iter_mut().find(|s| s.proto == p && s.name.as_deref() == Some(name.as_str())) {
+        if let Some(s) = servers
+            .iter_mut()
+            .find(|s| s.proto == p && s.name.as_deref() == Some(name.as_str()))
+        {
             if !s.groups.contains(&group) {
                 s.groups.push(group);
             }
@@ -157,7 +200,10 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
     }
     // A group's VRF is the one its servers are reached in, unless a server names its own.
     for (p, group, vrf) in group_vrf {
-        for s in servers.iter_mut().filter(|s| s.proto == p && s.groups.contains(&group) && s.vrf.is_none()) {
+        for s in servers
+            .iter_mut()
+            .filter(|s| s.proto == p && s.groups.contains(&group) && s.vrf.is_none())
+        {
             s.vrf = Some(vrf.clone());
         }
     }
@@ -167,7 +213,14 @@ pub fn config_aaa_servers(raw: &str) -> Vec<Value> {
         .map(|s| {
             let mut row = Map::new();
             row.insert("proto".into(), json!(s.proto));
-            for (k, v) in [("address", s.address), ("name", s.name), ("auth_port", s.auth_port), ("acct_port", s.acct_port), ("vrf", s.vrf), ("timeout", s.timeout)] {
+            for (k, v) in [
+                ("address", s.address),
+                ("name", s.name),
+                ("auth_port", s.auth_port),
+                ("acct_port", s.acct_port),
+                ("vrf", s.vrf),
+                ("timeout", s.timeout),
+            ] {
                 if let Some(v) = v {
                     row.insert(k.into(), json!(v));
                 }
@@ -196,7 +249,10 @@ pub fn nxos_server_statistics(raw: &str) -> Vec<Value> {
     for line in raw.replace("\r\n", "\n").lines() {
         let t = line.trim();
         if let Some(state) = t.strip_prefix("Server is ") {
-            row.insert("state".into(), json!(state.trim().trim_end_matches('.').to_ascii_lowercase()));
+            row.insert(
+                "state".into(),
+                json!(state.trim().trim_end_matches('.').to_ascii_lowercase()),
+            );
             continue;
         }
         let lower = t.to_ascii_lowercase();
@@ -212,7 +268,9 @@ pub fn nxos_server_statistics(raw: &str) -> Vec<Value> {
             };
             continue;
         }
-        let (Some(prefix), Some((key, value))) = (section, t.split_once(':')) else { continue };
+        let (Some(prefix), Some((key, value))) = (section, t.split_once(':')) else {
+            continue;
+        };
         let value = value.trim();
         if value.is_empty() || !value.chars().all(|c| c.is_ascii_digit()) {
             continue;
@@ -242,7 +300,20 @@ mod tests {
     use crate::tables::normalise_all;
 
     fn servers(raw: &str) -> Vec<[String; 6]> {
-        normalise_all(&["aaa_server".to_string()], &config_aaa_servers(raw)).iter().map(|n| ["proto", "address", "name", "auth_port", "acct_port", "state"].map(|c| n.columns.get(c).cloned().unwrap_or_default())).collect()
+        normalise_all(&["aaa_server".to_string()], &config_aaa_servers(raw))
+            .iter()
+            .map(|n| {
+                [
+                    "proto",
+                    "address",
+                    "name",
+                    "auth_port",
+                    "acct_port",
+                    "state",
+                ]
+                .map(|c| n.columns.get(c).cloned().unwrap_or_default())
+            })
+            .collect()
     }
 
     /// NX-OS, from the security configuration guide: a RADIUS host with
@@ -260,10 +331,22 @@ aaa group server tacacs+ TACACS-MGMT
     use-vrf management
 "#;
         let rows = config_aaa_servers(raw);
-        assert_eq!(servers(raw), vec![["radius", "10.255.32.245", "", "1812", "1813", ""].map(String::from), ["tacacs+", "10.255.32.246", "", "49", "", ""].map(String::from)]);
-        assert_eq!((rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("RADIUS-MGMT"), Some("management")));
+        assert_eq!(
+            servers(raw),
+            vec![
+                ["radius", "10.255.32.245", "", "1812", "1813", ""].map(String::from),
+                ["tacacs+", "10.255.32.246", "", "49", "", ""].map(String::from)
+            ]
+        );
+        assert_eq!(
+            (rows[0]["group"].as_str(), rows[0]["vrf"].as_str()),
+            (Some("RADIUS-MGMT"), Some("management"))
+        );
         assert_eq!(rows[1]["group"], "TACACS-MGMT");
-        assert!(!serde_json::to_string(&rows).unwrap().contains("FAKEKEY"), "no key is read: {rows:?}");
+        assert!(
+            !serde_json::to_string(&rows).unwrap().contains("FAKEKEY"),
+            "no key is read: {rows:?}"
+        );
     }
 
     /// EOS, from its manual: hosts in a VRF, one server in two groups.
@@ -280,8 +363,18 @@ aaa group server radius RAD-DOT1X
 ";
         let rows = config_aaa_servers(raw);
         assert_eq!(rows.len(), 2, "{rows:#?}");
-        assert_eq!((rows[0]["proto"].as_str(), rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("tacacs+"), Some("TAC-ADMIN, TAC-OPS"), Some("MGMT")));
-        assert_eq!((rows[1]["auth_port"].as_str(), rows[1]["group"].as_str()), (Some("1812"), Some("RAD-DOT1X")));
+        assert_eq!(
+            (
+                rows[0]["proto"].as_str(),
+                rows[0]["group"].as_str(),
+                rows[0]["vrf"].as_str()
+            ),
+            (Some("tacacs+"), Some("TAC-ADMIN, TAC-OPS"), Some("MGMT"))
+        );
+        assert_eq!(
+            (rows[1]["auth_port"].as_str(), rows[1]["group"].as_str()),
+            (Some("1812"), Some("RAD-DOT1X"))
+        );
     }
 
     /// EOS, from its manual: one address configured as a server in two
@@ -297,8 +390,27 @@ aaa group server radius RAD-DEFAULT
    server 10.255.40.11
 ";
         let rows = config_aaa_servers(raw);
-        let got: Vec<[Option<&str>; 4]> = rows.iter().map(|r| ["address", "vrf", "auth_port", "group"].map(|k| r[k].as_str())).collect();
-        assert_eq!(got, vec![[Some("10.255.40.11"), Some("MGMT"), Some("1812"), Some("RAD-MGMT")], [Some("10.255.40.11"), None, Some("1645"), Some("RAD-DEFAULT")]]);
+        let got: Vec<[Option<&str>; 4]> = rows
+            .iter()
+            .map(|r| ["address", "vrf", "auth_port", "group"].map(|k| r[k].as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                [
+                    Some("10.255.40.11"),
+                    Some("MGMT"),
+                    Some("1812"),
+                    Some("RAD-MGMT")
+                ],
+                [
+                    Some("10.255.40.11"),
+                    None,
+                    Some("1645"),
+                    Some("RAD-DEFAULT")
+                ]
+            ]
+        );
     }
 
     /// NX-OS names no VRF on a host line or a group's member line: the
@@ -312,7 +424,10 @@ aaa group server radius RADIUS-MGMT
 ";
         let rows = config_aaa_servers(raw);
         assert_eq!(rows.len(), 1, "{rows:#?}");
-        assert_eq!((rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("RADIUS-MGMT"), Some("management")));
+        assert_eq!(
+            (rows[0]["group"].as_str(), rows[0]["vrf"].as_str()),
+            (Some("RADIUS-MGMT"), Some("management"))
+        );
     }
 
     /// NX-OS, reconstructed from the NX-API CLI reference's example of
@@ -344,9 +459,30 @@ Accounting Statistics
         let rows = nxos_server_statistics(raw);
         assert_eq!(rows.len(), 1, "{rows:#?}");
         let r = &rows[0];
-        assert_eq!(["state", "auth_requests", "auth_timeouts", "auth_successes", "auth_failures", "acct_requests"].map(|k| r[k].as_str()), [Some("not monitored"), Some("3"), Some("3"), Some("3"), Some("0"), Some("0")]);
+        assert_eq!(
+            [
+                "state",
+                "auth_requests",
+                "auth_timeouts",
+                "auth_successes",
+                "auth_failures",
+                "acct_requests"
+            ]
+            .map(|k| r[k].as_str()),
+            [
+                Some("not monitored"),
+                Some("3"),
+                Some("3"),
+                Some("3"),
+                Some("0"),
+                Some("0")
+            ]
+        );
         // A monitored server's state is kept as the switch words it.
-        assert_eq!(nxos_server_statistics("Server is dead\n")[0]["state"], "dead");
+        assert_eq!(
+            nxos_server_statistics("Server is dead\n")[0]["state"],
+            "dead"
+        );
         assert!(nxos_server_statistics("% Invalid ip address\n").is_empty());
     }
 
@@ -365,8 +501,17 @@ tacacs server TAC-1
  port 49
 ";
         let rows = config_aaa_servers(raw);
-        assert_eq!(servers(raw), vec![["radius", "10.100.0.11", "ISE-1", "1812", "1813", ""].map(String::from), ["tacacs+", "10.100.0.21", "TAC-1", "49", "", ""].map(String::from)]);
-        assert_eq!((rows[0]["group"].as_str(), rows[0]["vrf"].as_str()), (Some("ISE"), Some("Mgmt-vrf")));
+        assert_eq!(
+            servers(raw),
+            vec![
+                ["radius", "10.100.0.11", "ISE-1", "1812", "1813", ""].map(String::from),
+                ["tacacs+", "10.100.0.21", "TAC-1", "49", "", ""].map(String::from)
+            ]
+        );
+        assert_eq!(
+            (rows[0]["group"].as_str(), rows[0]["vrf"].as_str()),
+            (Some("ISE"), Some("Mgmt-vrf"))
+        );
         assert!(config_aaa_servers("").is_empty());
     }
 }

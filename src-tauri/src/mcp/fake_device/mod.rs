@@ -23,15 +23,15 @@
 //! so a test never waits minutes and never races a real timer; and a test
 //! can make any reply slow ([`FakeDevice::delay`]).
 
-mod fortios;
-pub mod panos;
-mod eos;
-mod iosxr;
 mod asa;
+mod cisco;
+mod eos;
+mod fortios;
+mod iosxr;
+mod junos;
+pub mod panos;
 mod state;
 mod tests;
-mod cisco;
-mod junos;
 
 pub use asa::{AAA_KEY as ASA_AAA_KEY, PSK as ASA_PSK};
 
@@ -43,7 +43,10 @@ use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, ChannelId};
 
 use super::changes::diff;
-use cisco::{archive_differences, ios_running, render_cisco, IOS_VERSION, NXOS_CHECKPOINT_LIMIT, NXOS_VERSION};
+use cisco::{
+    archive_differences, ios_running, render_cisco, IOS_VERSION, NXOS_CHECKPOINT_LIMIT,
+    NXOS_VERSION,
+};
 use junos::{junos_commit_log, junos_compare, junos_running, JUNOS_VERSION};
 
 pub const PASSWORD: &str = "correct-horse-fixture";
@@ -179,7 +182,10 @@ enum Mode {
     Exec,
     /// Configuration mode, with the block open (Cisco) or the candidate
     /// (Junos).
-    Config { block: Option<String>, candidate: Vec<String> },
+    Config {
+        block: Option<String>,
+        candidate: Vec<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -279,7 +285,14 @@ impl Shared {
             self.running = before;
             if self.kind == FakeKind::Junos {
                 let config = self.running.clone();
-                self.commits.push(Commit { user: "root", via: "other", confirmed: false, minutes: 0, comment: None, config });
+                self.commits.push(Commit {
+                    user: "root",
+                    via: "other",
+                    confirmed: false,
+                    minutes: 0,
+                    comment: None,
+                    config,
+                });
             }
             if self.kind == FakeKind::Eos {
                 eos::expired(self);
@@ -290,7 +303,9 @@ impl Shared {
     /// Another administrator's change left waiting on the timer, where
     /// one was set to follow `command` (`after` it was answered, or before).
     fn elsewhere_on(&mut self, command: &str, after: bool) {
-        let due = self.elsewhere.as_ref().is_some_and(|(needle, when, _)| *when == after && command.to_ascii_lowercase().contains(needle.as_str()));
+        let due = self.elsewhere.as_ref().is_some_and(|(needle, when, _)| {
+            *when == after && command.to_ascii_lowercase().contains(needle.as_str())
+        });
         if let Some((_, _, comment)) = due.then(|| self.elsewhere.take()).flatten() {
             self.pending_elsewhere(comment);
         }
@@ -307,7 +322,14 @@ impl Shared {
             eos::pending_elsewhere(self, comment.as_deref().unwrap_or("maintenance"));
         }
         if self.kind == FakeKind::Junos {
-            self.commits.push(Commit { user: "admin", via: "cli", confirmed: true, minutes: 5, comment, config: running });
+            self.commits.push(Commit {
+                user: "admin",
+                via: "cli",
+                confirmed: true,
+                minutes: 5,
+                comment,
+                config: running,
+            });
         }
     }
 
@@ -316,7 +338,9 @@ impl Shared {
     fn rollback(&self, n: usize) -> Option<Vec<String>> {
         match n {
             0 => Some(self.running.clone()),
-            n if n < self.commits.len() => Some(self.commits[self.commits.len() - 1 - n].config.clone()),
+            n if n < self.commits.len() => {
+                Some(self.commits[self.commits.len() - 1 - n].config.clone())
+            }
             n if n == self.commits.len() => Some(self.first.clone()),
             _ => None,
         }
@@ -324,12 +348,16 @@ impl Shared {
 
     /// The time left on a waiting timer.
     fn left(&self) -> Option<Duration> {
-        self.unconfirmed.as_ref().and(self.deadline).map(|(at, _)| at.saturating_sub(self.now))
+        self.unconfirmed
+            .as_ref()
+            .and(self.deadline)
+            .map(|(at, _)| at.saturating_sub(self.now))
     }
 }
 
 fn has_archive(lines: &[String]) -> bool {
-    lines.iter().any(|l| l == "archive") && lines.iter().any(|l| l.trim_start().starts_with("path "))
+    lines.iter().any(|l| l == "archive")
+        && lines.iter().any(|l| l.trim_start().starts_with("path "))
 }
 
 impl Handler {
@@ -340,7 +368,11 @@ impl Handler {
         match (&self.mode, kind) {
             (_, FakeKind::OpenWrt) => "root@GL-FIXTURE:~# ".into(),
             (_, FakeKind::FortiOs) => self.forti.prompt(),
-            (_, FakeKind::PanOs) => format!("{}@PA-FIXTURE{}", self.user, if self.pan_config { "# " } else { "> " }),
+            (_, FakeKind::PanOs) => format!(
+                "{}@PA-FIXTURE{}",
+                self.user,
+                if self.pan_config { "# " } else { "> " }
+            ),
             (_, FakeKind::Eos) => self.eos.prompt(),
             (_, FakeKind::Asa) => self.asa_prompt(),
             (Mode::Exec, FakeKind::Junos) => "reader@SW1> ".into(),
@@ -349,7 +381,15 @@ impl Handler {
             (Mode::Config { block: None, .. }, _) => "SW1(config)#".into(),
             (Mode::Config { block: Some(b), .. }, _) => {
                 let b = b.to_ascii_lowercase();
-                let sub = if b.starts_with("interface") { "config-if" } else if b.starts_with("line") { "config-line" } else if b.starts_with("vlan") { "config-vlan" } else { "config-sub" };
+                let sub = if b.starts_with("interface") {
+                    "config-if"
+                } else if b.starts_with("line") {
+                    "config-line"
+                } else if b.starts_with("vlan") {
+                    "config-vlan"
+                } else {
+                    "config-sub"
+                };
                 format!("SW1({sub})#")
             }
         }
@@ -365,7 +405,11 @@ impl Handler {
         }
         if let Some(file) = self.awaiting.take() {
             // The confirmation of a copy: the name offered, or one typed.
-            let name = if command.trim().is_empty() { file } else { command.trim().to_string() };
+            let name = if command.trim().is_empty() {
+                file
+            } else {
+                command.trim().to_string()
+            };
             let running = s.running.clone();
             let size = running.iter().map(|l| l.len() + 1).sum::<usize>();
             if name == "startup-config" {
@@ -389,7 +433,10 @@ impl Handler {
         }
         if kind == FakeKind::PanOs {
             let user = self.user.clone();
-            return (panos::answer(&user, &mut self.pan_config, &mut s, command), true);
+            return (
+                panos::answer(&user, &mut self.pan_config, &mut s, command),
+                true,
+            );
         }
         if kind == FakeKind::Eos {
             return (eos::answer(&mut self.eos, &mut s, command), true);
@@ -404,7 +451,14 @@ impl Handler {
                 return (f(&running).replace('\n', "\r\n"), true);
             }
             let first = lower.split_whitespace().next().unwrap_or("");
-            return (if first.is_empty() { String::new() } else { format!("-ash: {first}: not found\r\n") }, true);
+            return (
+                if first.is_empty() {
+                    String::new()
+                } else {
+                    format!("-ash: {first}: not found\r\n")
+                },
+                true,
+            );
         }
         let c = command.trim();
         let lower = c.to_ascii_lowercase();
@@ -573,7 +627,14 @@ impl Handler {
                     return (String::new(), true);
                 }
                 if lower == "exit" {
-                    self.mode = if block.is_some() { Mode::Config { block: None, candidate: Vec::new() } } else { Mode::Exec };
+                    self.mode = if block.is_some() {
+                        Mode::Config {
+                            block: None,
+                            candidate: Vec::new(),
+                        }
+                    } else {
+                        Mode::Exec
+                    };
                     return (String::new(), true);
                 }
                 if s.refuse.iter().any(|r| c.contains(r.as_str())) {
@@ -591,7 +652,13 @@ impl Handler {
                     // A setting has its own place in what a device prints,
                     // whenever it was typed: one taken out and typed again
                     // is printed where it stood, not at the end.
-                    let key = |l: &str| l.split_whitespace().take(2).map(str::to_ascii_lowercase).collect::<Vec<_>>().join(" ");
+                    let key = |l: &str| {
+                        l.split_whitespace()
+                            .take(2)
+                            .map(str::to_ascii_lowercase)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
                     let stood: Vec<String> = tree.lines.iter().map(|n| n.text.clone()).collect();
                     let mut after = diff::apply(&tree, &typed);
                     for (i, l) in stood.iter().enumerate() {
@@ -599,14 +666,22 @@ impl Handler {
                             s.places.insert(key(l), i);
                         }
                     }
-                    if let Some(node) = after.lines.pop_if(|n| n.children.is_empty() && !stood.contains(&n.text)) {
+                    if let Some(node) = after
+                        .lines
+                        .pop_if(|n| n.children.is_empty() && !stood.contains(&n.text))
+                    {
                         match s.places.remove(&key(&node.text)) {
                             Some(at) => after.lines.insert(at.min(after.lines.len()), node),
                             None => after.lines.push(node),
                         }
                     }
                     s.running = tree_lines(&after);
-                    let more: Vec<Vec<String>> = s.knock_on.iter().filter(|(t, _)| lower.contains(t.as_str())).map(|(_, l)| l.clone()).collect();
+                    let more: Vec<Vec<String>> = s
+                        .knock_on
+                        .iter()
+                        .filter(|(t, _)| lower.contains(t.as_str()))
+                        .map(|(_, l)| l.clone())
+                        .collect();
                     for lines in more {
                         let now = diff::parse(&s.running.join("\n"));
                         s.running = tree_lines(&diff::apply(&now, &lines));
@@ -614,13 +689,24 @@ impl Handler {
                 }
                 let new_block = if opens {
                     Some(diff::canonical(c))
-                } else if block.is_some() && diff::apply(&diff::Tree::default(), &[block.clone().unwrap_or_default(), c.to_string()]).lines.iter().any(|n| !n.text.eq_ignore_ascii_case(block.as_deref().unwrap_or(""))) {
+                } else if block.is_some()
+                    && diff::apply(
+                        &diff::Tree::default(),
+                        &[block.clone().unwrap_or_default(), c.to_string()],
+                    )
+                    .lines
+                    .iter()
+                    .any(|n| !n.text.eq_ignore_ascii_case(block.as_deref().unwrap_or("")))
+                {
                     // A line only the top level has leaves the block.
                     None
                 } else {
                     block
                 };
-                self.mode = Mode::Config { block: new_block, candidate: Vec::new() };
+                self.mode = Mode::Config {
+                    block: new_block,
+                    candidate: Vec::new(),
+                };
                 (String::new(), true)
             }
         }
@@ -637,26 +723,41 @@ impl Handler {
             Mode::Exec => match lower.as_str() {
                 "" | "set cli screen-length 0" | "set cli screen-width 0" => String::new(),
                 "show version" => JUNOS_VERSION.into(),
-                "show configuration | display set" => s.running.iter().map(|l| format!("{l}\r\n")).collect(),
+                "show configuration | display set" => {
+                    s.running.iter().map(|l| format!("{l}\r\n")).collect()
+                }
                 "show system commit" => junos_commit_log(&s.commits, s.left()),
                 "show interfaces terse" => state::junos_interfaces_terse(&s.running),
-                "show interfaces terse | display xml" => state::junos_interfaces_terse_xml(&s.running),
+                "show interfaces terse | display xml" => {
+                    state::junos_interfaces_terse_xml(&s.running)
+                }
                 // Tables the fake keeps none of: an empty reply of each.
-                "show interfaces descriptions | display xml" => state::junos_empty_xml("interface-information"),
-                "show lldp neighbors | display xml" => state::junos_empty_xml("lldp-neighbors-information"),
-                "show lacp interfaces | display xml" => state::junos_empty_xml("lacp-interface-information-list"),
+                "show interfaces descriptions | display xml" => {
+                    state::junos_empty_xml("interface-information")
+                }
+                "show lldp neighbors | display xml" => {
+                    state::junos_empty_xml("lldp-neighbors-information")
+                }
+                "show lacp interfaces | display xml" => {
+                    state::junos_empty_xml("lacp-interface-information-list")
+                }
                 "show route" => state::junos_show_route(&s.running),
                 // The active configuration against that of a log entry, as
                 // the candidate's `show | compare rollback <n>` is.
                 compare if compare.starts_with("show configuration | compare rollback ") => {
-                    let n = compare.trim_start_matches("show configuration | compare rollback ").trim();
+                    let n = compare
+                        .trim_start_matches("show configuration | compare rollback ")
+                        .trim();
                     match n.parse().ok().and_then(|n| s.rollback(n)) {
                         Some(then) => junos_compare(&then, &s.running),
                         None => format!("error: rollback {n} does not exist\r\n"),
                     }
                 }
                 "configure exclusive" | "configure" | "configure private" => {
-                    self.mode = Mode::Config { block: None, candidate: s.running.clone() };
+                    self.mode = Mode::Config {
+                        block: None,
+                        candidate: s.running.clone(),
+                    };
                     "warning: uncommitted changes will be discarded on exit\r\nEntering configuration mode\r\n\r\n[edit]\r\n".into()
                 }
                 _ => "\r\nerror: unknown command: ".to_string() + c + "\r\n",
@@ -669,7 +770,10 @@ impl Handler {
                     if !s.ignore.iter().any(|r| c.contains(r.as_str())) {
                         let words: Vec<&str> = rest.split_whitespace().collect();
                         let path = words[..words.len().saturating_sub(1)].join(" ");
-                        candidate.retain(|l| !(l.starts_with(&format!("set {path} ")) && l.split_whitespace().count() == words.len() + 1));
+                        candidate.retain(|l| {
+                            !(l.starts_with(&format!("set {path} "))
+                                && l.split_whitespace().count() == words.len() + 1)
+                        });
                         candidate.push(c.to_string());
                     }
                     "\r\n[edit]\r\n".into()
@@ -693,12 +797,27 @@ impl Handler {
                 } else if lower.starts_with("commit confirmed") {
                     let previous = s.running.clone();
                     let before_comment = lower.split(" comment ").next().unwrap_or("");
-                    let given = typed_duration(&before_comment.split_whitespace().skip(2).collect::<Vec<_>>(), 10);
+                    let given = typed_duration(
+                        &before_comment
+                            .split_whitespace()
+                            .skip(2)
+                            .collect::<Vec<_>>(),
+                        10,
+                    );
                     s.start_timer(previous, given);
                     s.running = candidate.clone();
-                    let comment = c.split_once("comment ").map(|(_, t)| t.trim().trim_matches('"').to_string());
+                    let comment = c
+                        .split_once("comment ")
+                        .map(|(_, t)| t.trim().trim_matches('"').to_string());
                     let minutes = given.as_secs().div_ceil(60);
-                    s.commits.push(Commit { user: "reader", via: "cli", confirmed: true, minutes, comment, config: candidate.clone() });
+                    s.commits.push(Commit {
+                        user: "reader",
+                        via: "cli",
+                        confirmed: true,
+                        minutes,
+                        comment,
+                        config: candidate.clone(),
+                    });
                     format!("configuration check succeeds\r\ncommit confirmed will be automatically rolled back in {minutes} minutes unless confirmed\r\ncommit complete\r\n\r\n[edit]\r\n")
                 } else if lower == "commit" || lower.starts_with("commit comment ") {
                     // Confirms a pending commit, and commits whatever the
@@ -706,10 +825,19 @@ impl Handler {
                     // that changes nothing is logged only in the mode that
                     // logs every commit.
                     s.stop_timer();
-                    let comment = c.split_once("comment ").map(|(_, t)| t.trim().trim_matches('"').to_string());
+                    let comment = c
+                        .split_once("comment ")
+                        .map(|(_, t)| t.trim().trim_matches('"').to_string());
                     if candidate != s.running || s.every_commit_logged {
                         s.running = candidate.clone();
-                        s.commits.push(Commit { user: "reader", via: "cli", confirmed: false, minutes: 0, comment, config: candidate.clone() });
+                        s.commits.push(Commit {
+                            user: "reader",
+                            via: "cli",
+                            confirmed: false,
+                            minutes: 0,
+                            comment,
+                            config: candidate.clone(),
+                        });
                     }
                     "commit complete\r\n\r\n[edit]\r\n".into()
                 } else if let Some(n) = lower.strip_prefix("rollback ") {
@@ -726,7 +854,10 @@ impl Handler {
                 } else {
                     format!("\r\n{c}\r\n^\r\nsyntax error.\r\n")
                 };
-                self.mode = Mode::Config { block: None, candidate };
+                self.mode = Mode::Config {
+                    block: None,
+                    candidate,
+                };
                 out
             }
         }
@@ -738,28 +869,59 @@ impl server::Handler for Handler {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.user = user.to_string();
-        Ok(if password == PASSWORD { Auth::Accept } else { Auth::Reject { proceed_with_methods: None, partial_success: false } })
+        Ok(if password == PASSWORD {
+            Auth::Accept
+        } else {
+            Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            }
+        })
     }
 
-    async fn channel_open_session(&mut self, _channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
         reply.accept().await;
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn pty_request(&mut self, channel: ChannelId, _term: &str, _cw: u32, _rh: u32, _pw: u32, _ph: u32, _modes: &[(russh::Pty, u32)], session: &mut Session) -> Result<(), Self::Error> {
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _cw: u32,
+        _rh: u32,
+        _pw: u32,
+        _ph: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         Ok(())
     }
 
-    async fn shell_request(&mut self, channel: ChannelId, session: &mut Session) -> Result<(), Self::Error> {
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         let kind = self.shared.lock().unwrap().kind;
         session.data(channel, format!("\r\n{}", self.prompt(kind)).into_bytes())?;
         Ok(())
     }
 
-    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
         let typed = String::from_utf8_lossy(data).to_string();
         session.data(channel, typed.replace('\n', "\r\n").into_bytes())?;
         self.pending.push_str(&typed);
@@ -798,8 +960,17 @@ impl server::Handler for Handler {
             if !command.is_empty() {
                 let mut sh = self.shared.lock().unwrap();
                 sh.asked.push(command.clone());
-                let counted = sh.asked.iter().filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli ")).count();
-                if sh.drop_after.is_some_and(|n| counted > n) || sh.drop_on.as_ref().is_some_and(|n| command.contains(n.as_str())) {
+                let counted = sh
+                    .asked
+                    .iter()
+                    .filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli "))
+                    .count();
+                if sh.drop_after.is_some_and(|n| counted > n)
+                    || sh
+                        .drop_on
+                        .as_ref()
+                        .is_some_and(|n| command.contains(n.as_str()))
+                {
                     drop(sh);
                     session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
                     return Ok(());
@@ -813,7 +984,11 @@ impl server::Handler for Handler {
                 if sh.kind == FakeKind::IosXr {
                     sh.xr_after(&command);
                 }
-                if sh.drop_unanswered.as_ref().is_some_and(|n| command.contains(n.as_str())) {
+                if sh
+                    .drop_unanswered
+                    .as_ref()
+                    .is_some_and(|n| command.contains(n.as_str()))
+                {
                     drop(sh);
                     session.disconnect(russh::Disconnect::ByApplication, "gone", "")?;
                     return Ok(());
@@ -827,7 +1002,11 @@ impl server::Handler for Handler {
                 tokio::time::sleep(delay).await;
             }
             self.held_back(&command).await;
-            let tail = if prompt { self.prompt(kind) } else { String::new() };
+            let tail = if prompt {
+                self.prompt(kind)
+            } else {
+                String::new()
+            };
             session.data(channel, format!("{out}{tail}").into_bytes())?;
         }
         Ok(())
@@ -850,11 +1029,20 @@ impl Handler {
         let key = command.to_ascii_lowercase();
         let mine = {
             let mut s = self.shared.lock().unwrap();
-            let Some(h) = s.holds.get_mut(&key) else { return };
+            let Some(h) = s.holds.get_mut(&key) else {
+                return;
+            };
             h.held += 1;
             h.held - 1
         };
-        while self.shared.lock().unwrap().holds.get(&key).is_some_and(|h| mine >= h.let_go) {
+        while self
+            .shared
+            .lock()
+            .unwrap()
+            .holds
+            .get(&key)
+            .is_some_and(|h| mine >= h.let_go)
+        {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -878,13 +1066,22 @@ impl FakeDevice {
     /// One on its own loopback address and a given port, so several share
     /// the port a test's sessions dial (`127.0.0.2:p`, `127.0.0.3:p`, …).
     pub async fn start_on(kind: FakeKind, ip: &str, port: u16) -> FakeDevice {
-        let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).expect("host key");
+        let key =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .expect("host key");
         // A session is hung up on only after the client's own command timeout
         // would have given up on it: a test that builds its state between
         // two commands on a busy machine can be quiet for longer than
         // half a minute.
-        let config = Arc::new(server::Config { inactivity_timeout: Some(Duration::from_secs(600)), auth_rejection_time: Duration::from_millis(1), keys: vec![key], ..Default::default() });
-        let listener = tokio::net::TcpListener::bind((ip, port)).await.expect("bind");
+        let config = Arc::new(server::Config {
+            inactivity_timeout: Some(Duration::from_secs(600)),
+            auth_rejection_time: Duration::from_millis(1),
+            keys: vec![key],
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind((ip, port))
+            .await
+            .expect("bind");
         let port = listener.local_addr().unwrap().port();
         let running = match kind {
             FakeKind::Junos => junos_running(),
@@ -937,11 +1134,28 @@ impl FakeDevice {
         tokio::spawn(async move {
             let mut sessions = 0u64;
             loop {
-                let Ok((stream, _)) = listener.accept().await else { break };
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
                 let config = Arc::clone(&config);
                 sessions += 1;
-                let gone = Arc::new(Gone { session: sessions, shared: Arc::clone(&for_server) });
-                let handler = Handler { session: sessions, _gone: gone, pending: String::new(), mode: Mode::Exec, awaiting: None, confirming: None, user: String::new(), forti: fortios::Session::default(), pan_config: false, eos: eos::Session::default(), shared: Arc::clone(&for_server) };
+                let gone = Arc::new(Gone {
+                    session: sessions,
+                    shared: Arc::clone(&for_server),
+                });
+                let handler = Handler {
+                    session: sessions,
+                    _gone: gone,
+                    pending: String::new(),
+                    mode: Mode::Exec,
+                    awaiting: None,
+                    confirming: None,
+                    user: String::new(),
+                    forti: fortios::Session::default(),
+                    pan_config: false,
+                    eos: eos::Session::default(),
+                    shared: Arc::clone(&for_server),
+                };
                 tokio::spawn(async move {
                     let _ = server::run_stream(config, stream, handler).await;
                 });
@@ -953,7 +1167,14 @@ impl FakeDevice {
     /// Every line it was asked to run, in order (paging and width set-up
     /// left out).
     pub fn asked(&self) -> Vec<String> {
-        self.shared.lock().unwrap().asked.iter().filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli ")).cloned().collect()
+        self.shared
+            .lock()
+            .unwrap()
+            .asked
+            .iter()
+            .filter(|c| !c.starts_with("terminal ") && !c.starts_with("set cli "))
+            .cloned()
+            .collect()
     }
 
     /// Every line it was asked to run, in order, the login's own set-up
@@ -1034,7 +1255,14 @@ impl FakeDevice {
 
     /// The names of the checkpoints the device holds, sorted.
     pub fn checkpoints(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.shared.lock().unwrap().checkpoints.keys().cloned().collect();
+        let mut names: Vec<String> = self
+            .shared
+            .lock()
+            .unwrap()
+            .checkpoints
+            .keys()
+            .cloned()
+            .collect();
         names.sort();
         names
     }
@@ -1081,7 +1309,10 @@ impl FakeDevice {
     /// The reply to `command` (as typed, any case) is held back `ms`
     /// milliseconds before it is sent.
     pub fn delay(&self, command: &str, ms: u64) {
-        self.shared.lock().unwrap().delays.insert(command.trim().to_ascii_lowercase(), Duration::from_millis(ms));
+        self.shared.lock().unwrap().delays.insert(
+            command.trim().to_ascii_lowercase(),
+            Duration::from_millis(ms),
+        );
     }
 
     /// Every reply to `command` (as typed, any case) is made as it arrives
@@ -1089,26 +1320,46 @@ impl FakeDevice {
     /// [`FakeDevice::unhold`]: a test acts while a reply is on its way
     /// rather than guessing how long that is.
     pub fn hold(&self, command: &str) {
-        self.shared.lock().unwrap().holds.entry(command.trim().to_ascii_lowercase()).or_default();
+        self.shared
+            .lock()
+            .unwrap()
+            .holds
+            .entry(command.trim().to_ascii_lowercase())
+            .or_default();
     }
 
     /// How many replies to `command` have been made and held so far, those
     /// let go since included.
     pub fn held(&self, command: &str) -> u64 {
-        self.shared.lock().unwrap().holds.get(&command.trim().to_ascii_lowercase()).map_or(0, |h| h.held)
+        self.shared
+            .lock()
+            .unwrap()
+            .holds
+            .get(&command.trim().to_ascii_lowercase())
+            .map_or(0, |h| h.held)
     }
 
     /// Lets the first `n` replies to `command` that are held go; later ones
     /// stay held.
     pub fn release(&self, command: &str, n: u64) {
-        if let Some(h) = self.shared.lock().unwrap().holds.get_mut(&command.trim().to_ascii_lowercase()) {
+        if let Some(h) = self
+            .shared
+            .lock()
+            .unwrap()
+            .holds
+            .get_mut(&command.trim().to_ascii_lowercase())
+        {
             h.let_go = h.let_go.max(n);
         }
     }
 
     /// Lets the replies to `command` held now go, and holds no more.
     pub fn unhold(&self, command: &str) {
-        self.shared.lock().unwrap().holds.remove(&command.trim().to_ascii_lowercase());
+        self.shared
+            .lock()
+            .unwrap()
+            .holds
+            .remove(&command.trim().to_ascii_lowercase());
     }
 
     /// Another administrator, in a session of their own, confirms what is
@@ -1123,7 +1374,14 @@ impl FakeDevice {
         }
         if s.kind == FakeKind::Junos {
             let config = s.running.clone();
-            s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some("maintenance".into()), config });
+            s.commits.push(Commit {
+                user: "admin",
+                via: "cli",
+                confirmed: false,
+                minutes: 0,
+                comment: Some("maintenance".into()),
+                config,
+            });
         }
     }
 
@@ -1140,7 +1398,14 @@ impl FakeDevice {
         s.stop_timer();
         s.running.extend(lines.iter().map(|l| l.to_string()));
         let config = s.running.clone();
-        s.commits.push(Commit { user: "admin", via: "cli", confirmed: false, minutes: 0, comment: Some(comment.into()), config });
+        s.commits.push(Commit {
+            user: "admin",
+            via: "cli",
+            confirmed: false,
+            minutes: 0,
+            comment: Some(comment.into()),
+            config,
+        });
     }
 
     /// Every Junos `commit` is logged as an entry of its own, one that
@@ -1155,14 +1420,18 @@ impl FakeDevice {
     /// theirs, logged as theirs, which any later commit confirms; on IOS a
     /// revert timer. Nothing in Corelens's record knows of it.
     pub fn pending_confirm_elsewhere(&self) {
-        self.shared.lock().unwrap().pending_elsewhere(Some("maintenance".into()));
+        self.shared
+            .lock()
+            .unwrap()
+            .pending_elsewhere(Some("maintenance".into()));
     }
 
     /// [`Self::pending_confirm_elsewhere`], once, when a command containing
     /// `needle` (lower case) arrives: before it is answered, or `after`.
     /// On Junos the other commit carries `comment`.
     pub fn pending_confirm_elsewhere_on(&self, needle: &str, after: bool, comment: &str) {
-        self.shared.lock().unwrap().elsewhere = Some((needle.to_ascii_lowercase(), after, Some(comment.into())));
+        self.shared.lock().unwrap().elsewhere =
+            Some((needle.to_ascii_lowercase(), after, Some(comment.into())));
     }
 
     /// `command` (as typed, any case) answers `text`.
@@ -1172,15 +1441,26 @@ impl FakeDevice {
     }
 
     /// `command` answers what `f` makes of the running configuration.
-    pub fn answer_with(&self, command: &str, f: impl Fn(&[String]) -> String + Send + Sync + 'static) {
-        self.shared.lock().unwrap().shows.insert(command.trim().to_ascii_lowercase(), Arc::new(f));
+    pub fn answer_with(
+        &self,
+        command: &str,
+        f: impl Fn(&[String]) -> String + Send + Sync + 'static,
+    ) {
+        self.shared
+            .lock()
+            .unwrap()
+            .shows
+            .insert(command.trim().to_ascii_lowercase(), Arc::new(f));
     }
 
     /// When a configuration line containing `trigger` (any case) is typed,
     /// the device applies `lines` too, as configuration lines at the top
     /// level: a change that does more than the lines approved.
     pub fn knock_on(&self, trigger: &str, lines: &[&str]) {
-        self.shared.lock().unwrap().knock_on.push((trigger.trim().to_ascii_lowercase(), lines.iter().map(|l| l.to_string()).collect()));
+        self.shared.lock().unwrap().knock_on.push((
+            trigger.trim().to_ascii_lowercase(),
+            lines.iter().map(|l| l.to_string()).collect(),
+        ));
     }
 
     /// Hangs up after `n` more commands than setup.
@@ -1257,7 +1537,11 @@ impl FakeDevice {
     /// here, before it is answered; refused while someone else holds the
     /// configuration lock. Once only.
     pub fn panos_typed_on(&self, trigger: &str, owner: &str, line: &str) {
-        self.shared.lock().unwrap().pan.typed_on = Some((trigger.trim().to_ascii_lowercase(), owner.into(), line.into()));
+        self.shared.lock().unwrap().pan.typed_on = Some((
+            trigger.trim().to_ascii_lowercase(),
+            owner.into(),
+            line.into(),
+        ));
     }
 
     /// PAN-OS: the lines another administrator typed that the
@@ -1284,7 +1568,15 @@ impl FakeDevice {
 
     /// PAN-OS: the names of the files saved with `save config to`, sorted.
     pub fn saved_files(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.shared.lock().unwrap().pan.files.keys().cloned().collect();
+        let mut names: Vec<String> = self
+            .shared
+            .lock()
+            .unwrap()
+            .pan
+            .files
+            .keys()
+            .cloned()
+            .collect();
         names.sort();
         names
     }
@@ -1294,7 +1586,11 @@ impl FakeDevice {
     pub fn eos_session_left_open(&self, name: &str) {
         let mut s = self.shared.lock().unwrap();
         let running = s.running.clone();
-        s.eos.sessions.push(eos::Kept { name: name.into(), state: "pending".into(), candidate: running });
+        s.eos.sessions.push(eos::Kept {
+            name: name.into(),
+            state: "pending".into(),
+            candidate: running,
+        });
     }
 
     /// EOS: `show configuration sessions` prints the session waiting on its
@@ -1306,18 +1602,35 @@ impl FakeDevice {
 
     /// EOS: every configuration session and its state, as `(name, state)`.
     pub fn eos_sessions(&self) -> Vec<(String, String)> {
-        self.shared.lock().unwrap().eos.sessions.iter().map(|k| (k.name.clone(), k.state.clone())).collect()
+        self.shared
+            .lock()
+            .unwrap()
+            .eos
+            .sessions
+            .iter()
+            .map(|k| (k.name.clone(), k.state.clone()))
+            .collect()
     }
 
     /// IOS XR: a configuration inconsistency alarm is raised, at `at` as
     /// the configuration history prints it (`Thu Dec  3 14:20:00 2026`).
     pub fn raise_inconsistency_alarm(&self, at: &str) {
-        self.shared.lock().unwrap().xr.alarms.push((true, at.into()));
+        self.shared
+            .lock()
+            .unwrap()
+            .xr
+            .alarms
+            .push((true, at.into()));
     }
 
     /// IOS XR: the inconsistency alarm is cleared, at `at`.
     pub fn clear_inconsistency_alarm(&self, at: &str) {
-        self.shared.lock().unwrap().xr.alarms.push((false, at.into()));
+        self.shared
+            .lock()
+            .unwrap()
+            .xr
+            .alarms
+            .push((false, at.into()));
     }
 
     /// IOS XR: another administrator, in a session of their own, types
@@ -1333,7 +1646,8 @@ impl FakeDevice {
     /// device answers the `n`th read of the whole commit list from now on,
     /// unless a session holds `configure exclusive` then.
     pub fn xr_commit_elsewhere_after_list_read(&self, n: usize, lines: &[&str]) {
-        self.shared.lock().unwrap().xr.commit_after_list = Some((n, lines.iter().map(|l| l.to_string()).collect()));
+        self.shared.lock().unwrap().xr.commit_after_list =
+            Some((n, lines.iter().map(|l| l.to_string()).collect()));
     }
 
     /// IOS XR: whether the commit [`Self::xr_commit_elsewhere_after_list_read`]
@@ -1345,11 +1659,23 @@ impl FakeDevice {
     /// IOS XR: another administrator sits in a configuration session of
     /// their own, which may hold a trial commit.
     pub fn xr_session_elsewhere(&self) {
-        self.shared.lock().unwrap().xr.sessions.push((u64::MAX, "admin"));
+        self.shared
+            .lock()
+            .unwrap()
+            .xr
+            .sessions
+            .push((u64::MAX, "admin"));
     }
 
     /// IOS XR: the ids of the commit list, oldest first.
     pub fn xr_commit_ids(&self) -> Vec<u64> {
-        self.shared.lock().unwrap().xr.commits.iter().map(|c| c.id).collect()
+        self.shared
+            .lock()
+            .unwrap()
+            .xr
+            .commits
+            .iter()
+            .map(|c| c.id)
+            .collect()
     }
 }

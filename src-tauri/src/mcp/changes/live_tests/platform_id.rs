@@ -23,19 +23,56 @@ async fn propose_against(banner: &str) -> Proposed {
     let lab = lab().await;
     lab.dev.answer("show version", banner);
     let before = lab.dev.running();
-    let outcome = tokio::time::timeout(Duration::from_secs(60), approving_whatever_is_shown(&lab, description_on_spare())).await.expect("the call ends");
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(60),
+        approving_whatever_is_shown(&lab, description_on_spare()),
+    )
+    .await
+    .expect("the call ends");
     let asked = lab.dev.asked();
     let shown = lab.shown.lock().unwrap().len();
-    Proposed { outcome, asked, shown, before, lab }
+    Proposed {
+        outcome,
+        asked,
+        shown,
+        before,
+        lab,
+    }
 }
 
 fn assert_refused_untouched(banner: &str, names: &str, p: &Proposed) {
-    let Proposed { outcome, asked, shown, before, lab } = p;
-    assert!(outcome.is_error, "{banner:?} was not refused: {}", outcome.text);
-    assert!(outcome.text.contains(names), "the refusal names {names:?}: {}", outcome.text);
-    assert!(outcome.text.contains("Cisco IOS / IOS-XE") && outcome.text.contains("Junos"), "the refusal lists what is supported: {}", outcome.text);
-    assert!(!asked.iter().any(|a| a == "show running-config"), "{banner:?}: the configuration was read: {asked:?}");
-    assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("copy ") || a.contains("LAB-PORT")), "{banner:?}: {asked:?}");
+    let Proposed {
+        outcome,
+        asked,
+        shown,
+        before,
+        lab,
+    } = p;
+    assert!(
+        outcome.is_error,
+        "{banner:?} was not refused: {}",
+        outcome.text
+    );
+    assert!(
+        outcome.text.contains(names),
+        "the refusal names {names:?}: {}",
+        outcome.text
+    );
+    assert!(
+        outcome.text.contains("Cisco IOS / IOS-XE") && outcome.text.contains("Junos"),
+        "the refusal lists what is supported: {}",
+        outcome.text
+    );
+    assert!(
+        !asked.iter().any(|a| a == "show running-config"),
+        "{banner:?}: the configuration was read: {asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|a| a.starts_with("configure")
+            || a.starts_with("copy ")
+            || a.contains("LAB-PORT")),
+        "{banner:?}: {asked:?}"
+    );
     assert_eq!(*shown, 0, "nothing was put to the engineer");
     assert_eq!(&lab.dev.running(), before);
 }
@@ -46,12 +83,26 @@ fn assert_refused_untouched(banner: &str, names: &str, p: &Proposed) {
 #[tokio::test(flavor = "multi_thread")]
 async fn ios_xr_is_driven_with_the_xr_procedure_never_with_ios_s() {
     let banner = "Cisco IOS XR Software, Version 7.5.2\r\nCopyright (c) 2013-2022 by Cisco Systems, Inc.\r\n\r\nBuild Information:\r\n Built By     : fixture\r\n";
-    let Proposed { outcome, asked, shown, before, lab } = propose_against(banner).await;
+    let Proposed {
+        outcome,
+        asked,
+        shown,
+        before,
+        lab,
+    } = propose_against(banner).await;
     assert!(shown > 0, "proposed as XR: {}", outcome.text);
     let c = lab.shown.lock().unwrap()[0].clone();
     assert_eq!(c.targets[0].platform, Platform::CiscoIosXr);
-    assert!(!asked.iter().any(|a| a.starts_with("configure") || a.starts_with("copy ") || a.contains("LAB-PORT")), "{asked:?}");
-    assert!(asked.iter().any(|a| a == "show configuration sessions"), "XR's own read: {asked:?}");
+    assert!(
+        !asked.iter().any(|a| a.starts_with("configure")
+            || a.starts_with("copy ")
+            || a.contains("LAB-PORT")),
+        "{asked:?}"
+    );
+    assert!(
+        asked.iter().any(|a| a == "show configuration sessions"),
+        "XR's own read: {asked:?}"
+    );
     assert_eq!(lab.dev.running(), before);
 }
 
@@ -78,7 +129,13 @@ async fn threat_defense_is_refused_and_told_to_be_changed_from_its_management_ce
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ios_xe_banner_is_still_driven_as_ios() {
     let banner = "Cisco IOS XE Software, Version 17.09.04a\r\nCisco IOS Software [Cupertino], C9800 Software (C9800_IOSXE-K9), Version 17.9.4a, RELEASE SOFTWARE (fc3)\r\nWLC1 uptime is 2 weeks\r\n";
-    let Proposed { outcome, asked, shown, lab, .. } = propose_against(banner).await;
+    let Proposed {
+        outcome,
+        asked,
+        shown,
+        lab,
+        ..
+    } = propose_against(banner).await;
     assert!(!outcome.is_error, "{}", outcome.text);
     assert!(shown > 0, "the proposal was put to the engineer");
     assert!(asked.iter().any(|a| a == "configure terminal"), "{asked:?}");

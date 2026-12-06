@@ -36,7 +36,9 @@ pub fn ping_command(target: Ipv4Addr, count: u32) -> String {
 /// round-trip min/avg/max = 1/1/3 ms`. `None` when the device printed no
 /// summary — it rejected the command or could not resolve the target.
 pub fn parse_ios_ping(output: &str) -> Option<PingFromDevice> {
-    let line = output.lines().find(|l| l.trim_start().starts_with("Success rate is"))?;
+    let line = output
+        .lines()
+        .find(|l| l.trim_start().starts_with("Success rate is"))?;
     let (open, close) = (line.find('(')?, line.find(')')?);
     let (received, sent) = line.get(open + 1..close)?.split_once('/')?;
     let (received, sent): (u32, u32) = (received.trim().parse().ok()?, sent.trim().parse().ok()?);
@@ -46,7 +48,14 @@ pub fn parse_ios_ping(output: &str) -> Option<PingFromDevice> {
     }
     let times: Vec<u32> = line
         .split_once('=')
-        .map(|(_, rest)| rest.trim().trim_end_matches("ms").trim().split('/').filter_map(|t| t.trim().parse().ok()).collect())
+        .map(|(_, rest)| {
+            rest.trim()
+                .trim_end_matches("ms")
+                .trim()
+                .split('/')
+                .filter_map(|t| t.trim().parse().ok())
+                .collect()
+        })
         .unwrap_or_default();
     Some(PingFromDevice {
         sent,
@@ -73,7 +82,10 @@ mod tests {
         // Captured 2026-09-16; addresses renumbered.
         let full = "Type escape sequence to abort.\nSending 3, 100-byte ICMP Echos to 192.168.77.1, timeout is 1 seconds:\n!!!\nSuccess rate is 100 percent (3/3), round-trip min/avg/max = 1/1/3 ms\n";
         let got = parse_ios_ping(full).unwrap();
-        assert_eq!((got.sent, got.received, got.min_ms, got.avg_ms, got.max_ms), (3, 3, Some(1), Some(1), Some(3)));
+        assert_eq!(
+            (got.sent, got.received, got.min_ms, got.avg_ms, got.max_ms),
+            (3, 3, Some(1), Some(1), Some(3))
+        );
 
         let lost = "Type escape sequence to abort.\nSending 2, 100-byte ICMP Echos to 192.168.77.254, timeout is 1 seconds:\n..\nSuccess rate is 0 percent (0/2)\n";
         let got = parse_ios_ping(lost).unwrap();
@@ -84,7 +96,13 @@ mod tests {
 
     #[test]
     fn builds_only_an_address_and_a_bounded_count() {
-        assert_eq!(ping_command(Ipv4Addr::new(192, 0, 2, 1), 3), "ping 192.0.2.1 repeat 3 timeout 1");
-        assert_eq!(ping_command(Ipv4Addr::new(192, 0, 2, 1), 500), "ping 192.0.2.1 repeat 20 timeout 1");
+        assert_eq!(
+            ping_command(Ipv4Addr::new(192, 0, 2, 1), 3),
+            "ping 192.0.2.1 repeat 3 timeout 1"
+        );
+        assert_eq!(
+            ping_command(Ipv4Addr::new(192, 0, 2, 1), 500),
+            "ping 192.0.2.1 repeat 20 timeout 1"
+        );
     }
 }

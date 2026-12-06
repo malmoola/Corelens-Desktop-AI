@@ -230,7 +230,9 @@ pub fn net(platform: Platform) -> SafetyNet {
 /// its own.
 pub fn net_for(platform: Platform, running: &str) -> SafetyNet {
     let mut row = net(platform);
-    if platform == Platform::FortiOs && platform::fortios_cfg_save(running) == platform::CfgSave::Manual {
+    if platform == Platform::FortiOs
+        && platform::fortios_cfg_save(running) == platform::CfgSave::Manual
+    {
         row.persistence = "running only: this unit saves only by hand (`cfg-save manual`), so a committed change is lost at a restart until it is saved".into();
         row.save = platform::save_command_in(platform, running).map(str::to_string);
     }
@@ -241,7 +243,9 @@ pub fn net_for(platform: Platform, running: &str) -> SafetyNet {
 /// proposal, is `running`.
 pub fn sentence_for(platform: Platform, timer: Option<&Timer>, running: &str) -> String {
     let said = sentence(platform, timer);
-    if platform == Platform::FortiOs && platform::fortios_cfg_save(running) == platform::CfgSave::Manual {
+    if platform == Platform::FortiOs
+        && platform::fortios_cfg_save(running) == platform::CfgSave::Manual
+    {
         return format!("{said} This unit saves only by hand (cfg-save manual): the commit does not save the change, a restart puts back the saved configuration, and saving it is a separate approval (execute cfg save), which Corelens proposes only when asked.");
     }
     said
@@ -321,17 +325,33 @@ fn fixed_ms(lines: usize, reached_ms: i64) -> i64 {
 /// costliest checks are left out, the latest of equals first; the devices
 /// reached are never left out, and where the maximum is too short without
 /// any check, the change does not fit.
-pub fn size(range: &TimerRange, lines: usize, checks: &[i64], reached_ms: i64) -> Result<Sized, String> {
+pub fn size(
+    range: &TimerRange,
+    lines: usize,
+    checks: &[i64],
+    reached_ms: i64,
+) -> Result<Sized, String> {
     let fixed = fixed_ms(lines, reached_ms);
     let max_ms = i64::from(range.max) * 60_000;
     let mut kept: Vec<usize> = (0..checks.len()).collect();
     let mut dropped = Vec::new();
     // Where the allowance is what is left, only the work and the margin
     // have to fit.
-    let allowance = if range.decision_within { 0 } else { DECISION_ALLOWANCE_MS };
-    let total = |kept: &[usize]| fixed + kept.iter().map(|&i| checks[i].max(0)).sum::<i64>() + allowance + MARGIN_MS;
+    let allowance = if range.decision_within {
+        0
+    } else {
+        DECISION_ALLOWANCE_MS
+    };
+    let total = |kept: &[usize]| {
+        fixed + kept.iter().map(|&i| checks[i].max(0)).sum::<i64>() + allowance + MARGIN_MS
+    };
     while total(&kept) > max_ms {
-        let Some(at) = kept.iter().enumerate().max_by_key(|(_, &i)| (checks[i], i)).map(|(at, _)| at) else {
+        let Some(at) = kept
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, &i)| (checks[i], i))
+            .map(|(at, _)| at)
+        else {
             return Err(format!(
                 "its {lines} line(s){} would not be carried out and confirmed inside the device's timer even at the platform's longest, {} {}, with no check at all",
                 if reached_ms > 0 { " and the reads of the devices it reaches" } else { "" },
@@ -342,10 +362,21 @@ pub fn size(range: &TimerRange, lines: usize, checks: &[i64], reached_ms: i64) -
     }
     dropped.sort_unstable_by(|a, b| b.cmp(a));
     let work = total(&kept) - allowance - MARGIN_MS;
-    let decision_ms = if range.decision_within { DECISION_ALLOWANCE_MS.min(max_ms - work - MARGIN_MS).max(0) } else { DECISION_ALLOWANCE_MS };
+    let decision_ms = if range.decision_within {
+        DECISION_ALLOWANCE_MS.min(max_ms - work - MARGIN_MS).max(0)
+    } else {
+        DECISION_ALLOWANCE_MS
+    };
     let need = work + decision_ms + MARGIN_MS;
-    let minutes = u32::try_from((need + 59_999) / 60_000).unwrap_or(range.max).clamp(range.min, range.max);
-    Ok(Sized { minutes, estimate_ms: work, decision_ms, dropped })
+    let minutes = u32::try_from((need + 59_999) / 60_000)
+        .unwrap_or(range.max)
+        .clamp(range.min, range.max);
+    Ok(Sized {
+        minutes,
+        estimate_ms: work,
+        decision_ms,
+        dropped,
+    })
 }
 
 /// A timer for `range`, from what [`size`] found and the checks it left
@@ -354,7 +385,14 @@ pub fn timer(range: &TimerRange, sized: &Sized, dropped: Vec<String>) -> Timer {
     Timer {
         minutes: sized.minutes,
         unit: range.unit.clone(),
-        command: range.command.replace("<minutes>", &sized.minutes.to_string()).replace("<hh:mm:ss>", &format!("{:02}:{:02}:00", sized.minutes / 60, sized.minutes % 60)).replace("<seconds>", &(sized.minutes * 60).to_string()),
+        command: range
+            .command
+            .replace("<minutes>", &sized.minutes.to_string())
+            .replace(
+                "<hh:mm:ss>",
+                &format!("{:02}:{:02}:00", sized.minutes / 60, sized.minutes % 60),
+            )
+            .replace("<seconds>", &(sized.minutes * 60).to_string()),
         estimate_ms: sized.estimate_ms,
         decision_ms: sized.decision_ms,
         margin_ms: MARGIN_MS,
@@ -411,17 +449,40 @@ mod tests {
         for p in Platform::ALL {
             let row = net(p);
             assert_eq!(row.platform, p);
-            assert!(!row.mechanism.is_empty() && !row.rollback.is_empty() && !row.refused_line.is_empty() && !row.persistence.is_empty(), "{p:?}");
-            assert_eq!(row.timer.is_some(), matches!(p, Platform::CiscoIos | Platform::Junos | Platform::AristaEos | Platform::CiscoIosXr), "{p:?}");
+            assert!(
+                !row.mechanism.is_empty()
+                    && !row.rollback.is_empty()
+                    && !row.refused_line.is_empty()
+                    && !row.persistence.is_empty(),
+                "{p:?}"
+            );
+            assert_eq!(
+                row.timer.is_some(),
+                matches!(
+                    p,
+                    Platform::CiscoIos
+                        | Platform::Junos
+                        | Platform::AristaEos
+                        | Platform::CiscoIosXr
+                ),
+                "{p:?}"
+            );
             // A timer has a confirm and a read of its status.
-            assert_eq!(row.timer.is_some(), row.confirm.is_some() && row.status_read.is_some(), "{p:?}");
+            assert_eq!(
+                row.timer.is_some(),
+                row.confirm.is_some() && row.status_read.is_some(),
+                "{p:?}"
+            );
             assert_eq!(row.save.as_deref(), p.save_command(), "{p:?}");
             assert!(!sentence(p, None).is_empty());
             // What happens when the timer runs out is said exactly where
             // there is a timer to run out.
             assert_eq!(row.at_expiry.is_some(), row.timer.is_some(), "{p:?}");
         }
-        assert_eq!((ios().min, ios().max, ios().unit.as_str()), (1, 120, "minutes"));
+        assert_eq!(
+            (ios().min, ios().max, ios().unit.as_str()),
+            (1, 120, "minutes")
+        );
         let junos = net(Platform::Junos).timer.unwrap();
         assert_eq!((junos.min, junos.max), (1, 65_535));
     }
@@ -435,8 +496,14 @@ mod tests {
         assert_eq!((range.min, range.max, range.decision_within), (1, 5, true));
         let sized = size(&range, 2, &[LIGHT_MS, LIGHT_MS], 0).unwrap();
         assert_eq!(sized.minutes, 5);
-        assert!(sized.decision_ms > 0 && sized.decision_ms < DECISION_ALLOWANCE_MS, "{sized:?}");
-        assert!(sized.estimate_ms + sized.decision_ms + MARGIN_MS <= 5 * 60_000, "{sized:?}");
+        assert!(
+            sized.decision_ms > 0 && sized.decision_ms < DECISION_ALLOWANCE_MS,
+            "{sized:?}"
+        );
+        assert!(
+            sized.estimate_ms + sized.decision_ms + MARGIN_MS <= 5 * 60_000,
+            "{sized:?}"
+        );
         let t = timer(&range, &sized, Vec::new());
         assert_eq!(t.command, "commit confirmed 300");
         assert_eq!(t.decision_ms, sized.decision_ms);
@@ -446,9 +513,17 @@ mod tests {
         assert_eq!(crowded.dropped, [1], "{crowded:?}");
         assert!(crowded.minutes <= 5);
         // The other platforms keep the whole allowance.
-        assert_eq!(size(&ios(), 1, &[], 0).unwrap().decision_ms, DECISION_ALLOWANCE_MS);
+        assert_eq!(
+            size(&ios(), 1, &[], 0).unwrap().decision_ms,
+            DECISION_ALLOWANCE_MS
+        );
         let said = sentence(Platform::CiscoIosXr, Some(&t));
-        assert!(said.contains("commit confirmed 300") && said.contains("cannot be kept") && said.contains("inconsistency alarm"), "{said}");
+        assert!(
+            said.contains("commit confirmed 300")
+                && said.contains("cannot be kept")
+                && said.contains("inconsistency alarm"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -456,13 +531,24 @@ mod tests {
         let manual = "config system global\n    set cfg-save manual\nend\n";
         let row = net_for(Platform::FortiOs, manual);
         assert_eq!(row.save.as_deref(), Some("execute cfg save"));
-        assert!(row.persistence.contains("cfg-save manual"), "{}", row.persistence);
+        assert!(
+            row.persistence.contains("cfg-save manual"),
+            "{}",
+            row.persistence
+        );
         assert!(sentence_for(Platform::FortiOs, None, manual).contains("separate approval"));
         assert_eq!(net_for(Platform::FortiOs, ""), net(Platform::FortiOs));
-        assert_eq!(sentence_for(Platform::FortiOs, None, ""), sentence(Platform::FortiOs, None));
+        assert_eq!(
+            sentence_for(Platform::FortiOs, None, ""),
+            sentence(Platform::FortiOs, None)
+        );
         assert!(sentence(Platform::FortiOs, None).contains("never proposed"));
         let panos = sentence(Platform::PanOs, None);
-        assert!(panos.contains("only this login's changes are committed") && panos.contains("only this login's candidate changes are reverted"), "{panos}");
+        assert!(
+            panos.contains("only this login's changes are committed")
+                && panos.contains("only this login's candidate changes are reverted"),
+            "{panos}"
+        );
     }
 
     #[test]
@@ -472,7 +558,13 @@ mod tests {
         let said = sentence(Platform::Junos, Some(&t));
         assert!(said.contains("another administrator's too"), "{said}");
         assert!(said.contains(&format!("{} minute(s)", t.minutes)), "{said}");
-        assert_eq!(t.command, format!("commit confirmed {} comment \"corelens <change>\"", t.minutes));
+        assert_eq!(
+            t.command,
+            format!(
+                "commit confirmed {} comment \"corelens <change>\"",
+                t.minutes
+            )
+        );
         assert_eq!(t.read_back_grace_ms, READ_BACK_GRACE_MS);
     }
 
@@ -482,11 +574,26 @@ mod tests {
         let sized = size(&range, 1, &[LIGHT_MS], 0).unwrap();
         let t = timer(&range, &sized, Vec::new());
         assert_eq!(t.command, platform::eos::commit_timer(t.minutes));
-        let long = timer(&range, &Sized { minutes: 75, estimate_ms: 0, decision_ms: 0, dropped: Vec::new() }, Vec::new());
+        let long = timer(
+            &range,
+            &Sized {
+                minutes: 75,
+                estimate_ms: 0,
+                decision_ms: 0,
+                dropped: Vec::new(),
+            },
+            Vec::new(),
+        );
         assert_eq!(long.command, "commit timer 01:15:00");
         let said = sentence(Platform::AristaEos, Some(&t));
-        assert!(said.contains(&format!("{} minute(s)", t.minutes)) && said.contains("aborted"), "{said}");
-        assert_eq!(net(Platform::AristaEos).confirm.as_deref(), Some("configure session corelens-<change> commit"));
+        assert!(
+            said.contains(&format!("{} minute(s)", t.minutes)) && said.contains("aborted"),
+            "{said}"
+        );
+        assert_eq!(
+            net(Platform::AristaEos).confirm.as_deref(),
+            Some("configure session corelens-<change> commit")
+        );
     }
 
     #[test]
@@ -497,7 +604,10 @@ mod tests {
         let row = serde_json::to_value(net(Platform::CiscoNxOs)).unwrap();
         let mut old = row.clone();
         old.as_object_mut().unwrap().remove("atExpiry");
-        assert_eq!(serde_json::from_value::<SafetyNet>(old).unwrap(), net(Platform::CiscoNxOs));
+        assert_eq!(
+            serde_json::from_value::<SafetyNet>(old).unwrap(),
+            net(Platform::CiscoNxOs)
+        );
         assert!(row.get("atExpiry").is_some_and(|v| v.is_null()));
     }
 
@@ -507,7 +617,10 @@ mod tests {
         let sized = size(&ios(), 2, &checks, 0).unwrap();
         let need = 2 * LINE_MS + HEAVY_MS + 2 * LIGHT_MS + CONFIRM_MS + checks.iter().sum::<i64>();
         assert_eq!(sized.estimate_ms, need);
-        assert_eq!(i64::from(sized.minutes), (need + DECISION_ALLOWANCE_MS + MARGIN_MS + 59_999) / 60_000);
+        assert_eq!(
+            i64::from(sized.minutes),
+            (need + DECISION_ALLOWANCE_MS + MARGIN_MS + 59_999) / 60_000
+        );
         assert!(sized.dropped.is_empty());
         // More checks, a longer timer.
         assert!(size(&ios(), 2, &[HEAVY_MS; 20], 0).unwrap().minutes > sized.minutes);
@@ -518,7 +631,10 @@ mod tests {
         let short = TimerRange { min: 15, ..ios() };
         assert_eq!(size(&short, 1, &[], 0).unwrap().minutes, 15);
         let sized = size(&ios(), 1, &[HEAVY_MS; 200], 0).unwrap();
-        assert!(sized.minutes <= 120 && !sized.dropped.is_empty(), "{sized:?}");
+        assert!(
+            sized.minutes <= 120 && !sized.dropped.is_empty(),
+            "{sized:?}"
+        );
     }
 
     #[test]
@@ -533,7 +649,10 @@ mod tests {
         assert!(sized.minutes <= 7);
         // Too long with no check at all: it does not fit.
         let why = size(&TimerRange { max: 4, ..ios() }, 200, &[], 0).unwrap_err();
-        assert!(why.contains("4 minutes") && why.contains("no check at all"), "{why}");
+        assert!(
+            why.contains("4 minutes") && why.contains("no check at all"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -548,8 +667,17 @@ mod tests {
         // first, and then the change does not fit at all.
         let tight = TimerRange { max: 10, ..ios() };
         let squeezed = size(&tight, 1, &[LIGHT_MS, HEAVY_MS * 2], 2 * LOGIN_MS).unwrap();
-        assert_eq!(squeezed.dropped, [1], "a check is left out, not a device reached");
+        assert_eq!(
+            squeezed.dropped,
+            [1],
+            "a check is left out, not a device reached"
+        );
         let why = size(&tight, 1, &[], 4 * LOGIN_MS).unwrap_err();
-        assert!(why.contains("the reads of the devices it reaches") && why.contains("10 minutes") && why.contains("no check at all"), "{why}");
+        assert!(
+            why.contains("the reads of the devices it reaches")
+                && why.contains("10 minutes")
+                && why.contains("no check at all"),
+            "{why}"
+        );
     }
 }

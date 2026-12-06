@@ -48,7 +48,10 @@ pub fn parse_interface_counters(output: &str) -> Vec<PortCounters> {
     for raw in output.lines() {
         let line = raw.trim_end();
         if !line.starts_with(' ') && line.contains(" is ") && line.contains("line protocol is") {
-            out.push(PortCounters { port: line.split(" is ").next().unwrap_or("").trim().to_string(), ..Default::default() });
+            out.push(PortCounters {
+                port: line.split(" is ").next().unwrap_or("").trim().to_string(),
+                ..Default::default()
+            });
             continue;
         }
         let Some(p) = out.last_mut() else { continue };
@@ -101,7 +104,10 @@ GigabitEthernet0/10 is down, line protocol is down (notconnect)
         assert_eq!(got[0].resets, 2);
         assert_eq!(got[1].port, "GigabitEthernet0/1");
         assert_eq!(got[1].output_drops, 18955);
-        assert_eq!(got[1].duplex_speed.as_deref(), Some("Full-duplex, 1000Mb/s"));
+        assert_eq!(
+            got[1].duplex_speed.as_deref(),
+            Some("Full-duplex, 1000Mb/s")
+        );
         assert!(!got[1].has_errors());
         assert_eq!(got[2].duplex_speed, None);
     }
@@ -111,7 +117,16 @@ GigabitEthernet0/10 is down, line protocol is down (notconnect)
     fn reads_errors_in_the_captured_layout() {
         let text = "GigabitEthernet0/3 is up, line protocol is up (connected) \n     1532 input errors, 1498 CRC, 34 frame, 0 overrun, 0 ignored\n     12 output errors, 7 collisions, 1 interface resets\n";
         let got = &parse_interface_counters(text)[0];
-        assert_eq!((got.input_errors, got.crc, got.output_errors, got.collisions, got.resets), (1532, 1498, 12, 7, 1));
+        assert_eq!(
+            (
+                got.input_errors,
+                got.crc,
+                got.output_errors,
+                got.collisions,
+                got.resets
+            ),
+            (1532, 1498, 12, 7, 1)
+        );
         assert!(got.has_errors());
     }
 }

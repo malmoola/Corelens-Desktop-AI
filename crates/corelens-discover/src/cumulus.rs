@@ -49,11 +49,15 @@ fn dotted<'a>(out: &'a str, label: &str) -> Option<&'a str> {
 
 /// `Product Name..... MSN2010`, or the longer `Model............`.
 pub fn model_of(system: &str) -> Option<String> {
-    dotted(system, "Product Name").or_else(|| dotted(system, "Model")).map(|m| m.to_ascii_uppercase())
+    dotted(system, "Product Name")
+        .or_else(|| dotted(system, "Model"))
+        .map(|m| m.to_ascii_uppercase())
 }
 
 pub fn serials_of(system: &str) -> Vec<String> {
-    dotted(system, "Serial Number").map(|s| vec![s.to_string()]).unwrap_or_default()
+    dotted(system, "Serial Number")
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
 }
 
 /// `ip -4 -o addr show`:
@@ -71,9 +75,18 @@ pub fn parse_ip_addr(out: &str) -> Vec<Interface> {
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             let at = f.iter().position(|w| *w == "inet")?;
-            let name = f.get(1)?.trim_end_matches(':').split('@').next()?.to_string();
+            let name = f
+                .get(1)?
+                .trim_end_matches(':')
+                .split('@')
+                .next()?
+                .to_string();
             let ip: std::net::Ipv4Addr = f.get(at + 1)?.split('/').next()?.parse().ok()?;
-            (!ip.is_loopback()).then(|| Interface { name, address: Some(ip.to_string()), up: true })
+            (!ip.is_loopback()).then(|| Interface {
+                name,
+                address: Some(ip.to_string()),
+                up: true,
+            })
         })
         .collect()
 }
@@ -97,8 +110,16 @@ pub fn parse_bridge_fdb(out: &str) -> Vec<MacEntry> {
                 return None;
             }
             let mac = normalise_mac(f.first()?)?;
-            let port = f.iter().position(|w| *w == "dev").and_then(|i| f.get(i + 1))?.to_string();
-            let vlan = f.iter().position(|w| *w == "vlan").and_then(|i| f.get(i + 1)).map(|v| v.to_string());
+            let port = f
+                .iter()
+                .position(|w| *w == "dev")
+                .and_then(|i| f.get(i + 1))?
+                .to_string();
+            let vlan = f
+                .iter()
+                .position(|w| *w == "vlan")
+                .and_then(|i| f.get(i + 1))
+                .map(|v| v.to_string());
             Some(MacEntry { mac, port, vlan })
         })
         .collect()
@@ -118,9 +139,19 @@ pub fn parse_bonds(out: &str) -> Vec<PortChannel> {
             let (head, members) = l.split_once("Bond Members:")?;
             let f: Vec<&str> = head.split_whitespace().collect();
             let name = f.get(1)?.to_string();
-            let lacp = f.iter().any(|w| *w == "802.3ad" || w.eq_ignore_ascii_case("lacp"));
-            let members: Vec<String> = members.split(',').map(|m| m.trim().split('(').next().unwrap_or("").to_string()).filter(|m| !m.is_empty()).collect();
-            (!members.is_empty()).then(|| PortChannel { name, protocol: if lacp { "LACP".into() } else { "-".into() }, members })
+            let lacp = f
+                .iter()
+                .any(|w| *w == "802.3ad" || w.eq_ignore_ascii_case("lacp"));
+            let members: Vec<String> = members
+                .split(',')
+                .map(|m| m.trim().split('(').next().unwrap_or("").to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
+            (!members.is_empty()).then(|| PortChannel {
+                name,
+                protocol: if lacp { "LACP".into() } else { "-".into() },
+                members,
+            })
         })
         .collect()
 }
@@ -136,7 +167,10 @@ pub fn parse_bonds(out: &str) -> Vec<PortChannel> {
 /// ```
 pub fn parse_net_show_lldp(out: &str) -> Vec<Neighbor> {
     let lines: Vec<&str> = out.lines().collect();
-    let Some(at) = lines.iter().position(|l| l.contains("LocalPort") && l.contains("RemoteHost")) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| l.contains("LocalPort") && l.contains("RemoteHost"))
+    else {
         return Vec::new();
     };
     lines[at + 1..]
@@ -176,7 +210,10 @@ mod tests {
 
     #[test]
     fn identity_comes_off_net_show_system() {
-        assert_eq!(crate::dialect::family_of(SYSTEM), crate::dialect::Family::Cumulus);
+        assert_eq!(
+            crate::dialect::family_of(SYSTEM),
+            crate::dialect::Family::Cumulus
+        );
         assert_eq!(model_of(SYSTEM).as_deref(), Some("MSN2010"));
         assert_eq!(serials_of(SYSTEM), ["MT0000EXAMPLE"]);
         assert!(!verified_against_hardware());
@@ -185,21 +222,62 @@ mod tests {
     #[test]
     fn addresses_macs_and_bonds_are_read() {
         let a = parse_ip_addr("1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n1: lo    inet 10.0.0.11/32 scope global lo\\       valid_lft forever\n2: eth0    inet 192.0.2.11/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever\n5: swp51    inet 10.1.1.1/31 scope global swp51\\       valid_lft forever\n");
-        assert_eq!(a.iter().map(|i| (i.name.as_str(), i.address.as_deref().unwrap())).collect::<Vec<_>>(), [("lo", "10.0.0.11"), ("eth0", "192.0.2.11"), ("swp51", "10.1.1.1")]);
+        assert_eq!(
+            a.iter()
+                .map(|i| (i.name.as_str(), i.address.as_deref().unwrap()))
+                .collect::<Vec<_>>(),
+            [
+                ("lo", "10.0.0.11"),
+                ("eth0", "192.0.2.11"),
+                ("swp51", "10.1.1.1")
+            ]
+        );
         let m = parse_bridge_fdb("44:38:39:00:00:03 dev swp1 vlan 10 master bridge\n44:38:39:00:00:05 dev swp2 master bridge\n44:38:39:00:00:11 dev swp1 vlan 10 master bridge permanent\n33:33:00:00:00:01 dev bridge self permanent\n");
-        assert_eq!(m.iter().map(|e| (e.mac.as_str(), e.port.as_str(), e.vlan.as_deref())).collect::<Vec<_>>(), [("443839000003", "swp1", Some("10")), ("443839000005", "swp2", None)]);
+        assert_eq!(
+            m.iter()
+                .map(|e| (e.mac.as_str(), e.port.as_str(), e.vlan.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("443839000003", "swp1", Some("10")),
+                ("443839000005", "swp2", None)
+            ]
+        );
         let b = parse_bonds("    Name     Speed   MTU   Mode     Summary\n--  -------  ------  ----  -------  ----------------------------------\nUP  bond01   2G      9216  802.3ad  Bond Members: swp1(UP), swp2(UP)\n");
         assert_eq!(b.len(), 1);
-        assert_eq!((b[0].name.as_str(), b[0].protocol.as_str(), b[0].members.clone()), ("bond01", "LACP", vec!["swp1".to_string(), "swp2".to_string()]));
+        assert_eq!(
+            (
+                b[0].name.as_str(),
+                b[0].protocol.as_str(),
+                b[0].members.clone()
+            ),
+            (
+                "bond01",
+                "LACP",
+                vec!["swp1".to_string(), "swp2".to_string()]
+            )
+        );
         let n = parse_net_show_lldp("LocalPort  Speed  Mode       RemoteHost  RemotePort\n---------  -----  ---------  ----------  ----------\neth0       1G     Mgmt       oob-mgmt    swp10\nswp51      1G     Default    spine01     swp1\n");
-        assert_eq!(n.iter().map(|x| (x.local_interface.as_deref().unwrap(), x.short_name.as_str(), x.remote_interface.as_deref().unwrap())).collect::<Vec<_>>(), [("eth0", "oob-mgmt", "swp10"), ("swp51", "spine01", "swp1")]);
+        assert_eq!(
+            n.iter()
+                .map(|x| (
+                    x.local_interface.as_deref().unwrap(),
+                    x.short_name.as_str(),
+                    x.remote_interface.as_deref().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [("eth0", "oob-mgmt", "swp10"), ("swp51", "spine01", "swp1")]
+        );
     }
 
     #[test]
     fn a_bash_refusal_is_a_refusal_not_an_identity() {
         assert!(crate::cli::command_was_rejected("-bash: show: command not found").is_some());
-        assert!(crate::cli::command_was_rejected("-bash: /system: No such file or directory").is_some());
-        assert!(!crate::dialect::identifies("-bash: show: command not found"));
+        assert!(
+            crate::cli::command_was_rejected("-bash: /system: No such file or directory").is_some()
+        );
+        assert!(!crate::dialect::identifies(
+            "-bash: show: command not found"
+        ));
         assert!(crate::dialect::identifies(SYSTEM));
     }
 }

@@ -56,7 +56,10 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
     let value = |line: &str, label: &str| -> Option<String> {
         let t = line.trim().trim_start_matches("- ").trim();
         let (k, v) = t.split_once(':')?;
-        k.trim().eq_ignore_ascii_case(label).then(|| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
+        k.trim()
+            .eq_ignore_ascii_case(label)
+            .then(|| v.trim().trim_matches('"').to_string())
+            .filter(|v| !v.is_empty())
     };
     for line in out.lines() {
         let t = line.trim();
@@ -87,7 +90,11 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
         let Some(n) = found.last_mut() else { continue };
         if let Some(v) = value(t, "Chassis ID") {
             n.chassis_id = normalise_mac(&v);
-            n.vendor = n.chassis_id.as_deref().and_then(crate::oui::vendor).map(str::to_string);
+            n.vendor = n
+                .chassis_id
+                .as_deref()
+                .and_then(crate::oui::vendor)
+                .map(str::to_string);
             if n.device_id.is_empty() {
                 n.device_id = v;
             }
@@ -98,10 +105,18 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
         } else if let Some(v) = value(t, "System Description") {
             n.version = Some(v);
         } else if let Some(v) = value(t, "Enabled Capabilities") {
-            n.capabilities = v.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+            n.capabilities = v
+                .split(',')
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .collect();
         } else if let Some(v) = value(t, "Management Address") {
             if v.parse::<std::net::IpAddr>().is_ok() {
-                n.addresses.push(DeviceAddress { ip: v, interface: None, is_management: true });
+                n.addresses.push(DeviceAddress {
+                    ip: v,
+                    interface: None,
+                    is_management: true,
+                });
             }
         }
     }
@@ -119,7 +134,9 @@ fn port_of(word: &str) -> Option<&str> {
     let name = word.split('(').next().unwrap_or(word);
     let named = name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.contains(|c: char| c.is_ascii_digit())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-'));
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-'));
     named.then_some(name)
 }
 
@@ -146,16 +163,30 @@ pub fn parse_port_channel_summary(out: &str) -> Vec<crate::etherchannel::PortCha
     for line in out.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let bundle = fields.first().and_then(|f| port_of(f)).filter(|name| {
-            let number = name.strip_prefix("Po").or_else(|| name.strip_prefix("Port-Channel"));
-            number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) && fields.len() >= 2
+            let number = name
+                .strip_prefix("Po")
+                .or_else(|| name.strip_prefix("Port-Channel"));
+            number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                && fields.len() >= 2
         });
         if let Some(name) = bundle {
             let protocol = fields[1].split('(').next().unwrap_or("");
-            let protocol = if protocol.eq_ignore_ascii_case("LACP") { "LACP" } else if protocol.eq_ignore_ascii_case("PAgP") { "PAgP" } else { "-" };
+            let protocol = if protocol.eq_ignore_ascii_case("LACP") {
+                "LACP"
+            } else if protocol.eq_ignore_ascii_case("PAgP") {
+                "PAgP"
+            } else {
+                "-"
+            };
             found.push(crate::etherchannel::PortChannel {
                 name: name.to_string(),
                 protocol: protocol.to_string(),
-                members: fields.iter().skip(2).filter_map(|f| port_of(f)).map(str::to_string).collect(),
+                members: fields
+                    .iter()
+                    .skip(2)
+                    .filter_map(|f| port_of(f))
+                    .map(str::to_string)
+                    .collect(),
             });
             open = true;
             continue;
@@ -184,7 +215,10 @@ mod tests {
     fn the_model_is_the_word_after_arista_and_the_serial_is_labelled() {
         assert_eq!(model_of(VERSION).as_deref(), Some("DCS-7050SX3-48YC8"));
         assert_eq!(crate::crawl::serials_in_version(VERSION), ["JPE12345678"]);
-        assert_eq!(crate::classify::classify(model_of(VERSION).as_deref(), &[], None), DeviceClass::Switch);
+        assert_eq!(
+            crate::classify::classify(model_of(VERSION).as_deref(), &[], None),
+            DeviceClass::Switch
+        );
         assert!(!verified_against_hardware());
     }
 
@@ -193,11 +227,27 @@ mod tests {
         let got = parse_lldp_detail(LLDP);
         assert_eq!(got.len(), 2);
         let n = &got[0];
-        assert_eq!((n.short_name.as_str(), n.local_interface.as_deref(), n.remote_interface.as_deref()), ("leaf2", Some("Ethernet1"), Some("Ethernet2")));
-        assert_eq!(n.addresses.iter().map(|a| a.ip.as_str()).collect::<Vec<_>>(), ["10.0.0.2"]);
+        assert_eq!(
+            (
+                n.short_name.as_str(),
+                n.local_interface.as_deref(),
+                n.remote_interface.as_deref()
+            ),
+            ("leaf2", Some("Ethernet1"), Some("Ethernet2"))
+        );
+        assert_eq!(
+            n.addresses
+                .iter()
+                .map(|a| a.ip.as_str())
+                .collect::<Vec<_>>(),
+            ["10.0.0.2"]
+        );
         assert_eq!(n.capabilities, ["Bridge", "Router"]);
         assert_eq!(n.chassis_id.as_deref(), Some("001c73aabbcc"));
-        assert_eq!(got[1].device_id, "0050.5600.0007", "nameless, so its chassis id");
+        assert_eq!(
+            got[1].device_id, "0050.5600.0007",
+            "nameless, so its chassis id"
+        );
         assert_eq!(got[1].local_interface.as_deref(), Some("Ethernet2"));
         assert!(parse_lldp_detail("% Invalid input").is_empty());
     }

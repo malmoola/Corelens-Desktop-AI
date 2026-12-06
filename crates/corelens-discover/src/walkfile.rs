@@ -101,29 +101,71 @@ const NAMES: &[(&str, &str)] = &[
     ("BRIDGE-MIB::dot1dTpFdbPort", "1.3.6.1.2.1.17.4.3.1.2"),
     ("BRIDGE-MIB::dot1dTpFdbStatus", "1.3.6.1.2.1.17.4.3.1.3"),
     ("Q-BRIDGE-MIB::dot1qTpFdbPort", "1.3.6.1.2.1.17.7.1.2.2.1.2"),
-    ("Q-BRIDGE-MIB::dot1qTpFdbStatus", "1.3.6.1.2.1.17.7.1.2.2.1.3"),
-    ("LLDP-MIB::lldpRemChassisIdSubtype", "1.0.8802.1.1.2.1.4.1.1.4"),
+    (
+        "Q-BRIDGE-MIB::dot1qTpFdbStatus",
+        "1.3.6.1.2.1.17.7.1.2.2.1.3",
+    ),
+    (
+        "LLDP-MIB::lldpRemChassisIdSubtype",
+        "1.0.8802.1.1.2.1.4.1.1.4",
+    ),
     ("LLDP-MIB::lldpRemChassisId", "1.0.8802.1.1.2.1.4.1.1.5"),
     ("LLDP-MIB::lldpRemPortIdSubtype", "1.0.8802.1.1.2.1.4.1.1.6"),
     ("LLDP-MIB::lldpRemPortId", "1.0.8802.1.1.2.1.4.1.1.7"),
     ("LLDP-MIB::lldpRemPortDesc", "1.0.8802.1.1.2.1.4.1.1.8"),
     ("LLDP-MIB::lldpRemSysName", "1.0.8802.1.1.2.1.4.1.1.9"),
     ("LLDP-MIB::lldpRemSysDesc", "1.0.8802.1.1.2.1.4.1.1.10"),
-    ("LLDP-MIB::lldpRemSysCapSupported", "1.0.8802.1.1.2.1.4.1.1.11"),
-    ("LLDP-MIB::lldpRemSysCapEnabled", "1.0.8802.1.1.2.1.4.1.1.12"),
-    ("LLDP-MIB::lldpRemManAddrIfSubtype", "1.0.8802.1.1.2.1.4.2.1.3"),
+    (
+        "LLDP-MIB::lldpRemSysCapSupported",
+        "1.0.8802.1.1.2.1.4.1.1.11",
+    ),
+    (
+        "LLDP-MIB::lldpRemSysCapEnabled",
+        "1.0.8802.1.1.2.1.4.1.1.12",
+    ),
+    (
+        "LLDP-MIB::lldpRemManAddrIfSubtype",
+        "1.0.8802.1.1.2.1.4.2.1.3",
+    ),
     ("LLDP-MIB::lldpLocPortIdSubtype", "1.0.8802.1.1.2.1.3.7.1.2"),
     ("LLDP-MIB::lldpLocPortId", "1.0.8802.1.1.2.1.3.7.1.3"),
     ("ENTITY-MIB::entPhysicalClass", "1.3.6.1.2.1.47.1.1.1.1.5"),
-    ("ENTITY-MIB::entPhysicalSerialNum", "1.3.6.1.2.1.47.1.1.1.1.11"),
-    ("ENTITY-MIB::entPhysicalModelName", "1.3.6.1.2.1.47.1.1.1.1.13"),
-    ("CISCO-CDP-MIB::cdpCacheAddressType", "1.3.6.1.4.1.9.9.23.1.2.1.1.3"),
-    ("CISCO-CDP-MIB::cdpCacheAddress", "1.3.6.1.4.1.9.9.23.1.2.1.1.4"),
-    ("CISCO-CDP-MIB::cdpCacheVersion", "1.3.6.1.4.1.9.9.23.1.2.1.1.5"),
-    ("CISCO-CDP-MIB::cdpCacheDeviceId", "1.3.6.1.4.1.9.9.23.1.2.1.1.6"),
-    ("CISCO-CDP-MIB::cdpCacheDevicePort", "1.3.6.1.4.1.9.9.23.1.2.1.1.7"),
-    ("CISCO-CDP-MIB::cdpCachePlatform", "1.3.6.1.4.1.9.9.23.1.2.1.1.8"),
-    ("CISCO-CDP-MIB::cdpCacheCapabilities", "1.3.6.1.4.1.9.9.23.1.2.1.1.9"),
+    (
+        "ENTITY-MIB::entPhysicalSerialNum",
+        "1.3.6.1.2.1.47.1.1.1.1.11",
+    ),
+    (
+        "ENTITY-MIB::entPhysicalModelName",
+        "1.3.6.1.2.1.47.1.1.1.1.13",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCacheAddressType",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.3",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCacheAddress",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.4",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCacheVersion",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.5",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCacheDeviceId",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.6",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCacheDevicePort",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.7",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCachePlatform",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.8",
+    ),
+    (
+        "CISCO-CDP-MIB::cdpCacheCapabilities",
+        "1.3.6.1.4.1.9.9.23.1.2.1.1.9",
+    ),
     // Module roots net-snmp falls back to when it knows the module but not
     // the column.
     ("SNMPv2-SMI::mib-2", "1.3.6.1.2.1"),
@@ -162,15 +204,24 @@ fn parse_name(name: &str) -> Result<(Vec<u64>, bool), bool> {
         return Err(false);
     }
     if name.starts_with('.') || name.starts_with(|c: char| c.is_ascii_digit()) {
-        return parse_numeric(name).filter(|o| o.len() >= 2).map(|o| (o, false)).ok_or(false);
+        return parse_numeric(name)
+            .filter(|o| o.len() >= 2)
+            .map(|o| (o, false))
+            .ok_or(false);
     }
     if name == "iso" || name.starts_with("iso.") {
         let mut oid = vec![1];
         oid.extend(parse_numeric(&name[3..]).ok_or(false)?);
         return Ok((oid, false));
     }
-    let Some((module, rest)) = name.split_once("::") else { return Err(false) };
-    if module.is_empty() || !module.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    let Some((module, rest)) = name.split_once("::") else {
+        return Err(false);
+    };
+    if module.is_empty()
+        || !module
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
         return Err(false);
     }
     let (column, index) = match rest.find('.') {
@@ -178,7 +229,9 @@ fn parse_name(name: &str) -> Result<(Vec<u64>, bool), bool> {
         None => (rest, ""),
     };
     let full = format!("{module}::{column}");
-    let Some((_, base)) = NAMES.iter().find(|(n, _)| *n == full) else { return Err(true) };
+    let Some((_, base)) = NAMES.iter().find(|(n, _)| *n == full) else {
+        return Err(true);
+    };
     let mut oid = parse_numeric(base).ok_or(false)?;
     if index.contains('\'') || index.contains('"') {
         // The numeric parts before the quoted one, if any (a VLAN), are kept.
@@ -204,11 +257,15 @@ fn row_start(line: &str) -> Option<(&str, &str)> {
         from += at + 3;
     }
     // `sysName.0 = ` with nothing after it.
-    line.strip_suffix(" =").filter(|n| parse_name(n) != Err(false)).map(|n| (n, ""))
+    line.strip_suffix(" =")
+        .filter(|n| parse_name(n) != Err(false))
+        .map(|n| (n, ""))
 }
 
 fn hex_bytes(text: &str) -> Vec<u8> {
-    text.split_whitespace().map_while(|t| u8::from_str_radix(t, 16).ok().filter(|_| t.len() == 2)).collect()
+    text.split_whitespace()
+        .map_while(|t| u8::from_str_radix(t, 16).ok().filter(|_| t.len() == 2))
+        .collect()
 }
 
 /// The number in `up(1)`, or the plain number.
@@ -240,7 +297,9 @@ fn unquote(text: &str) -> Vec<u8> {
 
 /// Whether a quoted value is still open at the end of what has been read.
 fn quote_open(text: &str) -> bool {
-    let Some(inner) = text.strip_prefix('"') else { return false };
+    let Some(inner) = text.strip_prefix('"') else {
+        return false;
+    };
     let mut escaped = false;
     for c in inner.chars() {
         match (escaped, c) {
@@ -271,10 +330,24 @@ fn value_of(text: &str) -> Value {
             .and_then(|r| r.split(')').next())
             .and_then(|n| n.parse().ok())
             .map_or(Value::Skip, Value::Int),
-        "STRING" => Value::Octets(if rest.starts_with('"') { unquote(rest) } else { rest.trim_end_matches(' ').as_bytes().to_vec() }),
+        "STRING" => Value::Octets(if rest.starts_with('"') {
+            unquote(rest)
+        } else {
+            rest.trim_end_matches(' ').as_bytes().to_vec()
+        }),
         "Hex-STRING" | "BITS" => Value::Octets(hex_bytes(rest)),
-        "IpAddress" => Value::Octets(rest.trim().split('.').filter_map(|p| p.parse::<u8>().ok()).collect()),
-        "Network Address" => Value::Octets(rest.trim().split(':').filter_map(|p| u8::from_str_radix(p, 16).ok()).collect()),
+        "IpAddress" => Value::Octets(
+            rest.trim()
+                .split('.')
+                .filter_map(|p| p.parse::<u8>().ok())
+                .collect(),
+        ),
+        "Network Address" => Value::Octets(
+            rest.trim()
+                .split(':')
+                .filter_map(|p| u8::from_str_radix(p, 16).ok())
+                .collect(),
+        ),
         "OID" => Value::Oid(match parse_name(rest.trim()) {
             Ok((oid, false)) => oid.iter().map(u64::to_string).collect::<Vec<_>>().join("."),
             _ => rest.trim().to_string(),
@@ -303,7 +376,11 @@ fn parse_rows(text: &str) -> (Vec<Row>, BTreeSet<String>, usize) {
                 *n += 1;
                 *n - 1
             });
-            rows.push(Row { oid, ordinal, value });
+            rows.push(Row {
+                oid,
+                ordinal,
+                value,
+            });
         }
     };
 
@@ -330,7 +407,8 @@ fn parse_rows(text: &str) -> (Vec<Row>, BTreeSet<String>, usize) {
         if let Some((_, _, text)) = open.as_mut() {
             let still_quoted = quote_open(text.split_once(": ").map_or("", |(_, r)| r));
             let hex = text.starts_with("Hex-STRING:");
-            if still_quoted || text.starts_with("STRING:") && !text.starts_with("STRING: \"") || hex {
+            if still_quoted || text.starts_with("STRING:") && !text.starts_with("STRING: \"") || hex
+            {
                 text.push(if hex { ' ' } else { '\n' });
                 text.push_str(line);
             }
@@ -341,7 +419,8 @@ fn parse_rows(text: &str) -> (Vec<Row>, BTreeSet<String>, usize) {
 }
 
 fn under<'a>(rows: &'a [Row], column: &'a [u64]) -> impl Iterator<Item = &'a Row> + 'a {
-    rows.iter().filter(move |r| r.oid.len() >= column.len() && r.oid[..column.len()] == *column)
+    rows.iter()
+        .filter(move |r| r.oid.len() >= column.len() && r.oid[..column.len()] == *column)
 }
 
 fn walked(v: &Value) -> Walked {
@@ -357,7 +436,16 @@ fn column(rows: &[Row], base: &str) -> Column {
     let base = parse_numeric(base).unwrap_or_default();
     under(rows, &base)
         .filter(|r| r.ordinal.is_none())
-        .map(|r| (r.oid[base.len()..].iter().map(u64::to_string).collect::<Vec<_>>().join("."), walked(&r.value)))
+        .map(|r| {
+            (
+                r.oid[base.len()..]
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join("."),
+                walked(&r.value),
+            )
+        })
         .collect()
 }
 
@@ -365,7 +453,15 @@ fn column(rows: &[Row], base: &str) -> Column {
 fn mac_bytes(v: &Value) -> Option<[u8; 6]> {
     let Value::Octets(b) = v else { return None };
     let from_text = std::str::from_utf8(b).ok().and_then(|text| {
-        let parts: Vec<u8> = text.trim().split(':').map(|p| (!p.is_empty() && p.len() <= 2).then(|| u8::from_str_radix(p, 16).ok()).flatten()).collect::<Option<_>>()?;
+        let parts: Vec<u8> = text
+            .trim()
+            .split(':')
+            .map(|p| {
+                (!p.is_empty() && p.len() <= 2)
+                    .then(|| u8::from_str_radix(p, 16).ok())
+                    .flatten()
+            })
+            .collect::<Option<_>>()?;
         <[u8; 6]>::try_from(parts).ok()
     });
     from_text.or_else(|| <[u8; 6]>::try_from(b.as_slice()).ok())
@@ -379,7 +475,9 @@ fn mac_string(m: &[u8; 6]) -> String {
 /// raw bytes, the way the interpreters expect them from the wire.
 fn as_mac_octets(mut col: Column, rows: &[Row], base: &str) -> Column {
     let base_oid = parse_numeric(base).unwrap_or_default();
-    let values: Vec<&Row> = under(rows, &base_oid).filter(|r| r.ordinal.is_none()).collect();
+    let values: Vec<&Row> = under(rows, &base_oid)
+        .filter(|r| r.ordinal.is_none())
+        .collect();
     for ((_, v), r) in col.iter_mut().zip(values) {
         if let Some(m) = mac_bytes(&r.value) {
             *v = Walked::Octets(m.to_vec());
@@ -394,12 +492,21 @@ fn fdb_columns(rows: &[Row]) -> (Column, Column) {
     let address = parse_numeric("1.3.6.1.2.1.17.4.3.1.1").unwrap_or_default();
     let port = parse_numeric("1.3.6.1.2.1.17.4.3.1.2").unwrap_or_default();
     let status = parse_numeric("1.3.6.1.2.1.17.4.3.1.3").unwrap_or_default();
-    let macs: Vec<Option<[u8; 6]>> = under(rows, &address).filter(|r| r.ordinal.is_some()).map(|r| mac_bytes(&r.value)).collect();
+    let macs: Vec<Option<[u8; 6]>> = under(rows, &address)
+        .filter(|r| r.ordinal.is_some())
+        .map(|r| mac_bytes(&r.value))
+        .collect();
     let rebuild = |col: &[u64]| -> Column {
-        let mut out = column(rows, &col.iter().map(u64::to_string).collect::<Vec<_>>().join("."));
+        let mut out = column(
+            rows,
+            &col.iter().map(u64::to_string).collect::<Vec<_>>().join("."),
+        );
         for r in under(rows, col).filter(|r| r.oid.len() == col.len()) {
             if let Some(Some(mac)) = r.ordinal.and_then(|i| macs.get(i)) {
-                out.push((mac.iter().map(u8::to_string).collect::<Vec<_>>().join("."), walked(&r.value)));
+                out.push((
+                    mac.iter().map(u8::to_string).collect::<Vec<_>>().join("."),
+                    walked(&r.value),
+                ));
             }
         }
         out
@@ -420,23 +527,43 @@ fn text_of(v: &Walked) -> Option<String> {
 /// CDP capability bits as the CLI's words, which `classify` reads.
 fn cdp_capabilities(bits: &[u8]) -> Vec<String> {
     let n = bits.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b));
-    [(0x01, "Router"), (0x02, "Trans-Bridge"), (0x04, "Source-Route-Bridge"), (0x08, "Switch"), (0x10, "Host"), (0x20, "IGMP"), (0x40, "Repeater"), (0x80, "Phone")]
-        .iter()
-        .filter(|(m, _)| n & m != 0)
-        .map(|(_, w)| w.to_string())
-        .collect()
+    [
+        (0x01, "Router"),
+        (0x02, "Trans-Bridge"),
+        (0x04, "Source-Route-Bridge"),
+        (0x08, "Switch"),
+        (0x10, "Host"),
+        (0x20, "IGMP"),
+        (0x40, "Repeater"),
+        (0x80, "Phone"),
+    ]
+    .iter()
+    .filter(|(m, _)| n & m != 0)
+    .map(|(_, w)| w.to_string())
+    .collect()
 }
 
 /// CDP neighbours from `cdpCacheTable`, indexed `ifIndex.deviceIndex`.
 fn cdp_neighbors(rows: &[Row], if_names: &HashMap<String, String>) -> Vec<Neighbor> {
     let col = |n: u32| column(rows, &format!("1.3.6.1.4.1.9.9.23.1.2.1.1.{n}"));
     let by_index = |c: Column| c.into_iter().collect::<HashMap<String, Walked>>();
-    let (types, addrs, versions, ports, platforms, caps) = (by_index(col(3)), by_index(col(4)), by_index(col(5)), by_index(col(7)), by_index(col(8)), by_index(col(9)));
+    let (types, addrs, versions, ports, platforms, caps) = (
+        by_index(col(3)),
+        by_index(col(4)),
+        by_index(col(5)),
+        by_index(col(7)),
+        by_index(col(8)),
+        by_index(col(9)),
+    );
     let mut out = Vec::new();
     for (index, id) in col(6) {
-        let Some(device_id) = text_of(&id) else { continue };
+        let Some(device_id) = text_of(&id) else {
+            continue;
+        };
         let address = match (types.get(&index), addrs.get(&index)) {
-            (Some(Walked::Int(1)) | None, Some(Walked::Octets(b))) if b.len() == 4 => Some(std::net::Ipv4Addr::new(b[0], b[1], b[2], b[3]).to_string()),
+            (Some(Walked::Int(1)) | None, Some(Walked::Octets(b))) if b.len() == 4 => {
+                Some(std::net::Ipv4Addr::new(b[0], b[1], b[2], b[3]).to_string())
+            }
             _ => None,
         };
         let platform = platforms.get(&index).and_then(text_of);
@@ -444,13 +571,28 @@ fn cdp_neighbors(rows: &[Row], if_names: &HashMap<String, String>) -> Vec<Neighb
             Some(Walked::Octets(b)) => cdp_capabilities(b),
             _ => Vec::new(),
         };
-        let version = versions.get(&index).and_then(text_of).map(|v| v.lines().next().unwrap_or("").to_string());
-        let class = crate::classify::classify(platform.as_deref(), &capabilities, version.as_deref());
+        let version = versions
+            .get(&index)
+            .and_then(text_of)
+            .map(|v| v.lines().next().unwrap_or("").to_string());
+        let class =
+            crate::classify::classify(platform.as_deref(), &capabilities, version.as_deref());
         out.push(Neighbor {
             short_name: crate::cdp::short_name(&device_id),
             device_id,
-            addresses: address.into_iter().map(|ip| DeviceAddress { ip, interface: None, is_management: true }).collect(),
-            local_interface: index.split('.').next().and_then(|i| if_names.get(i)).cloned(),
+            addresses: address
+                .into_iter()
+                .map(|ip| DeviceAddress {
+                    ip,
+                    interface: None,
+                    is_management: true,
+                })
+                .collect(),
+            local_interface: index
+                .split('.')
+                .next()
+                .and_then(|i| if_names.get(i))
+                .cloned(),
             remote_interface: ports.get(&index).and_then(text_of),
             platform,
             capabilities,
@@ -470,7 +612,13 @@ fn cdp_neighbors(rows: &[Row], if_names: &HashMap<String, String>) -> Vec<Neighb
 pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
     let mut problems = Vec::new();
     if text.len() > MAX_BYTES {
-        return WalkReading { device: None, rows: 0, unknown_names: vec![], unknown_rows: 0, problems: vec!["This file is larger than a walk of one device.".into()] };
+        return WalkReading {
+            device: None,
+            rows: 0,
+            unknown_names: vec![],
+            unknown_rows: 0,
+            problems: vec!["This file is larger than a walk of one device.".into()],
+        };
     }
     let (rows, unknown, unknown_rows) = parse_rows(text);
     let single = |oid: &str| {
@@ -478,7 +626,9 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
         rows.iter().find(|r| r.oid == want).map(|r| &r.value)
     };
     let text_at = |oid: &str| match single(oid) {
-        Some(Value::Octets(b)) => Some(String::from_utf8_lossy(b).trim().to_string()).filter(|s| !s.is_empty()),
+        Some(Value::Octets(b)) => {
+            Some(String::from_utf8_lossy(b).trim().to_string()).filter(|s| !s.is_empty())
+        }
         _ => None,
     };
 
@@ -500,16 +650,26 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
         (identity.routes, identity.bridges) = decode_services(*n);
     }
     // ENTITY-MIB: the chassis rows' serials and models, in order.
-    let chassis: Vec<String> = column(&rows, "1.3.6.1.2.1.47.1.1.1.1.5").into_iter().filter(|(_, v)| *v == Walked::Int(3)).map(|(i, _)| i).collect();
+    let chassis: Vec<String> = column(&rows, "1.3.6.1.2.1.47.1.1.1.1.5")
+        .into_iter()
+        .filter(|(_, v)| *v == Walked::Int(3))
+        .map(|(i, _)| i)
+        .collect();
     let pick = |base: &str| -> Vec<String> {
         let col: HashMap<String, Walked> = column(&rows, base).into_iter().collect();
-        chassis.iter().filter_map(|i| col.get(i).and_then(text_of)).collect()
+        chassis
+            .iter()
+            .filter_map(|i| col.get(i).and_then(text_of))
+            .collect()
     };
     identity.serials = pick("1.3.6.1.2.1.47.1.1.1.1.11");
     identity.models = pick("1.3.6.1.2.1.47.1.1.1.1.13");
 
     // Interface names by index: ifName, else ifDescr.
-    let mut if_names: HashMap<String, String> = column(&rows, "1.3.6.1.2.1.2.2.1.2").iter().filter_map(|(i, v)| Some((i.clone(), text_of(v)?))).collect();
+    let mut if_names: HashMap<String, String> = column(&rows, "1.3.6.1.2.1.2.2.1.2")
+        .iter()
+        .filter_map(|(i, v)| Some((i.clone(), text_of(v)?)))
+        .collect();
     let if_name = column(&rows, "1.3.6.1.2.1.31.1.1.1.1");
     for (i, v) in &if_name {
         if let Some(n) = text_of(v) {
@@ -518,14 +678,24 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
     }
 
     // Its own addresses, with the interface each sits on.
-    let if_of: HashMap<String, i64> = column(&rows, "1.3.6.1.2.1.4.20.1.2").into_iter().filter_map(|(i, v)| match v {
-        Walked::Int(n) => Some((i, n)),
-        _ => None,
-    }).collect();
+    let if_of: HashMap<String, i64> = column(&rows, "1.3.6.1.2.1.4.20.1.2")
+        .into_iter()
+        .filter_map(|(i, v)| match v {
+            Walked::Int(n) => Some((i, n)),
+            _ => None,
+        })
+        .collect();
     let mut addresses: Vec<DeviceAddress> = column(&rows, "1.3.6.1.2.1.4.20.1.1")
         .into_iter()
         .filter(|(i, _)| !i.starts_with("127."))
-        .map(|(i, _)| DeviceAddress { interface: if_of.get(&i).and_then(|n| if_names.get(&n.to_string())).cloned(), ip: i, is_management: false })
+        .map(|(i, _)| DeviceAddress {
+            interface: if_of
+                .get(&i)
+                .and_then(|n| if_names.get(&n.to_string()))
+                .cloned(),
+            ip: i,
+            is_management: false,
+        })
         .collect();
     let address = match address.map(str::trim).filter(|a| !a.is_empty()) {
         Some(a) => a.to_string(),
@@ -571,35 +741,55 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
     let mut neighbors = crate::snmp_topology::lldp_neighbors(&lldp);
     for n in cdp_neighbors(&rows, &if_names) {
         // One neighbour heard over both protocols on the same port is one link.
-        let same = |m: &Neighbor| m.local_interface == n.local_interface && m.short_name.eq_ignore_ascii_case(&n.short_name);
+        let same = |m: &Neighbor| {
+            m.local_interface == n.local_interface
+                && m.short_name.eq_ignore_ascii_case(&n.short_name)
+        };
         if !neighbors.iter().any(same) {
             neighbors.push(n);
         }
     }
-    let topology = SnmpTopology { neighbors, mac_entries: crate::snmp_topology::fdb_entries(&bridge) };
+    let topology = SnmpTopology {
+        neighbors,
+        mac_entries: crate::snmp_topology::fdb_entries(&bridge),
+    };
 
-    let arp: HashMap<String, String> = as_mac_octets(column(&rows, "1.3.6.1.2.1.4.22.1.2"), &rows, "1.3.6.1.2.1.4.22.1.2")
-        .into_iter()
-        .filter_map(|(index, v)| {
-            let Walked::Octets(b) = v else { return None };
-            let mac: [u8; 6] = b.try_into().ok()?;
-            let parts: Vec<&str> = index.split('.').collect();
-            (parts.len() == 5 && mac != [0; 6]).then(|| (mac_string(&mac), parts[1..].join(".")))
-        })
-        .collect();
+    let arp: HashMap<String, String> = as_mac_octets(
+        column(&rows, "1.3.6.1.2.1.4.22.1.2"),
+        &rows,
+        "1.3.6.1.2.1.4.22.1.2",
+    )
+    .into_iter()
+    .filter_map(|(index, v)| {
+        let Walked::Octets(b) = v else { return None };
+        let mac: [u8; 6] = b.try_into().ok()?;
+        let parts: Vec<&str> = index.split('.').collect();
+        (parts.len() == 5 && mac != [0; 6]).then(|| (mac_string(&mac), parts[1..].join(".")))
+    })
+    .collect();
 
     identity.address = address.clone();
     let device = if address.is_empty() {
         None
     } else if identity.name.is_none() && identity.description.is_none() {
-        problems.push("The walk has no system group (sysName, sysDescr): walk from 1.3.6.1.2.1.1 as well.".into());
+        problems.push(
+            "The walk has no system group (sysName, sysDescr): walk from 1.3.6.1.2.1.1 as well."
+                .into(),
+        );
         None
     } else {
         let mut d = crate::crawl::device_from_snmp(&address, 0, identity, topology, &arp, None);
         if let Some(d) = d.as_mut() {
             if !addresses.is_empty() {
                 if !addresses.iter().any(|a| a.ip == address) {
-                    addresses.insert(0, DeviceAddress { ip: address.clone(), interface: None, is_management: true });
+                    addresses.insert(
+                        0,
+                        DeviceAddress {
+                            ip: address.clone(),
+                            interface: None,
+                            is_management: true,
+                        },
+                    );
                 }
                 d.addresses = addresses;
             }
@@ -612,7 +802,13 @@ pub fn read_walk(text: &str, address: Option<&str>) -> WalkReading {
     if rows.is_empty() {
         problems.push("Nothing in this file reads as snmpwalk output.".into());
     }
-    WalkReading { device, rows: rows.len(), unknown_names: unknown.into_iter().collect(), unknown_rows, problems }
+    WalkReading {
+        device,
+        rows: rows.len(),
+        unknown_names: unknown.into_iter().collect(),
+        unknown_rows,
+        problems,
+    }
 }
 
 #[cfg(test)]
@@ -702,22 +898,40 @@ IP-MIB::ipNetToMediaPhysAddress.1.192.0.2.51 = STRING: 0:0:5e:0:53:b1
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         let d = r.device.expect("a device");
         assert_eq!(d.hostname, "ACCESS-SW7");
-        assert_eq!(d.address, "192.0.2.7", "its own interface address, when none is given");
+        assert_eq!(
+            d.address, "192.0.2.7",
+            "its own interface address, when none is given"
+        );
         assert_eq!(d.addresses[0].interface.as_deref(), Some("Vl1"));
         assert_eq!(d.platform.as_deref(), Some("WS-C2960CX-8PC-L"));
-        assert_eq!(d.serial.as_deref(), Some("FOC0000X0AA"), "the chassis only, not the power supply");
+        assert_eq!(
+            d.serial.as_deref(),
+            Some("FOC0000X0AA"),
+            "the chassis only, not the power supply"
+        );
         assert_eq!(d.class, DeviceClass::Switch);
         let v = d.version.unwrap();
-        assert!(v.starts_with("Cisco IOS Software") && v.contains("Compiled Sat"), "four lines kept: {v}");
+        assert!(
+            v.starts_with("Cisco IOS Software") && v.contains("Compiled Sat"),
+            "four lines kept: {v}"
+        );
         assert!(!v.contains("MIB search path"));
 
-        let lldp: Vec<_> = d.neighbors.iter().filter(|n| n.discovered_by == Protocol::Lldp).collect();
+        let lldp: Vec<_> = d
+            .neighbors
+            .iter()
+            .filter(|n| n.discovered_by == Protocol::Lldp)
+            .collect();
         assert_eq!(lldp.len(), 2);
         let edge = lldp.iter().find(|n| n.short_name == "EDGE-SW2").unwrap();
         assert_eq!(edge.local_interface.as_deref(), Some("Gi0/1"));
         assert_eq!(edge.address(), Some("192.0.2.112"));
         assert_eq!(edge.class, DeviceClass::Switch);
-        let cdp = d.neighbors.iter().find(|n| n.discovered_by == Protocol::Cdp).unwrap();
+        let cdp = d
+            .neighbors
+            .iter()
+            .find(|n| n.discovered_by == Protocol::Cdp)
+            .unwrap();
         assert_eq!(cdp.short_name, "LOBBY-AP1");
         assert_eq!(cdp.address(), Some("192.0.2.114"));
         assert_eq!(cdp.local_interface.as_deref(), Some("Gi0/8"));
@@ -728,8 +942,15 @@ IP-MIB::ipNetToMediaPhysAddress.1.192.0.2.51 = STRING: 0:0:5e:0:53:b1
         // leads to a CDP neighbour, so only Gi0/2's host is attached.
         assert_eq!(d.attached.len(), 1, "{:?}", d.attached);
         assert_eq!(d.attached[0].port, "Gi0/2");
-        assert_eq!(d.attached[0].address.as_deref(), Some("192.0.2.51"), "from the ARP table's text MAC");
-        assert_eq!(r.unknown_rows, 1, "the Q-BRIDGE no-such-object row names a column this does not read");
+        assert_eq!(
+            d.attached[0].address.as_deref(),
+            Some("192.0.2.51"),
+            "from the ARP table's text MAC"
+        );
+        assert_eq!(
+            r.unknown_rows, 1,
+            "the Q-BRIDGE no-such-object row names a column this does not read"
+        );
     }
 
     // The same device walked with -On, and with no MIBs at all.
@@ -765,15 +986,25 @@ iso.0.8802.1.1.2.1.3.7.1.3.1 = STRING: \"Gi0/1\"
     #[test]
     fn numeric_and_mibless_walks_read_the_same() {
         let n = read_walk(NUMERIC, None).device.unwrap();
-        assert_eq!((n.hostname.as_str(), n.address.as_str()), ("ACCESS-SW7", "192.0.2.7"));
+        assert_eq!(
+            (n.hostname.as_str(), n.address.as_str()),
+            ("ACCESS-SW7", "192.0.2.7")
+        );
         assert_eq!(n.neighbors.len(), 1);
         assert_eq!(n.neighbors[0].local_interface.as_deref(), Some("Gi0/1"));
-        assert_eq!(n.attached.len(), 0, "the one learned MAC is on the LLDP uplink");
+        assert_eq!(
+            n.attached.len(),
+            0,
+            "the one learned MAC is on the LLDP uplink"
+        );
 
         let m = read_walk(NO_MIBS, Some("192.0.2.7"));
         let d = m.device.unwrap();
         assert_eq!(d.hostname, "ACCESS-SW7");
-        assert!(d.version.unwrap().ends_with("prod_rel_team"), "a quoted value runs to its closing quote");
+        assert!(
+            d.version.unwrap().ends_with("prod_rel_team"),
+            "a quoted value runs to its closing quote"
+        );
         assert_eq!(d.neighbors.len(), 1);
         assert_eq!(d.neighbors[0].short_name, "EDGE-SW2");
     }
@@ -783,12 +1014,23 @@ iso.0.8802.1.1.2.1.3.7.1.3.1 = STRING: \"Gi0/1\"
         let r = read_walk("SNMPv2-MIB::sysName.0 = STRING: CORE-SW1\n", None);
         assert!(r.device.is_none());
         assert!(r.problems[0].contains("which address"), "{:?}", r.problems);
-        assert!(read_walk("SNMPv2-MIB::sysName.0 = STRING: CORE-SW1\n", Some("192.0.2.1")).device.is_some());
+        assert!(read_walk(
+            "SNMPv2-MIB::sysName.0 = STRING: CORE-SW1\n",
+            Some("192.0.2.1")
+        )
+        .device
+        .is_some());
 
         let r = read_walk("hello\nworld\n", Some("192.0.2.1"));
-        assert!(r.problems.iter().any(|p| p.contains("Nothing in this file")));
+        assert!(r
+            .problems
+            .iter()
+            .any(|p| p.contains("Nothing in this file")));
 
-        let r = read_walk("FOO-MIB::fooThing.1 = INTEGER: 3\nSNMPv2-MIB::sysName.0 = STRING: X\n", Some("192.0.2.1"));
+        let r = read_walk(
+            "FOO-MIB::fooThing.1 = INTEGER: 3\nSNMPv2-MIB::sysName.0 = STRING: X\n",
+            Some("192.0.2.1"),
+        );
         assert_eq!(r.unknown_names, vec!["FOO-MIB::fooThing"]);
     }
 
@@ -796,14 +1038,32 @@ iso.0.8802.1.1.2.1.3.7.1.3.1 = STRING: \"Gi0/1\"
     fn values_are_read_the_way_net_snmp_prints_them() {
         assert_eq!(value_of("INTEGER: up(1)"), Value::Int(1));
         assert_eq!(value_of("Gauge32: 1000"), Value::Int(1000));
-        assert_eq!(value_of("Timeticks: (733254300) 84 days, 20:49:03.00"), Value::Int(733_254_300));
-        assert_eq!(value_of("STRING: \"a \\\"b\\\"\""), Value::Octets(b"a \"b\"".to_vec()));
+        assert_eq!(
+            value_of("Timeticks: (733254300) 84 days, 20:49:03.00"),
+            Value::Int(733_254_300)
+        );
+        assert_eq!(
+            value_of("STRING: \"a \\\"b\\\"\""),
+            Value::Octets(b"a \"b\"".to_vec())
+        );
         assert_eq!(value_of("STRING: "), Value::Octets(vec![]));
         assert_eq!(value_of("\"\""), Value::Octets(vec![]));
-        assert_eq!(value_of("BITS: 20 00 bridge(2) "), Value::Octets(vec![0x20, 0]));
-        assert_eq!(value_of("No Such Object available on this agent at this OID"), Value::Skip);
-        assert_eq!(value_of("OID: SNMPv2-SMI::enterprises.9.1.2191"), Value::Oid("1.3.6.1.4.1.9.1.2191".into()));
-        assert_eq!(mac_bytes(&Value::Octets(b"0:0:5e:f:53:81".to_vec())), Some([0x00, 0x00, 0x5e, 0x0f, 0x53, 0x81]));
+        assert_eq!(
+            value_of("BITS: 20 00 bridge(2) "),
+            Value::Octets(vec![0x20, 0])
+        );
+        assert_eq!(
+            value_of("No Such Object available on this agent at this OID"),
+            Value::Skip
+        );
+        assert_eq!(
+            value_of("OID: SNMPv2-SMI::enterprises.9.1.2191"),
+            Value::Oid("1.3.6.1.4.1.9.1.2191".into())
+        );
+        assert_eq!(
+            mac_bytes(&Value::Octets(b"0:0:5e:f:53:81".to_vec())),
+            Some([0x00, 0x00, 0x5e, 0x0f, 0x53, 0x81])
+        );
         assert_eq!(parse_name("not a row"), Err(false));
     }
 }
