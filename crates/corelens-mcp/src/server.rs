@@ -386,7 +386,10 @@ mod tests {
         fn call<'a>(&'a self, tool: &'a str, arguments: Value, client: Option<&'a str>) -> BoxFuture<'a, Outcome> {
             Box::pin(async move {
                 if tool == "get_findings" {
-                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    // Slow, yet inside the two seconds a closing input
+                    // leaves running calls: a reply to it is sent unless the
+                    // call was stopped.
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
                 if tool == "get_change_status" {
                     // A call that waits on a person, briefly.
@@ -557,6 +560,10 @@ mod tests {
         .await;
         assert!(replies.iter().all(|r| r["id"] != 1), "a cancelled request is never answered: {raw}");
         assert_eq!(by_id(&replies, 2)["result"]["isError"], false);
+        // The same call not cancelled is answered: no reply above is the
+        // cancellation's doing.
+        let (replies, _) = talk(&[modern(1, "tools/call", json!({ "name": "get_findings", "arguments": {} }))]).await;
+        assert_eq!(by_id(&replies, 1)["result"]["isError"], false);
     }
 
     #[tokio::test]
