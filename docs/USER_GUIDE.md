@@ -2183,7 +2183,7 @@ Settings are kept in two places, by whose they are.
   whether this computer opens it by itself) and **AI** (the chat on or off,
   providers and models, letting an AI assistant use Corelens through MCP,
   each workspace's local-only and assistant switches, how long records are
-  kept, and the log). A documents folder is chosen inside a project, for
+  kept, and the log) and **Session engines** (see below). A documents folder is chosen inside a project, for
   that project or its workspace. The providers are shown one at a time: choose one under
   **Provider**, and each name there says whether its key is kept. Under
   **Use with an AI assistant (MCP)**, once the switch is on, choose your
@@ -2202,6 +2202,35 @@ Settings are kept in two places, by whose they are.
   **SSH host keys**, and **AI in this project** (its documents folder, what
   assistants asked in it, its configuration changes, and clearing its chat).
   Another project never sees them.
+
+### Session engines: the Rust session engine, off unless you turn it on
+
+**Settings → Session engines** (the application's Settings, on the start
+screen) decides what carries a collection's sessions to each device. The
+Python collector carries every session unless you choose otherwise.
+
+- At the top is **Let me use the Rust session engine**, off by default.
+  Off, every kind of device uses the Python collector, the engine per kind
+  of device cannot be changed, and the Collect form does not offer a
+  comparison. It is a setting of this computer, turned on only by your
+  click: no assistant, import or project can turn it on.
+- On, choose the engine for each kind of device in the list below it, and
+  the Collect form offers **Compare the two session engines on this run**.
+  Ticked for one run, every device gets two logins, one after the other:
+  the collection's own, then a second through the other engine sending the
+  same commands. A change of the switch applies to the next collection; no
+  restart is needed.
+- Turned off again, every kind of device goes back to the Python collector
+  at the next collection. Your choices per kind of device are kept for when
+  you turn it on again.
+- **Compare period** lists, per kind of device, the runs that compared the
+  two engines. It stays readable, with **Export** and **Clear**, whether the
+  switch is on or off.
+
+For scripted starts, starting Corelens with the environment variable
+`CORELENS_SESSION_ENGINE=choose` turns the switch on as well, and
+`CORELENS_SESSION_ENGINE=rust` also puts every kind of device on the Rust
+engine. The switch then shows on and says the start-up variable set it.
 
 When a newer release is found while a project is open, the top bar's
 **Update to …** saves and closes the project and opens the start screen's

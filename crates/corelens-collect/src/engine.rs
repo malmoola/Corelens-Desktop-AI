@@ -2,8 +2,10 @@
 //! session engine (`rust_session`).
 //!
 //! **The sidecar is the engine unless something chooses otherwise, per OS.**
-//! The environment variable `CORELENS_SESSION_ENGINE` is the switch, off
-//! unless set: `choose` lets a person choose an OS's engine in Settings and
+//! The switch is off unless a person turns on "Let me use the Rust session
+//! engine" in Settings → Session engines, or Corelens is started with the
+//! environment variable `CORELENS_SESSION_ENGINE` ([`Switch::effective`]):
+//! on, or `choose`, lets a person choose an OS's engine in Settings and
 //! compare the two engines on a run; `rust` does that too and puts every
 //! OS on the Rust engine (for testing it against the sidecar). With the
 //! switch off neither a choice made in Settings nor a comparison takes
@@ -71,6 +73,16 @@ impl Switch {
     /// The switch the environment gives.
     pub fn from_env() -> Switch {
         Switch::of(std::env::var(ENGINE_VARIABLE).ok().as_deref())
+    }
+
+    /// The switch in force: the variable's (if set) where it says `choose`
+    /// or `rust`, otherwise `Choose` where a person turned the Settings
+    /// switch on (`setting_on`), and `Off` with neither.
+    pub fn effective(setting_on: bool, variable: Option<&str>) -> Switch {
+        match Switch::of(variable) {
+            Switch::Off if setting_on => Switch::Choose,
+            switch => switch,
+        }
     }
 
     /// Whether the Rust session engine can be chosen or compared at all.
@@ -614,6 +626,30 @@ mod tests {
         };
         assert!(!EngineLocation::choosing(sidecar.clone(), false).is_rust());
         assert!(EngineLocation::choosing(sidecar, true).is_rust());
+    }
+
+    /// The switch in force is the Settings switch or the start-up variable:
+    /// `rust` puts every OS on the Rust engine whatever Settings says,
+    /// `choose` turns choosing on, and with neither the Settings switch
+    /// alone decides.
+    #[test]
+    fn the_switch_in_force_is_the_setting_or_the_variable() {
+        for variable in [None, Some(""), Some("sidecar"), Some("on")] {
+            assert_eq!(
+                Switch::effective(false, variable),
+                Switch::Off,
+                "{variable:?}"
+            );
+            assert_eq!(
+                Switch::effective(true, variable),
+                Switch::Choose,
+                "{variable:?}"
+            );
+        }
+        for setting in [false, true] {
+            assert_eq!(Switch::effective(setting, Some("choose")), Switch::Choose);
+            assert_eq!(Switch::effective(setting, Some("rust")), Switch::Rust);
+        }
     }
 
     /// Off unless the variable says `choose` or `rust`; off, a choice made
