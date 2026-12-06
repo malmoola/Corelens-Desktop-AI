@@ -2,7 +2,7 @@
 // device, its hops named by the crawled device that answered, and a page
 // drawn from it the way Path-Trace draws a calculated path. Stubbed backend.
 // Invented names and documentation addresses.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -133,7 +133,9 @@ check("naming the hop that answered from CORE", /CORE/.test((await rows().nth(0)
 await panel.locator(".cv-field", { has: page.locator('span:text-is("To")') }).locator("input").fill("198.51.100.99");
 await panel.locator("button", { hasText: "Run tracert" }).click();
 await settle(page);
-check("while a device traces, the button counts the seconds", /Tracing… [1-9] s/.test(await panel.textContent()), (await panel.locator("button.cv-btn-start").textContent()));
+// The count goes up on the clock, once a second: wait for it to have.
+const counting = await until(() => panel.locator("button.cv-btn-start").textContent(), (t) => /Tracing… [1-9] s/.test(t));
+check("while a device traces, the button counts the seconds", /Tracing… [1-9] s/.test(await panel.textContent()), counting);
 check("and says a device's trace can take minutes", (await panel.locator('[data-region="tracert-live"]').count()) === 1);
 await page.evaluate(() => window.__cvEmit("corelens://tracert", { device: "192.0.2.1", target: "198.51.100.99", elapsedMs: 4000, hops: [
   { ttl: 1, address: "192.0.2.2", rttsMs: [2] },
