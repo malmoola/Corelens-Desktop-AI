@@ -253,7 +253,7 @@ await settle(page);
 const newId = await st(() => window.__cvStore.getState().meta?.id);
 check("the right one opens the project and its credentials come into it",
   Boolean(newId) && newId !== "here" && JSON.stringify(await st(() => window.__imported)) === JSON.stringify([newId, newId]),
-  JSON.stringify({ newId, imported: await st(() => window.__imported), note: await box.innerText().catch(() => "") }));
+  JSON.stringify({ newId, imported: await st(() => window.__imported), note: await box.evaluateAll((els) => els.map((e) => e.innerText).join(" | ")) }));
 check("and the status line says how many", /Imported 2 credentials/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")));
 const opened = await doc();
 check("the project's own login and its device's point at the ids they have here, so none is forgotten",
