@@ -121,14 +121,16 @@ mod turned_away {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     struct Seen {
         count: BTreeMap<PathBuf, u64>,
+        /// When the first and the latest writer were turned away.
+        when: BTreeMap<PathBuf, (Instant, Instant)>,
         held: BTreeSet<PathBuf>,
     }
 
-    static SEEN: Mutex<Seen> = Mutex::new(Seen { count: BTreeMap::new(), held: BTreeSet::new() });
+    static SEEN: Mutex<Seen> = Mutex::new(Seen { count: BTreeMap::new(), when: BTreeMap::new(), held: BTreeSet::new() });
     static CHANGED: Condvar = Condvar::new();
     const HANG: Duration = Duration::from_secs(120);
 
@@ -141,7 +143,12 @@ mod turned_away {
     /// A writer was turned away from `path`: counted, and kept here while
     /// a test holds the file.
     pub(super) fn at(path: &Path) {
-        *SEEN.lock().unwrap().count.entry(path.to_path_buf()).or_default() += 1;
+        {
+            let mut seen = SEEN.lock().unwrap();
+            *seen.count.entry(path.to_path_buf()).or_default() += 1;
+            let now = Instant::now();
+            seen.when.entry(path.to_path_buf()).and_modify(|w| w.1 = now).or_insert((now, now));
+        }
         CHANGED.notify_all();
         wait_while("the test to let the writer go", |s| s.held.contains(path));
     }
@@ -163,6 +170,11 @@ mod turned_away {
 
     pub(super) fn count(path: &Path) -> u64 {
         SEEN.lock().unwrap().count.get(path).copied().unwrap_or(0)
+    }
+
+    /// From the first writer turned away from `path` to the latest.
+    pub(super) fn span(path: &Path) -> Duration {
+        SEEN.lock().unwrap().when.get(path).map(|(first, last)| *last - *first).unwrap_or_default()
     }
 }
 
@@ -410,6 +422,29 @@ mod tests {
         held.join().unwrap();
         assert!(turned_away::count(&path) > 0, "the writer met the rename");
         assert_eq!(all(dir.path())[0].refusals.len(), 1);
+    }
+
+    /// A writer turned away by a rename tries again for longer than the
+    /// app's rename takes (tens of milliseconds), and gives up only after
+    /// that. The span is measured between its own tries, which a pause
+    /// never ends early, so a busy machine only lengthens it.
+    #[cfg(windows)]
+    #[test]
+    fn a_writer_turned_away_keeps_trying_for_longer_than_a_rename_takes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1-1.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        // A rename that does not end while the writer tries.
+        let renaming = OpenOptions::new().access_mode(DELETE).share_mode(0x7).open(&path).unwrap();
+        let err = append_to(&path, "list_devices", None, LOCAL_ONLY).unwrap_err();
+        drop(renaming);
+        assert!(err.to_string().contains("kept being taken"), "{err}");
+        assert_eq!(turned_away::count(&path), 8, "every try met the rename");
+        let span = turned_away::span(&path);
+        assert!(span >= std::time::Duration::from_millis(100), "the writer tried again for only {span:?}");
+        assert!(all(dir.path()).iter().all(|f| f.refusals.is_empty()), "nothing was written");
     }
 
     #[test]
