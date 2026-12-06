@@ -548,26 +548,28 @@ await page.evaluate(() => { const s = window.__cvStore.getState(); s.select(null
 await settle(page);
 all.push(...await audit("link inspector"));
 for (const tab of ["Monitored objects", "Event timeline", "Ping sweep", "Discover devices", "Backups", "Path check"]) {
-  await page.locator(".cv-panel .cv-tabs button", { hasText: tab }).first().click().catch(() => {});
+  const tabButton = page.locator(".cv-panel .cv-tabs button", { hasText: tab }).first();
+  if (await tabButton.count()) await tabButton.click();
   await settle(page);
   all.push(...await audit(tab));
 }
 // And the screens on the rail, and the Import dialog's two sources, which
 // are still chrome and still have to name every control they show.
 for (const screen of ["Racks", "Inventory", "Settings"]) {
-  await page.locator(".cv-nav-item", { hasText: new RegExp(`^${screen}$`) }).click().catch(() => {});
+  const navItem = page.locator(".cv-nav-item", { hasText: new RegExp(`^${screen}$`) });
+  if (await navItem.count()) await navItem.click();
   await settle(page);
   all.push(...await audit(screen));
 }
 await page.keyboard.press("Escape");
 await settle(page);
 for (const source of ["csv", "visio"]) {
-  await page.locator('[data-region="import"]').click().catch(() => {});
+  if (await page.locator('[data-region="import"]').count()) await page.locator('[data-region="import"]').click();
   await settle(page);
-  await page.locator(`[data-region="import-dialog"] [data-source="${source}"]`).click().catch(() => {});
+  if (await page.locator(`[data-region="import-dialog"] [data-source="${source}"]`).count()) await page.locator(`[data-region="import-dialog"] [data-source="${source}"]`).click();
   await settle(page);
   all.push(...await audit(source));
-  await page.locator('[data-region="import-dialog"] .cv-import-close').click().catch(() => {});
+  if (await page.locator('[data-region="import-dialog"] .cv-import-close').count()) await page.locator('[data-region="import-dialog"] .cv-import-close').click();
   await settle(page);
 }
 check("every visible control has an accessible name, in every panel", all.length === 0, JSON.stringify([...new Set(all)].slice(0, 5)));
