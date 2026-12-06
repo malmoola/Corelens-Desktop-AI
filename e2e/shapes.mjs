@@ -7,7 +7,9 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/shapes.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, scratchDir, settle } from "./harness.mjs";
+
+const SHOT = process.env.SHOT ?? `${scratchDir("shapes")}/corelens-shapes.png`;
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -242,7 +244,7 @@ check("and the inspector says why", /1 to 4094/.test(hint), JSON.stringify(hint)
 await ident.fill("20");
 await page.evaluate(() => window.__cvStore.getState().select(null, null));
 await settle(page);
-await page.screenshot({ path: process.env.SHOT ?? "/tmp/corelens-shapes.png" });
+await page.screenshot({ path: SHOT });
 
 // ------------------------------------------------------------- solid glyphs
 await page.evaluate(() => window.__cvStore.getState().select(null, null));
@@ -284,7 +286,7 @@ if (await solidItem.count()) {
       (await solidCount()) === glyphDevices.length - 1, `${await solidCount()}`);
   await page.evaluate(() => window.__cvStore.getState().select(null, null));
   await settle(page);
-  await page.screenshot({ path: (process.env.SHOT ?? "/tmp/corelens-shapes.png").replace(".png", "-solid.png") });
+  await page.screenshot({ path: SHOT.replace(".png", "-solid.png") });
 }
 
 // ------------------------------------------------------------- export warning
