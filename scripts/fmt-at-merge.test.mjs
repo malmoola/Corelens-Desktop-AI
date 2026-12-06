@@ -1,4 +1,3 @@
-/* eslint-env node */
 /**
  * scripts/fmt-at-merge.sh, run on a small repository of its own: a main, and
  * a branch shaped like the rustfmt one (the rustfmt.toml commit, the

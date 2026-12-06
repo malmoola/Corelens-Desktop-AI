@@ -7,7 +7,6 @@
 //
 //     CV_URL=http://localhost:4174/ ROW=G1 TRACE=1 node e2e/profile-drag.mjs
 //     CV_URL=http://localhost:4175/ ROW=G2 COUNT=1 node e2e/profile-drag.mjs   # an unminified build
-/* eslint-env node */
 import { profileMain } from "./bench-lib.mjs";
 
 await profileMain({ kind: "drag" });

@@ -1,4 +1,3 @@
-/* eslint-env node */
 /**
  * The canvas speed gate's own plumbing: it measures the builds it was asked
  * to measure, and its verdict counts only what was measured in full. The

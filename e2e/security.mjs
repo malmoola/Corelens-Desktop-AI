@@ -1,4 +1,3 @@
-/* eslint-env node */
 // Security hardening, driven through the real app with the Tauri bridge stubbed
 // (Phase 7): structured inputs carry only what the backend declares,
 // a refused start is shown as the backend words it, the vault opens

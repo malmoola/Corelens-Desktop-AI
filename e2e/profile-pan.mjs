@@ -8,7 +8,6 @@
 //
 //     CV_URL=http://localhost:4174/ ROW=G1 TRACE=1 node e2e/profile-pan.mjs
 //     CV_URL=http://localhost:4174/ ROW=G2 MODE=zoom TRACE=1 node e2e/profile-pan.mjs
-/* eslint-env node */
 import { profileMain } from "./bench-lib.mjs";
 
 await profileMain({ kind: process.env.MODE === "zoom" ? "zoom" : "pan" });

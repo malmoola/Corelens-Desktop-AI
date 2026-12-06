@@ -7,7 +7,6 @@
 //
 // Imported only; running it does nothing. The `bench-` prefix keeps it out of
 // scripts/run-harnesses.sh.
-/* eslint-env node */
 import { chromium, webkit } from "playwright";
 
 export const VIEWPORT = { width: 1500, height: 950 };
