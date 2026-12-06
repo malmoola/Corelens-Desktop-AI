@@ -81,11 +81,13 @@ fn sw2_lldp() -> String {
 /// A Dell's answers are a different shape, and the crawl has to notice
 /// from `show version` alone. Testing the parsers proves they read Dell output;
 /// only this proves the crawl ever hands them any.
-/// Every command every fake was asked, by hostname.
-static ASKED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+/// Every command every fake was asked, by the port its network listens on
+/// and its hostname. Each test's network has a port of its own, so what one
+/// test's fakes were asked is never read as another's.
+static ASKED: std::sync::Mutex<Vec<(u16, String, String)>> = std::sync::Mutex::new(Vec::new());
 
-fn asked_of(hostname: &str) -> Vec<String> {
-    ASKED.lock().unwrap().iter().filter(|(h, _)| h == hostname).map(|(_, c)| c.clone()).collect()
+fn asked_of(port: u16, hostname: &str) -> Vec<String> {
+    ASKED.lock().unwrap().iter().filter(|(p, h, _)| *p == port && h == hostname).map(|(_, _, c)| c.clone()).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +111,8 @@ enum Flavour {
 
 #[derive(Clone)]
 struct FakeSwitch {
+    /// The port its network listens on; set when it starts.
+    port: u16,
     flavour: Flavour,
     hostname: String,
     cdp: String,
@@ -187,7 +191,7 @@ impl server::Handler for FakeSwitch {
         let command = line.trim();
         // What each fake was asked, so a test can say what it was not.
         if let Ok(mut asked) = ASKED.lock() {
-            asked.push((self.hostname.clone(), command.to_string()));
+            asked.push((self.port, self.hostname.clone(), command.to_string()));
         }
 
         if self.flavour == Flavour::DellOs10 {
@@ -300,42 +304,73 @@ impl FakeSwitch {
     }
 }
 
-/// Starts a switch on `bind_ip:port`.
-async fn start(bind_ip: &str, port: u16, switch: FakeSwitch) {
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
-        .expect("host key");
-    let config = Arc::new(server::Config {
-        inactivity_timeout: Some(Duration::from_secs(30)),
-        auth_rejection_time: Duration::from_millis(1),
-        keys: vec![key],
-        ..Default::default()
-    });
-    let listener = tokio::net::TcpListener::bind((bind_ip, port)).await.unwrap();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let config = Arc::clone(&config);
-            let switch = switch.clone();
-            tokio::spawn(async move {
-                let _ = server::run_stream(config, stream, switch).await;
-            });
-        }
-    });
+/// The fakes of one test's network: each on its own loopback address, all
+/// on one port, as a crawl dials every device on the same port.
+///
+/// The port is found by binding it on every address at once, and taken
+/// again from the start if any address already has it: picked and let go,
+/// another program could be handed it before the fakes were listening.
+/// Addresses that must refuse are held on the port too, bound and never
+/// listening, so that nothing else can answer there while the test runs.
+struct Network {
+    port: u16,
+    listeners: std::sync::Mutex<std::collections::HashMap<String, tokio::net::TcpListener>>,
+    _refusing: Vec<tokio::net::TcpSocket>,
 }
 
-/// A port free on both loopback addresses.
-async fn free_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    port
+impl Network {
+    async fn on(live: &[&str], refusing: &[&str]) -> Network {
+        'pick: for _ in 0..1_000 {
+            let first = tokio::net::TcpListener::bind((live[0], 0)).await.unwrap();
+            let port = first.local_addr().unwrap().port();
+            let mut listeners = std::collections::HashMap::from([(live[0].to_string(), first)]);
+            for ip in &live[1..] {
+                let Ok(l) = tokio::net::TcpListener::bind((*ip, port)).await else { continue 'pick };
+                listeners.insert(ip.to_string(), l);
+            }
+            let mut held = Vec::new();
+            for ip in refusing {
+                let socket = tokio::net::TcpSocket::new_v4().unwrap();
+                if socket.bind(std::net::SocketAddr::new(ip.parse().unwrap(), port)).is_err() {
+                    continue 'pick;
+                }
+                held.push(socket);
+            }
+            return Network { port, listeners: std::sync::Mutex::new(listeners), _refusing: held };
+        }
+        panic!("no port was free on every one of {live:?} and {refusing:?}");
+    }
+
+    /// Starts a switch on `ip`, one of the addresses the network was made on.
+    async fn start(&self, ip: &str, mut switch: FakeSwitch) {
+        let listener = self.listeners.lock().unwrap().remove(ip).unwrap_or_else(|| panic!("{ip} is not one of this network's"));
+        switch.port = self.port;
+        let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            .expect("host key");
+        let config = Arc::new(server::Config {
+            inactivity_timeout: Some(Duration::from_secs(30)),
+            auth_rejection_time: Duration::from_millis(1),
+            keys: vec![key],
+            ..Default::default()
+        });
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let config = Arc::clone(&config);
+                let switch = switch.clone();
+                tokio::spawn(async move {
+                    let _ = server::run_stream(config, stream, switch).await;
+                });
+            }
+        });
+    }
 }
 
 async fn start_network() -> u16 {
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.1", "127.0.0.2", "127.0.0.4"], &[]).await;
+    net.start(
         "127.0.0.1",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Cisco,
             hostname: "SW1".into(),
             cdp: sw1_cdp(),
@@ -361,10 +396,10 @@ async fn start_network() -> u16 {
         },
     )
     .await;
-    start(
+    net.start(
         "127.0.0.2",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Cisco,
             hostname: "SW2".into(),
             cdp: sw2_cdp(),
@@ -378,10 +413,10 @@ async fn start_network() -> u16 {
     // The switch SW1 can see but that advertises no address of its own. It is
     // reachable — the point is that its address has to be worked out from the
     // chassis id and SW1's ARP table before anything can reach it.
-    start(
+    net.start(
         "127.0.0.4",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Cisco,
             hostname: "SILENT-SW".into(),
             cdp: String::new(),
@@ -392,7 +427,7 @@ async fn start_network() -> u16 {
         },
     )
     .await;
-    port
+    net.port
 }
 
 /// A switch that advertises a chassis id and no management address, which is
@@ -753,8 +788,10 @@ fn cdp_entry(name: &str, address: &str, local: &str, remote: &str) -> String {
 /// never saw the switch behind it either.
 #[tokio::test]
 async fn two_switches_of_one_name_are_both_crawled_and_what_is_behind_them() {
-    let port = free_port().await;
+    let net = Network::on(&["127.0.0.1", "127.0.0.11", "127.0.0.12", "127.0.0.13"], &[]).await;
+    let port = net.port;
     let cisco = |hostname: &str, loopback: &str, cdp: String| FakeSwitch {
+        port: 0,
         flavour: Flavour::Cisco,
         hostname: hostname.into(),
         cdp,
@@ -763,15 +800,14 @@ async fn two_switches_of_one_name_are_both_crawled_and_what_is_behind_them() {
         arp: String::new(),
         macs: String::new(),
     };
-    start("127.0.0.1", port, cisco("SW1", "10.255.0.1", cdp_entry(UNNAMED, "127.0.0.11", "GigabitEthernet1/0/11", "GigabitEthernet0/1") + &cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet1/0/12", "GigabitEthernet0/1"))).await;
-    start("127.0.0.11", port, cisco(UNNAMED, "10.255.0.11", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/11"))).await;
-    start(
+    net.start("127.0.0.1", cisco("SW1", "10.255.0.1", cdp_entry(UNNAMED, "127.0.0.11", "GigabitEthernet1/0/11", "GigabitEthernet0/1") + &cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet1/0/12", "GigabitEthernet0/1"))).await;
+    net.start("127.0.0.11", cisco(UNNAMED, "10.255.0.11", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/11"))).await;
+    net.start(
         "127.0.0.12",
-        port,
         cisco(UNNAMED, "10.255.0.12", cdp_entry("SW1", "127.0.0.1", "GigabitEthernet0/1", "GigabitEthernet1/0/12") + &cdp_entry("BEHIND", "127.0.0.13", "GigabitEthernet0/2", "GigabitEthernet0/1")),
     )
     .await;
-    start("127.0.0.13", port, cisco("BEHIND", "10.255.0.13", cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet0/1", "GigabitEthernet0/2"))).await;
+    net.start("127.0.0.13", cisco("BEHIND", "10.255.0.13", cdp_entry(UNNAMED, "127.0.0.12", "GigabitEthernet0/1", "GigabitEthernet0/2"))).await;
 
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
@@ -792,9 +828,8 @@ async fn two_switches_of_one_name_are_both_crawled_and_what_is_behind_them() {
     assert!(result.failures.is_empty(), "unexpected failures: {:?}", result.failures);
     // Each was logged in to once: a name seen again is dialled only at an
     // address its device is not already known by.
-    // (By the names only this test's fakes have: what was asked is one log
-    // for every test in this file.)
-    let logins = |host: &str| asked_of(host).iter().filter(|c| c.as_str() == "show version").count();
+    // (Of this test's network only: what was asked is kept by port.)
+    let logins = |host: &str| asked_of(port, host).iter().filter(|c| c.as_str() == "show version").count();
     assert_eq!(logins("BEHIND"), 1);
     assert_eq!(logins(UNNAMED), 2, "one for each of the two");
 }
@@ -1177,59 +1212,119 @@ async fn a_device_that_takes_too_long_is_given_up_on() {
 }
 
 /// Several devices are worked on at once, up to the limit.
+///
+/// Seen by the devices themselves: how many of them a run has connected to
+/// at the same moment. Four at once, with a limit of four, is all four held
+/// open together; one at a time waits out each device before the next.
 #[tokio::test]
 async fn devices_are_visited_side_by_side() {
-    let (port, _) = silent_listener("127.0.0.1").await;
-    // The same port on three more loopback addresses, all silent.
-    for ip in ["127.0.0.3", "127.0.0.4", "127.0.0.5"] {
-        let l = tokio::net::TcpListener::bind((ip, port)).await.unwrap();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let addresses = ["127.0.0.1", "127.0.0.3", "127.0.0.4", "127.0.0.5"];
+    let net = Network::on(&addresses, &[]).await;
+    let port = net.port;
+    let seeds: Vec<String> = addresses.iter().map(|s| s.to_string()).collect();
+
+    // Silent devices that count who is connected. Each connection is held
+    // until the client lets it go, or until `release_at` are connected at
+    // once, when every one of them is let go.
+    struct Held {
+        live: AtomicUsize,
+        peak: AtomicUsize,
+        release_at: AtomicUsize,
+        release: tokio::sync::watch::Sender<bool>,
+    }
+    let held = Arc::new(Held {
+        live: AtomicUsize::new(0),
+        peak: AtomicUsize::new(0),
+        release_at: AtomicUsize::new(usize::MAX),
+        release: tokio::sync::watch::channel(false).0,
+    });
+    let listeners: Vec<_> = addresses.iter().map(|ip| net.listeners.lock().unwrap().remove(*ip).unwrap()).collect();
+    for listener in listeners {
+        let held = Arc::clone(&held);
         tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((s, _)) = l.accept().await {
-                held.push(s);
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let held = Arc::clone(&held);
+                tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    let now = held.live.fetch_add(1, Ordering::SeqCst) + 1;
+                    held.peak.fetch_max(now, Ordering::SeqCst);
+                    if now >= held.release_at.load(Ordering::SeqCst) {
+                        held.release.send_replace(true);
+                    }
+                    let mut released = held.release.subscribe();
+                    let mut buf = [0u8; 256];
+                    loop {
+                        tokio::select! {
+                            r = stream.read(&mut buf) => if matches!(r, Ok(0) | Err(_)) { break },
+                            _ = released.wait_for(|r| *r) => break,
+                        }
+                    }
+                    drop(stream);
+                    held.live.fetch_sub(1, Ordering::SeqCst);
+                });
             }
         });
     }
-    let seeds: Vec<String> = ["127.0.0.1", "127.0.0.3", "127.0.0.4", "127.0.0.5"].iter().map(|s| s.to_string()).collect();
-    let run = |concurrency: usize| {
+    let run = |concurrency: usize, connect_timeout: Duration| {
         let seeds = seeds.clone();
         async move {
             let mut opts = quick(port);
-            opts.ssh.connect_timeout = Duration::from_millis(500);
+            opts.ssh.connect_timeout = connect_timeout;
             opts.retries = 0;
             opts.concurrency = concurrency;
             let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
             let (tx, _rx) = mpsc::channel(256);
-            let started = std::time::Instant::now();
-            let r = corelens_discover::crawl::crawl_from(&seeds, creds(), opts, store, tx, CancellationToken::new()).await;
-            (started.elapsed(), r.failures.len())
+            corelens_discover::crawl::crawl_from(&seeds, creds(), opts, store, tx, CancellationToken::new()).await.failures.len()
         }
     };
-    let (together, failed) = run(4).await;
+
+    // Four at once: every device is let go as soon as all four are
+    // connected, so this ends then. Run one at a time it would never get
+    // there, and would end only at each device's connect limit.
+    held.release_at.store(4, Ordering::SeqCst);
+    let failed = run(4, Duration::from_secs(30)).await;
     assert_eq!(failed, 4);
-    let (one_by_one, _) = run(1).await;
+    assert_eq!(held.peak.load(Ordering::SeqCst), 4, "four at once never had all four connected together");
+
+    // One at a time: each device is held until the client gives up on it,
+    // so the run takes at least the four connect limits end to end. Load
+    // can only make it longer.
+    held.release.send_replace(false);
+    held.release_at.store(usize::MAX, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let failed = run(1, Duration::from_millis(500)).await;
+    let one_by_one = started.elapsed();
+    assert_eq!(failed, 4);
     assert!(one_by_one >= Duration::from_millis(1_900), "{one_by_one:?}");
-    assert!(together < one_by_one / 2, "four at once {together:?}, one at a time {one_by_one:?}");
 }
 
 /// Stopping a run stops it now, not after the slowest device.
 #[tokio::test]
 async fn cancelling_stops_visits_in_progress() {
-    let (port, _) = silent_listener("127.0.0.1").await;
+    let (port, dialled) = silent_listener("127.0.0.1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(256);
     let mut opts = options(port);
     opts.ssh.connect_timeout = Duration::from_secs(30);
     let cancel = CancellationToken::new();
     let stopper = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+    // Stopped once the device is being visited, which is the case under
+    // test; the time from Stop to the run's end is what is measured.
+    let stopped_at = tokio::spawn(async move {
+        while dialled.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         stopper.cancel();
+        std::time::Instant::now()
     });
-    let started = std::time::Instant::now();
-    let result = crawl("127.0.0.1", creds(), opts, store, tx, cancel).await;
+    let result = tokio::time::timeout(Duration::from_secs(120), crawl("127.0.0.1", creds(), opts, store, tx, cancel))
+        .await
+        .expect("the device was never dialled, or Stop never ended the run");
+    let ended = std::time::Instant::now();
     assert!(result.cancelled);
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    let stopped_at = stopped_at.await.unwrap();
+    assert!(ended - stopped_at < Duration::from_secs(3), "{:?} from Stop to the end", ended - stopped_at);
 }
 
 /// The debug log has to answer the question a crawl that "missed"
@@ -1254,11 +1349,12 @@ async fn the_debug_log_says_what_was_followed_and_why_the_rest_was_not() {
     // A device whose dialect has no CDP reading at all is logged too. The
     // log is global, so this runs while this test holds it on rather than in
     // a test of its own that another could switch it off under.
-    let junos_port = free_port().await;
-    start(
+    let junos = Network::on(&["127.0.0.3"], &[]).await;
+    let junos_port = junos.port;
+    junos.start(
         "127.0.0.3",
-        junos_port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Junos,
             hostname: "admin@LOG-JUNOS-1".into(),
             cdp: String::new(),
@@ -1308,11 +1404,12 @@ async fn the_debug_log_says_what_was_followed_and_why_the_rest_was_not() {
 /// refuses every other spelling the way Junos does.
 #[tokio::test]
 async fn a_junos_answering_in_its_own_dialect_is_read() {
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
         "127.0.0.2",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Junos,
             // The prompt Junos draws is `user@host>`; the fake ends every
             // prompt in `#`, and the part that matters is the `@`.
@@ -1348,11 +1445,12 @@ async fn a_junos_answering_in_its_own_dialect_is_read() {
 /// platform's own way.
 #[tokio::test]
 async fn a_cumulus_switch_in_a_bash_shell_is_identified_and_read() {
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
         "127.0.0.2",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Cumulus,
             // `cumulus@LAB-CUMULUS-1:mgmt:~$` in life; the fake ends every
             // prompt in `#`, and what matters is the part after the `@`.
@@ -1382,7 +1480,7 @@ async fn a_cumulus_switch_in_a_bash_shell_is_identified_and_read() {
     assert_eq!(spine.addresses.first().map(|a| a.ip.as_str()), Some("203.0.113.1"), "with the address a crawl goes on by");
     assert!(c.attached.iter().any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.9.9.9")), "fdb and neighbours met: {:?}", c.attached);
     // Once known for what it is, it is asked only its own questions.
-    let asked = asked_of("cumulus@LAB-CUMULUS-1:mgmt:~");
+    let asked = asked_of(port, "cumulus@LAB-CUMULUS-1:mgmt:~");
     for cisco in ["show vlan brief", "show interfaces status", "show interfaces trunk", "show spanning-tree", "show switch", "show ip route", "show cdp neighbors detail", "show ip policy"] {
         assert!(!asked.contains(&cisco.to_string()), "a Cumulus was asked `{cisco}`: {asked:?}");
     }
@@ -1396,11 +1494,12 @@ async fn a_cumulus_switch_in_a_bash_shell_is_identified_and_read() {
 /// and ask none of Cumulus 4's or Cisco's questions after it knows.
 #[tokio::test]
 async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
         "127.0.0.2",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::Cumulus5,
             hostname: "netops@leaf-b02:mgmt:~".into(),
             cdp: String::new(),
@@ -1433,7 +1532,7 @@ async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
     // The JSON's addresses; VRR's shared one is not this box's.
     assert!(c.addresses.iter().any(|a| a.ip == "10.66.250.3"), "{:?}", c.addresses);
     assert!(!c.addresses.iter().any(|a| a.ip == "10.66.110.1"), "{:?}", c.addresses);
-    assert_eq!(c.port_channels.iter().map(|p| (p.name.as_str(), p.members.clone())).collect::<Vec<_>>(), [("bond1", vec!["swp49".to_string(), "swp50".to_string()])], "{:?}", asked_of("netops@leaf-b02:mgmt:~"));
+    assert_eq!(c.port_channels.iter().map(|p| (p.name.as_str(), p.members.clone())).collect::<Vec<_>>(), [("bond1", vec!["swp49".to_string(), "swp50".to_string()])], "{:?}", asked_of(port, "netops@leaf-b02:mgmt:~"));
     // The LLDP view refused JSON; its table was read, CDP included.
     let cx = result.not_visited.iter().find(|n| n.short_name == "cx-1").expect("the 6200 was seen");
     assert_eq!(cx.addresses.first().map(|a| a.ip.as_str()), Some("198.51.100.4"));
@@ -1449,7 +1548,7 @@ async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
     assert!(d.spanning_tree[0].is_root && d.spanning_tree[0].ports.iter().any(|p| p.port == "peerlink" && p.state == "FWD"));
     assert!(d.overlay.is_none(), "VXLAN is off");
     assert!(c.attached.iter().any(|a| a.mac == "005056aabbcc" && a.address.as_deref() == Some("10.66.110.50")), "fdb and neighbours met: {:?}", c.attached);
-    let asked = asked_of("netops@leaf-b02:mgmt:~");
+    let asked = asked_of(port, "netops@leaf-b02:mgmt:~");
     for never in ["show vlan brief", "show spanning-tree", "show ip route", "show cdp neighbors detail", "show vrf", "net show route", "lldpctl"] {
         assert!(!asked.contains(&never.to_string()), "a Cumulus 5 was asked `{never}`: {asked:?}");
     }
@@ -1464,11 +1563,11 @@ async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
 /// none of Cisco's spellings.
 #[tokio::test]
 async fn an_aruba_cx_6200_is_logged_into_past_its_banner_and_read_the_collectors_way() {
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
         "127.0.0.2",
-        port,
-        FakeSwitch { flavour: Flavour::ArubaCx, hostname: "cx-1".into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() },
+        FakeSwitch { port: 0, flavour: Flavour::ArubaCx, hostname: "cx-1".into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() },
     )
     .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
@@ -1496,7 +1595,7 @@ async fn an_aruba_cx_6200_is_logged_into_past_its_banner_and_read_the_collectors
     assert_eq!(cx.details.vlans.first().map(|v| v.id), Some(1));
     assert!(cx.details.port_vlans.iter().any(|p| p.port == "lag1" && p.vlan == Some(666)));
     assert!(!result.not_visited.is_empty(), "the LLDP table was read");
-    let asked = asked_of("cx-1");
+    let asked = asked_of(port, "cx-1");
     for cisco in ["show etherchannel summary", "show cdp neighbors detail", "show interfaces status", "show vlan brief", "show ip interface brief", "show ip route"] {
         assert!(!asked.contains(&cisco.to_string()), "a CX was asked `{cisco}`: {asked:?}");
     }
@@ -1508,11 +1607,11 @@ async fn an_aruba_cx_6200_is_logged_into_past_its_banner_and_read_the_collectors
 /// each route's interface, which the classic crawler never asked for.
 #[tokio::test]
 async fn a_fortigate_on_7_6_gives_its_routing_table_to_the_classic_crawler() {
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
         "127.0.0.2",
-        port,
-        FakeSwitch { flavour: Flavour::FortiGate76, hostname: "LAB-FGT".into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() },
+        FakeSwitch { port: 0, flavour: Flavour::FortiGate76, hostname: "LAB-FGT".into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() },
     )
     .await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
@@ -1531,7 +1630,7 @@ async fn a_fortigate_on_7_6_gives_its_routing_table_to_the_classic_crawler() {
     assert_eq!(default.interface.as_deref(), Some("wan2"));
     assert!(routes.iter().any(|r| r.prefix == "172.16.1.0/24" && r.interface.as_deref() == Some("internal")));
     assert_eq!(fgt.default_next_hop.as_deref(), Some("203.0.113.1"));
-    assert!(asked_of("LAB-FGT").contains(&"get router info routing-table all".to_string()));
+    assert!(asked_of(port, "LAB-FGT").contains(&"get router info routing-table all".to_string()));
 }
 
 #[tokio::test]
@@ -1540,11 +1639,12 @@ async fn a_dell_answering_in_its_own_dialect_is_still_read() {
     // error: no CDP, and no `show lldp neighbors detail`. Without the Dell arm
     // the crawl logs in successfully and learns nothing — a device on the
     // diagram with no links, which is the failure this test exists to catch.
-    let port = free_port().await;
-    start(
+    let net = Network::on(&["127.0.0.2"], &[]).await;
+    let port = net.port;
+    net.start(
         "127.0.0.2",
-        port,
         FakeSwitch {
+            port: 0,
             flavour: Flavour::DellOs10,
             hostname: "LAB-DELL-1".into(),
             cdp: String::new(),
@@ -1600,9 +1700,11 @@ async fn a_dell_answering_in_its_own_dialect_is_still_read() {
 /// crawl reaches only the seed.
 #[tokio::test]
 async fn a_ticked_subnet_reaches_a_device_no_neighbour_names() {
-    let port = free_port().await;
+    // The rest of the /29 is held too: it must refuse, whatever else runs here.
+    let net = Network::on(&["127.0.0.66", "127.0.0.69"], &["127.0.0.65", "127.0.0.67", "127.0.0.68", "127.0.0.70"]).await;
+    let port = net.port;
     for (addr, name) in [("127.0.0.66", "SEED-SW"), ("127.0.0.69", "LONE-RTR")] {
-        start(addr, port, FakeSwitch { flavour: Flavour::Cisco, hostname: name.into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() }).await;
+        net.start(addr, FakeSwitch { port: 0, flavour: Flavour::Cisco, hostname: name.into(), cdp: String::new(), lldp: String::new(), loopback: String::new(), arp: String::new(), macs: String::new() }).await;
     }
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
 

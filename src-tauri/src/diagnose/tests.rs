@@ -165,18 +165,19 @@ struct Lab {
     events: Arc<Mutex<Vec<Progress>>>,
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn device_node(id: &str, label: &str, ip: &str, role: &str) -> Value {
     json!({ "id": id, "type": "device", "position": { "x": 0, "y": 0 }, "data": { "label": label, "hostname": label, "deviceType": "switch", "vendor": "Cisco", "role": role, "site": "HQ", "sshCredentialId": "cred-1", "addresses": [{ "label": "mgmt", "address": ip, "isPrimary": true }] } })
 }
 
 async fn lab(switches: &[Switch], extra: &[(&str, &str)]) -> Lab {
-    let port = free_port();
-    let mut devs = Vec::new();
-    for s in switches {
+    // The first switch takes a port the system gives it and keeps it; the
+    // rest share that port on their own addresses. A port asked for, let go
+    // and bound again later could be taken in between by another test or
+    // another run on the machine.
+    let (first, rest) = switches.split_first().expect("a lab has a switch");
+    let mut devs = vec![first.start(0).await];
+    let port = devs[0].port;
+    for s in rest {
         devs.push(s.start(port).await);
     }
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
@@ -540,8 +541,12 @@ async fn a_device_that_drops_mid_run_or_never_answers_is_reported_and_the_rest_g
 async fn a_stopped_run_keeps_what_it_read() {
     let lab = lab(&[sw1(), sw2()], &[]).await;
     let (tx, rx) = watch::channel(false);
+    // Stopped once the run is reading a device, however fast or slow the
+    // machine runs it.
     let (r, _) = tokio::join!(lab.diagnose_with(json!({ "scope": "project", "depth": "full" }), rx), async {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        // A run that finished first fails the assertions below instead of
+        // leaving this wait with nothing to wait for.
+        crate::test_wait::until(|| lab.events.lock().unwrap().iter().any(|e| (e.kind == "device" && e.state == "running") || e.kind == "finished").then_some(())).await;
         let _ = tx.send(true);
     });
     assert!(r.cancelled);

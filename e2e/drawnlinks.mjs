@@ -14,7 +14,7 @@
 //
 //     npm run dev
 //     node e2e/drawnlinks.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -111,8 +111,9 @@ await page.addInitScript(({ p, answers }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const message = () => page.locator(".cv-panel-message").textContent().catch(() => "");
@@ -120,7 +121,7 @@ const edges = () => st(() => window.__cvStore.getState().doc.pages[0].edges.map(
 const paneMenu = async (text) => {
   const pane = await page.locator(".react-flow__pane").boundingBox();
   await page.mouse.click(pane.x + pane.width - 220, pane.y + pane.height - 160, { button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
   return page.locator(".cv-context-menu button, .cv-menu button", { hasText: text }).first();
 };
 const strokeOf = (id) => page.locator(`.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`).first()
@@ -137,7 +138,7 @@ const before = await strokeOf("s1");
 // ---------------------------------------------------------------- asking
 
 await (await paneMenu("Fill in drawn links from the devices")).click();
-await page.waitForTimeout(1200);
+await settle(page);
 const asked = (await st(() => window.__asked)).map((a) => a.device).sort();
 check("every drawn device with an address is asked, once, with its login",
   JSON.stringify(asked) === JSON.stringify(["192.0.2.1", "192.0.2.100", "192.0.2.2", "192.0.2.30", "192.0.2.5"]) &&
@@ -170,8 +171,8 @@ check("and how many were filled in from a MAC table", /1 drawn link filled in fr
 const tipOf = async (edgeId) => {
   const band = page.locator(`path.nodrag[data-id="${edgeId}"]`).first();
   await band.dispatchEvent("pointerover", { buttons: 0, bubbles: true });
-  await page.waitForTimeout(200);
-  const text = await band.locator("title").first().textContent({ timeout: 2000 }).catch(() => "");
+  await settle(page);
+  const text = await band.locator("title").first().textContent().catch(() => "");
   await band.dispatchEvent("pointerout", { bubbles: true });
   return text;
 };
@@ -206,33 +207,33 @@ check("in the colours the links are drawn in", swatch[1] === s1.stroke && swatch
 // ------------------------------------------------ hiding management links
 
 await (await paneMenu("Hide management links")).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("hidden, the management links are not drawn", (await page.locator(".react-flow__edge").count()) === 5, String(await page.locator(".react-flow__edge").count()));
 check("but are still in the document", (await edges()).length === 8);
 check("and the legend says they are hidden", /Management3 · hidden/.test((await legend.textContent()).replace(/\s+/g, " ")));
 await (await paneMenu("Show management links")).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("shown again, they are back", (await page.locator(".react-flow__edge").count()) === 8);
 
 // ----------------------------------------------------------- asked again
 
 await (await paneMenu("Fill in drawn links from the devices")).click();
-await page.waitForTimeout(1200);
+await settle(page);
 check("asked again, nothing is drawn twice", (await edges()).length === 8 && /0 cables drawn that were missing/.test(await message()), await message());
 
 // One undo takes one asking back.
 await page.keyboard.press("Control+z");
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(400);
+await settle(page);
 const undone = await edges();
 check("undo takes it all back as a step: the links as drawn, no marks", undone.length === 5 && undone.every((e) => e.drawnCheck === undefined && e.sourcePortLabel === ""), JSON.stringify(undone.map((e) => [e.id, e.drawnCheck])));
 await page.keyboard.press("Control+Shift+z");
-await page.waitForTimeout(400);
+await settle(page);
 
 // ------------------------------------------------------------- the marks off
 
 await (await paneMenu("Clear the marks the devices left on links")).click();
-await page.waitForTimeout(500);
+await settle(page);
 const cleared = await edges();
 check("the marks come off and the ports stay", cleared.every((e) => e.drawnCheck === undefined) && cleared.find((e) => e.id === "s1").sourcePortLabel === "Eth1/1", JSON.stringify(cleared.map((e) => [e.id, e.drawnCheck, e.sourcePortLabel])));
 check("the link that was purple is no longer", (await strokeOf("x")).stroke !== rgb("#a45cf0"));
@@ -252,7 +253,7 @@ await st(() => {
     nodes: pg.nodes.map((n) => (n.id === "l1" ? { ...n, data: { ...n.data, addresses: n.data.addresses.map((a) => ({ ...a, address: "192.0.2.5" })) } } : n)) })) } });
 });
 await (await paneMenu("Fill in drawn links from the devices")).click();
-await page.waitForTimeout(1200);
+await settle(page);
 const said3 = await message();
 check("a device whose address answers as another one on the page is said, by name", /LEAF-1 \(answered as SPINE-1\)/.test(said3), said3);
 const wrong = (await edges()).filter((e) => [e.source, e.target].includes("l1") && [e.source, e.target].some((id) => id === "l2"));
@@ -262,7 +263,7 @@ check("nor are any cables drawn twice for it", (await edges()).length === 8, Str
 // --------------------------------------- a menu taller than the window
 
 await page.setViewportSize({ width: 1100, height: 620 });
-await page.waitForTimeout(300);
+await settle(page);
 await paneMenu("Fit view");
 const menu = page.locator(".cv-context-menu, .cv-menu").first();
 const box = await menu.boundingBox();

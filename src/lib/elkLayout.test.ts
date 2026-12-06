@@ -20,6 +20,12 @@ const link = (id: string, source: string, target: string, over: Partial<ElkLink>
 const runInProcess = async (graph: ElkGraphNode) =>
   (await new ELK().layout(JSON.parse(JSON.stringify(graph)) as never)) as unknown as ElkGraphNode;
 
+// ELK is a large compiled library, run here in-process: the first layout in
+// this file loads and compiles it, which took two seconds on a busy machine,
+// and some tests run several layouts. Each test that lays out gets a
+// minute, a guard against a hang only.
+const RUNS_ELK = { timeout: 60_000 };
+
 async function layOut(input: ElkLayoutInput) {
   const { graph } = buildElkGraph(input);
   const { plan, placed, crossings, layerCrossings, reordered } = await elkArrangement(input, runInProcess);
@@ -144,7 +150,7 @@ describe('the graph handed to ELK', () => {
   });
 });
 
-describe('the layout ELK returns', () => {
+describe('the layout ELK returns', RUNS_ELK, () => {
   it('reads top-down by tier, each tier on one line', async () => {
     const { placed } = await layOut(campus());
     const y = (id: string) => placed.moved.get(id)!.y;
@@ -266,7 +272,7 @@ function meshed(distribution: number, access: number, pairs: [number, number][])
 const crossingsAfter = (input: ElkLayoutInput, moved: Map<string, { x: number; y: number }>) =>
   countCrossings(input.devices.map((d) => ({ id: d.id, width: d.width, height: d.height, ...(moved.get(d.id) ?? { x: d.x, y: d.y }) })), input.links);
 
-describe('crossings, against Arrange by layer', () => {
+describe('crossings, against Arrange by layer', RUNS_ELK, () => {
   const byLayer = (input: ElkLayoutInput) => crossingsAfter(input, hierarchicalLayout(input.devices, input.links).moved);
 
   it('crosses no more links than Arrange by layer on meshed campuses where ELK alone crossed more', async () => {
@@ -317,25 +323,25 @@ describe('crossings, against Arrange by layer', () => {
     expect(graph.layoutOptions!['elk.layered.crossingMinimization.strategy']).toBeUndefined();
   });
 
-  it('crosses no more links than Arrange by layer on any of sixty random meshed campuses', async () => {
-    let seed = 7;
-    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-    const worse: string[] = [];
-    for (let n = 0; n < 60; n += 1) {
-      const distribution = 2 + Math.floor(rnd() * 4);
-      const access = 3 + Math.floor(rnd() * 10);
-      const pairs: [number, number][] = [];
-      for (let a = 0; a < access; a += 1) {
-        const d = Math.floor(rnd() * distribution);
-        pairs.push([d, a]);
-        if (rnd() < 0.5) pairs.push([(d + 1 + Math.floor(rnd() * (distribution - 1))) % distribution, a]);
-      }
-      const input = meshed(distribution, access, pairs);
-      const { placed } = await layOut(input);
-      const elk = crossingsAfter(input, placed.moved);
-      const layer = byLayer(input);
-      if (elk > layer) worse.push(`case ${n}: ELK ${elk}, Arrange by layer ${layer}`);
+  // Sixty random meshed campuses from one seed, the same sixty every run,
+  // each laid out as a test of its own: one test laying out all sixty took
+  // a third of its own time limit on a busy machine.
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const randomCampuses = Array.from({ length: 60 }, (_, n) => {
+    const distribution = 2 + Math.floor(rnd() * 4);
+    const access = 3 + Math.floor(rnd() * 10);
+    const pairs: [number, number][] = [];
+    for (let a = 0; a < access; a += 1) {
+      const d = Math.floor(rnd() * distribution);
+      pairs.push([d, a]);
+      if (rnd() < 0.5) pairs.push([(d + 1 + Math.floor(rnd() * (distribution - 1))) % distribution, a]);
     }
-    expect(worse).toEqual([]);
-  }, 60_000);
+    return { n, distribution, access, pairs };
+  });
+  it.each(randomCampuses)('crosses no more links than Arrange by layer on any of sixty random meshed campuses: case $n', async ({ distribution, access, pairs }) => {
+    const input = meshed(distribution, access, pairs);
+    const { placed } = await layOut(input);
+    expect(crossingsAfter(input, placed.moved)).toBeLessThanOrEqual(byLayer(input));
+  });
 });

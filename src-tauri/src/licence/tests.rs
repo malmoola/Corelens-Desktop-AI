@@ -80,9 +80,14 @@ impl Rig {
         Rig { dir: tempfile::tempdir().unwrap(), db: Mutex::new(conn), clock: Arc::new(TestClock(AtomicI64::new(T0))), key: random_key(), keychain: None, machine: Arc::new(TestMachine(Mutex::new(Ok(HERE_ID.into())))), mono: Instant::now() }
     }
 
+    /// A keychain entry of the rig's own, held in memory. Built directly
+    /// rather than by making the mock the process's default keychain: that
+    /// default is one for the whole test process, and every other test in it
+    /// asking for the system keychain would have been given the mock or not
+    /// depending on which tests had run before it.
     fn with_keychain(mut self) -> Rig {
-        keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
-        self.keychain = Some(Arc::new(keyring::Entry::new("Corelens licence test", marker::KEYCHAIN_ACCOUNT).unwrap()));
+        let mock = keyring::mock::default_credential_builder().build(None, "Corelens licence test", marker::KEYCHAIN_ACCOUNT).unwrap();
+        self.keychain = Some(Arc::new(keyring::Entry::new_with_credential(mock)));
         self
     }
 

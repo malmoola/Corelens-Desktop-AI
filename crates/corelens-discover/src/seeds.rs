@@ -178,13 +178,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_range_becomes_only_the_addresses_that_answer_on_the_login_port() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // 127.0.0.2 is held on the same port, bound and never listening, so
+        // nothing else on this machine can answer there; taken again from
+        // the start if it already has the port.
+        let mut tries = 0;
+        let (listener, port, _held) = loop {
+            tries += 1;
+            assert!(tries <= 1_000, "no port was free on both 127.0.0.1 and 127.0.0.2");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let held = tokio::net::TcpSocket::new_v4().unwrap();
+            if held.bind(std::net::SocketAddr::from(([127, 0, 0, 2], port))).is_ok() {
+                break (listener, port, held);
+            }
+        };
         tokio::spawn(async move { while listener.accept().await.is_ok() {} });
 
         let (seeds, _) = parse_seeds("127.0.0.0/30");
         let (addrs, skipped) = resolve_seeds(&seeds, port, |_| true).await;
-        // 127.0.0.1 is listening; 127.0.0.2 is loopback too but nothing is bound there.
+        // 127.0.0.1 is listening; 127.0.0.2 is loopback too but nothing listens there.
         assert_eq!(addrs, vec!["127.0.0.1"]);
         assert!(skipped.is_empty());
     }

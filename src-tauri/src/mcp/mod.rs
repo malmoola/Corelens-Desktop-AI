@@ -262,11 +262,46 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     raw
 }
 
+/// The states whose read found the vault held and is about to wait for it:
+/// a test holding the vault waits on it for the call to be waiting there,
+/// rather than guessing how long that takes.
+#[cfg(test)]
+mod vault_wait {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    /// By the state's address, which a state dropped may leave to another.
+    static REACHED: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+    fn key(state: &crate::commands::AppState) -> usize {
+        state as *const _ as usize
+    }
+
+    pub(super) fn reached(state: &crate::commands::AppState) {
+        REACHED.lock().unwrap_or_else(|e| e.into_inner()).insert(key(state));
+    }
+
+    /// Forgets a state dropped before this one was made at its address.
+    pub(super) fn forget(state: &crate::commands::AppState) {
+        REACHED.lock().unwrap_or_else(|e| e.into_inner()).remove(&key(state));
+    }
+
+    pub(super) fn has_reached(state: &crate::commands::AppState) -> bool {
+        REACHED.lock().unwrap_or_else(|e| e.into_inner()).contains(&key(state))
+    }
+}
+
 fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -> Raw {
     let device = arguments.get("target").and_then(Value::as_str).unwrap_or("").to_string();
     let result = (|| -> Result<String, String> {
         // The vault before the database, as everywhere else, or two calls
         // at once can each hold the lock the other is waiting for.
+        // Said only once the vault is found held, just before waiting for
+        // it: whatever this read holds then, it holds while it waits.
+        #[cfg(test)]
+        if matches!(state.vault_key.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            vault_wait::reached(state);
+        }
         let vault_unlocked = state.vault_key.lock().map(|k| k.is_some()).unwrap_or(false);
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
@@ -1714,6 +1749,7 @@ mod tests {
     #[test]
     fn a_call_waiting_for_the_vault_is_not_holding_the_database() {
         let state = Arc::new(super::roundtrip::app_state());
+        vault_wait::forget(&state);
         let held = state.vault_key.lock().unwrap();
         let call = {
             let state = Arc::clone(&state);
@@ -1724,7 +1760,13 @@ mod tests {
                 tauri::async_runtime::block_on(execute(&host, "get_device", json!({ "target": "SW1" })))
             })
         };
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Once the call is at the vault, which is held, it waits there.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !vault_wait::has_reached(&state) {
+            assert!(!call.is_finished(), "the call ended without reaching the vault");
+            assert!(std::time::Instant::now() < deadline, "the call never reached the vault");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let free = state.db.try_lock().is_ok();
         drop(held);
         let outcome = call.join().unwrap();

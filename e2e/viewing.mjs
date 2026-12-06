@@ -4,7 +4,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/viewing.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -61,10 +61,12 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(1000);
+await settle(page);
 if (await page.locator(".cv-recovery").count()) {
   await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
+  await settle(page);
 }
 
 const viewport = () => page.locator(".react-flow__viewport").evaluate((el) => {
@@ -85,12 +87,12 @@ const canvasMenu = async (label) => {
     return null;
   });
   await page.mouse.click(bare.x, bare.y, { button: "right" });
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-menu button", { hasText: label });
   const found = (await item.count()) > 0;
   if (found) await item.first().click();
   else await page.keyboard.press("Escape");
-  await page.waitForTimeout(400);
+  await settle(page);
   return found;
 };
 
@@ -98,10 +100,10 @@ const canvasMenu = async (label) => {
 // Selected the way React Flow selects: at the fitted zoom the device is a few
 // pixels across, and a click on it is a test of the mouse, not of this.
 await page.evaluate(() => window.__cvStore.getState().onNodesChange([{ type: "select", id: "far", selected: true }]));
-await page.waitForTimeout(200);
+await settle(page);
 await page.mouse.move(5, 5);
 await page.keyboard.press("Shift+F");
-await page.waitForTimeout(500);
+await settle(page);
 let c = await centreOf("far");
 check("Shift+F centres the selected device", Math.abs(c.dx) < 30 && Math.abs(c.dy) < 30, JSON.stringify(c));
 check("and zooms in on it", (await viewport()).zoom >= 1.5, JSON.stringify(await viewport()));
@@ -118,10 +120,10 @@ check("as View 1 on the page, where the viewport was",
   saved.length === 1 && saved[0].name === "View 1" && Math.round(saved[0].x) === atFar.x && +saved[0].zoom.toFixed(3) === atFar.zoom,
   JSON.stringify({ saved, atFar }));
 await page.keyboard.press("f");
-await page.waitForTimeout(500);
+await settle(page);
 check("fitting the sheet moves away from it", JSON.stringify(await viewport()) !== JSON.stringify(atFar));
 await page.keyboard.press("Alt+1");
-await page.waitForTimeout(600);
+await settle(page);
 const back = await viewport();
 check("Alt+1 comes back to it", Math.abs(back.x - atFar.x) <= 1 && Math.abs(back.y - atFar.y) <= 1 && back.zoom === atFar.zoom,
   JSON.stringify({ back, atFar }));
@@ -141,15 +143,18 @@ check("with each device carrying its status", (await page.locator(".cv-minimap .
 
 // ------------------------------------------------------------- presentation
 await page.evaluate(() => window.__cvStore.getState().addPage("Second page"));
-await page.waitForTimeout(300);
+await settle(page);
 await page.evaluate(() => {
   const s = window.__cvStore.getState();
   s.setActivePage(s.doc.pages[0].id);
 });
-await page.waitForTimeout(300);
+await settle(page);
 await page.mouse.move(5, 5);
 await page.keyboard.press("F5");
-await page.waitForTimeout(500);
+// Full screen is entered asynchronously, outside what the page schedules;
+// leaving presentation before it has been entered leaves the window full screen.
+await page.waitForFunction(() => document.fullscreenElement !== null);
+await settle(page);
 const chrome = () => page.evaluate(() => ({
   presenting: document.querySelector(".cv-workspace")?.classList.contains("is-presenting"),
   topbar: [...document.querySelectorAll(".cv-topbar-wrap")].some((e) => e.getBoundingClientRect().height > 0),
@@ -168,20 +173,20 @@ const activeName = () => page.evaluate(() => {
 });
 const first = await activeName();
 await page.keyboard.press("PageDown");
-await page.waitForTimeout(300);
+await settle(page);
 check("Page Down goes to the next page", (await activeName()) === "Second page", `${first} -> ${await activeName()}`);
 await page.keyboard.press("ArrowLeft");
-await page.waitForTimeout(300);
+await settle(page);
 check("the left arrow goes back", (await activeName()) === first, await activeName());
 await page.keyboard.press("Delete");
-await page.waitForTimeout(200);
+await settle(page);
 const stillThree = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   return (d.pages.find((p) => p.id === d.activePageId) ?? d.pages[0]).nodes.length;
 });
 check("editing keys do nothing while presenting", stillThree === 3, `${stillThree}`);
 await page.keyboard.press("Escape");
-await page.waitForTimeout(400);
+await settle(page);
 ch = await chrome();
 check("Esc leaves presentation, and the chrome comes back", ch.presenting === false && ch.topbar, JSON.stringify(ch));
 
@@ -192,7 +197,7 @@ check("Esc leaves presentation, and the chrome comes back", ch.presenting === fa
   const pb0 = await page.locator(".react-flow__pane").boundingBox();
   await page.mouse.move(pb0.x + pb0.width / 2, pb0.y + pb0.height / 2);
   for (let i = 0; i < 40; i++) await page.mouse.wheel(0, 120);
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a small page keeps its detail however far out it is zoomed",
     (await page.locator(".cv-canvas.is-far").count()) === 0, `zoom ${(await viewport()).zoom}`);
   // A large page: 600 more devices, far off to one side.
@@ -206,11 +211,11 @@ check("Esc leaves presentation, and the chrome comes back", ch.presenting === fa
     }));
     window.__cvStore.setState({ doc: { ...d, pages: d.pages.map((p, i) => (i === 0 ? { ...p, nodes: [...p.nodes, ...extra] } : p)) } });
   });
-  await page.waitForTimeout(1200);
+  await settle(page);
   await page.evaluate(() => window.__cvStore.getState().onNodesChange([{ type: "select", id: "mid", selected: true }]));
   await page.mouse.move(5, 5);
   await page.keyboard.press("Shift+F");
-  await page.waitForTimeout(600);
+  await settle(page);
   await page.evaluate(() => window.__cvStore.getState().selectNone());
   const zoomNow = async () => (await viewport()).zoom;
   // A rendered box, not the element's own display: hidden by its parent, a
@@ -219,7 +224,7 @@ check("Esc leaves presentation, and the chrome comes back", ch.presenting === fa
   const paneBox = await page.locator(".react-flow__pane").boundingBox();
   await page.mouse.move(paneBox.x + paneBox.width / 2, paneBox.y + paneBox.height / 2);
   for (let i = 0; i < 40 && (await zoomNow()) >= 0.35; i++) await page.mouse.wheel(0, 120);
-  await page.waitForTimeout(400);
+  await settle(page);
   check("zoomed out past 0.4, the canvas draws without detail",
     (await zoomNow()) < 0.4 && (await page.locator(".cv-canvas.is-far").count()) === 1, `zoom ${await zoomNow()}`);
   check("a device's name is not drawn", !(await labelShown()));
@@ -244,12 +249,12 @@ check("Esc leaves presentation, and the chrome comes back", ch.presenting === fa
     await page.mouse.down();
     await page.mouse.move(target.x + 60, target.y + 30, { steps: 8 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const to = await posOf();
     check("but a device can still be dragged", Math.round(to.x) !== Math.round(from.x), JSON.stringify({ id: target.id, from, to }));
   }
   for (let i = 0; i < 40 && (await zoomNow()) < 0.6; i++) await page.mouse.wheel(0, -120);
-  await page.waitForTimeout(400);
+  await settle(page);
   check("zoomed back in, the detail returns",
     (await page.locator(".cv-canvas.is-far").count()) === 0 && (await labelShown()), `zoom ${await zoomNow()}`);
 }
@@ -259,11 +264,11 @@ check("Esc leaves presentation, and the chrome comes back", ch.presenting === fa
   const exportMenu = page.locator("details.cv-dropdown", { has: page.locator("summary", { hasText: "Export" }) });
   const exportSvg = async (printFriendly) => {
     if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
-    await page.waitForTimeout(200);
+    await settle(page);
     const box = page.locator(".cv-dropdown-menu label", { hasText: "Print-friendly" }).locator("input");
     if ((await box.isChecked()) !== printFriendly) await box.click();
     await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
-    await page.waitForTimeout(600);
+    await settle(page);
     return page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
   };
   const grey = (c) => /^#([0-9a-f]{2})\1\1$/i.test(c);

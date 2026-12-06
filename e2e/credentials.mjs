@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/credentials.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -66,7 +66,7 @@ const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 
 await page.addInitScript(({ p, o }) => {
@@ -154,19 +154,20 @@ await page.addInitScript(({ p, o }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open", { hasText: "Creds" }).first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 // ------------------------------------------------------- find the override
 
 await page.locator(".cv-node, .react-flow__node").first().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 await inspectorTab("Identity");
 const overrides = page.locator(".cv-cred-overrides");
 check("a device offers a login of its own", (await overrides.count()) === 1);
 await overrides.locator("summary").first().click();
-await page.waitForTimeout(300);
+await settle(page);
 
 const ssh = page.locator('.cv-cred-override[data-kind="ssh"]');
 const snmp = page.locator('.cv-cred-override[data-kind="snmp"]');
@@ -179,7 +180,7 @@ const field = (root, label) =>
 // ------------------------------------------------- half a login is refused
 
 await field(ssh, "Username").fill("netadmin");
-await page.waitForTimeout(200);
+await settle(page);
 const saveSsh = ssh.locator("button", { hasText: /^Save$/ }).first();
 check("Save is held back until there is a password to save",
   await saveSsh.isDisabled(), await saveSsh.getAttribute("title"));
@@ -188,10 +189,10 @@ check("Save is held back until there is a password to save",
 
 await field(ssh, "Password").fill(SECRETS.password);
 await field(ssh, "Enable password").fill(SECRETS.enable);
-await page.waitForTimeout(250);
+await settle(page);
 check("and offered once both are there", !(await saveSsh.isDisabled()));
 await saveSsh.click();
-await page.waitForTimeout(400);
+await settle(page);
 
 // No vault yet, so it asks for a passphrase rather than failing.
 const passphrase = field(ssh, "Vault passphrase");
@@ -203,28 +204,28 @@ check("with no vault on the machine, it asks for a passphrase rather than failin
 // was that silence, not the rule.
 const create = ssh.locator("button", { hasText: "Create vault and save" }).first();
 await passphrase.fill("short");
-await page.waitForTimeout(250);
+await settle(page);
 check("a passphrase under the minimum is still refused", await create.isDisabled());
 check("and the form says how many more characters it wants",
   /7 more characters/.test(await ssh.textContent()), (await ssh.textContent()).slice(0, 200));
 
 await passphrase.fill("not-a-real-passphrase");
-await page.waitForTimeout(250);
+await settle(page);
 check("then it asks for the confirmation, which is the next thing missing",
   (await create.isDisabled()) && /again to confirm/.test(await ssh.textContent()),
   (await ssh.textContent()).slice(0, 200));
 
 await field(ssh, "Again").fill("not-the-same-passphrase");
-await page.waitForTimeout(250);
+await settle(page);
 check("and says so when the two do not match, before anything is created",
   (await create.isDisabled()) && /do not match/.test(await ssh.textContent()),
   (await ssh.textContent()).slice(0, 200));
 
 await field(ssh, "Again").fill("not-a-real-passphrase");
-await page.waitForTimeout(250);
+await settle(page);
 check("with both right, it is offered", !(await create.isDisabled()));
 await create.click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const saved = await page.evaluate(() => window.__saved);
 // The keychain refused to keep the vault's key on the way. That is its own
@@ -259,7 +260,7 @@ check("with a button to replace it and a button to clear it",
 // ------------------------------------------------- and nowhere near the file
 
 await page.keyboard.press("Control+s");
-await page.waitForTimeout(700);
+await settle(page);
 const docs = await page.evaluate(() => window.__documents);
 check("the project was written back", docs.length > 0, String(docs.length));
 check("and the password is not in it — the document carries an id, not a secret",
@@ -272,9 +273,9 @@ check("the id is, which is how the crawl finds the login again",
 const version = field(snmp, "Version");
 check("SNMP offers both versions", (await version.count()) === 1);
 await field(snmp, "Community (read-only)").fill(SECRETS.community);
-await page.waitForTimeout(250);
+await settle(page);
 await snmp.locator("button", { hasText: /^Save$/ }).first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const saved2 = await page.evaluate(() => window.__saved);
 check("the community went to the vault too", saved2.length === 2, String(saved2.length));
@@ -287,11 +288,11 @@ check("and the vault did not have to be made a second time",
 // ------------------------------------------------------------ clearing it
 
 await ssh.locator("button", { hasText: /^Clear$/ }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 check("clearing asks first, because the password goes with it",
   (await ssh.locator("button", { hasText: "Clear it" }).count()) === 1);
 await ssh.locator("button", { hasText: "Clear it" }).first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 check("the credential was deleted from the vault",
   (await page.evaluate(() => window.__deleted)).includes("cred-1"));
@@ -299,7 +300,7 @@ check("and the device is back to asking for a username",
   (await field(ssh, "Username").count()) === 1);
 
 await page.keyboard.press("Control+s");
-await page.waitForTimeout(700);
+await settle(page);
 const after = await page.evaluate(() => window.__documents);
 check("the device no longer points at it",
   !JSON.parse(after[after.length - 1]).pages[0].nodes[0].data.sshCredentialId,
@@ -312,11 +313,11 @@ check("the device no longer points at it",
 // could leak, and make it the project's own.
 await field(ssh, "Username").fill("netadmin");
 await field(ssh, "Password").fill(SECRETS.password);
-await page.waitForTimeout(250);
+await settle(page);
 await ssh.locator("button", { hasText: /^Save$/ }).first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.evaluate(() => window.__cvStore.getState().rememberCredential("ssh", "cred-3"));
-await page.waitForTimeout(300);
+await settle(page);
 
 // ------------------------------------------- does this login work?
 
@@ -329,7 +330,7 @@ check("against the device's own address, without it being typed",
 
 const testBtn = ssh.locator("button", { hasText: /^Test it$/ });
 await testBtn.click();
-await page.waitForTimeout(600);
+await settle(page);
 check("testing asks the backend, by address and credential id",
   (await page.evaluate(() => window.__tested)).length === 1 &&
   (await page.evaluate(() => window.__tested))[0].address === "192.0.2.10",
@@ -340,16 +341,16 @@ check("and says it worked, with how long it took",
 
 // A wrong password and an unreachable host are different problems.
 await testAt.fill("192.0.2.99");
-await page.waitForTimeout(200);
+await settle(page);
 await testBtn.click();
-await page.waitForTimeout(600);
+await settle(page);
 check("a device that answered and said no reads as a credential problem",
   /rejected the credentials/.test(await ssh.textContent()), (await ssh.textContent()).slice(-160));
 
 await testAt.fill("192.0.2.123");
-await page.waitForTimeout(200);
+await settle(page);
 await testBtn.click();
-await page.waitForTimeout(600);
+await settle(page);
 check("and one that never answered says the login was not tested at all",
   /login itself was not tested/.test(await ssh.textContent()), (await ssh.textContent()).slice(-160));
 
@@ -360,7 +361,7 @@ check("SNMP is not offered a login test, because a shell cannot check one",
 const settings = async () => {
   // Settings is on the rail, at its foot.
   await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 
 await settings();
@@ -375,9 +376,9 @@ check("this project's Settings lists the login it uses",
   const first = logins.locator('.cv-cred-override[data-kind="ssh"]').first();
   await field(first, "Username").fill("backup-reader");
   await field(first, "Password").fill(SECRETS.password);
-  await page.waitForTimeout(200);
+  await settle(page);
   await first.locator("button", { hasText: /^Save$/ }).first().click();
-  await page.waitForTimeout(600);
+  await settle(page);
   const sshBlocks = logins.locator('.cv-cred-override[data-kind="ssh"]');
   check("a project can keep more than one SSH login: saving one offers a place for the next",
     (await sshBlocks.count()) === 2 && /Another SSH login for this project/.test(await logins.textContent()),
@@ -388,12 +389,12 @@ check("this project's Settings lists the login it uses",
 
 // Now the other project on the same machine and the same vault.
 await page.locator(".cv-tools .cv-crumb-home").first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-more summary").click(); // under More
 await page.locator(".cv-more button", { hasText: "Close project" }).first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-project-open", { hasText: "Other" }).first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await settings();
 
 const theirs = await page.locator('[data-region="project-credentials"]').textContent();

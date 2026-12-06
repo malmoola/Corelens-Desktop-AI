@@ -13,7 +13,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/discover.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -163,14 +163,15 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 // Open the sweep panel.
 await page.locator("button", { hasText: "Ping sweep" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.locator(".cv-subnet-row input").first().fill("192.168.77.0/24");
-await page.waitForTimeout(300);
+await settle(page);
 
 check("the sweep panel opens on the desktop path",
   (await page.locator("button", { hasText: /^Sweep$/ }).count()) >= 1);
@@ -183,7 +184,7 @@ check("identification is on by default", identifyOn);
 check("the port scan is on by default", portsOn);
 
 await page.locator("button", { hasText: /^Sweep$/ }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 
 const sent = await page.evaluate(() => window.__cvSweepCalls[0]);
 check("the panel asks the backend to identify and to scan ports",
@@ -195,7 +196,7 @@ await page.evaluate((rows) => {
   for (const r of rows) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
   window.__cvEmit("corelens://sweep", { kind: "finished", alive: rows.length, scanned: 254, cancelled: false });
 }, hits);
-await page.waitForTimeout(500);
+await settle(page);
 
 const headers = await page.locator(".cv-discover-table thead th").allTextContents();
 check("the table has a column for every thing the sweep learns",
@@ -262,7 +263,7 @@ check("a host with no open ports shows a dash", apPorts.trim() === "—", apPort
 // Turning identification off has to reach the backend, for the network where
 // a port scan would be noticed.
 await page.locator(".cv-check", { hasText: "Identify" }).locator("input").uncheck();
-await page.waitForTimeout(150);
+await settle(page);
 const portsDisabled = await page.locator(".cv-check", { hasText: "Ports" }).locator("input").isDisabled();
 check("turning identification off disables the port scan with it", portsDisabled);
 
@@ -271,7 +272,7 @@ check("turning identification off disables the port scan with it", portsDisabled
 await page.locator("button", { hasText: "Select none" }).first().click();
 await rowFor("192.168.77.221").locator("input[type=checkbox]").check();
 await page.locator("button", { hasText: /Add 1 to diagram/ }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const added = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   // Every page, because which one is active is not what is being tested here.
@@ -318,7 +319,7 @@ await page.locator("button", { hasText: "Select none" }).first().click();
 await rowFor("192.168.77.7").locator("input[type=checkbox]").check();
 await rowFor("192.168.77.129").locator("input[type=checkbox]").check();
 await page.locator("button", { hasText: /Add 2 to diagram/ }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const afterAdd = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   const nodes = d.pages ? Object.values(d.pages).flatMap((pg) => pg.nodes ?? []) : d.nodes ?? [];
@@ -356,7 +357,7 @@ await page.locator("button", { hasText: "Select none" }).first().click();
 await rowFor("192.168.77.250").locator("input[type=checkbox]").check();
 await rowFor("192.168.77.251").locator("input[type=checkbox]").check();
 await page.locator("button", { hasText: /Add 2 to diagram/ }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const certNodes = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   const nodes = d.pages ? Object.values(d.pages).flatMap((pg) => pg.nodes ?? []) : d.nodes ?? [];
@@ -395,7 +396,7 @@ check("nothing is read until a credential is chosen", await arpButton.isDisabled
 const macBefore129 = await cell("192.168.77.129", "MAC address");
 await arpCred.selectOption("snmp-lab");
 await arpButton.click();
-await page.waitForTimeout(400);
+await settle(page);
 const gwCalls = await page.evaluate(() => window.__cvGatewayCalls ?? []);
 check("the gateway and the chosen credential are what is sent",
   gwCalls.length === 1 && gwCalls[0].gateway === "192.168.77.1" && gwCalls[0].credentialId === "snmp-lab",
@@ -421,26 +422,26 @@ if (process.env.CV_SHOT) {
 {
   const tab = (name) => page.locator(".cv-panel .cv-tabs button", { hasText: name }).first();
   await tab("Ping sweep").click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator("button", { hasText: /^Sweep$/ }).first().click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.evaluate((rows) => {
     window.__cvEmit("corelens://sweep", { kind: "started", total: 254 });
     window.__cvEmit("corelens://sweep", { kind: "alive", ...rows[0] });
   }, hits);
-  await page.waitForTimeout(200);
+  await settle(page);
   const table = () => page.locator(".cv-discover-table tbody tr");
   check("(a sweep is running, one address in so far)", (await table().count()) === 1 && (await page.locator("button", { hasText: /^Stop$/ }).count()) >= 1);
   await tab("Monitored objects").click();
-  await page.waitForTimeout(300);
+  await settle(page);
   // More answer while the panel is away, and the sweep ends.
   await page.evaluate((rows) => {
     for (const r of rows.slice(1)) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
     window.__cvEmit("corelens://sweep", { kind: "finished", alive: rows.length, scanned: 254, cancelled: false });
   }, hits);
-  await page.waitForTimeout(200);
+  await settle(page);
   await tab("Ping sweep").click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("what answered while the tab was away is in the table", (await table().count()) === hits.length, `${await table().count()} of ${hits.length}`);
   check("and the sweep that ended meanwhile is not still running", (await page.locator(".cv-panel button", { hasText: /^Stop$/ }).count()) === 0 && new RegExp(`${hits.length} of 254 addresses answered`).test(await page.locator(".cv-panel").textContent()));
 }

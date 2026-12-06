@@ -510,6 +510,21 @@ mod tests {
         vec![b; 32]
     }
 
+    /// The endpoint for a test's own data folder. On Windows the pipe is
+    /// named after the user, the same for every folder; a test's is named
+    /// after its folder instead, so tests running at once, or an app on
+    /// the same machine, never answer each other's calls.
+    #[cfg(windows)]
+    fn own(dir: &Path) -> Endpoint {
+        let folder: String = dir.file_name().unwrap_or_default().to_string_lossy().chars().filter(char::is_ascii_alphanumeric).collect();
+        Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-test-{}-{folder}", std::process::id()), ..endpoint(dir) }
+    }
+
+    #[cfg(not(windows))]
+    fn own(dir: &Path) -> Endpoint {
+        endpoint(dir)
+    }
+
     #[tokio::test]
     async fn both_ends_with_the_key_run_a_call() {
         let (a, b) = tokio::io::duplex(1 << 16);
@@ -558,7 +573,7 @@ mod tests {
     #[tokio::test]
     async fn local_only_is_refused_at_the_proxy_with_its_reason() {
         let dir = tempfile::tempdir().unwrap();
-        let ep = endpoint(dir.path());
+        let ep = own(dir.path());
         assert_eq!(ep.local_only_file, dir.path().join("mcp.local-only"));
         std::fs::write(&ep.local_only_file, b"local only\n").unwrap();
         let client = Client { endpoint: ep };
@@ -602,7 +617,7 @@ mod tests {
     #[tokio::test]
     async fn a_running_proxy_follows_the_marker_call_by_call() {
         let dir = tempfile::tempdir().unwrap();
-        let ep = endpoint(dir.path());
+        let ep = own(dir.path());
         let app = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
         let running = listen(ep.clone(), Arc::clone(&app) as Arc<dyn Backend>).await.unwrap();
         let client = Client { endpoint: ep.clone() };
@@ -665,8 +680,10 @@ mod tests {
             let mut r = BufReader::new(r);
             let hello = read_line(&mut r).await.unwrap();
             write_line(&mut w, &json!({ "nonce": hex::encode([1u8; 32]), "proof": hex::encode(proof(&key(9), "server", &hex::decode(hello["nonce"].as_str().unwrap()).unwrap(), &[1u8; 32])) })).await.unwrap();
+            // Everything the client sent, to the end of its connection.
             let mut rest = String::new();
-            let _ = tokio::time::timeout(Duration::from_millis(300), r.read_to_string(&mut rest)).await;
+            let read = tokio::time::timeout(Duration::from_secs(120), r.read_to_string(&mut rest)).await;
+            read.expect("the client closes its connection").unwrap();
             (hello, rest)
         });
         let out = call_over(a, &key(7), "get_config", json!({ "target": "SW1" }), None).await;
@@ -702,7 +719,7 @@ mod tests {
     #[tokio::test]
     async fn listening_serves_and_stopping_removes_the_endpoint_and_key() {
         let dir = tempfile::tempdir().unwrap();
-        let ep = endpoint(dir.path());
+        let ep = own(dir.path());
         let client = Client { endpoint: ep.clone() };
         assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::error(NOT_LISTENING), "nothing listening yet");
         let running = listen(ep.clone(), Arc::new(Named)).await.unwrap();
@@ -715,9 +732,13 @@ mod tests {
         assert_eq!(out, Outcome::ok("ran corelens_status with {}"));
         running.stop().await;
         assert!(!ep.key_file.exists());
-        let start = std::time::Instant::now();
+        // The clock held from here: it moves only when the call waits on
+        // it, so a call that waits for anything (a busy pipe, a handshake,
+        // a pause before trying again) shows, however busy the machine.
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
         assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::error(NOT_LISTENING));
-        assert!(start.elapsed() < Duration::from_secs(1), "an absent app is reported at once, not after a wait");
+        assert_eq!(start.elapsed(), Duration::ZERO, "an absent app is reported at once, not after a wait");
     }
 
     /// The Mac App Store's sandbox keeps an app's data under

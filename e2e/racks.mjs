@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/racks.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -80,8 +80,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(1000);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const data = (id) => st((id) => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === id).data, id);
@@ -107,24 +108,24 @@ const dragInto = async (source, rackName, topU, units) => {
     const b = body.getBoundingClientRect();
     body.scrollTop += r.top + y - (b.top + b.height / 2);
   }, y);
-  await page.waitForTimeout(100);
+  await settle(page);
   // Taken by its upper half, as a hand would: the lower edge of a chosen box
   // is its height handle.
   const sb = await source.boundingBox();
   await source.dragTo(slots(rackName), { sourcePosition: { x: Math.min(20, sb.width / 2), y: Math.max(2, Math.min(4, sb.height / 3)) }, targetPosition: { x: 40, y } });
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 
 // Racks is a screen on the rail, which is where a 42U elevation can have
 // the height it always needed.
 await page.locator(".cv-nav-item", { hasText: /^Racks$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 
 // ------------------------------------------------------ from devices
 check("the Racks tab starts with no racks", (await page.locator(".cv-racks-empty").count()) === 1);
 const before = await positions();
 await page.locator(".cv-racks button", { hasText: "Build racks from devices" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("building from devices makes the rack the devices name", (await page.locator(".cv-rack").count()) === 1 &&
   (await page.locator(".cv-rack-name").inputValue()) === "RACK-01");
 check("and says what it did", (await message()) === "Added 1 rack and placed 3 devices.", await message());
@@ -149,7 +150,7 @@ check("a device can go to the bottom U", (await uOf("srv")) === 1, String(await 
 // space another box holds.
 {
   await item("sw").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("a chosen box shows a grip and a height handle",
     (await item("sw").locator(".cv-rack-item-grip").count()) === 1 && (await item("sw").locator('[data-region="rack-resize"]').count()) === 1);
   check("a box not chosen shows neither", (await item("srv").locator('[data-region="rack-resize"]').count()) === 0);
@@ -160,10 +161,10 @@ check("a device can go to the bottom U", (await uOf("srv")) === 1, String(await 
     await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
     await page.mouse.down();
     await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2 + dUnits * UNIT, { steps: 8 });
-    await page.waitForTimeout(100);
+    await settle(page);
     const ghost = await page.locator(".cv-rack-ghost").count();
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     return ghost;
   };
   const ghost = await dragHandle(2);
@@ -178,7 +179,7 @@ check("a device can go to the bottom U", (await uOf("srv")) === 1, String(await 
   // SRV-1 holds U1–2; a box at U4 stretched down to U1 is refused.
   await dragInto(item("sw"), "RACK-01", 4, 1);
   await item("sw").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await handle.scrollIntoViewIfNeeded();
   await dragHandle(3);
   check("stretching into space another box holds is refused, and nothing changes",
@@ -187,28 +188,28 @@ check("a device can go to the bottom U", (await uOf("srv")) === 1, String(await 
 }
 await item("sw").click();
 await page.keyboard.press("ArrowUp");
-await page.waitForTimeout(200);
+await settle(page);
 check("the arrow keys move the selected device a U", (await uOf("sw")) === 31, String(await uOf("sw")));
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 check("and undo puts it back", (await uOf("sw")) === 30, String(await uOf("sw")));
 await item("sw").click();
 check("the device's details are shown", /U30 · 1U · mounted front · full depth/.test(await page.locator(".cv-racks-chosen").textContent()));
 
 await page.locator(".cv-racks input[aria-label='Filter devices']").fill("AP");
-await page.waitForTimeout(200);
+await settle(page);
 const waitingAp = page.locator(".cv-racks-device", { hasText: "AP-1" });
 check("devices with a height and no rack wait beside the racks", (await waitingAp.count()) === 1 &&
   (await page.locator(".cv-racks-device", { hasText: "LAPTOP" }).count()) === 0);
 await page.locator(".cv-racks input[aria-label='New rack name']").fill("RACK-02");
 await page.locator(".cv-racks input[aria-label='New rack height in U']").fill("12");
 await page.locator(".cv-racks button", { hasText: "Add rack" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a rack can be added with its height", (await page.locator(".cv-rack").count()) === 2 &&
   (await slots("RACK-02").evaluate((el) => el.clientHeight)) === 12 * UNIT);
 await page.locator(".cv-racks input[aria-label='New rack name']").fill("rack-02");
 await page.locator(".cv-racks button", { hasText: "Add rack" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("but not twice under one name", (await page.locator(".cv-rack").count()) === 2 && /already a rack/.test(await message()), await message());
 await dragInto(waitingAp, "RACK-02", 12, 1);
 check("dragging a waiting device in puts it in that rack", (await data("ap")).rack === "RACK-02" && (await uOf("ap")) === 12,
@@ -216,42 +217,42 @@ check("dragging a waiting device in puts it in that rack", (await data("ap")).ra
 const name2 = page.locator(".cv-rack", { has: slots("RACK-02") }).locator(".cv-rack-name");
 await name2.fill("RACK-02B");
 await name2.blur();
-await page.waitForTimeout(300);
+await settle(page);
 check("renaming a rack carries its devices with it", (await data("ap")).rack === "RACK-02B");
 const height2 = page.locator(".cv-rack", { has: slots("RACK-02B") }).locator("input[aria-label='Rack height in U']");
 await height2.fill("4");
 await height2.blur();
-await page.waitForTimeout(300);
+await settle(page);
 check("shrinking a rack below a device is refused", /above 4U/.test(await message()) && (await height2.inputValue()) === "12", await message());
 
 // ---------------------------------------------------------- front and rear
 await page.locator(".cv-seg button", { hasText: "Rear" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("from the rear, a full-depth device shows from behind", (await item("srv").getAttribute("class")).includes("is-behind"));
 check("and a half-depth one on the front face is not there", (await item("panel").count()) === 0);
 await page.locator(".cv-seg button", { hasText: "Front" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 await item("panel").click();
 await page.locator(".cv-racks-chosen button", { hasText: "Mount rear" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("a device can be mounted on the rear", (await data("panel")).rackFace === "rear" && (await item("panel").count()) === 0);
 await page.locator(".cv-seg button", { hasText: "Rear" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("where the rear view shows it", (await item("panel").count()) === 1 && !(await item("panel").getAttribute("class")).includes("is-behind"));
 await page.locator(".cv-seg button", { hasText: "Front" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 await dragInto(page.locator(".cv-racks-device", { hasText: "AP-1" }).or(item("ap")).first(), "RACK-01", 39, 1);
 // AP-1 moved racks: into U39, which the rear-mounted half-depth panel shares.
 check("a full-depth device cannot share a U with a rear half-depth one", (await data("ap")).rack === "RACK-02B", await message());
 await item("sw").click();
 await page.locator(".cv-racks-chosen button", { hasText: "Make half depth" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 await dragInto(item("sw"), "RACK-01", 39, 1);
 check("but a half-depth one on the front can", (await uOf("sw")) === 39, `${await uOf("sw")} ${await message()}`);
 
 // Exporting the elevation.
 await page.locator(".cv-racks button", { hasText: "Export front as SVG" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const svg = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("the elevation exports as SVG with every rack", svg.startsWith("<svg") && svg.includes("RACK-01") && svg.includes("RACK-02B") && svg.includes(">SW-1<"),
   svg.slice(0, 80));
@@ -263,7 +264,7 @@ await st(() => {
   s.copySelection();
   s.paste();
 });
-await page.waitForTimeout(300);
+await settle(page);
 const copy = await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.data.label === "SRV-1" && n.id !== "srv").data);
 check("a pasted copy is not in the original's U", copy.rack === "RACK-01" && copy.rackU === undefined, JSON.stringify(copy));
 check("and waits to be placed", (await page.locator(".cv-rack-foot").first().textContent()).includes("Not placed: SRV-1"));
@@ -272,30 +273,30 @@ check("and waits to be placed", (await page.locator(".cv-rack-foot").first().tex
 // Back to the diagram: the inspector is part of the workspace, which the
 // Racks screen covers.
 await page.locator(".cv-tools .cv-crumb-home").first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-panel button", { hasText: /^Monitored objects/ }).first().click();
 await st(() => window.__cvStore.getState().select(null, "e2"));
-await page.waitForTimeout(300);
+await settle(page);
 const length = page.locator(".cv-inspector .cv-field", { hasText: "Cable length" }).locator("input");
 check("a link's inspector takes a cable length", (await length.count()) === 1);
 await length.fill("15 m");
-await page.waitForTimeout(200);
+await settle(page);
 check("which the link keeps", await st(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "e2").data.cableLength === "15 m"));
 
 const exportMenu = page.locator("details.cv-dropdown", { has: page.locator("summary", { hasText: "Export" }) });
 await exportMenu.locator("summary").click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".cv-dropdown-menu button", { hasText: "Cable schedule as CSV" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const csv = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("the cable schedule exports as CSV, in port order", csv ===
   "Page,Device A,Port A,Device B,Port B,Cable,Length,Label\r\n" +
   "Logical,SW-1,Gi1/0/2,PANEL-1,2,\"Fibre, multimode\",15 m,\r\n" +
   "Logical,SW-1,Gi1/0/10,SRV-1,eth0,Copper,2 m,C-0001", JSON.stringify(csv));
 if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".cv-dropdown-menu button", { hasText: "Validation report" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const report = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("and is in the report", report.includes("## Cable schedule (2)") && report.includes("| Logical | SW-1 | Gi1/0/10 | SRV-1 | eth0 | Copper | 2 m | C-0001 |"),
   report.slice(report.indexOf("## Cable"), report.indexOf("## Cable") + 300));

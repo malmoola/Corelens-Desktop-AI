@@ -1,7 +1,7 @@
 // The page as paper: rulers along the top and left at the zoom,
 // page presets that fix the sheet's size, the print margin, and the 1:1
 // print scale that sets the viewport for the print job.
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -46,8 +46,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const canvas = () => st(() => window.__cvStore.getState().doc.pages[0].canvas);
@@ -56,7 +57,7 @@ const viewport = () => page.evaluate(() => {
   return { x: Math.round(m.e), y: Math.round(m.f), zoom: +m.a.toFixed(3) };
 });
 const openPage = () => page.locator(".cv-page-menu").evaluate((d) => { d.open = true; });
-const settle = () => page.waitForTimeout(350);
+const settle = () => idle(page);
 
 // ------------------------------------------------------------- rulers
 

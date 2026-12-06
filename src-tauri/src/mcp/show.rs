@@ -523,10 +523,24 @@ mod tests {
         let held = tokio::net::TcpSocket::new_v4().unwrap();
         held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let port = held.local_addr().unwrap().port();
+        // What one refused connection takes here and now: next to nothing
+        // on most systems, about two seconds on Windows, longer on a busy
+        // machine. The run is measured against it, not against a fixed time.
+        let refusal = {
+            let start = std::time::Instant::now();
+            tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap_err();
+            start.elapsed()
+        };
         let start = std::time::Instant::now();
         let err = run("SW9", "127.0.0.1", port, &logins(), "show ip arp", store(), None).await.unwrap_err();
+        let took = start.elapsed();
         assert!(err.contains("refused the connection on port"), "{err}");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        // Said as soon as it is refused: one refusal and a little work, not
+        // a second try after a pause, nor a wait for the time a connection is
+        // given to answer.
+        let work = Duration::from_secs(3);
+        assert!(took < refusal + work, "a refusal was said after {took:?}; one refusal here takes {refusal:?}");
+        assert!(took < CONNECT, "{took:?}");
         drop(held);
     }
 

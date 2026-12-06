@@ -3,7 +3,7 @@
 // folder inside itself, deleting a folder moves its contents up — so the page
 // is exercised against a store that behaves, not one that says yes.
 // Invented names only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -82,7 +82,7 @@ await page.addInitScript(({ now }) => {
 }, { now: NOW });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 
 const region = page.locator('[data-region="projects"]');
 const names = () => region.locator(".cv-project-list > li .cv-project-title").allInnerTexts();
@@ -92,7 +92,7 @@ const newFolder = async (name) => {
   await region.locator("button", { hasText: "New folder" }).click();
   await region.locator('input[aria-label="Folder name"]').fill(name);
   await region.locator("button", { hasText: "Create folder" }).click();
-  await page.waitForTimeout(250);
+  await settle(page);
 };
 
 // ------------------------------------------------------------- at the top
@@ -107,7 +107,7 @@ check("folders come first, by name, then the projects", JSON.stringify(rows.slic
 await region.locator("button", { hasText: "New folder" }).click();
 await region.locator('input[aria-label="Folder name"]').fill("customer a");
 await region.locator("button", { hasText: "Create folder" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 check("a second folder of the same name beside the first is refused, and says why",
   /already a folder called “customer a”/.test(await region.locator(".cv-pfolder-problem").innerText()));
 await region.locator("button", { hasText: /^Cancel$/ }).click();
@@ -118,13 +118,13 @@ const exact = (name) => new RegExp(`^(▸\\s*)?${name.replace(/[.*+?^${}()|[\]\\
 const projectRow = (name) => region.locator(".cv-project-list > li[data-project]", { has: page.locator(".cv-project-title", { hasText: exact(name) }) });
 const folderRow = (name) => region.locator(".cv-project-list > li.cv-pfolder-row", { has: page.locator(".cv-project-title", { hasText: exact(name) }) });
 await projectRow("Branch refresh").locator("select.cv-pfolder-move").selectOption({ label: "Customer A" });
-await page.waitForTimeout(300);
+await settle(page);
 check("a project moved into a folder leaves the top", !(await names()).includes("Branch refresh"), JSON.stringify(await names()));
 check("and the folder counts it", /1 project/.test(await folderRow("Customer A").innerText()));
 
 // ------------------------------------------------------- into a folder
 await folderRow("Customer A").locator(".cv-pfolder-open").click();
-await page.waitForTimeout(250);
+await settle(page);
 check("opening a folder shows its name and a way back up",
   (await heading()) === "Customer A" && (await region.locator(".cv-pfolder-crumbs").innerText()).includes("All projects"), await heading());
 check("and only what is in it", JSON.stringify(await names()) === JSON.stringify(["Branch refresh"]), JSON.stringify(await names()));
@@ -133,9 +133,9 @@ check("a folder made here is a sub-folder", (await names()).some((n) => n.includ
 
 // A new project made while inside a folder lands in it.
 await page.evaluate(() => window.__cvStore.getState().createProject({ name: "Site 1 cutover" }));
-await page.waitForTimeout(400);
+await settle(page);
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(500);
+await settle(page);
 check("a project created inside a folder is filed in that folder",
   (await page.evaluate(() => Object.entries(window.__db.placement).find(([p]) => window.__db.projects.find((x) => x.id === p)?.name === "Site 1 cutover")?.[1])) ===
     (await page.evaluate(() => window.__db.folders.find((f) => f.name === "Customer A").id)));
@@ -143,33 +143,33 @@ check("and the screen comes back to the folder it was made in", (await heading()
 
 // ------------------------------------------------------- moving by drag
 await projectRow("Site 1 cutover").locator(".cv-project-title").dragTo(folderRow("Site 1"));
-await page.waitForTimeout(300);
+await settle(page);
 check("dragging a project onto a sub-folder moves it there", !(await names()).includes("Site 1 cutover"), JSON.stringify(await names()));
 await folderRow("Site 1").locator(".cv-pfolder-open").click();
-await page.waitForTimeout(250);
+await settle(page);
 const crumbs = await region.locator(".cv-pfolder-crumbs").innerText();
 check("two levels down, the path says so", /All projects\s*›\s*Customer A\s*›\s*Site 1/.test(crumbs), crumbs);
 check("and the dragged project is there", JSON.stringify(await names()) === JSON.stringify(["Site 1 cutover"]), JSON.stringify(await names()));
 await projectRow("Site 1 cutover").locator(".cv-project-title").dragTo(region.locator(".cv-pfolder-crumb", { hasText: "All projects" }));
-await page.waitForTimeout(300);
+await settle(page);
 check("dragging onto a crumb moves it up to that level", (await names()).length === 0);
 check("an empty folder says what to do", /This folder is empty/.test(await region.innerText()));
 
 // ------------------------------------------------ a folder cannot go inside itself
 await region.locator(".cv-pfolder-crumb", { hasText: "All projects" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 const aMoves = await folderRow("Customer A").locator("select.cv-pfolder-move option").allInnerTexts();
 check("a folder's move menu leaves out itself and everything under it",
   !aMoves.some((o) => o.startsWith("Customer A")) && aMoves.includes("Customer B"), JSON.stringify(aMoves));
 await folderRow("Customer B").locator("select.cv-pfolder-move").selectOption({ label: "Customer A / Site 1" });
-await page.waitForTimeout(300);
+await settle(page);
 check("a folder moves under another", !(await names()).some((n) => n.includes("Customer B")), JSON.stringify(await names()));
 
 // ------------------------------------------------------------- renaming
 await folderRow("Customer A").locator("button", { hasText: "Rename" }).click();
 await region.locator('.cv-pfolder-row input[aria-label="Folder name"]').fill("Customer Alpha");
 await page.keyboard.press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 check("a folder is renamed in place", (await names()).some((n) => n.includes("Customer Alpha")), JSON.stringify(await names()));
 
 // ------------------------------------------------------------- deleting
@@ -179,7 +179,7 @@ const said = await dialog.innerText();
 check("deleting a folder says what moves where and that no project is deleted",
   /1 project and 2 folders move to All projects\. No project is deleted\./.test(said), said);
 await dialog.locator("button", { hasText: "Delete folder" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const after = await names();
 check("its project comes up to the top, and its sub-folder with it",
   after.includes("Branch refresh") && after.some((n) => n.includes("Site 1")), JSON.stringify(after));
@@ -187,11 +187,11 @@ check("no project was deleted", (await page.evaluate(() => window.__db.projects.
 
 // ------------------------------------------------------------- archived
 await projectRow("Core swap").locator("select.cv-pfolder-move").selectOption({ label: "Site 1" });
-await page.waitForTimeout(250);
+await settle(page);
 await page.evaluate(() => { window.__db.projects.find((p) => p.name === "Core swap").archived = true; });
 await page.evaluate(() => window.__cvStore.getState().refreshProjects());
 await page.locator("label", { hasText: "Show archived" }).locator("input").check();
-await page.waitForTimeout(250);
+await settle(page);
 check("archived projects are one flat list, each saying which folder it is in",
   /Core swap/.test(await region.innerText()) && /in Site 1/.test(await region.innerText()) && (await region.locator(".cv-pfolder-row").count()) === 0,
   (await region.innerText()).slice(0, 300));

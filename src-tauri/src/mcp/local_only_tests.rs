@@ -78,7 +78,7 @@ async fn switch(state: &AppState, mcp: &McpState, dir: &Path, to: Option<&str>) 
         local_only_noted(state, dir, Cause::Opened, &before, &after)
     };
     if follow {
-        follow_settings(mcp, state, bridge::endpoint(dir), Arc::new(Answering)).await;
+        follow_settings(mcp, state, super::roundtrip::own_endpoint(dir), Arc::new(Answering)).await;
     }
 }
 
@@ -92,8 +92,8 @@ async fn switch(state: &AppState, mcp: &McpState, dir: &Path, to: Option<&str>) 
 async fn opening_a_local_only_workspace_stops_the_bridge_and_opening_another_starts_it_again() {
     let t = two_workspaces();
     let dir = tempfile::tempdir().unwrap();
-    let marker = bridge::endpoint(dir.path()).local_only_file;
-    let client = Client { endpoint: bridge::endpoint(dir.path()) };
+    let marker = super::roundtrip::own_endpoint(dir.path()).local_only_file;
+    let client = Client { endpoint: super::roundtrip::own_endpoint(dir.path()) };
     let mcp = McpState::default();
     {
         let conn = t.state.db.lock().unwrap();
@@ -108,7 +108,7 @@ async fn opening_a_local_only_workspace_stops_the_bridge_and_opening_another_sta
     // The window starts on the start screen, where this computer's switch
     // alone counts: off, so the bridge listens.
     open(&t.state, None);
-    follow_settings(&mcp, &t.state, bridge::endpoint(dir.path()), Arc::new(Answering)).await;
+    follow_settings(&mcp, &t.state, super::roundtrip::own_endpoint(dir.path()), Arc::new(Answering)).await;
     assert!(listening(&mcp) && !marker.exists());
     assert_eq!(client.call("get_device", json!({}), None).await, Outcome::ok("answered get_device"));
 
@@ -441,7 +441,7 @@ async fn get_change_status_answers_only_about_a_change_of_the_open_project() {
 async fn refusals_the_proxy_gave_while_the_window_was_closed_are_recorded_at_the_next_start() {
     let state = super::roundtrip::app_state_as("SW1", true);
     let dir = tempfile::tempdir().unwrap();
-    let endpoint = bridge::endpoint(dir.path());
+    let endpoint = super::roundtrip::own_endpoint(dir.path());
     std::fs::write(&endpoint.local_only_file, b"local only\n").unwrap();
     let client = Client { endpoint: endpoint.clone() };
     let out = client.call("get_device", json!({ "target": "SECRET-HOST-1" }), Some("an assistant")).await;

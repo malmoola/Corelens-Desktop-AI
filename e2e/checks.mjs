@@ -9,7 +9,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/checks.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -98,10 +98,11 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 
 const openBackups = async () => {
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.locator("button", { hasText: "Backups" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 
 await openBackups();
@@ -122,7 +123,7 @@ check("only runs with show commands can be checked", runOptions.length === 2 &&
   runOptions[0].includes("2026-08-28 11:00:00"), runOptions.join(" | "));
 
 await section.locator("button", { hasText: "Add check" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 check("a new check starts empty",
   (await rowField(0, "Command").inputValue()) === "" && (await rowField(0, "Text or pattern").inputValue()) === "");
 await rowField(0, "Name").fill("Default route");
@@ -130,7 +131,7 @@ await rowField(0, "Command").fill("show ip route");
 await rowField(0, "Text or pattern").fill("0.0.0.0/0");
 
 await section.locator("button", { hasText: "Add check" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 await rowField(1, "Name").fill("No link flaps");
 await rowField(1, "Command").fill("show logging");
 await rowField(1, "Output", "select").selectOption("notContains");
@@ -138,9 +139,9 @@ await rowField(1, "Text or pattern").fill("updown");
 await rows.nth(1).locator(".cv-check", { hasText: "Ignore case" }).locator("input").check();
 
 await section.locator("button", { hasText: "Add check" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 await rowField(2, "Command").fill("show version");
-await page.waitForTimeout(200);
+await settle(page);
 
 check("an incomplete check is counted as not running",
   (await section.innerText()).includes("1 check is missing a command or text"), await section.innerText());
@@ -148,7 +149,7 @@ check("the button counts only the checks that will run", (await runButton.innerT
   await runButton.innerText());
 
 await runButton.click();
-await page.waitForTimeout(400);
+await settle(page);
 const call = await page.evaluate(() => [...window.__cvCalls].reverse().find((c) => c.cmd === "run_backup_checks"));
 check("the newest run with show commands is the one checked", call?.args?.stamp === "20260828-110000",
   JSON.stringify(call?.args?.stamp));
@@ -175,7 +176,7 @@ check("a gap in collection is not called a failure",
   (await resultRows.filter({ hasText: "Not captured" }).innerText()).includes("is not in this device's capture"));
 
 await section.locator(".cv-check", { hasText: "Only what did not pass" }).locator("input").check();
-await page.waitForTimeout(150);
+await settle(page);
 check("only what did not pass hides the passes",
   (await resultRows.count()) === 3 && !(await section.locator(".cv-check-results").innerText()).includes("Pass"));
 
@@ -190,14 +191,14 @@ check("after a restart every check comes back, the incomplete one too",
 
 await page.evaluate(() => { window.__cvRefuse = true; });
 await page.locator(".cv-backup-checks button", { hasText: /^Run/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const problem = await page.locator(".cv-backup-checks .cv-discover-problem").innerText().catch(() => "");
 check("a refused pattern is shown as the backend said it, naming the check",
   problem.includes("No link flaps") && problem.includes("not a valid regular expression"), problem);
 check("and the button is usable again", !(await page.locator(".cv-backup-checks button", { hasText: /^Run/ }).isDisabled()));
 
 await page.locator(".cv-backup-checks .cv-check-row").nth(2).locator("button", { hasText: "Remove check" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 check("a check can be removed", (await page.locator(".cv-backup-checks .cv-check-row").count()) === 2);
 
 await browser.close();

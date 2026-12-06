@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/history.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -54,10 +54,12 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 
 const open = async () => {
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(1200);
+  await settle(page);
   if (await page.locator(".cv-recovery").count()) {
     await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
+    await settle(page);
   }
 };
 const state = () => page.evaluate(() => {
@@ -78,13 +80,13 @@ await page.evaluate(() => {
 let st = await state();
 check("205 edits keep the last two hundred undo steps", st.past === 200 && st.label === "LAB-EDIT-205", JSON.stringify(st));
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 st = await state();
 check("undo steps back one edit", st.label === "LAB-EDIT-204" && st.future === 1, JSON.stringify(st));
 
 await page.evaluate(() => document.activeElement?.blur());
 await page.keyboard.press("Control+s");
-await page.waitForTimeout(1500);
+await settle(page);
 const savedLabel = await page.evaluate(() => JSON.parse(sessionStorage.getItem("cv-saved") ?? "null")?.document?.pages?.[0]?.nodes?.find((n) => n.id === "n2")?.data?.label);
 check("the project saves", savedLabel === "LAB-EDIT-204", JSON.stringify(savedLabel));
 
@@ -94,11 +96,11 @@ st = await state();
 check("after reopening, the undo history is still there", st.past === 199 && st.future === 1 && st.label === "LAB-EDIT-204",
   JSON.stringify(st));
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(200);
+await settle(page);
 check("and undo carries on from where it was", (await state()).label === "LAB-EDIT-203", JSON.stringify(await state()));
 await page.keyboard.press("Control+y");
 await page.keyboard.press("Control+y");
-await page.waitForTimeout(200);
+await settle(page);
 check("redo too, into the step undone before saving", (await state()).label === "LAB-EDIT-205", JSON.stringify(await state()));
 
 // The file changed since that history was kept — as when it was edited on

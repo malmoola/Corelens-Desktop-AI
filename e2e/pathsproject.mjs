@@ -3,7 +3,7 @@
 // Path-Trace to Tracert, Path check and Where is — and the project screen
 // as folders down the left, cards with a health line, samples on the right.
 // Stubbed backend; nothing is sent.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -55,7 +55,7 @@ await page.addInitScript(({ ps }) => {
 }, { ps: projects });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 
@@ -77,77 +77,77 @@ check("beside the folders on the left", (await page.locator('[data-region="proje
 
 const search = page.getByLabel("Search projects");
 await search.fill("centre");
-await page.waitForTimeout(200);
+await settle(page);
 check("search narrows the cards by name", (await cards.count()) === 1 && (await cards.first().innerText()).includes("Data centre move"));
 await search.fill("CHG-100");
-await page.waitForTimeout(200);
+await settle(page);
 check("or by ticket", (await cards.count()) === 1 && (await cards.first().innerText()).includes("Branch 12"));
 await search.fill("nothing-like-it");
-await page.waitForTimeout(200);
+await settle(page);
 check("and says when nothing matches", (await page.locator('[data-region="projects"] li', { hasText: "No project matches that." }).count()) === 1);
 await search.fill("");
-await page.waitForTimeout(200);
+await settle(page);
 
 await side.last().click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Archived shows the archived project", (await cards.count()) === 1 && (await cards.first().innerText()).includes("Decommissioned site"));
 check("and ticks Show archived, which still works as before", await page.locator("label", { hasText: "Show archived" }).locator("input").isChecked());
 await side.first().click();
-await page.waitForTimeout(200);
+await settle(page);
 check("All projects brings the live ones back", (await cards.count()) === 2);
 
 // ------------------------------------------------------------- one question, four answers
 
 await branch.locator(".cv-project-open").click();
-await page.waitForTimeout(800);
+await settle(page);
 const tab = (name) => page.locator('.cv-panel button[role="tab"]', { hasText: new RegExp(`^${name}`) });
 const field = (scope, label) => page.locator(scope).locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
 
 await tab("Path-Trace").click();
-await page.waitForTimeout(400);
+await settle(page);
 await field(".cv-pathtrace", "Destination").fill("192.0.2.11");
 await field(".cv-pathtrace", "Application").fill("Customer Portal");
 await field(".cv-pathtrace", "Protocol").selectOption("udp");
 await field(".cv-pathtrace", "Port").fill("514");
 await field(".cv-pathtrace", "VRF").fill("CUST-A");
-await page.waitForTimeout(150);
+await settle(page);
 const q = await st(() => window.__cvStore.getState().pathQuestion);
 check("the question is kept in one place", q.to === "192.0.2.11" && q.app === "Customer Portal" && q.protocol === "udp" && q.port === "514" && q.vrf === "CUST-A", JSON.stringify(q));
 check("Path-Trace offers Measure and Where is beside Trace",
   (await page.locator(".cv-pathtrace .cv-discover-form button", { hasText: /^Measure$/ }).count()) === 1 && (await page.locator(".cv-pathtrace .cv-discover-form button", { hasText: /^Where is$/ }).count()) === 1);
 
 await tab("Tracert").click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Tracert asks about the same destination", (await field(".cv-tracert", "To").inputValue()) === "192.0.2.11");
 await field(".cv-tracert", "To").fill("192.0.2.10");
-await page.waitForTimeout(150);
+await settle(page);
 
 await tab("Path check").click();
-await page.waitForTimeout(300);
+await settle(page);
 const toSelect = page.locator(".cv-path-check label", { hasText: /^To/ }).locator("select");
 check("Path check has the drawn device at that address chosen", /SW-A/.test(await toSelect.locator("option:checked").innerText()), await toSelect.locator("option:checked").innerText());
 check("and the protocol and port", (await page.locator(".cv-path-check label", { hasText: /^Protocol/ }).locator("select").inputValue()) === "udp" &&
   (await page.locator(".cv-path-check label", { hasText: /^Port/ }).locator("input").inputValue()) === "514");
 await toSelect.selectOption({ label: "SW-B (192.0.2.11)" });
-await page.waitForTimeout(150);
+await settle(page);
 check("choosing a device there sets the destination for the others", (await st(() => window.__cvStore.getState().pathQuestion.to)) === "192.0.2.11");
 
 await tab("Path-Trace").click();
-await page.waitForTimeout(300);
+await settle(page);
 check("which Path-Trace now shows", (await field(".cv-pathtrace", "Destination").inputValue()) === "192.0.2.11");
 await page.locator(".cv-pathtrace .cv-discover-form button", { hasText: /^Where is$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("Where is asks about it", (await st(() => window.__cvStore.getState().dockTab)) === "whereis" && (await page.locator(".cv-whereis input.cv-mono").inputValue()) === "192.0.2.11");
 await tab("Path-Trace").click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-pathtrace .cv-discover-form button", { hasText: /^Measure$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("Measure goes to Tracert with it", (await st(() => window.__cvStore.getState().dockTab)) === "tracert" && (await field(".cv-tracert", "To").inputValue()) === "192.0.2.11");
 
 // No dropdown in the four path tools is narrower than what it says.
 for (const name of ["Path-Trace", "Path check", "Tracert", "Where is"]) {
   await tab(name).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const clipped = await page.locator(".cv-panel").evaluate((root) => [...(root ?? document).querySelectorAll("select")].flatMap((el) => {
     const r = el.getBoundingClientRect();
     if (!r.width) return [];

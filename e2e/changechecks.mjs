@@ -9,7 +9,7 @@
 // opening again only when something new is proposed; a device with no
 // timer offering the rollback alone; a clean change offering nothing.
 // Invented names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle, until } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -111,9 +111,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
@@ -121,7 +121,7 @@ const dialog = page.locator('[data-region="change-approval"]');
 
 // ------------------------------------------------- the plan, before approval
 await emit("corelens://change", change("c0ffee11", {}));
-await page.waitForTimeout(300);
+await settle(page);
 {
   const planned = dialog.locator('[data-region="change-check-plan"]');
   const text = await planned.innerText().catch(() => "");
@@ -133,7 +133,7 @@ await page.waitForTimeout(300);
 }
 await dialog.locator('[data-field="change-tick"]').check();
 await dialog.locator('[data-action="change-approve"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- held on a device waiting on its timer
 const confirmBy = Date.now() + 5 * 60000;
@@ -143,15 +143,15 @@ const rollbackProposal = change("c0ffee12", { kind: "rollback", source: "corelen
 const keepProposal = change("c0ffee13", { kind: "keep", source: "corelens", proposer: "Corelens, after change c0ffee11", reason: "Device 1 of change c0ffee11 failed its checks and waits on its confirm timer.", parent: { id: "c0ffee11", seq: 0 }, deadlineMs: confirmBy - 60000 },
   [target({ commands: ["configure confirm"], checkPlan: null, assessment: { class: "high", hardBlocks: [], summary: "Keeps on the device a change whose checks failed. Keeping it accepts: regression in routing_neighbor `192.0.2.2`." } })]);
 await emit("corelens://change", heldChange);
-await page.waitForTimeout(200);
+await settle(page);
 // The dialog is put away, as the engineer would once the push is over...
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("a change that finished with nothing proposed about it closes", (await dialog.count()) === 0);
 // ...and the held change takes it again once Corelens proposes what to do.
 await emit("corelens://change", rollbackProposal);
 await emit("corelens://change", keepProposal);
-await page.waitForTimeout(400);
+await settle(page);
 const held = dialog.locator('[data-region="change-held"]');
 check("a held change opens the dialog by itself, on the change rather than on its proposals", (await dialog.count()) === 1 && (await dialog.getAttribute("data-change")) === "c0ffee11" && (await dialog.getAttribute("data-held")) === "true" && /^Held: roll this change back, or keep it\?/.test(await dialog.locator("h2").innerText()));
 {
@@ -174,8 +174,10 @@ check("a held change opens the dialog by itself, on the change rather than on it
   const timer = await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText();
   check("the device's own timer counts down, with when Keep is still possible", /by itself at \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[45]:\d{2} left/.test(timer) && /Keep is possible until \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[34]:\d{2} left/.test(await held.locator('[data-hint="held-keep-until"]').innerText()), timer);
   const before = timer.match(/(\d{2}):(\d{2}) left/);
-  await page.waitForTimeout(2100);
-  const after = (await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/);
+  // The countdown goes on the clock, once a second: wait for a later reading.
+  const secs = (m) => Number(m[1]) * 60 + Number(m[2]);
+  const after = await until(async () => (await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/),
+    (m) => !before || (m && secs(m) < secs(before)));
   check("and the countdown runs", before && after && Number(after[1]) * 60 + Number(after[2]) < Number(before[1]) * 60 + Number(before[2]), `${before?.[0]} → ${after?.[0]}`);
   check("Plan rollback on the device is not offered a second time beside the proposal", (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 0);
   const walked = await walkKeyboard(page, '[data-region="change-approval"]');
@@ -194,7 +196,7 @@ check("a held change opens the dialog by itself, on the change rather than on it
   await held.locator('[data-option="keep"] input').check();
   await held.locator('[data-field="held-typed"]').fill("SW1");
   await approve.click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const decided = await sent("change_decide");
   const last = decided.at(-1)?.args;
   check("approving sends the keep, its device and the typed name to Rust, and nothing about the rollback", last?.id === "c0ffee13" && JSON.stringify(last.approve) === "[0]" && last.typed[0] === "SW1" && !decided.some((d) => d.args.id === "c0ffee12"), JSON.stringify(decided.map((d) => d.args)));
@@ -203,10 +205,10 @@ check("a held change opens the dialog by itself, on the change rather than on it
 await emit("corelens://change", { ...keepProposal, status: "running", decidedMs: Date.now(), decidedBy: "operator" });
 await emit("corelens://change", { ...rollbackProposal, status: "withdrawn", decidedMs: Date.now(), decidedBy: "corelens" });
 await emit("corelens://change", { ...heldChange, targets: heldChange.targets.map((t) => ({ ...t, status: "kept", confirmByMs: null, message: "Kept on the engineer's approval although its checks failed." })) });
-await page.waitForTimeout(300);
+await settle(page);
 check("once decided, nothing is offered and the device reads kept", (await held.count()) === 0 && /kept/.test(await dialog.locator('.cv-change-tstatus').innerText()) && (await dialog.getAttribute("data-held")) === null);
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Close puts it away", (await dialog.count()) === 0);
 
 // ------------------------------------------------- decide later, and opening again
@@ -216,25 +218,25 @@ const kp2 = { ...keepProposal, id: "c0ffee23", parent: { id: "c0ffee21", seq: 0 
 await emit("corelens://change", second);
 await emit("corelens://change", rb2);
 await emit("corelens://change", kp2);
-await page.waitForTimeout(300);
+await settle(page);
 check("another held change opens by itself", (await dialog.getAttribute("data-change")) === "c0ffee21" && (await held.count()) === 1);
 check("its close button says the decision is put off", /Decide later/.test(await dialog.locator('[data-action="change-close"]').innerText()));
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("put away to decide later, neither it nor its proposals open again by themselves", (await dialog.count()) === 0);
 await emit("corelens://change", { ...rb2, id: "c0ffee24", createdMs: Date.now() + 5 });
-await page.waitForTimeout(300);
+await settle(page);
 check("a new proposal about it opens it again", (await dialog.getAttribute("data-change")) === "c0ffee21" && (await held.locator('[data-option="rollback"]').getAttribute("data-change")) === "c0ffee24");
 await held.locator('[data-action="held-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 {
   const denied = (await sent("change_decide")).filter((d) => ["c0ffee23", "c0ffee24"].includes(d.args.id));
   check("Deny both denies each open proposal, approving nothing", denied.length === 2 && denied.every((d) => d.args.approve.length === 0), JSON.stringify(denied.map((d) => d.args)));
 }
 for (const id of ["c0ffee22", "c0ffee23", "c0ffee24"]) await emit("corelens://change", { ...(id === "c0ffee23" ? kp2 : { ...rb2, id }), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
-await page.waitForTimeout(200);
+await settle(page);
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- a device without a timer
 const noTimer = change("c0ffee31", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", checks: regressedChecks, message: "Held: a fact moved. The change is still on the device, and stays there until you approve the rollback proposed for it." })]);
@@ -242,7 +244,7 @@ const rb3 = change("c0ffee32", { kind: "rollback", source: "corelens", proposer:
   [target({ commands: ["interface GigabitEthernet1/0/24", " no shutdown"], mechanism: "reverseLines", checkPlan: null, alsoUndoes: [{ mark: "-", text: "ntp server 192.0.2.99" }], assessment: { class: "medium", hardBlocks: [], summary: "The reverse of the change's lines." } })]);
 await emit("corelens://change", noTimer);
 await emit("corelens://change", rb3);
-await page.waitForTimeout(300);
+await settle(page);
 check("a held device with no timer offers the rollback alone, and says the change stays until it is approved", (await dialog.getAttribute("data-change")) === "c0ffee31" && (await held.locator('[data-option="rollback"]').count()) === 1 && (await held.locator('[data-option="keep"]').count()) === 0 && /stays on it until a rollback is approved/.test(await held.locator('[data-hint="held-no-timer"]').innerText()));
 check("before the rollback is chosen, how many lines beyond the change it undoes is said", /1 line beyond/.test(await held.locator('[data-option="rollback"]').innerText()));
 await held.locator('[data-option="rollback"] input').check();
@@ -253,26 +255,26 @@ await held.locator('[data-option="rollback"] input').check();
 }
 check("a rollback by the reverse of the lines approves with the choice alone", (await held.locator('[data-field="held-typed"]').count()) === 0 && !(await held.locator('[data-action="held-approve"]').isDisabled()));
 await held.locator('[data-action="held-approve"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 {
   const last = (await sent("change_decide")).at(-1)?.args;
   check("and it is sent to Rust as that rollback", last?.id === "c0ffee32" && JSON.stringify(last.approve) === "[0]", JSON.stringify(last));
 }
 await emit("corelens://change", { ...rb3, status: "running", decidedMs: Date.now(), decidedBy: "operator" });
-await page.waitForTimeout(200);
+await settle(page);
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- a clean change
 const clean = { rows: [regressedChecks.rows[0]], regressions: 0, notCompared: 0, verdict: "clean" };
 await emit("corelens://change", change("c0ffee41", {}));
-await page.waitForTimeout(300);
+await settle(page);
 await emit("corelens://change", change("c0ffee41", { status: "done", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verified", checks: clean, message: "Pushed and verified." })]));
-await page.waitForTimeout(300);
+await settle(page);
 check("a clean change says only the expected facts moved and offers nothing to decide", (await dialog.getAttribute("data-change")) === "c0ffee41" && (await dialog.locator('[data-region="change-checks"]').getAttribute("data-verdict")) === "clean" && /only the facts the change was expected to move moved/.test(await dialog.locator('[data-hint="check-verdict"]').innerText()) && (await held.count()) === 0);
 
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- what the change reaches, before approval
 const cite = (device, command) => ({ device, command, ranMs: t0, clock: "computed" });
@@ -293,7 +295,7 @@ const reach = {
   classByText: "medium",
 };
 await emit("corelens://change", change("c0ffee51", {}, [target({ assessment: { class: "high", hardBlocks: [], summary: "Changes an interface. High risk by what it reaches." }, blastRadius: reach, checkPlan: { ...plan, neighbours: [{ device: "CORE-1", address: "192.0.2.11", steps: [plan.steps[1]] }] } })]));
-await page.waitForTimeout(300);
+await settle(page);
 {
   const shown = dialog.locator('[data-region="change-reach"]');
   const text = await shown.innerText().catch(() => "");
@@ -307,7 +309,7 @@ await page.waitForTimeout(300);
   check("a flow whose outcome cannot be told", /192\.0\.2\.200/.test(text) && /cannot be told|unknown/i.test(text), text);
 }
 await dialog.locator('[data-action="change-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

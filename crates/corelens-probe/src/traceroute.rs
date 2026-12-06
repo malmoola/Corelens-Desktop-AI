@@ -258,9 +258,15 @@ pub struct BoundedRun {
 /// starts. Killing the child closes them, those tasks end, and what they have
 /// collected is returned.
 async fn run_bounded(mut cmd: Command, wall: Duration) -> std::io::Result<BoundedRun> {
-    use std::sync::{Arc, Mutex};
+    let child = cmd.spawn()?;
+    Ok(bounded(child, wall).await)
+}
 
-    let mut child = cmd.spawn()?;
+/// [`run_bounded`] for a child already started: its pipes drained from now,
+/// and the child killed when `wall` runs out. Apart so a test can start the
+/// child itself and know it has printed before the clock starts.
+async fn bounded(mut child: tokio::process::Child, wall: Duration) -> BoundedRun {
+    use std::sync::{Arc, Mutex};
 
     // Accumulated as it arrives, into something readable from here, rather
     // than returned by the reader task when it ends. Killing a child does not
@@ -319,7 +325,7 @@ async fn run_bounded(mut cmd: Command, wall: Duration) -> std::io::Result<Bounde
         sink.lock().map(|held| held.clone()).unwrap_or_default()
     };
 
-    Ok(BoundedRun { stdout: taken(&out), stderr: taken(&err), complete })
+    BoundedRun { stdout: taken(&out), stderr: taken(&err), complete }
 }
 
 /// What a trace sent from this program came to: its hops, or why there are
@@ -498,16 +504,30 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_run_cut_short_keeps_what_it_already_printed() {
+        // The child prints its two hops, then says so in a file of its own,
+        // then hangs. The clock starts once it has said so: the test is about
+        // output printed before the kill, so it waits for there to be some
+        // rather than guessing how long a shell takes to start.
+        let dir = tempfile::tempdir().expect("a folder of its own");
+        let printed = dir.path().join("printed");
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg("printf ' 1  a (10.0.0.1)  1.0 ms  1.0 ms  1.0 ms\n 2  * * *\n'; sleep 30")
+            .arg("printf ' 1  a (10.0.0.1)  1.0 ms  1.0 ms  1.0 ms\n 2  * * *\n'; : > \"$1\"; sleep 30")
+            .arg("sh")
+            .arg(&printed)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd.kill_on_drop(true);
+        let child = cmd.spawn().expect("spawn");
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !printed.exists() {
+            assert!(std::time::Instant::now() < deadline, "the shell never printed its hops");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
         let started = std::time::Instant::now();
-        let run = run_bounded(cmd, Duration::from_millis(700)).await.expect("spawn");
+        let run = bounded(child, Duration::from_millis(700)).await;
 
         assert!(!run.complete, "a killed child did not finish on its own");
         assert!(

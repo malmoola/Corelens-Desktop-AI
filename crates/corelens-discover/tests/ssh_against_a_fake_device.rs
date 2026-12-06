@@ -41,11 +41,17 @@ enum AuthStyle {
     AsksAgain,
 }
 
-/// How many times the firewall with a banner to accept was sent `a`.
-static ACCEPTS_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// How many times the device that asks again was given a password.
-static PASSWORDS_GIVEN_AGAIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// What one fake device saw, and what its test tells it: its own, so no
+/// test reads another's counts.
+#[derive(Default)]
+struct Seen {
+    /// How many times the firewall with a banner to accept was sent `a`.
+    accepts_sent: std::sync::atomic::AtomicUsize,
+    /// How many times the device that asks again was given a password.
+    passwords_given_again: std::sync::atomic::AtomicUsize,
+    /// Lets `show slow` finish its answer: the test says when.
+    finish_slow: tokio::sync::Notify,
+}
 
 #[derive(Clone)]
 struct FakeDevice {
@@ -53,9 +59,10 @@ struct FakeDevice {
     hostname: String,
     /// How far through the keyboard-interactive exchange this connection is.
     step: Arc<std::sync::Mutex<u8>>,
-    /// Until when the device is still answering a slow command: what is
-    /// typed meanwhile is answered after it, as a device does.
-    busy_until: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+    /// Whether the device is still answering a slow command: what is typed
+    /// meanwhile is answered after it, as a device does.
+    busy: Arc<tokio::sync::watch::Sender<bool>>,
+    seen: Arc<Seen>,
 }
 
 impl server::Handler for FakeDevice {
@@ -89,7 +96,7 @@ impl server::Handler for FakeDevice {
         if self.style == AuthStyle::AsksAgain {
             let given = response.map(|r| r.map(|b| String::from_utf8_lossy(&b).to_string()).collect::<Vec<_>>()).unwrap_or_default();
             if given.iter().any(|a| !a.is_empty()) {
-                PASSWORDS_GIVEN_AGAIN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.seen.passwords_given_again.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             return Ok(Auth::Partial { name: "Password".into(), instructions: "".into(), prompts: vec![("Password: ".into(), false)].into() });
         }
@@ -183,7 +190,7 @@ impl server::Handler for FakeDevice {
             let prompt = format!("{} # ", self.hostname);
             let mut accepted = self.step.lock().unwrap();
             if command == "a" {
-                ACCEPTS_SENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.seen.accepts_sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             let reply = match command {
                 // The notice accepted: a new line, and then the prompt.
@@ -257,15 +264,18 @@ impl server::Handler for FakeDevice {
                 return Ok(());
             }
             // A command that takes longer than the session will wait: its
-            // answer and the prompt after it arrive a second and a half on.
+            // answer and the prompt after it arrive only once the test says
+            // so, after the session has given up on it.
             "show slow" => {
                 session.data(channel, format!("{command}\r\n").into_bytes())?;
-                *self.busy_until.lock().unwrap() = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
+                self.busy.send_replace(true);
                 let handle = session.handle();
                 let rest = format!("the slow answer, line 1\r\nthe slow answer, line 2\r\n{}#", self.hostname);
+                let (seen, busy) = (Arc::clone(&self.seen), Arc::clone(&self.busy));
                 tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    seen.finish_slow.notified().await;
                     let _ = handle.data(channel, rest.into_bytes()).await;
+                    busy.send_replace(false);
                 });
                 return Ok(());
             }
@@ -307,11 +317,11 @@ impl server::Handler for FakeDevice {
         let answer = format!("{command}\r\n{body}{}#", self.hostname).into_bytes();
         // One command at a time: while a slow one is being answered, the
         // next waits its turn.
-        let busy = self.busy_until.lock().unwrap().filter(|until| *until > tokio::time::Instant::now());
-        if let Some(until) = busy {
+        if *self.busy.borrow() {
             let handle = session.handle();
+            let mut busy = self.busy.subscribe();
             tokio::spawn(async move {
-                tokio::time::sleep_until(until + Duration::from_millis(50)).await;
+                let _ = busy.wait_for(|b| !*b).await;
                 let _ = handle.data(channel, answer).await;
             });
             return Ok(());
@@ -323,6 +333,11 @@ impl server::Handler for FakeDevice {
 
 /// Starts a fake device on a random port and returns its address.
 async fn start_device(style: AuthStyle, hostname: &str) -> String {
+    start_device_seen(style, hostname).await.0
+}
+
+/// [`start_device`], with what the device sees.
+async fn start_device_seen(style: AuthStyle, hostname: &str) -> (String, Arc<Seen>) {
     let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
         .expect("generate host key");
     let config = Arc::new(server::Config {
@@ -338,8 +353,10 @@ async fn start_device(style: AuthStyle, hostname: &str) -> String {
         style,
         hostname: hostname.to_string(),
         step: Arc::new(std::sync::Mutex::new(0)),
-        busy_until: Arc::new(std::sync::Mutex::new(None)),
+        busy: Arc::new(tokio::sync::watch::channel(false).0),
+        seen: Arc::new(Seen::default()),
     };
+    let seen = Arc::clone(&handler.seen);
 
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -348,7 +365,7 @@ async fn start_device(style: AuthStyle, hostname: &str) -> String {
             // counter does not leak between tests.
             let handler = FakeDevice {
                 step: Arc::new(std::sync::Mutex::new(0)),
-        busy_until: Arc::new(std::sync::Mutex::new(None)),
+                busy: Arc::new(tokio::sync::watch::channel(false).0),
                 ..handler.clone()
             };
             tokio::spawn(async move {
@@ -357,7 +374,7 @@ async fn start_device(style: AuthStyle, hostname: &str) -> String {
         }
     });
 
-    addr.to_string()
+    (addr.to_string(), seen)
 }
 
 fn creds(password: &str) -> Credentials {
@@ -578,14 +595,15 @@ async fn a_character_cut_across_two_packets_is_read_whole() {
 /// after it one behind.
 #[tokio::test]
 async fn the_answer_to_a_command_given_up_on_is_not_the_next_commands() {
-    let addr = start_device(AuthStyle::PasswordOnly, "SW1").await;
+    let (addr, seen) = start_device_seen(AuthStyle::PasswordOnly, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
-    let mut wait_a_second = options(port_of(&addr));
-    wait_a_second.command_timeout = Duration::from_secs(1);
-    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), wait_a_second, store, None).await.unwrap();
-    let slow = device.run("show slow").await;
+    let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
+    // The device does not answer until it is told to, so this is given up on
+    // at its second whatever the machine's speed.
+    let slow = device.run_within("show slow", Duration::from_secs(1)).await;
     assert!(matches!(slow, Err(SshError::CommandTimeout { .. })), "{slow:?}");
     // The device finishes the slow answer while the next command is on its way.
+    seen.finish_slow.notify_one();
     let next = device.run("show version").await.expect("the session is in step again once the old answer has ended");
     assert!(next.starts_with("Cisco IOS Software"), "the answer is the command's own: {next:?}");
     assert!(!next.contains("slow answer"), "{next:?}");
@@ -618,11 +636,11 @@ async fn a_command_is_not_sent_while_an_earlier_one_is_still_unanswered() {
 /// firewall's prompt, and every answer after it one command behind.
 #[tokio::test]
 async fn a_notice_to_accept_is_accepted_once() {
-    let addr = start_device(AuthStyle::PasswordOnly, "FGT-BANNER").await;
+    let (addr, seen) = start_device_seen(AuthStyle::PasswordOnly, "FGT-BANNER").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let mut device = Device::connect("127.0.0.1", &creds("correct-horse"), options(port_of(&addr)), store, None).await.unwrap();
     let out = device.run("get system status").await.unwrap();
-    assert_eq!(ACCEPTS_SENT.load(std::sync::atomic::Ordering::SeqCst), 1, "`a` is sent for the notice and not again");
+    assert_eq!(seen.accepts_sent.load(std::sync::atomic::Ordering::SeqCst), 1, "`a` is sent for the notice and not again");
     assert!(out.contains("FortiGate-60F") && !out.contains("Unknown action"), "the command has its own answer: {out:?}");
     device.close().await;
 }
@@ -632,14 +650,14 @@ async fn a_notice_to_accept_is_accepted_once() {
 /// one device, and an account that locks after three was locked.
 #[tokio::test]
 async fn a_password_asked_for_again_is_not_given_again() {
-    let addr = start_device(AuthStyle::AsksAgain, "SW1").await;
+    let (addr, seen) = start_device_seen(AuthStyle::AsksAgain, "SW1").await;
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let err = match Device::connect("127.0.0.1", &creds("stale-not-a-password"), options(port_of(&addr)), store, None).await {
         Err(e) => e,
         Ok(_) => panic!("a refused password must not connect"),
     };
     assert!(matches!(err, SshError::AuthFailed { .. }), "{err}");
-    assert_eq!(PASSWORDS_GIVEN_AGAIN.load(std::sync::atomic::Ordering::SeqCst), 1, "the password is given to the first ask and to no other");
+    assert_eq!(seen.passwords_given_again.load(std::sync::atomic::Ordering::SeqCst), 1, "the password is given to the first ask and to no other");
 }
 
 #[tokio::test]
@@ -680,9 +698,12 @@ async fn an_unreachable_device_fails_fast_rather_than_waiting_for_a_push() {
     // The connect deadline is short on purpose: a crawl must keep moving past
     // dead addresses, and only *authentication* waits on a human.
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    // Bound and never listening: refused at once, and no other program can
+    // be listening there while this runs.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let opts = SshOptions {
-        // Port 1 on loopback refuses immediately.
-        port: 1,
+        port: held.local_addr().unwrap().port(),
         connect_timeout: Duration::from_secs(3),
         auth_timeout: Duration::from_secs(60),
         command_timeout: Duration::from_secs(10),
@@ -694,7 +715,7 @@ async fn an_unreachable_device_fails_fast_rather_than_waiting_for_a_push() {
     let started = std::time::Instant::now();
     let err = match Device::connect("127.0.0.1", &creds("x"), opts, store, None).await {
         Err(e) => e,
-        Ok(_) => panic!("nothing is listening on port 1"),
+        Ok(_) => panic!("nothing is listening there"),
     };
     let elapsed = started.elapsed();
 

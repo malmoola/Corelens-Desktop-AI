@@ -795,11 +795,15 @@ impl Link {
 /// only the time left.
 fn write_by(sock: &mut TcpStream, mut data: &[u8], deadline: std::time::Instant) -> std::io::Result<()> {
     while !data.is_empty() {
+        #[cfg(test)]
+        let looked = std::time::Instant::now();
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the message was not taken in time"));
         }
         sock.set_write_timeout(Some(left))?;
+        #[cfg(test)]
+        write_times::given(looked, sock.write_timeout().ok().flatten(), deadline);
         match sock.write(data) {
             Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
             Ok(n) => data = &data[n..],
@@ -808,6 +812,45 @@ fn write_by(sock: &mut TcpStream, mut data: &[u8], deadline: std::time::Instant)
         }
     }
     Ok(())
+}
+
+/// What each write of a message was given, for a test on the thread that
+/// asked: when the time left was looked at, the timeout the socket held for
+/// the write, and the message's deadline. A test checks every write was
+/// begun in time and given no more than the time left, which does not
+/// depend on how busy the machine is.
+#[cfg(test)]
+pub(crate) mod write_times {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    pub(crate) struct Given {
+        pub(crate) looked: Instant,
+        pub(crate) timeout: Option<Duration>,
+        pub(crate) deadline: Instant,
+    }
+
+    thread_local! {
+        static GIVEN: RefCell<Option<Vec<Given>>> = const { RefCell::new(None) };
+    }
+
+    /// From now on, this thread's writes are kept.
+    pub(crate) fn watch() {
+        GIVEN.with(|g| *g.borrow_mut() = Some(Vec::new()));
+    }
+
+    pub(crate) fn given(looked: Instant, timeout: Option<Duration>, deadline: Instant) {
+        GIVEN.with(|g| {
+            if let Some(kept) = g.borrow_mut().as_mut() {
+                kept.push(Given { looked, timeout, deadline });
+            }
+        });
+    }
+
+    /// The writes kept since [`watch`], which stops keeping them.
+    pub(crate) fn taken() -> Vec<Given> {
+        GIVEN.with(|g| g.borrow_mut().take().unwrap_or_default())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

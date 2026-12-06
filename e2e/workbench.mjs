@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/workbench.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -69,13 +69,14 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 // --- the tree and the table ------------------------------------------------
 {
   await page.locator(".cv-nav-item", { hasText: /^Addresses$/ }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const tree = page.locator('[data-region="subnet-tree"]');
   const rows = await tree.locator(".cv-subnet-row:not(.is-all) .cv-subnet-cidr").allInnerTexts();
   check("the tree holds the container, its subnet, and the subnet in none", JSON.stringify(rows) === JSON.stringify(["198.51.100.0/22", "198.51.100.0/24", "192.0.2.0/24"]), JSON.stringify(rows));
@@ -86,7 +87,7 @@ await page.waitForTimeout(800);
   check("with nothing chosen the table lists every subnet", all >= 2, String(all));
 
   await tree.locator('[data-key="global|198.51.100.0/24"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("choosing a subnet narrows the table to it", (await tableRows()) === 1, String(await tableRows()));
   check("and opens it on its addresses", (await page.locator(".cv-ipam-table", { hasText: "Badge reader" }).count()) === 1);
   check("and names it on the toolbar", /198\.51\.100\.0\/24 · Voice/.test(await page.locator('[data-region="subnet-tools"]').innerText()));
@@ -95,53 +96,53 @@ await page.waitForTimeout(800);
   // table lists. It was for every matching address in the register: the
   // table showed one subnet's rows and the change went to all the others.
   await page.locator(".cv-ipam-filter").fill("source:typed");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-ipam-bulk select").first().selectOption("add-tags");
   await page.locator(".cv-ipam-bulk-value").fill("audited");
-  await page.waitForTimeout(250);
+  await settle(page);
   const offered = await page.locator(".cv-ipam-bulk button").first().innerText();
   await page.locator(".cv-ipam-bulk button").first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const tagged = await page.evaluate(() => window.__cvStore.getState().doc.ipam.entries.map((e) => [e.address, (e.tags ?? []).join(",")]));
   check("a bulk action with one subnet chosen changes that subnet's addresses only",
     JSON.stringify(tagged) === JSON.stringify([["198.51.100.40", "audited"], ["192.0.2.77", ""]]), JSON.stringify(tagged));
   check("and its button counts what the table lists", /Apply to 1\b/.test(offered), offered);
   await page.evaluate(() => window.__cvStore.getState().undo());
   await page.locator(".cv-ipam-filter").fill("");
-  await page.waitForTimeout(300);
+  await settle(page);
 
   await tree.locator('.cv-subnet-row.is-container').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("a container's row closes it", (await tree.locator('[data-key="global|198.51.100.0/24"]').count()) === 0);
   await tree.locator('.cv-subnet-row.is-container').click();
-  await page.waitForTimeout(200);
+  await settle(page);
 
   // The tools act on the chosen subnet.
   await page.locator('[data-region="subnet-tools"] button', { hasText: "Allocate" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const picked = await page.locator(".cv-lab-wizard select").first().inputValue();
   check("Allocate opens with the chosen subnet already picked", picked === "global|198.51.100.0/24", picked);
   await page.locator(".cv-register-tabs button", { hasText: "Addresses" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and Addresses is the way back to the table", (await page.locator(".cv-ipam-table").count()) === 1);
   await page.locator('[data-region="register-setup"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the cog opens the sites, tenants and fields", (await page.locator('[data-region="register-setup"][aria-pressed="true"]').count()) === 1 && (await page.locator('[data-region="subnet-tree"]').count()) === 0);
   await page.locator(".cv-register .cv-crumb-home").click();
-  await page.waitForTimeout(400);
+  await settle(page);
 }
 
 // --- one grammar: the dock ----------------------------------------------------
 {
   await page.locator(".cv-panel [role=tab]", { hasText: "Monitored objects" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const filter = page.locator(".cv-panel .cv-input").first();
   const names = () => page.locator(".cv-panel tbody tr[data-id] .cv-name").allInnerTexts();
   await filter.fill("type:router");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the dock narrows by a field", JSON.stringify(await names()) === JSON.stringify(["EDGE-RTR1"]), JSON.stringify(await names()));
   await filter.fill("sw -tag:lab");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and excludes with a minus", JSON.stringify(await names()) === JSON.stringify(["ACCESS-SW7"]), JSON.stringify(await names()));
   const lit = await page.evaluate(() => [...(window.__cvStore.getState().canvasHighlight ?? [])]);
   check("lighting the same devices on the canvas", JSON.stringify(lit) === JSON.stringify(["n3"]), JSON.stringify(lit));
@@ -152,10 +153,10 @@ await page.waitForTimeout(800);
 {
   await page.locator(".react-flow__pane").click({ position: { x: 600, y: 300 } });
   await page.keyboard.press("Control+k");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the palette opens", (await page.locator(".cv-command-palette").count()) === 1);
   await page.locator(".cv-command-input").fill("sw type:core-switch");
-  await page.waitForTimeout(300);
+  await settle(page);
   const hits = await page.locator(".cv-command-results [role=option] .cv-command-title").allInnerTexts();
   check("the palette narrows its search the same way", hits.length > 0 && hits.every((h) => /CORE-SW1/.test(h)), JSON.stringify(hits));
   await page.keyboard.press("Escape");

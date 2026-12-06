@@ -4,7 +4,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/pagetabs.mjs
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -45,11 +45,12 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => { failures++; console.log("PAGE EXCEPTION:", String(e).slice(0, 300)); });
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
-const settle = () => page.waitForTimeout(250);
+const settle = () => idle(page);
 const names = () => st(() => window.__cvStore.getState().doc.pages.map((p) => p.name).join(" | "));
 const active = () => st(() => { const d = window.__cvStore.getState().doc; return d.pages.find((p) => p.id === d.activePageId).name; });
 const tab = (name) => page.locator(".cv-page-tab", { hasText: name }).first();

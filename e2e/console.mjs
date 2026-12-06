@@ -9,7 +9,7 @@
 //
 //     npm run dev
 //     node e2e/console.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -99,8 +99,9 @@ await page.addInitScript(({ p }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const message = () => page.locator(".cv-panel-message").textContent().catch(() => "");
@@ -112,12 +113,12 @@ const tabs = () => page.locator(".cv-ssh-tab [role=tab]").evaluateAll((els) => e
 
 // The SSH tab is for shells: nothing of the console's is on it.
 await st(() => window.__cvStore.getState().requestPanelTab("ssh"));
-await page.waitForTimeout(400);
+await settle(page);
 check("the SSH tab carries no console controls", (await page.locator('[data-region="console"]').count()) === 0);
 const dockTab = (name) => page.locator(".cv-panel-tabs [role=tab], .cv-panel-tabs button", { hasText: name }).first();
 check("the dock has a Console tab of its own, beside SSH", (await dockTab("Console").count()) === 1 && (await dockTab("SSH").count()) === 1);
 await dockTab("Console").click();
-await page.waitForTimeout(400);
+await settle(page);
 
 // ------------------------------------------------------ before any session
 
@@ -129,7 +130,7 @@ check("nothing has been listed or opened by looking", (await st(() => window.__l
 // ------------------------------------------------------------- no ports
 
 await consoleButton.click();
-await page.waitForTimeout(400);
+await settle(page);
 check("with no serial port it says so, and to plug the cable in", /no serial port/i.test(await message()), await message());
 check("and opens nothing", (await st(() => window.__opened)).length === 0);
 
@@ -137,7 +138,7 @@ check("and opens nothing", (await st(() => window.__opened)).length === 0);
 
 await st((ports) => { window.__ports = ports; }, [BUILT_IN]);
 await consoleButton.click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a built-in port alone is not taken for the cable", /No USB console cable was found/.test(await message()) && (await st(() => window.__opened)).length === 0, await message());
 check("but it is offered under Port", (await portSelect.locator("option").allTextContents()).join("|") === "Automatic|ttyS0 — Serial port",
   (await portSelect.locator("option").allTextContents()).join("|"));
@@ -146,7 +147,7 @@ check("but it is offered under Port", (await portSelect.locator("option").allTex
 
 await st((ports) => { window.__ports = ports; }, [CABLE, BUILT_IN]);
 await consoleButton.click();
-await page.waitForTimeout(600);
+await settle(page);
 let opened = await st(() => window.__opened);
 check("with one USB serial adapter in, Console opens it without asking",
   opened.length === 1 && opened[0].port === "/dev/ttyUSB0" && opened[0].baud === 9600, JSON.stringify(opened));
@@ -162,12 +163,12 @@ check("a console has no keepalive to set", (await page.locator(".cv-ssh-controls
 
 // What the device says, and what is typed.
 await st(() => window.__fromDevice("console-1", "Switch>"));
-await page.waitForTimeout(400);
+await settle(page);
 check("what the device says is on the screen", /Switch>/.test((await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent()) ?? ""));
 await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").focus();
 await page.keyboard.type("en");
 await page.keyboard.press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 const sent = await st(() => window.__sent);
 check("what is typed goes to the console session, a carriage return for Enter",
   sent.map((s) => s.text).join("") === "en\r" && sent.every((s) => s.id === "console-1"), JSON.stringify(sent));
@@ -175,19 +176,19 @@ check("what is typed goes to the console session, a carriage return for Enter",
 // A break: only when asked for.
 check("no break has been sent", (await st(() => window.__breaks)).length === 0);
 await page.locator("button", { hasText: "Send break" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Send break sends one, to this session", JSON.stringify(await st(() => window.__breaks)) === '["console-1"]', JSON.stringify(await st(() => window.__breaks)));
 
 // ----------------------------------------- the cable comes out; Enter reopens
 
 await st(() => window.__lost("console-1", "The console on /dev/ttyUSB0 stopped answering: device disconnected"));
-await page.waitForTimeout(400);
+await settle(page);
 const ended = (await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent()) ?? "";
 check("a lost cable is said on the screen, with how to get it back", /stopped answering/.test(ended) && /Press Enter to reconnect/.test(ended), ended.slice(-200));
 check("Send break is not offered on an ended session", await page.locator("button", { hasText: "Send break" }).isDisabled());
 await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").focus();
 await page.keyboard.press("Enter");
-await page.waitForTimeout(600);
+await settle(page);
 opened = await st(() => window.__opened);
 check("Enter opens the same port at the same speed again, in the same tab",
   opened.length === 2 && opened[1].port === "/dev/ttyUSB0" && opened[1].baud === 9600 && (await tabs()).length === 1, JSON.stringify(opened));
@@ -196,7 +197,7 @@ check("Enter opens the same port at the same speed again, in the same tab",
 
 await st((ports) => { window.__ports = ports; }, [CABLE, SECOND, BUILT_IN]);
 await consoleButton.click();
-await page.waitForTimeout(500);
+await settle(page);
 check("with two adapters in it will not guess", /More than one USB serial adapter/.test(await message()) && (await st(() => window.__opened)).length === 2, await message());
 check("both are offered under Port, the adapters first",
   (await portSelect.locator("option").allTextContents()).join("|") === "Automatic|ttyUSB0 — FT232R USB UART (FTDI)|ttyUSB1 — USB serial adapter (Prolific)|ttyS0 — Serial port",
@@ -204,7 +205,7 @@ check("both are offered under Port, the adapters first",
 await portSelect.selectOption("/dev/ttyUSB1");
 await speedSelect.selectOption("115200");
 await consoleButton.click();
-await page.waitForTimeout(600);
+await settle(page);
 opened = await st(() => window.__opened);
 check("the one chosen is opened, at the speed chosen",
   opened.length === 3 && opened[2].port === "/dev/ttyUSB1" && opened[2].baud === 115200, JSON.stringify(opened));
@@ -214,7 +215,7 @@ check("the speed is remembered as a setting", (await st(() => window.__settings.
 // A port that refuses says why.
 await portSelect.selectOption("/dev/ttyS0");
 await consoleButton.click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a port that will not open says why, as the backend put it", /ttyS0 could not be opened: this account may not use serial ports/.test(await message()), await message());
 check("and no tab is made for it", (await tabs()).length === 2);
 
@@ -222,13 +223,13 @@ check("and no tab is made for it", (await tabs()).length === 2);
 
 await st((ports) => { window.__ports = ports; }, [CABLE]);
 await page.locator(".react-flow__node", { hasText: "NEW-SW1" }).first().click({ button: "right" });
-await page.waitForTimeout(300);
+await settle(page);
 // Grouped under Connect: the group is opened first, as a person does.
 if ((await page.locator(".cv-menu button", { hasText: "Console to this device" }).count()) === 0) await page.locator(".cv-menu > button.has-submenu", { hasText: "Connect" }).hover();
 const item = page.locator(".cv-context-menu button, .cv-menu button", { hasText: "Console to this device" }).first();
 check("a device with no address and no login still offers a console", (await item.count()) === 1);
 await item.click();
-await page.waitForTimeout(600);
+await settle(page);
 opened = await st(() => window.__opened);
 check("it opens the cable found, whatever port the panel had picked",
   opened[opened.length - 1].port === "/dev/ttyUSB0", JSON.stringify(opened[opened.length - 1]));
@@ -237,16 +238,16 @@ check("and the tab carries the device's name", (await tabs()).includes("NEW-SW1 
 // Closing a console closes its session.
 const before = (await st(() => window.__closed)).length;
 await page.locator(".cv-ssh-tab", { hasText: "NEW-SW1 (console)" }).locator(".cv-ssh-close").click();
-await page.waitForTimeout(300);
+await settle(page);
 check("closing the tab lets go of the port", (await st(() => window.__closed)).length === before + 1 && !(await tabs()).includes("NEW-SW1 (console)"));
 check("through all of it, nothing else that reaches a device was started", (await st(() => window.__other)).length === 0);
 
 // Over on the SSH tab there is still nothing: a console is not a shell.
 await page.locator(".cv-panel-tabs [role=tab], .cv-panel-tabs button", { hasText: /^SSH/ }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("the SSH tab lists no console session", (await page.locator(".cv-ssh-tab").count()) === 0 && (await page.locator('[data-region="console"]').count()) === 0);
 await dockTab("Console").click();
-await page.waitForTimeout(400);
+await settle(page);
 check("and back on the Console tab the sessions are as they were, screens and all",
   (await tabs()).length === 2 && /Switch>/.test((await page.locator(".cv-ssh-screen .xterm-rows").first().textContent()) ?? ""), (await tabs()).join("|"));
 
