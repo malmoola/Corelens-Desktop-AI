@@ -4,7 +4,7 @@
 // status strip naming the tool while a call runs. The stub stands in for
 // the backend and records every message the page sends. Invented names and
 // documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, recordTexts, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -110,10 +110,10 @@ await page.addInitScript(({ p, exe, activity }) => {
 }, { p: project, exe: EXE, activity: ACTIVITY });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 // The application's settings are on the start screen, before any project.
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 
 const ai = page.locator('[data-region="ai"]');
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
@@ -133,18 +133,18 @@ check("the setup commands are not shown while off", (await ai.locator('[data-reg
 // Asked first: what an assistant is given, and that it passes it on.
 const ask = page.locator('[data-region="ask"]');
 await ai.locator('[data-field="mcp-enabled"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("switching assistants on asks first, saying what one is given and where it goes",
   (await ask.count()) === 1 && /^Let AI assistants on this computer use Corelens\?/.test(await ask.innerText()) && /passes that on to its own AI provider/.test(await ask.innerText()) && /Nothing goes to Ritaj LLC/.test(await ask.innerText()),
   (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
 check("and nothing is asked to listen while it is asked", (await sent("mcp_set_enabled")).length === 0);
 await ask.locator('[data-action="ask-no"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Cancel leaves assistants off", (await sent("mcp_set_enabled")).length === 0 && !(await ai.locator('[data-field="mcp-enabled"]').isChecked()));
 await ai.locator('[data-field="mcp-enabled"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await ask.locator('[data-action="ask-yes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const on = await sent("mcp_set_enabled");
 check("switching on sends one request to listen", on.length === 1 && on[0].args.enabled === true, JSON.stringify(on));
 check("and the state says an MCP client can use the open project", (await ai.locator('[data-hint="mcp-state"]').getAttribute("data-tone")) === "on");
@@ -173,21 +173,24 @@ await ai.locator('[data-field="mcp-client"]').selectOption("codex");
 check("ChatGPT desktop / Codex: the config.toml entry, and what a browser cannot do",
   (await setupShown()).startsWith("[mcp_servers.corelens]\ncommand = ") && /ChatGPT in a browser cannot start a program/.test(await ai.locator('[data-hint="mcp-client-hint"]').innerText()));
 await ai.locator('[data-field="mcp-client"]').selectOption("copilotCli");
+await settle(page);
+// "Copied" is on the button for a moment only: what it showed is recorded.
+const copyLabels = await recordTexts(ai.locator('[data-action="copy-mcp-setup"]'));
 await ai.locator('[data-action="copy-mcp-setup"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Copy copies exactly the setup shown", (await page.evaluate(() => window.__copied.at(-1))) === `copilot mcp add corelens -- "${EXE}" --mcp`);
-check("and says it did", (await ai.locator('[data-action="copy-mcp-setup"]').innerText()) === "Copied");
+check("and says it did", (await copyLabels()).includes("Copied"), JSON.stringify(await copyLabels()));
 check("the choice is remembered", (await page.evaluate(() => localStorage.getItem("corelens.ai.mcpClient"))) === "copilotCli");
 
 check("the start screen's AI block lists no project's activity", (await page.locator('[data-region="ai-mcp-activity"]').count()) === 0 && (await page.locator('[data-region="ai-changes"]').count()) === 0);
 
 // ------------------------------------------------- what Claude asked, inside the project
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const mine = page.locator('[data-region="ai-project"]');
 check("a project's Settings has AI in this project, and not the application's AI", (await mine.count()) === 1 && (await ai.count()) === 0 && (await page.locator('[data-field="mcp-enabled"]').count()) === 0);
 const rows = mine.locator('[data-region="ai-activity"] li');
@@ -198,14 +201,14 @@ await rows.first().locator("summary").click();
 check("and opens to exactly what Claude was given", /Internet  192\.0\.2\.1/.test(await rows.first().locator(".cv-ai-result").innerText()));
 
 await mine.locator('[data-action="ai-export"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the change record is saved through the save dialog", (await sent("mcp_change_record")).length === 1 && (await sent("save_export")).length === 1);
 check("under the project's name", (await sent("pick_export_target"))[0]?.args.filename === "example-project-ai-change-record.md", JSON.stringify(await sent("pick_export_target")));
 
 await mine.locator('[data-action="ai-export-jsonl"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await mine.locator('[data-action="ai-export-csv"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const exported = (await sent("mcp_activity_export")).map((c) => c.args.format);
 const exportNames = (await sent("pick_export_target")).map((c) => c.args.filename);
 const exportBodies = (await sent("save_export")).map((c) => Buffer.from(String(c.args.contentsB64 ?? ""), "base64").toString("utf8"));
@@ -216,10 +219,10 @@ check("what is saved is what Corelens exported", exportBodies[1]?.startsWith('{"
 // ------------------------------------------------- the status strip
 check("nothing in the top bar while Claude is idle", (await page.locator('[data-region="ai-busy"]').count()) === 0);
 await page.evaluate(() => window.__emit("corelens://mcp-activity", { tool: "run_show_command", device: "SW1", running: true, outcome: "" }));
-await page.waitForTimeout(150);
+await settle(page);
 check("a running call is named in the top bar, with its device", (await page.locator('[data-region="ai-busy"]').innerText()) === "AI: run_show_command on SW1\u2026", await page.locator('[data-region="ai-busy"]').innerText().catch(() => ""));
 await page.evaluate(() => window.__emit("corelens://mcp-activity", { tool: "run_show_command", device: "SW1", running: false, outcome: "ok" }));
-await page.waitForTimeout(150);
+await settle(page);
 check("and goes when it ends", (await page.locator('[data-region="ai-busy"]').count()) === 0);
 
 // ------------------------------------------------- clearing, switching off
@@ -227,52 +230,52 @@ check("and goes when it ends", (await page.locator('[data-region="ai-busy"]').co
 // record of what the AI asked and ran on one click.
 const entries = await mine.locator('[data-region="ai-activity"] > li').count();
 await mine.locator('[data-action="ai-clear"]').click();
-await page.waitForTimeout(250);
+await settle(page);
 check("Clear asks before deleting the record, saying how many entries go",
   (await sent("mcp_clear_activity")).length === 0 && new RegExp(`\\b${entries}\\b`).test(await mine.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "")),
   await mine.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "no question"));
 await mine.locator('[data-action="ai-clear-keep"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("and keeping it deletes nothing", (await sent("mcp_clear_activity")).length === 0 && (await mine.locator('[data-region="ai-activity"] > li').count()) === entries);
 await mine.locator('[data-action="ai-clear"]').click();
 await mine.locator('[data-action="ai-clear-yes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("clearing empties the list", (await mine.locator('[data-hint="ai-no-activity"]').count()) === 1 && (await sent("mcp_clear_activity")).length === 1);
 
 // ------------------------------------------------- switching off, from the start screen again
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 await ai.locator('[data-field="mcp-enabled"]').uncheck();
-await page.waitForTimeout(300);
+await settle(page);
 const off = await sent("mcp_set_enabled");
 check("switching off asks the bridge to stop", off.length === 2 && off[1].args.enabled === false);
 check("and the setup commands go with it", (await ai.locator('[data-region="ai-setup"]').count()) === 0);
 
 // ------------------------------------------------- local only turns the bridge off
 await ai.locator('[data-field="mcp-enabled"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 if (await ask.count()) await ask.locator('[data-action="ask-yes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("(the bridge is on again before local only)", await ai.locator('[data-field="mcp-enabled"]').isChecked());
 await ai.locator('[data-field="ai-local-only"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("with local only on, the bridge shows off, cannot be switched on, and says why",
   !(await ai.locator('[data-field="mcp-enabled"]').isChecked()) && (await ai.locator('[data-field="mcp-enabled"]').isDisabled())
   && /local only is on/i.test(await ai.locator('[data-hint="mcp-state"]').innerText()) && (await ai.locator('[data-region="ai-setup"]').count()) === 0,
   await ai.locator('[data-hint="mcp-state"]').innerText().catch(() => "no state"));
 await ai.locator('[data-field="ai-local-only"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("local only off: the bridge follows its own switch again", (await ai.locator('[data-field="mcp-enabled"]').isChecked()) && !(await ai.locator('[data-field="mcp-enabled"]').isDisabled()));
 
 // ------------------------------------------------- the workspace's own switches, inside a project
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const wsBox = page.locator('[data-region="ai-workspace"]');
 const sign = page.locator('[data-region="workspace-sign"]');
 const signState = async () => ((await sign.count()) === 1 ? await sign.getAttribute("data-state") : "none");
@@ -281,42 +284,42 @@ check("a project's AI settings name its workspace and have both switches, off", 
   && !(await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
 check("it says how the two combine with this computer's switch", /combine with this computer/.test(await wsBox.innerText()) && /Local only is off for this workspace and for this computer/.test(await wsBox.innerText()));
 await wsBox.locator('[data-field="ws-mcp-allowed"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const wsSet = await sent("set_workspace_setting");
 check("Let assistants use Corelens writes that workspace's mcpAllowed only", wsSet.length === 1 && wsSet[0].args.workspaceId === "ws-a" && wsSet[0].args.key === "mcpAllowed" && wsSet[0].args.value === "1", JSON.stringify(wsSet));
 check("and says assistants can use it", /Assistants can use this workspace/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
 check("the top bar follows it: assistants allowed", (await signState()) === "assistantsAllowed" && /Assistants allowed/.test(await sign.innerText()), await signState());
 await wsBox.locator('[data-field="ws-local-only"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Local only for this workspace writes aiLocalOnly for it, and never the application's setting",
   (await sent("set_workspace_setting")).at(-1).args.key === "aiLocalOnly" && (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length === 2);
 check("it says the switch is the workspace's alone, and assistants are refused while it is on",
   (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "workspace" && /refused here because local only is on/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
 check("the top bar says local only while the workspace's switch is on", (await signState()) === "localOnly" && /Local only/.test(await sign.innerText()), await signState());
 await wsBox.locator('[data-field="ws-local-only"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("turning it off brings the top bar back to assistants allowed", (await signState()) === "assistantsAllowed", await signState());
 check("turning it off restores the assistants' state", /Assistants can use this workspace/.test(await wsBox.locator('[data-hint="ws-mcp-allowed-note"]').innerText()));
 
 // Another workspace has its own state.
 await page.evaluate(() => window.__cvStore.getState().closeProject());
 await page.evaluate(() => { window.__placeIn = "ws-b"; });
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("the top bar shows the other workspace's own state: assistants kept out", (await signState()) === "assistantsOut", await signState());
 check("a project in another workspace shows that workspace's own state", /This workspace: Other Org/.test(await wsBox.innerText()) && !(await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked()));
 
 // This computer's switch holds everywhere and disables the workspace's.
 await page.evaluate(() => { window.__localOnly = true; });
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("while this computer's local only is on, the workspace's controls are held and say why",
   (await wsBox.locator('[data-field="ws-local-only"]').isChecked()) && (await wsBox.locator('[data-field="ws-local-only"]').isDisabled()) && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isDisabled())
   && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "app", await wsBox.innerText());
@@ -325,9 +328,9 @@ check("and the top bar says local only, from this computer", (await signState())
 
 // ------------------------------------------------- every workspace's switches, on the start screen
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(600);
+await settle(page);
 const every = page.locator('[data-region="ai-every-workspace"]');
 const wsRow = (id) => every.locator(`tr[data-workspace="${id}"]`);
 check("the application's Settings lists every workspace with its two switches",
@@ -340,7 +343,7 @@ check("each workspace's values are read with the same command the project's scre
 check("while this computer's local only is on, every workspace's switches are held and say why",
   (await every.locator("input:not([disabled])").count()) === 0 && (await every.locator('[data-field="ws-local-only"]:checked').count()) === 3 && (await every.locator('[data-hint="ws-all-held"]').count()) === 1);
 await ai.locator('[data-field="ai-local-only"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 check("with it off, the controls are free again and the note goes",
   (await every.locator("input[disabled]").count()) === 0 && (await every.locator('[data-hint="ws-all-held"]').count()) === 0);
 check("two workspaces show their own states: Example Corp lets assistants in, Other Org keeps them out",
@@ -349,30 +352,30 @@ check("two workspaces show their own states: Example Corp lets assistants in, Ot
 const beforeSets = (await sent("set_workspace_setting")).length;
 const appSets = (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length;
 await wsRow("ws-b").locator('[data-field="ws-local-only"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 let wsSets = (await sent("set_workspace_setting")).slice(beforeSets);
 check("Local only on a row writes that workspace's aiLocalOnly with the project screen's command, and never the application's",
   wsSets.length === 1 && wsSets[0].args.workspaceId === "ws-b" && wsSets[0].args.key === "aiLocalOnly" && wsSets[0].args.value === "1"
   && (await sent("ai_setting_set")).filter((c) => c.args.key === "aiLocalOnly").length === appSets, JSON.stringify(wsSets));
 check("and only that row says local only", (await wsRow("ws-b").getAttribute("data-state")) === "localOnly" && (await wsRow("ws-a").getAttribute("data-state")) === "assistantsAllowed");
 await wsRow("ws-b").locator('[data-field="ws-mcp-allowed"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 wsSets = (await sent("set_workspace_setting")).slice(beforeSets);
 check("Let assistants use Corelens on a row writes that workspace's mcpAllowed",
   wsSets.length === 2 && wsSets[1].args.workspaceId === "ws-b" && wsSets[1].args.key === "mcpAllowed" && wsSets[1].args.value === "1", JSON.stringify(wsSets));
 await wsRow("ws-a").locator('[data-field="ws-mcp-allowed"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 wsSets = (await sent("set_workspace_setting")).slice(beforeSets);
 check("unticking it clears that workspace's value, another workspace's is untouched",
   wsSets.length === 3 && wsSets[2].args.workspaceId === "ws-a" && wsSets[2].args.key === "mcpAllowed" && wsSets[2].args.value === null
   && (await wsRow("ws-a").getAttribute("data-state")) === "assistantsOut" && (await wsRow("ws-b").locator('[data-field="ws-mcp-allowed"]').isChecked()), JSON.stringify(wsSets));
 // What was set here is what a project of that workspace shows.
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a project of Other Org shows the switches set on the start screen, and the top bar says local only",
   /This workspace: Other Org/.test(await wsBox.innerText()) && (await wsBox.locator('[data-field="ws-local-only"]').isChecked())
   && (await wsBox.locator('[data-hint="ws-local-only-note"]').getAttribute("data-by")) === "workspace" && (await wsBox.locator('[data-field="ws-mcp-allowed"]').isChecked())

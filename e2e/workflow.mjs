@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/workflow.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -74,8 +74,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const blur = () => page.evaluate(() => document.activeElement?.blur());
@@ -85,7 +86,7 @@ const selected = () => st(() => { const s = window.__cvStore.getState(); return 
 // --------------------------------------------------- palette
 await blur();
 await page.keyboard.press("Control+k");
-await page.waitForTimeout(200);
+await settle(page);
 const palette = page.locator(".cv-command-palette");
 check("Ctrl+K opens the command palette", (await palette.count()) === 1);
 {
@@ -93,21 +94,21 @@ check("Ctrl+K opens the command palette", (await palette.count()) === 1);
   check("Tab and Shift+Tab stay inside the command palette while it is open", stayedInside(walked), JSON.stringify(walked));
 }
 await page.keyboard.type("5e0053");
-await page.waitForTimeout(150);
+await settle(page);
 const firstRow = palette.locator("li").first();
 check("it finds a device by its MAC without the punctuation", /MAC.*00:00:5e:00:53:01.*DESK-12/.test(await firstRow.textContent()), await firstRow.textContent());
 await palette.getByRole("combobox").fill("br rtr");
-await page.waitForTimeout(150);
+await settle(page);
 check("and by initials, on another page", /Device.*BRANCH-RTR.*Branch/.test(await palette.locator("li").first().textContent()), await palette.locator("li").first().textContent());
 await page.keyboard.press("Enter");
-await page.waitForTimeout(500);
+await settle(page);
 check("choosing it goes to that page and selects it", (await activePage()) === "p2" && JSON.stringify(await selected()) === '["br"]', `${await activePage()} ${JSON.stringify(await selected())}`);
 check("and closes the palette", (await palette.count()) === 0);
 
 await blur();
 await page.keyboard.press("Control+k");
 await page.keyboard.type("gi1/0/2");
-await page.waitForTimeout(150);
+await settle(page);
 const portRows = await palette.locator("li").allTextContents();
 // Read by a crawl and drawn on a link, the port is one result, with the crawl's facts.
 check("ports are found by the device and port name, once", JSON.stringify(portRows) === JSON.stringify(["PortCORE-SW1 Gi1/0/2connected · trunk"]), JSON.stringify(portRows));
@@ -118,28 +119,28 @@ check("Escape closes it", (await palette.count()) === 0);
 await blur();
 await page.keyboard.press("Control+k");
 await page.keyboard.type(">rack");
-await page.waitForTimeout(150);
+await settle(page);
 check("> lists commands", /Command.*Open Racks/.test(await palette.locator("li").first().textContent()), await palette.locator("li").first().textContent());
 await page.keyboard.press("Enter");
-await page.waitForTimeout(400);
+await settle(page);
 // The command is named the same and still opens Racks — the screen on
 // the rail, which is where Racks lives now.
 check("and a command runs", (await page.locator(".cv-racks").count()) === 1 && (await page.locator(".cv-nav-item.is-current").innerText()) === "Racks");
 await page.locator(".cv-tools .cv-crumb-home").first().click();
-await page.waitForTimeout(300);
+await settle(page);
 
 await blur();
 await page.keyboard.press("Control+k");
 await page.keyboard.type("load balancer");
-await page.waitForTimeout(150);
+await settle(page);
 const before = await st(() => window.__cvStore.getState().doc.pages.find((p) => p.id === "p2").nodes.length);
 await page.keyboard.press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 check("a shape found in the palette is added to the page", await st((n) => window.__cvStore.getState().doc.pages.find((p) => p.id === "p2").nodes.length === n + 1, before));
 
 // -------------------------------------------------------- filter
 await st(() => window.__cvStore.getState().setActivePage("p1"));
-await page.waitForTimeout(400);
+await settle(page);
 const dimmed = () => page.locator(".react-flow__node.is-dimmed").evaluateAll((els) => els.map((e) => e.dataset.id).sort());
 const filterMenu = page.locator(".cv-filter-menu");
 await filterMenu.locator("summary").click();
@@ -167,7 +168,7 @@ check("and it is actually visible, not clipped by the strip", filterSeen.seen, J
 // pointer, closed again.
 {
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(150);
+  await settle(page);
   const menus = page.locator(".cv-canvas-tools details > summary");
   const n = await menus.count();
   const unseen = [];
@@ -175,7 +176,7 @@ check("and it is actually visible, not clipped by the strip", filterSeen.seen, J
     const summary = menus.nth(i);
     if (!(await summary.isVisible())) continue;
     await summary.click();
-    await page.waitForTimeout(150);
+    await settle(page);
     const r = await summary.evaluate((el) => {
       const menu = el.parentElement.querySelector(".cv-dropdown-menu");
       if (!menu) return { label: el.getAttribute("aria-label") ?? el.textContent, seen: false, why: "no menu" };
@@ -185,52 +186,52 @@ check("and it is actually visible, not clipped by the strip", filterSeen.seen, J
     });
     if (!r.seen) unseen.push(r);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(100);
+    await settle(page);
   }
   check(`every menu in the strip shows when opened (${n} of them)`, n >= 4 && unseen.length === 0, JSON.stringify(unseen));
   // The filter, open again, for what follows.
   await filterMenu.locator("summary").click();
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 await page.evaluate(() => { document.querySelector(".cv-filter-menu .cv-dropdown-menu").scrollTop = 0; });
 await page.setViewportSize({ width: 1600, height: 1000 });
-await page.waitForTimeout(200);
+await settle(page);
 const roleOptions = await filterMenu.locator("label", { hasText: /^Role/ }).locator("option").allTextContents();
 check("the filter offers the roles the page has", roleOptions.join("|") === "Any|Access|Core|Firewall", roleOptions.join("|"));
 await filterMenu.locator("label", { hasText: /^Role/ }).locator("select").selectOption("Access");
-await page.waitForTimeout(300);
+await settle(page);
 check("filtering by role dims everything else", JSON.stringify(await dimmed()) === JSON.stringify(["core", "fw", "host", "note1"]), JSON.stringify(await dimmed()));
 check("and says what is lit", /Filtered · 2 of 6 lit/.test(await page.locator(".cv-dim-chip").textContent()), await page.locator(".cv-dim-chip").textContent());
 check("links to dimmed devices are dimmed too", (await page.locator('.react-flow__edge.is-dimmed').count()) === 4);
 await filterMenu.locator("label", { hasText: /^Role/ }).locator("select").selectOption("");
 await filterMenu.locator("label", { hasText: /^Subnet/ }).locator("input").fill("192.0.2.0/24");
-await page.waitForTimeout(300);
+await settle(page);
 check("a subnet filter keeps devices with an address inside it", JSON.stringify(await dimmed()) === JSON.stringify(["acc2", "host", "note1"]), JSON.stringify(await dimmed()));
 await filterMenu.locator("button", { hasText: "Clear the filter" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("clearing it lights everything", (await dimmed()).length === 0 && (await page.locator(".cv-dim-chip").count()) === 0);
 await filterMenu.locator("summary").click();
 
 // ---------------------------------------------------------- focus
 await page.locator("button", { hasText: "Fit view" }).first().click().catch(() => {});
-await page.waitForTimeout(400);
+await settle(page);
 const coreBox = await page.locator('.react-flow__node[data-id="core"]').boundingBox();
 await page.mouse.click(coreBox.x + coreBox.width / 2, coreBox.y + coreBox.height / 2, { button: "right" });
-await page.waitForTimeout(250);
+await settle(page);
 await page.locator(".cv-menu button", { hasText: "Focus on this — 1 link out" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("focusing on a device lights it and its neighbours one link out", JSON.stringify(await dimmed()) === JSON.stringify(["host", "note1"]), JSON.stringify(await dimmed()));
 check("and says so", /Focused on CORE-SW1, 1 link out/.test(await page.locator(".cv-dim-chip").textContent()));
 await blur();
 await page.keyboard.press("Escape");
-await page.waitForTimeout(300);
+await settle(page);
 check("Escape leaves focus", (await dimmed()).length === 0);
 
 // A device's inspector is tabbed; the section a check wants is under
 // its tab. The choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 // ------------------------------------------------ device inspector
 await st(() => {
@@ -238,7 +239,7 @@ await st(() => {
   s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: n.id === "core" })));
   s.select("core", null);
 });
-await page.waitForTimeout(300);
+await settle(page);
 await inspectorTab("Ports");
 const neighbours = page.locator(".cv-inspector section[aria-label=Neighbours] tbody tr");
 const nRows = await neighbours.evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll("td")].slice(0, 3).map((td) => td.textContent).join("|")));
@@ -247,13 +248,13 @@ await inspectorTab("Notes");
 const attach = page.locator(".cv-inspector section[aria-label=Attachments]");
 await attach.getByLabel("Attachment path").fill("/srv/site-docs/core-rack.pdf");
 await attach.locator("button", { hasText: /^Add$/ }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("a file can be attached by its path, named from the file", await st(() => {
   const a = window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "core").data.attachments;
   return a?.length === 1 && a[0].label === "core-rack.pdf" && a[0].path === "/srv/site-docs/core-rack.pdf";
 }));
 await attach.locator("button", { hasText: /^Show in folder$/ }).click();
-await page.waitForTimeout(200);
+await settle(page);
 const opened = await st(() => window.__calls.filter((c) => c.cmd === "open_attachment").at(-1)?.args);
 check("and shown in its folder through the app", JSON.stringify(opened) === JSON.stringify({ path: "/srv/site-docs/core-rack.pdf", reveal: true }), JSON.stringify(opened));
 
@@ -263,7 +264,7 @@ await st(() => {
   s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: false })));
   s.select(null, "e2");
 });
-await page.waitForTimeout(300);
+await settle(page);
 const ports = page.locator(".cv-inspector .cv-port-view");
 const ends = await ports.locator(".cv-port-end").allTextContents();
 check("a link shows the port at each end, with what the crawl read", /CORE-SW1 Gi1\/0\/2Plugged intoACC-SW1 Gi0\/1StatusconnectedSpeeda-1000, a-fullVLANtrunk, native 1 \(1,10-12\)Errors1532 in \(1498 CRC\), 0 out, 0 collisions, 40 dropped, 1 resets/.test(ends[0]), ends[0]);
@@ -275,13 +276,13 @@ await st(() => {
   const s = window.__cvStore.getState();
   s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: ["acc1", "acc2", "core"].includes(n.id) })));
 });
-await page.waitForTimeout(300);
+await settle(page);
 const roleBulk = page.getByLabel("Role for every selected device");
 check("a mixed selection says its role is mixed", (await roleBulk.getAttribute("placeholder")) === "Mixed" && (await roleBulk.inputValue()) === "");
 const pastB = await st(() => window.__cvStore.getState().past.length);
 await page.getByLabel("Site for every selected device").fill("HQ");
 await page.getByLabel("Site for every selected device").press("Enter");
-await page.waitForTimeout(200);
+await settle(page);
 check("typing a site sets it on every selected device, in one undo step", await st((n) => {
   const s = window.__cvStore.getState();
   return ["acc1", "acc2", "core"].every((id) => s.doc.pages[0].nodes.find((x) => x.id === id).data.site === "HQ") &&
@@ -294,11 +295,11 @@ await st(() => {
   s.select(null, null);
   s.onEdgesChange(s.doc.pages[0].edges.map((e) => ({ type: "select", id: e.id, selected: ["e1", "e2", "e3"].includes(e.id) })));
 });
-await page.waitForTimeout(300);
+await settle(page);
 check("several links selected get their own editor", /3 links selected/.test(await page.locator(".cv-inspector").textContent()));
 await page.getByLabel("Cable for every selected link").selectOption("fiber-sm");
 await page.getByLabel("Line style for every selected link").selectOption("dashed");
-await page.waitForTimeout(200);
+await settle(page);
 check("and a cable and line style set on all of them", await st(() => {
   const edges = window.__cvStore.getState().doc.pages[0].edges;
   return ["e1", "e2", "e3"].every((id) => { const d = edges.find((e) => e.id === id).data; return d.cableType === "fiber-sm" && d.lineStyle === "dashed"; }) &&
@@ -311,7 +312,7 @@ await st(() => {
   s.onEdgesChange(s.doc.pages[0].edges.map((e) => ({ type: "select", id: e.id, selected: false })));
   s.updateNodeData("note1", { body: "### Order\n1. drain *core*\n2. move ~~Gi0/1~~\n> rollback ready\n---\n- [x] backup `taken`" });
 });
-await page.waitForTimeout(300);
+await settle(page);
 const noteBody = page.locator('.react-flow__node[data-id="note1"] .cv-note-body');
 const shape = await noteBody.evaluate((el) => ({
   h5: el.querySelector("h5")?.textContent, em: el.querySelector("em")?.textContent, s: el.querySelector("s")?.textContent,
@@ -322,7 +323,7 @@ check("a note draws headings, numbered steps, italics, strikes, quotes, rules an
   h5: "Order", em: "core", s: "Gi0/1", quote: "rollback ready", hr: 1, numbers: ["1. drain core", "2. move Gi0/1"], code: "taken",
 }), JSON.stringify(shape));
 await st(() => window.__cvStore.getState().setPanelOpen(false));
-await page.waitForTimeout(300);
+await settle(page);
 // A spot where the bare canvas is on top — not a device, the minimap or a panel.
 const spot = await page.evaluate(() => {
   const pane = document.querySelector(".react-flow__pane").getBoundingClientRect();
@@ -334,9 +335,9 @@ const spot = await page.evaluate(() => {
   return null;
 });
 await page.mouse.click(spot.x, spot.y, { button: "right" });
-await page.waitForTimeout(250);
+await settle(page);
 await page.locator(".cv-menu button", { hasText: "Add sticky note" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a sticky note can be added", await st(() => window.__cvStore.getState().doc.pages[0].nodes.some((n) => n.type === "note" && n.data.variant === "sticky")) &&
   (await page.locator(".cv-note.is-sticky").count()) === 1);
 
@@ -352,22 +353,22 @@ await page.mouse.move(sx, sy);
 await page.mouse.down();
 for (let i = 1; i <= 20; i++) await page.mouse.move(sx + i * 8, sy + Math.sin(i / 3) * 20);
 await page.mouse.up();
-await page.waitForTimeout(250);
+await settle(page);
 const strokes = await ink();
 check("the pen draws a stroke that is kept on the page", strokes.length === 1 && strokes[0].color === "#5aa7f5" && strokes[0].points.length >= 6 && strokes[0].points.length < 42,
   JSON.stringify(strokes.map((s) => [s.color, s.points.length])));
 check("and drawn on the canvas", (await page.locator("svg.cv-ink path[data-stroke]").count()) === 1);
 await page.locator('.cv-canvas-tools [data-region="ink-visible"][aria-pressed="true"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("hiding ink takes it off the canvas and keeps it", (await page.locator("svg.cv-ink path[data-stroke]").count()) === 0 && (await ink()).length === 1);
 await page.locator('.cv-canvas-tools [data-region="ink-visible"][aria-pressed="false"]').click();
 await page.locator('.cv-canvas-tools [data-region="eraser"]').click();
 const box = await page.locator("svg.cv-ink path[data-stroke]").boundingBox();
 await page.mouse.click(sx, sy);
-await page.waitForTimeout(250);
+await settle(page);
 check("the eraser removes a stroke it touches", (await ink()).length === 0, `${JSON.stringify(box)}`);
 await page.keyboard.press("Escape");
-await page.waitForTimeout(150);
+await settle(page);
 check("Escape puts the tool down", (await page.locator(".cv-ink-sheet").count()) === 0);
 
 // --------------------------------------------- the type filter
@@ -383,10 +384,10 @@ check("the canvas toolbar offers a type filter", (await typeFilter.count()) === 
 for (const withPalette of [true, false]) {
   if (!withPalette) {
     await st(() => window.__cvStore.getState().setPaletteOpen(false));
-    await page.waitForTimeout(300);
+    await settle(page);
   }
   await typeFilter.locator("summary").click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const menu = await typeFilter.locator(".cv-dropdown-menu").boundingBox();
   const view = page.viewportSize();
   check(
@@ -402,12 +403,12 @@ for (const withPalette of [true, false]) {
     JSON.stringify(labels.slice(0, 3)),
   );
   await typeFilter.locator("summary").click();
-  await page.waitForTimeout(150);
+  await settle(page);
 }
 // Put the palette back: what follows checks how focus moves between the
 // window's regions, and one of them would be missing.
 await st(() => window.__cvStore.getState().setPaletteOpen(true));
-await page.waitForTimeout(300);
+await settle(page);
 
 // -------------------------------------------------------- comments
 await st(() => {
@@ -415,22 +416,22 @@ await st(() => {
   s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: n.id === "acc2" })));
   s.select("acc2", null);
 });
-await page.waitForTimeout(300);
+await settle(page);
 await inspectorTab("Notes");
 const comments = page.locator(".cv-inspector section[aria-label=Comments]");
 await comments.getByLabel("Your name").fill("Sam");
 await comments.getByLabel("New comment").fill("Is the uplink fibre?");
 await comments.locator("button", { hasText: /^Comment$/ }).click();
-await page.waitForTimeout(200);
+await settle(page);
 await comments.getByLabel("Reply").fill("Yes, single-mode");
 await comments.getByLabel("Reply").press("Enter");
-await page.waitForTimeout(200);
+await settle(page);
 const thread = await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "acc2").data.comments);
 check("a comment and a reply are kept on the device", thread?.length === 1 && thread[0].author === "Sam" && thread[0].text === "Is the uplink fibre?" &&
   thread[0].replies[0].text === "Yes, single-mode" && thread[0].replies[0].author === "Sam", JSON.stringify(thread));
 check("the device shows it has an open comment", (await page.locator('.react-flow__node[data-id="acc2"] .cv-comment-badge').textContent())?.includes("1"));
 await comments.locator("button", { hasText: /^Resolve$/ }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("resolving clears the badge but keeps the thread", (await page.locator('.react-flow__node[data-id="acc2"] .cv-comment-badge').count()) === 0 &&
   await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "acc2").data.comments[0].resolved === true));
 check("and the name is remembered for next time", await page.evaluate(() => localStorage.getItem("corelens.commentAuthor")) === "Sam");
@@ -444,7 +445,7 @@ await st(() => {
 });
 await blur();
 await page.keyboard.press("Alt+ArrowDown");
-await page.waitForTimeout(200);
+await settle(page);
 check("Alt+Down selects the device below", JSON.stringify(await selected()) === '["core"]', JSON.stringify(await selected()));
 check("and says so for a screen reader", /CORE-SW1 selected/.test(await page.locator(".cv-panel-message[role=status]").textContent()));
 await st(() => {
@@ -452,7 +453,7 @@ await st(() => {
   s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: n.id === "acc1" })));
 });
 await page.keyboard.press("Alt+ArrowRight");
-await page.waitForTimeout(200);
+await settle(page);
 check("Alt+Right selects the device to the right on the same row", JSON.stringify(await selected()) === '["acc2"]', JSON.stringify(await selected()));
 const pos = await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "acc2").position);
 check("and moves nothing", pos.x === 400 && pos.y === 400, JSON.stringify(pos));
@@ -471,13 +472,13 @@ check("and Shift+F6 back", region3 === "cv-topbar", region3);
 // of it, and the palette command above used to be what opened it.
 if (await page.locator(".cv-panel.is-collapsed").count()) {
   await page.locator(".cv-panel.is-collapsed button", { hasText: "Show status and events" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 const activeTab = page.locator(".cv-panel .cv-tabs [role=tab][aria-selected=true]");
 const tabBefore = await activeTab.textContent();
 await activeTab.focus();
 await page.keyboard.press("ArrowRight");
-await page.waitForTimeout(200);
+await settle(page);
 const after = await page.locator(".cv-panel .cv-tabs [role=tab][aria-selected=true]").textContent();
 check("arrow keys move along the panel's tabs", tabBefore !== after && (await page.evaluate(() => document.activeElement?.getAttribute("aria-selected"))) === "true", `${tabBefore} → ${after}`);
 
@@ -485,18 +486,18 @@ check("arrow keys move along the panel's tabs", tabBefore !== after && (await pa
 // The tick lives in the application's Settings ▸ Display, on the start
 // screen; a project's Settings does not have it.
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a project's Settings has no display settings", (await page.locator("label", { hasText: /^High contrast$/ }).count()) === 0);
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(600);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.locator("label", { hasText: /^High contrast$/ }).locator("input").check();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 const contrast = await page.evaluate(() => {
   const app = document.querySelector(".cv-workspace");
   const css = getComputedStyle(app);
@@ -507,7 +508,7 @@ check("high contrast can be turned on, for the chrome and the canvas, and is rem
 if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
 await page.evaluate(() => window.__cvStore.getState().setSettings({ highContrast: false }));
 await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 
 // -------------------------------------------------- accessible names
 const devLabel = await page.locator('.react-flow__node[data-id="core"]').getAttribute("aria-label");
@@ -541,33 +542,35 @@ const audit = async (where) => page.evaluate((where) => {
 const all = [];
 all.push(...await audit("workspace"));
 await page.evaluate(() => { const s = window.__cvStore.getState(); s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: false }))); s.onEdgesChange(s.doc.pages[0].edges.map((e) => ({ type: "select", id: e.id, selected: false }))); s.select("core", null); });
-await page.waitForTimeout(400);
+await settle(page);
 all.push(...await audit("device inspector"));
 await page.evaluate(() => { const s = window.__cvStore.getState(); s.select(null, "e1"); });
-await page.waitForTimeout(400);
+await settle(page);
 all.push(...await audit("link inspector"));
 for (const tab of ["Monitored objects", "Event timeline", "Ping sweep", "Discover devices", "Backups", "Path check"]) {
-  await page.locator(".cv-panel .cv-tabs button", { hasText: tab }).first().click().catch(() => {});
-  await page.waitForTimeout(300);
+  const tabButton = page.locator(".cv-panel .cv-tabs button", { hasText: tab }).first();
+  if (await tabButton.count()) await tabButton.click();
+  await settle(page);
   all.push(...await audit(tab));
 }
 // And the screens on the rail, and the Import dialog's two sources, which
 // are still chrome and still have to name every control they show.
 for (const screen of ["Racks", "Inventory", "Settings"]) {
-  await page.locator(".cv-nav-item", { hasText: new RegExp(`^${screen}$`) }).click().catch(() => {});
-  await page.waitForTimeout(300);
+  const navItem = page.locator(".cv-nav-item", { hasText: new RegExp(`^${screen}$`) });
+  if (await navItem.count()) await navItem.click();
+  await settle(page);
   all.push(...await audit(screen));
 }
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 for (const source of ["csv", "visio"]) {
-  await page.locator('[data-region="import"]').click().catch(() => {});
-  await page.waitForTimeout(200);
-  await page.locator(`[data-region="import-dialog"] [data-source="${source}"]`).click().catch(() => {});
-  await page.waitForTimeout(300);
+  if (await page.locator('[data-region="import"]').count()) await page.locator('[data-region="import"]').click();
+  await settle(page);
+  if (await page.locator(`[data-region="import-dialog"] [data-source="${source}"]`).count()) await page.locator(`[data-region="import-dialog"] [data-source="${source}"]`).click();
+  await settle(page);
   all.push(...await audit(source));
-  await page.locator('[data-region="import-dialog"] .cv-import-close').click().catch(() => {});
-  await page.waitForTimeout(200);
+  if (await page.locator('[data-region="import-dialog"] .cv-import-close').count()) await page.locator('[data-region="import-dialog"] .cv-import-close').click();
+  await settle(page);
 }
 check("every visible control has an accessible name, in every panel", all.length === 0, JSON.stringify([...new Set(all)].slice(0, 5)));
 

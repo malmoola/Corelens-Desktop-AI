@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/endtoend.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -52,7 +52,7 @@ await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 // and the engine's own view (the old Collect tab) are under Advanced, folded.
 const advanced = async () => {
   const d = page.locator("details.cv-discover-advanced");
-  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
+  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await settle(page); }
 };
 await page.addInitScript(({ p, inventory }) => {
   const listeners = {}, callbacks = {};
@@ -96,8 +96,9 @@ await page.addInitScript(({ p, inventory }) => {
 }, { p: project, inventory });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const devices = () => st(() => window.__cvStore.getState().doc.pages[0].nodes.filter((n) => n.type === "device").map((n) => n.data));
@@ -115,29 +116,29 @@ const openTab = async (name) => {
   if (IMPORTS[name]) {
     if (!(await dialog.count())) {
       await page.locator('[data-region="import"]').first().click();
-      await page.waitForTimeout(250);
+      await settle(page);
     }
     const both = dialog.locator(".cv-import-head .cv-link-btn");
     if (await both.count()) {
       await both.click();
-      await page.waitForTimeout(150);
+      await settle(page);
     }
     await dialog.locator(`[data-source="${IMPORTS[name]}"]`).click();
-    await page.waitForTimeout(250);
+    await settle(page);
     return;
   }
   if (await dialog.count()) {
     await dialog.locator(".cv-import-close").click();
-    await page.waitForTimeout(200);
+    await settle(page);
   }
   if (name === "Racks") {
     await page.locator(".cv-nav-item", { hasText: /^Racks$/ }).click();
-    await page.waitForTimeout(250);
+    await settle(page);
     return;
   }
   if (await page.locator(".cv-tools").count()) {
     await page.locator(".cv-tools .cv-crumb-home").first().click();
-    await page.waitForTimeout(250);
+    await settle(page);
   }
   await page.locator(".cv-panel .cv-tabs button", { hasText: name === "Compare" ? "Compare runs" : name }).first().click();
 };
@@ -146,11 +147,11 @@ const tab = openTab;
 
 // 1. Import the inventory.
 await tab("From a file");
-await page.waitForTimeout(300);
+await settle(page);
 await panel.locator("button", { hasText: "Choose a file" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 await panel.locator("button", { hasText: /^Add 2 to diagram/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 let now = await devices();
 check("1. the inventory arrives as devices with their sites and models", now.length === 2 && now.find((d) => d.label === "CORE-SW1")?.model === "C9300-24T" && now.every((d) => d.site === "Branch"), JSON.stringify(now.map((d) => d.label)));
 const probesAfterImport = await st(() => window.__cvStore.getState().doc.probes.length);
@@ -158,7 +159,7 @@ check("   and each device with an address is watched", probesAfterImport === 2);
 
 // 2. Crawl from the core.
 await tab("Discover devices");
-await page.waitForTimeout(300);
+await settle(page);
 await panel.getByPlaceholder("10.1.1.1, core-sw1, 10.1.2.0/24").fill("192.0.2.10");
 await panel.locator("label", { hasText: /^Username/ }).locator("input").first().fill("reader");
 await panel.locator("label", { hasText: /^Password/ }).locator("input").first().fill("not-a-real-password");
@@ -166,21 +167,21 @@ await panel.locator("label", { hasText: /^Password/ }).locator("input").first().
 await advanced();
 await panel.locator('[data-field="discover-engine"]').selectOption("classic");
 await panel.locator("button", { hasText: /^Discover$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const crawl = (await calls("start_crawl")).at(-1)?.args;
 check("2. the crawl starts from the seed with the typed login", crawl?.input.seed === "192.0.2.10" && crawl.credentials.username === "reader");
 await st((r) => window.__cvEmit("corelens://crawl-result", r), crawled);
-await page.waitForTimeout(600);
+await settle(page);
 check("   and what it found is listed", (await panel.locator("tr", { hasText: "ACCESS-SW2" }).count()) >= 1);
 
 // 3. Review and apply.
 await panel.locator("button").filter({ hasText: /^Add .* to diagram$/ }).last().click();
-await page.waitForTimeout(400);
+await settle(page);
 const review = panel.locator(".cv-reconcile");
 const reviewText = await review.textContent();
 check("3. the review shows the new switch and what changed on the imported one", /ACCESS-SW2/.test(reviewText) && /CORE-SW1/.test(reviewText), reviewText.slice(0, 300));
 await review.locator("button", { hasText: /^Apply/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 now = await devices();
 const core = now.find((d) => d.label === "CORE-SW1");
 check("   applied, the imported switch gains its serial and the new one appears, not a copy", now.length === 3 && core?.serial === "FOC0000X0CC" && now.filter((d) => d.label === "CORE-SW1").length === 1, JSON.stringify(now.map((d) => [d.label, d.serial])));
@@ -189,7 +190,7 @@ check("   with the link between them and its ports", edges.some((e) => e.sourceP
 
 // 4. Validate.
 await page.locator("button", { hasText: "Start checks" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const started = (await calls("start_validation")).at(-1)?.args;
 check("4. validation checks every watched device", started?.probes.length >= 3 && started.probes.every((p) => p.target && !("notes" in p)), JSON.stringify(started?.probes?.map((p) => p.target)));
 await st((probes) => {
@@ -202,7 +203,7 @@ await st((probes) => {
     emit({ kind: "transition", session_id: "session-1", transition: { probe_id: p.id, object_kind: "node", object_id: p.object_id, timestamp_ms: Date.now(), previous: "unknown", current: down ? "down" : "healthy", message: down ? "No reply within 1000 ms" : "Reply in 2 ms" } });
   }
 }, started.probes);
-await page.waitForTimeout(500);
+await settle(page);
 const counts = await page.locator(".cv-counts").textContent();
 check("   and the results reach the diagram", /Down 1/.test(counts) && /Up [1-9]/.test(counts), counts);
 
@@ -210,7 +211,7 @@ check("   and the results reach the diagram", /Down 1/.test(counts) && /Up [1-9]
 const menu = page.locator(".cv-dropdown").filter({ has: page.locator("summary", { hasText: "Export" }) });
 await menu.locator("summary").click();
 await menu.locator("button", { hasText: "Diagram for draw.io" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const drawio = (await st(() => window.__exports)).at(-1)?.text ?? "";
 check("5. the diagram exports with everything that was found", ["CORE-SW1", "EDGE-FW1", "ACCESS-SW2", "Gi1/0/2"].every((w) => drawio.includes(w)), drawio.slice(0, 200));
 await menu.locator("summary").click();
@@ -218,7 +219,7 @@ await menu.locator("button", { hasText: "Report as PDF…" }).click();
 const dialog = page.getByRole("dialog", { name: "PDF report" });
 await dialog.getByLabel(/Post-change verification/).check();
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
-await page.waitForTimeout(1200);
+await settle(page);
 const report = ((await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? []).join("\n");
 check("   and the report says what is down, with the drawing", /POST-CHANGE VERIFICATION/.test(report) && /Needs attention/.test(report) && /EDGE-FW1/.test(report) && /No reply within 1000 ms/.test(report) && /Diagram — Branch/.test(report));
 

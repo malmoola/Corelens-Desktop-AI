@@ -3,7 +3,7 @@
 // A Tauri window cannot be resized reliably under Xvfb, and the thing being
 // tested is CSS, so this drives a real browser at real viewport sizes and
 // measures what the layout actually does rather than what the rules say.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { packageFromArgv } from "./fixture.mjs";
 
 const pkg = packageFromArgv();
@@ -29,6 +29,7 @@ for (const size of SIZES) {
     localStorage.setItem("livetopo.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   }, pkg);
   await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
+  await settle(page);
 
   // The launcher is the first thing anyone sees and has its own layout, so it
   // is checked at every size too rather than assumed to be fine.
@@ -58,8 +59,8 @@ for (const size of SIZES) {
   }
 
   await page.locator(".cv-project-open").first().click();
-  await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-  await page.waitForTimeout(600);
+  await page.waitForSelector(".react-flow__node");
+  await settle(page);
 
   const m = await page.evaluate(() => {
     const box = (sel) => {

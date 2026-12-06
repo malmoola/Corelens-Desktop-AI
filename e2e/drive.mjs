@@ -11,11 +11,12 @@
 //
 //   node e2e/drive.mjs <outdir>
 
-import { chromium } from "playwright";
+import { chromium, scratchDir, settle } from "./harness.mjs";
 import { mkdirSync } from "node:fs";
 
-const OUT = process.argv[2] || "/tmp/corelens-shots";
+const OUT = process.argv[2] || scratchDir("shots");
 mkdirSync(OUT, { recursive: true });
+console.log(`shots in ${OUT}`);
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const shot = async (page, name) => {
@@ -34,7 +35,7 @@ page.on("console", (m) => {
 
 console.log("== loading app ==");
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(1500);
+await settle(page);
 await shot(page, "01-home");
 
 console.log("visible text (first 400 chars):");
@@ -47,14 +48,14 @@ const sample = page.getByText("Branch office validation", { exact: false }).firs
 if (await sample.count()) {
   console.log("== opening sample ==");
   await sample.click();
-  await page.waitForTimeout(2000);
+  await settle(page);
   await shot(page, "02-after-sample-click");
 
   // The sample may create a project row rather than navigating; click it.
   const row = page.getByText(/Sample .* Branch office/i).first();
   if (await row.count()) {
     await row.click();
-    await page.waitForTimeout(2500);
+    await settle(page);
     await shot(page, "03-project-open");
   }
 }

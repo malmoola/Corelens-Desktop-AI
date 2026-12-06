@@ -7,7 +7,7 @@
 // a medium-risk one with a tick, approve, deny, a rollback planned after a failed verification, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -134,9 +134,9 @@ await page.addInitScript(({ p, s0 }) => {
 }, { p: project, s0: settings(false) });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
@@ -146,12 +146,12 @@ const chat = page.locator('[data-region="ai-chat"]');
 check("an Ask AI button sits over the workspace", (await page.locator('[data-action="ask-ai"]').count()) === 1);
 check("the chat is closed until asked for", (await chat.count()) === 0);
 await page.keyboard.press("Control+Shift+A");
-await page.waitForTimeout(300);
+await settle(page);
 check("Ctrl+Shift+A opens it", (await chat.count()) === 1);
 check("the chat says, always in view, that its answers can be wrong and are to be checked", (await chat.locator('[data-hint="ai-chat-caution"]').isVisible()) && /AI answers can be wrong\. Check them before you act on them\./.test(await chat.locator('[data-hint="ai-chat-caution"]').innerText()));
 check("with the chat off it says so and takes no question", (await chat.locator('[data-hint="ai-chat-off"]').count()) === 1 && (await chat.locator('[data-field="ai-chat-input"]').isDisabled()));
 await page.keyboard.press("Control+Shift+A");
-await page.waitForTimeout(300);
+await settle(page);
 check("and closes it again, to the button", (await chat.count()) === 0 && (await page.locator('[data-action="ask-ai"]').count()) === 1);
 check("nothing was sent to a provider while off", (await sent("ai_chat_send")).length === 0 && (await sent("ai_models")).length === 0 && (await sent("ai_test_connection")).length === 0);
 
@@ -161,23 +161,23 @@ check("nothing was sent to a provider while off", (await sent("ai_chat_send")).l
 const ask = page.locator('[data-region="ask"]');
 await page.evaluate((s) => { window.__settings = s; }, settings(true, false));
 await page.locator('[data-action="ask-ai"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 await chat.locator('[data-field="ai-chat-input"]').fill("Is SW1 healthy?");
 await chat.locator('[data-field="ai-chat-input"]').press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 check("a question on a chat nobody agreed to is asked about first, naming the provider",
   (await ask.count()) === 1 && /^Send to Anthropic\?/.test(await ask.innerText()) && /Nothing goes to Ritaj LLC/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
 check("and nothing has gone to Rust for a provider yet", (await sent("ai_chat_send")).length === 0);
 await ask.locator('[data-action="ask-no"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Cancel sends nothing and agrees to nothing", (await sent("ai_chat_send")).length === 0 && !(await sent("ai_setting_set")).some((c) => c.args.key === "aiChatAgreed"));
 check("and the question is still in the box", (await chat.locator('[data-field="ai-chat-input"]').inputValue()) === "Is SW1 healthy?");
 
 // ------------------------------------------------- a turn
 await chat.locator('[data-field="ai-chat-input"]').press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 await ask.locator('[data-action="ask-yes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const order = await page.evaluate(() => window.__calls.map((c) => (c.cmd === "ai_setting_set" ? `set:${c.args.key}` : c.cmd)).filter((c) => c === "set:aiChatAgreed" || c === "ai_chat_send"));
   check("Agree and send keeps the agreement, then sends", JSON.stringify(order) === '["set:aiChatAgreed","ai_chat_send"]', JSON.stringify(order));
@@ -188,12 +188,12 @@ await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: "Checking the ARP " });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: "table." });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "toolCall", id: "t1", name: "run_show_command", target: "SW1", command: "show ip arp" });
-await page.waitForTimeout(150);
+await settle(page);
 check("Stop is offered while a turn runs", (await chat.locator('[data-action="ai-chat-stop"]').count()) === 1);
 await emit("corelens://ai-chat", { projectId: "p1", kind: "toolResult", id: "t1", name: "run_show_command", isError: false, text: "SW1 (192.0.2.10) · Cisco IOS / IOS-XE · `show ip arp`\nParsed with cisco_ios_show_ip_arp.textfsm (1 row(s)):\n{\"ADDRESS\":\"192.0.2.1\",\"INTERFACE\":\"Vlan10\"}\nOutput (2 line(s)):\n..." });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: "SW1 looks healthy." });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 1000, costMicros: 7200 }, session: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 1000, costMicros: null } });
-await page.waitForTimeout(250);
+await settle(page);
 const body = await chat.locator('[data-region="ai-chat-body"]').innerText();
 check("the answer streams in, in order", /Is SW1 healthy\?[\s\S]*Checking the ARP table\.[\s\S]*run_show_command[\s\S]*SW1 looks healthy\./.test(body), body.slice(0, 400));
 check("and the caution is still in view beside an answer", await chat.locator('[data-hint="ai-chat-caution"]').isVisible());
@@ -217,15 +217,15 @@ check("tokens are counted for the answer and the conversation, with the cache an
   await emit("corelens://ai-chat", { projectId: "p1", kind: "toolCall", id: "t9", name: "run_diagnostic", target: "", command: "devices" });
   await emit("corelens://ai-chat", { projectId: "p1", kind: "toolResult", id: "t9", name: "run_diagnostic", isError: false, text: "# Diagnosis — Example project\n\nSW1 · 2026-01-01 10:00 · run d7c0ffee\n\n## Summary\n" });
   await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 10, outputTokens: 5 } });
-  await page.waitForTimeout(250);
+  await settle(page);
   const show = chat.locator('[data-tool="run_diagnostic"] [data-action="ai-chat-show-diagnosis"]');
   check("a run_diagnostic result offers Show on map", (await show.count()) === 1);
   await show.click();
-  await page.waitForTimeout(600);
+  await settle(page);
   const ov = page.locator('[data-region="diagnosis-overlay"][data-run="d7c0ffee"]');
   check("and Show on map draws that run on the diagram", (await sent("diagnose_get")).at(-1)?.args.runId === "d7c0ffee" && (await ov.locator('.cv-diag-device.is-warning[data-node="n1"]').count()) === 1);
   await show.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("pressed again, it takes it off", (await ov.count()) === 0);
 }
 
@@ -235,21 +235,21 @@ check("tokens are counted for the answer and the conversation, with the cache an
   const invented = "ev:col-1/dev-sw1/3/arp/ffffffffffff";
   await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
   await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: `SW1 learned 192.0.2.50 on Vlan10 [${handle}].\nThe entry was learned on Gi1/0/9 [${handle}].\nThe spare port is listed too [${invented}].\nThe gateway answers at 192.0.2.1.` });
-  await page.waitForTimeout(150);
+  await settle(page);
   const chips = chat.locator('[data-action="cite-open"]');
   check("an answer's evidence handles show as chips, the words around them kept", (await chips.count()) === 3 && (await chips.first().innerText()).trim() === "arp · dev-sw1" && /SW1 learned 192\.0\.2\.50 on Vlan10/.test(await chat.locator('[data-kind="assistant"]').last().innerText()), `${await chips.count()}`);
   check("no marks while the answer streams", (await chat.locator('[data-kind="grounding"]').count()) === 0);
   await chips.first().click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const asked = (await sent("cite_resolve")).at(-1);
   const detail = chat.locator('[data-region="cite-detail"]');
   check("a chip opens where the fact came from", asked?.args.handle === handle && asked?.args.projectId === "p1" && /show ip arp on dev-sw1, reply at .*Corelens’s clock/.test(await detail.locator('[data-hint="cite-label"]').innerText()) && /0200\.0000\.0050  ARPA/.test(await detail.locator('[data-field="cite-raw"]').innerText()), JSON.stringify(asked));
   await chips.nth(2).click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("a handle whose fact is gone says the evidence changed", /Evidence changed since it was cited/.test(await detail.innerText()));
   await emit("corelens://ai-chat", { projectId: "p1", kind: "grounding", invented: [invented], uncitedSentences: ["The gateway answers at 192.0.2.1."], mismatched: [{ sentence: `The entry was learned on Gi1/0/9 [${handle}].`, handles: [handle], missing: ["Gi1/0/9"] }] });
   await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 1210, outputTokens: 85 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   const marks = chat.locator('[data-kind="grounding"]');
   check("when the turn ends its three marks are shown, one of each",
     (await marks.count()) === 1 && /1 handle no tool returned[\s\S]*ffffffffffff/.test(await marks.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await marks.locator('[data-mark="uncited"]').innerText()) && /not in the cited row: Gi1\/0\/9/.test(await marks.locator('[data-mark="mismatched"]').innerText()) && /cannot prove/.test(await marks.innerText()),
@@ -264,9 +264,9 @@ check("tokens are counted for the answer and the conversation, with the cache an
     at(2, { role: "assistant", text: "The spare port is Gi1/0/24.", provider: "anthropic", calls: [] }, { invented: ["ev:col-1/dev-sw1/3/arp/ffffffffffff"], uncitedSentences: ["The gateway answers at 192.0.2.1."], mismatched: [] }),
   ]);
   await page.keyboard.press("Control+Shift+A");
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.keyboard.press("Control+Shift+A");
-  await page.waitForTimeout(400);
+  await settle(page);
   const kept = chat.locator('[data-kind="grounding"]');
   check("a conversation opened again shows the marks kept with its answer",
     (await kept.count()) === 1 && /ffffffffffff/.test(await kept.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await kept.locator('[data-mark="uncited"]').innerText()),
@@ -279,20 +279,20 @@ check("tokens are counted for the answer and the conversation, with the cache an
   const fresh = chat.locator('[data-region="ai-chat-new"]');
   const confirm = chat.locator('[data-region="ai-chat-new-confirm"]');
   await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
-  await page.waitForTimeout(150);
+  await settle(page);
   check("New conversation sits in the chat's header, and waits while a turn runs", (await fresh.count()) === 1 && (await fresh.isDisabled()));
   await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 1, outputTokens: 1 } });
-  await page.waitForTimeout(150);
+  await settle(page);
   const before = (await sent("ai_chat_clear")).length;
   await fresh.click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("it asks first, in one line", (await confirm.count()) === 1 && /Start a new conversation\?/.test(await confirm.innerText()), (await confirm.count()) ? await confirm.innerText() : "no question");
   await confirm.locator('[data-action="ai-chat-new-no"]').click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("keeping this one clears nothing", (await confirm.count()) === 0 && (await sent("ai_chat_clear")).length === before && (await chat.locator('[data-kind="assistant"]').count()) > 0);
   await fresh.click();
   await confirm.locator('[data-action="ai-chat-new-yes"]').click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const cleared = await sent("ai_chat_clear");
   check("Start new clears this project's conversation only, and the chat starts empty",
     cleared.length === before + 1 && cleared.at(-1)?.args.allProjects === false && (await chat.locator('[data-kind="assistant"]').count()) === 0 && /Ask about the project open in Corelens/.test(await chat.locator('[data-region="ai-chat-body"]').innerText()) && /conversation 0 in, 0 out/.test(await chat.locator('[data-hint="ai-chat-tokens"]').innerText()),
@@ -301,39 +301,39 @@ check("tokens are counted for the answer and the conversation, with the cache an
 }
 
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
-await page.waitForTimeout(150);
+await settle(page);
 await chat.locator('[data-action="ai-chat-stop"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Stop asks Rust to end the turn", (await sent("ai_chat_stop")).length === 1);
 
 // ------------------------------------------------- asking about a device
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator('[data-action="ask-ai-device"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the inspector's Ask AI puts the device in front of the question", /About: device SW1 \(192\.0\.2\.10\)/.test(await chat.locator('[data-field="ai-chat-context"]').innerText().catch(() => "")));
 await chat.locator('[data-field="ai-chat-input"]').fill("Why is it slow?");
 await chat.locator('[data-action="ai-chat-send"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const second = (await sent("ai_chat_send")).at(-1);
 check("and the context goes with it", second?.args.context === "device SW1 (192.0.2.10)", JSON.stringify(second));
 
 // ------------------------------------------------- a proposal with a hard block
 await emit("corelens://ai-chat", { projectId: "p1", kind: "toolCall", id: "t2", name: "propose_config_change", target: "SW1", command: "interface Vlan10 /  shutdown" });
-await page.waitForTimeout(150);
+await settle(page);
 check("the chat shows the proposal waiting, with Open approval", (await chat.locator('[data-hint="ai-chat-awaiting"]').count()) === 1 && (await chat.locator('[data-action="ai-chat-open-approval"]').count()) === 1);
 // A question is open when the proposal arrives: the approval is drawn under
 // it, and the keyboard stays with the question until it is answered.
 await page.evaluate(() => { void import("/src/lib/ask.ts").then((m) => { void m.confirmInApp("A made-up question, open before the proposal arrives", { yes: "Yes", no: "No" }); }); });
-await page.waitForTimeout(400);
+await settle(page);
 await emit("corelens://change", change("c0ffee01", {}));
-await page.waitForTimeout(300);
+await settle(page);
 {
   const both = (await page.locator('[data-region="ask"]').count()) === 1 && (await page.locator('[data-region="change-approval"]').count()) === 1;
   const walked = await walkKeyboard(page, '[data-region="ask"]');
   check("a proposal that arrives under an open question does not take the keyboard from it", both && stayedInside(walked), `${both} ${JSON.stringify(walked)}`);
   await page.locator('[data-region="ask"] [data-action="ask-no"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 const dialog = page.locator('[data-region="change-approval"]');
 const approvalKeys = async (what) => {
@@ -357,7 +357,7 @@ check("the wrong name does not unlock it", await approve.isDisabled());
 await dialog.locator('[data-field="change-typed"]').fill("SW1");
 check("the exact name does", !(await approve.isDisabled()));
 await approve.click();
-await page.waitForTimeout(200);
+await settle(page);
 const decided = await sent("change_decide");
 check("approving sends the device and the typed name to Rust", decided.length === 1 && JSON.stringify(decided[0].args.approve) === "[0]" && decided[0].args.typed[0] === "SW1", JSON.stringify(decided));
 
@@ -366,41 +366,41 @@ const failed = change("c0ffee01", { status: "failed", decidedMs: Date.now(), dec
 // Plan rollback asks Rust for a rollback proposal, which is shown for approval like any other.
 await page.evaluate((c) => { window.__rolledBack = { ...c, id: "c0ffee0b", kind: "rollback", source: "operator", proposer: "the engineer (Plan rollback on change c0ffee01)", status: "pending", decidedMs: null, decidedBy: "", note: "", parent: { id: "c0ffee01", seq: 0 }, deadlineMs: Date.now() + 600000, targets: c.targets.map((t) => ({ ...t, status: "pending", message: "", verification: [], mechanism: "deviceCopy", preview: "show archive config differences flash:corelens-c0ffee01.cfg system:running-config", commands: ["configure replace flash:corelens-c0ffee01.cfg force"], assessment: { class: "high", hardBlocks: [], summary: "Restores a whole configuration the device kept before the change." }, alsoUndoes: [{ mark: "-", text: "ip domain name other-admin.example" }] })) }; }, failed);
 await emit("corelens://change", failed);
-await page.waitForTimeout(300);
+await settle(page);
 check("after the decision the dialog follows the change", /verification failed/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 1 && /Plan rollback/.test(await dialog.locator('[data-action="change-plan-rollback"]').innerText()));
 await dialog.locator('[data-action="change-plan-rollback"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Plan rollback asks Rust for a proposal", JSON.stringify((await sent("change_plan_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]' && (await sent("change_rollback")).length === 0);
 check("and the rollback it proposes is opened, naming one way, its preview and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /show archive config differences/.test(await dialog.locator('[data-hint="change-preview"]').innerText().catch(() => "")) && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
 check("nothing is ticked on a rollback, and its restore needs the name typed", !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await dialog.locator('[data-field="change-typed"]').count()) === 1);
 await dialog.locator('[data-action="change-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 await emit("corelens://change", { ...(await page.evaluate(() => window.__rolledBack)), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
-await page.waitForTimeout(250);
+await settle(page);
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Close puts the dialog away", (await dialog.count()) === 0);
 
 // ------------------------------------------------- a device waiting on its own timer
 await emit("corelens://change", change("c0ffee05", {}, [target({})]));
-await page.waitForTimeout(300);
+await settle(page);
 const waiting = change("c0ffee05", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "deviceRollingBack", message: "Not read: the vault in Corelens is locked. Nothing was sent to the device." })]);
 await page.evaluate((c) => { window.__readBack = { ...c, targets: c.targets.map((t) => ({ ...t, status: "rolledBack", message: "Rolled back by the device: its confirm timer ran out.", readBack: [{ command: "show archive config rollback timer", output: "%No Rollback Confirmed Change pending" }] })) }; }, waiting);
 await emit("corelens://change", waiting);
-await page.waitForTimeout(300);
+await settle(page);
 check("a device waiting on its own timer offers Read it now beside Plan rollback", (await dialog.locator('[data-action="change-read-back"]').count()) === 1 && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 1);
 await dialog.locator('[data-action="change-read-back"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Read it now asks Rust to read that device", JSON.stringify((await sent("change_read_back")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee05",0]]');
 check("and the reads are listed, with Read it now gone once the device is read", /Read back after the timer \(1 read\)/.test(await dialog.innerText()) && (await dialog.locator('[data-action="change-read-back"]').count()) === 0, await dialog.innerText().catch(() => ""));
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- high risk with no hard block
 {
   const route = target({ assessment: { class: "high", hardBlocks: [], summary: "Can stop traffic: interfaces, routing, access lists or spanning tree; type the device's name to approve." }, commands: ["ip route 198.51.100.0 255.255.255.0 192.0.2.1"], predicted: [{ mark: "+", text: "ip route 198.51.100.0 255.255.255.0 192.0.2.1" }] });
   await emit("corelens://change", change("c0ffee06", {}, [route]));
-  await page.waitForTimeout(300);
+  await settle(page);
   const high = dialog.locator('[data-region="change-high-risk"]');
   check("a high-risk device with no hard block says it can stop traffic, and is not ticked for you", (await high.count()) === 1 && /can stop traffic/.test(await high.innerText()) && (await dialog.locator('[data-region="change-hard-block"]').count()) === 0 && !(await dialog.locator('[data-field="change-tick"]').isChecked()));
   const go = dialog.locator('[data-action="change-approve"]');
@@ -411,62 +411,62 @@ await page.waitForTimeout(200);
   await dialog.locator('[data-field="change-typed"]').fill("SW1");
   check("the exact name unlocks it", !(await go.isDisabled()));
   await go.click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const last = (await sent("change_decide")).at(-1);
   check("and the typed name goes to Rust with it", last?.args.id === "c0ffee06" && JSON.stringify(last.args.approve) === "[0]" && last.args.typed[0] === "SW1", JSON.stringify(last));
   await emit("corelens://change", change("c0ffee06", { status: "done", decidedMs: Date.now(), decidedBy: "operator" }, [{ ...route, status: "verified" }]));
-  await page.waitForTimeout(250);
+  await settle(page);
   await dialog.locator('[data-action="change-close"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 // ------------------------------------------------- a medium-risk device approves with a tick
 {
   await emit("corelens://change", change("c0ffee07", {}, [target({ assessment: { class: "medium", hardBlocks: [], summary: "Changes how ports or features behave." }, commands: ["interface Gi1/0/24", " switchport access vlan 20"] })]));
-  await page.waitForTimeout(300);
+  await settle(page);
   const go = dialog.locator('[data-action="change-approve"]');
   check("a medium-risk device asks for no name, and a dialog that opened by itself ticks nothing for you", (await dialog.locator('[data-field="change-typed"]').count()) === 0 && !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await go.isDisabled()));
   await dialog.locator('[data-field="change-tick"]').check();
   check("its tick alone approves it", !(await go.isDisabled()));
   await emit("corelens://change", change("c0ffee07", { status: "withdrawn", decidedMs: Date.now() }, [target({ status: "denied", assessment: { class: "medium", hardBlocks: [], summary: "" } })]));
-  await page.waitForTimeout(250);
+  await settle(page);
   await dialog.locator('[data-action="change-close"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 // ------------------------------------------------- a denial
 await emit("corelens://change", change("c0ffee02", {}, [target({ assessment: { class: "low", hardBlocks: [], summary: "Labels and descriptions only." }, commands: ["interface Gi1/0/24", " description LAB-PORT", "snmp-server community <removed-by-corelens> RO"], touchesSecret: true })]));
-await page.waitForTimeout(300);
+await settle(page);
 check("lines a secret was taken out of say so under them", /took a password, key or community string out of these lines/.test(await page.locator('[data-region="change-approval"] [data-hint="change-touches-secret"]').innerText().catch(() => "")));
 await page.locator('[data-region="change-approval"] [data-action="change-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const denied = (await sent("change_decide")).at(-1);
 check("Deny sends no device", denied?.args.id === "c0ffee02" && denied.args.approve.length === 0, JSON.stringify(denied));
 await emit("corelens://change", change("c0ffee02", { status: "denied", decidedMs: Date.now(), decidedBy: "operator", note: "Denied by the engineer." }, [target({ status: "denied", assessment: { class: "low", hardBlocks: [], summary: "" } })]));
-await page.waitForTimeout(250);
+await settle(page);
 check("and the dialog then says it was denied", /denied/.test(await page.locator('[data-region="change-approval"] [data-hint="change-status"]').innerText()));
 await page.locator('[data-region="change-approval"] [data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- Settings → AI
 await page.evaluate((s) => { window.__settings = s; }, settings(false));
 // Inside the project, its own: the change record and its chat.
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const mine = page.locator('[data-region="ai-project"]');
 for (const region of ["ai-documents", "ai-mcp-activity", "ai-changes", "ai-project-chat"]) {
   check(`a project's Settings → AI in this project has its ${region} part`, (await mine.locator(`[data-region="${region}"]`).count()) === 1);
 }
 check("and none of the application's AI settings", (await page.locator('[data-region="ai"]').count()) === 0 && (await page.locator('[data-region="ai-providers"]').count()) === 0);
 await mine.locator('[data-action="ai-chat-clear"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("clearing this project's chat asks for this project only", (await sent("ai_chat_clear")).at(-1)?.args.allProjects === false, JSON.stringify(await sent("ai_chat_clear")));
 
 // On the start screen, the application's.
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(600);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 const ai = page.locator('[data-region="ai"]');
 for (const region of ["ai-chat-settings", "ai-providers", "ai-documents", "ai-mcp", "ai-retention"]) {
   check(`the start screen's Settings → AI has its ${region} part`, (await ai.locator(`[data-region="${region}"]`).count()) === 1);
@@ -475,7 +475,7 @@ check("and no project's record", (await page.locator('[data-region="ai-changes"]
 check("the chat is off by default and says nothing is sent", !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()) && /makes no request to any AI provider/.test(await ai.locator('[data-hint="ai-chat-off-note"]').innerText()));
 check("Test connection waits for the chat to be on", await ai.locator('[data-action="ai-test-connection"]').isDisabled());
 await ai.locator('[data-action="ai-key-import-anthropic"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Paste key asks Rust to read the clipboard, and no key crosses the page", JSON.stringify((await sent("ai_key_import")).map((c) => c.args)) === '[{"provider":"anthropic"}]' && /A key is kept/.test(await ai.locator('[data-hint="ai-key-anthropic"]').innerText()));
 check("no model list was asked for while the chat is off", (await sent("ai_models")).length === 0);
 // The model is a list that offers every model while one is chosen.
@@ -484,16 +484,16 @@ const chatModels = await offered("ai-chat-model");
 check("with a model chosen, the chat's model list still offers the others",
   chatModels.includes("claude-opus-5-5") && chatModels.includes("claude-sonnet-5-5") && chatModels.includes("claude-haiku-5-5"), JSON.stringify(chatModels));
 await ai.locator('[data-field="ai-chat-model"]').selectOption("claude-sonnet-5-5");
-await page.waitForTimeout(200);
+await settle(page);
 check("choosing one keeps it, and the provider's own list shows the same choice",
   (await sent("ai_setting_set")).some((c) => c.args.key === "aiModel.anthropic" && c.args.value === "claude-sonnet-5-5")
   && (await ai.locator('[data-field="ai-model-anthropic"]').inputValue()) === "claude-sonnet-5-5"
   && (await offered("ai-model-anthropic")).includes("claude-opus-5-5"));
 await ai.locator('[data-field="ai-model-anthropic"]').selectOption({ label: "Another model ID…" });
-await page.waitForTimeout(100);
+await settle(page);
 await ai.locator('[data-field="ai-model-anthropic"]').fill("claude-custom-fixture");
 await ai.locator('[data-field="ai-model-anthropic"]').press("Enter");
-await page.waitForTimeout(200);
+await settle(page);
 check("a model ID can still be typed by hand, and is then in the list",
   (await sent("ai_setting_set")).some((c) => c.args.key === "aiModel.anthropic" && c.args.value === "claude-custom-fixture")
   && (await offered("ai-model-anthropic")).includes("claude-custom-fixture"));
@@ -508,7 +508,7 @@ check("the providers show one at a time, the chat's first", JSON.stringify(await
   check("Anthropic has a Workspace ID field, empty until one is typed", (await field.count()) === 1 && (await field.inputValue()) === "");
   await field.fill("wrkspc_01FIXTUREfixture");
   await field.blur();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("the workspace is kept as a setting, beside the key and not in it",
     (await sent("ai_setting_set")).some((c) => c.args.key === "aiAnthropicWorkspace" && c.args.value === "wrkspc_01FIXTUREfixture"));
   check("and the field says where to find one", /platform\.claude\.com\/settings\/workspaces/.test(await ai.locator('[data-provider="anthropic"]').innerText()));
@@ -517,12 +517,12 @@ check("each one in the dropdown says whether a key is kept",
   JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()) === JSON.stringify(["Anthropic · key kept", "OpenAI · no key yet", "Ollama · on this computer", "Snowflake Cortex · no key yet"]),
   JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()));
 await ai.locator('[data-field="ai-provider-shown"]').selectOption("snowflake");
-await page.waitForTimeout(200);
+await settle(page);
 check("choosing another shows only that one", JSON.stringify(await shownProviders()) === '["snowflake"]');
 check("and leaves the chat's provider alone", !(await sent("ai_setting_set")).some((c) => c.args.key === "aiProvider"));
 {
   await ai.locator('[data-field="ai-local-only"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const disabled = await ai.locator('[data-field="ai-provider"] option').evaluateAll((os) => os.filter((o) => o.disabled).map((o) => o.value));
   check("local only moves the chat to Ollama, says so, and offers no other provider",
     (await sent("ai_setting_set")).some((c) => c.args.key === "aiLocalOnly" && c.args.value === "1")
@@ -530,9 +530,9 @@ check("and leaves the chat's provider alone", !(await sent("ai_setting_set")).so
     && JSON.stringify(disabled.sort()) === '["anthropic","openai","snowflake"]'
     && /the AI bridge is off/.test(await ai.locator('[data-hint="ai-local-only-note"]').innerText()), JSON.stringify(disabled));
   await ai.locator('[data-field="ai-local-only"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("turned off, every provider can be chosen again", (await ai.locator('[data-hint="ai-local-only-note"]').count()) === 0 && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "anthropic");
 }
 
@@ -541,20 +541,20 @@ const sf = ai.locator('[data-provider="snowflake"]');
 check("Snowflake Cortex is a provider, with its own card", (await sf.count()) === 1 && (await ai.locator('[data-field="ai-provider"] option[value="snowflake"]').count()) === 1);
 await sf.locator('[data-field="ai-snowflake-account"]').fill("myorg-myaccount");
 await sf.locator('[data-field="ai-snowflake-account"]').blur();
-await page.waitForTimeout(200);
+await settle(page);
 check("the account is kept", (await sent("ai_setting_set")).some((c) => c.args.key === "aiSnowflakeAccount" && c.args.value === "myorg-myaccount"));
 await sf.locator('[data-action="ai-key-import-snowflake"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("its access token comes from the clipboard through Rust, never the page", (await sent("ai_key_import")).some((c) => c.args.provider === "snowflake") && /A key is kept/.test(await ai.locator('[data-hint="ai-key-snowflake"]').innerText()));
 await sf.locator('[data-field="ai-snowflake-library"]').fill("EXAMPLE_DB.LIBRARY.PLAN_SEARCH");
 await sf.locator('[data-field="ai-snowflake-library"]').blur();
-await page.waitForTimeout(200);
+await settle(page);
 check("a plan library is kept, and said to stay in that account", (await sent("ai_setting_set")).some((c) => c.args.key === "aiSnowflakeLibrary" && c.args.value === "EXAMPLE_DB.LIBRARY.PLAN_SEARCH")
   && /plans stay in that account/.test(await sf.innerText()));
 check("its model list offers Cortex's Claude models", (await offered("ai-model-snowflake")).includes("claude-sonnet-5-5"));
 
 await ai.locator('[data-field="ai-verbose-logging"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 check("verbose logging is a toggle that says when it ends", (await sent("app_log_verbose")).at(-1)?.args.on === true && /On until/.test(await ai.locator('[data-region="ai-retention"]').innerText()));
 check("the log's size is shown", /The log holds 0\.0 MB of at most 50 MB/.test(await ai.locator('[data-hint="ai-log-size"]').innerText()));
 
@@ -563,7 +563,7 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
 {
   const before = (await settingsSet()).length;
   await ai.locator('[data-field="ai-chat-enabled"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("turning the chat on asks where questions may go, by the provider's name",
     (await ask.count()) === 1 && /^Send to Anthropic\?/.test(await ask.innerText()) && /removed first/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 200) : "no question");
   check("and nothing is turned on while it is asked", (await settingsSet()).length === before && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()));
@@ -584,22 +584,22 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
       JSON.stringify(walked) === JSON.stringify(["ask-no", "ask-yes", "ask-no", "ask-yes", "ask-no", "ask-yes", "ask-no", "ask-yes"]), JSON.stringify(walked));
     // And a focus put behind it some other way is brought back.
     await page.evaluate(() => document.querySelector('[data-field="ai-ollama-base"], [data-field="ai-provider"]')?.focus());
-    await page.waitForTimeout(100);
+    await settle(page);
     check("a focus that lands behind the question is brought back into it", (await where()).startsWith("ask-"), await where());
     // Left where it was found, on the button that does not go ahead.
     await page.evaluate(() => document.querySelector('[data-region="ask"] [data-action="ask-no"]')?.focus());
   }
   await ask.locator('[data-action="ask-no"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Cancel leaves the chat off", (await settingsSet()).length === before && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()));
   // What is chosen changes behind the open question (an address typed just
   // before the switch was pressed is saved a moment later): the answer is
   // to a question that no longer names it, and agrees to nothing.
   await ai.locator('[data-field="ai-chat-enabled"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.evaluate(() => { window.__settings = { ...window.__settings, provider: "ollama" }; });
   await ask.locator('[data-action="ask-yes"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("an answer to a question that no longer names what is chosen agrees to nothing and turns nothing on",
     !(await settingsSet()).slice(before).some((c) => c.startsWith("aiChatEnabled")) && !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked())
     && /nothing was agreed/.test(await ai.locator('[data-region="ai-chat-settings"] [role="alert"]').innerText().catch(() => "")),
@@ -607,9 +607,9 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   await page.evaluate(() => { window.__settings = { ...window.__settings, provider: "anthropic", agreed: false }; });
   const again = (await settingsSet()).length;
   await ai.locator('[data-field="ai-chat-enabled"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await ask.locator('[data-action="ask-yes"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = (await settingsSet()).slice(again);
   check("Agree says what the question named, and the chat is turned on once that is kept", JSON.stringify(after) === '["aiChatAgreed=anthropic","aiChatEnabled=1"]' && (await ai.locator('[data-field="ai-chat-enabled"]').isChecked()), JSON.stringify(after));
 }
@@ -617,16 +617,16 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
 {
   const before = (await settingsSet()).length;
   await ai.locator('[data-field="ai-provider"]').selectOption("openai");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("choosing another provider while the chat is on asks again, naming it", (await ask.count()) === 1 && /^Send to OpenAI\?/.test(await ask.innerText()), (await ask.count()) ? (await ask.innerText()).slice(0, 120) : "no question");
   await ask.locator('[data-action="ask-no"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Cancel keeps the provider that was agreed to", (await settingsSet()).length === before && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "anthropic");
   await ai.locator('[data-field="ai-provider"]').selectOption("ollama");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Ollama at its usual address is said to be this computer", /^Send to Ollama on this computer \(http:\/\/localhost:11434\)\?/.test(await ask.innerText()), (await ask.innerText()).slice(0, 120));
   await ask.locator('[data-action="ask-yes"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = (await settingsSet()).slice(before);
   check("Agree and switch chooses it and keeps the agreement to it", JSON.stringify(after) === '["aiProvider=ollama","aiChatAgreed=ollama http://localhost:11434"]' && (await ai.locator('[data-field="ai-provider"]').inputValue()) === "ollama", JSON.stringify(after));
 }
@@ -634,10 +634,10 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
 {
   const before = (await settingsSet()).length;
   await ai.locator('[data-field="ai-chat-enabled"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("turning the chat off asks nothing", (await ask.count()) === 0 && JSON.stringify((await settingsSet()).slice(before)) === '["aiChatEnabled=null"]', JSON.stringify((await settingsSet()).slice(before)));
   await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a provider chosen while the chat is off asks nothing: nothing is sent yet", (await ask.count()) === 0 && (await settingsSet()).at(-1) === "aiProvider=anthropic");
 }
 

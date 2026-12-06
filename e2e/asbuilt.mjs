@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/asbuilt.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -110,7 +110,8 @@ await page.addInitScript(({ p, runs, built, samples }) => {
       if (cmd === "asbuilt_summary" && window.__summaryFails) return Promise.reject(new Error("AI chat in Corelens is off. Switch it on in Settings → AI first."));
       if (cmd === "asbuilt_summary" && window.__summarySlow) {
         const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
-        return new Promise((resolve) => setTimeout(() => resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 1 list [${h}].`, handles: [h] }], dropped: 0, withheldFacts: 1, leftOutFacts: 40 }), 800));
+        // Held until the harness lets the answer go.
+        return new Promise((resolve) => { window.__releaseSummary = () => resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 1 list [${h}].`, handles: [h] }], dropped: 0, withheldFacts: 1, leftOutFacts: 40 }); });
       }
       if (cmd === "asbuilt_summary") {
         const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
@@ -126,8 +127,9 @@ await page.addInitScript(({ p, runs, built, samples }) => {
 }, { p: project, runs, built: topology, samples: { "col-7": asBuilt("col-7"), "col-6": asBuilt("col-6") } });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 const plain = (svg) => svg.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
@@ -135,7 +137,7 @@ const menu = page.locator(".cv-dropdown").filter({ has: page.locator("summary", 
 const openDialog = async () => {
   if (!(await menu.evaluate((d) => d.open))) await menu.locator("summary").click();
   await menu.locator("button", { hasText: "Report as PDF…" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
 };
 await openDialog();
 const dialog = page.getByRole("dialog", { name: "PDF report" });
@@ -153,7 +155,7 @@ check("each run is named with how and when it was collected", /col-7: collected 
   check("Tab and Shift+Tab stay inside the dialog with the run's choice in it", stayedInside(walked), JSON.stringify(walked));
 }
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
-await page.waitForTimeout(1500);
+await settle(page);
 check("the as-built is read from the chosen run", (await calls("asbuilt_data")).at(-1)?.args.runId === "col-7");
 check("and its diagram from the run's topology", (await calls("collection_topology")).at(-1)?.args.runId === "col-7");
 const svgs = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? [];
@@ -185,7 +187,7 @@ await openDialog();
 await dialog.getByLabel(/^As-built/).check();
 await runChoice.selectOption("col-6");
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
-await page.waitForTimeout(1500);
+await settle(page);
 check("the run chosen by hand is the one read", (await calls("asbuilt_data")).at(-1)?.args.runId === "col-6");
 check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)?.args.svgs?.[0] ?? "").includes("col-6"));
 
@@ -199,11 +201,11 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   check("a summary by a model is offered for the run, and not asked for unbidden", (await block.count()) === 1 && (await calls("asbuilt_summary")).length === 0);
   await page.evaluate(() => { window.__summaryFails = true; });
   await block.getByRole("button", { name: "Ask the model" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a refusal says why, and the PDF can still be made without a summary", /AI chat in Corelens is off/.test(await block.innerText()) && (await make.isEnabled()));
   await page.evaluate(() => { window.__summaryFails = false; });
   await block.getByRole("button", { name: "Ask the model" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the summary is asked of the chosen run", (await calls("asbuilt_summary")).at(-1)?.args.runId === "col-7");
   const shown = await block.innerText();
   check("and shown under its label, with how many sentences were left out",
@@ -211,7 +213,7 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   const made = (await calls("diagram_pdf_pages")).length;
   check("the PDF is refused until the engineer ticks that they read it", !(await make.isEnabled()) && /Tick that you have read the summary/.test(shown));
   await make.click({ force: true }).catch(() => {});
-  await page.waitForTimeout(300);
+  await settle(page);
   check("so nothing is made", (await calls("diagram_pdf_pages")).length === made);
   await runChoice.selectOption("col-6");
   check("a summary of another run is not carried to the run chosen now", (await block.getByRole("checkbox").count()) === 0 && (await make.isEnabled()));
@@ -224,7 +226,7 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   await block.getByRole("checkbox", { name: "I have read this summary" }).check();
   check("ticked, the PDF can be made", await make.isEnabled());
   await make.click();
-  await page.waitForTimeout(1500);
+  await settle(page);
   const svgs = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? [];
   const summaryPage = svgs.map(plain).find((s) => / Summary written by a model /.test(s)) ?? "";
   check("the PDF prints the summary under its label, each sentence with its citation's number",
@@ -234,16 +236,19 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   await openDialog();
   await dialog.getByLabel(/^As-built/).check();
   await block.getByRole("button", { name: "Ask the model" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   // A tick is for the summary it was given beside: one given while another
   // is being asked for does not carry to the summary that arrives.
   await block.getByRole("checkbox", { name: "I have read this summary" }).check();
   await page.evaluate(() => { window.__summarySlow = true; });
   await block.getByRole("button", { name: "Ask again" }).click();
-  await page.waitForTimeout(200);
+  // The summary is now asked for, and held: the tick is given before it comes.
+  await page.waitForFunction(() => typeof window.__releaseSummary === "function");
+  await settle(page);
   await block.getByRole("checkbox", { name: "I have read this summary" }).evaluate((el) => el.click()).catch(() => {});
-  await page.waitForTimeout(1200);
-  await page.evaluate(() => { window.__summarySlow = false; });
+  await settle(page);
+  await page.evaluate(() => { window.__summarySlow = false; window.__releaseSummary(); });
+  await settle(page);
   const again = await block.innerText();
   check("a summary that arrives after a tick given while it was asked for is not marked as read",
     again.includes("EDGE-SW1 holds 1 list") && !(await block.getByRole("checkbox").isChecked()) && !(await make.isEnabled()), again);
@@ -252,7 +257,7 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   await block.getByRole("button", { name: "Leave it out" }).click();
   check("a summary left out needs no tick", (await make.isEnabled()) && (await block.getByRole("checkbox").count()) === 0);
   await make.click();
-  await page.waitForTimeout(1500);
+  await settle(page);
   check("and the PDF is made without it", !/Written by/.test(((await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? []).map(plain).join(" ")));
 }
 
@@ -261,7 +266,7 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
 const before = (await calls("asbuilt_data")).length;
 if (!(await menu.evaluate((d) => d.open))) await menu.locator("summary").click();
 await menu.locator("button", { hasText: "As-built workbook (Excel)" }).click();
-await page.waitForTimeout(1200);
+await settle(page);
 check("the workbook reads the newest run's as-built", (await calls("asbuilt_data")).length === before + 1 && (await calls("asbuilt_data")).at(-1)?.args.runId === "col-7");
 const saved = (await calls("save_export")).at(-1)?.args ?? {};
 const book = Buffer.from(saved.contentsB64 ?? "", "base64").toString("latin1");
@@ -275,7 +280,7 @@ await page.evaluate(() => { window.__asbuiltFails = true; });
 const savedBefore = (await calls("save_export")).length;
 if (!(await menu.evaluate((d) => d.open))) await menu.locator("summary").click();
 await menu.locator("button", { hasText: "As-built workbook (Excel)" }).click();
-await page.waitForTimeout(1200);
+await settle(page);
 const fallback = (await calls("save_export")).length === savedBefore + 1 ? Buffer.from((await calls("save_export")).at(-1).args.contentsB64 ?? "", "base64").toString("latin1") : "";
 check("a run that cannot be read still leaves the drawing's workbook", /<sheet name="Devices"/.test(fallback) && !/<sheet name="Run inventory"/.test(fallback), `${(await calls("save_export")).length - savedBefore} saved`);
 check("and says the run's tables were left out, and why", /left out.*no longer exists/i.test(await page.locator("body").innerText()));

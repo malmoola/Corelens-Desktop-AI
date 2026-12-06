@@ -7,7 +7,9 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/shapes.mjs
-import { chromium } from "playwright";
+import { chromium, scratchDir, settle } from "./harness.mjs";
+
+const SHOT = process.env.SHOT ?? `${scratchDir("shapes")}/corelens-shapes.png`;
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -51,7 +53,7 @@ await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 
 await page.addInitScript(({ p }) => {
@@ -86,11 +88,12 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(1000);
+await settle(page);
 if (await page.locator(".cv-recovery").count()) {
   await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 const nodes = () => page.evaluate(() => {
@@ -112,7 +115,7 @@ const before = (await nodes()).length;
 await page.locator(".cv-palette-item", { hasText: /^\s*L2 switch\s*$/ }).dragTo(page.locator(".react-flow__pane"), {
   targetPosition: { x: 700, y: 200 },
 });
-await page.waitForTimeout(500);
+await settle(page);
 const after = await nodes();
 const dropped = after.find((n) => !["sw", "pp"].includes(n.id));
 check("dragging L2 switch from the palette adds one device", after.length === before + 1, `${before} -> ${after.length}`);
@@ -127,7 +130,7 @@ check("its glyph is drawn", (await page.locator(`.react-flow__node[data-id="${dr
 
 // ------------------------------------------------------------- the inspector
 await page.evaluate((id) => window.__cvStore.getState().select(id, null), dropped?.id);
-await page.waitForTimeout(300);
+await settle(page);
 const field = (label) => page.locator(".cv-inspector label", { hasText: new RegExp(`^${label}`) }).locator("input").first();
 await inspectorTab("Ports");
 check("the inspector shows its ports", (await field("Ports").inputValue()) === "24");
@@ -135,12 +138,12 @@ await inspectorTab("Identity");
 check("and its rack units", (await field("Rack units").inputValue()) === "1");
 await inspectorTab("Ports");
 await field("Ports").fill("8");
-await page.waitForTimeout(200);
+await settle(page);
 check("and the ports can be changed", (await nodes()).find((n) => n.id === dropped?.id)?.portCount === 8);
 
 // ------------------------------------------------------------- port names on a link
 await page.evaluate(() => window.__cvStore.getState().select(null, "e1"));
-await page.waitForTimeout(300);
+await settle(page);
 const offered = (which) => page.evaluate((w) => {
   const input = [...document.querySelectorAll(".cv-inspector label")]
     .find((l) => l.textContent.startsWith(w))?.querySelector("input");
@@ -158,7 +161,7 @@ const cable = page.locator(".cv-inspector label", { hasText: /^Cable/ }).locator
 check("the link inspector offers a cable type", (await cable.count()) === 1);
 check("no tag while none is set", (await page.locator(".cv-cable-tag").count()) === 0);
 await cable.selectOption("fiber-sm");
-await page.waitForTimeout(300);
+await settle(page);
 const edgeData = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   const edges = d.pages ? Object.values(d.pages).flatMap((pg) => pg.edges ?? []) : d.edges ?? [];
@@ -182,7 +185,7 @@ await page.evaluate(() => window.__cvStore.setState({
       rackUnits: 2, licence: "Drawn by the lab team" },
   }],
 }));
-await page.waitForTimeout(300);
+await settle(page);
 const libItem = page.locator(".cv-palette-item", { hasText: /^\s*Lab LB\s*$/ });
 check("a described stencil is offered in the palette", (await libItem.count()) === 1, `${await libItem.count()}`);
 if ((await libItem.count()) === 1) {
@@ -191,7 +194,7 @@ if ((await libItem.count()) === 1) {
   // pane ends (the rail is 62 px, and 900 was then past the edge).
   const paneBox = await page.locator(".react-flow__pane").boundingBox();
   await libItem.dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: Math.min(900, paneBox.width - 60), y: 420 } });
-  await page.waitForTimeout(500);
+  await settle(page);
   const lb = (await nodes()).find((n) => !had.has(n.id));
   check("dropping it makes a device of the class its manifest names", lb?.deviceType === "load-balancer",
     JSON.stringify(lb?.deviceType));
@@ -216,32 +219,32 @@ const paneBox = await page.locator(".react-flow__pane").boundingBox();
 await page.locator(".cv-palette-item", { hasText: /^\s*VLAN boundary\s*$/ }).dragTo(page.locator(".react-flow__pane"), {
   targetPosition: { x: Math.round(paneBox.width - 120), y: 40 },
 });
-await page.waitForTimeout(500);
+await settle(page);
 const zone = (await nodes()).find((n) => !hadB.has(n.id));
 check("dropping one makes a section of that kind", zone?.deviceType === "zone" && zone?.boundaryKind === "vlan",
   JSON.stringify({ t: zone?.deviceType, k: zone?.boundaryKind }));
 await page.evaluate((id) => window.__cvStore.getState().select(id, null), zone?.id);
-await page.waitForTimeout(300);
+await settle(page);
 await inspectorTab("Identity");
 const ident = page.locator(".cv-inspector label", { hasText: /^Identifier/ }).locator("input");
 check("the inspector asks for its identifier", (await ident.count()) === 1);
 await ident.fill("20");
-await page.waitForTimeout(300);
+await settle(page);
 const chip = page.locator(`.react-flow__node[data-id="${zone?.id}"] .cv-boundary-chip`);
 check("the section shows a VLAN 20 chip", (await chip.count()) === 1 && (await chip.innerText()) === "VLAN 20",
   (await chip.count()) ? await chip.innerText() : "no chip");
 check("drawn with its kind's dashed outline",
   (await page.locator(`.react-flow__node[data-id="${zone?.id}"] .cv-boundary-outline rect`).count()) === 1);
 await ident.fill("5000");
-await page.waitForTimeout(300);
+await settle(page);
 check("an out-of-range VLAN is flagged on the chip", /is-invalid/.test((await chip.getAttribute("class")) ?? ""));
 // textContent, not innerText: the hint is uppercased by CSS for display.
 const hint = await page.locator(".cv-inspector label", { hasText: /^Identifier/ }).textContent();
 check("and the inspector says why", /1 to 4094/.test(hint), JSON.stringify(hint));
 await ident.fill("20");
 await page.evaluate(() => window.__cvStore.getState().select(null, null));
-await page.waitForTimeout(300);
-await page.screenshot({ path: process.env.SHOT ?? "/tmp/corelens-shapes.png" });
+await settle(page);
+await page.screenshot({ path: SHOT });
 
 // ------------------------------------------------------------- solid glyphs
 await page.evaluate(() => window.__cvStore.getState().select(null, null));
@@ -260,12 +263,12 @@ const bare = await page.evaluate(() => {
 });
 check("the pane has a bare spot to open its menu on", bare !== null);
 await page.mouse.click(bare.x, bare.y, { button: "right" });
-await page.waitForTimeout(300);
+await settle(page);
 const solidItem = page.getByText("Draw devices as solid tiles", { exact: true });
 check("the canvas menu offers solid tiles", (await solidItem.count()) === 1);
 if (await solidItem.count()) {
   await solidItem.click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const glyphDevices = await page.evaluate(() => {
     const d = window.__cvStore.getState().doc;
     const ns = d.pages ? Object.values(d.pages).flatMap((pg) => pg.nodes ?? []) : d.nodes ?? [];
@@ -274,23 +277,23 @@ if (await solidItem.count()) {
   check("every built-in device glyph on the page turns solid", (await solidCount()) === glyphDevices.length && glyphDevices.length > 0,
     `${await solidCount()} solid of ${glyphDevices.length}`);
   await page.evaluate((id) => window.__cvStore.getState().select(id, null), glyphDevices[0]);
-  await page.waitForTimeout(300);
+  await settle(page);
   await inspectorTab("Identity");
   await page.locator(".cv-inspector label", { hasText: /^Glyph/ }).locator("select").selectOption("outline");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("one device can stay an outline on a solid page",
     (await page.locator(`.react-flow__node[data-id="${glyphDevices[0]}"] svg[data-solid]`).count()) === 0 &&
       (await solidCount()) === glyphDevices.length - 1, `${await solidCount()}`);
   await page.evaluate(() => window.__cvStore.getState().select(null, null));
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: (process.env.SHOT ?? "/tmp/corelens-shapes.png").replace(".png", "-solid.png") });
+  await settle(page);
+  await page.screenshot({ path: SHOT.replace(".png", "-solid.png") });
 }
 
 // ------------------------------------------------------------- export warning
 const exportMenu = page.locator("details.cv-dropdown", { has: page.locator("summary", { hasText: "Export" }) });
 const openExport = async () => {
   if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
-  await page.waitForTimeout(200);
+  await settle(page);
 };
 const lastExport = () => page.evaluate(() => (window.__exports ?? []).at(-1)?.text ?? "");
 const LAB_IMAGE = "data:image/svg+xml;base64,";
@@ -304,7 +307,7 @@ check("the export menu warns that imported artwork is in the project",
 check("and names the licence it came with", warningText.includes("Licences: Drawn by the lab team"), JSON.stringify(warningText));
 
 await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const plain = await lastExport();
 check("an ordinary SVG export carries the imported artwork", plain.includes(LAB_IMAGE), `${plain.length} chars`);
 const said = await page.evaluate(() => window.__cvStore.getState().statusMessage ?? "");
@@ -313,7 +316,7 @@ check("and the status line says so after saving", /includes artwork from importe
 await openExport();
 await page.locator(".cv-export-artwork input[type=checkbox]").check();
 await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const safe = await lastExport();
 check("a vendor-safe SVG export carries none of it", safe.length > 0 && safe !== plain && !safe.includes(LAB_IMAGE),
   `${safe.length} chars, image ${safe.includes(LAB_IMAGE)}`);

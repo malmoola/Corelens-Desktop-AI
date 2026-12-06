@@ -8,7 +8,7 @@
 // from Rust is shown and nothing else happens; reverse lines approve with
 // a tick; a rollback or a keep offers no Plan rollback of its own. Invented
 // names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -107,9 +107,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
@@ -120,21 +120,21 @@ const plan = dialog.locator('[data-action="change-plan-rollback"]');
 // The change arrives for approval, and Rust then reports its push and the
 // failed check while the dialog follows it.
 await emit("corelens://change", change("c0ffee01", {}, [target({})]));
-await page.waitForTimeout(300);
+await settle(page);
 await emit("corelens://change", failed);
-await page.waitForTimeout(300);
+await settle(page);
 check("a change whose check failed opens with Plan rollback on its device", (await dialog.getAttribute("data-change")) === "c0ffee01" && (await plan.count()) === 1 && (await plan.innerText()).trim() === "Plan rollback");
 check("and no Roll back that acts at once", (await dialog.locator('[data-action="change-rollback"]').count()) === 0 && !/^Roll back$/m.test(await dialog.innerText()));
 await page.evaluate(() => { window.__planError = "That change belongs to a project other than the one that is open."; });
 await plan.click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a refusal is shown in the dialog", /other than the one that is open/.test(await dialog.locator('[role="alert"]').innerText().catch(() => "")));
 check("and the dialog stays on the change, nothing decided", (await dialog.getAttribute("data-change")) === "c0ffee01" && (await sent("change_decide")).length === 0);
 
 // ------------------------------------------------- the proposal, opened
 await page.evaluate((c) => { window.__planError = null; window.__plan = c; }, planned);
 await plan.click();
-await page.waitForTimeout(300);
+await settle(page);
 const asked = await sent("change_plan_rollback");
 check("Plan rollback asks Rust for a proposal for that device", JSON.stringify(asked.map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0],["c0ffee01",0]]', JSON.stringify(asked));
 check("the page never sends the old direct rollback", (await sent("change_rollback")).length === 0);
@@ -153,7 +153,7 @@ check("a whole-configuration restore needs the name typed", await approve.isDisa
 await dialog.locator('[data-field="change-typed"]').fill("SW1");
 check("the exact name enables Approve", !(await approve.isDisabled()));
 await approve.click();
-await page.waitForTimeout(200);
+await settle(page);
 const decided = await sent("change_decide");
 check("approving sends that proposal, the device and the typed name", decided.length === 1 && decided[0].args.id === "c0ffee0b" && JSON.stringify(decided[0].args.approve) === "[0]" && decided[0].args.typed[0] === "SW1", JSON.stringify(decided));
 
@@ -165,13 +165,13 @@ await emit("corelens://change", {
     { command: "configure replace flash:corelens-c0ffee01.cfg force", output: "Rollback Done" },
   ] }],
 });
-await page.waitForTimeout(300);
+await settle(page);
 const reply = dialog.locator('[data-region="change-preview-reply"]');
 check("once carried out, the device's preview reply is there to read", (await reply.count()) === 1 && /What the device’s preview showed/.test(await reply.innerText()));
 await reply.locator("summary").click();
 check("and it is the reply to that command", /description spare/.test(await reply.innerText()));
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Close puts the dialog away", (await dialog.count()) === 0);
 
 // ------------------------------------------------- a rollback Corelens raised, by reverse lines
@@ -185,23 +185,23 @@ const raised = {
   targets: [target({ mechanism: "reverseLines", preview: null, commands: ["interface Gi1/0/24", " description spare"], alsoUndoes: [], assessment: { class: "low", hardBlocks: [], summary: "Changes a description only." } })],
 };
 await emit("corelens://change", raised);
-await page.waitForTimeout(300);
+await settle(page);
 check("a rollback that opened by itself is not ticked either", (await dialog.getAttribute("data-change")) === "c0ffee0c" && !(await dialog.locator('[data-field="change-tick"]').isChecked()));
 check("reverse lines name no preview", (await dialog.locator('[data-hint="change-preview"]').count()) === 0 && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="reverseLines"]').count()) === 1);
 await dialog.locator('[data-field="change-tick"]').check();
 check("a low-risk rollback approves with the tick alone", (await dialog.locator('[data-field="change-typed"]').count()) === 0 && !(await approve.isDisabled()));
 await dialog.locator('[data-action="change-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("denying sends nothing approved", JSON.stringify((await sent("change_decide")).at(-1)?.args.approve) === "[]");
 await emit("corelens://change", { ...raised, status: "denied", decidedMs: Date.now(), decidedBy: "operator", targets: raised.targets.map((t) => ({ ...t, status: "denied" })) });
-await page.waitForTimeout(250);
+await settle(page);
 check("a denied rollback offers no Plan rollback", (await plan.count()) === 0);
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- a keep
 await emit("corelens://change", { ...planned, id: "c0ffee0d", kind: "keep", proposer: "Corelens, after change c0ffee01", targets: [target({ status: "pending" })] });
-await page.waitForTimeout(300);
+await settle(page);
 check("a keep offers no Plan rollback", (await dialog.getAttribute("data-change")) === "c0ffee0d" && (await plan.count()) === 0);
 
 await browser.close();

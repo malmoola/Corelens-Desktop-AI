@@ -8,7 +8,7 @@
 // banner open the viewer first; Save always asks where; Delete and Not now;
 // Help's problem report and log folder; nothing leaves for the network.
 // Invented names and documentation addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -96,7 +96,7 @@ const start = async (mode) => {
   }, { p: project, mode, HOST, ADDR, REPORT });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const banner = () => page.locator('[data-region="crash-banner"]');
@@ -116,7 +116,7 @@ check("it offers View, Copy for an email, Save as, Delete and Not now",
 check("nothing is prepared before it is asked for", (await calls("crash_report_preview")).length === 0);
 
 await banner().locator('[data-action="crash-view"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("View opens the report", (await viewer().count()) === 1);
 const first = (await calls("crash_report_preview"))[0]?.args;
 check("the report asked for is the banner's, with the mask on", first?.name === REPORT && first?.mask === true, JSON.stringify(first));
@@ -130,19 +130,19 @@ check("what was masked and removed is counted", /Masked: 1 address\./.test(await
 check("the viewer says nothing is sent", /Corelens sends nothing/.test(await viewer().innerText()));
 
 await viewer().locator('[data-field="report-mask"]').uncheck();
-await page.waitForTimeout(300);
+await settle(page);
 const unmasked = (await calls("crash_report_preview")).at(-1)?.args;
 check("turning the mask off prepares it again without", unmasked?.mask === false, JSON.stringify(unmasked));
 text = await shown();
 check("and the viewer shows the address it would pass on", text.includes(ADDR), text);
 check("with a warning", (await viewer().locator('[data-hint="report-mask-off"]').count()) === 1);
 await viewer().locator('[data-field="report-mask"]').check();
-await page.waitForTimeout(300);
+await settle(page);
 text = await shown();
 check("turned on again, the address is masked again", !text.includes(ADDR), text);
 
 await viewer().locator('[data-action="report-copy"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const copied = await clipboard();
 check("Copy puts exactly the text shown on the clipboard", copied === text, JSON.stringify(copied));
 check("with neither the address nor the name", !copied.includes(ADDR));
@@ -150,7 +150,7 @@ check("and says nothing was sent", /Copied\..*nothing was sent/.test(await viewe
 const dismissed = await calls("crash_report_dismiss");
 check("a copied report is not offered again", dismissed.length === 1 && dismissed[0].args.name === REPORT, JSON.stringify(dismissed));
 await viewer().locator('[data-action="report-close"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("closed, the viewer goes", (await viewer().count()) === 0);
 check("and with the report handled the banner goes too", (await banner().count()) === 0);
 check("nothing went to the network", offsite.length === 0, offsite.join(" "));
@@ -158,30 +158,30 @@ check("nothing went to the network", offsite.length === 0, offsite.join(" "));
 // ------------------------------------------------- Save as… from the banner
 await start("seeded");
 await banner().locator('[data-action="crash-save"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the banner's Save as opens the viewer first", (await viewer().count()) === 1 && (await calls("pick_export_target")).length === 0);
 check("which says to read it through", /Read it through, then press Save as/.test(await viewer().innerText()));
 check("with Save as ready to press", await viewer().locator('[data-action="report-save"]').evaluate((b) => b === document.activeElement));
 await viewer().locator('[data-field="report-mask"]').uncheck();
-await page.waitForTimeout(200);
+await settle(page);
 await viewer().locator('[data-field="report-mask"]').check();
-await page.waitForTimeout(300);
+await settle(page);
 const lastId = (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "crash_report_preview").length));
 await viewer().locator('[data-action="report-save"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const picks = await calls("pick_export_target");
 check("Save asks where, through the save dialog, never a standing folder", picks.length === 1 && picks[0].args.folder === null && picks[0].args.filename === "corelens-crash-2025-08-24T01-46-40.000Z.txt", JSON.stringify(picks));
 const saves = await calls("text_report_save");
 check("and writes the report shown last, where the dialog pointed", saves.length === 1 && saves[0].args.token === "tok-1" && saves[0].args.id === `prep-${lastId}`, JSON.stringify(saves));
 check("then says where it went and that nothing was sent", /Saved to \/chosen\/report\.txt\. Nothing was sent anywhere\./.test(await viewer().innerText()));
 await page.keyboard.press("Escape");
-await page.waitForTimeout(300);
+await settle(page);
 check("Escape closes it", (await viewer().count()) === 0);
 
 // ------------------------------------------------- Copy from the banner
 await start("seeded");
 await banner().locator('[data-action="crash-copy"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the banner's Copy opens the viewer and copies nothing yet",
   (await viewer().count()) === 1 && (await calls("crash_report_dismiss")).length === 0 && /then press Copy for an email/.test(await viewer().innerText()));
 check("with Copy ready to press", await viewer().locator('[data-action="report-copy"]').evaluate((b) => b === document.activeElement));
@@ -190,21 +190,21 @@ await page.keyboard.press("Escape");
 // ------------------------------------------------- Delete and Not now
 await start("seeded");
 await banner().locator('[data-action="crash-delete"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const deletes = await calls("crash_report_delete");
 check("Delete deletes the report the banner named", deletes.length === 1 && deletes[0].args.name === REPORT, JSON.stringify(deletes));
 check("and the banner goes, saying so", (await banner().count()) === 0 && /deleted from this computer/.test(await page.locator('[data-region="crash-banner-note"]').innerText()));
 
 await start("seeded");
 await banner().locator('[data-action="crash-dismiss"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Not now leaves the report and stops offering it", (await calls("crash_report_dismiss")).length === 1 && (await calls("crash_report_delete")).length === 0 && (await banner().count()) === 0);
 
 await start("seeded");
 await banner().locator('[data-action="crash-view"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await viewer().locator('[data-action="report-delete"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Delete in the viewer deletes it and closes the viewer", (await calls("crash_report_delete")).length === 1 && (await viewer().count()) === 0 && (await banner().count()) === 0);
 
 // ------------------------------------------------- no report, no banner
@@ -216,7 +216,7 @@ check("an answer that names no report brings no banner", (await banner().count()
 // ------------------------------------------------- a report that cannot be read
 await start("broken");
 await banner().locator('[data-action="crash-view"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a report that cannot be made says why", /could not be made: That crash report could not be read as text/.test(await viewer().locator('[data-hint="report-failed"]').innerText()));
 check("and offers nothing to copy or save", await viewer().locator('[data-action="report-copy"]').isDisabled() && await viewer().locator('[data-action="report-save"]').isDisabled());
 await page.keyboard.press("Escape");
@@ -224,24 +224,24 @@ await page.keyboard.press("Escape");
 // ------------------------------------------------- in a project, and Help
 await start("seeded");
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 check("the banner is still offered in the open project", (await banner().count()) === 1);
 await banner().locator('[data-action="crash-view"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const inProject = (await calls("crash_report_preview")).at(-1)?.args;
 check("the open project's device names are given to the mask", inProject?.names?.includes(HOST) && inProject?.names?.includes(`${HOST}.example.net`), JSON.stringify(inProject));
 text = await shown();
 check("so neither the address nor the device's name is in the text", !text.includes(ADDR) && !text.includes(HOST) && text.includes("<device-1>"), text);
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 
 await page.locator(".cv-btn-help").click();
-await page.waitForTimeout(400);
+await settle(page);
 const help = page.locator(".cv-helpscreen");
 check("Help offers Make a problem report", (await help.locator('[data-action="make-problem-report"]').count()) === 1);
 check("and Open the log folder", (await help.locator('[data-action="open-log-folder"]').count()) === 1);
 await help.locator('[data-action="make-problem-report"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the problem report opens in the viewer", (await viewer().getAttribute("data-kind")) === "problem");
 const problem = (await calls("problem_report_preview")).at(-1)?.args;
 check("masked by default, with the project's device names", problem?.mask === true && problem?.names?.includes(HOST), JSON.stringify(problem));
@@ -250,20 +250,20 @@ check("setting names, not values, and nothing it masks", text.includes("aiProvid
 check("it says what it holds", /names of this computer’s settings without their values/.test(await viewer().innerText()));
 check("it cannot be deleted from here", (await viewer().locator('[data-action="report-delete"]').count()) === 0);
 await viewer().locator('[data-action="report-copy"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Copy copies the problem report shown", (await clipboard()) === text);
 check("which does not touch the crash banner", (await calls("crash_report_dismiss")).length === 0);
 await viewer().locator('[data-action="report-save"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const psave = (await calls("pick_export_target")).at(-1)?.args;
 check("Save offers the problem report's own name", psave?.filename === "corelens-problem-report-2025-08-24.txt", JSON.stringify(psave));
 const box = await viewer().boundingBox();
 check("the viewer sits inside the window", !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 1500 && box.y + box.height <= 1000, JSON.stringify(box));
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 check("Escape closes it and Help stays", (await viewer().count()) === 0 && (await help.count()) === 1);
 await help.locator('[data-action="open-log-folder"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Open the log folder asks the backend to open it", (await calls("open_log_folder")).length === 1);
 check("nothing went to the network", offsite.length === 0, offsite.join(" "));
 

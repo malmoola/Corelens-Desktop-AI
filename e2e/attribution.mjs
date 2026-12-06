@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/attribution.mjs [screenshot.png]
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const SHOT = process.argv[2] ?? null;
@@ -58,12 +58,13 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-await page.waitForTimeout(800);
+await page.waitForSelector(".react-flow__node");
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
-const settle = () => page.waitForTimeout(300);
+const settle = () => idle(page);
 /** Boxes of what matters, null where the element is absent or not displayed. */
 const boxes = () => st(() => {
   const box = (sel) => {
@@ -169,6 +170,9 @@ check("the diagram is still here", (await page.locator(".react-flow__node").coun
 
 // --- presenting -----------------------------------------------------------------------
 await st(() => window.__cvStore.getState().setPresenting(true));
+// Full screen is entered asynchronously, outside what the page schedules;
+// leaving presentation before it has been entered leaves the window full screen.
+await page.waitForFunction(() => document.fullscreenElement !== null);
 await settle();
 b = await boxes();
 check("presenting keeps it, in the corner, alone", Boolean(b.credit) && !b.tools && b.credit.x - b.canvas.x <= 24 && b.credit.y - b.canvas.y <= 24 && (await onTop()), JSON.stringify(b));

@@ -7,7 +7,7 @@
 // And a link's end dragged round a device: a gesture the system takes over
 // ends in `pointercancel`, not `pointerup`, and the end, its port dots and its
 // snap ring must not go on following the pointer.
-import { chromium } from "playwright";
+import { chromium, frames, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -57,8 +57,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const named = (label) => page.locator(".react-flow__node", { hasText: label }).first();
 const guides = () => page.locator(".cv-guide").count();
@@ -75,19 +76,19 @@ async function touchIntoLine() {
   for (let i = 1; i <= 15; i++) {
     at = [m.x + 38 - i * 4, m.y + 38 + ((goal - (m.y + 38)) * i) / 15];
     await touch("touchMove", [at]);
-    await page.waitForTimeout(16);
+    await settle(page);
   }
   // Measured and corrected: the drag starts only past a threshold, so
   // the device trails the finger.
   for (let i = 0; i < 6; i++) {
-    await page.waitForTimeout(100);
+    await settle(page);
     const now = await named("MOVER").boundingBox();
     const dy = anchor.y + 2 - now.y;
     if (Math.abs(dy) < 1) break;
     at = [at[0], at[1] + dy];
     await touch("touchMove", [at]);
   }
-  await page.waitForTimeout(200);
+  await settle(page);
   return at;
 }
 
@@ -97,9 +98,9 @@ async function touchIntoLine() {
   check("a guide shows while the device is level with others", (await guides()) >= 1, `${await guides()} guides`);
   // A second finger: React Flow abandons the drag.
   await touch("touchMove", [[at[0] + 2, at[1]], [at[0] + 200, at[1] + 120]]);
-  await page.waitForTimeout(30);
+  await settle(page);
   await touch("touchEnd", []);
-  await page.waitForTimeout(500);
+  await settle(page);
   check("no guide is left when a second finger ends the drag", (await guides()) === 0, `${await guides()} left`);
 }
 
@@ -111,10 +112,10 @@ async function touchIntoLine() {
   await page.mouse.down();
   await page.mouse.move(m.x + 38 + 40, anchor.y + 38 + 140, { steps: 10 });
   await page.mouse.move(m.x + 38 + 60, anchor.y + 38 + 2, { steps: 12 });
-  await page.waitForTimeout(200);
+  await settle(page);
   check("a guide shows on a mouse drag", (await guides()) >= 1);
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("and goes when the mouse is let go", (await guides()) === 0, `${await guides()} left`);
 }
 
@@ -127,15 +128,18 @@ async function touchIntoLine() {
   await page.mouse.move(m.x + 38 + 30, anchor.y + 38 + 120, { steps: 8 });
   let py = anchor.y + 38 + 2;
   await page.mouse.move(m.x + 38 + 50, py, { steps: 10 });
+  // Held at the canvas's edge the drag scrolls the diagram on every frame,
+  // so the page never comes to rest: each step waits for frames drawn since
+  // the last move instead.
   for (let i = 0; i < 6; i++) {
-    await page.waitForTimeout(100);
+    await frames(page);
     const dy = anchor.y + 2 - (await named("MOVER").boundingBox()).y;
     if (Math.abs(dy) < 1) break;
     py += dy;
     await page.mouse.move(m.x + 38 + 50, py, { steps: 2 });
   }
-  await page.waitForTimeout(150);
-  check("a guide shows before the window loses focus", (await guides()) >= 1, `${await guides()}`);
+  const shown = await until(guides, (g) => g >= 1);
+  check("a guide shows before the window loses focus", shown >= 1, `${shown}`);
   // Where the diagram is scrolled to, and where the device is kept.
   const scrolled = () => page.evaluate(() => getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
   const kept = () => page.evaluate(() => {
@@ -145,24 +149,24 @@ async function touchIntoLine() {
   });
   const before = await kept();
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await page.waitForTimeout(300);
+  await settle(page);
   check("no guide outlives the window losing focus", (await guides()) === 0, `${await guides()} left`);
   // The device was held at the canvas's edge, where a drag scrolls the
   // diagram along. With the window gone nobody is holding it: the diagram
   // stops, and the device is put down where it was.
   const then = await scrolled();
   const put = await kept();
-  await page.waitForTimeout(700);
+  await settle(page);
   check("the diagram stops scrolling once the window has lost focus", (await scrolled()) === then, `${then} -> ${await scrolled()}`);
   check("and the device is put down there", put !== before, `${before} -> ${put}`);
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the button coming up later moves nothing", (await kept()) === put && (await scrolled()) === then, `${put} -> ${await kept()}`);
   // The drag scrolled the diagram while it was held at the edge, by an
   // amount that depends on how long that took. Fitted to the window again,
   // so what the next step clicks is on the screen.
   await page.evaluate(() => window.__cvStore.getState().requestFit());
-  await page.waitForTimeout(600);
+  await settle(page);
 }
 
 // --- a link's end, its drag cancelled -----------------------------------------
@@ -181,7 +185,7 @@ async function touchIntoLine() {
   });
   check("some part of the link is in the open to be clicked", open !== null);
   if (open) await page.mouse.click(open.x, open.y);
-  await page.waitForTimeout(300);
+  await settle(page);
   const handles = page.locator(".cv-edge-endpoint");
   check("a selected link shows its end handles", (await handles.count()) >= 2, `${await handles.count()}`);
   const h = await handles.nth(1).boundingBox();
@@ -189,21 +193,21 @@ async function touchIntoLine() {
   await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
   await page.mouse.down();
   await page.mouse.move(target.x + target.width / 2, target.y + 4, { steps: 14 });
-  await page.waitForTimeout(150);
+  await settle(page);
   const during = await page.locator(".cv-connection-snap").count();
   check("dragging the end onto a device snaps it there", during >= 1, `${during}`);
   // The system takes the gesture: no pointerup ever comes.
   await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1, pointerType: "mouse" })));
-  await page.waitForTimeout(200);
+  await settle(page);
   check("a cancelled drag takes its snap ring away", (await page.locator(".cv-connection-snap").count()) === 0, `${await page.locator(".cv-connection-snap").count()} left`);
   check("and its port dots", (await page.locator(".cv-port-ticks").count()) === 0);
   const before = await page.locator('.react-flow__edge[data-id="e1"] .react-flow__edge-path').first().getAttribute("d");
   await page.mouse.move(200, 700, { steps: 6 });
-  await page.waitForTimeout(150);
+  await settle(page);
   const after = await page.locator('.react-flow__edge[data-id="e1"] .react-flow__edge-path').first().getAttribute("d");
   check("and the end no longer follows the pointer", before === after, `${before} -> ${after}`);
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const e1 = await page.evaluate(() => { const d = window.__cvStore.getState().doc; return (d.pages ? Object.values(d.pages).flatMap((p) => p.edges ?? []) : d.edges).find((e) => e.id === "e1"); });
   check("the link stays where it was", e1?.source === "a" && e1?.target === "b", JSON.stringify({ s: e1?.source, t: e1?.target }));
 }
@@ -218,16 +222,16 @@ async function touchIntoLine() {
     await page.mouse.move(20, 600);
     const a = await named("ANCHOR-A").boundingBox();
     await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2, { steps: 3 });
-    await page.waitForTimeout(150);
+    await settle(page);
     const band = await page.locator(".cv-link-band.is-live").first().boundingBox();
     check("the device under the pointer shows its band", band !== null);
     if (!band) return false;
     const at = { bottom: [band.x + band.width / 2, band.y + band.height - 4], top: [band.x + band.width / 2, band.y + 4], left: [band.x + 4, band.y + band.height / 2] }[side];
     await page.mouse.move(at[0], at[1]);
-    await page.waitForTimeout(80);
+    await settle(page);
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 10 });
-    await page.waitForTimeout(100);
+    await settle(page);
     check("while drawn, a line follows the pointer", (await page.locator(".cv-link-ghost").count()) === 1);
     return true;
   };
@@ -235,22 +239,22 @@ async function touchIntoLine() {
   let n0 = await edges();
   if (await pressBand({ x: b.x + b.width / 2, y: b.y + b.height / 2 }, "bottom")) {
     await page.mouse.up();
-    await page.waitForTimeout(200);
+    await settle(page);
     check("let go on a device, a link is made", (await edges()) === n0 + 1);
     check("…and the line, the mark and the bands are gone", (await drawn()) === 0, `${await drawn()} left`);
   }
   n0 = await edges();
   if (await pressBand({ x: b.x + b.width / 2, y: b.y + b.height / 2 }, "top")) {
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(150);
+    await settle(page);
     check("Escape while drawing takes the line and the bands away", (await drawn()) === 0, `${await drawn()} left`);
     await page.mouse.up();
-    await page.waitForTimeout(200);
+    await settle(page);
     check("…and makes nothing", (await edges()) === n0);
   }
   if (await pressBand({ x: b.x + b.width / 2, y: b.y + 300 }, "left")) {
     await page.mouse.up();
-    await page.waitForTimeout(200);
+    await settle(page);
     check("let go on empty canvas, nothing is made", (await edges()) === n0);
     check("…and the line and the bands are gone", (await drawn()) === 0, `${await drawn()} left`);
   }

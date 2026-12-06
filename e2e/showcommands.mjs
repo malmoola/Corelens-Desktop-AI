@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/showcommands.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -129,10 +129,11 @@ const openBackups = async () => {
   page = fresh;
   await old.close();
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.locator("button", { hasText: "Backups" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 
 const checkbox = (label) => page.locator(".cv-check", { hasText: label }).locator("input").first();
@@ -152,7 +153,7 @@ check("show commands are off until ticked", !(await checkbox("Show commands").is
 check("the command list is hidden until then", (await page.locator(".cv-show-commands").count()) === 0);
 
 await checkbox("Show commands").check();
-await page.waitForTimeout(200);
+await settle(page);
 check("ticking it opens the list and the paging choice",
   (await page.locator(".cv-show-commands textarea").count()) === 1 &&
     (await page.locator(".cv-show-commands select").count()) === 1);
@@ -178,7 +179,7 @@ await field("Password").fill("e2e-not-a-password");
 await checkbox("Running config").uncheck();
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
 await page.locator('input[aria-label="Back up LAB-RTR-B"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 
 // With no configuration ticked and no global list, the device's own commands
 // are still something to run.
@@ -186,9 +187,9 @@ check("a device's own commands are enough to enable the run", !(await backUp().i
 
 await page.locator(".cv-show-commands textarea").fill("show version\n\n  show clock  \nshow version\n");
 await page.locator(".cv-show-commands select").selectOption("cisco-asa");
-await page.waitForTimeout(200);
+await settle(page);
 await backUp().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 const sent = await lastStart();
 check("the global list is sent trimmed, without blanks or repeats",
@@ -211,15 +212,16 @@ check("each device carries its own commands",
 // ------------------------------------------------ unticked sends nothing
 
 await page.reload({ waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator("button", { hasText: "Backups" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 
 check("after a restart the list comes back",
   (await (async () => {
     await checkbox("Show commands").check();
-    await page.waitForTimeout(200);
+    await settle(page);
     return page.locator(".cv-show-commands textarea").inputValue();
   })()).includes("show clock"));
 check("and so does the paging choice",
@@ -229,9 +231,9 @@ await checkbox("Show commands").uncheck();
 await field("Username").fill("e2e-user");
 await field("Password").fill("e2e-not-a-password");
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 await backUp().click();
-await page.waitForTimeout(400);
+await settle(page);
 const plain = await lastStart();
 check("an ordinary backup never runs a list someone typed earlier",
   JSON.stringify(plain?.input?.showCommands) === "[]" &&
@@ -248,19 +250,20 @@ check("and nothing that looks like a credential is",
   !JSON.stringify(settingWrites).includes("e2e-not-a-password"));
 
 await page.reload({ waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator("button", { hasText: "Backups" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 await page.evaluate(() => { window.__cvRefuse = true; });
 await checkbox("Show commands").check();
 await page.locator(".cv-show-commands textarea").fill("show version\nreload");
 await field("Username").fill("e2e-user");
 await field("Password").fill("e2e-not-a-password");
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 await backUp().click();
-await page.waitForTimeout(500);
+await settle(page);
 const problem = await page.locator(".cv-discover-problem").first().innerText().catch(() => "");
 check("a refused list shows the backend's reason, naming the command",
   problem.includes("reload") && problem.includes("Nothing was run"), problem);
@@ -270,7 +273,7 @@ check("and the button is usable again afterwards", !(await backUp().isDisabled()
 
 await openBackups();
 await checkbox("Show commands").check();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".cv-show-commands textarea").first().fill("");
 check("no command set ships built in", (await page.locator(".cv-command-set").count()) === 0);
 
@@ -279,7 +282,7 @@ const setField = (i, label, tag = "input") =>
     .locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator(tag).first();
 
 await page.locator("button", { hasText: "Add command set" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 check("a new set starts with nothing in it",
   (await setField(0, "Roles").inputValue()) === "" &&
     (await setField(0, "Commands — one per line", "textarea").inputValue()) === "");
@@ -288,11 +291,11 @@ await setField(0, "Roles").fill("lab firewall, other role");
 await setField(0, "Commands — one per line", "textarea").fill("show route\nshow version");
 
 await page.locator("button", { hasText: "Add command set" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 await setField(1, "Name").fill("Bench set");
 await setField(1, "Tags").fill("BENCH");
 await setField(1, "Commands — one per line", "textarea").fill("show clock\nshow interfaces status");
-await page.waitForTimeout(300);
+await settle(page);
 
 const rowC = page.locator(".cv-discover-table tbody tr", { hasText: "LAB-FW-C" }).first();
 const cellC = (await rowC.locator("td").nth(3).innerText()).trim();
@@ -310,10 +313,10 @@ await field("Password").fill("e2e-not-a-password");
 await checkbox("Running config").uncheck();
 await page.locator('input[aria-label="Back up LAB-FW-C"]').check();
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
-await page.waitForTimeout(200);
+await settle(page);
 check("a set alone is enough to enable the run", !(await backUp().isDisabled()));
 await backUp().click();
-await page.waitForTimeout(400);
+await settle(page);
 const bySet = await lastStart();
 const tC = bySet?.input?.targets?.find((t) => t.name === "LAB-FW-C");
 const tA = bySet?.input?.targets?.find((t) => t.name === "LAB-SW-A");
@@ -331,13 +334,13 @@ check("and carry no credential", !JSON.stringify(setWrites).includes("e2e-not-a-
 
 await openBackups();
 await checkbox("Show commands").check();
-await page.waitForTimeout(300);
+await settle(page);
 check("after a restart both sets come back",
   (await page.locator(".cv-command-set").count()) === 2 &&
     (await setField(1, "Tags").inputValue()) === "BENCH");
 
 await page.locator(".cv-command-set").nth(0).locator("button", { hasText: "Remove set" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const cellCAfter = (await page.locator(".cv-discover-table tbody tr", { hasText: "LAB-FW-C" }).first()
   .locator("td").nth(3).innerText()).trim();
 check("removing a set takes its commands off the devices it matched", cellCAfter === "—", cellCAfter);
@@ -357,23 +360,23 @@ await field("Username").fill("e2e-user");
 await field("Password").fill("e2e-not-a-password");
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
 await patternInput.fill("{device}-{kind}");
-await page.waitForTimeout(200);
+await settle(page);
 check("a pattern that would overwrite captures says why",
   (await patternHelp.innerText()).includes("{stamp}"), await patternHelp.innerText());
 check("and Back up stays off until it is fixed", await backUp().isDisabled());
 
 await patternInput.fill("{sit}_{stamp}_{kind}");
-await page.waitForTimeout(200);
+await settle(page);
 check("a mistyped token is named", (await patternHelp.innerText()).includes("{sit}"), await patternHelp.innerText());
 
 await patternInput.fill("{site}_{device}_{stamp}_{kind}");
-await page.waitForTimeout(200);
+await settle(page);
 check("a good pattern previews the picked device's name",
   (await patternHelp.innerText()).includes("_LAB-SW-A_20260828-101530_running-config.txt"),
   await patternHelp.innerText());
 check("and Back up is available again", !(await backUp().isDisabled()));
 await backUp().click();
-await page.waitForTimeout(400);
+await settle(page);
 const named = await lastStart();
 check("the pattern is sent with the run", named?.input?.filePattern === "{site}_{device}_{stamp}_{kind}",
   JSON.stringify(named?.input?.filePattern));
@@ -399,7 +402,7 @@ check("and it is off until ticked", !(await snmpTick().isChecked()));
 check("nothing more is shown until then", (await snmpHint().count()) === 0);
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
 await snmpTick().check();
-await page.waitForTimeout(300);
+await settle(page);
 check("ticked with no SFTP server named, it says to name one in Settings",
   /Name the SFTP server under Settings first/.test(await snmpHint().innerText()), await snmpHint().innerText());
 check("and the run cannot start", await backUp().isDisabled());
@@ -411,18 +414,18 @@ await page.evaluate(() => {
 await openBackups();
 await page.locator('input[aria-label="Back up LAB-SW-A"]').check();
 await snmpTick().check();
-await page.waitForTimeout(400);
+await settle(page);
 const rw = page.locator('[data-region="snmp-backup"] select');
 check("ticked, a saved SNMP credential is asked for", (await rw.count()) === 1);
 check("with no credential chosen and no SSH login the run still cannot start", await backUp().isDisabled());
 await rw.selectOption("cred-snmp-rw");
-await page.waitForTimeout(200);
+await settle(page);
 check("the cost is stated beside it, naming the server",
   /logs in to files\.example\.net itself/.test(await snmpHint().innerText()) && /in clear under v2c/.test(await snmpHint().innerText()),
   await snmpHint().innerText());
 check("and the run can start without an SSH login", !(await backUp().isDisabled()));
 await backUp().click();
-await page.waitForTimeout(400);
+await settle(page);
 const overSnmp = await lastStart();
 check("the run carries the SNMP credential by id", overSnmp?.input?.snmpCopy?.credentialId === "cred-snmp-rw", JSON.stringify(overSnmp?.input?.snmpCopy));
 check("and no SSH login", overSnmp?.credentials?.username === "" && overSnmp?.input?.credentialId === undefined, JSON.stringify(overSnmp?.credentials));
@@ -432,15 +435,15 @@ await field("Username").fill("e2e-user");
 await field("Password").fill("e2e-not-a-password");
 await page.locator('input[aria-label="Back up LAB-RTR-B"]').check();
 await checkbox("Running config").uncheck();
-await page.waitForTimeout(200);
+await settle(page);
 check("the tables alone are something to back up", !(await backUp().isDisabled()));
 await checkbox("Interface, ARP, MAC and routing tables").uncheck();
-await page.waitForTimeout(200);
+await settle(page);
 check("unticked, with nothing else asked for, there is nothing to run", await backUp().isDisabled());
 await checkbox("Running config").check();
-await page.waitForTimeout(200);
+await settle(page);
 await backUp().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("unticked, the run is told to leave the tables out", (await lastStart())?.input?.tables === false,
   JSON.stringify((await lastStart())?.input?.tables));
 await openBackups();

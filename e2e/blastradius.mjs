@@ -5,7 +5,7 @@
 // time, and text a device sent (an LLDP description asking for a
 // destructive command) shown only as quoted data. Invented names and
 // documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -107,9 +107,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
@@ -143,7 +143,7 @@ const region = (name) => dialog.locator(`[data-region="${name}"]`);
 
 // ------------------------------------------------- a stale run, an Unknown line, neighbours, a hostile description
 await emit("corelens://change", card("c0ffee61", radius({})));
-await page.waitForTimeout(300);
+await settle(page);
 {
   const shown = region("change-reach");
   const text = await shown.innerText().catch(() => "");
@@ -166,11 +166,11 @@ await page.waitForTimeout(300);
 }
 await emit("corelens://change", { ...card("c0ffee61", radius({})), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- a run that kept no configuration, and no run at all
 await emit("corelens://change", card("c0ffee62", radius({ staleness: { state: "notKept" }, unknownLines: [], raised: ["adjacency"], neighbours: [] })));
-await page.waitForTimeout(300);
+await settle(page);
 {
   const s = region("change-reach").locator('[data-hint="reach-stale"]');
   check("a run that kept no configuration says so", (await s.getAttribute("data-state")) === "notKept" && /kept no copy/.test(await s.innerText()));
@@ -178,24 +178,24 @@ await page.waitForTimeout(300);
 }
 await emit("corelens://change", { ...card("c0ffee62", radius({})), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 
 await emit("corelens://change", card("c0ffee63", radius({ run: null, staleness: { state: "noRun" }, objects: [], unknownLines: [{ line: "router bgp 64512", unknown: { reason: "no_run" } }], raised: ["unknown"], neighbours: [] })));
-await page.waitForTimeout(300);
+await settle(page);
 {
   const text = await region("change-reach").innerText();
   check("without a run it says what cannot be said, and the unknown line stays", /no collection run/.test(text) && /router bgp 64512/.test(text) && (await region("change-reach-unknown").count()) === 1, text);
 }
 await emit("corelens://change", { ...card("c0ffee63", radius({})), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 
 await emit("corelens://change", card("c0ffee64", radius({ staleness: { state: "current" }, unknownLines: [], raised: [], neighbours: [], objects: [] }), { class: "medium", hardBlocks: [], summary: "" }));
-await page.waitForTimeout(300);
+await settle(page);
 check("a current run says so", (await region("change-reach").locator('[data-hint="reach-stale"]').getAttribute("data-state")) === "current");
 await emit("corelens://change", { ...card("c0ffee64", radius({})), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

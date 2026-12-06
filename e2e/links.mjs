@@ -3,7 +3,7 @@
 // labels and a cable tag. The link must end on the switch's drawn tile, not
 // on the square around it, and the port chips must sit beside the line, clear
 // of the device's name and of the centre label.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -67,8 +67,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 // Screen boxes are read back into flow units through the viewport's transform.
 const vp = async () => {
   const origin = await page.locator(".react-flow").first().boundingBox();
@@ -205,7 +206,7 @@ const pathEnds = async (edgeId) => {
 {
   // Select the core→router link and drag its router end to the router's third port on its left side.
   await page.locator('.cv-edge-hit path[data-id="e2"]').first().click({ force: true });
-  await page.waitForTimeout(300);
+  await settle(page);
   const v = await vp();
   const toScreen = (fx, fy) => ({ x: v.ox + v.tx + fx * v.k, y: v.oy + v.ty + fy * v.k });
   const ends = page.locator(".cv-edge-endpoint");
@@ -218,14 +219,14 @@ const pathEnds = async (edgeId) => {
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
   await page.mouse.move(port3.x - 9, port3.y + 10, { steps: 8 });
-  await page.waitForTimeout(150);
+  await settle(page);
   check("near a device with ports, its ports are shown as ticks on the side facing the pointer",
     (await page.locator('.cv-port-ticks[data-node="rtr"] circle').count()) === 4 && (await page.locator(".cv-port-ticks").getAttribute("data-side")) === "l", String(await page.locator(".cv-port-ticks circle").count()));
   await page.mouse.move(port3.x + 2, port3.y + 1, { steps: 6 });
-  await page.waitForTimeout(150);
+  await settle(page);
   check("snapped to a port, the ring names it", (await page.locator(".cv-connection-snap-name").textContent()) === "Gi0/0/3", await page.locator(".cv-connection-snap-name").textContent().catch(() => "none"));
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const e2 = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "e2").data);
   check("dropped on the port, the end is anchored there and takes the port's name", e2.targetPortLabel === "Gi0/0/3" && e2.targetAnchor && Math.abs(e2.targetAnchor.x - 2.2 / 24) < 0.01, JSON.stringify({ label: e2.targetPortLabel, anchor: e2.targetAnchor }));
   const path = await pathEnds("e2");
@@ -246,7 +247,7 @@ const pathEnds = async (edgeId) => {
     window.__cvStore.setState({ doc: { ...doc, pages } });
     s.updateEdgeData("e1", { pathType: "auto" });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const routed = await pathEnds("e1");
   const xs = routed.d.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0);
   check("set to auto, a link goes round a note in its way", Math.max(...xs) > 390 + 10 || Math.min(...xs) < 290 - 10, routed.d);
@@ -259,20 +260,20 @@ const pathEnds = async (edgeId) => {
     const pages = doc.pages.map((p) => (p.id === doc.activePageId ? { ...p, edges: [...p.edges, twin] } : p));
     window.__cvStore.setState({ doc: { ...doc, pages } });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const one = await pathEnds("e1");
   const two = await pathEnds("e1b");
   const midX = (d) => { const n = d.match(/-?\d+(\.\d+)?/g).map(Number); const xs = n.filter((_, i) => i % 2 === 0); return xs[Math.floor(xs.length / 2)]; };
   check("two auto links between one pair run in separate lanes", one.d !== two.d && Math.abs(one.end.x - two.end.x) >= 8, JSON.stringify({ a: one.end, b: two.end, mids: [midX(one.d), midX(two.d)] }));
   // Re-route all: every link back on the page's default path, hand-drawn routes and pinned ends gone.
   await page.evaluate(() => window.__cvStore.getState().updateEdgeData("e2", { waypoints: [{ x: 500, y: 50 }] }));
-  await page.waitForTimeout(200);
+  await settle(page);
   const n = await page.evaluate(() => window.__cvStore.getState().rerouteAll());
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.map((e) => [e.id, e.data.pathType, (e.data.waypoints ?? []).length, e.data.targetAnchor ?? null]));
   check("Re-route all puts every link on the page's default path with no hand-drawn route or pinned end", n === 4 && after.every(([, p, w, a]) => p === "bezier" && w === 0 && a === null), JSON.stringify(after));
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and one undo brings them back", (await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "e1").data.pathType)) === "auto");
 }
 
@@ -287,7 +288,7 @@ const pathEnds = async (edgeId) => {
     const pages = doc.pages.map((p) => (p.id === doc.activePageId ? { ...p, edges: [...p.edges.filter((e) => !e.id.startsWith("tw")), ...twins] } : p));
     window.__cvStore.setState({ doc: { ...doc, pages } });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const a = await pathEnds("tw1");
   const b = await pathEnds("tw2");
   const apart = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
@@ -308,7 +309,7 @@ const pathEnds = async (edgeId) => {
   // for its dots.
   await page.evaluate(() => window.__cvStore.getState().select(null, null));
   await page.mouse.move(5, 5);
-  await page.waitForTimeout(300);
+  await settle(page);
   const made = await page.evaluate(() => {
     const g = document.querySelector('.react-flow__edge[data-id="tw1"]');
     const svg = g?.ownerSVGElement;
@@ -335,7 +336,7 @@ const pathEnds = async (edgeId) => {
   // the ring (6 out from the box) and 4 px outside it, on screen.
   const n = made.node;
   await page.mouse.move((n.left + n.right) / 2, (n.top + n.bottom) / 2);
-  await page.waitForTimeout(300);
+  await settle(page);
   const pointed = await page.evaluate(() => ({
     dots: [...document.querySelectorAll('.react-flow__node[data-id="rtr"] .react-flow__handle')].map((h) => [getComputedStyle(h).visibility, getComputedStyle(h).pointerEvents]),
     band: (() => {
@@ -352,7 +353,7 @@ const pathEnds = async (edgeId) => {
     pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && pointed.band.stroke === "12px",
     JSON.stringify({ band: pointed.band, cx, cy }));
   await page.mouse.move(5, 5);
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 // ------------------------------------------- what is written on a link
@@ -372,7 +373,7 @@ const pathEnds = async (edgeId) => {
     s.addEdge(link("back", "lb", "la", "Inbound list from the right: deny all"));
     s.selectNone?.();
   });
-  await page.waitForTimeout(700);
+  await settle(page);
   const label = (id) => page.locator(`.cv-edge-center[data-edge="${id}"], .cv-edge-center`).filter({ hasText: id === "there" ? "Outbound list" : "Inbound list" }).first();
   const lines = await label("there").locator(".cv-edge-lines > span").allInnerTexts();
   check("a label's typed breaks are its lines", JSON.stringify(lines) === JSON.stringify(["Outbound list to the right", "10 the site prefixes", "30 everything else is denied"]), JSON.stringify(lines));
@@ -382,7 +383,7 @@ const pathEnds = async (edgeId) => {
   check("two labels that would lie on one another are set apart", a && b && !meet, JSON.stringify({ a, b }));
   // One placed by hand stays where it was put, and the other keeps off it.
   await page.evaluate(() => window.__cvStore.getState().updateEdgeData("back", { labelAt: 0.5 }));
-  await page.waitForTimeout(500);
+  await settle(page);
   const [a2, b2] = [await label("there").boundingBox(), await label("back").boundingBox()];
   const shifted = await page.evaluate(() => [...document.querySelectorAll(".cv-edge-center")].filter((e) => e.textContent.includes("Inbound list")).map((e) => e.getAttribute("data-shift")));
   const meet2 = a2 && b2 && a2.x < b2.x + b2.width && b2.x < a2.x + a2.width && a2.y < b2.y + b2.height - 1 && b2.y < a2.y + a2.height - 1;
@@ -390,7 +391,7 @@ const pathEnds = async (edgeId) => {
 
   // The inspector's field holds the breaks and keeps them.
   await page.evaluate(() => window.__cvStore.getState().select(null, "there"));
-  await page.waitForTimeout(400);
+  await settle(page);
   const field = page.locator('textarea[data-field="centre-label"]').first();
   check("the inspector shows the label on its lines", (await field.count()) === 1 && (await field.inputValue()).split("\n").length === 3,
     (await field.count()) ? JSON.stringify(await field.inputValue()) : "no field");
@@ -399,7 +400,7 @@ const pathEnds = async (edgeId) => {
     await page.keyboard.press("Control+End");
     await page.keyboard.press("Enter");
     await page.keyboard.type("40 a line typed here");
-    await page.waitForTimeout(400);
+    await settle(page);
     const kept = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "there").data.label);
     check("a line typed there is a line of the label, the others kept", kept.split("\n").length === 4 && kept.endsWith("40 a line typed here"), JSON.stringify(kept));
     check("and is drawn", (await label("there").locator(".cv-edge-lines > span").count()) === 4);
@@ -442,6 +443,7 @@ const openFresh = async (served = null) => {
     };
   }, { p: project, served });
   await fresh.goto(URL, { waitUntil: "networkidle" });
+  await settle(fresh);
   return { fresh, said };
 };
 
@@ -450,7 +452,7 @@ const openFresh = async (served = null) => {
   // to date and saves. That save is a project as this version writes it.
   const first = await openFresh();
   await first.fresh.locator(".cv-project-open").first().click();
-  await first.fresh.waitForFunction(() => window.__lastSave !== null, null, { timeout: 8000 }).catch(() => {});
+  await first.fresh.waitForFunction(() => window.__lastSave !== null).catch(() => {});
   const current = await first.fresh.evaluate(() => window.__lastSave);
   await first.fresh.close();
   check("a project in an older form is saved in the current one", current !== null);
@@ -462,7 +464,7 @@ const openFresh = async (served = null) => {
     // Opened and left alone: the canvas measuring its devices is not an edit.
     const { fresh } = await openFresh(unmeasured);
     await fresh.locator(".cv-project-open").first().click();
-    await fresh.waitForTimeout(3300);
+    await settle(fresh);
     const state = await fresh.evaluate(() => ({ dirty: window.__cvStore.getState().dirty, saves: window.__saves }));
     check("a current project opened and left alone is not marked changed", state.dirty === false, JSON.stringify(state));
     check("and nothing is saved for it", state.saves === 0, JSON.stringify(state));
@@ -495,7 +497,7 @@ const openFresh = async (served = null) => {
     seen.push(await fresh.locator(".react-flow__edge").count());
   }
   await fresh.mouse.up();
-  await fresh.waitForTimeout(200);
+  await settle(fresh);
   const watched = await fresh.evaluate(() => { window.__edgeWatch = false; return window.__edgeLow; });
   const moved = await fresh.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "acc").position);
   check("a device dragged straight after opening moves", moved.x > 300, JSON.stringify(moved));
@@ -535,9 +537,10 @@ const openFresh = async (served = null) => {
     };
   }, { p: dense });
   await tab.goto(URL, { waitUntil: "networkidle" });
+  await settle(tab);
   await tab.locator(".cv-project-open").first().click();
-  await tab.waitForSelector(".react-flow__node", { timeout: 15000 });
-  await tab.waitForTimeout(1200);
+  await tab.waitForSelector(".react-flow__node");
+  await settle(tab);
   const read = await tab.evaluate(() => {
     const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
     const devices = [...document.querySelectorAll(".react-flow__node .cv-glyph-art")].map(box);

@@ -8,7 +8,7 @@
 // offers that project's chain to save first. The stub answers as Rust does
 // and records every message the page sends. Invented names and obviously
 // fake fingerprints only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -87,12 +87,12 @@ await page.addInitScript(({ p, key, now }) => {
 }, { p: project, key: KEY, now: NOW });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 
 // ------------------------------------------------- the application's chain, on the start screen
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 let ledger = page.locator('[data-region="audit"] [data-region="ai-ledger"]');
 check("the start screen's Settings → Audit has the ledger", (await ledger.count()) === 1);
 check("and Settings → AI no longer does", (await page.locator('[data-region="ai"] [data-region="ai-ledger"]').count()) === 0);
@@ -109,7 +109,7 @@ check("the retention says the ledger is kept as long, never cut to fit a size, a
 check("nothing is verified until asked", (await sent("audit_verify")).length === 0 && (await ledger.locator('[data-region="ledger-result"]').count()) === 0);
 
 await ledger.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 let asked = await sent("audit_verify");
 check("Verify with no key typed asks Rust once, with no key, for the application's chain", asked.length === 1 && asked[0].args.key === null && asked[0].args.scope === "app", JSON.stringify(asked));
 let rows = ledger.locator('[data-region="ledger-chains"] li');
@@ -122,9 +122,9 @@ check("and says it was checked against the key this computer signs with now",
 
 // ------------------------------------------------- deleting a project
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-btn.is-danger", { hasText: /^Delete$/ }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 const dialog = page.locator('[data-region="project-delete"]');
 check("Delete asks first, in a dialog", (await dialog.count()) === 1);
 const dialogWords = await dialog.innerText();
@@ -132,26 +132,26 @@ check("the dialog says the ledger keeps the project's records with their content
   /Its records in the ledger stay, numbered and hash-chained, with their content erased/.test(dialogWords) && /application’s chain records the deletion/.test(dialogWords), dialogWords);
 check("nothing is exported or deleted until asked", (await sent("audit_export")).length === 0 && (await sent("delete_project")).length === 0);
 await dialog.locator('[data-action="project-delete-export-ledger"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 let exports = await sent("audit_export");
 check("Export its ledger first asks Rust for that project's chain by its id", exports.length === 1 && exports[0].args.projectId === "ledger", JSON.stringify(exports));
 check("and saves it through the save dialog under the project's name",
   (await sent("save_export")).length === 1 && (await sent("pick_export_target"))[0]?.args.filename === "example-project-ledger.jsonl", JSON.stringify(await sent("pick_export_target")));
 check("it says it was saved, and the project is still there", /Saved/.test(await dialog.locator('[role="status"]').innerText().catch(() => "")) && (await sent("delete_project")).length === 0);
 await dialog.locator('[data-action="project-delete-confirm"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 const deleted = await sent("delete_project");
 check("Delete permanently then deletes that project", deleted.length === 1 && deleted[0].args.id === "ledger" && (await dialog.count()) === 0, JSON.stringify(deleted));
 
 // ------------------------------------------------- inside the project
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 ledger = page.locator('[data-region="audit"] [data-region="ai-ledger"]');
 check("a project's Settings → Audit has the ledger as well", (await ledger.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-ledger"]').count()) === 0);
 await ledger.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 rows = ledger.locator('[data-region="ledger-chains"] li');
 check("the project's chain and the application's are both checked", (await rows.count()) === 2 && (await rows.first().getAttribute("data-chain")) === "project" && (await rows.nth(1).getAttribute("data-chain")) === "app");
 const projectLine = await rows.first().innerText();
@@ -162,14 +162,14 @@ check("the whole result is marked intact", (await ledger.locator('[data-region="
 // A chain pruned to its retention: intact, the gap said with its anchor.
 await page.evaluate(() => { window.__pruned = true; });
 await ledger.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const prunedLine = await rows.first().innerText();
 check("a pruned chain is intact, the gap declared with the record that says so",
   (await rows.first().getAttribute("data-ok")) === "true" && /Records 1 to 40 were removed, being older than the retention, as record 52 says; last pruned at /.test(prunedLine), prunedLine);
 // A gap no checkpoint by the key signs.
 await page.evaluate(() => { window.__pruned = false; window.__gap = true; });
 await ledger.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const gapLine = await rows.first().innerText();
 check("a gap whose record no pinned key signed is not intact, and says why",
   (await rows.first().getAttribute("data-ok")) === "false" && /Not intact: records below 41 were removed, and no checkpoint by the key checked against signs record 52, which says so/.test(gapLine), gapLine);
@@ -178,21 +178,21 @@ await page.evaluate(() => { window.__gap = false; });
 // Clear empties the activity list only, and says the ledger keeps the calls.
 const activity = page.locator('[data-region="ai-project"] [data-region="ai-mcp-activity"]');
 await activity.locator('[data-action="ai-refresh"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await activity.locator('[data-action="ai-clear"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const ask = await activity.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "");
 check("Clear asks first and says only the list is emptied, the ledger keeping its record of each call",
   /Delete all 2 entries of this list\?/.test(ask) && /Only the list is emptied: the ledger keeps its record of each call/.test(ask), ask);
 await activity.locator('[data-action="ai-clear-yes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const cleared = await sent("mcp_clear_activity");
 check("and clears the open project's list", cleared.length === 1 && cleared[0].args.allProjects === false, JSON.stringify(cleared));
 
 // A key that is not the one the chain was signed with.
 await ledger.locator('[data-field="ledger-key"]').fill(OTHER.toUpperCase().match(/.{4}/g).join(" "));
 await ledger.locator('[data-field="ledger-key"]').press("Enter");
-await page.waitForTimeout(300);
+await settle(page);
 asked = await sent("audit_verify");
 check("Enter in the key field verifies against what was typed", asked.at(-1)?.args.key === OTHER.toUpperCase().match(/.{4}/g).join(" "), JSON.stringify(asked.at(-1)));
 check("a wrong key fails: not intact, naming the key that signed",
@@ -207,7 +207,7 @@ check("and says the typed key was the one checked against, and which key this co
 await page.evaluate(() => { window.__tampered = true; });
 await ledger.locator('[data-field="ledger-key"]').fill("");
 await ledger.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a changed record is named: broken at record 3, and why",
   /This project: Broken at record 3: its content is not the content the chain holds the hash of/.test(await rows.first().innerText()) && (await rows.first().getAttribute("data-ok")) === "false",
   await rows.first().innerText());
@@ -216,13 +216,13 @@ check("the application's chain still reads intact beside it", (await rows.nth(1)
 // What Rust refuses is shown, and no stale verdict stays.
 await ledger.locator('[data-field="ledger-key"]').fill("not a key");
 await ledger.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a fingerprint Rust refuses is said, and the last verdict goes",
   /64 hexadecimal digits/.test(await ledger.locator('[role="alert"]').innerText().catch(() => "")) && (await ledger.locator('[data-region="ledger-result"]').count()) === 0);
 
 // ------------------------------------------------- export
 await page.locator('[data-region="audit"] [data-action="ledger-export"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 // The delete dialog's export came first; this is the second.
 exports = await sent("audit_export");
 check("Export asks Rust for the open project's ledger and saves it through the save dialog",

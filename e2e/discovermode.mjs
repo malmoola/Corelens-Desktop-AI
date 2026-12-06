@@ -2,7 +2,7 @@
 // how to log in, what to read and keep, Advanced), the engine's own view (the
 // old Collect tab) folded under Advanced, Ping sweep as Discover's second tab,
 // and the Discover button at the end. Stubbed backend; nothing is sent.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -43,8 +43,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const step = (name) => page.locator(`.cv-step[data-step="${name}"]`);
@@ -57,7 +58,7 @@ check("Discover's dock group is Discover devices and Ping sweep, in that order",
   JSON.stringify(await discoverTabs.allInnerTexts()) === JSON.stringify(["Discover devices", "Ping sweep"]), (await discoverTabs.allInnerTexts()).join(" | "));
 check("and no Collect tab", (await page.locator('.cv-panel button[role="tab"]', { hasText: /^Collect$/ }).count()) === 0);
 await page.locator(".cv-nav-item", { hasText: /^Discover$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("the rail's Discover opens Discover devices", (await st(() => window.__cvStore.getState().dockTab)) === "crawl");
 const form = page.locator(".cv-discover");
 check("with the form", (await form.count()) === 1);
@@ -92,7 +93,7 @@ const adv = page.locator("details.cv-discover-advanced");
 check("Advanced starts folded", (await adv.evaluate((el) => el.open)) === false);
 check("so the engine choice is out of sight", await page.locator('[data-field="discover-engine"]').isHidden());
 await adv.locator("summary").click();
-await page.waitForTimeout(300);
+await settle(page);
 check("unfolded, it offers the engine", await page.locator('[data-field="discover-engine"]').isVisible());
 check("the collector by default", (await page.locator('[data-field="discover-engine"]').inputValue()) === "collector");
 check("a dry run and the SNMP walks", (await adv.locator("button", { hasText: /^Dry run$/ }).count()) === 1 && (await adv.getByLabel("Open SNMP walk files").count()) === 1);
@@ -106,21 +107,21 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   const chip = (label) => step("seeds").locator(".cv-chip", { hasText: new RegExp(`^${label}$`) });
   for (const which of ["collector", "classic"]) {
     await engine.selectOption(which);
-    await page.waitForTimeout(200);
+    await settle(page);
     const before = await chip("Servers").getAttribute("aria-pressed");
     await chip("Servers").click();
-    await page.waitForTimeout(100);
+    await settle(page);
     check(`${which}: a "Log in to" chip toggles when pressed`, (await chip("Servers").getAttribute("aria-pressed")) !== before && !(await chip("Servers").isDisabled()), `${before} → ${await chip("Servers").getAttribute("aria-pressed")}`);
     await chip("Servers").click();
     const everything = step("seeds").locator('[data-region="follow-anywhere"] input');
     const note = () => step("seeds").locator('[data-region="follow-anywhere-note"]').textContent();
     check(`${which}: Discover everything sits under the subnets, off by default`, (await everything.count()) === 1 && !(await everything.isChecked()) && !(await everything.isDisabled()) && /no boundary|outside/.test(await note()), await note());
     await everything.check();
-    await page.waitForTimeout(100);
+    await settle(page);
     check(`${which}: ticked, the note says neighbours are followed wherever they are`, (await everything.isChecked()) && /wherever they are/.test(await note()), await note());
     await everything.uncheck();
     await step("logins").locator("select.cv-input", { has: page.locator('option[value="sshThenTelnet"]') }).selectOption("sshThenTelnet");
-    await page.waitForTimeout(100);
+    await settle(page);
     check(`${which}: Reach devices over takes a choice, and the telnet warning follows`, (await step("logins").locator("select.cv-input", { has: page.locator('option[value="sshThenTelnet"]') }).inputValue()) === "sshThenTelnet" && (await step("logins").locator(".cv-transport-warning").count()) === 1);
     await step("logins").locator("select.cv-input", { has: page.locator('option[value="sshThenTelnet"]') }).selectOption("ssh");
     const backup = step("logins").locator("details.cv-backup-creds");
@@ -130,34 +131,34 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
     await backup.locator("input").first().fill("");
   }
   await engine.selectOption("collector");
-  await page.waitForTimeout(200);
+  await settle(page);
   const push = step("logins").locator("label.cv-check", { hasText: /Duo or another push factor/ });
   check("with the collector the push-factor tick is on, held, and says the collector always logs in one at a time", (await push.locator("input").isChecked()) && (await push.locator("input").isDisabled()) && /one device at a time/.test(await push.locator('[data-region="push-note"]').textContent()));
   check("and the controls that are the classic crawler's say so beside them", /classic crawler/.test(await step("options").locator('[data-region="options-classic-note"]').textContent()));
   await engine.selectOption("classic");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("with the classic crawler the push-factor tick is the operator's own", !(await push.locator("input").isDisabled()) && (await push.locator("input").isChecked()) === false);
 }
 
 
 // What used to open the Collect tab opens Discover devices with Advanced unfolded.
 await adv.locator("summary").click();
-await page.waitForTimeout(200);
+await settle(page);
 check("folded again", (await adv.evaluate((el) => el.open)) === false);
 await page.locator('.cv-panel button[role="tab"]', { hasText: "Ping sweep" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Ping sweep is Discover's second tab", (await st(() => window.__cvStore.getState().dockTab)) === "discover" && (await page.locator(".cv-discover-form").count()) > 0);
 await st(() => window.__cvStore.getState().requestPanelTab("collect"));
-await page.waitForTimeout(400);
+await settle(page);
 check("asking for Collect lands on Discover devices", (await st(() => window.__cvStore.getState().dockTab)) === "crawl");
 check("with Advanced unfolded", (await adv.evaluate((el) => el.open)) === true && (await adv.locator('[data-region="collect"]').count()) === 1);
 check("and the rail still says Discover", (await page.locator(".cv-nav-item.is-current").innerText()) === "Discover");
 
 // The tall dock and the folded state hold across the dock's other tabs.
 await page.locator('.cv-panel button[role="tab"]', { hasText: "Monitored objects" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator('.cv-panel button[role="tab"]', { hasText: "Discover devices" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Advanced stays as it was left across a tab change", (await adv.evaluate((el) => el.open)) === true);
 
 await browser.close();

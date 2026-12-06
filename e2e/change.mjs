@@ -8,7 +8,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/change.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -83,7 +83,7 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 
 await page.addInitScript(({ p }) => {
@@ -144,17 +144,17 @@ await page.addInitScript(({ p }) => {
 page.on("console", (m) => { if (m.type() === "error") console.log("PAGE ERROR:", m.text().slice(0, 200)); });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(600);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector(".react-flow__node", { timeout: 15000 });
+await page.waitForSelector(".react-flow__node");
 
 await page.locator("button", { hasText: "Discover devices" }).first().click();
-await page.waitForTimeout(500);
+await settle(page);
 
 check("no report before a crawl has run", (await page.locator(".cv-change").count()) === 0);
 
 await page.evaluate((r) => window.__cvEmit("corelens://crawl-result", r), crawlResult);
-await page.waitForTimeout(700);
+await settle(page);
 
 const report = page.locator(".cv-change");
 check("a finished crawl produces a change report", (await report.count()) === 1);
@@ -192,7 +192,7 @@ if (await report.count()) {
   check("a change can be gone to from the report", (await goneLine.count()) === 1);
   if (await goneLine.count()) {
     await goneLine.click();
-    await page.waitForTimeout(600);
+    await settle(page);
     const title = await page.locator(".cv-inspector-title").first().innerText();
     // A selected device is named in the inspector's title and has its tabs.
     check("clicking it selects the device the line is about",
@@ -207,7 +207,7 @@ if (await report.count()) {
 
 if (process.argv[2]) {
   await page.locator(".cv-change").first().scrollIntoViewIfNeeded().catch(() => {});
-  await page.waitForTimeout(300);
+  await settle(page);
   const box = await page.locator(".cv-change").first().boundingBox().catch(() => null);
   await page.screenshot({
     path: `${process.argv[2]}/change-report.png`,

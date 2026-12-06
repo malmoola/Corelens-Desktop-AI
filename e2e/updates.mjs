@@ -9,7 +9,7 @@
 // out of resources. What the stubbed backend keeps (the one setting) lives
 // here, in the harness, and is handed to each page.
 import { readFileSync } from "node:fs";
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -79,21 +79,21 @@ const start = async () => {
   }, { p: project, stored: backend.stored, found: backend.found, edition: backend.edition, version: backend.version });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 
 /** The start screen's Settings, where the application's are; the Updates block. */
 const openSettings = async () => {
   await start();
   await page.locator('[data-action="app-settings"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   return page.locator('[data-region="updates"]');
 };
 /** Into the project, where the top bar is. */
 const openProject = async () => {
   await start();
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
 };
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).length, cmd);
 const setFound = async (found) => { backend.found = found; await page.evaluate((f) => { window.__found = f; }, found); };
@@ -105,18 +105,18 @@ check("it says Corelens never asks for updates on its own, and where it asks", /
 check("the at-start tick is off until somebody ticks it", !(await updates.locator('[data-field="update-on-start"]').isChecked()));
 check("and nothing was sent on load", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 check("the top bar announces nothing", (await page.locator('[data-action="update-available"]').count()) === 0);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a project's Settings has no Updates block: it is the application's", (await page.locator('[data-region="updates"]').count()) === 0);
 updates = await openSettings();
 
 // ------------------------------------------------- the button: up to date
 await updates.locator('[data-action="check-updates"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("pressing the button sends one check", (await sent("check_for_update")) === 1, String(await sent("check_for_update")));
 check("and says this is the latest version, by number", /latest version, 2\.9\.0/.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
 check("with nothing to install", (await updates.locator('[data-action="install-update"]').count()) === 0);
@@ -124,7 +124,7 @@ check("with nothing to install", (await updates.locator('[data-action="install-u
 // ------------------------------------------------- the button: the address unreachable
 await setFound("refused");
 await updates.locator('[data-action="check-updates"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a check that cannot reach the update address says so, in its words",
   /Could not check: Could not reach updates\.ritajit\.com: connection refused/.test(await updates.locator('[data-hint="updates"]').innerText()),
   await updates.locator('[data-hint="updates"]').innerText());
@@ -133,7 +133,7 @@ check("and the button can be pressed again", await updates.locator('[data-action
 // ------------------------------------------------- the button: a newer release
 await setFound("newer");
 await updates.locator('[data-action="check-updates"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a newer release is named with the version in hand", /Corelens 2\.9\.1 is available\. You have 2\.9\.0\./.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
 const found = updates.locator('[data-region="update-found"]');
 check("its date is shown", /Published 2026-10-20/.test(await found.innerText()), (await found.innerText()).slice(0, 200));
@@ -144,19 +144,19 @@ check("every check was one request; nothing else was sent", (await sent("check_f
 // Inside a project, the top bar carries it; pressing it saves and closes
 // the project and opens the start screen's Settings at the update.
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 check("the top bar now offers the update", (await page.locator('[data-action="update-available"]').innerText()).includes("Update to 2.9.1"));
 await page.locator('[data-action="update-available"]').click();
-await page.waitForTimeout(700);
+await settle(page);
 check("pressing it closes the project and opens the start screen's Settings at the update",
   (await page.evaluate(() => window.__cvStore.getState().meta)) === null && (await found.locator('[data-action="install-update"]').count()) === 1);
 
 // ------------------------------------------------- installing: a refused download
 await setFound("install-fails");
 await found.locator('[data-action="install-update"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("installing sends the install", (await sent("install_update")) === 1);
 check("and a download whose signature fails says it was not installed",
   /was not installed/.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
@@ -166,9 +166,9 @@ check("an install that failed is said to be that, not a check that failed",
 // ------------------------------------------------- installing: the download runs
 await setFound("newer");
 await updates.locator('[data-action="check-updates"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 await updates.locator('[data-action="install-update"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("while downloading, the buttons wait", !(await updates.locator('[data-action="check-updates"]').isEnabled()));
 check("and the line says it is downloading", /Downloading/.test(await updates.locator('[data-hint="updates"]').innerText()), await updates.locator('[data-hint="updates"]').innerText());
 
@@ -176,7 +176,7 @@ check("and the line says it is downloading", /Downloading/.test(await updates.lo
 backend.found = "none";
 updates = await openSettings();
 await updates.locator('[data-field="update-on-start"]').check();
-await page.waitForTimeout(300);
+await settle(page);
 const saved = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "updateCheckOnStart").at(-1)?.args);
 check("ticking it is kept, as the one setting", saved?.value === "1", JSON.stringify(saved));
 backend.found = "newer";
@@ -184,7 +184,7 @@ await openProject();
 check("after a restart one check was sent at start, before any button", (await sent("check_for_update")) === 1, String(await sent("check_for_update")));
 check("the top bar says what it found", (await page.locator('[data-action="update-available"]').innerText()).includes("Update to 2.9.1"));
 await page.locator('[data-action="update-available"]').click();
-await page.waitForTimeout(700);
+await settle(page);
 check("and pressing that opens Settings at the update", (await page.locator('[data-region="updates"] [data-action="install-update"]').count()) === 1);
 check("where the tick is still on", await page.locator('[data-region="updates"] [data-field="update-on-start"]').isChecked());
 
@@ -193,15 +193,15 @@ backend.found = "refused";
 await openProject();
 check("an automatic check that cannot reach the update address announces nothing in the top bar", (await page.locator('[data-action="update-available"]').count()) === 0);
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 updates = page.locator('[data-region="updates"]');
 check("but Settings says why, for whoever looks", /Could not check/.test(await updates.locator('[data-hint="updates"]').innerText()));
 
 // Off again: silence again.
 await updates.locator('[data-field="update-on-start"]').uncheck();
-await page.waitForTimeout(300);
+await settle(page);
 const cleared = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args.key === "updateCheckOnStart").at(-1)?.args);
 check("unticking clears the setting rather than storing a no", cleared?.value === null, JSON.stringify(cleared));
 backend.found = "newer";
@@ -215,21 +215,21 @@ backend.edition = "store";
 // Stored on the page that is closed next, as the harness carries it over.
 await page.evaluate(() => { window.__stored.updateCheckOnStart = "1"; });
 updates = await openSettings();
-await page.waitForTimeout(500);
+await settle(page);
 check("the stored tick is there to be ignored", await page.evaluate(() => window.__stored.updateCheckOnStart === "1"));
 check("the App Store edition sends no check at start, whatever was stored", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
 check("and its Settings has no Updates block", (await updates.count()) === 0);
 const store = page.locator('[data-region="updates-store"]');
 check("but says the App Store keeps it up to date", (await store.count()) === 1 && /App Store/.test(await store.innerText()));
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 check("and the top bar announces nothing", (await page.locator('[data-action="update-available"]').count()) === 0);
 // A copy that was bought says so, and does not invite passing it on.
 await page.locator("details.cv-more > summary").click();
 await page.locator("details.cv-more button", { hasText: "About" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 {
   const about = await page.locator(".cv-modal").innerText();
   check("About in the App Store edition says where the copy came from", /This copy came from the Mac App Store\./.test(about), about.slice(0, 300));
@@ -275,7 +275,7 @@ check("the version is kept as soon as they are shown", (await lastSeen()) === re
 check("showing them sent nothing: no check for updates", (await sent("check_for_update")) === 0, String(await sent("check_for_update")));
 check("the keyboard starts on Close", await page.evaluate(() => document.activeElement?.getAttribute("data-action") === "whats-new-close"));
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 check("Escape closes them", (await whatsNew().count()) === 0);
 await start();
 check("and they are shown once: not on the next start", (await whatsNew().count()) === 0);
@@ -285,10 +285,10 @@ await page.evaluate(() => { window.__stored.lastSeenVersion = "2.9.0"; });
 await start();
 check("an upgrade from an older version shows them", (await whatsNew().count()) === 1);
 await whatsNew().locator('[data-action="whats-new-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Close closes them", (await whatsNew().count()) === 0);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 check("and opening a project does not bring them back", (await whatsNew().count()) === 0);
 
 // A copy put back to an older version is not told of it.

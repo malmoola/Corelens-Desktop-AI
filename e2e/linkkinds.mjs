@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/linkkinds.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -87,8 +87,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const path = (id) => page.locator(`.react-flow__edge[data-id="${id}"] .react-flow__edge-path`).first();
 const styleOf = (id) => path(id).evaluate((el) => ({
@@ -114,19 +115,19 @@ const st = (fn, arg) => page.evaluate(fn, arg);
 // --- the inspector names the kind and can change it --------------------
 {
   await st(() => window.__cvStore.getState().select(null, "ec"));
-  await page.waitForTimeout(400);
+  await settle(page);
   const kind = page.getByLabel("Kind", { exact: true });
   check("the link inspector offers a kind", (await kind.count()) === 1);
   check("which says what Auto worked out", (await kind.locator("option").first().textContent()) === "Auto — Cable");
   await kind.selectOption("bundle");
-  await page.waitForTimeout(400);
+  await settle(page);
   const now = await styleOf("ec");
   check("choosing Bundle doubles the line", !!now.mask, JSON.stringify(now));
   await kind.selectOption("auto");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and Auto puts it back", !(await styleOf("ec")).mask);
   await st(() => window.__cvStore.getState().select(null, null));
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // --- a crowded device ---------------------------------------------------
@@ -136,33 +137,33 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
 {
   // Fitted, the canvas is well under 120 %.
   await page.keyboard.press("f");
-  await page.waitForTimeout(500);
+  await settle(page);
   check("a device with five links says so under its name", (await page.locator('[data-id="hub"] [data-region="node-links"]').textContent()) === "5 links");
   check("a device with one link says nothing", (await page.locator('[data-id="h1"] [data-region="node-links"]').count()) === 0);
   check("its port chips wait to be asked for", !(await shown("Te1/1/3")));
   check("the far end's chip, at a device with one link, still shows", await shown("Gi0/3"));
   await st(() => window.__cvStore.getState().select(null, "eh3"));
-  await page.waitForTimeout(400);
+  await settle(page);
   check("selecting the link shows its chip", await shown("Te1/1/3"));
   check("but not the others'", !(await shown("Te1/1/2")));
   await st(() => window.__cvStore.getState().select("hub", null));
-  await page.waitForTimeout(400);
+  await settle(page);
   check("selecting the device shows all of its chips", (await shown("Te1/1/1")) && (await shown("Te1/1/5")));
   await st(() => window.__cvStore.getState().select(null, null));
-  await page.waitForTimeout(400);
+  await settle(page);
   // Close up there is room for every chip, and the count goes.
   const hub = await page.locator('[data-id="hub"]').boundingBox();
   await page.mouse.move(hub.x + hub.width / 2, hub.y + hub.height / 2);
   for (let i = 0; i < 8; i += 1) {
     await page.keyboard.press("Control+=");
-    await page.waitForTimeout(120);
+    await settle(page);
   }
-  await page.waitForTimeout(400);
+  await settle(page);
   check("zoomed in past 120 % the canvas says so", (await page.locator(".cv-canvas.is-close").count()) === 1);
   check("and every chip shows", await shown("Te1/1/4"));
   check("and the count is gone", !(await page.locator('[data-id="hub"] [data-region="node-links"]').isVisible()));
   await page.keyboard.press("f");
-  await page.waitForTimeout(500);
+  await settle(page);
   // The same by the wheel: the canvas follows once the wheel has stopped,
   // and what it shows then is what the keys gave.
   check("fitted again, the chips wait again", !(await shown("Te1/1/4")) && (await page.locator(".cv-canvas.is-close").count()) === 0);
@@ -170,25 +171,25 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
   await page.mouse.move(hub2.x + hub2.width / 2, hub2.y + hub2.height / 2);
   for (let i = 0; i < 30 && (await zoomNow()) <= 1.3; i += 1) {
     await page.mouse.wheel(0, -100);
-    await page.waitForTimeout(40);
+    await settle(page);
   }
-  await page.waitForTimeout(600);
+  await settle(page);
   check("zoomed in past 120 % by the wheel, the canvas says so once it stops", (await zoomNow()) > 1.2 && (await page.locator(".cv-canvas.is-close").count()) === 1, String(await zoomNow()));
   check("and every chip shows", await shown("Te1/1/4"));
   check("and the count is gone", !(await page.locator('[data-id="hub"] [data-region="node-links"]').isVisible()));
   for (let i = 0; i < 30 && (await zoomNow()) >= 1.1; i += 1) {
     await page.mouse.wheel(0, 100);
-    await page.waitForTimeout(40);
+    await settle(page);
   }
-  await page.waitForTimeout(600);
+  await settle(page);
   check("and back out below it by the wheel, the chips wait again", (await page.locator(".cv-canvas.is-close").count()) === 0 && !(await shown("Te1/1/4")), String(await zoomNow()));
   await page.keyboard.press("f");
-  await page.waitForTimeout(500);
+  await settle(page);
 }
 
 // --- chips pushed apart ---------------------------------------------------
 {
-  await page.waitForTimeout(300);
+  await settle(page);
   const a = await chip("GigabitEthernet1/0/11").boundingBox();
   const b = await chip("GigabitEthernet1/0/12").boundingBox();
   const overlap = a && b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -199,14 +200,14 @@ const shown = async (text) => (await chip(text).evaluate((el) => getComputedStyl
 {
   check("an undirected link carries no arrow", !(await styleOf("er1")).end && !(await styleOf("er1")).start);
   await st(() => window.__cvStore.getState().setCanvasPath(["r3", "r2", "r1"]));
-  await page.waitForTimeout(400);
+  await settle(page);
   const one = await styleOf("er1");
   const two = await styleOf("er2");
   // The path runs r3 → r2 → r1, against both links' drawn direction.
   check("on a traced path a link points the way the path goes", !!one.start && !one.end && !!two.start && !two.end, JSON.stringify({ one, two }));
   check("a link off the path is left alone", !(await styleOf("ec")).end && !(await styleOf("ec")).start);
   await st(() => window.__cvStore.getState().setCanvasPath(null));
-  await page.waitForTimeout(400);
+  await settle(page);
   check("and the arrows go with the path", !(await styleOf("er1")).start);
 }
 

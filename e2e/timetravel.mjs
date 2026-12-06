@@ -5,7 +5,7 @@
 // row, which intents changed verdict against the run before it, and opens
 // the intent checks on that run with the change in focus. Stubbed backend.
 // Invented names and documentation addresses.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -68,7 +68,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const advanced = async () => {
   const d = page.locator("details.cv-discover-advanced");
-  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
+  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await settle(page); }
 };
 await page.addInitScript(({ p, r, d, rd, tl, sd, ai }) => {
   const callbacks = {};
@@ -110,8 +110,9 @@ await page.addInitScript(({ p, r, d, rd, tl, sd, ai }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
 await advanced();
 await page.waitForSelector('[data-region="collect"]');
@@ -145,7 +146,7 @@ check("a fact that went is marked, one column a line", ((await rows.nth(0).getAt
 
 const exported = async (label) => {
   await diff.getByRole("button", { name: label }).click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const saved = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args ?? null);
   return saved ? Buffer.from(saved.contentsB64, "base64").toString("utf8") : "";
 };
@@ -165,16 +166,16 @@ check("a run marked working shows its mark", (await tlr.locator('li[data-run="co
 check("a run's change counts are shown", ((await tlr.locator('li[data-run="col-1"] [data-field="changes"]').textContent()) ?? "").includes("1 changes, 2 table facts"));
 // Intent transitions on the rows: col-1 against col-0, col-0 against col-x.
 const intentsOf = (id) => tlr.locator(`li[data-run="${id}"] [data-field="intent-transitions"]`);
-await intentsOf("col-1").and(page.locator('[data-state="changed"]')).waitFor({ timeout: 3000 }).catch(() => {});
+await intentsOf("col-1").and(page.locator('[data-state="changed"]')).waitFor().catch(() => {});
 check("the run where an intent broke shows it on its own row, with the count and the run before", (await intentsOf("col-1").getAttribute("data-state")) === "changed" && (await intentsOf("col-1").getAttribute("data-count")) === "1" && (await intentsOf("col-1").getAttribute("data-against")) === "col-0" && (await intentsOf("col-1").locator('li[data-assertion="a-trunk"][data-kind="nowFails"]').count()) === 1 && ((await intentsOf("col-1").textContent()) ?? "").includes("1 intent changed since col-0"), (await intentsOf("col-1").textContent()) ?? "");
 check("the rows where nothing changed show no transition", (await intentsOf("col-0").getAttribute("data-state")) === "same" && ((await intentsOf("col-0").textContent()) ?? "").includes("No intent changed since col-x") && (await tlr.locator('li[data-run="col-0"] [data-action="open-intent"]').count()) === 0);
 check("the oldest run says it has nothing to compare with", (await intentsOf("col-x").getAttribute("data-state")) === "no-earlier");
 await intentsOf("col-1").locator('li[data-assertion="a-trunk"] [data-action="open-intent"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const intentsPanel = region.locator('[data-region="intents"]');
 check("opening it selects that run for the tab and the intent checks", (await region.locator('[data-region="collect-runs"] select').inputValue()) === "col-1" && (await intentsPanel.locator('[data-region="chosen-run"]').getAttribute("data-run")) === "col-1");
 const focusedIntent = intentsPanel.locator('li[data-focused="yes"]');
-await focusedIntent.locator('[data-field="focus-change"]').waitFor({ timeout: 3000 }).catch(() => {});
+await focusedIntent.locator('[data-field="focus-change"]').waitFor().catch(() => {});
 check("and the intent checks show it checked against the run before, the change in focus", (await focusedIntent.count()) === 1 && (await focusedIntent.getAttribute("data-assertion")) === "a-trunk" && ((await focusedIntent.locator('[data-field="focus-change"]').textContent()) ?? "").includes("Changed since col-0: passed → failed") && (await focusedIntent.locator('[data-verdict="fail"]').count()) === 1 && (await intentsPanel.locator('[data-region="intent-transitions"]').count()) === 1);
 check("intents are judged only from the kept runs, never by asking a device", await page.evaluate(() => window.__calls.every((c) => !/^start_|^(diagnose_start|ssh_open|ssh_send|ssh_test_credential|run_show)$/.test(c.cmd)) && window.__calls.filter((c) => c.cmd === "intent_evaluate").every((c) => c.args.against)));
 await tlr.locator('li[data-run="col-0"] .cv-timeline-run').click();
@@ -182,10 +183,10 @@ check("choosing a row selects that run for the rest of the tab", (await region.l
 check("and for the intent checks and the what-if, which keep no picker of their own", (await region.locator('[data-region="intents"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-0" && (await region.locator('[data-region="whatif"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-0" && (await region.locator('[data-region="run-timeline"]').count()) === 1);
 await tlr.locator('li[data-run="col-x"] .cv-timeline-run').click();
 await tlr.locator('li[data-run="col-x"] [data-action="mark-good"]').click();
-await page.waitForTimeout(150);
+await settle(page);
 check("marking sends the run and leaves pinned alone", await page.evaluate(() => window.__calls.some((c) => c.cmd === "run_mark_set" && c.args.runId === "col-x" && c.args.knownGood === true && c.args.pinned === false)));
 await tlr.locator("[data-action=since-worked]").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("with no earlier run marked, it says so and compares nothing", ((await tlr.locator('[data-region="run-timeline-refusal"]').textContent()) ?? "").includes("No earlier run is marked as working"));
 await tlr.locator('li[data-run="col-1"] .cv-timeline-run').click();
 await tlr.locator("[data-action=since-worked]").click();
@@ -197,14 +198,14 @@ check("a device a run did not visit is named, not counted as lost", ((await tlr.
 await tlr.locator('li[data-run="col-1"] input[type=checkbox]').check();
 await tlr.locator('li[data-run="col-x"] input[type=checkbox]').check();
 await tlr.locator("[data-action=compare-picked]").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("two ticked runs compare earlier against later", await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").at(-1)?.args.before === "col-x"));
 // "Ask AI about this" holds what "Write it in English" holds: offered only
 // with the chat on, a provider ready and the person agreed, never for a
 // remote provider while local only is on.
 const compareAgain = async () => {
   await tlr.locator("[data-action=compare-picked]").click();
-  await page.waitForTimeout(200);
+  await settle(page);
 };
 check("Ask AI is not offered while the person has not agreed", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
 await page.evaluate((ai) => { window.__ai = { ...ai, chatEnabled: false }; }, aiReady);
@@ -218,19 +219,19 @@ await compareAgain();
 check("Ask AI is not offered for an Ollama elsewhere in a local-only workspace", (await tlr.locator("[data-action=ask-ai]").count()) === 0);
 await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
 await compareAgain();
-await tlr.locator("[data-action=ask-ai]").waitFor({ timeout: 3000 }).catch(() => {});
+await tlr.locator("[data-action=ask-ai]").waitFor().catch(() => {});
 check("Ask AI is offered with the chat on, a provider ready and agreed", (await tlr.locator("[data-action=ask-ai]").count()) === 1);
 // Settings changed after the button was drawn: the click reads them again
 // and hands nothing over.
 await page.evaluate((ai) => { window.__ai = { ...ai, agreed: false }; }, aiReady);
 await tlr.locator("[data-action=ask-ai]").click();
-await page.waitForTimeout(200);
+await settle(page);
 const handed = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft, open: s.aiChatOpen }; });
 check("Ask AI hands nothing over once the agreement is gone", handed.ctx === null && handed.draft === null && handed.open === false, JSON.stringify(handed).slice(0, 200));
 await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
 await compareAgain();
 await tlr.locator("[data-action=ask-ai]").click();
-await page.waitForTimeout(200);
+await settle(page);
 const asked = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft ?? document.querySelector("[data-region=ai-chat] textarea")?.value ?? null }; });
 // As a question the person sends, whole: the chat's redaction reads every
 // word of a question, where a context is cut to its first 500 characters
