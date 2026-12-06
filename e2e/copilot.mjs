@@ -8,7 +8,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/copilot.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -85,28 +85,29 @@ await page.addInitScript(({ p, s }) => {
 }, { p: project, s: settings });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
 
 // A session to SW1, as the canvas opens one.
 const n = page.locator(".react-flow__node", { hasText: "SW1" }).first();
 await n.click({ button: "right" });
-await page.waitForTimeout(300);
+await settle(page);
 let item = page.locator(".cv-context-menu button, .cv-menu button", { hasText: "SSH to this device" });
 if (!(await item.count())) {
   for (const group of await page.locator(".cv-menu > button.has-submenu").all()) {
     await group.hover();
-    await page.waitForTimeout(60);
+    await settle(page);
     if (await item.count()) break;
   }
 }
 await item.first().click();
-await page.waitForTimeout(900);
+await settle(page);
 check("a session opens", (await calls("ssh_open")).length === 1);
 await page.evaluate(() => window.__fromDevice("ssh-1", "SW1#show ip interface brief\r\nInterface              IP-Address      OK? Method Status                Protocol\r\nVlan10                 192.0.2.10      YES manual up                    up\r\nSW1#"));
-await page.waitForTimeout(600);
+await settle(page);
 
 const bar = page.locator('[data-region="ssh-copilot"]');
 check("the terminal has Explain selection, Explain screen and Suggest next",
@@ -116,13 +117,13 @@ check("the terminal has Explain selection, Explain screen and Suggest next",
 
 // Nothing selected: said so, nothing asked.
 await bar.locator('[data-action="copilot-explain-selection"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Explain selection with nothing selected says so and asks nothing",
   (await calls("ai_chat_send")).length === 0 && /Select some lines/.test(await page.locator(".cv-ssh").first().innerText()));
 
 // Explain screen: the session and the lines it holds on screen.
 await bar.locator('[data-action="copilot-explain-screen"]').click();
-await page.waitForTimeout(800);
+await settle(page);
 let sent = await calls("ai_chat_send");
 check("Explain screen asks the chat with the session and two line numbers",
   sent.length === 1 && JSON.stringify(sent[0].attachment) === JSON.stringify({ sessionId: "ssh-1", fromLine: 1, toLine: 3 }) && sent[0].text === "Explain what the terminal shows.",
@@ -140,16 +141,16 @@ await page.mouse.move(r1.x + 2, r1.y + r1.height / 2);
 await page.mouse.down();
 await page.mouse.move(r2.x + 200, r2.y + r2.height / 2, { steps: 6 });
 await page.mouse.up();
-await page.waitForTimeout(200);
+await settle(page);
 await bar.locator('[data-action="copilot-explain-selection"]').click();
-await page.waitForTimeout(800);
+await settle(page);
 sent = await calls("ai_chat_send");
 check("Explain selection asks about the lines selected, by their numbers",
   sent.length === 2 && JSON.stringify(sent[1].attachment) === JSON.stringify({ sessionId: "ssh-1", fromLine: 2, toLine: 3 }) && sent[1].text === "Explain these lines from the terminal.",
   JSON.stringify(sent[1]));
 
 await bar.locator('[data-action="copilot-suggest-next"]').click();
-await page.waitForTimeout(800);
+await settle(page);
 sent = await calls("ai_chat_send");
 check("Suggest next asks what to type next about what the terminal shows",
   sent.length === 3 && sent[2].attachment?.sessionId === "ssh-1" && /what should I check next/.test(sent[2].text), JSON.stringify(sent[2]));
@@ -162,13 +163,13 @@ await page.evaluate(() => window.__emit("corelens://ai-chat", { projectId: "cop"
   { command: "foo", class: "unknown", reason: "first word is not a read verb" },
   { command: "show clock\nreload", class: "refused", reason: "It is more than one line." },
 ] }));
-await page.waitForTimeout(400);
+await settle(page);
 const chips = page.locator('[data-kind="suggestions"]');
 check("the suggestions are shown as chips with their class", (await chips.locator("[data-suggestion]").count()) === 4 &&
   /Read-only/.test(await chips.innerText()) && /Configuration/.test(await chips.innerText()) && /Not checked/.test(await chips.innerText()));
 
 await chips.locator('[data-suggestion="readOnly"] [data-action="copilot-copy"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const copied = await page.evaluate(() => window.__copied.at(-1));
 check("a read-only chip copies its first line only", copied === "show ip route", JSON.stringify(copied));
 // eslint-disable-next-line no-control-regex
@@ -179,7 +180,7 @@ check("a refused chip has no copy action", (await chips.locator('[data-suggestio
 const unknown = chips.locator('[data-suggestion="unknown"]');
 check("an unjudged chip copies, with a caution", (await unknown.locator('[data-action="copilot-copy"]').count()) === 1 && (await unknown.locator('[data-hint="suggestion-caution"]').count()) === 1);
 await unknown.locator('[data-action="copilot-copy"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("and copies its one line", (await page.evaluate(() => window.__copied.at(-1))) === "foo");
 
 check("nothing was ever sent to the session", (await calls("ssh_send")).length === 0, JSON.stringify(await calls("ssh_send")));

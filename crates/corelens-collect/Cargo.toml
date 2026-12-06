@@ -43,3 +43,5 @@ rand = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 base64 = "0.22"
+# A folder of its own for each test process's fake sidecars.
+tempfile = "3"

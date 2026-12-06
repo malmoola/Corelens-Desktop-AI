@@ -6,7 +6,7 @@
 // and the chat's Runbooks list (no folder, a runbook's Parts with their
 // progress, Start and Continue asking the chat, Start over, nothing sent
 // while a turn runs). Invented names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -87,27 +87,27 @@ await page.addInitScript(({ p, s0, docs }) => {
 }, { p: project, s0: settings, docs: documents });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
 
 // ------------------------------------------------- the chat's Runbooks, before a folder
 await page.locator('[data-action="ask-ai"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 const chat = page.locator('[data-region="ai-chat"]');
 check("the chat has a Runbooks button", (await chat.locator('[data-region="ai-chat-runbooks"]').count()) === 1);
 await chat.locator('[data-region="ai-chat-runbooks"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("with no folder it says where to choose one", /Settings → AI in this project/.test(await chat.locator('[data-hint="runbooks-no-folder"]').innerText().catch(() => "")));
 await chat.locator('[data-region="ai-chat-collapse"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- Settings → AI → Documents
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const docs = page.locator('[data-region="ai-documents"]');
 check("a project's Settings → AI in this project has a Documents part", (await docs.count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-documents"]').count()) === 1);
 check("it has the project's folder and its workspace's, side by side", (await docs.locator('[data-region="docs-folder-project"]').count()) === 1 && (await docs.locator('[data-region="docs-folder-library"]').count()) === 1 && /workspace/.test(await docs.locator('[data-region="docs-folder-library"]').innerText()));
@@ -116,7 +116,7 @@ check("the folder is not set at first", (await docs.locator('[data-field="docs-p
 check("Clear waits for a folder", await docs.locator('[data-action="docs-clear-project"]').isDisabled());
 await page.evaluate(() => { window.__pick = "/work/example/docs"; });
 await docs.locator('[data-action="docs-choose-project"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const set = await sent("library_folder_set");
 check("choosing the project's folder sends it to Rust for this project", set.length === 1 && set[0].args.scope === "project" && set[0].args.path === "/work/example/docs", JSON.stringify(set));
 check("and the folder is shown", (await docs.locator('[data-field="docs-path-project"]').innerText()) === "/work/example/docs");
@@ -127,12 +127,12 @@ check("a PDF beside its Word file says which one is read", /The same as LLD\.doc
 check("and the library's are not", (await list.locator('[data-doc="Vendor guide.pdf"]').count()) === 0 && /project/.test(await list.locator('[data-doc="design/LLD.docx"]').innerText()));
 const before = (await sent("library_status")).length;
 await docs.locator('[data-action="docs-refresh"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Read again asks Rust to read the folders again", (await sent("library_status")).length === before + 1);
 
 // ------------------------------------------------- the chat's Runbooks
 await page.locator('[data-action="ask-ai"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 const books = chat.locator('[data-region="ai-runbooks"]');
 check("the Runbooks list stays open, and lists the runbook", (await books.locator('[data-runbook="Edge_Runbook.docx"]').count()) === 1 && /Example Co – Edge swap/.test(await books.innerText()));
 check("only runbooks are listed", (await books.locator("[data-runbook]").count()) === 1);
@@ -143,23 +143,23 @@ check("each Part shows how far it got", /0 of 6 done/.test(await partA.innerText
 check("a finished Part is marked done and offers no Start", (await start.getAttribute("class")).includes("is-done") && (await start.locator('[data-action="runbook-start"], [data-action="runbook-continue"]').count()) === 0);
 check("a Part with a failed step is marked", (await partB.getAttribute("class")).includes("is-failed"));
 await partA.locator('[data-action="runbook-start"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const asked = await sent("ai_chat_send");
 check("Start asks the chat to start that Part of that runbook", asked.length === 1 && asked[0].args.text === "Start Part A of the runbook Edge_Runbook.docx.", JSON.stringify(asked));
 check("the question shows in the conversation", /Start Part A of the runbook Edge_Runbook\.docx\./.test(await chat.locator('[data-region="ai-chat-body"]').innerText()));
 await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
-await page.waitForTimeout(150);
+await settle(page);
 check("nothing more can be started while a turn runs", await partB.locator('[data-action="runbook-continue"]').isDisabled());
 await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 10, outputTokens: 5 } });
-await page.waitForTimeout(300);
+await settle(page);
 await partB.locator('[data-action="runbook-continue"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const again = (await sent("ai_chat_send")).at(-1);
 check("Continue asks from the next step not done", again?.args.text === "Continue Part B of the runbook Edge_Runbook.docx, from step B2.", JSON.stringify(again));
 await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 11, outputTokens: 6 } });
-await page.waitForTimeout(300);
+await settle(page);
 await partB.locator('[data-action="runbook-reset"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const reset = await sent("runbook_step_set");
 check("Start over clears that Part's record in Rust", reset.length === 1 && reset[0].args.document === "Edge_Runbook.docx" && reset[0].args.part === "Part B" && reset[0].args.step === null && reset[0].args.status === "pending", JSON.stringify(reset));
 check("and the Part is back to its first step", /0 of 3 done/.test(await partB.innerText()) && (await partB.locator('[data-action="runbook-start"]').count()) === 1);
@@ -167,25 +167,25 @@ check("the list is read again when a turn ends, since the chat records steps", (
 
 // ------------------------------------------------- the workspace's folder, inside the project
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const lib = page.locator('[data-region="ai-project"] [data-region="ai-documents"]');
 const chosen = (await sent("library_folder_set")).length;
 await page.evaluate(() => { window.__pick = null; });
 await lib.locator('[data-action="docs-choose-library"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a cancelled choice changes nothing", (await sent("library_folder_set")).length === chosen);
 await page.evaluate(() => { window.__pick = "/work/library"; });
 await lib.locator('[data-action="docs-choose-library"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const libSet = (await sent("library_folder_set")).at(-1);
 check("choosing it sends the workspace's folder to Rust", libSet?.args.scope === "library" && libSet?.args.path === "/work/library", JSON.stringify(libSet));
 check("and its documents are listed with the project's, with why one could not be read", (await lib.locator('[data-region="docs-list"] li').count()) === 4 && /Could not be read: no text in it/.test(await lib.locator('[data-doc="Vendor guide.pdf"]').innerText()) && /library/.test(await lib.locator('[data-doc="Vendor guide.pdf"]').innerText()));
 
 // ------------------------------------------------- the start screen has none
 await page.evaluate(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(600);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 const app = page.locator('[data-region="ai"] [data-region="ai-documents"]');
 check("the start screen's Settings → AI has no documents folder and says it belongs to a workspace", (await app.locator('[data-region="docs-folder-library"]').count()) === 0 && (await app.locator('[data-region="docs-folder-project"]').count()) === 0 && /belongs to a workspace/.test(await app.locator('[data-hint="docs-per-workspace"]').innerText()));
 

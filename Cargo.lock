@@ -1129,6 +1129,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",
@@ -1137,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-desktop-ai"
-version = "2.24.0"
+version = "2.24.4"
 dependencies = [
  "arboard",
  "backtrace",
@@ -1186,6 +1187,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "svg2pdf",
  "tauri",
  "tauri-build",
@@ -1382,6 +1384,7 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",

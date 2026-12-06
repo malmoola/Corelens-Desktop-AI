@@ -65,34 +65,60 @@ fn start(sshd: &Path, ciphers: &str, macs: &str) -> Option<Server> {
     if !made.success() {
         return None;
     }
-    let port = TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
+    // A port the system picks, let go for sshd to bind. Another program can
+    // be handed it in between; sshd then cannot listen and exits, and it is
+    // started again on another. A configuration this sshd cannot run is
+    // found first, with -t, so that is told apart from a taken port.
+    let write_config = |port: u16| {
+        std::fs::write(
+            dir.join("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nCiphers {ciphers}\nMACs {macs}\n\
+                 PasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n",
+                key.display(),
+                dir.join("pid").display(),
+            ),
+        )
+    };
     let config = dir.join("sshd_config");
-    std::fs::write(
-        &config,
-        format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nCiphers {ciphers}\nMACs {macs}\n\
-             PasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n",
-            key.display(),
-            dir.join("pid").display(),
-        ),
-    )
-    .ok()?;
-    let child = Command::new(sshd)
-        .arg("-D")
-        .arg("-e")
-        .arg("-f")
-        .arg(&config)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let server = Server { child, dir, port };
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Some(server);
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    write_config(1).ok()?;
+    let valid = Command::new(sshd).arg("-t").arg("-f").arg(&config).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
+    if !valid.success() {
+        return None;
     }
+    for _ in 0..20 {
+        let port = TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
+        write_config(port).ok()?;
+        let pid_file = dir.join("pid");
+        let _ = std::fs::remove_file(&pid_file);
+        let mut child = Command::new(sshd)
+            .arg("-D")
+            .arg("-e")
+            .arg("-f")
+            .arg(&config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        // sshd writes its pid file once it is listening, and exits if it
+        // cannot listen: so its pid file, with it still running, says the
+        // port is its own. The limit is only there so an sshd that does
+        // neither fails the test rather than hangs it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        loop {
+            if !matches!(child.try_wait(), Ok(None)) {
+                break;
+            }
+            if pid_file.exists() && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Some(Server { child, dir, port });
+            }
+            assert!(std::time::Instant::now() < deadline, "sshd neither listened nor exited in two minutes");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     None
 }
 

@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/groups.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -112,10 +112,11 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 
 const openBackups = async () => {
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.locator("button", { hasText: "Backups" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 
 const section = page.locator(".cv-collection-groups");
@@ -128,7 +129,7 @@ const backUp = () => page.locator(".cv-panel button", { hasText: /^Back up/ }).f
 const starts = () => page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "start_backup"));
 const namesIn = (call) => (call?.args?.input?.targets ?? []).map((t) => t.name);
 const steps = () => page.locator(".cv-group-progress li").allInnerTexts();
-const emit = async (payload) => { await page.evaluate((pl) => window.__cvEmit(pl), payload); await page.waitForTimeout(200); };
+const emit = async (payload) => { await page.evaluate((pl) => window.__cvEmit(pl), payload); await settle(page); };
 // As the backend sends them: `run_backups` always emits started before
 // finished, and the panel relies on that order to ignore a repeated finished.
 const finishedOnly = (saved, failed, cancelled = false) =>
@@ -155,14 +156,14 @@ check("the pause options appear only once there is a group", (await option("Paus
 
 await section.locator("button", { hasText: "Add group" }).click();
 await section.locator("button", { hasText: "Add group" }).click();
-await page.waitForTimeout(150);
+await settle(page);
 check("a new group starts matching nothing",
   (await groupField(0, "Roles").inputValue()) === "" && (await groupField(0, "Tags").inputValue()) === "");
 await groupField(0, "Name").fill("Edge");
 await groupField(0, "Roles").fill("lab router");
 await groupField(1, "Name").fill("Switches");
 await groupField(1, "Tags").fill("BENCH");
-await page.waitForTimeout(200);
+await settle(page);
 check("pausing and stopping on failure are both on by default",
   (await option("Pause between groups").isChecked()) && (await option("Stop when a group has a failure").isChecked()));
 
@@ -177,7 +178,7 @@ check("the table says which group each device falls into",
 
 await login();
 await backUp().click();
-await page.waitForTimeout(300);
+await settle(page);
 let calls = await starts();
 check("only the first group starts", calls.length === 1 && JSON.stringify(namesIn(calls[0])) === '["LAB-RTR-B"]',
   JSON.stringify(calls.map(namesIn)));
@@ -190,7 +191,7 @@ await emit({ kind: "saved", value: { name: "LAB-RTR-B", address: "192.0.2.20", p
 // A configuration filed without its closing line is said to be possibly
 // incomplete, beside the file; a whole one is not.
 await emit({ kind: "saved", value: { name: "LAB-RTR-C", address: "192.0.2.21", path: "/y", bytes: 12, kind: "running", unchanged: false, endsEarly: true } });
-await page.waitForTimeout(150);
+await settle(page);
 {
   const rows = await page.locator(".cv-backup-results p").allInnerTexts();
   const whole = rows.find((r) => r.includes("LAB-RTR-B")) ?? "", short = rows.find((r) => r.includes("LAB-RTR-C")) ?? "";
@@ -214,7 +215,7 @@ check("and offers to continue with it by name", (await cont.innerText()).include
 check("the form stays locked while paused", await groupField(0, "Name").isDisabled() && await backUp().isDisabled());
 
 await cont.click();
-await page.waitForTimeout(300);
+await settle(page);
 calls = await starts();
 check("continuing starts the second group", calls.length === 2 && JSON.stringify(namesIn(calls[1])) === '["LAB-SW-A"]',
   JSON.stringify(calls.map(namesIn)));
@@ -232,7 +233,7 @@ s = await steps();
 check("the failed group reads as done with its count", s[1].includes("0 saved, 1 failed"), JSON.stringify(s));
 
 await page.locator(".cv-group-progress button", { hasText: "Stop here" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 calls = await starts();
 s = await steps();
 check("stopping there runs nothing more", calls.length === 2 && s[2].startsWith("Not run"), JSON.stringify(s));
@@ -242,11 +243,11 @@ check("and Back up is available again", !(await backUp().isDisabled()));
 
 await option("Pause between groups").uncheck();
 await groupRows.nth(1).locator('button[aria-label="Move Switches earlier"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("a group can be moved earlier", (await groupField(0, "Name").inputValue()) === "Switches");
 
 await backUp().click();
-await page.waitForTimeout(300);
+await settle(page);
 calls = await starts();
 check("the moved group now runs first", calls.length === 3 && JSON.stringify(namesIn(calls[2])) === '["LAB-SW-A"]',
   JSON.stringify(calls.map(namesIn)));
@@ -269,9 +270,9 @@ check("when the last group finishes every step is done",
 // --------------------------------------------------------- stop mid-group
 
 await backUp().click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator("button", { hasText: /^Stop$/ }).click();
-await page.waitForTimeout(150);
+await settle(page);
 check("Stop asks the backend to cancel",
   (await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "cancel_backup").length)) === 1);
 await finished(0, 0, true);
@@ -288,22 +289,22 @@ check("a cancelled group runs nothing after it", calls.length === 6 && s[1].star
   await option("Stop when a group has a failure").uncheck();
   const before = (await starts()).length;
   await backUp().click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const first = (await starts()).length;
   await page.locator('button[role="tab"][data-tab="ssh"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const away = (await page.locator(".cv-collection-groups").count()) === 0;
   // The first group runs to its end with nobody looking: one device fails.
   await emit({ kind: "started", value: { devices: 1 } });
   await emit({ kind: "failed", value: { name: "LAB-SW-A", address: "192.0.2.10", reason: "the connection was refused" } });
   await finishedOnly(0, 1);
-  await page.waitForTimeout(300);
+  await settle(page);
   calls = await starts();
   check("with the Backups tab left, the next group is still started when the first ends",
     away && first === before + 1 && calls.length === before + 2 && JSON.stringify(namesIn(calls.at(-1))) === '["LAB-RTR-B"]',
     `away=${away} ${before} -> ${first} -> ${calls.length} ${JSON.stringify(calls.map(namesIn).slice(before))}`);
   await page.locator('button[role="tab"][data-tab="backup"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const results = await page.locator(".cv-backup-results").innerText().catch(() => "");
   check("back on the tab, the device that failed meanwhile is listed with its reason",
     results.includes("LAB-SW-A") && results.includes("the connection was refused"), results);
@@ -335,7 +336,7 @@ check("after a restart the groups come back in order",
 await page.evaluate(() => { window.__cvRefuse = true; });
 await login();
 await backUp().click();
-await page.waitForTimeout(300);
+await settle(page);
 const problem = await page.locator(".cv-discover-status .cv-discover-problem").innerText().catch(() => "");
 s = await steps();
 check("a group the backend refuses stops the collection and says why",

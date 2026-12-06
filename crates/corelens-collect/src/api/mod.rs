@@ -513,13 +513,18 @@ mod no_secret_in_an_error {
     #[tokio::test]
     async fn a_failed_request_does_not_quote_its_query() {
         let client = reqwest::Client::new();
-        // Port 1 on loopback: refused at once, nothing leaves the machine.
+        // A loopback port bound here and never listening: refused at once,
+        // nothing leaves the machine, and no other program can be listening
+        // there, as one could on a fixed port.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         let sent = client
-            .get("http://127.0.0.1:1/api/")
+            .get(format!("http://127.0.0.1:{port}/api/"))
             .query(&[("type", "keygen"), ("user", "reader"), ("password", "not-a-real-secret-0001"), ("key", "not-a-real-key-0002")])
             .send()
             .await;
-        let failed = sent.expect_err("nothing listens on port 1");
+        let failed = sent.expect_err("nothing listens there");
         assert!(failed.to_string().contains("not-a-real-secret-0001"), "the error as the library words it does quote the query — which is what this guards");
         let pin = CertPin::new(PinPolicy::TrustOnFirstUse);
         let text = match transport(failed, &pin) {

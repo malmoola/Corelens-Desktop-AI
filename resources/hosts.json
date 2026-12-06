@@ -99,6 +99,10 @@
       "why": "Namespaces and schema identifiers inside documents, XML replies and configuration files. They name a format; nothing is fetched from them."
     },
     {
+      "hosts": ["0.0.0.0", "::"],
+      "why": "The unspecified addresses, the ones a server listens on. They are named where a person has given one as Ollama's address, to say that the address to reach it at is this computer's own; Corelens never chooses either as an address to contact."
+    },
+    {
       "hosts": ["github.com"],
       "why": "The publisher's public page, shown as a link. The person's own browser opens it when the link is clicked; Corelens requests nothing from it."
     },

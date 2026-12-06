@@ -89,9 +89,12 @@ mod tests {
         mock_under(SERVICE)
     }
 
+    /// A keychain entry of the test's own, held in memory. Built directly
+    /// rather than by making the mock the process's default keychain: that
+    /// default is one for the whole test process, and a test asking for the
+    /// real keychain in the same process would have been given the mock.
     fn mock_under(service: &str) -> keyring::Entry {
-        keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
-        keyring::Entry::new(service, ACCOUNT).unwrap()
+        keyring::Entry::new_with_credential(keyring::mock::default_credential_builder().build(None, service, ACCOUNT).unwrap())
     }
 
     /// A key Coreview kept still opens the vault after the rename, and is
@@ -139,7 +142,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_real_keychain_keeps_and_forgets_a_key() {
-        let entry = keyring::Entry::new(SERVICE, "vault-key-test").unwrap();
+        // An account of this run's own: runs on one machine at once would
+        // otherwise keep and forget each other's key.
+        let account = format!("vault-key-test-{}", uuid::Uuid::new_v4());
+        let entry = keyring::Entry::new(SERVICE, &account).unwrap();
         let (header, key) = vault::create("correct horse battery staple").unwrap();
         remember(&entry, &key).unwrap();
         assert!(matches!(recall(&entry, &header).unwrap(), Recalled::Opened(_)), "kept and read back");

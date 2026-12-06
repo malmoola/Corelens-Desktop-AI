@@ -8,7 +8,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/migrate.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -97,11 +97,12 @@ page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 30
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
 const adv = page.locator("details.cv-discover-advanced");
-if (!(await adv.evaluate((el) => el.open))) { await adv.locator("summary").click(); await page.waitForTimeout(200); }
+if (!(await adv.evaluate((el) => el.open))) { await adv.locator("summary").click(); await settle(page); }
 await page.waitForSelector('[data-region="migrate"]');
 await page.locator('[data-action="migrate-open"]').click();
 const dialog = page.locator('[data-region="migrate-dialog"]');
@@ -153,17 +154,17 @@ check("what the comparison does not cover is listed", (await diffs.locator('[dat
 
 // Copy and export only.
 await dialog.locator('[data-action="migrate-copy"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const clip = await page.evaluate(() => navigator.clipboard.readText());
 check("Copy puts the text on the clipboard and says it is untested", clip.includes('set dstintf "port1"') && (await dialog.locator('[data-hint="migrate-note"]').innerText()).includes("untested on a device"));
 await dialog.locator('[data-action="migrate-export-report"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const picked = (await calls("pick_export_target")).map((c) => c.args.filename);
 const written = await calls("save_export");
 const md = written.length ? await page.evaluate((b) => new TextDecoder().decode(Uint8Array.from(atob(b), (c) => c.charCodeAt(0))), written[0].args.contentsB64) : "";
 check("the report exports as Markdown with its citations and the untested label", picked[0] === "fw-1-to-fortios-migration.md" && md.includes("## Citations") && md.includes("ev:col-2/dev-fw-1/3/fw_policy/aaaaaaaaaaa1") && md.includes("Untested on a device"), JSON.stringify(picked));
 await dialog.locator('[data-action="migrate-export-text"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the text exports on its own", (await calls("pick_export_target")).map((c) => c.args.filename)[1] === "fw-1-to-fortios.txt");
 
 // A zone-based target: the map gives zones, and the translation is asked for it.
@@ -184,7 +185,7 @@ await dialog.locator('[data-hint="migrate-no-sources"]').waitFor();
 check("a run with no translatable firewall says so and clears the result", (await dialog.locator('[data-region="migrate-result"]').count()) === 0);
 
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 check("Escape closes the dialog", (await page.locator('[data-region="migrate-dialog"]').count()) === 0);
 
 await browser.close();

@@ -239,5 +239,8 @@ describe('the props React Flow is given', () => {
     }
     expect([...seen].sort(), 'an element whose props reach React Flow was not found to check').toEqual([...FLOW_TAGS].sort());
     expect(offenders, 'hoist it to a module constant, or make it with useCallback or useMemo').toEqual([]);
-  });
+    // Reads every component and parses the largest of them with TypeScript:
+    // under half a second on a quiet machine, two on a busy one. A guard
+    // against a hang only.
+  }, 60_000);
 });

@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/ipam.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -91,18 +91,19 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 if (await page.locator(".cv-recovery").count()) {
   await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // The register is a screen of its own now, opened from the toolbar.
 await page.locator(".cv-btn-register").click();
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator('.cv-register-tabs button', { hasText: "Addresses" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 
 const rowFor = (cidr) => page.locator(".cv-ipam-subnet", { hasText: cidr }).first();
 const cellText = async (cidr, n) => (await rowFor(cidr).locator("td").nth(n).innerText()).trim();
@@ -129,7 +130,7 @@ const expand = async (cidr) => {
   const toggle = rowFor(cidr).locator("button.cv-link");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") {
     await toggle.click();
-    await page.waitForTimeout(250);
+    await settle(page);
   }
 };
 await expand("192.0.2.128/25");
@@ -165,14 +166,14 @@ check("a device's address is held as nothing in particular",
 // ------------------------------------------------------------ declaring a subnet
 
 await page.locator("button", { hasText: "Add subnet" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 const field = (label, root = ".cv-ipam-add") =>
   page.locator(`${root} .cv-field`, { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
 await field("Subnet").fill("203.0.113.64/29");
 await field("Name").fill("Point to point");
 await field("VLAN").fill("40");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 check("a declared subnet joins the register", (await rowFor("203.0.113.64/29").count()) === 1);
 check("with its name and VLAN", (await cellText("203.0.113.64/29", 1)) === "Point to point" && (await cellText("203.0.113.64/29", 2)) === "40");
@@ -180,26 +181,26 @@ check("empty, and saying so", (await cellText("203.0.113.64/29", 3)).includes("0
 
 // A subnet typed inside its own range is stored as the network address.
 await page.locator("button", { hasText: "Add subnet" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 await field("Subnet").fill("203.0.113.70/29");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the same subnet typed from inside it is refused, once",
   (await page.locator(".cv-problem").innerText()).includes("already in the register"),
   await page.locator(".cv-problem").innerText());
 await page.locator("button", { hasText: "Cancel" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------- addresses the register owns
 
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Add address" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 check("the address form starts on the next free address",
   (await field("Address").inputValue()) === "203.0.113.65", await field("Address").inputValue());
 await field("Name").fill("New firewall");
 await field("Note").fill("Waiting on the circuit");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 check("a held address counts as used", (await cellText("203.0.113.64/29", 3)).includes("1 of 6"),
   await cellText("203.0.113.64/29", 3));
@@ -220,23 +221,23 @@ check("saying what it is held as", (await addressCell("203.0.113.65", "Held as")
 
 // An address in use by something not on the diagram — a printer, a server.
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Add address" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Address").fill("203.0.113.67");
 await field("Name").fill("Warehouse printer");
 await field("Held as").selectOption("in-use");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("an address in use elsewhere can be recorded", (await cellText("203.0.113.64/29", 3)).includes("2 of 6"),
   await cellText("203.0.113.64/29", 3));
 
 // An excluded address is neither free nor used.
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Add address" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Address").fill("203.0.113.70");
 await field("Name").fill("Reserved by the router");
 await field("Held as").selectOption("excluded");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("an excluded address is not counted as used", (await cellText("203.0.113.64/29", 3)).includes("2 of 6"),
   await cellText("203.0.113.64/29", 3));
 check("and is not counted as free either", (await cellText("203.0.113.64/29", 4)) === "3",
@@ -246,10 +247,10 @@ check("and is not counted as free either", (await cellText("203.0.113.64/29", 4)
 await expand("203.0.113.64/29");
 await page.locator(".cv-ipam-addresses tbody tr", { hasText: "203.0.113.67" }).first()
   .locator("button", { hasText: "Edit" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Name", ".cv-ipam-addresses .cv-ipam-add").fill("Warehouse printer 2");
 await page.locator(".cv-ipam-addresses .cv-ipam-add button", { hasText: "Save" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 entries = await page.evaluate(() => window.__cvStore.getState().doc.ipam.entries);
 check("an address record can be renamed",
   entries.some((e) => e.address === "203.0.113.67" && e.label === "Warehouse printer 2"), JSON.stringify(entries));
@@ -257,7 +258,7 @@ check("an address record can be renamed",
 // Removing one.
 await page.locator(".cv-ipam-addresses tbody tr", { hasText: "203.0.113.70" }).first()
   .locator("button", { hasText: "Remove" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 entries = await page.evaluate(() => window.__cvStore.getState().doc.ipam.entries);
 check("and removed", !entries.some((e) => e.address === "203.0.113.70"), JSON.stringify(entries));
 
@@ -265,11 +266,11 @@ check("and removed", !entries.some((e) => e.address === "203.0.113.70"), JSON.st
 
 // A subnet the app worked out for itself is named, which adopts it.
 await rowFor("198.51.100.0/24").locator("button", { hasText: "Rename" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Name").fill("Server VLAN");
 await field("VLAN").fill("120");
 await page.locator(".cv-ipam-add button", { hasText: "Save" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("naming a derived subnet adopts it into the register",
   (await cellText("198.51.100.0/24", 1)) === "Server VLAN", await cellText("198.51.100.0/24", 1));
 check("and it now says it was declared", (await cellText("198.51.100.0/24", 6)).startsWith("declared"),
@@ -281,27 +282,27 @@ check("the device on it is still there", (await page.evaluate(() =>
 
 // Renaming a declared one.
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Edit" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Name").fill("Point to point — renamed");
 await page.locator(".cv-ipam-add button", { hasText: "Save" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a declared subnet can be renamed",
   (await cellText("203.0.113.64/29", 1)) === "Point to point — renamed", await cellText("203.0.113.64/29", 1));
 
 // A bad VLAN is refused rather than stored.
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Edit" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("VLAN").fill("9999");
 await page.locator(".cv-ipam-add button", { hasText: "Save" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a VLAN outside 1–4094 is refused",
   (await page.locator(".cv-problem").innerText()).includes("1 to 4094"), await page.locator(".cv-problem").innerText());
 await page.locator(".cv-ipam-add button", { hasText: "Cancel" }).first().click();
-await page.waitForTimeout(250);
+await settle(page);
 
 // Removing a subnet returns it to derived — the addresses on it are real.
 await rowFor("198.51.100.0/24").locator("button", { hasText: "Remove" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("removing an adopted subnet leaves the subnet itself",
   (await rowFor("198.51.100.0/24").count()) === 1);
 check("derived again, and unnamed", (await cellText("198.51.100.0/24", 6)) === "addresses on the diagram",
@@ -313,19 +314,19 @@ check("with its address still on it", (await cellText("198.51.100.0/24", 3)).inc
 // Undo from the register itself: the diagram is behind this screen, and the
 // shortcut is on the window rather than on the canvas.
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(400);
+await settle(page);
 check("one undo restores a removed subnet",
   (await page.evaluate(() => window.__cvStore.getState().doc.ipam.subnets.length)) === 2);
 
 // ----------------------------------------------- ranges, and what free means
 
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Add range" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("From").fill("203.0.113.68");
 await field("To").fill("203.0.113.69");
 await field("Name").fill("Guest pool");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 check("a DHCP pool is not counted as used", (await cellText("203.0.113.64/29", 3)).includes("2 of 6"),
   await cellText("203.0.113.64/29", 3));
@@ -345,21 +346,21 @@ check("and it is listed above the addresses",
 
 // A range that runs backwards is refused rather than stored.
 await rowFor("203.0.113.64/29").locator("button", { hasText: "Add range" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("From").fill("203.0.113.70");
 await field("To").fill("203.0.113.66");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a range that runs backwards is refused",
   (await page.locator(".cv-problem").innerText()).includes("before"), await page.locator(".cv-problem").innerText());
 await page.locator(".cv-ipam-add button", { hasText: "Cancel" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // Removing it gives the addresses back.
 await expand("203.0.113.64/29");
 await page.locator(".cv-ipam-ranges tbody tr", { hasText: "Guest pool" }).first()
   .locator("button", { hasText: "Remove" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("removing the pool returns its addresses to free", (await cellText("203.0.113.64/29", 4)) === "4",
   await cellText("203.0.113.64/29", 4));
 
@@ -368,7 +369,7 @@ check("removing the pool returns its addresses to free", (await cellText("203.0.
 await expand("192.0.2.128/25");
 await page.locator(".cv-ipam-addresses tbody tr", { hasText: "192.0.2.130" }).first()
   .locator("button", { hasText: "Edit" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const deviceForm = page.locator(".cv-ipam-addresses .cv-ipam-add").first();
 check("editing a device's address says it edits the device",
   (await deviceForm.locator(".cv-help").innerText()).includes("on the diagram"),
@@ -378,7 +379,7 @@ await deviceForm.locator('.cv-field', { has: page.locator('span:text-is("Name")'
 await deviceForm.locator('.cv-field', { has: page.locator('span:text-is("Address")') })
   .locator("input").first().fill("192.0.2.131");
 await deviceForm.locator("button", { hasText: "Save" }).first().click();
-await page.waitForTimeout(500);
+await settle(page);
 
 const moved = await page.evaluate(() => {
   const n = window.__cvStore.getState().doc.pages[0].nodes.find((x) => x.id === "n2");
@@ -392,7 +393,7 @@ check("and the register shows it where it now is",
 // Undo from the register itself: the diagram is behind this screen, and the
 // shortcut is on the window rather than on the canvas.
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(500);
+await settle(page);
 const back = await page.evaluate(() => {
   const n = window.__cvStore.getState().doc.pages[0].nodes.find((x) => x.id === "n2");
   return { label: n.data.label, address: n.data.addresses[0].address };
@@ -403,7 +404,7 @@ check("one undo puts the device back", back.label === "LAB-SW" && back.address =
 // ------------------------------------------------ the fuller record
 
 await rowFor("192.0.2.128/25").locator("button", { hasText: "Add address" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Address").fill("192.0.2.200");
 await field("Name").fill("Badge reader");
 await field("Used as").selectOption("static");
@@ -413,7 +414,7 @@ await field("MAC").fill("00:00:5e:00:53:23");
 await field("Owner").fill("Facilities");
 await field("Purpose").fill("Door controller");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await expand("192.0.2.128/25");
 check("an address record carries a hostname", (await addressCell("192.0.2.200", "Hostname")) === "badge-01");
 check("an owner", (await addressCell("192.0.2.200", "Owner")) === "Facilities");
@@ -423,7 +424,7 @@ check("and what it is used as", (await addressCell("192.0.2.200", "Used as")) ==
 
 // The filter box reaches all of it.
 await page.locator(".cv-ipam-filter").fill("Facilities");
-await page.waitForTimeout(300);
+await settle(page);
 // Other open subnets keep their heading and say they match nothing, so count
 // the rows that are actually addresses.
 const left = (await page.locator(".cv-ipam-addresses tbody tr").allInnerTexts())
@@ -431,21 +432,21 @@ const left = (await page.locator(".cv-ipam-addresses tbody tr").allInnerTexts())
 check("the filter finds an address by its owner",
   left.length === 1 && left[0].includes("192.0.2.200"), left.join(" | "));
 await page.locator(".cv-ipam-filter").fill("");
-await page.waitForTimeout(250);
+await settle(page);
 
 // --------------------------------------------------------- tags
 // A tag is worth nothing unless it can be set and then found, so both halves
 // are driven here rather than only the filter grammar being unit-tested.
 await page.locator(".cv-ipam-addresses tr", { hasText: "192.0.2.200" }).first()
   .locator("button", { hasText: "Edit" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await field("Tags").fill("PCI, Door");
 await page.locator(".cv-ipam-add button", { hasText: /^Save$/ }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 const rowsMatching = async (q) => {
   await page.locator(".cv-ipam-filter").fill(q);
-  await page.waitForTimeout(300);
+  await settle(page);
   return (await page.locator(".cv-ipam-addresses tbody tr").allInnerTexts())
     .filter((x) => /\d+\.\d+\.\d+\.\d+/.test(x));
 };
@@ -471,23 +472,23 @@ check("a field term and a tag term combine", found.length === 1, found.join(" | 
 // The bar only appears once a filter is narrowing the list: "do this to all
 // of them" is only a sensible offer when "them" is a chosen set.
 await page.locator(".cv-ipam-filter").fill("");
-await page.waitForTimeout(250);
+await settle(page);
 check("no bulk bar until something is filtered", (await page.locator(".cv-ipam-bulk").count()) === 0);
 
 await page.locator(".cv-ipam-filter").fill("source:typed");
-await page.waitForTimeout(300);
+await settle(page);
 check("a filter offers to act on what it found", (await page.locator(".cv-ipam-bulk").count()) === 1);
 
 const typedBefore = (await page.locator(".cv-ipam-addresses tbody tr").allInnerTexts())
   .filter((x) => /\d+\.\d+\.\d+\.\d+/.test(x)).length;
 await page.locator(".cv-ipam-bulk select").selectOption("add-tags");
 await page.locator(".cv-ipam-bulk-value").fill("audited");
-await page.waitForTimeout(250);
+await settle(page);
 const applyBtn = page.locator(".cv-ipam-bulk button").first();
 check("the button says how many it will change", /Apply to \d+/.test(await applyBtn.innerText()),
   await applyBtn.innerText());
 await applyBtn.click();
-await page.waitForTimeout(400);
+await settle(page);
 
 const audited = await rowsMatching("tag:audited");
 check("one decision tagged every match", audited.length === typedBefore && typedBefore > 1,
@@ -496,11 +497,11 @@ check("one decision tagged every match", audited.length === typedBefore && typed
 // A bulk edit is one decision, so it undoes as one — the whole reason
 // applyIpamBulk exists rather than a loop over updateIpamEntry.
 await page.locator(".cv-ipam-filter").fill("");
-await page.waitForTimeout(200);
+await settle(page);
 // Through the store rather than Ctrl+Z: the claim under test is that the whole
 // bulk edit is a single commit, not that the keyboard shortcut is wired up.
 await page.evaluate(() => window.__cvStore.getState().undo());
-await page.waitForTimeout(450);
+await settle(page);
 const afterUndo = await rowsMatching("tag:audited");
 check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo.length} still tagged`);
 
@@ -510,9 +511,9 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
 // a word: `Excluded`, a trailing space, what was left from a tag.
 {
   await page.locator(".cv-ipam-filter").fill("source:typed");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-ipam-bulk select").first().selectOption("set-kind");
-  await page.waitForTimeout(250);
+  await settle(page);
   const holdAs = page.locator("select.cv-ipam-bulk-value");
   check("Hold as offers the kinds to choose from, not a box to type one in",
     (await holdAs.count()) === 1 && (await page.locator("input.cv-ipam-bulk-value").count()) === 0);
@@ -520,14 +521,14 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
   check("the three there are", JSON.stringify(kinds) === JSON.stringify(["reserved", "in-use", "excluded"]), JSON.stringify(kinds));
   if (await holdAs.count()) await holdAs.selectOption("excluded");
   await page.locator(".cv-ipam-bulk button").first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const held = await page.evaluate(() => (window.__cvStore.getState().doc.ipam.entries ?? []).map((e) => e.kind));
   check("and every match is held as the one chosen", held.length > 1 && held.every((k) => k === "excluded"), JSON.stringify(held));
   await page.evaluate(() => window.__cvStore.getState().undo());
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-ipam-bulk select").first().selectOption("add-tags");
   await page.locator(".cv-ipam-filter").fill("");
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // ------------------------------ a subnet in a routing table of its own
@@ -542,24 +543,24 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
     window.__cvStore.getState().addIpamSubnet("198.18.5.0/24", { vrfId: id, name: "Lab users" });
     return id;
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   await rowFor("198.18.5.0/24").locator("button", { hasText: "Add address" }).click();
-  await page.waitForTimeout(250);
+  await settle(page);
   await field("Name").fill("Lab server");
   await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const made = await page.evaluate(() => (window.__cvStore.getState().doc.ipam.entries ?? []).find((e) => e.label === "Lab server") ?? null);
   check("an address added from a subnet's row is in that subnet's routing table",
     made?.vrfId === lab && made?.address === "198.18.5.1", JSON.stringify(made));
   check("and counts in that subnet", (await cellText("198.18.5.0/24", 3)).includes("1 of 254"), await cellText("198.18.5.0/24", 3));
 
   await rowFor("198.18.5.0/24").locator("button", { hasText: "Add range" }).click();
-  await page.waitForTimeout(250);
+  await settle(page);
   await field("From").fill("198.18.5.100");
   await field("To").fill("198.18.5.199");
   await field("Name").fill("Lab pool");
   await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a range added from it is drawn in it", (await cellText("198.18.5.0/24", 3)).includes("100 in a pool"), await cellText("198.18.5.0/24", 3));
 
   // A range that sits in no subnet has no row to be drawn in.
@@ -568,7 +569,7 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
 
   // Put back as it was: the routing table, its subnet, the address, the range.
   await page.evaluate(() => { for (let n = 0; n < 4; n += 1) window.__cvStore.getState().undo(); });
-  await page.waitForTimeout(400);
+  await settle(page);
   check("(the register is as it was for what follows)", (await page.evaluate(() => (window.__cvStore.getState().doc.ipam.vrfs ?? []).length)) === 0);
 }
 
@@ -576,27 +577,27 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
 // A view holds only the query, never the rows it matched, so it cannot go
 // stale — that is what is checked here: save, change the world, reopen.
 await page.locator(".cv-ipam-filter").fill("");
-await page.waitForTimeout(250);
+await settle(page);
 check("no view can be saved when nothing is filtered",
   (await page.locator("button", { hasText: "Save this view" }).count()) === 0);
 
 await page.locator(".cv-ipam-filter").fill("tag:audited");
-await page.waitForTimeout(300);
+await settle(page);
 // The name is asked for by the window itself: the engine's own prompt is
 // not drawn on a Mac, where the button did nothing.
 await page.locator("button", { hasText: "Save this view" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the view's name is asked for in the window's own dialog", (await page.locator('[data-region="ask"] input').count()) === 1);
 await page.locator('[data-region="ask"] input').fill("Needs auditing");
 await page.keyboard.press("Enter");
-await page.waitForTimeout(400);
+await settle(page);
 const views = await page.locator(".cv-ipam-views option").allInnerTexts();
 check("a filter can be kept under a name", views.includes("Needs auditing"), views.join(" | "));
 
 await page.locator(".cv-ipam-filter").fill("");
-await page.waitForTimeout(250);
+await settle(page);
 await page.locator(".cv-ipam-views").selectOption({ label: "Needs auditing" });
-await page.waitForTimeout(300);
+await settle(page);
 check("choosing it puts the filter back",
   (await page.locator(".cv-ipam-filter").inputValue()) === "tag:audited",
   await page.locator(".cv-ipam-filter").inputValue());
@@ -608,12 +609,12 @@ check("the view is stored as the query, not as the rows it matched",
   }));
 
 await page.locator("button", { hasText: "Forget this view" }).first().click();
-await page.waitForTimeout(350);
+await settle(page);
 check("and it can be forgotten again",
   !(await page.locator(".cv-ipam-views option").allInnerTexts()).includes("Needs auditing"));
 
 await page.locator(".cv-ipam-filter").fill("");
-await page.waitForTimeout(250);
+await settle(page);
 
 // -------------------------------------------------------------- the CSV export
 
@@ -633,7 +634,7 @@ check("and what a typed address is held as",
 
 // Invented names throughout.
 await page.locator('[data-region="register-setup"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const section = (name) => page.locator(`.cv-ipam-setup-section[aria-label="${name}"]`);
 const setupField = (sec, label) =>
   section(sec).locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
@@ -642,7 +643,7 @@ const addPlace = async (sec, name) => {
   await section(sec).locator("button", { hasText: /^Add an? / }).click();
   await setupField(sec, "Name").fill(name);
   await section(sec).locator(".cv-ipam-add button", { hasText: "Add" }).click();
-  await page.waitForTimeout(250);
+  await settle(page);
 };
 await addPlace("Sites", "Lab Site A");
 await addPlace("Sites", "Lab Site B");
@@ -666,7 +667,7 @@ const addField = async (name, type, { choices, subnets = false, addresses = true
   if ((await onSubnets.isChecked()) !== subnets) await onSubnets.click();
   if ((await onAddresses.isChecked()) !== addresses) await onAddresses.click();
   await section(sec).locator(".cv-ipam-add button", { hasText: "Add" }).click();
-  await page.waitForTimeout(250);
+  await settle(page);
 };
 await addField("Circuit ID", "text");
 await addField("Tier", "choice", { choices: "gold, silver", subnets: true, addresses: true });
@@ -680,34 +681,34 @@ await section("Your own fields").locator("button", { hasText: "Cancel" }).click(
 
 // ---- a subnet in a site, and an address that inherits it
 await page.locator(".cv-register-tabs button", { hasText: "Addresses" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator("button", { hasText: "Add subnet" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 await field("Subnet").fill("203.0.113.128/28");
 await field("Site").selectOption({ label: "Lab Site A" });
 await field("Tier").selectOption("gold");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a subnet shows its site under its name",
   (await rowFor("203.0.113.128/28").innerText()).includes("Lab Site A"), await rowFor("203.0.113.128/28").innerText());
 
 await rowFor("203.0.113.128/28").locator("button", { hasText: "Add address" }).click();
-await page.waitForTimeout(250);
+await settle(page);
 await field("Name").fill("Lab camera");
 await field("Tenant").selectOption({ label: "Lab Tenant" });
 await field("Device on the diagram").selectOption({ label: "LAB-SW" });
-await page.waitForTimeout(150);
+await settle(page);
 await field("Its interface").fill("Gi0/7");
 await field("Circuit ID").fill("CKT-LAB-77");
 await field("Cost").fill("forty");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a value the field cannot hold is refused before anything is written",
   (await page.locator(".cv-problem").innerText()).includes("Cost is a number"),
   await page.locator(".cv-problem").innerText().catch(() => "no problem shown"));
 await field("Cost").fill("40");
 await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await expand("203.0.113.128/28");
 const camera = (await page.locator(".cv-ipam-addresses tbody tr", { hasText: "Lab camera" }).count()) === 1;
 check("the address is added", camera);
@@ -724,41 +725,41 @@ check("and so is a number field", (await addressCell(addr, "Cost")) === "40", aw
 const filterBox = page.locator(".cv-ipam-filter");
 const visibleAddresses = async () => page.locator(".cv-ipam-addresses tbody tr", { hasText: "Lab camera" }).count();
 await filterBox.fill("circuit-id:ckt-lab");
-await page.waitForTimeout(250);
+await settle(page);
 check("a custom field filters by its own name", (await visibleAddresses()) === 1);
 await filterBox.fill('site:"lab site a" tenant:"lab tenant" device:lab-sw');
-await page.waitForTimeout(250);
+await settle(page);
 check("site, tenant and device filter together", (await visibleAddresses()) === 1);
 await filterBox.fill('site:"lab site b"');
-await page.waitForTimeout(250);
+await settle(page);
 check("and exclude what does not match", (await visibleAddresses()) === 0);
 await filterBox.fill("");
-await page.waitForTimeout(250);
+await settle(page);
 
 // ---- the column chooser
 await page.locator(".cv-ipam-columns > summary").click();
 await page.locator(".cv-ipam-columns-list label", { hasText: "MAC" }).locator("input").uncheck();
-await page.waitForTimeout(250);
+await settle(page);
 const headingsNow = (await page.locator(".cv-ipam-addresses").first().locator("thead th").allInnerTexts()).map((h) => h.trim().toLowerCase());
 check("a hidden column leaves the table", !headingsNow.includes("mac") && headingsNow.includes("site"), headingsNow.join("|"));
 check("and is remembered on this machine, as what is hidden",
   (await page.evaluate(() => localStorage.getItem("corelens.view.registerHiddenColumns"))) === '["mac"]');
 await page.locator(".cv-ipam-columns-list label", { hasText: "MAC" }).locator("input").check();
 await page.locator(".cv-ipam-columns > summary").click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ---- removing a site in use leaves nothing pointing at it
 await page.locator('[data-region="register-setup"]').click();
-await page.waitForTimeout(250);
+await settle(page);
 check("a site says how much uses it",
   (await section("Sites").locator("tr", { hasText: "Lab Site A" }).innerText()).includes("Used by 1 record"));
 await section("Sites").locator("tr", { hasText: "Lab Site A" }).locator("button", { hasText: "Remove" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("removing a site in use is asked about first, saying what names it",
   /1 record names it/.test(await page.locator('[data-region="ask"]').innerText().catch(() => "")) &&
   (await page.evaluate(() => window.__cvStore.getState().doc.ipam.sites.map((x) => x.name))).includes("Lab Site A"));
 await page.locator('[data-region="ask"] [data-action="ask-yes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const leftover = await page.evaluate(() => {
   const ipam = window.__cvStore.getState().doc.ipam;
   return { sites: ipam.sites.map((x) => x.name), pointing: ipam.subnets.filter((x) => x.siteId).length };
@@ -768,7 +769,7 @@ check("the site is gone and nothing names it", leftover.sites.join() === "Lab Si
 
 // ---- the history reads in names
 await page.locator(".cv-register-tabs button", { hasText: "History" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const history = await page.locator(".cv-register-body").innerText();
 check("the history names the device and the field, not their ids",
   history.includes("LAB-SW") && history.includes("CKT-LAB-77") && !/\bn2\b/.test(history), history.slice(0, 400));

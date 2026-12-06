@@ -4,7 +4,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/selection.mjs
-import { chromium } from "playwright";
+import { chromium, recordStore, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -49,11 +49,12 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
-const settle = () => page.waitForTimeout(250);
+const settle = () => idle(page);
 const devices = () => st(() => window.__cvStore.getState().doc.pages[0].nodes.map((n) => n.id).sort().join(","));
 const where = (id) => st((id) => { const n = window.__cvStore.getState().doc.pages[0].nodes.find((x) => x.id === id); return n ? `${Math.round(n.position.x)},${Math.round(n.position.y)}` : "gone"; }, id);
 const selected = () => st(() => window.__cvStore.getState().doc.pages[0].nodes.filter((n) => n.selected).map((n) => n.id).sort().join(","));
@@ -191,7 +192,7 @@ await reset();
   await st(() => window.__cvStore.getState().selectNone());
   const band = await page.locator('.cv-link-band.is-live[data-node="x"]').boundingBox();
   await page.mouse.move(band.x + band.width / 2, band.y + 4);
-  await page.waitForTimeout(80);
+  await idle(page);
   await page.mouse.click(band.x + band.width / 2, band.y + 4);
   await settle();
   check("a click on the band selects the device too, and draws no link", JSON.stringify(await picture()) === JSON.stringify({ marked: "x", named: "x" }) && (await st(() => window.__cvStore.getState().doc.pages[0].edges.length)) === 1, JSON.stringify(await picture()));
@@ -202,7 +203,7 @@ await reset();
     return { x: p.x, y: p.y };
   });
   await page.mouse.move(at.x, at.y, { steps: 4 });
-  await page.waitForTimeout(80);
+  await idle(page);
   await page.mouse.click(at.x, at.y);
   await settle();
   const now = await st(() => { const pg = window.__cvStore.getState().doc.pages[0]; return { nodes: pg.nodes.filter((n) => n.selected).map((n) => n.id).join(","), edges: pg.edges.filter((e) => e.selected).map((e) => e.id).join(",") }; });
@@ -257,10 +258,12 @@ await settle();
 // ----------------------------------------------- choosing is not unsaved work
 await reset();
 await st(() => window.__cvStore.setState({ dirty: false }));
+// Recorded as it happens: an autosave would clear the flag again.
+const dirtied = await recordStore(page, (s) => s.dirty);
 await named("SW-A").click();
 await drawBox("a", "c");
 await settle();
-check("selecting devices and links does not make the project unsaved", (await st(() => window.__cvStore.getState().dirty)) === false);
+check("selecting devices and links does not make the project unsaved", (await st(() => window.__cvStore.getState().dirty)) === false && !(await dirtied()).includes(true), JSON.stringify(await dirtied()));
 
 // ------------------------------------- the Mac's own key adds to a selection
 // On a Mac, Control+click is the system's secondary click: it opens the

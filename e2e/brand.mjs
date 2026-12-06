@@ -1,6 +1,6 @@
 // Screenshot the launcher and an open project after the rename, and check that
 // no element still carries an old lt- class (which would be an unstyled leak).
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { packageFromArgv } from "./fixture.mjs";
 const pkg = packageFromArgv();
 // Screenshots only when a directory is asked for. Without this the template
@@ -14,11 +14,11 @@ await page.addInitScript((p) => {
   localStorage.setItem("livetopo.projects.v1", JSON.stringify({ [p.meta.id]: p }));
 }, pkg);
 await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
-await page.waitForTimeout(800);
+await settle(page);
 if (out) await page.screenshot({ path: `${out}/brand-launcher.png` });
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-await page.waitForTimeout(1200);
+await page.waitForSelector(".react-flow__node");
+await settle(page);
 if (out) await page.screenshot({ path: `${out}/brand-project.png` });
 const stale = await page.evaluate(() =>
   [...document.querySelectorAll("*")]

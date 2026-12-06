@@ -12,7 +12,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/audit.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -111,13 +111,13 @@ await page.addInitScript(({ now, key }) => {
   };
 }, { now: NOW, key: KEY });
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
 const last = async (cmd) => (await sent(cmd)).at(-1);
 
 // ------------------------------------------------- the start screen
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 const audit = page.locator('[data-region="audit"]');
 check("the application's Settings lists Audit in its sections", (await page.locator(".cv-settings-nav-item", { hasText: /^Audit$/ }).count()) === 1);
 check("and has the Audit section", (await audit.count()) === 1 && (await audit.getAttribute("data-scope")) === "app");
@@ -138,26 +138,26 @@ check("each with its time, kind, chain, number and who acted", /refused · the a
 
 // Kind.
 await audit.locator('[data-field="audit-kind"]').selectOption("local_only");
-await page.waitForTimeout(300);
+await settle(page);
 asked = await last("audit_records");
 check("choosing a kind asks Rust for that kind", asked?.kind === "local_only" && (await rows.count()) === 1, JSON.stringify(asked));
 check("and the count says how many match", /1 record matches, of 3/.test(await audit.locator('[data-hint="audit-count"]').innerText()));
 await audit.locator('[data-action="audit-clear-filter"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Show all clears the filter", (await last("audit_records")).kind === null && (await rows.count()) === 3);
 
 // Verify the application's chain.
 await audit.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 asked = await last("audit_verify");
 check("Verify checks the application's chain alone", asked?.scope === "app" && (await audit.locator('[data-region="ledger-chains"] li').count()) === 1, JSON.stringify(asked));
 
 // A workspace.
 await audit.locator('[data-field="audit-scope"] button[data-scope="workspace"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Workspace offers every workspace", JSON.stringify(await audit.locator('[data-field="audit-workspace"] option').allInnerTexts()) === '["Unassigned","Example Corp A","Example Corp B"]');
 await audit.locator('[data-field="audit-workspace"]').selectOption({ label: "Example Corp A" });
-await page.waitForTimeout(300);
+await settle(page);
 asked = await last("audit_records");
 check("choosing one asks for that workspace's records", asked?.scope === "workspace" && asked.id === "wa", JSON.stringify(asked));
 check("a verdict from another scope does not stay", (await audit.locator('[data-region="ledger-result"]').count()) === 0);
@@ -174,25 +174,25 @@ check("each record names its project", /Core swap/.test(await erased.locator("su
 
 // Device, then time.
 await audit.locator('[data-field="audit-device"]').fill("sw-example-2");
-await page.waitForTimeout(300);
+await settle(page);
 asked = await last("audit_records");
 check("typing a device asks Rust for it", asked?.device === "sw-example-2" && (await rows.count()) === 1 && (await rows.first().getAttribute("data-kind")) === "change.proposed", JSON.stringify(asked));
 check("the devices the scope names are offered", JSON.stringify(await audit.locator("#audit-devices option").evaluateAll((o) => o.map((x) => x.value))) === '["SW-EXAMPLE-1","SW-EXAMPLE-2"]');
 await audit.locator('[data-field="audit-device"]').fill("");
 await audit.locator('[data-field="audit-from"]').fill("2025-01-01T00:00");
 await audit.locator('[data-field="audit-to"]').fill("2030-12-31T23:59");
-await page.waitForTimeout(300);
+await settle(page);
 asked = await last("audit_records");
 check("a time range reaches Rust as milliseconds", asked?.fromMs === new Date("2025-01-01T00:00").getTime() && asked.toMs === new Date("2030-12-31T23:59").getTime(), JSON.stringify(asked));
 
 // CSV of what is listed, then the workspace's ledger.
 await audit.locator('[data-action="audit-export-csv"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const csv = await last("audit_records_csv");
 check("the CSV is asked for with the same scope and filter", csv?.scope === "workspace" && csv.id === "wa" && csv.fromMs === asked.fromMs && csv.toMs === asked.toMs, JSON.stringify(csv));
 check("and saved under the workspace's name", (await last("pick_export_target"))?.filename === "example-corp-a-workspace-ledger-records.csv", JSON.stringify(await last("pick_export_target")));
 await audit.locator('[data-action="ledger-export"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Export ledger saves the workspace's own file", (await last("audit_export_workspace"))?.workspaceId === "wa" && (await sent("audit_export")).length === 0
   && (await last("pick_export_target"))?.filename === "example-corp-a-workspace-ledger.jsonl", JSON.stringify(await last("pick_export_target")));
 check("which is said", /Saved/.test(await audit.locator('[data-hint="audit-saved"]').innerText()));
@@ -200,7 +200,7 @@ check("the export says it holds device output and replaces other workspaces' nam
   /holds output read from devices; another workspace’s names are replaced/.test(await audit.locator('[data-region="audit-exports"]').innerText()));
 check("no change record at a workspace: it is said where it is", (await audit.locator('[data-action="audit-export-changes"]').count()) === 0 && (await audit.locator('[data-hint="audit-changes-where"]').count()) === 1);
 await audit.locator('[data-action="ledger-verify"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 asked = await last("audit_verify");
 const chainLabels = await audit.locator('[data-region="ledger-chains"] li strong').allInnerTexts();
 check("Verify checks the workspace's chains, each named by its project", asked?.scope === "workspace" && asked.id === "wa"
@@ -208,11 +208,11 @@ check("Verify checks the workspace's chains, each named by its project", asked?.
 
 // ------------------------------------------------- inside a project
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const inner = page.locator('[data-region="audit"]');
 check("a project's Settings has Audit too", (await inner.count()) === 1 && (await page.locator(".cv-settings-nav-item", { hasText: /^Audit$/ }).count()) === 1);
 check("starting at the project, with three scopes", (await inner.getAttribute("data-scope")) === "project"
@@ -221,23 +221,23 @@ asked = await last("audit_records");
 check("the project's records are asked for", asked?.scope === "project" && asked.id === (await page.evaluate(() => window.__open)), JSON.stringify(asked));
 check("the AI activity list stays in AI", (await page.locator('[data-region="ai-project"] [data-region="ai-mcp-activity"]').count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-ledger"]').count()) === 0);
 await inner.locator('[data-action="audit-export-changes"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("the change record is saved from the project's scope", (await last("change_export"))?.format === "md" && /config-changes\.md$/.test((await last("pick_export_target"))?.filename ?? ""));
 await inner.locator('[data-action="ledger-export"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const exp = await last("audit_export");
 check("Export ledger saves the project's chain and the application's", exp && exp.projectId === null && exp.scope === null, JSON.stringify(exp));
 await inner.locator('[data-field="audit-scope"] button[data-scope="workspace"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const open = await page.evaluate(() => window.__open);
 const ws = { pa: "wa", pb: "wa", pc: "wb" }[open];
 check("Workspace inside a project is the open project's own, not chosen", (await inner.locator('[data-field="audit-workspace"]').count()) === 0
   && /The workspace of the open project: Example Corp [AB]/.test(await inner.locator('[data-hint="audit-workspace"]').innerText())
   && (await last("audit_records"))?.id === ws, JSON.stringify(await last("audit_records")));
 await inner.locator('[data-field="audit-scope"] button[data-scope="app"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 await inner.locator('[data-action="ledger-export"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const appExport = await last("audit_export");
 check("the application's ledger exports alone, under the application's name", appExport?.scope === "app" && (await last("pick_export_target"))?.filename === "corelens-ledger.jsonl", JSON.stringify(appExport));
 

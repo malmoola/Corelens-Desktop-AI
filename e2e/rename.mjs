@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/rename.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -46,6 +46,7 @@ const browser = await chromium.launch();
     localStorage.setItem("coreview.commentAuthor", "Lab Engineer");
   }, { project: pkg("old-browser", "Kept From Before") });
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
 
   const listed = await page.locator(".cv-project-open", { hasText: "Kept From Before" }).count();
   check("a project kept under the earlier name is on the project screen", listed === 1, String(listed));
@@ -64,6 +65,7 @@ const browser = await chromium.launch();
   // over on the next start.
   await page.evaluate(() => localStorage.setItem("corelens.view.uiScale", "1"));
   await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
   const after = await page.evaluate(() => window.__cvStore.getState().settings.uiScale);
   check("a setting changed since stays changed across a restart", after === 1, String(after));
   await context.close();
@@ -96,10 +98,12 @@ const browser = await chromium.launch();
 
   const open = async () => {
     await page.goto(URL, { waitUntil: "networkidle" });
+    await settle(page);
     await page.locator(".cv-project-open").first().click();
-    await page.waitForTimeout(1200);
+    await settle(page);
     if (await page.locator(".cv-recovery").count()) {
       await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
+      await settle(page);
     }
   };
   const state = () => page.evaluate(() => {
@@ -117,7 +121,7 @@ const browser = await chromium.launch();
   });
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("Control+s");
-  await page.waitForTimeout(1500);
+  await settle(page);
 
   // Move what was kept into the database the earlier name used, and remove
   // the current one: the state a first start after the rename finds.
@@ -146,7 +150,7 @@ const browser = await chromium.launch();
   check("after the rename, the undo history kept under the earlier name is there", st.past === 3 && st.label === "LAB-EDIT-3",
     JSON.stringify(st));
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(200);
+  await settle(page);
   st = await state();
   check("and undo carries on from it", st.label === "LAB-EDIT-2", JSON.stringify(st));
   await context.close();

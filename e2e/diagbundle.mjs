@@ -5,7 +5,7 @@
 // sizes are shown before anything is written; Save always asks where (no
 // standing folder); the bundle written is the one the preview showed; a
 // cancelled dialog writes nothing; a failure says why. Invented names only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -75,7 +75,7 @@ const start = async (mode) => {
   }, { p: project, preview: PREVIEW, mode });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 const dialog = () => page.locator('[data-region="diagnostic-bundle"]');
@@ -83,14 +83,14 @@ const dialog = () => page.locator('[data-region="diagnostic-bundle"]');
 // ------------------------------------------------- Settings → Support
 await start("ok");
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 const support = page.locator('[data-region="support"]');
 check("the application's Settings has a Support block", (await support.count()) === 1);
 check("it says logs and crash reports are never uploaded", /never uploads logs or crash reports/.test(await support.innerText()), (await support.innerText()).slice(0, 300));
 check("the Settings nav lists Support", (await page.locator(".cv-settings-nav", { hasText: "Support" }).count()) === 1);
 check("nothing is prepared before it is asked for", (await calls("diagnostic_bundle_preview")).length === 0);
 await support.locator('[data-action="export-diagnostic-bundle"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("the button opens the bundle's dialog", (await dialog().count()) === 1);
 check("which prepared the bundle once", (await calls("diagnostic_bundle_preview")).length === 1);
 const rows = dialog().locator('[data-region="bundle-files"] tbody tr');
@@ -110,7 +110,7 @@ check("the dialog says nothing is uploaded", /Nothing is uploaded/.test(await di
 check("nothing was written yet", (await calls("pick_export_target")).length === 0 && (await calls("diagnostic_bundle_save")).length === 0);
 
 await dialog().locator('[data-action="bundle-save"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 const picks = await calls("pick_export_target");
 check("Save asks where, through the save dialog", picks.length === 1);
 check("offering the bundle's name, and never a standing folder", picks[0]?.args.filename === PREVIEW.suggestedName && picks[0]?.args.folder === null, JSON.stringify(picks[0]?.args));
@@ -118,29 +118,29 @@ const saves = await calls("diagnostic_bundle_save");
 check("and writes the bundle that was shown, where the dialog pointed", saves.length === 1 && saves[0].args.token === "tok-1" && saves[0].args.id === "prep-1", JSON.stringify(saves));
 check("then says where it went and that nothing was sent", /Saved to \/chosen\/corelens-diagnostic-2025-08-24\.zip\. Nothing was sent anywhere\./.test(await dialog().locator('[data-hint="bundle-saved"]').innerText()));
 await dialog().locator('[data-action="bundle-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Close closes it", (await dialog().count()) === 0);
 
 // ------------------------------------------------- the save dialog cancelled
 await start("cancel");
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.locator('[data-region="support"] [data-action="export-diagnostic-bundle"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 await dialog().locator('[data-action="bundle-save"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a cancelled save dialog writes nothing", (await calls("diagnostic_bundle_save")).length === 0);
 check("and leaves the list there to save again", (await dialog().locator('[data-region="bundle-files"]').count()) === 1 && await dialog().locator('[data-action="bundle-save"]').isEnabled());
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 check("Escape closes it", (await dialog().count()) === 0);
 
 // ------------------------------------------------- a preview that fails
 await start("broken");
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.locator('[data-region="support"] [data-action="export-diagnostic-bundle"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a bundle that cannot be made says why", /could not be made: The local database could not be read/.test(await dialog().locator('[data-hint="bundle-failed"]').innerText()));
 check("and offers nothing to save", await dialog().locator('[data-action="bundle-save"]').isDisabled());
 await dialog().locator('[data-action="bundle-close"]').click();
@@ -148,18 +148,18 @@ await dialog().locator('[data-action="bundle-close"]').click();
 // ------------------------------------------------- from Help, in a project
 await start("ok");
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator('.cv-btn-help').click();
-await page.waitForTimeout(400);
+await settle(page);
 const help = page.locator('.cv-helpscreen');
 check("Help offers Export diagnostic bundle", (await help.locator('[data-action="export-diagnostic-bundle"]').count()) === 1);
 await help.locator('[data-action="export-diagnostic-bundle"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("which opens the same preview", (await dialog().locator('[data-region="bundle-files"] tbody tr').count()) === PREVIEW.files.length);
 const box = await dialog().boundingBox();
 check("inside the window", !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 1500 && box.y + box.height <= 1000, JSON.stringify(box));
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 check("Escape closes it and Help stays", (await dialog().count()) === 0 && (await help.count()) === 1);
 
 await browser.close();

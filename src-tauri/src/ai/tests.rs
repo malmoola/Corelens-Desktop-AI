@@ -590,7 +590,9 @@ async fn every_turn_is_ended_when_the_project_changes() {
     assert_eq!(ai.answering(), vec!["project-a".to_string()]);
     assert_eq!(ai.end_now(Some(&hub), "project-a"), Some(true));
     // The task is gone, and with it the sender it held.
-    assert!(tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.expect("the turn ends").is_err());
+    // The wait is on the turn's end; the limit only stops a turn that is
+    // never ended from hanging the run.
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(120), rx).await.expect("the turn did not end within two minutes").is_err());
     assert!(ai.answering().is_empty(), "and nothing is left to stop");
     assert_eq!(ai.end_now(Some(&hub), "project-a"), None);
 }
@@ -632,7 +634,7 @@ async fn a_turn_carrying_out_an_approved_change_is_ended_only_when_the_change_ha
     // Stop waits for the push, which ends while it waits.
     let ((), _) = tokio::join!(ai.end_after_the_push(&hub, "project-a"), async { let_it_end.send(()) });
     assert!(whole.load(Ordering::SeqCst), "the change was carried out whole before the turn was ended");
-    assert!(tokio::time::timeout(std::time::Duration::from_secs(5), rx).await.expect("and then the turn ends").is_err());
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(120), rx).await.expect("and then the turn ends, which it did not within two minutes").is_err());
     assert!(!hub.is_pushing("project-a"));
 }
 
@@ -642,8 +644,11 @@ async fn a_model_that_keeps_calling_a_tool_that_does_not_exist_is_stopped() {
     // Every answer asks for the same name that is no tool.
     let fake = fake_provider("text/event-stream", vec![chat_completions_replies("run_show_commandrun_show_command", json!({ "target": "SW1", "command": "show clock" })).remove(0)]).await;
     let p = openai::OpenAi { key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()), model: "local".into(), base: format!("{}/v1", fake.base), style: openai::Style::Chat };
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(20), desk.turn(&p, "What is the time on SW1?", 1000)).await;
-    assert!(matches!(ended, Ok(Ok(()))), "the turn did not end on its own: {ended:?}");
+    // Three rounds against a fake provider and a fake device, which take a
+    // while on a busy machine: the limit only tells a turn that never ends
+    // from a slow one.
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(120), desk.turn(&p, "What is the time on SW1?", 1000)).await;
+    assert!(matches!(ended, Ok(Ok(()))), "the turn did not end on its own within two minutes: {ended:?}");
     let asked = fake.bodies.lock().unwrap().len();
     assert_eq!(asked, 3, "three rounds of nothing but failed calls, then stopped");
     let events = desk.events.lock().unwrap().clone();
@@ -1778,8 +1783,9 @@ async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends(
     use crate::mcp::local_only_tests::{open, two_workspaces};
     let t = two_workspaces();
     let fake = fake_provider("application/x-ndjson", vec![ollama_says(&format!("SW1 learned 192.0.2.50 [{FACT_A}]."))]).await;
-    // The fake listens on loopback; 0.0.0.0 reaches it on this machine but
-    // is not an address of this computer as local only reads one.
+    // 0.0.0.0 is not an address of this computer as local only reads one,
+    // and reaches the fake on loopback where the system lets it be dialled
+    // (Windows does not): a call let through by mistake would be seen there.
     let remote = fake.base.replace("127.0.0.1", "0.0.0.0");
     let pairs = [("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", remote.as_str())];
     settle(&t.state, &pairs, true);
@@ -1791,7 +1797,10 @@ async fn a_model_call_is_held_to_local_only_of_the_project_whose_facts_it_sends(
         assert!(refused.is_err(), "p1's facts with {later:?} open: {refused:?}");
     }
     assert!(fake.bodies.lock().unwrap().is_empty(), "nothing reached the provider");
-    // In B, B's own facts go.
+    // In B, B's own facts go: local only does not hold them back from an
+    // Ollama off this computer, and they reach one, dialled on loopback.
+    assert_eq!(super::not_local(&super::current_for(&t.state, "p2"), "ollama"), None, "B's facts are not held to A's local only");
+    settle(&t.state, &[("aiChatEnabled", "1"), ("aiProvider", "ollama"), ("aiOllamaBaseUrl", fake.base.as_str())], true);
     let got = super::grounded::complete(&t.state, "p2", "report_summary", &two_facts(), "Summarise.", &[]).await;
     assert!(got.is_ok(), "{got:?}");
     assert_eq!(fake.bodies.lock().unwrap().len(), 1);

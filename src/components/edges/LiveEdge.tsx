@@ -1190,7 +1190,8 @@ function LiveEdgeInner(props: EdgeProps) {
             perimeter. Double-click puts that one end back on automatic —
             the other end's own anchor, if it has one, is untouched. */}
         {/* The ports of the device under the pointer, as ticks along
-            the side facing it, and the name of the one snapped to. */}
+            the side facing it, and the name of the one snapped to. One
+            pixel, not none: an <svg> sized 0 is not rendered. */}
         {anchorDrag?.near && (() => {
           const n = activePage(useStore.getState().doc).nodes.find((x) => x.id === anchorDrag.near);
           if (!n) return null;
@@ -1198,7 +1199,7 @@ function LiveEdgeInner(props: EdgeProps) {
           const ported = portedOf(n.data as DeviceNodeData);
           const side = sideToward(box, ported, { x: anchorDrag.x, y: anchorDrag.y });
           return (
-            <svg className="cv-port-ticks" data-node={n.id} data-side={side} width="0" height="0" overflow="visible" aria-hidden>
+            <svg className="cv-port-ticks" data-node={n.id} data-side={side} width="1" height="1" overflow="visible" aria-hidden>
               {portsAlong(box, ported, side).map((p) => (
                 <circle key={p.k} cx={p.at.x} cy={p.at.y} r={anchorDrag.port?.k === p.k && anchorDrag.snapTo === n.id ? 3.5 : 2} className={anchorDrag.port?.k === p.k && anchorDrag.snapTo === n.id ? 'is-on' : ''}>
                   <title>{p.name}</title>

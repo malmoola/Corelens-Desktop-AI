@@ -132,6 +132,12 @@ async fn agent(community: &'static str) -> u16 {
 type Asked = Arc<std::sync::Mutex<Vec<(String, Vec<u64>)>>>;
 
 async fn agent_with(tables: BTreeMap<String, BTreeMap<Vec<u64>, V>>, asked_log: Asked) -> u16 {
+    agent_noting_the_unanswered(tables, asked_log, Arc::new(std::sync::Mutex::new(Vec::new()))).await
+}
+
+/// [`agent_with`], also writing down every request it left unanswered, by
+/// the community it was sent in.
+async fn agent_noting_the_unanswered(tables: BTreeMap<String, BTreeMap<Vec<u64>, V>>, asked_log: Asked, unanswered: Arc<std::sync::Mutex<Vec<String>>>) -> u16 {
     let sock = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
     let port = sock.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -140,6 +146,7 @@ async fn agent_with(tables: BTreeMap<String, BTreeMap<Vec<u64>, V>>, asked_log: 
             let Ok((n, from)) = sock.recv_from(&mut buf).await else { return };
             let Ok(pdu) = Pdu::from_bytes(&buf[..n]) else { continue };
             let Some((community, data)) = tables.iter().find(|(c, _)| pdu.community == c.as_bytes()) else {
+                unanswered.lock().unwrap().push(String::from_utf8_lossy(pdu.community).into_owned());
                 continue; // a wrong community is not answered, as agents do
             };
             let community = community.clone();
@@ -294,12 +301,16 @@ async fn vlan_contexts_that_do_not_answer_are_given_up_on() {
     for vlan in 2..=40 {
         base.insert(o(&format!("1.3.6.1.4.1.9.9.46.1.3.1.1.2.1.{vlan}")), V::Int(1));
     }
-    let port = agent_with(BTreeMap::from([("not-a-real-community".to_string(), base)]), Arc::new(std::sync::Mutex::new(Vec::new()))).await;
+    let unanswered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let port = agent_noting_the_unanswered(BTreeMap::from([("not-a-real-community".to_string(), base)]), Arc::new(std::sync::Mutex::new(Vec::new())), Arc::clone(&unanswered)).await;
     let auth = SnmpAuth::V2c { community: "not-a-real-community".into() };
-    let started = std::time::Instant::now();
-    let tables = read_for_collection("127.0.0.1", port, &auth, Duration::from_millis(300)).await.expect("the agent answers");
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(5), "39 silent VLAN contexts took {took:?}");
+    // The wait is counted below, not timed, so it need not be short: it is
+    // long enough that the agent's answers are never taken for silence.
+    let tables = read_for_collection("127.0.0.1", port, &auth, Duration::from_secs(2)).await.expect("the agent answers");
+    // Counted rather than timed: each request left unanswered costs one
+    // timeout, so one is the whole of the wait, however busy the machine.
+    let silent: Vec<String> = unanswered.lock().unwrap().iter().filter(|c| c.contains('@')).cloned().collect();
+    assert_eq!(silent.len(), 1, "39 silent VLAN contexts were asked {} times: {silent:?}", silent.len());
     let macs = &tables.iter().find(|t| t.id == "snmp_bridge").unwrap().rows;
     assert!(macs.iter().any(|m| m["mac_address"] == "000000000055"), "the plain table is still read: {macs:?}");
 }

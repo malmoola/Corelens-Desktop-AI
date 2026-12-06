@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/a11y.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -54,8 +54,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const focused = () => page.evaluate(() => {
@@ -84,18 +85,18 @@ const focused = () => page.evaluate(() => {
   check("and Home to the first", (await focused()).text.startsWith("Diagram"));
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(400);
+  await settle(page);
   check("Enter opens the one focused", (await page.locator(".cv-nav-item.is-current").innerText()) === "Discover");
 
   // Ctrl and a digit, from the canvas.
   await page.locator(".react-flow__pane").click({ position: { x: 400, y: 300 } });
   await page.keyboard.down("Control");
-  await page.waitForTimeout(150);
+  await settle(page);
   const digit = () => page.evaluate(() => getComputedStyle(document.querySelector(".cv-nav-item[data-key]"), "::after").content);
   check("holding Ctrl shows each item's digit", (await digit()) === '"1"', await digit());
   await page.keyboard.press("3");
   await page.keyboard.up("Control");
-  await page.waitForTimeout(400);
+  await settle(page);
   check("Ctrl+3 goes to the third item, Monitor", (await page.locator(".cv-nav-item.is-current").innerText()) === "Monitor");
   check("and the digits go when Ctrl is let go", (await digit()) === "none", await digit());
   check("the digit is never part of the item's name", (await rail.locator('[role="tab"]').first().textContent()) === "Diagram");
@@ -103,16 +104,16 @@ const focused = () => page.evaluate(() => {
 
   // Diagram from the rail puts the dock away, by click and by Ctrl+1.
   await rail.locator('[role="tab"]').first().click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Diagram on the rail switches to the diagram", (await page.locator(".cv-nav-item.is-current").innerText()) === "Diagram", await page.locator(".cv-nav-item.is-current").innerText());
   check("and the dock is put away", (await page.locator('.cv-panel:not(.is-collapsed)').count()) === 0);
   await page.keyboard.press("Control+3");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.keyboard.press("Control+1");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Ctrl+1 does the same", (await page.locator(".cv-nav-item.is-current").innerText()) === "Diagram");
   await page.keyboard.press("Control+3");
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // --- something to aim at ---------------------------------------------------
@@ -138,12 +139,12 @@ const focused = () => page.evaluate(() => {
 // --- the arrows between a table's rows ---------------------------------------
 {
   await page.locator('.cv-panel [role="tab"]', { hasText: "Monitored objects" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const rows = page.locator(".cv-panel tbody tr[data-id]");
   check("the monitored list has a row per device", (await rows.count()) === 3, String(await rows.count()));
   await rows.first().focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(300);
+  await settle(page);
   const selected = await st(() => window.__cvStore.getState().selectedNodeId);
   const before = await st((id) => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === id).position, selected);
   await rows.first().focus();
@@ -160,7 +161,7 @@ const focused = () => page.evaluate(() => {
 // --- the status strip from the keyboard ---------------------------------------
 {
   await st(() => window.__cvStore.getState().select("n1", null));
-  await page.waitForTimeout(400);
+  await settle(page);
   const strip = page.locator(".cv-history-strip");
   const readout = page.locator('[data-region="history-readout"]');
   check("the strip says the time and status before anyone points at it", /—\s+Not checked/.test(await readout.innerText()), await readout.innerText());
@@ -182,11 +183,11 @@ const focused = () => page.evaluate(() => {
   const scale = () => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")));
   check("the interface starts at its own scale", (await scale()) === 1, String(await scale()));
   await page.keyboard.press("Control+k");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.keyboard.type(">high contrast");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(500);
+  await settle(page);
   check("high contrast is a command in the palette", (await page.locator(".cv-app.is-contrast").count()) > 0);
   check("and never smaller than 115 %", (await scale()) >= 1.15, String(await scale()));
   const looks = await page.evaluate(() => {
@@ -206,7 +207,7 @@ const focused = () => page.evaluate(() => {
       path: { src: "SW-ONE", dst: "SW-THREE", hops: [hop("SW-ONE"), hop("SW-TWO", [{ what: "up", ok: false, detail: "down" }]), hop("SW-THREE")], firstBreak: 1, probe: [], note: "" },
     });
   });
-  await page.waitForTimeout(600);
+  await settle(page);
   const diag = await page.evaluate(() => {
     const el = document.querySelector('[data-region="diagnosis-overlay"]');
     const badge = document.querySelector('.cv-diag-badge[data-state="break"]');
@@ -218,13 +219,13 @@ const focused = () => page.evaluate(() => {
   check("a diagnosis on the map takes the high-contrast path and break colours", diag?.path === "#c8ff3c" && diag?.brk === "#ff6a5c" && diag?.bg === "rgb(255, 106, 92)", JSON.stringify(diag));
   check("and its break badge takes focus, with a ring", diag?.focused === true && diag?.ring !== "none", JSON.stringify(diag));
   await page.evaluate(() => window.__cvStore.getState().clearDiagnosis());
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.keyboard.press("Control+k");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.keyboard.type(">high contrast");
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(500);
+  await settle(page);
   check("and the same command turns it off", (await page.locator(".cv-app.is-contrast").count()) === 0 && (await scale()) === 1);
 }
 

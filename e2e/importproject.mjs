@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/importproject.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -96,8 +96,9 @@ await page.addInitScript(({ p, file }) => {
 }, { p: project, file: other(false) });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const doc = () => st(() => window.__cvStore.getState().doc);
@@ -105,25 +106,25 @@ const dialog = page.locator('[data-region="import-dialog"]');
 
 const openFromProject = async () => {
   await page.locator('[data-region="import"]').first().click();
-  await page.waitForTimeout(250);
+  await settle(page);
   await dialog.locator('[data-source="project"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await dialog.locator('[data-action="pick-project"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 
 // A project brought in as a project of its own is asked which workspace it
 // joins first; a file from before workspaces is offered Unassigned.
 const answerWorkspace = async () => {
   const q = page.locator('[data-region="import-workspace"]');
-  await q.waitFor({ timeout: 3000 }).catch(() => {});
+  await q.waitFor().catch(() => {});
   if (await q.count()) await q.locator('[data-action="import-workspace-confirm"]').click();
-  await page.waitForTimeout(600);
+  await settle(page);
 };
 
 // --- As pages -------------------------------------------------------------
 await page.locator('[data-region="import"]').first().click();
-await page.waitForTimeout(250);
+await settle(page);
 check("Import… offers From a project beside the file and the drawing",
   (await dialog.locator("[data-source]").evaluateAll((els) => els.map((e) => e.dataset.source))).join(",") === "csv,visio,project");
 await dialog.locator(".cv-import-close").click();
@@ -138,7 +139,7 @@ await dialog.locator('input[data-page="Branch"]').uncheck();
 check("the button counts the pages ticked", /Add 1 page to this project/.test(await dialog.locator('[data-action="import-as-pages"]').textContent()));
 await dialog.locator('input[data-page="Branch"]').check();
 await dialog.locator('[data-action="import-as-pages"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 
 let d = await doc();
 check("the dialog closes and the pages are added after this project's, under names not taken",
@@ -157,7 +158,7 @@ check("the status line says what came", /Added 2 pages from Second site: 3 devic
   /Added 2 pages from Second site/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")));
 
 await st(() => window.__cvStore.getState().undo());
-await page.waitForTimeout(250);
+await settle(page);
 d = await doc();
 check("one Undo takes the import back", d.pages.length === 1 && d.probes.length === 1);
 
@@ -167,18 +168,18 @@ await openFromProject();
 check("a file that carries saved logins asks for their passphrase beside the pages", (await dialog.locator('[data-note="credentials"] [data-field="import-passphrase"]').count()) === 1);
 await dialog.locator('[data-field="import-passphrase"]').fill("not-the-right-one");
 await dialog.locator('[data-action="import-as-pages"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a wrong passphrase is said, and no page is added", /passphrase is wrong/.test(await dialog.innerText()) && (await doc()).pages.length === 1 && !(await st(() => window.__imported?.length)));
 await dialog.locator('[data-field="import-passphrase"]').fill("exporting-vault-passphrase");
 await dialog.locator('[data-action="import-as-pages"]').click();
-await page.waitForTimeout(600);
+await settle(page);
 d = await doc();
 const core2 = d.pages.find((pg) => pg.name !== "Core" && pg.nodes.some((n) => n.data.label === "DC2-CORE"))?.nodes.find((n) => n.data.label === "DC2-CORE");
 check("the right one brings the logins into this project with the pages", d.pages.length === 3 && JSON.stringify(await st(() => window.__imported)) === '["here","here"]', JSON.stringify(await st(() => window.__imported)));
 check("and the device that used one points at the id it has here", core2?.data.sshCredentialId === "cred-new-1", JSON.stringify(core2?.data));
 check("the status line counts the logins too", /and 2 credentials re-sealed/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")), await st(() => window.__cvStore.getState().statusMessage ?? ""));
 await st(() => window.__cvStore.getState().undo());
-await page.waitForTimeout(250);
+await settle(page);
 await st(() => { window.__imported = []; });
 
 // --- As pages, from a workspace that kept more to itself ------------------
@@ -189,12 +190,12 @@ check("pages from a local-only workspace say what adding them changes here",
   (await stricter.count()) === 1 && (await stricter.locator('[data-note="madeLocalOnly"]').count()) === 1 && (await stricter.locator('[data-note="keptAssistantsOut"]').count()) === 1, await stricter.innerText().catch(() => "none"));
 await st(() => { window.__calls = []; });
 await dialog.locator('[data-action="import-as-pages"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 const tightened = await st(() => window.__calls.filter((c) => c.cmd === "place_imported_project").map((c) => c.args));
 check("and adding them makes the open project's workspace as strict first",
   tightened.length === 1 && tightened[0].workspaceId === "unassigned" && tightened[0].fromLocalOnly === true && tightened[0].fromAssistants === false && (await doc()).pages.length === 3, JSON.stringify(tightened));
 await st(() => window.__cvStore.getState().undo());
-await page.waitForTimeout(250);
+await settle(page);
 
 // The page's own view of the open workspace can be stale: the project was
 // moved from another window, or the workspace list failed to load. Read
@@ -205,12 +206,12 @@ await openFromProject();
 check("pages read as changing nothing here say nothing stricter", (await dialog.locator('[data-note="stricter"]').count()) === 0);
 await st(() => { window.__calls = []; });
 await dialog.locator('[data-action="import-as-pages"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 const asked = await st(() => window.__calls.filter((c) => c.cmd === "place_imported_project").map((c) => c.args));
 check("pages from a stamped file always have the backend make the open workspace as strict, whatever the page read",
   asked.length === 1 && asked[0].fromLocalOnly === true && asked[0].fromAssistants === false && (await doc()).pages.length === 3, JSON.stringify(asked));
 await st(() => window.__cvStore.getState().undo());
-await page.waitForTimeout(250);
+await settle(page);
 await st(() => { window.__wsSettings = undefined; });
 await st(() => { const { workspace: _w, ...rest } = window.__file; window.__file = { ...rest, vault: { sealed: "not a real vault" } }; });
 
@@ -218,7 +219,7 @@ await st(() => { const { workspace: _w, ...rest } = window.__file; window.__file
 await openFromProject();
 await st(() => { window.__calls = []; });
 await dialog.locator('[data-action="import-as-project"]').click();
-await page.waitForTimeout(900);
+await settle(page);
 const askedFirst = await st(() => window.__calls.filter((c) => c.cmd === "save_project" && c.args.package.meta.id !== "here").length);
 check("the start screen asks which workspace it joins before anything is made",
   (await page.locator('[data-region="import-workspace"]').count()) === 1 && askedFirst === 0 && /exported before workspaces/.test(await page.locator('[data-region="import-workspace"]').innerText()));
@@ -226,7 +227,7 @@ await answerWorkspace();
 check("this project is closed and the start screen asks about the file's credentials",
   (await st(() => window.__cvStore.getState().meta)) === null && (await page.locator(".cv-import-vault").count()) === 1);
 await page.locator(".cv-import-vault button", { hasText: "Skip them" }).click();
-await page.waitForTimeout(800);
+await settle(page);
 const saved = (await st(() => window.__calls.filter((c) => c.cmd === "save_project").map((c) => c.args)));
 const made = saved.at(-1)?.project ?? saved.at(-1)?.input ?? saved.at(-1);
 const madeName = JSON.stringify(made ?? {}).match(/"name":"(Second site \(imported\))"/)?.[1];
@@ -238,21 +239,21 @@ check("with both its pages", (await doc()).pages.map((pg) => pg.name).join("|") 
 await st(() => { window.__file = { ...window.__file, document: { ...window.__file.document, credentialDefaults: { ssh: "cred-old-2" } } }; });
 await openFromProject();
 await dialog.locator('[data-action="import-as-project"]').click();
-await page.waitForTimeout(900);
+await settle(page);
 await answerWorkspace();
 const box = page.locator(".cv-import-vault");
 await box.locator('input[type="password"]').fill("not-the-right-one");
 await box.locator("button", { hasText: "Import credentials" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a wrong passphrase is said where it was typed, and nothing is made",
   /passphrase is wrong/.test(await box.innerText()) && (await st(() => window.__cvStore.getState().meta)) === null && !(await st(() => window.__imported?.length)));
 await box.locator('input[type="password"]').fill("exporting-vault-passphrase");
 await box.locator("button", { hasText: "Import credentials" }).click();
-await page.waitForTimeout(900);
+await settle(page);
 const newId = await st(() => window.__cvStore.getState().meta?.id);
 check("the right one opens the project and its credentials come into it",
   Boolean(newId) && newId !== "here" && JSON.stringify(await st(() => window.__imported)) === JSON.stringify([newId, newId]),
-  JSON.stringify({ newId, imported: await st(() => window.__imported), note: await box.innerText().catch(() => "") }));
+  JSON.stringify({ newId, imported: await st(() => window.__imported), note: await box.evaluateAll((els) => els.map((e) => e.innerText).join(" | ")) }));
 check("and the status line says how many", /Imported 2 credentials/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")));
 const opened = await doc();
 check("the project's own login and its device's point at the ids they have here, so none is forgotten",
@@ -262,12 +263,12 @@ check("the project's own login and its device's point at the ids they have here,
 // --- The passphrase is right and the project cannot be made ----------------
 await openFromProject();
 await dialog.locator('[data-action="import-as-project"]').click();
-await page.waitForTimeout(900);
+await settle(page);
 await answerWorkspace();
 await st(() => { window.__failSave = true; });
 await box.locator('input[type="password"]').fill("exporting-vault-passphrase");
 await box.locator("button", { hasText: "Import credentials" }).click();
-await page.waitForTimeout(900);
+await settle(page);
 check("a project that cannot be made is said, not left to silence",
   /The disk is full/.test(await page.locator(".cv-welcome").innerText()) && (await st(() => window.__cvStore.getState().meta)) === null,
   (await page.locator(".cv-welcome [role=alert]").allInnerTexts()).join(" | "));
@@ -278,8 +279,9 @@ await st(() => { window.__failSave = false; });
 // date; adding its pages to this one refused it, "This file holds no pages".
 {
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(800);
+  await settle(page);
   await st(() => {
     window.__file = {
       meta: { id: "old", name: "Old site", customer: "", site: "", createdAt: 1, updatedAt: 1 },
@@ -297,7 +299,7 @@ await st(() => { window.__failSave = false; });
   check("and that page is ticked", (await dialog.locator(".cv-project-import-pages input:checked").count()) === 1);
   const before = (await doc()).pages.length;
   if (await dialog.locator('[data-action="import-as-pages"]').count()) await dialog.locator('[data-action="import-as-pages"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const after = await doc();
   check("and is added to this project with its device", after.pages.length === before + 1 && after.pages.at(-1).nodes.some((n) => n.data?.label === "OLD-SW1"),
     JSON.stringify(after.pages.map((pg) => [pg.name, pg.nodes.length])));

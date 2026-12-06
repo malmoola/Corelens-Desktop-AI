@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/bundles.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -52,9 +52,10 @@ await tab.addInitScript(({ p }) => {
 }, { p: project });
 tab.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await tab.goto(URL, { waitUntil: "networkidle" });
+await settle(tab);
 await tab.locator(".cv-project-open").first().click();
-await tab.waitForSelector(".react-flow__node", { timeout: 15000 });
-await tab.waitForTimeout(900);
+await tab.waitForSelector(".react-flow__node");
+await settle(tab);
 
 const st = (fn, arg) => tab.evaluate(fn, arg);
 const drawn = () => st(() => [...document.querySelectorAll(".react-flow__edge")].map((e) => e.getAttribute("data-id")).sort());
@@ -85,25 +86,25 @@ const chip = () => tab.locator(".cv-link-fold");
   await tab.mouse.down();
   await tab.mouse.move(midX - 20, lineY + 30, { steps: 12 });
   await tab.mouse.up();
-  await tab.waitForTimeout(400);
+  await settle(tab);
   const sel = await st(() => window.__cvStore.getState().doc.pages[0].edges.filter((e) => e.selected).map((e) => e.id).sort());
   check("a box across the folded line catches every link it holds", ["p1-e1", "p1-e2", "p1-e3"].every((id) => sel.includes(id)), JSON.stringify(sel));
   check("…and, selected, they are drawn each on its own", (await drawn()).includes("p1-e2") && !(await drawn()).includes("fold:p1a|p1b"), JSON.stringify(await drawn()));
   await st(() => window.__cvStore.getState().selectNone());
-  await tab.waitForTimeout(300);
+  await settle(tab);
   check("let go of, they fold again", (await drawn()).includes("fold:p1a|p1b"), JSON.stringify(await drawn()));
 }
 
 // ------------------------------------------------------------- a click opens them
 {
   await chip().click();
-  await tab.waitForTimeout(300);
+  await settle(tab);
   const ids = await drawn();
   check("a click on the count opens them, each drawn", ["p1-e1", "p1-e2", "p1-e3"].every((id) => ids.includes(id)) && !ids.includes("fold:p1a|p1b"), JSON.stringify(ids));
   const back = tab.locator(".cv-link-unfold");
   check("…with a way to fold them again", (await back.count()) === 1);
   await back.click();
-  await tab.waitForTimeout(300);
+  await settle(tab);
   check("…which folds them", (await drawn()).includes("fold:p1a|p1b"), JSON.stringify(await drawn()));
 }
 
@@ -117,28 +118,28 @@ const chip = () => tab.locator(".cv-link-fold");
       path: { src: "EDGE-p1", dst: "CORE-p1", hops: [hop("EDGE-p1", "", "Gi0/2"), hop("CORE-p1", "Gi0/2", "")], firstBreak: null, probe: [], note: "" },
     });
   });
-  await tab.waitForTimeout(700);
+  await settle(tab);
   const ids = await drawn();
   check("a diagnosis through one of the links opens the fold", ids.includes("p1-e2") && !ids.includes("fold:p1a|p1b"), JSON.stringify(ids));
   await st(() => window.__cvStore.getState().clearDiagnosis());
-  await tab.waitForTimeout(400);
+  await settle(tab);
   check("…and cleared, they fold again", (await drawn()).includes("fold:p1a|p1b"), JSON.stringify(await drawn()));
 }
 
 // ------------------------------------------------------------- the switch off
 {
   await st(() => window.__cvStore.getState().setCanvas({ foldParallel: false }));
-  await tab.waitForTimeout(400);
+  await settle(tab);
   const ids = await drawn();
   check("with the page's switch off, all three are drawn", ids.length === 4 && (await chip().count()) === 0, JSON.stringify(ids));
   await st(() => window.__cvStore.getState().setCanvas({ foldParallel: true }));
-  await tab.waitForTimeout(300);
+  await settle(tab);
 }
 
 // ------------------------------------------------------------- a page saved before
 {
   await st(() => window.__cvStore.getState().setActivePage("p2"));
-  await tab.waitForTimeout(700);
+  await settle(tab);
   const ids = await drawn();
   check("a page saved without the switch draws every link, as it did", ids.length === 4 && (await chip().count()) === 0, JSON.stringify(ids));
   const flag = await st(() => window.__cvStore.getState().doc.pages[1].canvas.foldParallel);

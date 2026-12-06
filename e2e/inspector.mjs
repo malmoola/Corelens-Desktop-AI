@@ -2,7 +2,7 @@
 // edited; Identity, the form as it was; Ports; Checks; Notes — and the action
 // row above them: SSH, Backup, Where is, Ask AI, Diagnose, Open as drawer. Stubbed backend; the
 // tabs are window state, the actions hand over to the dock.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -56,8 +56,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const insp = page.locator(".cv-inspector");
@@ -70,7 +71,7 @@ const kv = async () => {
 };
 
 await st(() => window.__cvStore.getState().select("n1", null));
-await page.waitForTimeout(300);
+await settle(page);
 
 // ------------------------------------------------------------- the tabs
 
@@ -94,46 +95,46 @@ check("and the form is not", (await insp.locator(".cv-field", { hasText: /^Displ
 
 // Values on Status come from the form, so a change there shows here.
 await tabNamed("Identity").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("Identity holds the form", (await insp.locator(".cv-field", { hasText: /^Display name/ }).locator("input").inputValue()) === "CORE-SW1");
 await insp.locator(".cv-field", { hasText: /^Vendor/ }).locator("input").fill("Fabrikam");
-await page.waitForTimeout(150);
+await settle(page);
 await tabNamed("Status").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("and Status follows an edit made there", (await kv()).Platform === "Fabrikam · CS-9000 · 4.1", (await kv()).Platform);
 
 // Arrows walk the tabs, and the one chosen is kept across a selection.
 await tabNamed("Status").focus();
 await page.keyboard.press("ArrowRight");
-await page.waitForTimeout(150);
+await settle(page);
 check("the right arrow moves to Identity", (await st(() => window.__cvStore.getState().inspectorTab)) === "identity");
 await page.keyboard.press("End");
-await page.waitForTimeout(150);
+await settle(page);
 check("End reaches Notes", (await st(() => window.__cvStore.getState().inspectorTab)) === "notes");
 check("Notes holds the notes", (await insp.locator(".cv-field", { hasText: /^Notes/ }).locator("textarea").inputValue()) === "spare PSU in the cupboard");
 check("the comments", (await insp.locator("section[aria-label=Comments]").count()) === 1);
 check("and the attachments", (await insp.locator("section[aria-label=Attachments]").count()) === 1);
 await st(() => window.__cvStore.getState().select("n2", null));
-await page.waitForTimeout(300);
+await settle(page);
 check("selecting another device keeps the tab", (await st(() => window.__cvStore.getState().inspectorTab)) === "notes" && (await tabNamed("Notes").getAttribute("aria-selected")) === "true");
 
 // ------------------------------------------------------------- Ports and Checks
 
 await tabNamed("Ports").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("Ports holds the count, the naming and what it connects to",
   (await insp.locator(".cv-field", { hasText: /^Ports/ }).count()) === 1 && (await insp.locator(".cv-field", { hasText: /^Port naming/ }).count()) === 1 && (await insp.locator(".cv-field", { hasText: /^Connects to/ }).count()) === 1);
 const neighbours = insp.locator("section[aria-label=Neighbours] tbody tr");
 check("and the neighbours, with the port at each end", (await neighbours.count()) === 1 && /Gi1\/0\/1.*CORE-SW1.*Gi1\/0\/48/s.test(await neighbours.first().innerText()), await neighbours.first().innerText());
 
 await tabNamed("Checks").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("Checks holds the addresses and the probes", (await insp.locator("button", { hasText: /^Add address$/ }).count()) === 1 && (await insp.locator("button", { hasText: /^Add probe$/ }).count()) === 1);
 await insp.locator("button", { hasText: /^Add probe$/ }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("and a probe added there is on the device", (await st(() => window.__cvStore.getState().doc.probes.filter((p) => p.objectId === "n2").length)) === 1);
 await tabNamed("Status").click();
-await page.waitForTimeout(150);
+await settle(page);
 check("after which Status says it has not been checked yet", (await kv())["Last check"] === "Not checked yet", (await kv())["Last check"]);
 
 // ------------------------------------------------------------- the action row
@@ -144,30 +145,30 @@ check("the action row is SSH, Backup, Where is, Ask AI, Diagnose, Open as drawer
 check("above the tabs", (await actions.first().boundingBox()).y < (await tabNamed("Status").boundingBox()).y);
 
 await actions.filter({ hasText: /^Backup$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("Backup opens the Backups tab", (await st(() => window.__cvStore.getState().dockTab)) === "backup");
 const ticked = page.locator('.cv-panel-body input[type=checkbox][aria-label^="Back up "]:checked');
 check("with this device ticked and no other", (await ticked.count()) === 1 && (await ticked.first().getAttribute("aria-label")) === "Back up ACCESS-SW7",
   `${await ticked.count()} ${await ticked.first().getAttribute("aria-label").catch(() => "")}`);
 
 await actions.filter({ hasText: /^Where is$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("Where is opens that tab", (await st(() => window.__cvStore.getState().dockTab)) === "whereis");
 check("with the device's address as the question", (await page.locator(".cv-whereis input.cv-mono").inputValue()) === "192.0.2.11");
 
 await actions.filter({ hasText: /^Open as drawer$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Open as drawer still opens the drawer", (await page.locator(".cv-drawer").count()) === 1);
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 // Escape closes the drawer and, on the canvas, the selection with it.
 await st(() => window.__cvStore.getState().select("n2", null));
-await page.waitForTimeout(300);
+await settle(page);
 
 // SSH without a credential of its own and without the project's: refused with a
 // reason, before anything is sent.
 await actions.filter({ hasText: /^SSH$/ }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const message = await page.locator(".cv-panel-message").innerText().catch(() => "");
 check("SSH with no login says why it did not open", /credential|log ?in|password/i.test(message), message);
 
@@ -176,28 +177,28 @@ check("SSH with no login says why it did not open", /credential|log ?in|password
 // enabled and did nothing, and so did everything else that reports there.
 {
   await st(() => { const s = window.__cvStore.getState(); s.setStatusMessage(null); s.setPanelOpen(false); });
-  await page.waitForTimeout(300);
+  await settle(page);
   await actions.filter({ hasText: /^SSH$/ }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const said = page.locator(".cv-panel-message");
   check("with the dock folded the reason is still on screen", (await said.count()) === 1 && /credential|log ?in|password/i.test(await said.innerText().catch(() => "")),
     `${await said.count()} line(s)`);
   // And with a full screen in front, where the dock is not drawn at all.
   await st(() => { const s = window.__cvStore.getState(); s.setRegisterOpen(true); s.setStatusMessage("The export could not be written."); });
-  await page.waitForTimeout(400);
+  await settle(page);
   check("with the register in front what is reported is still on screen", (await said.count()) === 1 && /could not be written/.test(await said.innerText().catch(() => "")),
     `${await said.count()} line(s)`);
   await said.getByRole("button").click().catch(() => undefined);
-  await page.waitForTimeout(200);
+  await settle(page);
   check("and it can be put away", (await said.count()) === 0);
   await st(() => { const s = window.__cvStore.getState(); s.setRegisterOpen(false); s.setPanelOpen(true); });
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // ------------------------------------------------------------- notes and links are untouched
 
 await st(() => window.__cvStore.getState().select(null, "e1"));
-await page.waitForTimeout(300);
+await settle(page);
 check("a link's inspector has no tabs", (await tabs.count()) === 0);
 check("and still takes a cable length", (await insp.locator(".cv-field", { hasText: "Cable length" }).locator("input").count()) === 1);
 {

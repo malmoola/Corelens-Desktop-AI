@@ -167,11 +167,14 @@ mod tests {
         assert_eq!(d.attached[3].hostname, None, "no PTR record, no name");
     }
 
-    #[tokio::test]
+    /// On the runtime's own clock, held still and moved on only when every
+    /// lookup is waiting: ten at once take one lookup's time, one after
+    /// another ten times that, whatever else the machine is doing.
+    #[tokio::test(start_paused = true)]
     async fn looks_up_a_chunk_at_the_same_time() {
         let devices: Vec<CrawledDevice> = (1..=10).map(|i| device(&format!("192.0.2.{i}"), vec![])).collect();
         let mut result = CrawlResult { devices, ..Default::default() };
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         enrich_names(&mut result, |_| async {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             None

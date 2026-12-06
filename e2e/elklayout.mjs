@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/elklayout.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -73,8 +73,9 @@ async function open({ hangWorker = false } = {}) {
   // is left alone.
   if (hangWorker) await page.route((u) => /elk-worker[^/]*\.js$/.test(u.pathname) && u.search === "", (route) => route.fulfill({ contentType: "text/javascript", body: "self.onmessage = function () {};" }));
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(1000);
+  await settle(page);
   return page;
 }
 
@@ -84,7 +85,7 @@ const status = (page) => page.evaluate(() => window.__cvStore.getState().statusM
 const busy = (page) => page.evaluate(() => window.__cvStore.getState().elkBusy);
 const chooseElk = async (page) => {
   await page.locator('[data-region="arrange-menu"]').click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const item = page.locator('[data-region="layout-elk"]');
   check("the Arrange menu offers Layered (ELK)", (await item.count()) === 1 && /Layered \(ELK\)/.test(await item.innerText()));
   check("with a hint saying what it does", /crossing links/.test((await item.getAttribute("title")) ?? ""));
@@ -98,7 +99,7 @@ const chooseElk = async (page) => {
   await chooseElk(page);
   let done = false;
   for (let i = 0; i < 100 && !done; i += 1) {
-    await page.waitForTimeout(100);
+    await settle(page);
     done = !(await busy(page)) && /^Laid out .* with ELK\./.test(await status(page));
   }
   check("the layout finishes and says so", done, await status(page));
@@ -115,7 +116,7 @@ const chooseElk = async (page) => {
   await page.evaluate(() => document.activeElement?.blur());
   await page.mouse.click(1300, 800);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(400);
+  await settle(page);
   const undone = await where(page);
   check("one Undo puts every device back", JSON.stringify(undone) === JSON.stringify(before), JSON.stringify(undone));
   await page.close();
@@ -126,16 +127,19 @@ const chooseElk = async (page) => {
   const page = await open({ hangWorker: true });
   const before = await where(page);
   await chooseElk(page);
-  await page.waitForTimeout(400);
+  // The worker never answers, so the page does not come to rest: wait for
+  // the run to have started (the Stop button appears with elkBusy, after
+  // the status line is set) instead.
+  await page.locator('[data-region="elk-stop"]').waitFor();
   check("while it runs, the status line says so", /Laying out with ELK/.test(await status(page)), await status(page));
   const stop = page.locator('[data-region="elk-stop"]');
   check("and a Stop button is shown", (await stop.count()) === 1);
   await page.locator('[data-region="arrange-menu"]').click();
-  await page.waitForTimeout(150);
+  await page.locator('[data-region="layout-elk"]').waitFor();
   check("Layered (ELK) cannot be started twice", await page.locator('[data-region="layout-elk"]').isDisabled());
   await page.keyboard.press("Escape");
   if (await stop.count()) await stop.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Stop ends the run", !(await busy(page)) && (await stop.count()) === 0);
   check("and says nothing was moved", /stopped\. Nothing was moved/.test(await status(page)), await status(page));
   check("nothing moved", JSON.stringify(await where(page)) === JSON.stringify(before));

@@ -2,6 +2,42 @@
 
 Newest first.
 
+## 2.24.4 — 2026-12-06
+
+Drawing a link between two devices shows the line again while you drag it.
+
+**Fixed**
+- **The link being drawn is visible.** In 2.24.0 to 2.24.3 the line that follows
+  the pointer from one device to another was not painted until the link was
+  made, so it looked as if nothing was happening. It shows again from the
+  moment the drag starts.
+
+## 2.24.3 — 2026-12-05
+
+The same as 2.24.1 and 2.24.2 for anyone using Corelens: one more release
+check now tests what is promised rather than a timing, so the installers
+could be built. The Windows fix of 2.24.1 is included.
+
+## 2.24.2 — 2026-12-05
+
+The same as 2.24.1 for anyone using Corelens: two of the release's own
+checks were made to wait for what they test instead of a fixed time, so
+the installers could be built. The Windows fix of 2.24.1 is included.
+
+## 2.24.1 — 2026-12-05
+
+A fix for Windows. When an assistant asked the Corelens bridge for something
+while the app's window was closed, and the request was refused because local
+only was on or the workspace keeps assistants out, Windows lost the record of
+that refusal, so it never reached the audit ledger. Every such refusal is now
+kept and written to the ledger at the next start, as on macOS and Linux.
+
+**Fixed**
+- **Refusals given while the window was closed reach the ledger on Windows.**
+- **An Ollama address of 0.0.0.0 is explained.** When 0.0.0.0 or [::] is set
+  as the Ollama address and nothing answers, the message says that is the
+  address Ollama listens on and suggests http://127.0.0.1 with the same port.
+
 ## 2.24.0 — 2026-12-05
 
 Changes to Arista EOS, Cisco IOS XR, Cisco ASA, FortiOS and PAN-OS devices are

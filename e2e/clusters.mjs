@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/clusters.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -68,8 +68,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const chips = () => page.locator('[data-region="cluster-chip"]');
@@ -78,9 +79,9 @@ const crumbs = () => page.locator('[data-region="canvas-crumbs"]');
 const message = () => page.locator(".cv-panel-message").innerText().catch(() => "");
 const zoomTo = async (pc) => {
   await page.locator('[data-region="zoom-level"]').click();
-  await page.waitForTimeout(150);
+  await settle(page);
   await page.locator(".cv-zoom-menu .cv-dropdown-menu button", { hasText: new RegExp(`^${pc} %`) }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
 };
 /** Brings a set of devices into view: selected, Shift+F, deselected. */
 const bring = async (ids) => {
@@ -89,19 +90,19 @@ const bring = async (ids) => {
     s.onNodesChange(s.doc.pages[0].nodes.map((n) => ({ type: "select", id: n.id, selected: ids.includes(n.id) })));
   }, ids);
   await page.keyboard.press("Shift+F");
-  await page.waitForTimeout(500);
+  await settle(page);
   await st(() => window.__cvStore.getState().select(null, null));
-  await page.waitForTimeout(200);
+  await settle(page);
 };
 const zoomNow = () => page.locator('[data-region="zoom-level"]').innerText();
 const arrangeItem = async (region) => {
   await page.locator('[data-region="arrange-menu"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const item = page.locator(`.cv-arrange-menu [data-region="${region}"]`);
   const text = (await item.count()) ? (await item.innerText()).trim() : "";
   if (await item.count()) await item.click();
   else await page.keyboard.press("Escape");
-  await page.waitForTimeout(500);
+  await settle(page);
   return text;
 };
 
@@ -126,11 +127,11 @@ await zoomTo(100);
   await bring(["dist1", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"]);
   const dist1 = page.locator('.react-flow__node[data-id="dist1"]');
   await dist1.click({ button: "right" });
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-menu button", { hasText: "Collapse — 8 devices" });
   check("the menu offers to collapse the switch's eight", (await item.count()) === 1);
   await item.click();
-  await page.waitForTimeout(500);
+  await settle(page);
   check("a chip under it says what it holds and the worst of it", (await chipTexts()).join("|") === "8 access · 2 down", (await chipTexts()).join("|"));
   check("the chip carries the worst status for the eye", (await chips().first().getAttribute("data-worst")) === "down");
   check("the eight are off the page", (await page.locator('.react-flow__node[data-id^="a"]').count()) === 0);
@@ -142,19 +143,19 @@ await zoomTo(100);
   await bring(["dist1"]);
   const zoomBefore = await zoomNow();
   await chips().first().click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("no crumb is an id", (await crumbs().count()) === 0 || !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/.test(await crumbs().innerText()), await crumbs().innerText().catch(() => ""));
-  await page.waitForTimeout(600);
+  await settle(page);
   check("opening the chip brings the fan back", (await page.locator('.react-flow__node[data-id^="a"]').count()) === 8 && (await chips().count()) === 0);
   check("and the breadcrumb names the way in", /Diagram\s*›\s*DIST-1/.test(await crumbs().innerText()), await crumbs().innerText());
   check("and brought the view to the fan", (await zoomNow()) !== zoomBefore, `${zoomBefore} -> ${await zoomNow()}`);
 
   await crumbs().locator("button", { hasText: /^Diagram$/ }).click();
-  await page.waitForTimeout(600);
+  await settle(page);
   check("the root crumb folds it again", (await page.locator('[data-region="cluster-chip"][data-id="dist1"]').count()) === 1 && (await page.locator('.react-flow__node[data-id^="a"]').count()) === 0,
     `${await chipTexts()} / ${await page.locator('.react-flow__node[data-id^="a"]').count()} access drawn`);
   await crumbs().locator('[data-region="expand-all"]').click();
-  await page.waitForTimeout(600);
+  await settle(page);
   await zoomTo(100);
   check("Expand all opens everything and the breadcrumb goes", (await chips().count()) === 0 && (await crumbs().count()) === 0);
 }
@@ -173,16 +174,16 @@ await zoomTo(100);
   const toggleFoldFans = async () => {
     await page.locator('[data-region="arrange-menu"]').click();
     await page.locator(".cv-arrange-menu[open]").waitFor();
-    await page.waitForTimeout(250);
+    await settle(page);
     await page.locator('.cv-arrange-menu[open] [data-region="fold-fans"]').click();
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await settle(page);
   };
   await toggleFoldFans();
   await zoomTo(25);
   check("with the setting off, zooming out folds nothing", (await chips().count()) === 0);
   await toggleFoldFans();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and on again, the fans fold", (await chips().count()) === 2);
   check("the setting is remembered for this machine", (await st(() => localStorage.getItem("corelens.view.foldFans"))) === "1");
   await zoomTo(100);
@@ -193,7 +194,7 @@ await zoomTo(100);
   const below = await arrangeItem("collapse-below-distribution");
   check("the menu offers to fold below the distribution layer, counting the fans", below === "Collapse below Distribution (2 fans, 15 devices)", below);
   check("and does: two chips at 100 %", (await chips().count()) === 2, (await chipTexts()).join("|"));
-  if (process.env.CV_SHOT) { await page.keyboard.press("f"); await page.waitForTimeout(500); await page.screenshot({ path: `${process.env.CV_SHOT}-chips.png` }); }
+  if (process.env.CV_SHOT) { await page.keyboard.press("f"); await settle(page); await page.screenshot({ path: `${process.env.CV_SHOT}-chips.png` }); }
   check("saying what it did", /^Folded 2 fans under Distribution: 15 devices behind chips/.test(await message()), await message());
   const all = await arrangeItem("expand-everything");
   check("Expand everything opens them", all === "Expand everything" && (await chips().count()) === 0);
@@ -207,9 +208,9 @@ await zoomTo(100);
   check("the devices with no site stay as they were", (await page.locator('.react-flow__node[data-id="srv1"]').count()) === 1);
   // The whole page in view, so the site's chip is on screen to click.
   await page.keyboard.press("f");
-  await page.waitForTimeout(600);
+  await settle(page);
   await chips().filter({ hasText: /^HQ/ }).click();
-  await page.waitForTimeout(600);
+  await settle(page);
   check("opening a site's chip brings the site back and names it on the breadcrumb",
     (await boxes.count()) === 1 && /Diagram\s*›\s*HQ/.test(await crumbs().innerText()), await crumbs().innerText());
   await arrangeItem("expand-everything");
@@ -227,10 +228,10 @@ await zoomTo(100);
     window.__cvStore.setState({ doc: { ...s.doc, pages: [{ ...pg, nodes: on ? [zone, ...rest] : rest }, ...s.doc.pages.slice(1)] } });
   }, on);
   await withSection(true);
-  await page.waitForTimeout(300);
+  await settle(page);
   await arrangeItem("collapse-by-site");
   await page.keyboard.press("f");
-  await page.waitForTimeout(600);
+  await settle(page);
   const branchChip = chips().filter({ hasText: /^Branch/ });
   const boxId = await branchChip.getAttribute("data-id");
   const branchBox = page.locator(`.react-flow__node[data-id="${boxId}"]`);
@@ -243,16 +244,19 @@ await zoomTo(100);
   };
   // A folded box is drawn, not kept: measuring it writes nothing into the
   // project, so a page with a folded site is not rewritten (and marked
-  // unsaved) on every frame while nobody touches it.
-  const docWrites = () => page.evaluate(async () => {
+  // unsaved) on every frame while nobody touches it. Counted over drawn
+  // frames rather than a stretch of time, which a loaded machine fills with
+  // fewer of them.
+  const FRAMES = 60;
+  const docWrites = () => page.evaluate(async (frames) => {
     let n = 0;
     const stop = window.__cvStore.subscribe((a, b) => { if (a.doc !== b.doc) n += 1; });
-    await new Promise((r) => setTimeout(r, 800));
+    for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(() => r()));
     stop();
     return n;
-  });
+  }, FRAMES);
   const idleWrites = await docWrites();
-  check("with a site folded, nothing writes the project while nothing happens", idleWrites === 0, `${idleWrites} writes in 0.8 s`);
+  check("with a site folded, nothing writes the project while nothing happens", idleWrites === 0, `${idleWrites} writes in ${FRAMES} frames`);
   const before = await chipAgainstBox();
   const stepsBefore = await st(() => window.__cvStore.getState().past.length);
   const zoneRect = await page.locator('.react-flow__node[data-id="zbr"]').boundingBox();
@@ -263,7 +267,7 @@ await zoomTo(100);
   await page.mouse.move(grip.x, grip.y);
   await page.mouse.down();
   await page.mouse.move(grip.x - 140, grip.y + 70, { steps: 12 });
-  await page.waitForTimeout(250);
+  await settle(page);
   const held = await chipAgainstBox();
   const boxMoved = Math.abs(held.box.x - before.box.x) > 40 && Math.abs(held.box.y - before.box.y) > 20;
   check("a section dragged with a folded site in it carries the site's box", boxMoved, `${JSON.stringify(before.box)} -> ${JSON.stringify(held.box)}`);
@@ -271,7 +275,7 @@ await zoomTo(100);
     Math.abs(held.dx - before.dx) <= 2 && Math.abs(held.dy - before.dy) <= 2,
     `before ${before.dx.toFixed(1)},${before.dy.toFixed(1)}; held ${held.dx.toFixed(1)},${held.dy.toFixed(1)}`);
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const steps = (await st(() => window.__cvStore.getState().past.length)) - stepsBefore;
   check("the drag is one step to undo", steps === 1, `${steps} steps`);
   const after = await chipAgainstBox();
@@ -289,7 +293,7 @@ await zoomTo(100);
 // ------------------------------------------------------------- the dock tree
 {
   await page.locator('.cv-panel button[role="tab"]', { hasText: "Monitored objects" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const branches = page.locator(".cv-panel table tr.cv-tree-branch");
   const labels = async () => branches.locator(".cv-tree-label").allInnerTexts();
   const rowText = async (row) => (await row.innerText()).replace(/\s+/g, " ").trim();
@@ -300,13 +304,13 @@ await zoomTo(100);
 
   // Tall — six tenths of the window — the roles show under the sites.
   await page.locator(".cv-dock-grip").dblclick();
-  await page.waitForTimeout(500);
-  if ((await hq().getAttribute("aria-expanded")) !== "true") { await hq().click(); await page.waitForTimeout(300); }
+  await settle(page);
+  if ((await hq().getAttribute("aria-expanded")) !== "true") { await hq().click(); await settle(page); }
   check("roles sit under a site in tier order, links last", /Core.*Distribution.*Access.*Links/s.test((await labels()).join(" ")), (await labels()).join("|"));
 
   // Selecting on the canvas opens the branch and marks the row.
   await st(() => window.__cvStore.getState().select("b4", null));
-  await page.waitForTimeout(400);
+  await settle(page);
   const selectedRow = page.locator('.cv-panel table tr[data-id="b4"]');
   check("selecting a device on the canvas opens its branch and marks its row", (await selectedRow.count()) === 1 && /is-selected/.test(await selectedRow.getAttribute("class")));
   check("and the row is in view", await selectedRow.isVisible());
@@ -314,7 +318,7 @@ await zoomTo(100);
   // Short — a third — the rows that will not fit fold: all but the branch
   // holding the selection.
   await page.locator(".cv-dock-grip").dblclick();
-  await page.waitForTimeout(500);
+  await settle(page);
   const closed = page.locator('.cv-panel table tr.cv-tree-branch[aria-expanded="false"]');
   check("in a short panel the branches that will not fit are folded", (await closed.count()) >= 3, String(await closed.count()));
   check("but the selected device's branch stays open", (await selectedRow.count()) === 1, String(await selectedRow.count()));
@@ -325,13 +329,13 @@ await zoomTo(100);
   const noSite = () => branches.filter({ hasText: /^No site/ }).first();
   const compute = () => branches.filter({ hasText: /^Compute/ }).first();
   await noSite().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a click opens a site: its roles appear", (await noSite().getAttribute("aria-expanded")) === "true" && (await compute().count()) === 1, (await labels()).join("|"));
   await compute().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("and a click on a role shows its devices", (await page.locator('.cv-panel table tr[data-id="srv2"]').count()) === 1);
   await page.locator(".cv-dock-grip").dblclick();
-  await page.waitForTimeout(500);
+  await settle(page);
   check("taller again, the hand-opened branches are still open", (await noSite().getAttribute("aria-expanded")) === "true" && (await page.locator('.cv-panel table tr[data-id="srv2"]').count()) === 1);
 }
 

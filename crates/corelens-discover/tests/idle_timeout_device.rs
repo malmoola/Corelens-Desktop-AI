@@ -24,7 +24,12 @@ use corelens_discover::ssh::{Credentials, Secret, Shell, SshOptions};
 
 const IDLE: Duration = Duration::from_millis(1200);
 const TICK: Duration = Duration::from_millis(300);
+/// How long a session must stay up to have outlived the device's timeout
+/// more than twice over.
 const RUN: Duration = Duration::from_millis(3500);
+/// For a session the device is to log out: only so that one it never logs
+/// out fails rather than hangs. It ends when the device logs it out.
+const UNTIL_LOGGED_OUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 struct IdleDevice {
@@ -141,10 +146,10 @@ async fn open(port: u16) -> Shell {
     Shell::open("127.0.0.1", &credentials, options, store, 80, 24, None).await.expect("open a shell")
 }
 
-/// Runs the session the way the terminal does for `RUN`: output fed to the
-/// watcher, a tick every `TICK`. Returns whether the device logged it out,
-/// and everything it printed.
-async fn run(mut shell: Shell, mut awake: KeepAwake, typed_first: Option<&[u8]>) -> (bool, String) {
+/// Runs the session the way the terminal does for `window`, or until the
+/// device logs it out: output fed to the watcher, a tick every `TICK`.
+/// Returns whether the device logged it out, and everything it printed.
+async fn run(mut shell: Shell, mut awake: KeepAwake, typed_first: Option<&[u8]>, window: Duration) -> (bool, String) {
     let mut seen = Vec::new();
     if let Some(bytes) = typed_first {
         shell.send(bytes).await.unwrap();
@@ -152,7 +157,7 @@ async fn run(mut shell: Shell, mut awake: KeepAwake, typed_first: Option<&[u8]>)
     }
     let mut ticker = tokio::time::interval(TICK);
     ticker.tick().await;
-    let deadline = tokio::time::sleep(RUN);
+    let deadline = tokio::time::sleep(window);
     tokio::pin!(deadline);
     let closed = loop {
         tokio::select! {
@@ -173,7 +178,7 @@ async fn run(mut shell: Shell, mut awake: KeepAwake, typed_first: Option<&[u8]>)
 async fn the_keepalive_alone_is_logged_out_by_the_device() {
     let (port, received) = start().await;
     let shell = open(port).await;
-    let (closed, seen) = run(shell, KeepAwake::new(false), None).await;
+    let (closed, seen) = run(shell, KeepAwake::new(false), None, UNTIL_LOGGED_OUT).await;
     assert!(closed && seen.contains("Inactive timeout"), "the device should log out an idle session: {seen:?}");
     assert!(received.lock().unwrap().is_empty(), "nothing was typed");
 }
@@ -182,7 +187,7 @@ async fn the_keepalive_alone_is_logged_out_by_the_device() {
 async fn the_command_line_kept_awake_stays_up() {
     let (port, received) = start().await;
     let shell = open(port).await;
-    let (closed, seen) = run(shell, KeepAwake::new(true), None).await;
+    let (closed, seen) = run(shell, KeepAwake::new(true), None, RUN).await;
     assert!(!closed, "the session was logged out: {seen:?}");
     let got = received.lock().unwrap().clone();
     assert!(!got.is_empty() && got.chunks(2).all(|c| c == b" \x08"), "only a space and a backspace, never a newline: {got:?}");
@@ -192,7 +197,7 @@ async fn the_command_line_kept_awake_stays_up() {
 async fn nothing_is_sent_into_a_half_typed_command() {
     let (port, received) = start().await;
     let shell = open(port).await;
-    let (closed, seen) = run(shell, KeepAwake::new(true), Some(b"show run")).await;
+    let (closed, seen) = run(shell, KeepAwake::new(true), Some(b"show run"), UNTIL_LOGGED_OUT).await;
     assert!(closed, "a half-typed line was nudged: {seen:?}");
     assert_eq!(received.lock().unwrap().as_slice(), b"show run", "the line was touched");
 }

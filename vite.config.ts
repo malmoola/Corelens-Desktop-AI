@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -26,5 +27,16 @@ export default defineConfig({
     // None, ever: a map beside the page is the source back again.
     // scripts/check-release-bundle.mjs refuses a build that has one.
     sourcemap: false,
+  },
+  test: {
+    // The time one test or hook may take before it is failed as hung: a guard
+    // against a hang only, never a measure of speed. The default of five
+    // seconds for a test is one a starved machine reaches with ordinary work
+    // (reading the source tree, rendering every icon, loading a large
+    // library), as when CI runners share a machine with each other and with
+    // a build. A test that holds code to a speed says so in an assertion of
+    // its own, measured in processor time or by a count of the work done.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 });

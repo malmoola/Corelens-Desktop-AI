@@ -7,7 +7,7 @@
 //
 //     npm run dev
 //     node e2e/linkshots.mjs outdir
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { mkdirSync } from "node:fs";
 
 const out = process.argv[2] ?? "linkshots";
@@ -60,12 +60,14 @@ export async function open(browser, project, viewport = { width: 1400, height: 9
   }, project);
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForSelector(".react-flow__node", { timeout: 15000 });
+  await page.waitForSelector(".react-flow__node");
   if (await page.locator(".cv-recovery").count()) {
     await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
+    await settle(page);
   }
-  await page.waitForTimeout(700);
+  await settle(page);
   return page;
 }
 
@@ -79,7 +81,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await pane.screenshot({ path: `${out}/${type ?? "default"}.png` });
     // And with FI2 selected, where the ring and the ends are both in view.
     await page.locator('.react-flow__node[data-id="fi2"] .cv-glyph-hit').click();
-    await page.waitForTimeout(300);
+    await settle(page);
     await pane.screenshot({ path: `${out}/${type ?? "default"}-selected.png` });
     await page.close();
   }

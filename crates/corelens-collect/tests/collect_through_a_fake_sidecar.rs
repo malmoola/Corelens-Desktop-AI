@@ -31,6 +31,7 @@ struct Executables {
     /// Runs the fake sidecar with the script and contexts in its working folder.
     wrapper: PathBuf,
     /// An interpreter that cannot load its shared library and exits at once.
+    #[cfg_attr(windows, allow(dead_code))]
     dies_at_start: PathBuf,
 }
 
@@ -62,11 +63,19 @@ fn executables() -> &'static Executables {
 }
 
 /// Cargo's own folder for an integration test's files, inside target/:
-/// nothing is left behind in the system's temporary folder.
+/// nothing is left behind in the system's temporary folder. A new folder
+/// for each test process, so markers an earlier run left (one whose process
+/// had the same id, on a machine that keeps its target/) are never read.
 fn process_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("corelens-fake-sidecar-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("corelens-fake-sidecar-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap()
+            .keep()
+    })
+    .clone()
 }
 
 /// A folder of its own for one fake sidecar's script, contexts and markers.
@@ -76,6 +85,13 @@ fn call_dir() -> PathBuf {
     let dir = process_dir().join(format!("call-{n}"));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// What the fake sidecar started at `location` has been asked so far, in
+/// order: `hello`, `open`, `run <cmd>`, `close` and so on. Noted by the fake
+/// as each request arrives, even while it is stuck on a command.
+fn requests(location: &SidecarLocation) -> Vec<String> {
+    std::fs::read_to_string(location.cwd.join("script.requests")).unwrap_or_default().lines().map(str::to_string).collect()
 }
 
 /// A `python`-shaped location that runs the fake with this script.
@@ -382,10 +398,13 @@ async fn a_sidecar_that_dies_on_one_device_is_replaced_and_the_next_device_is_st
     let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
     let never = tokio_util::sync::CancellationToken::new();
     let target = |h: &str| Target { host: h.into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let started = std::time::Instant::now();
     let first = slot.collect(&catalogs, &target("192.0.2.10"), &auth(), &RunOptions::default(), &Quiet, &never).await.expect("not cancelled");
     assert_eq!(first.failure.as_deref(), Some("sidecar"), "{:?}", first.log);
-    assert!(started.elapsed() < std::time::Duration::from_secs(20), "a dead sidecar is not waited on: {:?}", started.elapsed());
+    // Not waited on: the device ended because the sidecar was seen to go,
+    // not because a wait on it ran out.
+    let gone = corelens_collect::SidecarError::Closed.to_string();
+    assert!(first.log.contains(&gone), "the device ends on the sidecar going: {:?}", first.log);
+    assert!(!first.log.iter().any(|l| l.starts_with("the sidecar did not answer within")), "a dead sidecar is not waited on: {:?}", first.log);
     let second = slot.collect(&catalogs, &target("192.0.2.11"), &auth(), &RunOptions::default(), &Quiet, &never).await.expect("not cancelled");
     assert_eq!(second.failure, None, "the next device gets a fresh sidecar: {:?}", second.log);
     assert!(second.results.iter().any(|r| r.step.cmd == "show cdp neighbors detail" && r.outcome.status == "ok"));
@@ -399,18 +418,35 @@ async fn stop_ends_a_device_stuck_on_a_command_at_once() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let mut script = catalyst_script();
     script["show cdp neighbors detail"]["stall"] = json!(true);
-    let mut slot = SidecarSlot::new(fake_location(&script, "[]"));
+    let location = fake_location(&script, "[]");
+    let stalled = location.cwd.join("script.stalled");
+    let asked = location.cwd.join("script.requests");
+    let mut slot = SidecarSlot::new(location);
     let stop = tokio_util::sync::CancellationToken::new();
     let stopper = stop.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    // Stop is pressed once the device is stuck on the command, which the
+    // fake says in a file. The limit is only so a command never reached
+    // fails.
+    let pressed = tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !stalled.exists() {
+            assert!(std::time::Instant::now() < deadline, "the device never reached the stuck command");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         stopper.cancel();
     });
-    let started = std::time::Instant::now();
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
     let out = slot.collect(&catalogs, &target, &auth(), &RunOptions::default(), &Quiet, &stop).await;
+    pressed.await.unwrap();
+    // Ended by Stop, not by the stuck command's own wait running out: that
+    // would have ended the device with a report, failed `sidecar`. A command
+    // with the catalog's timeout and the shipped slack is not given up on
+    // for over a minute, so nothing but Stop can have ended it here.
     assert!(out.is_none(), "a cancelled device reports nothing");
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "Stop waited {:?}", started.elapsed());
+    // And nothing is waited on afterwards: the stuck sidecar is asked
+    // nothing more (no close, no quit), so there is no answer to wait for.
+    let asked = std::fs::read_to_string(&asked).unwrap_or_default();
+    assert_eq!(asked.lines().last(), Some("run show cdp neighbors detail"), "the stuck sidecar was asked something after Stop: {asked}");
     slot.quit().await;
 }
 
@@ -433,6 +469,10 @@ async fn the_shipped_waits_are_the_production_ones() {
 /// and the client's slack. Both are shortened here, a second each, so the
 /// stall is seen in seconds; with the shipped 20 s and 15 s the bound is the
 /// same sum.
+///
+/// Shown by what was waited on rather than by a clock: the wait that ran
+/// out is the probe's plus the slack, and the stuck sidecar was asked
+/// nothing after the probe, so there was nothing else to wait on.
 #[tokio::test]
 async fn a_stuck_fingerprint_probe_is_not_followed_by_a_close_wait() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
@@ -444,11 +484,12 @@ async fn a_stuck_fingerprint_probe_is_not_followed_by_a_close_wait() {
     sidecar.set_reply_slack(slack);
     let options = RunOptions { probe_ms: 1_000, ..RunOptions::default() };
     let target = Target { host: "192.0.2.10".into(), port: 22, os_hint: None, role_override: None, known_host_key: None, transport: Default::default(), via: Vec::new() };
-    let started = std::time::Instant::now();
     let run = collect_device(&mut sidecar, &catalogs, &target, &auth(), &options, &Quiet).await;
     assert_eq!(run.failure.as_deref(), Some("sidecar"));
-    let bound = std::time::Duration::from_millis(options.probe_ms) + slack + std::time::Duration::from_secs(3);
-    assert!(started.elapsed() < bound, "waited {:?}, more than the probe and the slack ({bound:?})", started.elapsed());
+    let waited = corelens_collect::sidecar::SidecarError::Timeout(std::time::Duration::from_millis(options.probe_ms) + slack).to_string();
+    assert_eq!(run.log.last(), Some(&waited), "the device ends on the probe's own wait and the slack: {:?}", run.log);
+    let asked = requests(&loc);
+    assert_eq!(asked.last().map(String::as_str), Some("run show version"), "nothing is asked of a sidecar stuck on the probe: {asked:?}");
 }
 
 /// A sidecar that cannot be started ends the run, rather than

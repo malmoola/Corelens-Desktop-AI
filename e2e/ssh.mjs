@@ -14,7 +14,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/ssh.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -176,14 +176,15 @@ await page.addInitScript(({ p }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const rightClick = async (label) => {
   const n = page.locator(".react-flow__node", { hasText: label }).first();
   await n.click({ button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 // An item, in a submenu where it is grouped: each group is opened (by the
 // pointer, as a person does) until the item shows.
@@ -192,7 +193,7 @@ async function menuItem(text) {
   if (await items.count()) return items.first();
   for (const group of await page.locator(".cv-menu > button.has-submenu").all()) {
     await group.hover();
-    await page.waitForTimeout(60);
+    await settle(page);
     if (await items.count()) return items.first();
   }
   return items.first();
@@ -204,14 +205,14 @@ const message = () => page.locator(".cv-panel-message").textContent().catch(() =
 await rightClick("NO-ADDRESS");
 check("a device offers SSH on the right-click menu", (await (await menuItem("SSH to this device")).count()) === 1);
 await (await menuItem("SSH to this device")).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a device with no address says so instead of timing out",
   /no address/i.test(await message()), await message());
 check("and nothing was sent", (await st(() => window.__opened)).length === 0);
 
 await rightClick("NO-LOGIN");
 await (await menuItem("SSH to this device")).click();
-await page.waitForTimeout(500);
+await settle(page);
 check("a device with no login of its own says which half is missing",
   /No login for this device, and none saved for the project/i.test(await message()), await message());
 check("and still nothing was sent", (await st(() => window.__opened)).length === 0);
@@ -222,16 +223,16 @@ check("and still nothing was sent", (await st(() => window.__opened)).length ===
 // falls back to: "by default all devices should inherit the global ssh and
 // snmp password, admin can override".
 await st(() => window.__cvStore.getState().rememberCredential("ssh", "cred-1"));
-await page.waitForTimeout(300);
+await settle(page);
 await rightClick("NO-LOGIN");
 await (await menuItem("SSH to this device")).click();
-await page.waitForTimeout(900);
+await settle(page);
 const inherited = await st(() => window.__opened);
 check("a device with no login of its own uses the project's", inherited.length === 1 &&
   inherited[0].address === "192.0.2.12" && inherited[0].credentialId === "cred-1", JSON.stringify(inherited[0]));
 // Back to a clean slate for the checks below, which count sessions.
 await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-close").click();
-await page.waitForTimeout(400);
+await settle(page);
 await st(() => window.__resetSessions());
 
 // ------------------------------------------ login stages are shown
@@ -240,17 +241,17 @@ await st(() => window.__resetSessions());
 // address; the panel turns it into the status line so the wait is legible
 // instead of a frozen "Connecting…".
 await st(() => window.__loginStage("192.0.2.10", "hostKey"));
-await page.waitForTimeout(150);
+await settle(page);
 check("a host-key stage names the device", /host key/i.test(await message()) && /CORE-SW1/.test(await message()), await message());
 await st(() => window.__loginStage("192.0.2.10", "secondFactor"));
-await page.waitForTimeout(150);
+await settle(page);
 check("waiting on a push is shown, not a frozen Connecting", /push/i.test(await message()), await message());
 
 // ------------------------------------------------------------ a session
 
 await rightClick("CORE-SW1");
 await (await menuItem("SSH to this device")).click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const opened = await st(() => window.__opened);
 check("SSH to a device asks the backend for a session", opened.length === 1, JSON.stringify(opened));
@@ -269,7 +270,7 @@ check("with a tab named after the device",
 // ------------------------------------------ what the device says is drawn
 
 await st(() => window.__fromDevice("ssh-1", "\r\nCORE-SW1#show version\r\nCisco IOS Software\r\n"));
-await page.waitForTimeout(600);
+await settle(page);
 const screen = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
 check("what the device sends is drawn in the terminal",
   /Cisco IOS Software/.test(screen ?? ""), (screen ?? "").slice(0, 120));
@@ -277,7 +278,7 @@ check("what the device sends is drawn in the terminal",
 // A character whose bytes arrive in two pieces is one character: each piece
 // was decoded by itself, and the screen showed two marks where it stood.
 await st(() => { window.__fromDevice("ssh-1", "\u00c3"); window.__fromDevice("ssh-1", "\u00a9 caf\r\n"); });
-await page.waitForTimeout(500);
+await settle(page);
 {
   const drawn = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
   check("a character split between two pieces of output is drawn whole",
@@ -289,15 +290,15 @@ await page.waitForTimeout(500);
 // Switch the dock to another panel — which unmounts the SSH panel — and back.
 // The session stays open and its screen comes back with its contents, not blank.
 await st(() => window.__cvStore.getState().setDockTab("objects"));
-await page.waitForTimeout(300);
+await settle(page);
 check("leaving the SSH screen unmounts it", (await page.locator(".cv-ssh-screen").count()) === 0);
 check("but the session is still open", (await st(() => window.__cvStore.getState().sshSessions.filter((t) => t.status === "open").length)) === 1);
 // What the device says meanwhile is on its screen afterwards: nothing was
 // listening once the panel had left, and the line was lost.
 await st(() => window.__fromDevice("ssh-1", "LATE-LINE\r\n"));
-await page.waitForTimeout(200);
+await settle(page);
 await st(() => window.__cvStore.getState().setDockTab("ssh"));
-await page.waitForTimeout(500);
+await settle(page);
 const backScreen = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
 check("coming back to the SSH screen shows the session, not a blank terminal",
   /Cisco IOS Software/.test(backScreen ?? ""), (backScreen ?? "").slice(0, 120));
@@ -309,7 +310,7 @@ check("with what the device said while another screen was shown",
 await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").first().focus();
 await page.keyboard.type("show ip int brief");
 await page.keyboard.press("Enter");
-await page.waitForTimeout(500);
+await settle(page);
 const sent = await st(() => window.__sent);
 check("keystrokes go back to the session they were typed in",
   sent.length > 0 && sent.every((s) => s.id === "ssh-1"), JSON.stringify(sent.slice(0, 3)));
@@ -321,7 +322,7 @@ check("as typed, with the Enter as a carriage return and nothing added",
 
 await rightClick("ACCESS-SW7");
 await (await menuItem("SSH to this device")).click();
-await page.waitForTimeout(900);
+await settle(page);
 check("a second device opens a second session, not a second window",
   (await st(() => window.__opened)).length === 2 &&
   (await page.locator(".cv-ssh-tab").count()) === 2);
@@ -329,7 +330,7 @@ check("and it is the one in front", (await page.locator(".cv-ssh-tab.is-active")
 
 await st(() => window.__fromDevice("ssh-2", "ACCESS-SW7>"));
 await st(() => window.__fromDevice("ssh-1", "CORE-SW1#"));
-await page.waitForTimeout(500);
+await settle(page);
 const front = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
 check("each session's output lands on its own screen",
   /ACCESS-SW7>/.test(front ?? "") && !/show version/.test(front ?? ""), (front ?? "").slice(0, 120));
@@ -340,7 +341,7 @@ check("each session's output lands on its own screen",
   const closedBefore = (await st(() => window.__calls?.filter?.((c) => c === "ssh_close").length ?? 0));
   check("the tabs stand in the order they were opened", (await names()) === "CORE-SW1,ACCESS-SW7", await names());
   await page.locator(".cv-ssh-tab", { hasText: "ACCESS-SW7" }).dragTo(page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }));
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a tab dragged onto another takes its place", (await names()) === "ACCESS-SW7,CORE-SW1", await names());
   check("the session in front is still in front", (await page.locator(".cv-ssh-tab.is-active").first().textContent())?.includes("ACCESS-SW7"));
   check("and its screen still shows what it said", /ACCESS-SW7>/.test((await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent()) ?? ""));
@@ -350,15 +351,15 @@ check("each session's output lands on its own screen",
   // The keyboard: one place at a time, from the tab itself.
   await page.locator(".cv-ssh-tab.is-active [role=tab]").focus();
   await page.keyboard.press("Control+Shift+ArrowRight");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Ctrl+Shift+Right moves the tab a place right", (await names()) === "CORE-SW1,ACCESS-SW7", await names());
   await page.keyboard.press("Control+Shift+ArrowRight");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("and at the end it stays", (await names()) === "CORE-SW1,ACCESS-SW7", await names());
 }
 
 await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
-await page.waitForTimeout(500);
+await settle(page);
 const returnedScreen = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
 // The scrollback survived being hidden, which is the point: a terminal that
 // is unmounted to switch tabs loses everything the device said.
@@ -386,7 +387,7 @@ const fontsNow = () => st(() => [...document.querySelectorAll(".cv-ssh-screen .x
 const sizeBefore = await fontsNow();
 const toldBefore = await st(() => window.__resized.slice());
 await control("Size").fill("18");
-await page.waitForTimeout(600);
+await settle(page);
 const sizeAfter = await fontsNow();
 {
   // Bigger letters are fewer columns, and the device wraps and pages for
@@ -406,7 +407,7 @@ check("and it is remembered on this machine, not in the project",
   JSON.stringify(await st(() => window.__settings)));
 
 await control("Font").selectOption({ label: "Courier New" });
-await page.waitForTimeout(500);
+await settle(page);
 check("the font follows too",
   (await st(() => getComputedStyle(document.querySelector(".cv-ssh-screen:not([hidden]) .xterm-rows")).fontFamily)).includes("Courier New"));
 
@@ -415,7 +416,7 @@ check("the font follows too",
 const colour = controls.locator(".cv-check", { hasText: "Colour the output" }).locator("input");
 check("colouring is offered and is on to begin with", await colour.isChecked());
 await st(() => window.__fromDevice("ssh-1", "Gi1/0/1 is down, line protocol is down\r\n"));
-await page.waitForTimeout(500);
+await settle(page);
 // xterm draws each colour run in its own span, so a coloured line is several
 // spans and a plain one is not.
 const coloured = await st(() => {
@@ -427,9 +428,9 @@ check("a device that sends plain text gets its state words coloured",
   new Set(coloured).size > 1, JSON.stringify([...new Set(coloured)]));
 
 await colour.uncheck();
-await page.waitForTimeout(300);
+await settle(page);
 await st(() => window.__fromDevice("ssh-1", "Gi1/0/2 is down, line protocol is down\r\n"));
-await page.waitForTimeout(500);
+await settle(page);
 const plainRow = await st(() => {
   const rows = [...document.querySelectorAll(".cv-ssh-screen:not([hidden]) .xterm-rows > div")];
   const row = rows.find((r) => (r.textContent ?? "").includes("Gi1/0/2"));
@@ -438,7 +439,7 @@ const plainRow = await st(() => {
 check("and switching it off leaves the next line exactly as the device sent it",
   new Set(plainRow).size <= 1, JSON.stringify([...new Set(plainRow)]));
 await colour.check();
-await page.waitForTimeout(300);
+await settle(page);
 
 // --------------------------------------------------- the log
 
@@ -458,16 +459,16 @@ check("with a mark on the tab itself, so it is visible from any other one",
   (await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).textContent())?.includes("logging"));
 
 await logging.click();
-await page.waitForTimeout(600);
+await settle(page);
 check("and it can be stopped without ending the session",
   (await st(() => window.__logStops)).includes("ssh-1") && !(await logging.isChecked()) &&
   (await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).count()) === 1);
 await logging.click();
-await page.waitForTimeout(700);
+await settle(page);
 check("and started again, the box ticking once the log is actually open",
   (await logging.isChecked()) && (await startsFor("CORE-SW1")).length === 2, JSON.stringify(await st(() => window.__logStarts)));
 await logging.click();
-await page.waitForTimeout(600);
+await settle(page);
 
 // ------------------------------------------------ keepalive
 
@@ -475,7 +476,7 @@ check("the session was opened with a keepalive interval",
   (await st(() => window.__opened))[0]?.keepaliveSeconds === 30,
   JSON.stringify((await st(() => window.__opened))[0]));
 await control("Keepalive").fill("45");
-await page.waitForTimeout(600);
+await settle(page);
 const alives = await st(() => window.__keepalives);
 check("changing it reaches every open session, not just the next one opened",
   alives.length === 2 && alives.every((a) => a.seconds === 45) &&
@@ -487,15 +488,15 @@ const awake = page.locator('input[data-setting="keep-awake"]');
 check("Keep the command line awake sits beside the keepalive, ticked", (await awake.count()) === 1 && (await awake.isChecked()));
 await st(() => { window.__keepalives = []; });
 await awake.uncheck();
-await page.waitForTimeout(500);
+await settle(page);
 const off = await st(() => window.__keepalives);
 check("unticking it reaches every open session too, the interval unchanged",
   off.length === 2 && off.every((a) => a.keepAwake === false && a.seconds === 45) && (await st(() => window.__cvStore.getState().settings.terminal.keepAwake)) === false, JSON.stringify(off));
 await awake.check();
-await page.waitForTimeout(300);
+await settle(page);
 
 await st(() => window.__deviceIsAlive("ssh-1", 1758240000000));
-await page.waitForTimeout(400);
+await settle(page);
 check("and the footer says when the device last took one",
   /Last confirmed/.test(await foot.textContent()), (await foot.textContent()).slice(0, 200));
 
@@ -505,7 +506,7 @@ await rightClick("CORE-SW1");
 check("a device also offers the terminal the machine already has",
   (await (await menuItem("SSH in an external terminal")).count()) === 1);
 await (await menuItem("SSH in an external terminal")).click();
-await page.waitForTimeout(600);
+await settle(page);
 const external = await st(() => window.__external);
 check("which is handed the address and the username", external.length === 1 &&
   external[0].address === "192.0.2.10" && external[0].username === "ops", JSON.stringify(external[0]));
@@ -523,21 +524,21 @@ check("no session was opened here — it belongs to the other terminal now",
 // Both sessions are open again below; ssh-1 is CORE-SW1 and has the version
 // output in it from earlier.
 await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
-await page.waitForTimeout(400);
+await settle(page);
 
 // Find in the scrollback.
 await controls.locator("button", { hasText: /^Find$/ }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const findBox = page.locator(".cv-ssh-find input");
 check("the terminal offers a find box", (await findBox.count()) === 1);
 await findBox.fill("Cisco");
 await findBox.press("Enter");
-await page.waitForTimeout(400);
+await settle(page);
 check("and searching marks a match in the scrollback",
   (await page.locator(".cv-ssh-screen:not([hidden]) .xterm-decoration-overview-ruler, .cv-ssh-screen:not([hidden]) .xterm-selection div").count()) > 0 ||
   (await page.locator(".cv-ssh-find").count()) === 1);
 await page.locator(".cv-ssh-find button").last().click();
-await page.waitForTimeout(250);
+await settle(page);
 check("and closes again", (await page.locator(".cv-ssh-find").count()) === 0);
 
 // Clipboard manners: copying on select is on, pasting on a right-click —
@@ -547,7 +548,7 @@ const pasteBox = controls.locator(".cv-check", { hasText: "Right-click pastes" }
 check("copy on select is offered and is on to begin with", await copyBox.isChecked());
 check("right-click paste is offered and is off to begin with", !(await pasteBox.isChecked()));
 await copyBox.uncheck();
-await page.waitForTimeout(400);
+await settle(page);
 check("turning copy on select off is remembered on this machine",
   (await st(() => window.__settings)).sshCopyOnSelect === "false",
   JSON.stringify(await st(() => window.__settings)));
@@ -559,12 +560,12 @@ check("turning copy on select off is remembered on this machine",
 {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await pasteBox.check();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").first().focus();
   await st(() => navigator.clipboard.writeText("show clock\r\nshow version\r\n"));
   await st(() => { window.__sent.length = 0; });
   await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
-  await page.waitForTimeout(600);
+  await settle(page);
   const pasted = (await st(() => window.__sent)).map((x) => x.text).join("");
   check("a right-click paste sends each line's end as one Enter",
     pasted === "show clock\rshow version\r", JSON.stringify(pasted));
@@ -573,12 +574,12 @@ check("turning copy on select off is remembered on this machine",
   // nothing.
   await st(() => { navigator.clipboard.readText = () => Promise.reject(new DOMException("", "NotAllowedError")); window.__sent.length = 0; });
   await page.locator(".cv-ssh-screen:not([hidden])").click({ button: "right" });
-  await page.waitForTimeout(500);
+  await settle(page);
   check("a clipboard that cannot be read is said, not passed over",
     /clipboard could not be read/i.test((await st(() => window.__cvStore.getState().statusMessage)) ?? "") && (await st(() => window.__sent.length)) === 0,
     String(await st(() => window.__cvStore.getState().statusMessage)));
   await pasteBox.uncheck();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // --------------------------------------- the terminal in its own window
@@ -590,8 +591,8 @@ check("turning copy on select off is remembered on this machine",
     page.context().waitForEvent("page"),
     page.locator('[data-action="dock-window"]').click(),
   ]);
-  await dock.waitForSelector(".cv-panel.is-detached .cv-ssh-screen:not([hidden]) .xterm-rows", { timeout: 6000 });
-  await dock.waitForTimeout(500);
+  await dock.waitForSelector(".cv-panel.is-detached .cv-ssh-screen:not([hidden]) .xterm-rows");
+  await settle(dock);
   const there = await dock.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
   check("a session goes to the dock's own window with its screen as it was",
     there.replace(/\s+/g, "").includes(before.replace(/\s+/g, "").slice(0, 40)) && before.trim().length > 0, JSON.stringify({ before: before.slice(0, 80), there: there.slice(0, 80) }));
@@ -601,27 +602,27 @@ check("turning copy on select off is remembered on this machine",
   await st(() => { window.__sent.length = 0; });
   await dock.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").first().focus();
   await dock.keyboard.type("show clock");
-  await dock.waitForTimeout(400);
+  await settle(dock);
   check("typing in that window reaches the device", (await st(() => window.__sent.map((x) => x.text).join(""))) === "show clock",
     JSON.stringify(await st(() => window.__sent)));
   await dock.locator('[data-action="dock-window"]').click();
-  await page.waitForTimeout(700);
+  await settle(page);
   const back = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
   check("brought back, the session is in the main window again with its screen",
     back.replace(/\s+/g, "").includes(before.replace(/\s+/g, "").slice(0, 40)), back.slice(0, 80));
   await st(() => { window.__sent.length = 0; });
   await page.locator(".cv-ssh-screen:not([hidden]) .xterm-helper-textarea").first().focus();
   await page.keyboard.type("x");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and typing here reaches the device as before", (await st(() => window.__sent.map((x) => x.text).join(""))) === "x");
   await page.keyboard.press("Backspace");
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 // Sending one command to several sessions, and the guards on it.
 await st(() => { window.__sent.length = 0; });
 await controls.locator("button", { hasText: "Send to several" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 const send = page.locator('[data-region="send-to-many"]');
 check("sending to several opens a form rather than sending anything",
   (await send.count()) === 1 && (await st(() => window.__sent)).length === 0);
@@ -629,7 +630,7 @@ check("sending to several opens a form rather than sending anything",
 const go = send.locator("button", { hasText: "Send to several" });
 check("with nothing typed and nothing ticked, it cannot be sent", await go.isDisabled());
 await send.locator("input.cv-mono").fill("show clock");
-await page.waitForTimeout(250);
+await settle(page);
 check("a command alone is still not enough — nothing is ticked", await go.isDisabled());
 
 const targets = send.locator(".cv-ssh-targets input");
@@ -637,10 +638,10 @@ check("every open session is offered, one tick each, with no 'all'",
   (await targets.count()) === 2 &&
   (await send.locator("button", { hasText: /all/i }).count()) === 0);
 await targets.first().check();
-await page.waitForTimeout(250);
+await settle(page);
 check("with a command and a target it is offered", !(await go.isDisabled()));
 await go.click();
-await page.waitForTimeout(350);
+await settle(page);
 
 check("pressing it asks first, and still sends nothing",
   /Send .show clock./.test(await send.textContent()) && (await st(() => window.__sent)).length === 0,
@@ -649,7 +650,7 @@ check("and names every device it is about to go to",
   /It will go to: CORE-SW1/.test(await send.textContent()), (await send.textContent()).slice(0, 200));
 
 await send.locator("button", { hasText: "Send it" }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const many = await st(() => window.__sent);
 check("confirmed, it goes to the ticked session and nowhere else",
   many.length > 0 && many.every((m) => m.id === "ssh-1"), JSON.stringify(many));
@@ -662,19 +663,19 @@ check("and the form closes rather than staying armed", (await send.count()) === 
 // While another screen is shown: its tab went on saying it was open, and
 // what was typed into it went nowhere.
 await st(() => window.__cvStore.getState().setDockTab("objects"));
-await page.waitForTimeout(300);
+await settle(page);
 await st(() => window.__deviceHungUp("ssh-2", "The device closed the session."));
-await page.waitForTimeout(300);
+await settle(page);
 check("a session that ends while another screen is shown is known to have ended",
   (await st(() => window.__cvStore.getState().sshSessions.find((x) => x.id === "ssh-2")?.status)) === "closed",
   JSON.stringify(await st(() => window.__cvStore.getState().sshSessions.map((x) => [x.id, x.status]))));
 await st(() => window.__cvStore.getState().setDockTab("ssh"));
-await page.waitForTimeout(500);
+await settle(page);
 const closedTab = page.locator(".cv-ssh-tab", { hasText: "ACCESS-SW7" });
 check("a session that ends leaves its tab, so the reason can be read",
   (await closedTab.count()) === 1);
 await closedTab.locator("button").first().click();
-await page.waitForTimeout(400);
+await settle(page);
 const ended = await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
 check("and says so on the screen", /closed the session/.test(ended ?? ""), (ended ?? "").slice(-120));
 check("with how to get it back", /Press Enter to reconnect/.test(ended ?? ""), (ended ?? "").slice(-120));
@@ -685,7 +686,7 @@ const firstOpen = await st(() => window.__opened.find((o) => o.address === windo
 const sw7 = await st(() => window.__cvStore.getState().sshSessions.find((t) => t.label === "ACCESS-SW7"));
 await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
 await page.keyboard.press("Enter");
-await page.waitForTimeout(700);
+await settle(page);
 const again = await st(() => window.__opened.at(-1));
 check("Enter in an ended tab opens a new session to the same device with the same login",
   (await st(() => window.__opened.length)) === before + 1 && again?.address === sw7?.address && again?.credentialId === sw7?.credentialId,
@@ -707,7 +708,7 @@ const newId = reopened[0]?.id;
 // ------------------------------------------------------------ closing
 
 await closedTab.locator(".cv-ssh-close").click();
-await page.waitForTimeout(400);
+await settle(page);
 check("closing a tab takes it away", (await page.locator(".cv-ssh-tab").count()) === 1);
 check("and tells the backend to end it", (await st(() => window.__closed)).includes(newId), JSON.stringify(await st(() => window.__closed)));
 
@@ -718,21 +719,21 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
 {
   await st(() => window.__cvStore.getState().setTerminalSettings({ logByDefault: false }));
   await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
-  await page.waitForTimeout(300);
-  if (!(await logging.isChecked())) { await logging.click(); await page.waitForTimeout(700); }
+  await settle(page);
+  if (!(await logging.isChecked())) { await logging.click(); await settle(page); }
   const had = (await startsFor("CORE-SW1")).length;
   const was = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.label === "CORE-SW1").id);
   await st((id) => window.__deviceHungUp(id, "The device closed the session."), was);
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(800);
+  await settle(page);
   const tab = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.label === "CORE-SW1"));
   const now = await startsFor("CORE-SW1");
   check("a transcript started by hand goes on when its session is reopened",
     tab?.id !== was && now.length === had + 1 && now.at(-1).id === tab?.id && (await logging.isChecked()), JSON.stringify({ had, now: now.length, tab }));
   await st(() => window.__cvStore.getState().setTerminalSettings({ logByDefault: true }));
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 // ------------------------------- a tab closed while it is reconnecting
@@ -742,16 +743,16 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
 {
   const core = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.label === "CORE-SW1").id);
   await st((id) => window.__deviceHungUp(id, "The device closed the session."), core);
-  await page.waitForTimeout(400);
+  await settle(page);
   const logs = (await st(() => window.__logStarts)).length;
   await st(() => { window.__holdOpen = true; });
   await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator(".cv-ssh-close").click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const id = await st(() => window.__releaseOpen());
-  await page.waitForTimeout(500);
+  await settle(page);
   await st(() => { window.__holdOpen = false; });
   check("a login that lands after its tab was closed is ended, not left logged in",
     (await st(() => window.__closed)).includes(id), `${id} not in ${JSON.stringify(await st(() => window.__closed))}`);
@@ -769,7 +770,7 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
   check("a device linked to another offers SSH through it", (await through.count()) === 1);
   const before = (await st(() => window.__opened)).length;
   await through.click();
-  await page.waitForTimeout(700);
+  await settle(page);
   const opened = await st(() => window.__opened);
   const last = opened[opened.length - 1];
   check("the session is asked for to the device, through the neighbour's address",
@@ -783,11 +784,11 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
   await rightClick("NO-LOGIN");
   check("a device with no link to anything offers no way through", (await (await menuItem("SSH through")).count()) === 0);
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(200);
+  await settle(page);
 
   await rightClick("CORE-SW1");
   await (await menuItem("SSH to this device")).click();
-  await page.waitForTimeout(600);
+  await settle(page);
   const direct = (await st(() => window.__opened)).at(-1);
   check("a direct session sends no neighbour at all", direct.address === "192.0.2.10" && !("via" in direct), JSON.stringify(direct));
 }
@@ -799,7 +800,7 @@ check("and tells the backend to end it", (await st(() => window.__closed)).inclu
 const askedBefore = await st(() => window.__closedAll);
 await page.locator(".cv-more summary").click(); // under More
 await page.locator(".cv-more button", { hasText: "Close project" }).first().click();
-await page.waitForTimeout(900);
+await settle(page);
 check("closing the project closes every session", (await st(() => window.__closedAll)) === askedBefore + 1,
   `${askedBefore} -> ${await st(() => window.__closedAll)}`);
 
@@ -810,20 +811,20 @@ check("closing the project closes every session", (await st(() => window.__close
 // was drawn under whatever was open next, on the last project's device.
 {
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(900);
+  await settle(page);
   await st(() => { window.__holdOpen = true; });
   const before = await st(() => window.__opened.length);
   await rightClick("CORE-SW1");
   await (await menuItem("SSH to this device")).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const asked = (await st(() => window.__opened.length)) === before + 1;
   await page.locator(".cv-more summary").click();
   await page.locator(".cv-more button", { hasText: "Close project" }).first().click();
-  await page.waitForTimeout(900);
+  await settle(page);
   const closed = await st(() => window.__cvStore.getState().meta === null);
   // Now the device lets it in.
   const id = await st(() => window.__releaseOpen());
-  await page.waitForTimeout(500);
+  await settle(page);
   const tabs = await st(() => window.__cvStore.getState().sshSessions.length);
   check("a login that finishes after its project was closed opens no tab", asked && closed && tabs === 0, `asked=${asked} closed=${closed} tabs=${tabs}`);
   check("and its session is closed, not left logged in", (await st(() => window.__closed)).includes(id), `${id} not in ${JSON.stringify(await st(() => window.__closed))}`);
@@ -836,12 +837,12 @@ check("closing the project closes every session", (await st(() => window.__close
 // device's login or none, the clear text said plainly.
 {
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(900);
+  await settle(page);
   await rightClick("CORE-SW1");
   check("a device offers telnet on the right-click menu, beside SSH",
     (await (await menuItem("Telnet to this device")).count()) === 1 && (await (await menuItem("SSH to this device")).count()) === 1);
   await (await menuItem("Telnet to this device")).click();
-  await page.waitForTimeout(700);
+  await settle(page);
   const asked = await st(() => window.__telnet ?? []);
   check("it asks the backend for a telnet session, by address and the device's login id, never a password",
     asked.length === 1 && asked[0].address === "192.0.2.10" && asked[0].credentialId === "cred-1" &&
@@ -854,24 +855,24 @@ check("closing the project closes every session", (await st(() => window.__close
 
   // What the device says is drawn, and what is typed goes back to it.
   await st((id) => window.__fromDevice(id, "\r\nTEL-SW#"), tab.id);
-  await page.waitForTimeout(300);
+  await settle(page);
   check("what the device sends is drawn", /TEL-SW#/.test(await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent() ?? ""));
   await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
   await page.keyboard.type("show ver");
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(400);
+  await settle(page);
   const typed = (await st((id) => window.__sent.filter((x) => x.id === id), tab.id)).map((x) => x.text).join("");
   check("keystrokes go to the telnet session as typed", typed === "show ver\r", JSON.stringify(typed));
 
   // Ended, Enter opens it again over telnet with the same login.
   await st((id) => window.__deviceHungUp(id, "The device closed the session."), tab.id);
-  await page.waitForTimeout(400);
+  await settle(page);
   check("an ended telnet session says how to get it back",
     /Press Enter to reconnect/.test(await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent() ?? ""));
   const sshBefore = await st(() => window.__opened.length);
   await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(700);
+  await settle(page);
   const again = await st(() => window.__telnet);
   check("Enter reconnects over telnet, not SSH, with the same login",
     again.length === 2 && again[1].address === "192.0.2.10" && again[1].credentialId === "cred-1" && (await st(() => window.__opened.length)) === sshBefore,
@@ -880,7 +881,7 @@ check("closing the project closes every session", (await st(() => window.__close
   // A device with no login, and none for the project: the device asks.
   await rightClick("NO-LOGIN");
   await (await menuItem("Telnet to this device")).click();
-  await page.waitForTimeout(700);
+  await settle(page);
   const bare = (await st(() => window.__telnet)).at(-1);
   check("a device with no saved login is reached over telnet and asks on the screen",
     bare?.address === "192.0.2.12" && !("credentialId" in bare), JSON.stringify(bare));
@@ -890,7 +891,7 @@ check("closing the project closes every session", (await st(() => window.__close
   const count = (await st(() => window.__telnet)).length;
   await rightClick("NO-ADDRESS");
   await (await menuItem("Telnet to this device")).click();
-  await page.waitForTimeout(500);
+  await settle(page);
   check("a device with no address is not reached over telnet either",
     (await st(() => window.__telnet)).length === count && /no address/.test(await message()), await message());
 }

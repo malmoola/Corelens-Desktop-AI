@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/arrange.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -44,7 +44,7 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 await page.addInitScript(({ p }) => {
   let next = 1;
@@ -65,8 +65,9 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(1000);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const order = () => st(() => window.__cvStore.getState().doc.pages[0].nodes.map((n) => n.id).filter((id) => "abc".includes(id)).join(""));
@@ -82,44 +83,44 @@ check("the boxes start stacked a, b, c", (await order()) === "abc", await order(
 await selectOnly("a");
 await blur();
 await page.keyboard.press("Control+Shift+BracketRight");
-await page.waitForTimeout(300);
+await settle(page);
 check("Ctrl+Shift+] brings the selection to the front", (await order()) === "bca", await order());
 check("and it is drawn over the others", (await zOf("a")) > (await zOf("c")) && (await zOf("a")) > (await zOf("b")),
   `${await zOf("a")} vs ${await zOf("b")}, ${await zOf("c")}`);
 await page.keyboard.press("Control+z");
-await page.waitForTimeout(300);
+await settle(page);
 check("one undo puts it back", (await order()) === "abc", await order());
 
 await selectOnly("c");
 await page.keyboard.press("Control+Shift+BracketLeft");
-await page.waitForTimeout(300);
+await settle(page);
 check("Ctrl+Shift+[ sends it to the back", (await order()) === "cab", await order());
 // Still selected, as it is when the order is changed: the change has to be
 // seen without clicking away first.
 check("and it is drawn under the others while it is still selected", (await zOf("c")) < (await zOf("a")) && (await zOf("c")) < (await zOf("b")),
   `${await zOf("c")} vs ${await zOf("a")}, ${await zOf("b")}`);
 await page.keyboard.press("Control+BracketRight");
-await page.waitForTimeout(300);
+await settle(page);
 check("Ctrl+] brings it one step forward", (await order()) === "acb", await order());
 await page.keyboard.press("Control+BracketLeft");
-await page.waitForTimeout(300);
+await settle(page);
 check("Ctrl+[ sends it one step back", (await order()) === "cab", await order());
 
 await selectOnly("a", "b");
 await page.keyboard.press("Control+Shift+BracketLeft");
-await page.waitForTimeout(300);
+await settle(page);
 check("a selection moves as a block, in its own order", (await order()) === "abc", await order());
 
 // The menu, on one object that is not selected.
 await selectOnly();
 const at = await page.locator('.react-flow__node[data-id="a"]').boundingBox();
 await page.mouse.click(at.x + 10, at.y + 10, { button: "right" });
-await page.waitForTimeout(250);
+await settle(page);
 const front = page.locator(".cv-menu button", { hasText: "Bring to front" });
 check("the object menu offers Bring to front", (await front.count()) === 1);
 if (await front.count()) {
   await front.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("which brings just that object to the front", (await order()) === "bca", await order());
 }
 
@@ -128,7 +129,7 @@ if (await front.count()) {
   await page.keyboard.press("Escape");
   await selectOnly();
   await page.keyboard.press("f");
-  await page.waitForTimeout(500);
+  await settle(page);
   const centre = async (id) => {
     const r = await page.locator(`.react-flow__node[data-id="${id}"]`).boundingBox();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -149,7 +150,7 @@ if (await front.count()) {
     await page.mouse.up();
     if (shift) await page.keyboard.up("Shift");
     await page.keyboard.up("Alt");
-    await page.waitForTimeout(300);
+    await settle(page);
     return { sawBox, drawn };
   };
   const d = await centre("d");
@@ -177,14 +178,14 @@ if (await front.count()) {
   await page.keyboard.press("Escape");
   await selectOnly();
   await page.keyboard.press("f");
-  await page.waitForTimeout(500);
+  await settle(page);
   // The toggle moved from the top bar to the canvas's own toolbar.
   const toggle = page.locator('.cv-canvas-tools [data-region="snap-toggle"]');
   const snapOn = async () => (await toggle.getAttribute("aria-pressed")) === "true";
   check("the toolbar always shows whether grid snap is on", (await toggle.count()) === 1 && !(await snapOn()),
     (await toggle.count()) ? await toggle.innerText() : "missing");
   await page.keyboard.press("Control+Shift+G");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Ctrl+Shift+G turns it on for the project",
     (await snapOn()) && (await st(() => window.__cvStore.getState().doc.gridSnap)) === true,
     await toggle.innerText());
@@ -198,7 +199,7 @@ if (await front.count()) {
     await page.mouse.move(r.x + r.width / 2 + dx, r.y + r.height / 2 + dy, { steps: 12 });
     await page.mouse.up();
     if (alt) await page.keyboard.up("Alt");
-    await page.waitForTimeout(300);
+    await settle(page);
     return posOf(id);
   };
   const onGrid = (p) => Math.abs(p.x % 12) < 0.001 && Math.abs(p.y % 12) < 0.001;
@@ -209,7 +210,7 @@ if (await front.count()) {
   const altered = await dragBy("e", 29, 41, true);
   check("holding Alt drops it off the grid for that drag", !onGrid(altered), JSON.stringify(altered));
   await toggle.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the toolbar button turns it off", !(await snapOn()));
   const free = await dragBy("e", 31, 23);
   check("with grid snap off, a box lands where it is dropped", !onGrid(free), JSON.stringify(free));
@@ -220,14 +221,14 @@ if (await front.count()) {
   await page.keyboard.press("Escape");
   await selectOnly();
   await page.keyboard.press("f");
-  await page.waitForTimeout(500);
+  await settle(page);
   const edgeData = () => st(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "df"));
   const boxOf = (id) => page.locator(`.react-flow__node[data-id="${id}"]`).boundingBox();
   /** Drags the link's target end to a screen point, reporting whether a snap
    *  ring showed on the way. */
   const dragTargetEnd = async (to) => {
     await st(() => window.__cvStore.getState().onEdgesChange([{ type: "select", id: "df", selected: true }]));
-    await page.waitForTimeout(300);
+    await settle(page);
     const handle = page.locator(".cv-edge-endpoint").nth(1);
     const h = await handle.boundingBox();
     await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
@@ -235,7 +236,7 @@ if (await front.count()) {
     await page.mouse.move(to.x, to.y, { steps: 14 });
     const ring = await page.locator(".cv-connection-snap").count();
     await page.mouse.up();
-    await page.waitForTimeout(400);
+    await settle(page);
     return ring;
   };
   const f = await boxOf("f");
@@ -258,7 +259,7 @@ if (await front.count()) {
   await selectOnly("e");
   await page.mouse.move(5, 5);
   await page.keyboard.press("Shift+F");
-  await page.waitForTimeout(500);
+  await settle(page);
   await selectOnly();
   const e2 = await boxOf("e");
   const ring2 = await dragTargetEnd({ x: e2.x + e2.width * 0.62, y: e2.y + 1 });
@@ -273,7 +274,7 @@ if (await front.count()) {
   await page.keyboard.press("Escape");
   await selectOnly();
   await page.keyboard.press("f");
-  await page.waitForTimeout(400);
+  await settle(page);
   const positions = () => st(() => Object.fromEntries(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, n.position])));
   const menu = async (label) => {
     const bare = await page.evaluate(() => {
@@ -284,12 +285,12 @@ if (await front.count()) {
       return null;
     });
     await page.mouse.click(bare.x, bare.y, { button: "right" });
-    await page.waitForTimeout(250);
+    await settle(page);
     const item = page.locator(".cv-menu button", { hasText: label });
     const found = (await item.count()) > 0;
     if (found) await item.first().click();
     else await page.keyboard.press("Escape");
-    await page.waitForTimeout(400);
+    await settle(page);
     return found;
   };
   // Lock one box, which every layout must leave where it is.
@@ -303,7 +304,7 @@ if (await front.count()) {
     check(`the ${name} layout moves the page's devices`, movedIds.length >= 3, movedIds.join(","));
     check(`and leaves the locked one where it is`, !movedIds.includes("c"), movedIds.join(","));
     await page.keyboard.press("Control+z");
-    await page.waitForTimeout(300);
+    await settle(page);
     check(`one undo puts every device back`, JSON.stringify(await positions()) === JSON.stringify(before));
   }
   // On a selection, only the selection moves.
@@ -336,7 +337,7 @@ if (await front.count()) {
     });
   });
   await page.keyboard.press("f");
-  await page.waitForTimeout(800);
+  await settle(page);
   const drawn = await page.locator('.react-flow__edge[data-id="df"] .react-flow__edge-path').first().getAttribute("d");
   const pts = [];
   for (const m of (drawn ?? "").matchAll(/([ML])\s*(-?[\d.]+)[ ,](-?[\d.]+)/g)) pts.push({ x: +m[2], y: +m[3] });
@@ -350,7 +351,7 @@ if (await front.count()) {
   check("and goes round the box standing between its ends", !cutsThrough, drawn ?? "");
   const option = page.locator(".cv-inspector select option", { hasText: "Around devices" });
   await st(() => window.__cvStore.getState().select(null, "df"));
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the link inspector offers Around devices as a path", (await option.count()) === 1);
 }
 
@@ -359,7 +360,7 @@ if (await front.count()) {
   await page.keyboard.press("Escape");
   await selectOnly();
   await st(() => window.__cvStore.getState().select("f", null));
-  await page.waitForTimeout(300);
+  await settle(page);
   await inspectorTab("Identity");
   const nameSummary = page.locator(".cv-inspector details.cv-text-style summary", { hasText: "Name text" });
   check("the device inspector offers name text styling", (await nameSummary.count()) === 1);
@@ -368,7 +369,7 @@ if (await front.count()) {
   const label = page.locator('.react-flow__node[data-id="f"] .cv-node-label');
   await nameGroup.locator('button[title="Bold"]').click();
   await nameGroup.locator('input[type="number"]').fill("20");
-  await page.waitForTimeout(300);
+  await settle(page);
   const css = await label.evaluate((el) => ({ weight: getComputedStyle(el).fontWeight, size: getComputedStyle(el).fontSize }));
   check("bold and a size show on the device's name on the canvas", css.weight === "700" && css.size === "20px", JSON.stringify(css));
   const stored = await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "f").data.labelStyle);
@@ -379,16 +380,16 @@ if (await front.count()) {
     s.updateEdgeData("df", { label: "LINK-LABEL" });
     s.select(null, "df");
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-inspector details.cv-text-style summary", { hasText: /^Label text/ }).click();
   const labelGroup = page.locator('.cv-inspector [role="group"][aria-label="Label text"]');
   await labelGroup.locator('button[title="Italic"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const centre = page.locator(".cv-edge-center", { hasText: "LINK-LABEL" });
   const style = (await centre.count()) ? await centre.evaluate((el) => getComputedStyle(el).fontStyle) : "missing";
   check("italic shows on the link's label", style === "italic", style);
   await labelGroup.locator('button[title="Italic"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const cleared = await st(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "df").data.labelStyle);
   check("turning the last choice off clears the style entirely", cleared === undefined, JSON.stringify(cleared));
 }
@@ -398,7 +399,7 @@ if (await front.count()) {
   await page.keyboard.press("Escape");
   await st(() => window.__cvStore.getState().select(null, null));
   await selectOnly();
-  await page.waitForTimeout(200);
+  await settle(page);
   const before = await st(() => window.__cvStore.getState().doc.pages[0].nodes.map((n) => n.id));
   const bare = await page.evaluate(() => {
     const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
@@ -408,7 +409,7 @@ if (await front.count()) {
     return null;
   });
   await page.mouse.dblclick(bare.x, bare.y);
-  await page.waitForTimeout(400);
+  await settle(page);
   const editor = page.locator("textarea.cv-inline-edit");
   check("double-clicking empty canvas opens a text box to type in", (await editor.count()) === 1);
   if (await editor.count()) {
@@ -417,7 +418,7 @@ if (await front.count()) {
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type("LINE TWO");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(300);
+    await settle(page);
     const made = await st((was) => window.__cvStore.getState().doc.pages[0].nodes.find((n) => !was.includes(n.id)), before);
     check("Shift+Enter starts a new line and Enter finishes", made?.data?.label === "LINE ONE\nLINE TWO", JSON.stringify(made?.data?.label));
     const rendered = page.locator(`.react-flow__node[data-id="${made?.id}"] .cv-node-label`);
@@ -446,7 +447,7 @@ if (await front.count()) {
   const placedBy = (id) => st((i) => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === i).data.placedBy, id);
   const before = await positions();
   await page.locator('[data-region="arrange-layers"]').click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const arranged = await positions();
   check("it arranges the page: the linked pair in two tiers, d above f", arranged.d.y < arranged.f.y, JSON.stringify(arranged));
   const movedIds = Object.keys(arranged).filter((id) => arranged[id].x !== before[id].x || arranged[id].y !== before[id].y);
@@ -456,41 +457,41 @@ if (await front.count()) {
 
   // Move one by hand, well clear of the rest.
   await page.keyboard.press("f");
-  await page.waitForTimeout(400);
+  await settle(page);
   const r = await page.locator('.react-flow__node[data-id="f"]').boundingBox();
   await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
   await page.mouse.down();
   await page.mouse.move(r.x + r.width / 2 + 140, r.y + r.height / 2 + 90, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const dropped = (await positions()).f;
   check("a box moved by hand after the arrangement is pinned", (await placedBy("f")) === "hand", String(await placedBy("f")));
   check("and the others are not", (await placedBy("a")) === "layout");
 
   await page.locator('[data-region="arrange-layers"]').click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const second = await positions();
   check("the next arrangement leaves it where it was put", second.f.x === dropped.x && second.f.y === dropped.y, JSON.stringify([dropped, second.f]));
   check("and says so", /1 device you moved by hand stayed put/.test(await message()), await message());
 
   // The Arrange menu names radial, and releases the pin.
   await page.locator('[data-region="arrange-menu"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const menu = page.locator(".cv-arrange-menu .cv-dropdown-menu");
   check("the Arrange menu offers the radial layout by name", (await menu.locator("button", { hasText: "Lay out radially" }).count()) === 1);
   const unpin = menu.locator('[data-region="unpin-moved"]');
   check("and Unpin moved devices, counting the one", /^Unpin moved devices \(1\)$/.test((await unpin.innerText()).trim()), await unpin.innerText());
   await unpin.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("unpinning says what it released", /^1 device unpinned/.test(await message()), await message());
   check("and the box is free again", (await placedBy("f")) === undefined);
   await page.locator('[data-region="arrange-layers"]').click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const third = await positions();
   check("so the next arrangement moves it", third.f.x !== dropped.x || third.f.y !== dropped.y, JSON.stringify([dropped, third.f]));
   check("back under its tier", third.d.y < third.f.y && Math.abs(third.f.y - arranged.f.y) < 1, JSON.stringify([arranged.f, third.f]));
   await page.locator('[data-region="arrange-menu"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("with nothing pinned, Unpin moved devices is greyed", await menu.locator('[data-region="unpin-moved"]').isDisabled());
   await page.keyboard.press("Escape");
 }
@@ -511,7 +512,7 @@ if (await front.count()) {
       data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType: "straight", direction: "none", width: 2,
         color: "#2fbf6b", enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" } } });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const edgeZ = () => page.locator('.react-flow__edge[data-id="zlink"]').evaluate((el) => Number(getComputedStyle(el.closest("svg")).zIndex) || 0);
   const zs = async () => ({ box: await zOf("zbox"), link: await edgeZ(), router: await zOf("zr"), sw: await zOf("zs") });
   let z = await zs();
@@ -519,7 +520,7 @@ if (await front.count()) {
   await selectOnly("zbox");
   await blur();
   await page.keyboard.press("Control+Shift+BracketLeft");
-  await page.waitForTimeout(400);
+  await settle(page);
   z = await zs();
   check("sent to the back, it is under the link as well as the devices", z.box < z.link && z.link < z.router && z.link < z.sw, JSON.stringify(z));
   // On the light box the label is dark, with a halo of the box's colour — not the dark ground's light ink.
@@ -533,7 +534,7 @@ if (await front.count()) {
   const offBox = await page.locator('.cv-glyph-label').evaluateAll((els) => els.length);
   check("and there is a label to read", offBox >= 2, String(offBox));
   await page.keyboard.press("Control+Shift+BracketRight");
-  await page.waitForTimeout(400);
+  await settle(page);
   const covered = await labelOf("zr");
   check("under the box again, the label goes back to the ground's ink", covered.light && !covered.halo, JSON.stringify(covered));
   // A device stands on the page, so the halo behind its name is the page's
@@ -549,7 +550,7 @@ if (await front.count()) {
   z = await zs();
   check("and brought to the front it covers them again", z.box > z.link && z.box > z.router && z.box > z.sw, JSON.stringify(z));
   await page.keyboard.press("Control+Shift+BracketLeft");
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // ------------------------------------------- a box round the selection
@@ -568,20 +569,20 @@ if (await front.count()) {
     window.__cvStore.setState((state) => ({ doc: { ...state.doc, pages: state.doc.pages.map((pg) => pg.id === state.doc.activePageId
       ? { ...pg, nodes: pg.nodes.map((n) => ({ ...n, selected: n.id === "gb1" || n.id === "gb2" })) } : pg) } }));
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".react-flow__pane").focus().catch(() => {});
   await page.keyboard.press("Shift+F");
-  await page.waitForTimeout(700);
+  await settle(page);
   const before = await st(() => { const s = window.__cvStore.getState(); return s.doc.pages.find((pg) => pg.id === s.doc.activePageId).nodes.map((n) => n.id); });
   const gb = await page.locator('.react-flow__node[data-id="gb1"]').boundingBox();
   let boxedByMenu = false;
   if (gb && gb.x > 0 && gb.y > 0 && gb.x < 1500 && gb.y < 850) {
     await page.mouse.click(gb.x + gb.width / 2, gb.y + gb.height / 2, { button: "right" });
-    await page.waitForTimeout(250);
+    await settle(page);
     const item = page.locator(".cv-menu button", { hasText: "Box around the selection" });
     boxedByMenu = (await item.count()) === 1;
     if (boxedByMenu) await item.click();
-    await page.waitForTimeout(350);
+    await settle(page);
   }
   check("the menu on a selection offers a box around it", boxedByMenu, JSON.stringify(gb));
   const after = await st(() => {
@@ -601,7 +602,7 @@ if (await front.count()) {
     after.box.x < after.a.x && after.box.y < after.a.y && after.box.x + after.box.w > after.b.x + 96 && after.box.y + after.box.h > after.b.y + 96 + 40, JSON.stringify(after.box));
   check("it is drawn under the devices and under the link", after.zBox < after.zLink && after.zLink < after.zDev, JSON.stringify({ box: after.zBox, link: after.zLink, dev: after.zDev }));
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(300);
+  await settle(page);
   const undone = await st(() => { const s = window.__cvStore.getState(); return s.doc.pages.find((pg) => pg.id === s.doc.activePageId).nodes.map((n) => n.id); });
   check("and one undo takes it away again", undone.length === before.length && undone.every((id, i) => id === before[i]), JSON.stringify(undone.slice(0, 3)));
 }

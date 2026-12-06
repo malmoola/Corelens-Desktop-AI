@@ -4,7 +4,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/reporting.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -95,14 +95,15 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 
 const menu = page.locator(".cv-dropdown").filter({ has: page.locator("summary", { hasText: "Export" }) });
 await menu.locator("summary").click();
 await menu.locator("button", { hasText: "Report as PDF…" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 const dialog = page.getByRole("dialog", { name: "PDF report" });
 check("the report dialog opens on its templates", (await dialog.count()) === 1 && (await dialog.getByRole("radio").count()) === 5);
 {
@@ -113,17 +114,17 @@ check("the report dialog opens on its templates", (await dialog.count()) === 1 &
 // button leaves the focus on nothing, and the key was heard on the dialog.
 await page.evaluate(() => document.activeElement?.blur());
 await page.keyboard.press("Escape");
-await page.waitForTimeout(300);
+await settle(page);
 check("Escape closes the report dialog wherever the focus is", (await dialog.count()) === 0);
 if (!(await menu.evaluate((d) => d.open))) await menu.locator("summary").click();
 await menu.locator("button", { hasText: "Report as PDF…" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a template chooses its sections", (await dialog.getByLabel("Device inventory").isChecked()) && !(await dialog.getByLabel("Changes").isChecked()));
 await dialog.getByLabel(/Post-change verification/).check();
 check("choosing another changes them", (await dialog.getByLabel("Changes").isChecked()) && !(await dialog.getByLabel("Device inventory").isChecked()));
 await dialog.getByLabel("Port inventory").check();
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
-await page.waitForTimeout(1200);
+await settle(page);
 const svgs = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? [];
 const all = svgs.join("\n");
 check("the report is made as pages of one PDF", svgs.length >= 5 && svgs.every((s) => s.includes('width="595" height="842"')), `${svgs.length} pages`);
