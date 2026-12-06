@@ -13,6 +13,11 @@
 //! command stuck on a device; `"crash_once": true` makes the process exit
 //! the first time it is asked (a marker file beside the script remembers),
 //! and answers it like any entry after that.
+//!
+//! Every request is noted, as it arrives, in a file beside the script
+//! (`.requests`, one `op` or `run <cmd>` a line), by a thread that reads
+//! them even while a stalled command holds the one that answers. A test can
+//! then tell what the client asked of a sidecar stuck on a command.
 
 use std::io::{BufRead, Write};
 
@@ -25,12 +30,30 @@ fn main() {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
     let contexts: Value = std::env::var("FAKE_SIDECAR_CONTEXTS").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!([]));
-    let stdin = std::io::stdin();
+    let requests = std::env::var("FAKE_SIDECAR_SCRIPT").ok().map(|p| std::path::PathBuf::from(p).with_extension("requests"));
+    let (arrived, asked) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(path) = &requests {
+                let op = req["op"].as_str().unwrap_or("");
+                let noted = match req["cmd"].as_str() {
+                    Some(cmd) if op == "run" => format!("run {cmd}\n"),
+                    _ => format!("{op}\n"),
+                };
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = file.write_all(noted.as_bytes());
+                }
+            }
+            if arrived.send(req).is_err() {
+                break;
+            }
+        }
+    });
     let mut out = std::io::stdout();
     let mut sent: Vec<String> = Vec::new();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+    for req in asked {
         let id = req["id"].clone();
         let op = req["op"].as_str().unwrap_or("");
         let session = req.get("session").cloned().unwrap_or(Value::Null);
