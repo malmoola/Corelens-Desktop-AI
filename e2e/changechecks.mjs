@@ -9,7 +9,7 @@
 // opening again only when something new is proposed; a device with no
 // timer offering the rollback alone; a clean change offering nothing.
 // Invented names and documentation-range addresses only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -174,8 +174,10 @@ check("a held change opens the dialog by itself, on the change rather than on it
   const timer = await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText();
   check("the device's own timer counts down, with when Keep is still possible", /by itself at \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[45]:\d{2} left/.test(timer) && /Keep is possible until \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[34]:\d{2} left/.test(await held.locator('[data-hint="held-keep-until"]').innerText()), timer);
   const before = timer.match(/(\d{2}):(\d{2}) left/);
-  await settle(page);
-  const after = (await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/);
+  // The countdown goes on the clock, once a second: wait for a later reading.
+  const secs = (m) => Number(m[1]) * 60 + Number(m[2]);
+  const after = await until(async () => (await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/),
+    (m) => !before || (m && secs(m) < secs(before)));
   check("and the countdown runs", before && after && Number(after[1]) * 60 + Number(after[2]) < Number(before[1]) * 60 + Number(before[2]), `${before?.[0]} → ${after?.[0]}`);
   check("Plan rollback on the device is not offered a second time beside the proposal", (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 0);
   const walked = await walkKeyboard(page, '[data-region="change-approval"]');
