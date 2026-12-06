@@ -11,7 +11,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/canvasfix.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, recordStore, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -580,19 +580,23 @@ await panBy(90, 60);
 await page.evaluate(() => window.__cvStore.setState({ dirty: false }));
 const settled = await viewTransform();
 
+// Whether the project was ever marked unsaved: an autosave would clear the
+// flag again before it could be read.
+let dirtied = await recordStore(page, (s) => s.dirty);
 await clickNode(1);
 check("after a fit has been requested, clicking a device still leaves it alone",
   (await viewTransform()) === settled, `was ${settled} now ${await viewTransform()}`);
-check("and selecting a device does not mark the project unsaved", !(await dirty()));
+check("and selecting a device does not mark the project unsaved", !(await dirty()) && !(await dirtied()).includes(true), JSON.stringify(await dirtied()));
 
 // Moving one still does, or the fix has gone too far.
 const nb = await page.locator(".react-flow__node").nth(1).boundingBox();
+dirtied = await recordStore(page, (s) => s.dirty);
 await page.mouse.move(nb.x + nb.width / 2, nb.y + nb.height / 2);
 await page.mouse.down();
 await page.mouse.move(nb.x + nb.width / 2 + 60, nb.y + nb.height / 2 + 40, { steps: 8 });
 await page.mouse.up();
 await settle(page);
-check("but moving a device still does", await dirty());
+check("but moving a device still does", (await dirtied()).includes(true), JSON.stringify(await dirtied()));
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
