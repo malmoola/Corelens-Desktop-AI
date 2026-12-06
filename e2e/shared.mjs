@@ -85,7 +85,9 @@ await page.addInitScript(({ local, shared, lock, ROOT }) => {
       if (cmd === "ai_settings") return Promise.resolve({ localOnlyApp: false });
       if (cmd === "kept_project_status") { const f = folderOf(args.projectId); if (!f) return Promise.resolve(null); const p = shared[f]; return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, lock: lockFor(f) }); }
       if (cmd === "read_kept_project") { const p = shared[folderOf(args.projectId)]; return p ? Promise.resolve({ text: JSON.stringify(p), placed: { workspaceId: "unassigned", made: false, madeLocalOnly: false, keptAssistantsOut: false } }) : Promise.reject("missing"); }
-      if (cmd === "keep_project") { const f = folderOf(args.projectId); if (!f) return Promise.reject("This project is not kept in a shared folder."); shared[f] = JSON.parse(args.json); return Promise.resolve({ folder: f, overwrote: null, lock: { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false } }); }
+      // A write answers with the folder's lock as it stands, as Rust does:
+      // the colleague's, where they hold it.
+      if (cmd === "keep_project") { const f = folderOf(args.projectId); if (!f) return Promise.reject("This project is not kept in a shared folder."); shared[f] = JSON.parse(args.json); return Promise.resolve({ folder: f, overwrote: null, lock: lockFor(f) ?? { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false } }); }
       if (cmd === "keep_project_lock") { const f = folderOf(args.projectId); return Promise.resolve(f ? (lockFor(f) ?? { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false }) : null); }
       if (cmd === "release_project_lock" || cmd === "unlink_project_folder") { if (cmd === "unlink_project_folder") delete perProject[args.projectId]?.projectFolder; return Promise.resolve(); }
       if (cmd === "link_project_folder") { const f = `${ROOT}/${args.name}`; perProject[args.projectId] = { ...(perProject[args.projectId] ?? {}), projectFolder: f }; return Promise.resolve(f); }
@@ -146,7 +148,15 @@ await settle(page);
 // The first write since the open; the autosave may have added another.
 const kept = (await calls("keep_project"))[keptBefore];
 check("a save writes the shared copy — the folder is Rust's to know, the page sends only the files", kept?.projectId === "p-shared" && typeof kept.json === "string" && kept.json.includes('"edited here"') && typeof kept.yaml === "string" && kept.yaml.includes("edited here") && !("folder" in kept), JSON.stringify(Object.keys(kept ?? {})));
-check("telling Rust which shared copy this machine last saw", typeof kept?.knownUpdatedAt === "number" && kept.knownUpdatedAt === NOW + 1000, String(kept?.knownUpdatedAt));
+// The first write since the open names the copy it opened; each later one,
+// an autosave included, the copy the one before it wrote.
+{
+  const writes = (await calls("keep_project")).filter((a) => a.projectId === "p-shared");
+  const named = writes.map((a) => a.knownUpdatedAt);
+  const expected = writes.map((a, i) => (i === 0 ? NOW + 1000 : ((m) => m.updatedAt ?? m.updated_at)(JSON.parse(writes[i - 1].json).meta)));
+  check("telling Rust which shared copy this machine last saw", typeof kept?.knownUpdatedAt === "number" && writes.length > 0 && JSON.stringify(named) === JSON.stringify(expected),
+    JSON.stringify({ named, expected }));
+}
 check("and never the vault", !kept.json.includes("vault"));
 
 // ------------------------------------------------------------ closing releases; opening reads the newer copy
