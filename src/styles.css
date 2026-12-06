@@ -3563,8 +3563,9 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-link-band.is-live:hover { stroke-opacity: 0.34; }
 .cv-link-band.is-selected { stroke-opacity: 0.12; }
 .cv-link-bands[data-yield] .cv-link-band { pointer-events: none; }
+/* As wide as a drawn link, in the selection colour of the ground it is on. */
 .cv-link-ghost {
-  stroke: var(--canvas-accent); stroke-width: 1.5px; stroke-dasharray: 5 4;
+  stroke: var(--canvas-accent); stroke-width: 2px; stroke-dasharray: 6 4; stroke-linecap: round;
   vector-effect: non-scaling-stroke; pointer-events: none;
 }
 .cv-link-snap { z-index: 1001; }
