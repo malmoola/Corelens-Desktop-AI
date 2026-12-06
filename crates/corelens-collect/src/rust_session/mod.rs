@@ -107,6 +107,10 @@ const LOOSE_PROMPT: &str = r"^.*[>#$%\]]\s*$";
 
 /// How long a session step, a privilege change and a prompt may take.
 const STEP_WAIT: Duration = Duration::from_secs(15);
+/// A question for a user name, as `enable` asks one on some switches
+/// before the password (AOS-S with a manager user name, ICX with
+/// `aaa authentication enable`): the escalation secret is never typed at it.
+const USER_NAME_QUESTION: &str = r"(?i)(user ?name|login)\s*:\s*$";
 const PROMPT_WAIT: Duration = Duration::from_secs(30);
 /// How long a closing step waits for the device to ask its question.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
@@ -637,11 +641,17 @@ impl<L: Link> Live<L> {
         self.write(Out::Step(&step)).await?;
         self.read_until_input(&escalate, deadline).await?;
         self.write(Out::Return).await?;
-        let all = [Arc::clone(&ask), Arc::clone(&done[0]), Arc::clone(&done[1])];
+        let user_name = self.patterns.get("mi", USER_NAME_QUESTION).map_err(Trouble::Failed)?;
+        let all = [Arc::clone(&ask), Arc::clone(&done[0]), Arc::clone(&done[1]), Arc::clone(&user_name)];
         let buf = self.read_until(&all, deadline, &format!("{escalate:?}")).await?;
         // The secret is typed only where the device asks for it, never at a prompt.
         let window = text::search_window(&buf);
         let last = window.rsplit('\n').find(|l| !l.trim().is_empty()).unwrap_or("");
+        // Nor where it asks for a user name, whatever the catalog's
+        // question matches: that line is echoed and may be logged.
+        if text::found(&user_name, last) {
+            return Err(Trouble::Failed(format!("{escalate:?} asked for a user name before its password; the secret is not typed there, so {} stays unprivileged", self.host)));
+        }
         if !text::found(&ask, last) {
             return Ok(false);
         }

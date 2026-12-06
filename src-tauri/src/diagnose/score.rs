@@ -90,7 +90,7 @@ fn network_named(name: &str) -> Network {
 pub(crate) fn network(name: &str) -> Network {
     let mut net = Network::load(networks_dir().join(name)).unwrap();
     for d in &mut net.devices {
-        d.login = corelens_sim::network::Login { username: "reader".into(), password: PASSWORD.into(), enable: None };
+        d.login = corelens_sim::network::Login { username: "reader".into(), password: PASSWORD.into(), enable: None, enable_asks_user: false };
     }
     net
 }

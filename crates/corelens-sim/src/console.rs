@@ -36,6 +36,10 @@ pub struct Asked {
     pub answered: bool,
 }
 
+/// How the journal names a line typed at `enable`'s user-name question:
+/// this, then the line.
+pub const ENABLE_USER_TYPED: &str = "(typed at enable's user name) ";
+
 pub struct Console {
     device: Arc<Device>,
     user: String,
@@ -44,6 +48,9 @@ pub struct Console {
     line: Vec<u8>,
     /// The next line is the enable password, not a command.
     awaiting_enable: bool,
+    /// The next line is the user name `enable` asked for before its
+    /// password: echoed, and kept in the journal as what was typed there.
+    awaiting_enable_user: bool,
     /// A CR was the last byte, so an LF straight after it is the same line end.
     after_cr: bool,
     /// Lines typed in configuration mode, in order (what a change pushed).
@@ -188,6 +195,7 @@ impl Console {
             mode,
             line: Vec::new(),
             awaiting_enable: false,
+            awaiting_enable_user: false,
             after_cr: false,
             configured: Vec::new(),
             journal,
@@ -380,6 +388,16 @@ impl Console {
     }
 
     fn line_typed(&mut self, line: &str) -> Vec<u8> {
+        if self.awaiting_enable_user {
+            self.awaiting_enable_user = false;
+            // Kept as typed, so a test can see what was sent as a user name.
+            self.record(&format!("{ENABLE_USER_TYPED}{line}"), true);
+            if line == self.device.login.username {
+                self.awaiting_enable = true;
+                return b"\r\nPassword: ".to_vec();
+            }
+            return format!("\r\n% Access denied\r\n\r\n{}", self.prompt()).into_bytes();
+        }
         if self.awaiting_enable {
             self.awaiting_enable = false;
             // The password is not echoed.
@@ -427,6 +445,9 @@ impl Console {
         let body = self.answer(command);
         if self.closed {
             return echo.into_bytes();
+        }
+        if self.awaiting_enable_user {
+            return format!("{echo}{}", self.platform().enable_user_prompt()).into_bytes();
         }
         if self.awaiting_enable || self.hop_to.is_some() {
             return format!("{echo}Password: ").into_bytes();
@@ -568,7 +589,9 @@ impl Console {
         }
         if p.escalates(command) {
             if self.mode == Mode::Exec {
-                if self.device.login.enable.is_some() && p.enable_asks_password() {
+                if self.device.login.enable.is_some() && p.enable_asks_password() && self.device.login.enable_asks_user {
+                    self.awaiting_enable_user = true;
+                } else if self.device.login.enable.is_some() && p.enable_asks_password() {
                     self.awaiting_enable = true;
                 } else {
                     self.mode = Mode::Privileged;
@@ -923,7 +946,7 @@ mod tests {
                 contexts: Vec::new(),
                 transport: Default::default(),
             },
-            login: Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()) },
+            login: Login { username: "u".into(), password: "p".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false },
             replies,
         })
     }
@@ -1012,6 +1035,27 @@ mod tests {
         let mut c = Console::new(Arc::new(d), "u", journal);
         assert!(said(&mut c, "show mac-address-table\n").contains("% Invalid input"));
         assert!(said(&mut c, "show mac address-table\n").contains("Mac Address Table"));
+    }
+
+    /// Where the login says so, `enable` asks for a user name first, in
+    /// the platform's words; the line typed there is echoed and kept, and
+    /// only the login's own user name leads to the password.
+    #[test]
+    fn enable_can_ask_for_a_user_name_before_its_password() {
+        for (platform, question) in [(Platform::Aoss, "Username: "), (Platform::RuckusIcx, "User Name:")] {
+            let mut d = (*device(platform, false)).clone();
+            d.login.enable_asks_user = true;
+            let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+            let mut c = Console::new(Arc::new(d), "u", Arc::clone(&journal));
+            assert!(said(&mut c, "enable\n").ends_with(question), "{platform:?}");
+            let refused = said(&mut c, "someone-else\n");
+            assert!(refused.contains("someone-else") && refused.contains("Access denied"), "{platform:?}: the user name is echoed: {refused:?}");
+            said(&mut c, "enable\n");
+            assert!(said(&mut c, "u\n").ends_with("Password: "), "{platform:?}");
+            assert!(said(&mut c, "not-a-real-enable\n").trim_end().ends_with('#'), "{platform:?}");
+            let typed: Vec<String> = journal.lock().unwrap().iter().filter_map(|a| a.command.strip_prefix(ENABLE_USER_TYPED).map(str::to_string)).collect();
+            assert_eq!(typed, ["someone-else", "u"], "{platform:?}");
+        }
     }
 
     #[test]

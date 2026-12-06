@@ -39,7 +39,7 @@ mod tests {
         spec.page_lines = Some(2);
         let mut replies = BTreeMap::new();
         replies.insert("esxcli-formatter-json-system-hostname-get".to_string(), "a\nb\nc\nd".to_string());
-        let login = Login { username: "root".into(), password: "p".into(), enable: None };
+        let login = Login { username: "root".into(), password: "p".into(), enable: None, enable_asks_user: false };
         let mut c = Console::new(Arc::new(Device { spec, login, replies }), "root", Arc::new(Mutex::new(Vec::new())));
         assert!(String::from_utf8(c.greeting()).unwrap().ends_with("[root@esx-01:~] "));
         let said = |c: &mut Console, t: &str| String::from_utf8(c.input(t.as_bytes())).unwrap();

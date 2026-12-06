@@ -59,7 +59,7 @@ mod tests {
         spec.page_lines = page_lines;
         let mut replies = BTreeMap::new();
         replies.insert("show-version".to_string(), (1..=6).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
-        let login = Login { username: "u".into(), password: "p".into(), enable: None };
+        let login = Login { username: "u".into(), password: "p".into(), enable: None, enable_asks_user: false };
         Console::new(Arc::new(Device { spec, login, replies }), "u", Arc::new(Mutex::new(Vec::new())))
     }
 

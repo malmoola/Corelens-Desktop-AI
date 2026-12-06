@@ -13,7 +13,7 @@ use corelens_sim::{Console, Platform};
 
 fn device(platform: &str, extra: &str, replies: &[(&str, String)]) -> Arc<Device> {
     let spec: DeviceSpec = serde_yaml_ng::from_str(&format!("{{name: SW-1, address: 127.99.0.1, platform: {platform}{extra}}}")).unwrap();
-    let login = Login { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()) };
+    let login = Login { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false };
     Arc::new(Device { spec, login, replies: replies.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>() })
 }
 

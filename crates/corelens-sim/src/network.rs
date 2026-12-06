@@ -30,6 +30,12 @@ pub struct Login {
     /// The enable (privileged) password, where the platform asks for one.
     #[serde(default)]
     pub enable: Option<String>,
+    /// `enable` asks for a user name before the enable password: an AOS-S
+    /// switch with a manager user name set, or an ICX with
+    /// `aaa authentication enable` to its local users. The user name is
+    /// the login's own.
+    #[serde(default)]
+    pub enable_asks_user: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

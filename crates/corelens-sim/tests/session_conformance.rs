@@ -423,7 +423,7 @@ fn device_spec(name: &str, address: &str, platform: Platform, extra: &str) -> De
 }
 
 fn login() -> Login {
-    Login { username: "conformance".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()) }
+    Login { username: "conformance".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false }
 }
 
 fn auth() -> Auth {

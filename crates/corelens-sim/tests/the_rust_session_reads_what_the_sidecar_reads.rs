@@ -573,3 +573,35 @@ fn a_recorded_ftd_refusal_reads_as_unsupported() {
     assert!(corelens_collect::reply::refused(asa, "ERROR: % Invalid input detected at '^' marker.\n"));
     assert!(corelens_collect::reply::refused(asa, "Syntax error: Illegal parameter\n"));
 }
+
+/// An AOS-S switch with a manager user name, and an ICX whose `enable`
+/// authenticates against its local users, ask `Username:` (`User Name:`)
+/// before the enable password. Neither engine types the enable secret
+/// there: the question echoes what is typed, and a device may log a
+/// failed user name. Each engine gives up on the privilege level instead,
+/// and the secret reaches no line the device asked a user name on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_enable_secret_is_never_typed_where_enable_asks_for_a_user_name() {
+    const SECRET: &str = "not-a-real-enable-secret";
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let chosen = one_per_platform();
+    for platform in ["Aoss", "RuckusIcx"] {
+        let mut net = chosen[platform].clone();
+        let d = &mut net.devices[0];
+        d.spec.privileged = false;
+        d.login.enable = Some(SECRET.into());
+        d.login.enable_asks_user = true;
+        let name = d.spec.name.clone();
+        let typed_as_user = |sim: &Simulator| sim.asked().into_iter().filter_map(|a| a.command.strip_prefix(corelens_sim::console::ENABLE_USER_TYPED).map(str::to_string)).collect::<Vec<_>>();
+        let (by_rust, sim) = collect_all(RustStart::new(templates()).start().await.unwrap(), &catalogs, &net).await;
+        let run = &by_rust[&name];
+        assert!(!typed_as_user(&sim).iter().any(|t| t.contains(SECRET)), "{platform}: the Rust engine typed the secret as a user name");
+        assert!(run.failure.is_some(), "{platform}: privileged without the user name it was asked: {:?}", run.log);
+        assert!(run.log.iter().any(|l| l.contains("user name")), "{platform}: the log does not say why: {:?}", run.log);
+        if let Some(location) = dev_sidecar() {
+            let (by_sidecar, sim) = collect_all(Sidecar::spawn(&location).await.expect("the sidecar starts"), &catalogs, &net).await;
+            assert!(!typed_as_user(&sim).iter().any(|t| t.contains(SECRET)), "{platform}: the sidecar typed the secret as a user name");
+            assert!(by_sidecar[&name].failure.is_some(), "{platform}: privileged through the sidecar without the user name it was asked: {:?}", by_sidecar[&name].log);
+        }
+    }
+}

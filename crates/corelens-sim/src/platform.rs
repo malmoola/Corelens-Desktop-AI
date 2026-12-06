@@ -246,6 +246,15 @@ impl Platform {
         matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos | Platform::Onyx) && command.trim() == "enable"
     }
 
+    /// What `enable` asks first where the login says it asks for a user
+    /// name (`Login::enable_asks_user`), as each platform words it.
+    pub fn enable_user_prompt(self) -> &'static str {
+        match self {
+            Platform::RuckusIcx => "User Name:",
+            _ => "Username: ",
+        }
+    }
+
     /// Whether `enable` asks for a password where the login has one. Onyx's
     /// does not.
     pub fn enable_asks_password(self) -> bool {

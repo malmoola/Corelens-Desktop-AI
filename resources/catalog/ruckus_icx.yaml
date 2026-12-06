@@ -32,9 +32,13 @@ session:
       pattern: '^[\w.\-@()/:]+#\s?$'
       escalate: enable
       escalate_auth: true
-      escalate_prompt: (?i)(user name|login|password)
+      # The password's question alone: where `enable` asks a user name
+      # first (`aaa authentication enable` to local users or RADIUS), the
+      # secret is not typed there, and the escalation fails rather than
+      # send the secret as a name.
+      escalate_prompt: (?i)password
       previous: exec
-      source: "netmiko ruckus_fastiron.py enable: with RADIUS it may ask for the user name first"
+      source: "netmiko ruckus_fastiron.py enable (with RADIUS it may ask for the user name first)"
   default_privilege: privilege_exec
   paging:
     off:

@@ -39,7 +39,7 @@ mod tests {
         let spec: DeviceSpec = serde_yaml_ng::from_str("{name: pve-1, address: 127.31.0.12, platform: linux, page_lines: 2}").unwrap();
         let mut replies = BTreeMap::new();
         replies.insert("ip-j-link".to_string(), "a\nb\nc\nd".to_string());
-        let login = Login { username: "sim".into(), password: "p".into(), enable: None };
+        let login = Login { username: "sim".into(), password: "p".into(), enable: None, enable_asks_user: false };
         let mut c = Console::new(Arc::new(Device { spec, login, replies }), "sim", Arc::new(Mutex::new(Vec::new())));
         assert!(String::from_utf8(c.greeting()).unwrap().ends_with("sim@pve-1:~$ "));
         let said = |c: &mut Console, t: &str| String::from_utf8(c.input(t.as_bytes())).unwrap();

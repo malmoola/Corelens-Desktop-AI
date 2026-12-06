@@ -15,7 +15,7 @@ fn device(platform: &str, privileged: bool, replies: &[(&str, &str)]) -> Arc<Dev
     let spec: DeviceSpec = serde_yaml_ng::from_str(&format!("{{name: SW-1, address: 127.61.9.1, platform: {platform}, privileged: {privileged}}}")).unwrap();
     Arc::new(Device {
         spec,
-        login: Login { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()) },
+        login: Login { username: "sim".into(), password: "not-a-real-password".into(), enable: Some("not-a-real-enable".into()), enable_asks_user: false },
         replies: replies.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>(),
     })
 }
