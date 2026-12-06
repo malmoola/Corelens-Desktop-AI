@@ -29,15 +29,18 @@ session:
     prompt: any key to continue
     answer: ""
     source: netmiko hp_procurve.py session_preparation
-  # The switch's whole name and its `>` or `#` (or `(config)#`), as its
-  # privilege levels read it: a pattern of the last character alone makes
-  # the prompt `#`, which is none of them.
-  prompt_pattern: '^[\w.\-@/:()]{1,63}[>#]\s?$'
+  # The switch's whole name and its `>` or `#` (or `(config)#`) at the end
+  # of a line, as its privilege levels read it: a pattern of the last
+  # character alone makes the prompt `#`, which is none of them. The name
+  # may hold spaces (`hostname "Core Switch 1"`), and the prompt need not
+  # start its line: ProCurve draws it with cursor codes, which taken out
+  # can leave it after earlier text.
+  prompt_pattern: '[\w.\-@/:()]+(?: [\w.\-@/:()]+)*[>#]\s?$'
   privilege_levels:
     exec:
-      pattern: ^[\w.\-@/:()]{1,63}>\s?$
+      pattern: '^[\w.\-@/:()]+(?: [\w.\-@/:()]+)*>\s?$'
     privilege_exec:
-      pattern: ^[\w.\-@/:()]{1,63}#\s?$
+      pattern: '^[\w.\-@/:()]+(?: [\w.\-@/:()]+)*#\s?$'
       escalate: enable
       escalate_auth: true
       # The password's question alone: where `enable` asks a user name
