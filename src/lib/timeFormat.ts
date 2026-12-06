@@ -23,7 +23,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 
 /** The machine's own zone, said the way a person would: "CDT (UTC−05:00)". */
 export function zoneLabel(at: number = Date.now()): string {
-  let name = '';
+  let name: string;
   try {
     // The short zone name the platform knows — CDT, GMT+3, and so on.
     const parts = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(

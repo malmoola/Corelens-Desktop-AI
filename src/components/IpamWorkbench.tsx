@@ -788,6 +788,7 @@ function Allocate({
   const [search, setSearch] = useState('');
   const [chosen, setChosen] = useState(selected ?? '');
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     if (selected) setChosen(selected);
   }, [selected]);
   const [method, setMethod] = useState<'next' | 'specific'>('next');

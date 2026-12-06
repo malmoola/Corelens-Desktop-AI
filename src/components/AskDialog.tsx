@@ -20,6 +20,7 @@ export function AskDialog() {
   const [text, setText] = useState('');
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     setText(question?.text?.value ?? '');
   }, [question]);
 

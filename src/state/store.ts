@@ -2618,7 +2618,7 @@ export const useStore = create<Store>((set, get) => ({
         } catch (err) {
           await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
-          throw new Error(`${dir} already holds a copy of this project that could not be read (${err instanceof Error ? err.message : String(err)}). Nothing was written.`);
+          throw new Error(`${dir} already holds a copy of this project that could not be read (${err instanceof Error ? err.message : String(err)}). Nothing was written.`, { cause: err });
         }
         const by = status.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
         const answer = await askWhichCopy(set, { id: meta.id, name: meta.name, localAt: meta.updatedAt, sharedAt: status.updatedAt, by });
@@ -6131,6 +6131,7 @@ export function useRuntimeSlowly(everyMs = 1000): Map<string, ProbeRuntime> {
       setValue(useStore.getState().runtime);
     };
     // The run may have moved on between the first render and this effect.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the store value is read again at subscription in case it moved after render
     setValue(useStore.getState().runtime);
     const unsubscribe = useStore.subscribe((s, prev) => {
       if (s.runtime === prev.runtime) return;

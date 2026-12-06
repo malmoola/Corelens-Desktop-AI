@@ -32,6 +32,7 @@ export function Welcome() {
   const [busy, setBusy] = useState(false);
   // Read by the Escape handler, which is set up once per opening.
   const busyNow = useRef(false);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   busyNow.current = busy;
   // A workspace this opening made that could not be marked local only:
   // until it is, Finish marks it instead of making another, whatever the
@@ -41,6 +42,7 @@ export function Welcome() {
   // Each opening starts at the beginning, with the update box unticked.
   useEffect(() => {
     if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     setAt(0);
     setUpdateCheck(false);
     setWsName('');

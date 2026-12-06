@@ -72,6 +72,7 @@ function useIntentRows(projectId: string, runs: TimelineRun[], set: AssertionSet
   const [rows, setRows] = useState<Record<string, RowIntents>>({});
   useEffect(() => {
     if (set.assertions.length === 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setRows({});
       return;
     }

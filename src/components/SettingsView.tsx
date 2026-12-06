@@ -67,6 +67,7 @@ function SettingsFrame({ group, sections, region, lead, at, children }: { group:
     return () => io.disconnect();
   }, []);
   const goTo = (id: string) => {
+    // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
     chosenAt.current = Date.now();
     document.getElementById(`settings-${id}`)?.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
     setCurrent(id);
@@ -76,6 +77,7 @@ function SettingsFrame({ group, sections, region, lead, at, children }: { group:
     if (!at) return;
     chosenAt.current = Date.now();
     document.getElementById(`settings-${at}`)?.scrollIntoView({ block: 'start' });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setCurrent(at);
   }, [at]);
   return (

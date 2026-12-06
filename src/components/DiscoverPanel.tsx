@@ -69,18 +69,6 @@ export function DiscoverPanel() {
   const [gatewayTyped, setGatewayTyped] = useState<string | null>(null);
   const [gatewayBusy, setGatewayBusy] = useState(false);
   const [gatewayNote, setGatewayNote] = useState<string | null>(null);
-  // The addresses already in the table, kept with the rows they are of.
-  const seen = useMemo(
-    () => ({
-      get current() {
-        return sweepSeen.get();
-      },
-      set current(next: Set<string>) {
-        sweepSeen.set(next);
-      },
-    }),
-    [],
-  );
   // One listener that outlives the panel: a sweep goes on while another
   // tab is shown, and what answered meanwhile is here on return.
   useEffect(() => {
@@ -90,7 +78,7 @@ export function DiscoverPanel() {
   const start = async () => {
     setHits([]);
     setSummary(null);
-    seen.current = new Set();
+    sweepSeen.set(new Set());
     setRunning(true);
     try {
       await ipc.startSweep(subnets, { timeoutMs, concurrency, identify, scanPorts, ports: parsePortList(portList) });
@@ -107,7 +95,7 @@ export function DiscoverPanel() {
     setProblem(null);
     try {
       const r = await ipc.readNmapXml(await file.text());
-      seen.current = new Set(r.hosts.map((h) => h.ip));
+      sweepSeen.set(new Set(r.hosts.map((h) => h.ip)));
       setHits(r.hosts.map((h) => ({ ...h, picked: true })));
       setSummary(`${t('plural.host', { count: r.hosts.length })} up in ${file.name}${r.scanned ? ` (of ${r.scanned} scanned)` : ''}`);
     } catch (err) {

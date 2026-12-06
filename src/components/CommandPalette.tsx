@@ -79,6 +79,7 @@ export function CommandPalette({
   useEffect(() => input.current?.focus(), []);
   // Opening search is a step of the guided tour.
   useEffect(() => useStore.getState().noteGuide('search'), []);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
   useEffect(() => setAt(0), [query]);
   useEffect(() => {
     list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });

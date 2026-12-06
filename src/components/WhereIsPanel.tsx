@@ -47,6 +47,7 @@ export function WhereIsPanel() {
   const requested = useStore((s) => s.whereIsRequest);
   useEffect(() => {
     if (requested === null) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setQuery(requested);
     useStore.getState().requestWhereIs(null);
   }, [requested]);
@@ -82,6 +83,7 @@ export function WhereIsPanel() {
     const q = query.trim();
     const n = ++asked.current;
     if (!onRun || !meta || !collected || q === '') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setAnswer(null);
       setRefused(null);
       setAsking(false);

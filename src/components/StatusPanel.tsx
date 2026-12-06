@@ -251,9 +251,13 @@ export function StatusPanel() {
     }
     useStore.getState().requestPanelTab(null);
   }, [panelRequest, setTab]);
+  const [query, setQuery] = useState('');
+  /** All, problems (warning and down), or down only. */
+  const [problems, setProblems] = useState<'all' | 'problems' | 'down'>('all');
   // A health count in the top bar sets the list's filter and opens it.
   useEffect(() => {
     if (!dockFilterRequest) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setProblems(dockFilterRequest);
     setQuery('');
     setTab('objects');
@@ -266,6 +270,7 @@ export function StatusPanel() {
   const backupHandover = useStore((s) => s.backupHandover);
   useEffect(() => {
     if (!backupHandover) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setHandedOver(backupHandover);
     setTab('backup');
     useStore.getState().requestBackup(null);
@@ -273,7 +278,6 @@ export function StatusPanel() {
   // How many shells are open, on the tab itself.
   const sshCount = useStore((s) => s.sshSessions.filter((x) => !x.console).length);
   const consoleCount = useStore((s) => s.sshSessions.filter((x) => x.console).length);
-  const [query, setQuery] = useState('');
   const rf = useReactFlow();
   // The active page only: jumpToFirst below centres the viewport on
   // it, which only works for a node React Flow actually has rendered.
@@ -292,8 +296,6 @@ export function StatusPanel() {
     );
     useStore.getState().select(first.id, null);
   };
-  /** All, problems (warning and down), or down only. */
-  const [problems, setProblems] = useState<'all' | 'problems' | 'down'>('all');
   const problemsOnly = problems !== 'all';
   const dockMaxRaw = useStore((s) => s.dockMax);
   const detached = useStore((s) => s.dockDetached);
@@ -439,6 +441,7 @@ export function StatusPanel() {
   // and the drawing answer the question together. Plain words search every
   // device on the page, as they always did; a field or an exclusion
   // (`status:down`, `-tag:lab`) means the devices the table kept.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
   const lit = useMemo(() => {
     if (!query.trim()) return NOTHING_LIT;
     const plain = terms.every((term) => term.field === null && !term.negated);

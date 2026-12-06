@@ -80,10 +80,12 @@ export function AiChat() {
     }
   }, []);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     if (open && showRunbooks) void loadLibrary();
   }, [open, showRunbooks, projectId, running, loadLibrary]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     if (open) void load();
   }, [open, projectId, load]);
 
@@ -139,6 +141,7 @@ export function AiChat() {
   const draft = useStore((s) => s.aiChatDraft);
   useEffect(() => {
     if (draft === null) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setText(draft);
     useStore.setState({ aiChatDraft: null });
   }, [draft]);

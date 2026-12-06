@@ -46,6 +46,7 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
   // One saved key is the common case, so it is chosen rather than making
   // somebody pick from a list of one.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     if (!credentialId && keys.length > 0) setCredentialId(keys[0]!.id);
   }, [keys, credentialId]);
 
@@ -78,6 +79,7 @@ export function MerakiSettings({ credentials }: { credentials: CredentialSummary
   useEffect(() => {
     if (!credentialId || !organizationId) return;
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setBusy('networks');
     setError('');
     ipc

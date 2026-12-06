@@ -341,6 +341,7 @@ export function ImportWorkspaceDialog({ projectName, stamp, onCancel, bring }: {
   const to = making ? choice.newName.trim() : chosen ? workspaceLabel(chosen) : '';
   useEffect(() => {
     let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setNotes(null);
     void (async () => {
       const read: [WorkspaceSettings | null, string] = making

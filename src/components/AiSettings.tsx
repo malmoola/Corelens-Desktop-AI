@@ -155,6 +155,7 @@ function WorkspacePrivacySection() {
   }, [projectId]);
   useEffect(() => {
     let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     void load().catch((e: unknown) => live && setProblem(String(e)));
     return () => { live = false; };
   }, [load]);
@@ -301,6 +302,7 @@ function DocumentsSection() {
     }
   }, []);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     void refresh();
   }, [refresh, projectId]);
   const choose = async (scope: 'library' | 'project') => {
@@ -878,6 +880,7 @@ function McpActivitySection() {
   }, []);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     void refresh();
     let stop: (() => void) | undefined;
     void ipc.onMcpActivity((e) => {

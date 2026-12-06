@@ -70,6 +70,7 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
   useEffect(() => {
     if (!isDesktop) return;
     let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setProblem(null);
     ipc
       .auditRecords(scope, asked)

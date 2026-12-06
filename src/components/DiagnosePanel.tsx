@@ -123,6 +123,7 @@ export function DiagnosePanel() {
     // Taken once. Left in the store it was acted on again every time this
     // panel was put on the screen anew: the same run, started unasked.
     useStore.setState({ diagnoseRequest: null });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setArgs({ depth: 'auto', ...request.args });
     if (request.start) void start({ depth: 'auto', ...request.args });
     else {

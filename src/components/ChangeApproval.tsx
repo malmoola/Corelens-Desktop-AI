@@ -56,7 +56,7 @@ export function ChangeApproval() {
   const openApproval = useStore((s) => s.openApproval);
   const [shown, setShown] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     // Removed even when it arrives after cleanup (React mounts twice in
@@ -78,6 +78,7 @@ export function ChangeApproval() {
   // unless one is already being looked at.
   const toOpen = nextToOpen(changes, dismissed);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     if (asked) setShown(asked);
     else if (!shown && toOpen) setShown(toOpen);
   }, [asked, toOpen, shown]);
