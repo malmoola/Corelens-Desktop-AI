@@ -981,12 +981,31 @@ fn a_message_is_written_within_its_time_or_not_at_all() {
         // Room for a busy machine to be late in waking the sender, and
         // still far short of the time the trickle would take.
         let late = Duration::from_secs(5);
+        // The system keeps a write's timeout in its own ticks, and may round
+        // it up by one.
+        let tick = Duration::from_millis(20);
         let mut gave_up = false;
         for _ in 0..16 {
+            write_times::watch();
             let started = Instant::now();
             let sent = link.send_within(&message, within);
             let took = started.elapsed();
             assert!(took < within + late, "{transport:?}: a send took {took:?}, more than its {within:?}");
+            // However late the machine runs, what the sender asks for is
+            // exact: every write begun before the message's deadline, and
+            // given no longer than what is left of it.
+            let writes = write_times::taken();
+            assert!(!writes.is_empty(), "{transport:?}: the message was written");
+            for (i, w) in writes.iter().enumerate() {
+                assert!(w.deadline == writes[0].deadline, "{transport:?}: write {i} worked to a deadline of its own");
+                assert!(w.looked < w.deadline, "{transport:?}: write {i} was begun after the deadline");
+                let timeout = w.timeout.unwrap_or_else(|| panic!("{transport:?}: write {i} was given no time limit"));
+                assert!(
+                    w.looked + timeout <= w.deadline + tick,
+                    "{transport:?}: write {i} was given {timeout:?} with {:?} left",
+                    w.deadline - w.looked
+                );
+            }
             if sent.is_err() {
                 gave_up = true;
                 break;
