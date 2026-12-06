@@ -170,6 +170,9 @@ check("the diagram is still here", (await page.locator(".react-flow__node").coun
 
 // --- presenting -----------------------------------------------------------------------
 await st(() => window.__cvStore.getState().setPresenting(true));
+// Full screen is entered asynchronously, outside what the page schedules;
+// leaving presentation before it has been entered leaves the window full screen.
+await page.waitForFunction(() => document.fullscreenElement !== null);
 await settle();
 b = await boxes();
 check("presenting keeps it, in the corner, alone", Boolean(b.credit) && !b.tools && b.credit.x - b.canvas.x <= 24 && b.credit.y - b.canvas.y <= 24 && (await onTop()), JSON.stringify(b));
