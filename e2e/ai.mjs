@@ -4,7 +4,7 @@
 // status strip naming the tool while a call runs. The stub stands in for
 // the backend and records every message the page sends. Invented names and
 // documentation-range addresses only.
-import { chromium, settle } from "./harness.mjs";
+import { chromium, recordTexts, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -173,10 +173,13 @@ await ai.locator('[data-field="mcp-client"]').selectOption("codex");
 check("ChatGPT desktop / Codex: the config.toml entry, and what a browser cannot do",
   (await setupShown()).startsWith("[mcp_servers.corelens]\ncommand = ") && /ChatGPT in a browser cannot start a program/.test(await ai.locator('[data-hint="mcp-client-hint"]').innerText()));
 await ai.locator('[data-field="mcp-client"]').selectOption("copilotCli");
+await settle(page);
+// "Copied" is on the button for a moment only: what it showed is recorded.
+const copyLabels = await recordTexts(ai.locator('[data-action="copy-mcp-setup"]'));
 await ai.locator('[data-action="copy-mcp-setup"]').click();
 await settle(page);
 check("Copy copies exactly the setup shown", (await page.evaluate(() => window.__copied.at(-1))) === `copilot mcp add corelens -- "${EXE}" --mcp`);
-check("and says it did", (await ai.locator('[data-action="copy-mcp-setup"]').innerText()) === "Copied");
+check("and says it did", (await copyLabels()).includes("Copied"), JSON.stringify(await copyLabels()));
 check("the choice is remembered", (await page.evaluate(() => localStorage.getItem("corelens.ai.mcpClient"))) === "copilotCli");
 
 check("the start screen's AI block lists no project's activity", (await page.locator('[data-region="ai-mcp-activity"]').count()) === 0 && (await page.locator('[data-region="ai-changes"]').count()) === 0);
