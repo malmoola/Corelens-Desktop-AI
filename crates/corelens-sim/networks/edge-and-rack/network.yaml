@@ -1,0 +1,44 @@
+name: edge-and-rack
+description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE, SONiC - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device; it has no answer key.
+# Each platform's console is written from its vendor's documentation (see
+# crates/corelens-sim/src/platform/). The replies are written by hand in the
+# layouts those documents and ntc-templates' captures show. Invented names
+# and addresses (RFC 1918 and documentation ranges). Not a capture, and
+# not evidence about any device.
+#
+# Plan
+#   mt-br1  RouterOS 7, the branch router: ether1 WAN 198.51.100.2/30,
+#           ether2 10.63.0.1/30 to mt-br2, bridge1 LAN 10.63.10.1/24,
+#           ether5 management 10.255.63.1/24; OSPF area 0 with mt-br2.
+#   mt-br2  RouterOS 7, the second router: ether2 10.63.0.2/30,
+#           bridge1 10.63.20.1/24, ether5 management 10.255.63.2/24.
+#   er-edge1  EdgeOS 2.0 on an EdgeRouter 4, a second site: eth2
+#           10.64.0.2/30 to vyos-edge1, eth3 LAN
+#           10.64.10.1/24 masqueraded, eth0 management 10.255.63.12/24;
+#           OSPF and LLDP on eth2.
+#   vyos-edge1  VyOS 1.4, the internet edge: eth1 198.51.100.1/30 to
+#           mt-br1, eth2 10.64.0.1/30 to er-edge1 (OSPF), eth3 203.0.113.2/31
+#           to an upstream not simulated (BGP, AS 64511 to 64500), eth0
+#           management 10.255.63.11/24.
+#   cl-leaf1  Cumulus Linux 4.4 (NCLU), a leaf: swp51 10.65.0.1/31 to the
+#           spine (BGP unnumbered, AS 65111), bond1 (swp1-2) in VLAN 10 with
+#           an MLAG peer cl-leaf1b over peerlink (not simulated), vlan10
+#           10.65.10.2/24, lo 10.65.255.11/32, eth0 management
+#           10.255.63.21/24 in VRF mgmt.
+#   nv-leaf2  Cumulus Linux 5.9 (NVUE), a second leaf: swp51 to the spine
+#           (BGP unnumbered, AS 65112), bond1 in VLAN 20, vlan20
+#           10.65.20.2/24, lo 10.65.255.12/32, eth0 management
+#           10.255.63.23/24 in VRF mgmt.
+#   sonic-spine1  SONiC 202311, the spine: Ethernet0 to cl-leaf1 and
+#           Ethernet4 to nv-leaf2 (BGP unnumbered, AS 65100), Loopback0
+#           10.65.255.1/32, eth0 management 10.255.63.31/24.
+source: authored
+login: {username: sim, password: not-a-real-password}
+devices:
+  - {name: mt-br1, address: 127.63.1.1, mgmt: 10.255.63.1, platform: mikrotik_routeros, banner: "\n\n  MikroTik RouterOS 7.14 (simulated)\n\n  Press F1 for help\n\n"}
+  - {name: mt-br2, address: 127.63.1.2, mgmt: 10.255.63.2, platform: mikrotik_routeros, banner: "\n\n  MikroTik RouterOS 7.14 (simulated)\n\n  Press F1 for help\n\n"}
+  - {name: er-edge1, address: 127.63.1.12, mgmt: 10.255.63.12, platform: ubiquiti_edgeos}
+  - {name: vyos-edge1, address: 127.63.1.11, mgmt: 10.255.63.11, platform: vyos}
+  - {name: cl-leaf1, address: 127.63.1.21, mgmt: 10.255.63.21, platform: cumulus}
+  - {name: nv-leaf2, address: 127.63.1.23, mgmt: 10.255.63.23, platform: cumulus_nvue}
+  - {name: sonic-spine1, address: 127.63.1.31, mgmt: 10.255.63.31, platform: sonic}

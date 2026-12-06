@@ -1,0 +1,11 @@
+show bgp ipv4 unicast summary
+=============================
+BGP router identifier 10.65.255.11, local AS number 65111 vrf-id 0
+BGP table version 6
+RIB entries 9, using 1728 bytes of memory
+Peers 1, using 21 KiB of memory
+
+Neighbor        V         AS   MsgRcvd   MsgSent   TblVer  InQ OutQ  Up/Down State/PfxRcd   PfxSnt Desc
+swp51           4      65100      5521      5523        0    0    0 3d04h01m            3        5 sonic-spine1
+
+Total number of neighbors 1

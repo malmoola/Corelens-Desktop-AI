@@ -1,0 +1,15 @@
+
+IPv4 Unicast Summary:
+BGP router identifier 10.65.255.31, local AS number 65100 vrf-id 0
+BGP table version 9
+RIB entries 11, using 2112 bytes of memory
+Peers 2, using 41 KiB of memory
+Peer groups 1, using 64 bytes of memory
+
+
+Neighbhor      V     AS    MsgRcvd    MsgSent    TblVer    InQ    OutQ  Up/Down      State/PfxRcd  NeighborName
+-----------  ---  -----  ---------  ---------  --------  -----  ------  ---------  --------------  --------------
+10.65.0.1      4  65111       5523       5521         0      0       0  6d02h12m                3  cl-leaf1
+10.65.0.3      4  65112       4410       4412         0      0       0  3d07h02m                2  nv-leaf2
+
+Total number of neighbors 2

@@ -1,0 +1,5 @@
+  Interface            Lanes    Speed    MTU    FEC          Alias    Vlan    Oper    Admin             Type    Asym PFC
+-----------  ---------------  -------  -----  -----  -------------  ------  ------  -------  ---------------  ----------
+  Ethernet0      25,26,27,28     100G   9100     rs   etp1          routed      up       up  QSFP28 or later         off
+  Ethernet4      29,30,31,32     100G   9100     rs   etp2          routed      up       up  QSFP28 or later         off
+  Ethernet8      33,34,35,36     100G   9100     rs   etp3          routed    down       up              N/A         off

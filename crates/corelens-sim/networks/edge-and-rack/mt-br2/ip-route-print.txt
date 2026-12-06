@@ -1,0 +1,8 @@
+Flags: D - DYNAMIC; A - ACTIVE; c - CONNECT, s - STATIC, o - OSPF
+Columns: DST-ADDRESS, GATEWAY, DISTANCE
+     DST-ADDRESS      GATEWAY          DISTANCE
+  DAo 0.0.0.0/0        10.63.0.1%ether2      110
+  DAc 10.63.0.0/30     ether2                  0
+  DAo 10.63.10.0/24    10.63.0.1%ether2      110
+  DAc 10.63.20.0/24    bridge1                 0
+  DAc 10.255.63.0/24   ether5                  0

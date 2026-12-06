@@ -25,6 +25,11 @@ mod exos;
 mod arubaos;
 mod fortiswitch;
 
+mod cumulus;
+mod routeros;
+mod sonic;
+mod vyatta;
+
 use dialect::Dialect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -60,6 +65,21 @@ pub enum Platform {
     ExtremeExos,
     ArubaOs,
     Fortiswitch,
+    /// MikroTik RouterOS, from its documentation (`platform/routeros.rs`).
+    MikrotikRouteros,
+    /// Ubiquiti EdgeOS, Vyatta's shell, from its documentation
+    /// (`platform/vyatta.rs`).
+    UbiquitiEdgeos,
+    /// VyOS, Vyatta's shell, from its documentation (`platform/vyatta.rs`).
+    Vyos,
+    /// NVIDIA Cumulus Linux with NCLU, from its documentation
+    /// (`platform/cumulus.rs`).
+    Cumulus,
+    /// NVIDIA Cumulus Linux with NVUE, from its documentation
+    /// (`platform/cumulus.rs`).
+    CumulusNvue,
+    /// SONiC, from its command reference (`platform/sonic.rs`).
+    Sonic,
 }
 
 /// Where in the CLI a session is.
@@ -92,6 +112,10 @@ impl Platform {
             (CiscoViptela, mode) => viptela::prompt(host, mode),
             (CiscoWlcAireos, mode) => aireos::prompt(host, mode),
             (HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch, _) => self.added(|d| d.prompt(host, user, mode, 0)),
+            (MikrotikRouteros, _) => routeros::prompt(host, user),
+            (UbiquitiEdgeos | Vyos, mode) => vyatta::prompt(host, user, matches!(mode, Mode::Config(_))),
+            (Cumulus | CumulusNvue, _) => cumulus::prompt(host, user),
+            (Sonic, _) => sonic::prompt(host, user),
         }
     }
 
@@ -111,6 +135,7 @@ impl Platform {
         match self {
             CiscoIos | CiscoNxos | CiscoAsa | CiscoFtd | Fortios | Panos | AristaEos | Junos => None,
             Aoscx | Aoss | CiscoIosxr | CiscoS300 | CiscoViptela | CiscoWlcAireos => None,
+            MikrotikRouteros | UbiquitiEdgeos | Vyos | Cumulus | CumulusNvue | Sonic => None,
             HpeComware => Some(&comware::Comware),
             HuaweiVrp => Some(&vrp::Vrp),
             RuckusIcx => Some(&icx::Icx),
@@ -142,6 +167,11 @@ impl Platform {
             CiscoViptela => viptela::unknown(command),
             CiscoWlcAireos => aireos::unknown(),
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.unknown(command)),
+            MikrotikRouteros => routeros::unknown(command),
+            UbiquitiEdgeos | Vyos => vyatta::unknown(command),
+            Cumulus => cumulus::unknown(cumulus::Cli::Nclu, command),
+            CumulusNvue => cumulus::unknown(cumulus::Cli::Nvue, command),
+            Sonic => sonic::unknown(command),
         }
     }
 
@@ -166,6 +196,10 @@ impl Platform {
             CiscoWlcAireos => aireos::is_session_command(&c),
             // Their session commands are the dialect's `said`.
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => false,
+            MikrotikRouteros => false,
+            UbiquitiEdgeos => vyatta::is_session_command(vyatta::Shell::Edgeos, command),
+            Vyos => vyatta::is_session_command(vyatta::Shell::Vyos, command),
+            Cumulus | CumulusNvue | Sonic => false,
         }
     }
 
@@ -198,11 +232,17 @@ impl Platform {
             Platform::CiscoWlcAireos => aireos::enters_config(c),
             // Entered through the dialect's `said`.
             Platform::HpeComware | Platform::HuaweiVrp | Platform::RuckusIcx | Platform::ExtremeExos | Platform::ArubaOs | Platform::Fortiswitch => false,
+            Platform::MikrotikRouteros => false,
+            Platform::UbiquitiEdgeos | Platform::Vyos => vyatta::enters_config(c),
+            Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic => false,
         }
     }
 
     pub fn is_logout(self, command: &str) -> bool {
-        matches!(command.trim(), "exit" | "logout" | "quit")
+        match self {
+            Platform::MikrotikRouteros => routeros::is_logout(command),
+            _ => matches!(command.trim(), "exit" | "logout" | "quit"),
+        }
     }
 
     /// The page length a session starts with when its device pages: a vty's
@@ -225,6 +265,8 @@ impl Platform {
             (Junos, ["set", "cli", "screen-length", n]) => lines(n),
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
+            (UbiquitiEdgeos, w) => vyatta::sets_paging(vyatta::Shell::Edgeos, w),
+            (Vyos, w) => vyatta::sets_paging(vyatta::Shell::Vyos, w),
             (Aoscx, words) => aoscx::sets_paging(words, self.page_length()),
             (Aoss, words) => aoss::sets_paging(words, self.page_length()),
             (CiscoIosxr, words) => iosxr::sets_paging(words),
@@ -258,6 +300,10 @@ impl Platform {
             CiscoViptela => viptela::MORE.into(),
             CiscoWlcAireos => aireos::MORE.into(),
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.more(from, to, total)),
+            MikrotikRouteros => routeros::MORE.into(),
+            UbiquitiEdgeos | Vyos => vyatta::MORE.into(),
+            // A Linux shell has no pager (`pages`).
+            Cumulus | CumulusNvue | Sonic => String::new(),
         }
     }
 
@@ -274,6 +320,51 @@ impl Platform {
             Aoscx => aoscx::WIPE.into(),
             Aoss => aoss::WIPE.into(),
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.wipe(marker)),
+            MikrotikRouteros => format!("\r{}\r", " ".repeat(width)),
+            UbiquitiEdgeos | Vyos => vyatta::WIPE.into(),
+            Cumulus | CumulusNvue | Sonic => String::new(),
+        }
+    }
+
+    /// Whether the CLI has a pager at all: a Linux shell (Cumulus, SONiC) pages
+    /// nothing, whatever a device's `page_lines` says.
+    pub fn pages(self) -> bool {
+        !matches!(self, Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic)
+    }
+
+    /// The user a login was for and the rows its options set, where the
+    /// platform takes options on the user name (RouterOS's `+cet511w4098h`).
+    pub fn login(self, user: &str) -> (&str, Option<usize>) {
+        match self {
+            Platform::MikrotikRouteros => routeros::login(user),
+            _ => (user, None),
+        }
+    }
+
+    /// What follows the line end of a typed command before its reply,
+    /// where the platform draws more than the echo (RouterOS draws the
+    /// prompt and the command again).
+    pub fn after_echo(self, prompt: &str, line: &str) -> String {
+        match self {
+            Platform::MikrotikRouteros => routeros::second_echo(prompt, line),
+            _ => String::new(),
+        }
+    }
+
+    /// The prompt as it ends a reply.
+    pub fn closing_prompt(self, prompt: String) -> String {
+        match self {
+            Platform::MikrotikRouteros => routeros::closing_prompt(&prompt),
+            _ => prompt,
+        }
+    }
+
+    /// A command that asks for its reply unpaged, as the command itself
+    /// (RouterOS's `print without-paging`).
+    pub fn unpaged(self, command: &str) -> Option<&str> {
+        match self {
+            Platform::MikrotikRouteros => routeros::without_paging(command),
+            _ => None,
         }
     }
 

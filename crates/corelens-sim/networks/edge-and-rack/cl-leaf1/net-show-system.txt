@@ -1,0 +1,12 @@
+Hostname......... cl-leaf1
+Build............ Cumulus Linux 4.4.0
+Uptime........... 3 days, 4:02:10.110000
+
+Model............ Simulated x86 switch
+Memory........... 8GB
+Disk............. 14.9GB
+Vendor Name...... Simulated
+Part Number...... SIM-LEAF-48
+Base MAC Address. 02:00:5E:65:0B:00
+Serial Number.... SIMCL0001
+Product Name..... SIM-LEAF-48

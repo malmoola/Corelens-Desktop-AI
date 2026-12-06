@@ -25,6 +25,10 @@ fingerprint:
   match_regex: 'SONiC Software Version'
 session:
   source: generic shell prompt `user@host:~$` (SONiC's show commands run from bash)
+  # The prompt itself, so that no engine falls back to a loose pattern: a
+  # loose one ends a reply at a JSON line ending in `]`, as `ip -j addr`
+  # prints its whole answer on one line.
+  prompt_pattern: ^\S+@\S+:.*[$#]\s?$
   privilege_levels:
     exec:
       pattern: ^\S+@\S+:.*[$#]\s?$

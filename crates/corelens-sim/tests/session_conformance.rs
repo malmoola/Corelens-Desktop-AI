@@ -101,6 +101,12 @@ fn platform_of(os: &str) -> Option<Platform> {
         "extreme_exos" => Platform::ExtremeExos,
         "aruba_os" => Platform::ArubaOs,
         "fortiswitch" => Platform::Fortiswitch,
+        "mikrotik_routeros" => Platform::MikrotikRouteros,
+        "ubiquiti_edgeos" => Platform::UbiquitiEdgeos,
+        "vyos" => Platform::Vyos,
+        "cumulus" => Platform::Cumulus,
+        "cumulus_nvue" => Platform::CumulusNvue,
+        "sonic" => Platform::Sonic,
         _ => return None,
     })
 }
@@ -127,6 +133,12 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::ExtremeExos => "extreme_exos",
         Platform::RuckusIcx => "ruckus_icx",
         Platform::HuaweiVrp => "huawei_vrp",
+        Platform::MikrotikRouteros => "mikrotik_routeros",
+        Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
+        Platform::Vyos => "vyos",
+        Platform::Cumulus => "cumulus",
+        Platform::CumulusNvue => "cumulus_nvue",
+        Platform::Sonic => "sonic",
     }
 }
 

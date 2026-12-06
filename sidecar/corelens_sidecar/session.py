@@ -84,6 +84,14 @@ READ_ONLY_ON_OPEN = {
     "cisco_asa": _asa_read_only_on_open,
 }
 
+# A scrapli platform whose own on_open leaves the pager on: scrapli_community's
+# vyos_vyos driver (VyOS, and EdgeOS's Vyatta shell) sends only
+# `stty cols 100000`, so a reply longer than the terminal stops at less's
+# prompt. These open with the privilege level and then the catalog's own
+# paging steps, through the session vocabulary, as the Rust session engine
+# opens them.
+CATALOG_PAGING_ON_OPEN = {"vyos", "ubiquiti_edgeos"}
+
 PLATFORMS = {
     "cisco_ios": "cisco_iosxe",
     "cisco_nxos": "cisco_nxos",
@@ -293,6 +301,8 @@ class Session:
         else:
             if os_name in READ_ONLY_ON_OPEN:
                 common["on_open"] = READ_ONLY_ON_OPEN[os_name]
+            elif os_name in CATALOG_PAGING_ON_OPEN:
+                common["on_open"] = self._catalog_paging_on_open
             try:
                 self.conn = Scrapli(platform=platform, **common)
             except TypeError as e:
@@ -465,6 +475,16 @@ class Session:
             raise SessionError("refused", f"session step {step!r} is outside the session vocabulary")
         r = self.conn.send_command(step, timeout_ops=timeout)
         return r.result
+
+    def _catalog_paging_on_open(self, conn) -> None:
+        """The on_open of a platform in CATALOG_PAGING_ON_OPEN: the driver's
+        own privilege level, then the catalog's paging steps, each refused if
+        it is outside the session vocabulary."""
+        conn.acquire_priv(desired_priv=conn.default_desired_privilege_level)
+        for step in (self.spec.get("paging") or {}).get("off") or self.spec.get("on_open") or []:
+            if not SESSION_STEP.match(step):
+                raise SessionError("refused", f"session step {step!r} is outside the session vocabulary")
+            conn.send_command(step, timeout_ops=15)
 
     def _banner_question(self) -> bool:
         banner = self.spec.get("banner")

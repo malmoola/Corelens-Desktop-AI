@@ -1,0 +1,16 @@
+Codes: K - kernel route, C - connected, S - static, R - RIP,
+       O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
+       T - Table, v - VNC, V - VNC-Direct, A - Babel, D - SHARP,
+       F - PBR, f - OpenFabric,
+       > - selected route, * - FIB route, q - queued route, r - rejected route
+
+VRF default:
+B>* 0.0.0.0/0 [20/0] via fe80::5eff:fe65:100, swp51, weight 1, 3d04h01m
+C>* 10.65.0.0/31 is directly connected, swp51, 3d04h02m
+C>* 10.65.10.0/24 is directly connected, vlan10, 3d04h02m
+C>* 10.65.255.11/32 is directly connected, lo, 3d04h02m
+B>* 10.65.255.31/32 [20/0] via fe80::5eff:fe65:100, swp51, weight 1, 3d04h01m
+
+VRF mgmt:
+K>* 0.0.0.0/0 [0/0] via 10.255.63.1, eth0, 3d04h02m
+C>* 10.255.63.0/24 is directly connected, eth0, 3d04h02m

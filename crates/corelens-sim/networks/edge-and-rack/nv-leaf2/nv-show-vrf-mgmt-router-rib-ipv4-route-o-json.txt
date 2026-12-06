@@ -1,0 +1,42 @@
+{
+  "route": {
+    "0.0.0.0/0": {
+      "route-entry": {
+        "1": {
+          "protocol": "kernel",
+          "distance": 0,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "10.255.63.1": {
+              "type": "ip-address",
+              "interface": "eth0"
+            }
+          }
+        }
+      }
+    },
+    "10.255.63.0/24": {
+      "route-entry": {
+        "1": {
+          "protocol": "connected",
+          "distance": 0,
+          "metric": 0,
+          "flags": {
+            "selected": {},
+            "installed": {}
+          },
+          "via-entry": {
+            "eth0": {
+              "type": "interface",
+              "interface": "eth0"
+            }
+          }
+        }
+      }
+    }
+  }
+}

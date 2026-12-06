@@ -1,0 +1,1 @@
+[{"mac":"02:00:5e:65:0a:28","ifname":"bond1","vlan":10,"flags":[],"master":"bridge","state":""},{"mac":"02:00:5e:65:0b:01","ifname":"bond1","vlan":10,"flags":[],"master":"bridge","state":"permanent"},{"mac":"02:00:5e:65:0c:31","ifname":"peerlink","vlan":10,"flags":[],"master":"bridge","state":""}]

@@ -1,0 +1,1 @@
+[{"mac":"02:00:5e:65:14:3c","ifname":"bond2","vlan":20,"flags":[],"master":"br_default","state":""}]

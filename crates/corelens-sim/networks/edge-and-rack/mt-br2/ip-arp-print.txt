@@ -1,0 +1,5 @@
+Flags: X - disabled, I - invalid, H - DHCP, D - dynamic, P - published, C - complete
+ #    ADDRESS         MAC-ADDRESS       INTERFACE
+ 0 DC 10.63.0.1       02:00:5E:63:01:02 ether2
+ 1 DC 10.63.20.30     02:00:5E:63:14:1E bridge1
+ 2 DC 10.255.63.1     02:00:5E:63:01:05 ether5

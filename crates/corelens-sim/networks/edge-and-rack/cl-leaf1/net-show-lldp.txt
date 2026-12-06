@@ -1,0 +1,5 @@
+LocalPort  Speed  Mode       RemoteHost    RemotePort
+---------  -----  ---------  ------------  ----------
+eth0       1G     Mgmt       mt-br1        ether5
+swp49      10G    Default    cl-leaf1b     swp49
+swp51      10G    Default    sonic-spine1  Ethernet0

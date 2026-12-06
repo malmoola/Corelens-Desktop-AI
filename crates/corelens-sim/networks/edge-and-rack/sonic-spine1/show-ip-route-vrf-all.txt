@@ -1,0 +1,14 @@
+Codes: K - kernel route, C - connected, S - static, R - RIP,
+       O - OSPF, I - IS-IS, B - BGP, E - EIGRP, N - NHRP,
+       T - Table, v - VNC, V - VNC-Direct, A - Babel, F - PBR,
+       f - OpenFabric,
+       > - selected route, * - FIB route, q - queued, r - rejected, b - backup
+       t - trapped, o - offload failure
+
+VRF default:
+C>* 10.65.0.0/31 is directly connected, Ethernet0, 6d02h13m
+C>* 10.65.0.2/31 is directly connected, Ethernet4, 6d02h13m
+B>* 10.65.10.0/24 [20/0] via 10.65.0.1, Ethernet0, weight 1, 6d02h12m
+B>* 10.65.20.0/24 [20/0] via 10.65.0.3, Ethernet4, weight 1, 6d02h12m
+B>* 10.65.255.11/32 [20/0] via 10.65.0.1, Ethernet0, weight 1, 6d02h12m
+C>* 10.65.255.31/32 is directly connected, Loopback0, 6d02h13m

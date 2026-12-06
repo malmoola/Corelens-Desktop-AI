@@ -40,8 +40,10 @@ devices:
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
                            # fortios, panos, arista_eos, junos, aoscx,
                            # aoss, cisco_iosxr, cisco_s300, cisco_viptela,
-                           # cisco_wlc_aireos; and those in "Platforms
-                           # added from documentation"
+                           # cisco_wlc_aireos, mikrotik_routeros,
+                           # ubiquiti_edgeos, vyos, cumulus, cumulus_nvue,
+                           # sonic; and those in "Platforms added from
+                           # documentation"
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,
     # login_banner, banner_accept, contexts, transport, os_hint

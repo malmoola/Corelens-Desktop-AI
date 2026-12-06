@@ -1,0 +1,7 @@
+Type Codes:  SRC - source, DST - destination, MASQ - masquerade
+              X at the front of rule implies rule is excluded
+
+rule   type  intf     translation                                               
+----   ----  ----     -----------                                               
+5010   MASQ  eth2     saddr 10.64.10.0/24 to 10.64.0.2                          
+    proto-all         sport ANY                                                     

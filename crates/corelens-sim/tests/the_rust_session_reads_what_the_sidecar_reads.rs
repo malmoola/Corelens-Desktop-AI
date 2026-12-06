@@ -172,8 +172,11 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
-    let chosen = one_per_platform();
+    let mut chosen = one_per_platform();
     let want = ["Aoscx", "Aoss", "AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Panos", "RuckusIcx"];
+    // The platforms of the Linux-like and RouterOS shells are read alike
+    // in tests of their own (`the_documented_platforms_read_alike.rs`).
+    chosen.retain(|k, _| want.contains(&k.as_str()));
     assert_eq!(chosen.keys().map(String::as_str).collect::<Vec<_>>(), want, "a device per platform");
     for (platform, net) in &chosen {
         let name = net.devices[0].spec.name.clone();

@@ -43,6 +43,12 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         ExtremeExos => "extreme_exos",
         RuckusIcx => "ruckus_icx",
         HuaweiVrp => "huawei_vrp",
+        MikrotikRouteros => "mikrotik_routeros",
+        UbiquitiEdgeos => "ubiquiti_edgeos",
+        Vyos => "vyos",
+        Cumulus => "cumulus",
+        CumulusNvue => "cumulus_nvue",
+        Sonic => "sonic",
     }
 }
 

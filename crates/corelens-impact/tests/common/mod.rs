@@ -77,6 +77,12 @@ impl Campus {
             Platform::ExtremeExos => "extreme_exos",
             Platform::RuckusIcx => "ruckus_icx",
             Platform::HuaweiVrp => "huawei_vrp",
+            Platform::MikrotikRouteros => "mikrotik_routeros",
+            Platform::UbiquitiEdgeos => "ubiquiti_edgeos",
+            Platform::Vyos => "vyos",
+            Platform::Cumulus => "cumulus",
+            Platform::CumulusNvue => "cumulus_nvue",
+            Platform::Sonic => "sonic",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

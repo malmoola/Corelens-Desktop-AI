@@ -1,0 +1,23 @@
+
+SONiC Software Version: SONiC.202311.0-simulated
+SONiC OS Version: 12
+Distribution: Debian 12.4
+Kernel: 6.1.0-11-2-amd64
+Build commit: 0000063
+Build date: Mon Jan 15 10:00:00 UTC 2024
+Built by: sim@builder
+
+Platform: x86_64-simulated_spine-r0
+HwSKU: Simulated-Spine-32x100G
+ASIC: vs
+ASIC Count: 1
+Serial Number: SIMSONIC0031
+Model Number: SIM-SPINE-32
+Hardware Revision: N/A
+Uptime: 10:00:00 up 6 days,  2:13,  1 user,  load average: 0.42, 0.40, 0.38
+Date: Mon 22 Jan 2024 10:00:00
+
+Docker images:
+REPOSITORY                 TAG                     IMAGE ID       SIZE
+docker-orchagent           202311.0-simulated      000000000001   300MB
+docker-fpm-frr             202311.0-simulated      000000000002   330MB

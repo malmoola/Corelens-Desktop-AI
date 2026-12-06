@@ -65,6 +65,9 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         HpeComware => "display version",
         Fortiswitch => "get system status",
         HuaweiVrp => "display version",
+        MikrotikRouteros => "/system resource print",
+        Cumulus => "net show system",
+        CumulusNvue => "nv show system",
         _ => "show version",
     }
 }

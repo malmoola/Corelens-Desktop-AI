@@ -1,0 +1,11 @@
+The peer is alive
+     Our Priority, ID, and Role: 32768 02:00:5e:65:0b:00 primary
+    Peer Priority, ID, and Role: 32768 02:00:5e:65:0c:00 secondary
+          Peer Interface and IP: peerlink.4094 fe80::5eff:fe65:c00 (linklocal)
+                      Backup IP: 10.255.63.22 vrf mgmt (active)
+                     System MAC: 44:38:39:ff:00:65
+
+CLAG Interfaces
+Our Interface      Peer Interface     CLAG Id   Conflicts              Proto-Down Reason
+----------------   ----------------   -------   --------------------   -----------------
+           bond1   bond1              1         -                      -

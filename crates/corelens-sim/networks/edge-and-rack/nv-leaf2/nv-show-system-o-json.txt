@@ -1,0 +1,12 @@
+{
+  "build": "Cumulus Linux 5.9.1 (simulated)",
+  "hostname": "nv-leaf2",
+  "product-name": "Cumulus Linux",
+  "product-release": "5.9.1",
+  "timezone": "Etc/UTC",
+  "uptime": 284101,
+  "health": {
+    "status": "OK",
+    "status-changes": 0
+  }
+}

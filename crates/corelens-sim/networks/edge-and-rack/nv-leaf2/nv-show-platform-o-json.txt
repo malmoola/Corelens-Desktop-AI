@@ -1,0 +1,11 @@
+{
+  "asic-model": "Simulated",
+  "base-mac": "02:00:5e:65:0d:00",
+  "cpu": "x86_64 Simulated",
+  "manufacturer": "Simulated",
+  "memory": "8GB",
+  "part-number": "SIM-LEAF-NV",
+  "product-name": "SIM-LEAF-NV",
+  "serial-number": "SIMNV0002",
+  "system-mac": "02:00:5e:65:0d:00"
+}
