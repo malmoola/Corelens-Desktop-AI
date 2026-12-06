@@ -3805,19 +3805,23 @@ await dismissRecovery();
   await settle(page);
   check("autosave does not claim the acknowledgement", (await tone()) === "idle", await tone());
 
+  await indicator.evaluate((el) => {
+    window.__saveStates = [];
+    const note = () => window.__saveStates.push({ tone: el.getAttribute("data-tone"), colour: getComputedStyle(el).color, live: el.getAttribute("aria-live") });
+    new MutationObserver(note).observe(el, { attributes: true, childList: true, subtree: true, characterData: true });
+  });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await settle(page);
-  const after = await tone();
-  check("pressing Save acknowledges the press", after === "acknowledged", String(after));
-
-  const colour = await indicator.evaluate((e) => getComputedStyle(e).color);
-  const [r, g, b] = colour.match(/\d+/g).map(Number);
+  const states = await page.evaluate(() => window.__saveStates);
+  const ack = states.find((s) => s.tone === "acknowledged");
+  check("pressing Save acknowledges the press", ack !== undefined, JSON.stringify(states.map((s) => s.tone)));
+  const colour = ack?.colour ?? "";
+  const [r, g, b] = (colour.match(/\d+/g) ?? [0, 0, 0]).map(Number);
   check("and it is green", g > r + 40 && g > b + 40, colour);
 
   // It says so out loud as well, for anyone who cannot tell these two apart.
-  check("the acknowledgement is announced", (await indicator.getAttribute("aria-live")) === "polite");
+  check("the acknowledgement is announced", ack?.live === "polite");
 
-  await settle(page);
   const settled = await tone();
   check("the acknowledgement clears itself", settled === "idle", String(settled));
   const text = await indicator.textContent();
