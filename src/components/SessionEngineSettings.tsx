@@ -7,7 +7,7 @@
  * runs that compared the two engines, per OS — with its export and Clear.
  * Nothing here contacts a device.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, type OsEngine, type SessionEngineSwitch, type ShadowPeriodLine } from '../lib/ipc';
@@ -17,6 +17,39 @@ import { useStore } from '../state/store';
 
 const when = (ms: number) => (ms > 0 ? new Date(ms).toLocaleDateString() : '');
 
+/**
+ * A read that may be started again before its last answer is in: only the
+ * answer of the latest start is applied, so an earlier read served after it
+ * cannot put back what the backend held before.
+ */
+export function latestRead<T>(read: () => Promise<T>, apply: (v: T) => void, failed: (e: unknown) => void): () => void {
+  let latest = 0;
+  return () => {
+    const mine = ++latest;
+    read().then((v) => { if (mine === latest) apply(v); }, (e: unknown) => { if (mine === latest) failed(e); });
+  };
+}
+
+export type EngineSwitchIo = {
+  publish: (s: SessionEngineSwitch) => void;
+  set: (on: boolean) => Promise<SessionEngineSwitch>;
+  read: () => Promise<SessionEngineSwitch>;
+  reloadEngines: () => void;
+  fail: (e: unknown) => void;
+};
+
+/**
+ * Turn the switch: shown at once as clicked, then the backend's answer
+ * stands (on a refusal, what the backend holds is asked again), and the
+ * engine list is asked again only once the write is answered, since a list
+ * read started earlier may have been served before the write.
+ */
+export function changeEngineSwitch(sw: SessionEngineSwitch, on: boolean, io: EngineSwitchIo): Promise<void> {
+  io.publish({ ...sw, on, setting: on });
+  return io.set(on)
+    .then(io.publish, (e: unknown) => { io.fail(e); return io.read().then(io.publish, () => {}); })
+    .finally(io.reloadEngines);
+}
 
 /** What the section shows; the state and the backend calls are the caller's. */
 export type SessionEnginesViewProps = {
@@ -127,9 +160,7 @@ export function SessionEngineSettings() {
   const [switching, setSwitching] = useState(false);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
 
-  const loadEngines = useCallback(() => {
-    void ipc.sessionEngines().then(setRows).catch((e: unknown) => { setRows([]); fail(e); });
-  }, []);
+  const loadEngines = useMemo(() => latestRead(() => ipc.sessionEngines(), setRows, (e: unknown) => { setRows([]); fail(e); }), []);
   const load = useCallback(() => {
     loadEngines();
     void ipc.sessionShadowReport().then(setPeriod).catch(() => setPeriod([]));
@@ -141,12 +172,13 @@ export function SessionEngineSettings() {
   const setSwitch = (on: boolean) => {
     setProblem(null);
     setSwitching(true);
-    // Shown at once as clicked; the backend's answer then stands, and on a
-    // refusal what the backend holds is asked again.
-    publishSessionEngineSwitch({ ...sw, on, setting: on });
-    void ipc.sessionEngineSwitchSet(on).then(publishSessionEngineSwitch)
-      .catch((e: unknown) => { fail(e); void ipc.sessionEngineSwitch().then(publishSessionEngineSwitch).catch(() => {}); })
-      .finally(() => setSwitching(false));
+    void changeEngineSwitch(sw, on, {
+      publish: publishSessionEngineSwitch,
+      set: (v) => ipc.sessionEngineSwitchSet(v),
+      read: () => ipc.sessionEngineSwitch(),
+      reloadEngines: loadEngines,
+      fail,
+    }).finally(() => setSwitching(false));
   };
 
   const choose = (row: OsEngine, engine: 'sidecar' | 'rust') => {
