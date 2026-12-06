@@ -333,6 +333,7 @@ fn outage(transport: &str) {
     let mut links = Links::default();
     assert_eq!(pump(&state, P, &mut links).unwrap(), 2);
     assert_eq!(server.wait_for(2).len(), 2);
+    assert_eq!(writing::to(server.port).0, 2, "each record is written once");
 
     server.stop();
     for n in 3..=7 {
@@ -348,7 +349,10 @@ fn outage(transport: &str) {
     server.restart();
     note(&state, 8);
     assert_eq!(pump(&state, P, &mut links).unwrap(), 6);
-    let got = server.wait_for(8);
+    // Closed by the sender, so everything it sent is read: one record too
+    // many would be seen.
+    drop(links);
+    let got = server.quiet();
     assert_eq!(seqs(&got), (start + 1..=start + 8).collect::<Vec<_>>(), "every record once, in order");
     for w in got.windows(2) {
         assert_eq!(w[1].record["prevHash"], w[0].record["hash"], "each links to the one before");
