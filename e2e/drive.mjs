@@ -11,11 +11,12 @@
 //
 //   node e2e/drive.mjs <outdir>
 
-import { chromium, settle } from "./harness.mjs";
+import { chromium, scratchDir, settle } from "./harness.mjs";
 import { mkdirSync } from "node:fs";
 
-const OUT = process.argv[2] || "/tmp/corelens-shots";
+const OUT = process.argv[2] || scratchDir("shots");
 mkdirSync(OUT, { recursive: true });
+console.log(`shots in ${OUT}`);
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const shot = async (page, name) => {
