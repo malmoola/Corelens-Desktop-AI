@@ -1,0 +1,13 @@
+Ethernet                 enabled
+  spanning-tree          rst
+  lldp                   enabled
+  igmp-snooping          disabled
+  dcb pfc                disabled
+  lacp                   enabled
+  mlag                   disabled
+IP routing               disabled
+  bgp                    disabled
+  ospf                   disabled
+  vrrp                   disabled
+  magp                   disabled
+  nve                    disabled

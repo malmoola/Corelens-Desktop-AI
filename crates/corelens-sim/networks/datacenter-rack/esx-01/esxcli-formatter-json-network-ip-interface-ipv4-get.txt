@@ -1,0 +1,1 @@
+[{"AddressType": "STATIC", "DHCPDNS": false, "Gateway": "10.255.84.1", "IPv4Address": "10.255.84.21", "IPv4Broadcast": "10.255.84.255", "IPv4Netmask": "255.255.255.0", "Name": "vmk0"}, {"AddressType": "STATIC", "DHCPDNS": false, "Gateway": "0.0.0.0", "IPv4Address": "10.84.30.21", "IPv4Broadcast": "10.84.30.255", "IPv4Netmask": "255.255.255.0", "Name": "vmk1"}]

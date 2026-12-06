@@ -107,6 +107,11 @@ fn platform_of(os: &str) -> Option<Platform> {
         "cumulus" => Platform::Cumulus,
         "cumulus_nvue" => Platform::CumulusNvue,
         "sonic" => Platform::Sonic,
+        "onyx" => Platform::Onyx,
+        "dell_os10" => Platform::DellOs10,
+        "esxi" => Platform::Esxi,
+        "hosts" => Platform::Linux,
+        "windows" => Platform::Windows,
         _ => return None,
     })
 }
@@ -139,6 +144,11 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::Cumulus => "cumulus",
         Platform::CumulusNvue => "cumulus_nvue",
         Platform::Sonic => "sonic",
+        Platform::Onyx => "onyx",
+        Platform::DellOs10 => "dell_os10",
+        Platform::Esxi => "esxi",
+        Platform::Linux => "linux",
+        Platform::Windows => "windows",
     }
 }
 

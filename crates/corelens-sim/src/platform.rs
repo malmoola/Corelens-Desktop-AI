@@ -30,6 +30,12 @@ mod routeros;
 mod sonic;
 mod vyatta;
 
+mod onyx;
+mod dell_os10;
+mod esxi;
+mod linux;
+mod windows;
+
 use dialect::Dialect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -80,6 +86,18 @@ pub enum Platform {
     CumulusNvue,
     /// SONiC, from its command reference (`platform/sonic.rs`).
     Sonic,
+    // Added one operating system at a time, each from its vendor's
+    // documentation, in a module of its own under `platform/`.
+    /// NVIDIA Onyx (MLNX-OS Ethernet): `platform/onyx.rs`.
+    Onyx,
+    /// Dell SmartFabric OS10: `platform/dell_os10.rs`.
+    DellOs10,
+    /// VMware ESXi's shell: `platform/esxi.rs`.
+    Esxi,
+    /// A Linux host's shell, Proxmox VE among them (catalog `hosts`): `platform/linux.rs`.
+    Linux,
+    /// Windows over OpenSSH with PowerShell as its shell: `platform/windows.rs`.
+    Windows,
 }
 
 /// Where in the CLI a session is.
@@ -116,6 +134,11 @@ impl Platform {
             (UbiquitiEdgeos | Vyos, mode) => vyatta::prompt(host, user, matches!(mode, Mode::Config(_))),
             (Cumulus | CumulusNvue, _) => cumulus::prompt(host, user),
             (Sonic, _) => sonic::prompt(host, user),
+            (Onyx, m) => onyx::prompt(host, m),
+            (DellOs10, m) => dell_os10::prompt(host, m),
+            (Esxi, _) => esxi::prompt(host, user),
+            (Linux, _) => linux::prompt(host, user),
+            (Windows, _) => windows::prompt(user),
         }
     }
 
@@ -136,6 +159,7 @@ impl Platform {
             CiscoIos | CiscoNxos | CiscoAsa | CiscoFtd | Fortios | Panos | AristaEos | Junos => None,
             Aoscx | Aoss | CiscoIosxr | CiscoS300 | CiscoViptela | CiscoWlcAireos => None,
             MikrotikRouteros | UbiquitiEdgeos | Vyos | Cumulus | CumulusNvue | Sonic => None,
+            Onyx | DellOs10 | Esxi | Linux | Windows => None,
             HpeComware => Some(&comware::Comware),
             HuaweiVrp => Some(&vrp::Vrp),
             RuckusIcx => Some(&icx::Icx),
@@ -172,6 +196,11 @@ impl Platform {
             Cumulus => cumulus::unknown(cumulus::Cli::Nclu, command),
             CumulusNvue => cumulus::unknown(cumulus::Cli::Nvue, command),
             Sonic => sonic::unknown(command),
+            Onyx => onyx::unknown(command),
+            DellOs10 => dell_os10::unknown(),
+            Esxi => esxi::unknown(command),
+            Linux => linux::unknown(command),
+            Windows => windows::unknown(command),
         }
     }
 
@@ -200,6 +229,9 @@ impl Platform {
             UbiquitiEdgeos => vyatta::is_session_command(vyatta::Shell::Edgeos, command),
             Vyos => vyatta::is_session_command(vyatta::Shell::Vyos, command),
             Cumulus | CumulusNvue | Sonic => false,
+            Onyx => onyx::is_session_command(&starts),
+            DellOs10 => dell_os10::is_session_command(&starts),
+            Esxi | Linux | Windows => false,
         }
     }
 
@@ -211,7 +243,20 @@ impl Platform {
         if let Some(d) = self.dialect() {
             return d.escalates(command);
         }
-        matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos) && command.trim() == "enable"
+        matches!(self, Platform::CiscoIos | Platform::CiscoNxos | Platform::CiscoAsa | Platform::AristaEos | Platform::Onyx) && command.trim() == "enable"
+    }
+
+    /// Whether `enable` asks for a password where the login has one. Onyx's
+    /// does not.
+    pub fn enable_asks_password(self) -> bool {
+        !matches!(self, Platform::Onyx)
+    }
+
+    /// Whether the platform has a pager at all: a shell (ESXi, a Linux host,
+    /// Windows, Cumulus, SONiC) prints a reply whole, whatever a device's
+    /// `page_lines` says.
+    pub fn has_pager(self) -> bool {
+        !matches!(self, Platform::Esxi | Platform::Linux | Platform::Windows | Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic)
     }
 
     pub fn enters_config(self, command: &str) -> bool {
@@ -235,6 +280,9 @@ impl Platform {
             Platform::MikrotikRouteros => false,
             Platform::UbiquitiEdgeos | Platform::Vyos => vyatta::enters_config(c),
             Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic => false,
+            Platform::Onyx => onyx::enters_config(c),
+            Platform::DellOs10 => dell_os10::enters_config(c),
+            Platform::Esxi | Platform::Linux | Platform::Windows => false,
         }
     }
 
@@ -265,6 +313,8 @@ impl Platform {
             (Junos, ["set", "cli", "screen-length", n]) => lines(n),
             (Panos, ["set", "cli", "pager", "off"]) => Some(None),
             (Panos, ["set", "cli", "pager", "on"]) => Some(Some(self.page_length())),
+            (Onyx, w) => onyx::sets_paging(w),
+            (DellOs10, w) => dell_os10::sets_paging(w),
             (UbiquitiEdgeos, w) => vyatta::sets_paging(vyatta::Shell::Edgeos, w),
             (Vyos, w) => vyatta::sets_paging(vyatta::Shell::Vyos, w),
             (Aoscx, words) => aoscx::sets_paging(words, self.page_length()),
@@ -302,8 +352,12 @@ impl Platform {
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.more(from, to, total)),
             MikrotikRouteros => routeros::MORE.into(),
             UbiquitiEdgeos | Vyos => vyatta::MORE.into(),
-            // A Linux shell has no pager (`pages`).
+            // A Linux shell has no pager (`has_pager`).
             Cumulus | CumulusNvue | Sonic => String::new(),
+            Onyx => onyx::more(from, to),
+            DellOs10 => dell_os10::MORE.into(),
+            // A shell has no pager.
+            Esxi | Linux | Windows => String::new(),
         }
     }
 
@@ -315,8 +369,8 @@ impl Platform {
         use Platform::*;
         match self {
             CiscoIos | AristaEos | CiscoIosxr => format!("{}{}{}", "\x08".repeat(width), " ".repeat(width), "\x08".repeat(width)),
-            CiscoNxos | Panos => "\r\x1b[K".into(),
-            CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela | CiscoWlcAireos => format!("\r{}\r", " ".repeat(width)),
+            CiscoNxos | Panos | Onyx => "\r\x1b[K".into(),
+            CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela | CiscoWlcAireos | DellOs10 | Esxi | Linux | Windows => format!("\r{}\r", " ".repeat(width)),
             Aoscx => aoscx::WIPE.into(),
             Aoss => aoss::WIPE.into(),
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => self.added(|d| d.wipe(marker)),
@@ -324,12 +378,6 @@ impl Platform {
             UbiquitiEdgeos | Vyos => vyatta::WIPE.into(),
             Cumulus | CumulusNvue | Sonic => String::new(),
         }
-    }
-
-    /// Whether the CLI has a pager at all: a Linux shell (Cumulus, SONiC) pages
-    /// nothing, whatever a device's `page_lines` says.
-    pub fn pages(self) -> bool {
-        !matches!(self, Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic)
     }
 
     /// The user a login was for and the rows its options set, where the

@@ -68,6 +68,9 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
         MikrotikRouteros => "/system resource print",
         Cumulus => "net show system",
         CumulusNvue => "nv show system",
+        Esxi => "esxcli --formatter=json system version get",
+        Linux => "ip -j link",
+        Windows => "Get-NetAdapter | ConvertTo-Json",
         _ => "show version",
     }
 }

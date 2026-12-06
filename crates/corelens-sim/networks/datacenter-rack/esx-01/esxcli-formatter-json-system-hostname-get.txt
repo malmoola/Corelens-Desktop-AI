@@ -1,0 +1,1 @@
+{"DomainName": "rack.example.test", "FullyQualifiedDomainName": "esx-01.rack.example.test", "HostName": "esx-01"}

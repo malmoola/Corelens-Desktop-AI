@@ -1,0 +1,1 @@
+{"lldp":{"interface":{"eno1":{"via":"LLDP","rid":"1","age":"21 days, 03:12:40","chassis":{"ONYX-1":{"id":{"type":"mac","value":"00:02:c9:a8:40:00"},"descr":"NVIDIA Onyx SN2010","mgmt-ip":"10.255.84.11","capability":[{"type":"Bridge","enabled":true},{"type":"Router","enabled":false}]}},"port":{"id":{"type":"ifname","value":"Eth1/2"},"descr":"pve-1 eno1","ttl":"120"}}}}}

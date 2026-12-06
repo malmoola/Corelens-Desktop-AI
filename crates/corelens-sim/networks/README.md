@@ -42,7 +42,8 @@ devices:
                            # aoss, cisco_iosxr, cisco_s300, cisco_viptela,
                            # cisco_wlc_aireos, mikrotik_routeros,
                            # ubiquiti_edgeos, vyos, cumulus, cumulus_nvue,
-                           # sonic; and those in "Platforms added from
+                           # sonic, onyx, dell_os10, esxi, linux, windows;
+                           # and those in "Platforms added from
                            # documentation"
     # optional: dir, privileged (false: `enable` needed), login, banner,
     # prompt_user, aliases {"show run": "show running-config"}, page_lines,

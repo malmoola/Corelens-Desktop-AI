@@ -136,7 +136,8 @@ PLATFORMS = {
 }
 
 # A pager's prompt where a reply stops for a key (IOS's and EOS's
-# ` --More-- `, `-- More --`, the ASA's and FTD's `<--- More --->`,
+# ` --More-- `, `-- More --`, `--more--` as OS10 draws it, the ASA's and
+# FTD's `<--- More --->`,
 # Comware's and VRP's `  ---- More ----` with both its spaces; FastIron's,
 # ArubaOS's and ExtremeXOS's longer markers whole; Junos's
 # `---(more 40%)---`; less's `lines 1-24` at the start of a line, as PAN-OS
@@ -144,7 +145,7 @@ PLATFORMS = {
 # Cisco 300 series' line of keys), and terminal colour and cursor codes,
 # looked for in a reply's last 80 characters. The erase-line code is kept
 # while a reply is read: after a pager's marker it is the marker's wipe.
-_MORE = re.compile(r" {0,2}<?-{2,} ?More ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?")
+_MORE = re.compile(r" {0,2}<?-{2,} ?[Mm]ore ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # Where a marker was taken out (its width between NULs) and what erases it
@@ -178,6 +179,16 @@ SESSION_STEP = re.compile(
     r"|end$|abort$|config global$|config vdom$|edit \S+$|changeto (context \S+|system)$"
     r"|set system setting target-vsys \S+$|enable$|exit$|logout$|quit$|a$|y$|n$|\r?$)"
 )
+
+
+def _catalog_prompt(spec: dict) -> Optional[str]:
+    """The prompt a catalog names: its `prompt_pattern`, or else every
+    privilege level's pattern together (a shell's catalog names only its
+    level), or None. As the Rust session engine takes it."""
+    if spec.get("prompt_pattern"):
+        return spec["prompt_pattern"]
+    levels = [lvl.get("pattern") for lvl in (spec.get("privilege_levels") or {}).values() if isinstance(lvl, dict) and lvl.get("pattern")]
+    return "|".join(f"(?:{p})" for p in levels) or None
 
 
 def fingerprint_of(key) -> str:
@@ -288,7 +299,7 @@ class Session:
             # catalog's prompt pattern, or a loose one that matches every CLI.
             # GenericDriver knows no privilege levels, so no auth_secondary.
             del common["auth_secondary"]
-            prompt = (None if self.via else self.spec.get("prompt_pattern")) or r"^.*[>#$%\]]\s*$"
+            prompt = (None if self.via else _catalog_prompt(self.spec)) or r"^.*[>#$%\]]\s*$"
             # A banner whose question waits for an answer (FortiOS) is read
             # before anything is typed: the generic driver's own opening
             # sends a line end to find the prompt, and any key but the

@@ -64,6 +64,12 @@ fn shape(run: &DeviceRun) -> (Option<String>, Option<String>, Option<String>, Ve
     (run.failure.clone(), run.os.clone(), run.identified_by.clone(), steps)
 }
 
+/// Whether the catalog a run recognised has no commands and no probes
+/// yet, so that its session can give no rows.
+fn commandless(catalogs: &[Catalog], run: &DeviceRun) -> bool {
+    catalogs.iter().find(|c| Some(&c.os) == run.os.as_ref()).is_some_and(|c| c.commands.is_empty() && c.live_path.is_empty() && c.caps_probe.is_empty())
+}
+
 async fn collect_all<S: CollectorSession>(mut engine: S, catalogs: &[Catalog], net: &Network) -> (BTreeMap<String, DeviceRun>, Simulator) {
     let sim = Simulator::start(net, None, 0).await.unwrap();
     let mut runs = BTreeMap::new();
@@ -93,7 +99,13 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         let (by_rust, rust_sim) = collect_all(rust.start().await.unwrap(), &catalogs, &net).await;
         for (name, run) in &by_rust {
             assert_eq!(run.failure, None, "{}/{name} failed through the Rust session: {:?}", net.spec.name, run.log);
-            assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{}/{name}: no rows through the Rust session: {:?}", net.spec.name, run.log);
+            // A catalog with no commands yet (Dell OS10's) is recognised and
+            // its session opened and closed; it has no step to give rows.
+            if commandless(&catalogs, run) {
+                assert!(run.results.is_empty(), "{}/{name}: steps with no catalog command: {:?}", net.spec.name, run.log);
+            } else {
+                assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{}/{name}: no rows through the Rust session: {:?}", net.spec.name, run.log);
+            }
             contexts += run.results.iter().filter(|r| r.step.context.is_some()).count();
         }
         platforms.extend(net.devices.iter().map(|d| format!("{:?}", d.spec.platform)));
@@ -118,7 +130,7 @@ async fn every_network_with_paging_on_gives_the_sidecar_s_rows_through_the_rust_
         report.push(format!("{:18} {} devices, {} replies stopped at the pager", net.spec.name, by_rust.len(), rust_sim.paged().len()));
     }
     eprintln!("{}", report.join("\n"));
-    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss, Platform::CiscoIosxr, Platform::CiscoS300, Platform::CiscoViptela, Platform::CiscoWlcAireos];
+    let all = [Platform::CiscoIos, Platform::CiscoNxos, Platform::CiscoAsa, Platform::CiscoFtd, Platform::Fortios, Platform::Panos, Platform::AristaEos, Platform::Junos, Platform::Aoscx, Platform::Aoss, Platform::CiscoIosxr, Platform::CiscoS300, Platform::CiscoViptela, Platform::CiscoWlcAireos, Platform::Onyx, Platform::DellOs10, Platform::Esxi, Platform::Linux, Platform::Windows];
     let missing: Vec<String> = all.iter().map(|p| format!("{p:?}")).filter(|p| !platforms.contains(p)).collect();
     eprintln!("platforms collected: {platforms:?}");
     assert!(missing.is_empty(), "platforms in no network: {missing:?}");
@@ -173,7 +185,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
     let sidecar = dev_sidecar();
     let rust = RustStart::new(templates());
     let mut chosen = one_per_platform();
-    let want = ["Aoscx", "Aoss", "AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Panos", "RuckusIcx"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "DellOs10", "Esxi", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Linux", "Onyx", "Panos", "RuckusIcx", "Windows"];
     // The platforms of the Linux-like and RouterOS shells are read alike
     // in tests of their own (`the_documented_platforms_read_alike.rs`).
     chosen.retain(|k, _| want.contains(&k.as_str()));
@@ -203,12 +215,21 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             "ExtremeExos" => "extreme_exos",
             "RuckusIcx" => "ruckus_icx",
             "HuaweiVrp" => "huawei_vrp",
+            "Onyx" => "onyx",
+            "DellOs10" => "dell_os10",
+            "Esxi" => "esxi",
+            "Linux" => "hosts",
+            "Windows" => "windows",
             other => panic!("{other}: no catalog named for it"),
         };
         assert_eq!(run.os.as_deref(), Some(catalog), "{platform} {name}: recognised as another OS through the Rust session: {:?}", run.log);
         assert_eq!(run.failure, None, "{platform} {name}: failed through the Rust session: {:?}", run.log);
-        assert!(!run.results.is_empty(), "{platform} {name}: no step ran through the Rust session: {:?}", run.log);
-        assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{platform} {name}: no rows through the Rust session: {:?}", run.log);
+        if commandless(&catalogs, run) {
+            assert!(run.results.is_empty(), "{platform} {name}: steps with no catalog command: {:?}", run.log);
+        } else {
+            assert!(!run.results.is_empty(), "{platform} {name}: no step ran through the Rust session: {:?}", run.log);
+            assert!(run.results.iter().any(|r| r.outcome.status == "ok" && !r.outcome.rows.is_empty()), "{platform} {name}: no rows through the Rust session: {:?}", run.log);
+        }
         match platform.as_str() {
             "CiscoFtd" => {
                 assert_eq!(run.prompt, ">", "{platform} {name}: opened at another prompt");
@@ -248,6 +269,9 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
             Platform::HpeComware => "display version",
             Platform::Fortiswitch => "get system status",
             Platform::HuaweiVrp => "display version",
+            Platform::Esxi => "esxcli --formatter=json system version get",
+            Platform::Linux => "ip -j link",
+            Platform::Windows => "Get-NetAdapter | ConvertTo-Json",
             _ => "show version",
         };
         let (plain, _) = recognise(rust.start().await.unwrap(), net, probe).await;
@@ -255,7 +279,7 @@ async fn each_simulated_platform_reads_alike_through_both_engines_with_its_pager
         locked.devices[0].spec.page_lines = Some(4);
         locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page", "terminal datadump", "paginate false"].map(String::from));
         let (paged, sim) = recognise(rust.start().await.unwrap(), &locked, probe).await;
-        if plain.lines().count() > 4 {
+        if plain.lines().count() > 4 && net.devices[0].spec.platform.has_pager() {
             assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
         }
         assert_eq!(paged, plain, "{platform} {name}: the pager or its wipe was left in `{probe}`");

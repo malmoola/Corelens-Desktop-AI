@@ -1,0 +1,16 @@
+Product name:      Onyx
+Product release:   3.10.4504
+Build ID:          #1-dev
+Build date:        2023-06-14 10:21:07
+Target arch:       x86_64
+Target hw:         x86_64
+Built by:          sim@example.test
+Version summary:   X86_64 3.10.4504 2023-06-14 10:21:07 x86_64
+Product model:     x86onie
+Host ID:           0002C9A84011
+System UUID:       03000200-0400-0500-0006-000700080084
+Uptime:            21d 4h 2m 11.512s
+CPU load averages: 0.21 / 0.18 / 0.15
+Number of CPUs:    4
+System memory:     2911 MB used / 4857 MB free / 7768 MB total
+Swap:              0 MB used / 0 MB free / 0 MB total

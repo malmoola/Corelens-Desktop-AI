@@ -1,0 +1,7 @@
+Flags: D - Down, U - Up, P - Up in port-channel (members)
+       S - Suspend in port-channel (members), I - Individual
+-----------------------------------------------------------------------
+Group Port-      Type       Member Ports
+Channel
+-----------------------------------------------------------------------
+1 Po1(U)         LACP       Eth1/21(P) Eth1/22(P)

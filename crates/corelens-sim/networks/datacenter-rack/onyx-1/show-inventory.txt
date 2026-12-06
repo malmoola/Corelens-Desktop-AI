@@ -1,0 +1,7 @@
+-----------------------------------------------------------------------
+Module     Part Number        Serial Number        Asic Rev.    HW Rev.
+-----------------------------------------------------------------------
+CHASSIS    MSN2010-CB2F       MT0000X08401         N/A          B3
+MGMT       MSN2010-CB2F       MT0000X08401         1            B3
+FAN1       MTEF-FANF-A        MT0000X08402         N/A          A1
+PS1        MTEF-PSF-AC-A      MT0000X08403         N/A          A1

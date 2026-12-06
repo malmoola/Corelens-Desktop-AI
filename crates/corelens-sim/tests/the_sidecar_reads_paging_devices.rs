@@ -169,7 +169,7 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             chosen.insert(key, one);
         }
     }
-    let want = ["Aoscx", "Aoss", "AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Panos", "RuckusIcx"];
+    let want = ["Aoscx", "Aoss", "AristaEos", "ArubaOs", "CiscoAsa", "CiscoFtd", "CiscoIos", "CiscoIosxr", "CiscoNxos", "CiscoS300", "CiscoViptela", "CiscoWlcAireos", "DellOs10", "Esxi", "ExtremeExos", "Fortios", "Fortiswitch", "HpeComware", "HuaweiVrp", "Junos", "Linux", "Onyx", "Panos", "RuckusIcx", "Windows"];
     // The platforms of the Linux-like and RouterOS shells are read in
     // tests of their own (`the_documented_platforms_read_alike.rs`).
     chosen.retain(|k, _| want.contains(&k.as_str()));
@@ -192,6 +192,9 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
             Platform::HpeComware => "display version",
             Platform::Fortiswitch => "get system status",
             Platform::HuaweiVrp => "display version",
+            Platform::Esxi => "esxcli --formatter=json system version get",
+            Platform::Linux => "ip -j link",
+            Platform::Windows => "Get-NetAdapter | ConvertTo-Json",
             _ => "show version",
         };
         let name = net.devices[0].spec.name.clone();
@@ -201,8 +204,13 @@ async fn the_pass_that_recognises_a_device_reads_past_every_platform_s_pager() {
         locked.devices[0].spec.page_lines = Some(4);
         locked.devices[0].spec.refuse.extend(["terminal length 0", "terminal pager 0", "set cli screen-length 0", "set cli pager off", "no page", "terminal datadump", "paginate false"].map(String::from));
         let (paged, sim) = recognise(&location, &locked, probe).await;
-        assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
-        assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");
+        if net.devices[0].spec.platform.has_pager() {
+            assert!(!sim.paged().is_empty(), "{platform} {name}: `{probe}` never stopped at the pager");
+            assert!(plain.lines().count() > 4, "{platform} {name}: `{probe}` is shorter than a page");
+        } else {
+            // A shell prints a reply whole whatever length it is given.
+            assert!(sim.paged().is_empty(), "{platform} {name}: a shell paged `{probe}`");
+        }
         assert_eq!(paged, plain, "{platform} {name}: the pager or its wipe was left in `{probe}`");
         eprintln!("{platform:10} {name:10} `{probe}` read past its pager");
     }

@@ -401,7 +401,7 @@ impl Network {
     pub fn paging_on(&self) -> Network {
         let mut net = self.clone();
         for d in &mut net.devices {
-            if d.spec.page_lines.is_none() && d.spec.platform != Platform::Fortios {
+            if d.spec.page_lines.is_none() && d.spec.platform != Platform::Fortios && d.spec.platform.has_pager() {
                 d.spec.page_lines = Some(d.spec.platform.page_length());
             }
         }

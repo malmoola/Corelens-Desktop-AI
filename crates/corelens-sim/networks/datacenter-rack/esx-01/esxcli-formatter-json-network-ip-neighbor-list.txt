@@ -1,0 +1,1 @@
+[{"Expiry": "1187 sec", "Interface": "vmk0", "MACAddress": "00:00:5e:00:01:54", "Neighbor": "10.255.84.1", "Type": "Unknown"}, {"Expiry": "903 sec", "Interface": "vmk1", "MACAddress": "52:54:00:a8:42:01", "Neighbor": "10.84.30.31", "Type": "Unknown"}]

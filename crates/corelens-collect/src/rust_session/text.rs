@@ -16,14 +16,14 @@ static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> =
     LazyLock::new(|| regex::bytes::Regex::new(r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))").expect("a fixed pattern"));
 
 /// A pager's marker where a reply stops for a key: IOS's and EOS's
-/// ` --More-- `, `-- More --`, the ASA's `<--- More --->`, Comware's and
-/// VRP's `  ---- More ----` with both its spaces, FastIron's, ArubaOS's
-/// and ExtremeXOS's longer markers whole, Junos's `---(more 40%)---`,
-/// less's `lines 1-24` at the start of a line, AOS-CX's and AOS-S's
-/// `-- MORE --` with its line of help, and the Cisco 300 series' line of
-/// keys; looked for in a reply's last 80 characters.
+/// ` --More-- `, `-- More --`, `--more--` as OS10 draws it, the ASA's
+/// `<--- More --->`, Comware's and VRP's `  ---- More ----` with both its
+/// spaces, FastIron's, ArubaOS's and ExtremeXOS's longer markers whole,
+/// Junos's `---(more 40%)---`, less's `lines 1-24` at the start of a line,
+/// AOS-CX's and AOS-S's `-- MORE --` with its line of help, and the Cisco
+/// 300 series' line of keys; looked for in a reply's last 80 characters.
 static MORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r" {0,2}<?-{2,} ?More ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?").expect("a fixed pattern")
+    Regex::new(r" {0,2}<?-{2,} ?[Mm]ore ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?").expect("a fixed pattern")
 });
 
 /// A terminal code, and one that is not the erase-line code (kept while
@@ -340,6 +340,17 @@ mod tests {
         let marker = "More: <space>,  Quit: q or CTRL+Z, One line: <return> ";
         assert_eq!(r.feed(format!("\none\ntwo\n{marker}").as_bytes()), Paged::PressKey);
         assert_eq!(r.feed(&chunk(format!("\r{}\rthree\nSG-1#", " ".repeat(marker.len())).as_bytes())), Paged::Whole);
+        assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// OS10's `--more--`: IOS's marker in lower case, wiped with spaces
+    /// between carriage returns.
+    #[test]
+    fn a_lowercase_more_marker_is_answered_and_wiped() {
+        let p = Regex::new(r"(?mi)^OS10-1#$").unwrap();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\none\ntwo\n--more--"), Paged::PressKey);
+        assert_eq!(r.feed(format!("\r{}\rthree\nOS10-1#", " ".repeat(8)).as_bytes()), Paged::Whole);
         assert_eq!(r.finish(), "one\ntwo\nthree");
     }
 }

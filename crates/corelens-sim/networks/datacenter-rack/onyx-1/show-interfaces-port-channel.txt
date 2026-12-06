@@ -1,0 +1,7 @@
+Po1:
+  Admin state         : Enabled
+  Operational state   : Up
+  Description         : uplink OS10-1
+  Mac address         : 00:02:C9:A8:40:15
+  MTU                 : 9216 bytes (Maximum packet size 9238 bytes)
+  Actual speed        : 200G

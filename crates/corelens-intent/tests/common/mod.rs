@@ -63,6 +63,11 @@ fn catalog_of(platform: Platform) -> &'static str {
         Platform::Cumulus => "cumulus",
         Platform::CumulusNvue => "cumulus_nvue",
         Platform::Sonic => "sonic",
+        Platform::Onyx => "onyx",
+        Platform::DellOs10 => "dell_os10",
+        Platform::Esxi => "esxi",
+        Platform::Linux => "hosts",
+        Platform::Windows => "windows",
     }
 }
 
