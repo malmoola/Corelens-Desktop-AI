@@ -369,6 +369,137 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await page.close();
 }
 
+// ------------------------------------------------------------- the line while a link is drawn, seen
+// The line that follows the pointer has to be painted, not only present:
+// it was in the document all along, inside an <svg> sized 0 by 0, which a
+// browser does not render at all, so nothing showed until the link was made.
+// Read from the pixels on screen, on the dark ground and on the light one.
+{
+  const page = await open(browser, fixture("smoothstep"));
+  const shots = process.env.OUT_DIR ?? out;
+  const view = await page.evaluate(() => {
+    const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
+    const b = document.querySelector(".react-flow__pane").getBoundingClientRect();
+    return { k: m.a, x: b.x + m.e, y: b.y + m.f };
+  });
+  const screen = (fx, fy) => ({ x: view.x + fx * view.k, y: view.y + fy * view.k });
+  const count = () => page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.length);
+  // FI1 at (0, 240): centre (38, 278). FI2 at (600, 220): centre (638, 258).
+  const fi1 = { x: 38, y: 278 }, fi2 = { x: 638, y: 258 };
+  /** The ghost line's end, in flow coordinates, once it is at (fx, fy). */
+  const endAt = (fx, fy) => page.waitForFunction(([x, y]) => {
+    const g = document.querySelector(".cv-link-ghost");
+    return g && Math.abs(Number(g.getAttribute("x2")) - x) < 1.5 && Math.abs(Number(g.getAttribute("y2")) - y) < 1.5;
+  }, [fx, fy]);
+  /** How the line is drawn, and what could be hiding it. */
+  const looks = () => page.evaluate(() => {
+    const g = document.querySelector(".cv-link-ghost");
+    const cs = getComputedStyle(g);
+    let opacity = Number(cs.opacity) * Number(cs.strokeOpacity);
+    const hidden = [];
+    for (let e = g; e && e !== document.body; e = e.parentElement) {
+      const c = getComputedStyle(e);
+      if (e !== g) opacity *= Number(c.opacity);
+      if (c.display === "none" || c.visibility === "hidden") hidden.push(e.tagName + "." + (e.className?.baseVal ?? e.className));
+    }
+    const host = g.ownerSVGElement;
+    const canvas = document.querySelector(".cv-canvas");
+    const flow = document.querySelector(".react-flow");
+    return {
+      stroke: cs.stroke, width: parseFloat(cs.strokeWidth), opacity, hidden,
+      ground: getComputedStyle(document.querySelector(".react-flow__pane")).backgroundColor,
+      hostSize: [Number(host.getAttribute("width")), Number(host.getAttribute("height"))],
+      gestures: [...canvas.classList].filter((c) => /^is-(far|panning|moving|zooming)/.test(c)).concat(flow.hasAttribute("data-moving") ? ["data-moving"] : []),
+      a: { x: Number(g.getAttribute("x1")), y: Number(g.getAttribute("y1")) },
+      b: { x: Number(g.getAttribute("x2")), y: Number(g.getAttribute("y2")) },
+    };
+  });
+  const rgb = (c) => (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+  const lum = ([r, g, b]) => {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const contrast = (x, y) => { const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p); return (hi + 0.05) / (lo + 0.05); };
+  /** Of points along the middle of the line on screen, how many have a pixel
+   *  of the line's own colour within a pixel of them. */
+  const painted = async (a, b, colour) => {
+    const png = (await page.screenshot()).toString("base64");
+    const pts = [];
+    for (let i = 0; i <= 20; i++) {
+      const t = 0.3 + (0.5 * i) / 20;
+      pts.push(screen(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+    }
+    return page.evaluate(async ([data, pts, want]) => {
+      const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const cv = new OffscreenCanvas(bmp.width, bmp.height);
+      const cx = cv.getContext("2d");
+      cx.drawImage(bmp, 0, 0);
+      const scale = bmp.width / window.innerWidth;
+      let hits = 0;
+      for (const p of pts) {
+        const x0 = Math.round(p.x * scale), y0 = Math.round(p.y * scale);
+        const px = cx.getImageData(x0 - 1, y0 - 1, 3, 3).data;
+        for (let i = 0; i < px.length; i += 4) {
+          if (Math.abs(px[i] - want[0]) + Math.abs(px[i + 1] - want[1]) + Math.abs(px[i + 2] - want[2]) < 90) { hits++; break; }
+        }
+      }
+      return hits;
+    }, [png, pts, colour]);
+  };
+
+  for (const ground of ["dark", "light"]) {
+    if (ground === "light") {
+      await page.evaluate(() => window.__cvStore.getState().setSettings({ ground: "light" }));
+      await page.locator(".cv-app.is-light").first().waitFor();
+    }
+    const n0 = await count();
+    const away = screen(fi1.x - 20, fi1.y + 120);
+    await page.mouse.move(away.x, away.y);
+    // At -30°, clear of the ends of FI1's links, which a press would take.
+    const start = screen(fi1.x + 44 * Math.cos(-Math.PI / 6), fi1.y + 44 * Math.sin(-Math.PI / 6));
+    await page.mouse.move(start.x, start.y, { steps: 4 });
+    await page.locator('.cv-link-band.is-live[data-node="fi1"]').waitFor();
+    await page.mouse.down();
+    await page.locator(".cv-link-ghost").waitFor({ state: "attached" });
+    // Several moves and no release: the link is being drawn.
+    const mid = { x: 250, y: 340 };
+    const m = screen(mid.x, mid.y);
+    await page.mouse.move(m.x, m.y, { steps: 10 });
+    await endAt(mid.x, mid.y);
+    const seen = await looks();
+    check(`${ground}: while a link is drawn, its line follows the pointer`, Math.hypot(seen.b.x - seen.a.x, seen.b.y - seen.a.y) > 100, JSON.stringify([seen.a, seen.b]));
+    check(`${ground}: …in a drawing that is rendered (not sized 0 by 0)`, seen.hostSize[0] > 0 && seen.hostSize[1] > 0, JSON.stringify(seen.hostSize));
+    check(`${ground}: …with nothing above it hidden and no gesture class on the canvas`, seen.hidden.length === 0 && seen.gestures.length === 0, JSON.stringify(seen));
+    check(`${ground}: …stroked in a colour, at least 1.5 px wide and not see-through`,
+      !/none|transparent/.test(seen.stroke) && !/rgba\(.*,\s*0\)$/.test(seen.stroke) && seen.width >= 1.5 && seen.opacity > 0.5, JSON.stringify(seen));
+    const ratio = contrast(rgb(seen.stroke), rgb(seen.ground));
+    check(`${ground}: …that stands out from the canvas`, ratio >= 3, `${ratio.toFixed(2)} (${seen.stroke} on ${seen.ground})`);
+    const hits = await painted(seen.a, seen.b, rgb(seen.stroke));
+    check(`${ground}: …and is painted on screen along its length`, hits >= 8, `${hits} of 21 points`);
+    if (shots) await page.screenshot({ path: `${shots}/ringends-drawing-${ground}.png` });
+    // It keeps following.
+    const next = { x: 320, y: 150 };
+    const nx = screen(next.x, next.y);
+    await page.mouse.move(nx.x, nx.y, { steps: 6 });
+    await endAt(next.x, next.y);
+    const again = await looks();
+    const hits2 = await painted(again.a, again.b, rgb(again.stroke));
+    check(`${ground}: …and is drawn where the pointer has gone`, hits2 >= 8, `${hits2} of 21 points`);
+    // Let go on the other device: the link is made, as before.
+    const onto = screen(fi2.x, fi2.y);
+    await page.mouse.move(onto.x, onto.y, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForFunction((n) => window.__cvStore.getState().doc.pages[0].edges.length === n + 1, n0);
+    await page.locator(".cv-link-ghost").waitFor({ state: "detached" });
+    const made = await page.evaluate(() => { const es = window.__cvStore.getState().doc.pages[0].edges; const e = es[es.length - 1]; return [e.source, e.target]; });
+    check(`${ground}: let go on the other device, the link is made`, made[0] === "fi1" && made[1] === "fi2", JSON.stringify(made));
+    // Taken away again, so the next pass starts from the same ring.
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction((n) => window.__cvStore.getState().doc.pages[0].edges.length === n, n0);
+  }
+  await page.close();
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

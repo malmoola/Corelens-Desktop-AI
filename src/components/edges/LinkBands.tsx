@@ -319,7 +319,10 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   if (!hovered && !ghost && selected.length === 0) return null;
   return (
     <ViewportPortal>
-      <svg className="cv-link-bands" data-yield={yielding ? '' : undefined} width="0" height="0" overflow="visible" aria-hidden>
+      {/* One pixel, not none: an <svg> 0 wide or 0 high is not rendered at
+          all, overflow or not, and the band, the grips and the line that
+          follows the pointer were in the document but never painted. */}
+      <svg className="cv-link-bands" data-yield={yielding ? '' : undefined} width="1" height="1" overflow="visible" aria-hidden>
         {selected
           .filter((id) => id !== hover)
           .map((id) => {
