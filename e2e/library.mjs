@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/library.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -68,10 +68,11 @@ await page.addInitScript(({ p, lib }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      // A folder of stencils takes a while: the answer comes after a pause,
-      // with what the scan has to say about the folder.
+      // A folder of stencils takes a while: the answer comes when the
+      // harness says the scan is done, with what the scan has to say about
+      // the folder.
       if (cmd === "list_icon_library")
-        return new Promise((resolve) => setTimeout(() => resolve({
+        return new Promise((resolve) => { window.__finishScan = () => resolve({
           dir: "/shapes", icons: lib, skipped: ["Pack.zip › broken.vss: vss2xhtml: bad header"],
           notes: [
             { kind: "zipsOpened", zips: 2, files: 140 },
@@ -79,7 +80,7 @@ await page.addInitScript(({ p, lib }) => {
             { kind: "notShapes", files: 35, extensions: [".ai", ".cdr", ".pdf", ".pptx", ".xls"] },
           ],
           problems: [{ file: "Pack.zip › broken.vss", why: "conversionFailed", detail: "vss2xhtml: bad header" }],
-        }), 1500));
+        }); });
       if (cmd === "job_cancel") { window.__cancelled = args.id; return Promise.resolve(true); }
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       return Promise.resolve([]);
@@ -100,21 +101,23 @@ await page.locator('[data-region="icon-library"] > summary').click();
 await settle(page);
 await page.getByPlaceholder("/path/to/icons").fill("/shapes");
 await page.locator("button", { hasText: "Load folder" }).first().click();
-await settle(page);
+await page.waitForFunction(() => typeof window.__finishScan === "function");
 
 // While the folder is read, the section says where the scan is and offers Stop.
 await page.evaluate(() => window.__cvStore.getState().setJobs([
   { id: 7, kind: "icon-scan", state: "running", phase: "Converting Catalyst 9300.vss", done: 3, total: 140, startedMs: Date.now() },
 ]));
-await settle(page);
+// The scan's answer is still held back, so the page is not at rest: wait
+// for the progress line instead.
+await page.locator('[data-region="icon-library-progress"]').waitFor();
 const progress = page.locator('[data-region="icon-library-progress"]');
 const progressText = (await progress.count()) ? await progress.innerText() : "";
 check("the panel shows the scan's progress while it converts",
   /Converting Catalyst 9300\.vss · 3 of 140/.test(progressText), progressText);
 await progress.locator("button", { hasText: "Stop" }).click();
-await settle(page);
-check("Stop asks the scan to stop", (await page.evaluate(() => window.__cancelled)) === 7);
-await page.evaluate(() => window.__cvStore.getState().setJobs([]));
+const cancelled = await until(() => page.evaluate(() => window.__cancelled), (id) => id !== undefined);
+check("Stop asks the scan to stop", cancelled === 7, String(cancelled));
+await page.evaluate(() => { window.__cvStore.getState().setJobs([]); window.__finishScan(); });
 await settle(page);
 
 const note = await page.locator(".cv-palette-note").first().innerText();
