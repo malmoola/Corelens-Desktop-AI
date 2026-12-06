@@ -31,7 +31,8 @@ session:
   source: generic shell prompt
   privilege_levels:
     exec:
-      pattern: ^PS [A-Za-z]:\\.*>\s?$
+      # PowerShell's own prompt on any drive or provider path.
+      pattern: ^PS .*>\s?$
   default_privilege: exec
   failed_when_contains:
     - "is not recognized as"

@@ -187,3 +187,30 @@ def test_a_shell_catalog_with_no_prompt_pattern_waits_for_its_privilege_levels_p
         assert not re.search(s.conn.comms_prompt_pattern, '[{"Name": "vmnic0", "MTU": 9000}]', re.M | re.I), os_name
     loose = Session("t", "192.0.2.1", 22, "generic", AUTH, {}, TIMEOUTS, lambda *a, **k: None)
     assert loose.conn.comms_prompt_pattern == r"^.*[>#$%\]]\s*$"
+
+
+def test_a_shell_catalog_s_prompt_is_every_common_shell_s_and_never_a_json_line():
+    # The level's pattern is the prompt the sidecar waits for, so it must be
+    # every prompt the platform's shells draw by default, not the Debian form
+    # alone: a Red Hat family host (`[user@host dir]$`), Alpine and BusyBox
+    # (`host:dir#`), Gentoo and older Raspberry Pi OS (`user@host dir $`),
+    # openSUSE (`user@host:dir>`), and PowerShell on any drive or provider.
+    # A JSON reply's last line is still never taken for one.
+    import pathlib
+    import re
+
+    import yaml
+
+    shells = {
+        "hosts": ["root@pve:~# ", "admin@deb12:/var/log$ ", "[admin@rhel9 ~]$ ", "[root@rocky8 ~]# ", "[root@rocky8 network-scripts]# ", "host:~# ", "alpine:/etc$ ", "pi@raspberrypi ~ $ ", "user@suse:~> "],
+        "windows": ["PS C:\\Users\\sim> ", "PS D:\\> ", "PS HKLM:\\SOFTWARE> ", "PS Microsoft.PowerShell.Core\\FileSystem::\\\\fs01\\share> "],
+        "esxi": ["[root@esxi01:~] "],
+    }
+    replies = ['[{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP"]}]', "}", "]", '  "Name": "vmnic0#"', "#", "$ ", "> ", "    Directory: C:\\Users\\sim>", "Total: 3 $"]
+    for os_name, prompts in shells.items():
+        catalog = yaml.safe_load((pathlib.Path(__file__).parents[2] / f"resources/catalog/{os_name}.yaml").read_text())
+        s = Session("t", "192.0.2.1", 22, os_name, AUTH, catalog["session"], TIMEOUTS, lambda *a, **k: None)
+        for p in prompts:
+            assert re.search(s.conn.comms_prompt_pattern, f"output line\n{p}", re.M | re.I), (os_name, p)
+        for r in replies:
+            assert not re.search(s.conn.comms_prompt_pattern, f"{r}\n", re.M | re.I), (os_name, r)

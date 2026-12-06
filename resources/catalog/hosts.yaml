@@ -30,9 +30,15 @@ fingerprint:
   match_regex: '"ifname"'
 session:
   source: generic shell prompt
+  # The prompt every common shell draws by default: Debian and Proxmox
+  # (`user@host:dir$`), the Red Hat family (`[user@host dir]$`), Alpine and
+  # BusyBox (`host:dir#`), Gentoo and older Raspberry Pi OS
+  # (`user@host dir $`) and openSUSE (`user@host:dir>`). Never a JSON line,
+  # which a looser pattern would end a reply at. A prompt set by hand to
+  # something else is not recognised.
   privilege_levels:
     exec:
-      pattern: ^\S+@\S+:.*[$#]\s?$
+      pattern: '^(?:\S+@\S+:.*|\[\S+@\S+ [^\]]*\]|[\w.\-]+:\S*|\S+@\S+ \S+)\s?[$#>]\s?$'
   default_privilege: exec
   failed_when_contains:
     - "command not found"
