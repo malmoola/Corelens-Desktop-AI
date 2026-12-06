@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/roomy.mjs
-import { chromium, settle as idle } from "./harness.mjs";
+import { HANG_MS, chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = Date.now();
@@ -115,8 +115,19 @@ check("a shape list folded by hand stays folded", (await width(".cv-palette")) =
 await st(() => window.__cvStore.getState().setPaletteOpen(true));
 
 // Presenting with the terminal open on the right: the diagram is the whole window.
+// The browser puts the window back from full screen a moment after the
+// page has left it, and refuses a resize until then: tried until it takes.
+const resize = async (size) => {
+  const deadline = Date.now() + HANG_MS;
+  for (;;) {
+    try { return await page.setViewportSize(size); } catch (e) {
+      if (!/restore it to normal state first/.test(String(e)) || Date.now() > deadline) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
 for (const w of [1000, 1900]) {
-  await page.setViewportSize({ width: w, height: 900 });
+  await resize({ width: w, height: 900 });
   await settle();
   await page.locator(".react-flow__pane").click({ position: { x: 150, y: 300 } });
   await page.keyboard.press("F5");
@@ -124,11 +135,12 @@ for (const w of [1000, 1900]) {
   const shown = await width(".react-flow");
   check(`presenting at ${w} px fills the window, terminal open or not`, shown >= w - 4, `${shown}px of ${w}`);
   await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.fullscreenElement === null);
   await settle();
 }
 
 // --- the keys -----------------------------------------------------------------
-await page.setViewportSize({ width: 1500, height: 900 });
+await resize({ width: 1500, height: 900 });
 await settle();
 await page.locator(".react-flow__pane").click({ position: { x: 200, y: 300 } });
 const zoom = () => st(() => document.querySelector(".react-flow__viewport")?.style.transform ?? "");
