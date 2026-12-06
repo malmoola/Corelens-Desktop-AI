@@ -244,16 +244,19 @@ await zoomTo(100);
   };
   // A folded box is drawn, not kept: measuring it writes nothing into the
   // project, so a page with a folded site is not rewritten (and marked
-  // unsaved) on every frame while nobody touches it.
-  const docWrites = () => page.evaluate(async () => {
+  // unsaved) on every frame while nobody touches it. Counted over drawn
+  // frames rather than a stretch of time, which a loaded machine fills with
+  // fewer of them.
+  const FRAMES = 60;
+  const docWrites = () => page.evaluate(async (frames) => {
     let n = 0;
     const stop = window.__cvStore.subscribe((a, b) => { if (a.doc !== b.doc) n += 1; });
-    await new Promise((r) => setTimeout(r, 800));
+    for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(() => r()));
     stop();
     return n;
-  });
+  }, FRAMES);
   const idleWrites = await docWrites();
-  check("with a site folded, nothing writes the project while nothing happens", idleWrites === 0, `${idleWrites} writes in 0.8 s`);
+  check("with a site folded, nothing writes the project while nothing happens", idleWrites === 0, `${idleWrites} writes in ${FRAMES} frames`);
   const before = await chipAgainstBox();
   const stepsBefore = await st(() => window.__cvStore.getState().past.length);
   const zoneRect = await page.locator('.react-flow__node[data-id="zbr"]').boundingBox();
