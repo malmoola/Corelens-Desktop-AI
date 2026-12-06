@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/join.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -97,7 +97,7 @@ const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 
 await page.addInitScript(({ p }) => {
@@ -130,8 +130,9 @@ await page.addInitScript(({ p }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const nodes = () =>
   page.evaluate(() => {
@@ -160,16 +161,16 @@ const edges = () =>
 // ---------------------------------------------------------------- the sweep
 
 await page.locator("button", { hasText: "Ping sweep" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.evaluate((hits) => {
   window.__cvEmit("corelens://sweep", { kind: "started", total: 254 });
   for (const h of hits) window.__cvEmit("corelens://sweep", { kind: "alive", ...h });
   window.__cvEmit("corelens://sweep", { kind: "finished", alive: hits.length, scanned: 254, cancelled: false });
 }, [SWEPT, SWEPT_SWITCH]);
-await page.waitForTimeout(400);
+await settle(page);
 
 await page.locator("button", { hasText: /Add 2 to diagram/ }).first().click();
-await page.waitForTimeout(500);
+await settle(page);
 
 const afterSweep = await nodes();
 check("the sweep puts both hosts on the diagram", afterSweep.length === 2, JSON.stringify(afterSweep));
@@ -183,27 +184,27 @@ check("a host with no name is labelled with its address",
 // ---------------------------------------------------------------- the crawl
 
 await page.locator("button", { hasText: "Discover devices" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.evaluate((r) => window.__cvEmit("corelens://crawl-result", r), crawlResult);
-await page.waitForTimeout(800);
+await settle(page);
 
 // The attached devices are behind a disclosure that has to be opened, the
 // same way an operator would.
 const attachedToggle = page.locator(".cv-attached summary").first();
 if (await attachedToggle.count()) {
   await attachedToggle.click();
-  await page.waitForTimeout(400);
+  await settle(page);
   // Opening the list is looking; the tick is choosing.
   await page.locator('[data-field="add-attached"] input').first().check();
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 const addToDiagram = page.locator("button").filter({ hasText: /^Add .* to diagram$/ }).last();
 await addToDiagram.click();
-await page.waitForTimeout(900);
+await settle(page);
 // The crawl's changes are reviewed, then applied.
 await page.locator(".cv-reconcile button", { hasText: /^Apply \d+ changes?$/ }).click();
-await page.waitForTimeout(600);
+await settle(page);
 
 const afterCrawl = await nodes();
 const links = await edges();
@@ -249,17 +250,17 @@ check("a link a crawl drew defaults to Bezier",
 // The reported fault: a second sweep laid a fresh block of boxes over the
 // network already drawn. Same hosts, same addresses, drawn twice.
 await page.locator("button", { hasText: "Ping sweep" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await page.evaluate((hits) => {
   window.__cvEmit("corelens://sweep", { kind: "started", total: 254 });
   for (const h of hits) window.__cvEmit("corelens://sweep", { kind: "alive", ...h });
   window.__cvEmit("corelens://sweep", { kind: "finished", alive: hits.length, scanned: 254, cancelled: false });
 }, [SWEPT, SWEPT_SWITCH]);
-await page.waitForTimeout(500);
+await settle(page);
 
 const addAgain = page.locator("button").filter({ hasText: /^Add 2 to diagram$/ }).first();
 await addAgain.click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const afterSecondSweep = await nodes();
 check("sweeping again does not draw the same hosts a second time",
@@ -294,7 +295,7 @@ check("and the VLAN", hostData?.vlan === "10", hostData?.vlan);
 // Every one of those must be editable, not a read-only badge: a value a
 // person corrects is theirs.
 await page.locator(".react-flow__node").first().click();
-await page.waitForTimeout(400);
+await settle(page);
 // Identity holds most of them; Connects to is under Ports.
 await inspectorTab("Identity");
 const inspectorFields = await page.locator(".cv-inspector label span, .cv-field span").allTextContents();
@@ -340,7 +341,7 @@ check("the switch sits above the host it feeds",
 // Undo has to put the arrangement back, because this rearranges rather than
 // tidies and that is a big change to a diagram someone may have arranged.
 await page.evaluate(() => window.__cvStore.getState().undo());
-await page.waitForTimeout(300);
+await settle(page);
 const restored = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   const pages = d.pages ? Object.values(d.pages) : [{ nodes: d.nodes }];

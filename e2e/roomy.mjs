@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/roomy.mjs
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = Date.now();
@@ -46,8 +46,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const width = (sel) => page.evaluate((sel) => {
@@ -57,7 +58,7 @@ const width = (sel) => page.evaluate((sel) => {
   return getComputedStyle(el).display === "none" ? 0 : Math.round(r.width);
 }, sel);
 const scale = () => st(() => Number(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")));
-const settle = () => page.waitForTimeout(400);
+const settle = () => idle(page);
 
 // --- the interface's size follows the window --------------------------------
 const small = await scale();
@@ -154,7 +155,7 @@ await page.reload({ waitUntil: "networkidle" });
 await settle();
 check("the size chosen is remembered", Math.abs((await scale()) - 0.6) < 0.001, String(await scale()));
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(600);
+await idle(page);
 await page.locator(".react-flow__pane").click({ position: { x: 200, y: 300 } });
 await page.keyboard.press("Control+Shift+Digit0");
 await settle();

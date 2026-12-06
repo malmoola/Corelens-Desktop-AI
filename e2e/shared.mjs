@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/shared.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -96,7 +96,7 @@ await page.addInitScript(({ local, shared, lock, ROOT }) => {
 }, { local, shared, lock, ROOT });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(600);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
@@ -117,18 +117,18 @@ check("the folder itself is this computer's setting, offered on the start screen
 // ------------------------------------------------------------ bringing one over
 const question = page.locator('[data-region="import-workspace"]');
 await away.locator("button").click();
-await page.waitForTimeout(500);
+await settle(page);
 check("Open from the shared folder asks first which workspace it joins", (await question.count()) === 1 && (await calls("adopt_shared_project")).length === 0);
 check("proposing the workspace of the name its copy carries", (await question.locator('[data-field="import-workspace"]').inputValue()) === "w-example" && (await question.locator('[data-hint="import-proposed"]').count()) === 1);
 check("saying where it comes from and that local only held there", /comes from the workspace Example Co\. There, local only held\./.test(await question.innerText()), await question.innerText());
 check("and that joining makes that workspace local only", (await question.locator('[data-note="madeLocalOnly"]').count()) === 1 && (await question.locator('[data-note="notLocalOnly"]').count()) === 0);
 await question.locator("button", { hasText: "Not now" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Not now brings nothing in", (await question.count()) === 0 && (await calls("adopt_shared_project")).length === 0 && !(await calls("save_project")).some((a) => a.package.meta.id === "p-shared"));
 await away.locator("button").click();
-await page.waitForTimeout(500);
+await settle(page);
 await question.locator('[data-action="import-workspace-confirm"]').click();
-await page.waitForTimeout(800);
+await settle(page);
 const adopted = await lastCall("adopt_shared_project");
 check("confirmed, it adopts that folder into the workspace chosen", adopted?.folder === `${ROOT}/branch-12` && adopted?.workspaceId === "w-example" && adopted?.newName === null, JSON.stringify(adopted));
 check("saves the project here under its own id, in that workspace", (await calls("save_project")).some((a) => a.package.meta.id === "p-shared" && a.package.meta.name === "Branch 12 refresh" && a.workspaceId === "w-example"));
@@ -142,7 +142,7 @@ check("and the colleague's lock is a banner, saying the later save wins", (await
 const keptBefore = (await calls("keep_project")).length;
 await st(() => { window.__cvStore.getState().updateMeta({ description: "edited here" }); });
 await st(() => window.__cvStore.getState().saveProject());
-await page.waitForTimeout(300);
+await settle(page);
 // The first write since the open; the autosave may have added another.
 const kept = (await calls("keep_project"))[keptBefore];
 check("a save writes the shared copy — the folder is Rust's to know, the page sends only the files", kept?.projectId === "p-shared" && typeof kept.json === "string" && kept.json.includes('"edited here"') && typeof kept.yaml === "string" && kept.yaml.includes("edited here") && !("folder" in kept), JSON.stringify(Object.keys(kept ?? {})));
@@ -151,10 +151,10 @@ check("and never the vault", !kept.json.includes("vault"));
 
 // ------------------------------------------------------------ closing releases; opening reads the newer copy
 await st(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(500);
+await settle(page);
 check("closing releases this machine's lock", (await lastCall("release_project_lock"))?.projectId === "p-shared");
 await page.locator(".cv-project-card", { hasText: "Kept project" }).locator(".cv-project-open").click();
-await page.waitForTimeout(800);
+await settle(page);
 check("a kept project whose shared copy is newer opens the shared copy", (await st(() => window.__cvStore.getState().meta?.id)) === "p-kept" && (await st(() => window.__cvStore.getState().doc.pages?.[0]?.nodes?.[0]?.data?.label ?? window.__cvStore.getState().doc.nodes?.[0]?.data?.label)) === "FROM-SHARED");
 check("replacing this machine's copy", (await calls("save_project")).some((a) => a.package.meta.id === "p-kept" && (a.package.meta.updated_at ?? a.package.meta.updatedAt) === NOW + 5000));
 check("and the status line says whose it was", /Opened the shared copy saved/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")), await st(() => window.__cvStore.getState().statusMessage));
@@ -162,38 +162,38 @@ check("no banner: nobody else has it open", (await banner.count()) === 0);
 
 // ------------------------------------------------------------ settings
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const appShared = page.locator('[data-region="shared-settings"]');
 check("a project's Settings leaves the shared projects folder to the application's", (await appShared.count()) === 0);
 const copy = page.locator('[data-region="shared-copy"]');
 check("this project's Folders show its shared copy", (await copy.locator("code").textContent()) === `${ROOT}/kept-project` && (await copy.locator("button", { hasText: "Stop keeping" }).count()) === 1);
 await copy.locator("button", { hasText: "Stop keeping" }).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("Stop keeping unlinks the folder and leaves the files", (await lastCall("unlink_project_folder"))?.projectId === "p-kept" && /Not kept in the shared folder/.test(await copy.locator("code").textContent()));
 const before = (await calls("keep_project")).length;
 await copy.locator("button", { hasText: "Keep in the shared folder" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 check("Keep in the shared folder makes a folder named after the project and writes it", (await lastCall("link_project_folder"))?.name === "kept-project" && (await calls("keep_project")).length === before + 1 && (await lastCall("keep_project"))?.projectId === "p-kept", JSON.stringify(await lastCall("link_project_folder")));
 check("and shows where", (await copy.locator("code").textContent()) === `${ROOT}/kept-project`);
 
 // ------------------------------------------------------------ the application's Settings, on the start screen
 await st(() => window.__cvStore.getState().closeProject());
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("the start screen's Settings has the shared projects folder", (await appShared.count()) === 1 && (await appShared.locator("code").textContent()) === ROOT);
 check("and says what never goes there", /Saved logins never go there/.test(await appShared.innerText()));
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 
 // ------------------------------------------------------------ creating one, kept from the start
 await page.locator("button", { hasText: /^Create project$/ }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 const tick = page.locator('[data-region="create-keep-shared"] input');
 check("the create dialog offers to keep the new project in the shared folder, ticked", (await tick.count()) === 1 && (await tick.isChecked()));
 await page.locator(".cv-modal input.cv-input").first().fill("New shared one");
 await page.locator(".cv-modal button", { hasText: /^Create project$/ }).click();
-await page.waitForTimeout(800);
+await settle(page);
 check("created, it is linked under its name and written", (await lastCall("link_project_folder"))?.name === "new-shared-one" && (await lastCall("keep_project"))?.json.includes("New shared one"));
 
 await browser.close();

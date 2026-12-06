@@ -16,7 +16,7 @@
 // investigation's incident report is saved for the customer or the
 // engineer, and a summary a model wrote goes in only once ticked as read.
 // Invented names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -108,9 +108,9 @@ async function open(seed) {
   }, { p: project, seed });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(500);
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(800);
+  await settle(page);
   return page;
 }
 
@@ -132,7 +132,7 @@ const chatCost = (over = {}) => ({ answers: 3, priced: 3, inputTokens: 12345, ou
 check("no dialog while nothing is proposed", (await dialog.count()) === 0);
 check("no live session in the top bar while none is on", (await page.locator('[data-region="live-session"]').count()) === 0);
 await propose(proposal("i1"));
-await page.waitForTimeout(300);
+await settle(page);
 check("a proposal opens the dialog", (await dialog.count()) === 1 && (await dialog.getAttribute("data-investigation")) === "i1");
 check("it says who is asking", (await dialog.locator('[data-field="investigation-proposer"]').innerText()) === "An assistant over the AI bridge (example client)");
 check("it shows the complaint", (await dialog.locator('[data-field="investigation-symptom"]').innerText()) === "phones on the second floor get no IP");
@@ -146,28 +146,28 @@ check("and that scope and budget cannot grow without a new approval", /Neither t
 {
   const before = await dialog.locator('[data-hint="investigation-deadline"]').innerText();
   check("it shows its deadline", /^Counts as denied in (10:00|09:5\d)$/.test(before), before);
-  await page.waitForTimeout(1100);
+  await settle(page);
   const after = await dialog.locator('[data-hint="investigation-deadline"]').innerText();
   check("and the deadline counts down", before !== after, `${before} → ${after}`);
 }
 await dialog.locator('[data-action="investigation-approve"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const d = (await sent("investigation_decide")).at(-1)?.args;
   check("Approve sends the decision for that investigation", d?.id === "i1" && d.approve === true && d.note === null, JSON.stringify(d));
 }
 check("and the dialog closes once decided", (await dialog.count()) === 0);
 await propose(proposal("i1", { state: "approved", decidedMs: Date.now() }));
-await page.waitForTimeout(200);
+await settle(page);
 check("the approved event does not open it again", (await dialog.count()) === 0);
 
 await propose(proposal("i2", { symptom: "slow file transfers", devices: ["SW2"], budget: 5 }));
-await page.waitForTimeout(300);
+await settle(page);
 check("the next proposal opens the dialog with its own devices and budget",
   (await dialog.getAttribute("data-investigation")) === "i2" && (await dialog.locator('[data-field="investigation-devices"] li').count()) === 1 && (await dialog.locator('[data-field="investigation-budget"]').innerText()) === "5 commands");
 await dialog.locator('[data-field="investigation-note"]').fill("not during the change window");
 await dialog.locator('[data-action="investigation-deny"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const d = (await sent("investigation_decide")).at(-1)?.args;
   check("Deny sends the refusal with its note", d?.id === "i2" && d.approve === false && d.note === "not during the change window", JSON.stringify(d));
@@ -176,11 +176,11 @@ check("and the dialog closes", (await dialog.count()) === 0);
 await propose(proposal("i2", { symptom: "slow file transfers", devices: ["SW2"], budget: 5, state: "denied", note: "not during the change window" }));
 
 await propose(proposal("i3", { devices: ["R1"] }));
-await page.waitForTimeout(300);
+await settle(page);
 check("a third proposal opens the dialog", (await dialog.getAttribute("data-investigation")) === "i3");
 const decidedBefore = (await sent("investigation_decide")).length;
 await propose(proposal("i3", { devices: ["R1"], state: "timedOut", decidedMs: Date.now() }));
-await page.waitForTimeout(300);
+await settle(page);
 check("a proposal that lapsed closes the dialog by itself", (await dialog.count()) === 0);
 check("without a decision sent for it", (await sent("investigation_decide")).length === decidedBefore);
 check("an investigation event reads the list again", (await sent("investigation_list")).length >= 4, String((await sent("investigation_list")).length));
@@ -201,7 +201,7 @@ await page.evaluate((c) => {
 
 // ------------------------------------------------- Settings → AI: the live session
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const setup = page.locator('[data-region="live-session-setup"]');
 check("a project's Settings → AI has the live session", (await setup.count()) === 1 && /Live session/.test(await setup.locator("h3").innerText()));
 {
@@ -218,7 +218,7 @@ check("more than 480 minutes is refused before Start", await setup.locator('[dat
 await setup.locator('[data-field="live-session-minutes"]').fill("60");
 check("nothing is started until Start is pressed", (await sent("live_session_start")).length === 0);
 await setup.locator('[data-action="live-session-start"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 {
   const s = (await sent("live_session_start")).at(-1)?.args;
   check("Start sends the devices ticked and 60 minutes", JSON.stringify(s) === JSON.stringify({ devices: ["SW1", "SW2"], minutes: 60 }), JSON.stringify(s));
@@ -228,7 +228,7 @@ const sign = page.locator('[data-region="live-session"]');
   check("the top bar shows the live session while it is on", (await sign.count()) === 1);
   const first = await sign.locator('[data-hint="live-session-left"]').innerText();
   check("with the time left", /^Live session · (60:00|59:5\d) left$/.test(first), first);
-  await page.waitForTimeout(2100);
+  await settle(page);
   const later = await sign.locator('[data-hint="live-session-left"]').innerText();
   const secs = (s) => { const m = /(\d+):(\d+)/.exec(s); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
   check("and it counts down each second", secs(later) < secs(first) && secs(first) - secs(later) <= 3, `${first} → ${later}`);
@@ -244,7 +244,7 @@ const sign = page.locator('[data-region="live-session"]');
   check("only an open one can be closed", (await setup.locator('[data-action="investigation-close"]').count()) === 1 && (await open1.locator('[data-action="investigation-close"]').count()) === 1);
   check("a denied one says so", /denied/.test(await setup.locator('[data-investigation="i2"]').innerText()));
   await open1.locator('[data-action="investigation-close"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const c = (await sent("investigation_close")).at(-1)?.args;
   check("Close sends investigation_close for it", c?.id === "i1", JSON.stringify(c));
   check("and the list shows it closed", (await setup.locator('[data-investigation="i1"]').getAttribute("data-state")) === "closed" && (await setup.locator('[data-action="investigation-close"]').count()) === 0);
@@ -256,14 +256,14 @@ const sign = page.locator('[data-region="live-session"]');
   check("a closed investigation offers its report, a denied one does not",
     (await setup.locator('[data-investigation="i1"] [data-action="investigation-report"]').count()) === 1 && (await setup.locator('[data-investigation="i2"] [data-action="investigation-report"]').count()) === 0);
   await setup.locator('[data-investigation="i1"] [data-action="investigation-report"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Report opens the dialog for that investigation", (await report.count()) === 1 && (await report.getAttribute("data-investigation")) === "i1");
   const audiences = await report.locator('[data-field="incident-audience"] input').evaluateAll((els) => els.map((e) => [e.value, e.checked]));
   check("it asks who the report is for, the customer unless changed", JSON.stringify(audiences) === JSON.stringify([["customer", true], ["engineer", false]]), JSON.stringify(audiences));
   check("and says what the customer's version leaves out", /no line of any reply or configuration, no internal id and no address/.test(await report.innerText()));
   check("nothing is asked of a model until asked", (await sent("incident_summary")).length === 0);
   await report.locator('[data-action="incident-export"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   {
     const r = (await sent("incident_report")).at(-1)?.args;
     check("Save asks for the customer's PDF without a summary", JSON.stringify(r) === JSON.stringify({ investigationId: "i1", audience: "customer", format: "pdf", summary: null, read: false }), JSON.stringify(r));
@@ -274,7 +274,7 @@ const sign = page.locator('[data-region="live-session"]');
   await report.locator('[data-field="incident-audience"] input[value="engineer"]').check();
   await report.locator('[data-field="incident-format"]').selectOption("md");
   await report.locator('[data-action="incident-summary-ask"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a summary is asked for this investigation only when the engineer asks", JSON.stringify((await sent("incident_summary")).at(-1)?.args) === JSON.stringify({ investigationId: "i1" }));
   check("it is shown under its label, with what was left out",
     (await report.locator('[data-hint="incident-summary-label"]').innerText()) === "Written by Anthropic claude-opus-5-5; every sentence cites evidence; read before sending." && /1 sentence the model wrote was left out/.test(await report.innerText()));
@@ -282,7 +282,7 @@ const sign = page.locator('[data-region="live-session"]');
   const before = (await sent("incident_report")).length;
   await report.locator('[data-field="incident-summary-read"]').check();
   await report.locator('[data-action="incident-export"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   {
     const r = (await sent("incident_report")).at(-1)?.args;
     check("ticked as read, the engineer's Markdown is asked with the summary and read",
@@ -316,7 +316,7 @@ const sign = page.locator('[data-region="live-session"]');
 {
   const before = { list: (await sent("investigation_list")).length, close: (await sent("investigation_close")).length, decide: (await sent("investigation_decide")).length };
   await propose(proposal("i4", { state: "approved", source: "chat", proposer: "The chat in Corelens (anthropic, claude-opus-5-5)", devices: ["SW1"], budget: 10, decidedMs: Date.now() }));
-  await page.waitForTimeout(300);
+  await settle(page);
   const row = setup.locator('[data-investigation="i4"]');
   check("an investigation approved elsewhere appears in the list, open", (await row.getAttribute("data-state")) === "approved" && (await row.locator('[data-action="investigation-close"]').count()) === 1);
   // Rust counts two commands and two chat answers against it, and says so.
@@ -326,7 +326,7 @@ const sign = page.locator('[data-region="live-session"]');
     window.__inv.summaries.i4 = { id: "i4", used: 2, budget: 10, chat: c, external: false };
     window.__emit("corelens://investigations-changed", { what: "used", projectId: "p1", investigation: i, live: null });
   }, chatCost({ answers: 2, priced: 2, inputTokens: 3010, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0, costMicros: 12500 }));
-  await page.waitForTimeout(300);
+  await settle(page);
   check("commands counted elsewhere show at once", /2 of 10 commands used/.test(await row.locator('[data-hint="investigation-used"]').innerText()));
   check("and the chat's answers and cost with them", (await row.locator('[data-hint="investigation-cost"]').innerText()) === "In the chat: 2 answers, 3.0k tokens in, 25 out \u00b7 $0.01");
   // The assistant closes it.
@@ -335,7 +335,7 @@ const sign = page.locator('[data-region="live-session"]');
     i.state = "closed";
     window.__emit("corelens://investigations-changed", { what: "closed", projectId: "p1", investigation: { ...i }, live: null });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   check("closed by an assistant, the list shows it closed", (await row.getAttribute("data-state")) === "closed" && (await row.locator('[data-action="investigation-close"]').count()) === 0);
   // The clock expires an investigation of another project: nothing here
   // moves. The list read the event starts is held back until the check is
@@ -343,11 +343,11 @@ const sign = page.locator('[data-region="live-session"]');
   const rows = await setup.locator('[data-region="investigations-list"] li').count();
   await page.evaluate(() => { window.__holdList = true; });
   await page.evaluate(() => window.__emit("corelens://investigations-changed", { what: "expired", projectId: "p-other", investigation: { id: "i-elsewhere", projectId: "p-other", proposer: "x", source: "mcp", symptom: "x", devices: ["X1"], budget: 1, used: 0, state: "expired", createdMs: Date.now(), deadlineMs: Date.now(), decidedMs: null, lastUsedMs: Date.now(), note: "", live: null }, live: null }));
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the list read that event started is still held back", (await page.evaluate(() => window.__held.length)) === 1);
   check("another project's change is not listed here", (await setup.locator('[data-region="investigations-list"] li').count()) === rows && (await setup.locator('[data-investigation="i-elsewhere"]').count()) === 0);
   await page.evaluate(() => { window.__holdList = false; for (const done of window.__held.splice(0)) done(); });
-  await page.waitForTimeout(200);
+  await settle(page);
   const after = { list: (await sent("investigation_list")).length, close: (await sent("investigation_close")).length, decide: (await sent("investigation_decide")).length };
   check("each event read the list again", after.list >= before.list + 4, `${before.list} → ${after.list}`);
   check("and the window sent no command of its own for them", after.close === before.close && after.decide === before.decide);
@@ -355,7 +355,7 @@ const sign = page.locator('[data-region="live-session"]');
 
 // ------------------------------------------------- Stop, and a session that runs out
 await sign.locator('[data-action="live-session-stop"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Stop in the top bar sends live_session_stop", (await sent("live_session_stop")).length === 1);
 check("and the countdown goes", (await sign.count()) === 0);
 check("Settings offers Start again", (await setup.locator('[data-action="live-session-start"]').count()) === 1);
@@ -364,10 +364,10 @@ await page.evaluate(() => { window.__shortLive = true; });
 await setup.locator('[data-field="live-session-device"][value="R1"]').check();
 await setup.locator('[data-field="live-session-minutes"]').fill("1");
 await setup.locator('[data-action="live-session-start"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a session can be started for one minute", (await sent("live_session_start")).at(-1)?.args.minutes === 1 && (await sign.count()) === 1);
 const listsBefore = (await sent("investigation_list")).length;
-await page.waitForTimeout(3500);
+await settle(page);
 check("when its time runs out the list is read again", (await sent("investigation_list")).length > listsBefore);
 check("and the countdown goes by itself", (await sign.count()) === 0);
 
@@ -380,7 +380,7 @@ check("and the countdown goes by itself", (await sign.count()) === 0);
     window.__inv.live = { projectId: "p1", devices: ["SW2"], startedMs: Date.now(), untilMs: Date.now() + 30 * 60000 };
     window.__emit("corelens://investigations-changed", { what: "liveStarted", projectId: "p1", investigation: null, live: window.__inv.live });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a live session started elsewhere shows its countdown", (await sign.count()) === 1 && /^Live session · (30:00|29:5\d) left$/.test(await sign.locator('[data-hint="live-session-left"]').innerText()));
   check("and Settings says it is on, for its devices", /SW2/.test(await setup.locator('[data-hint="live-session-until"]').innerText()));
   await page.evaluate(() => {
@@ -388,7 +388,7 @@ check("and the countdown goes by itself", (await sign.count()) === 0);
     window.__inv.live = null;
     window.__emit("corelens://investigations-changed", { what: "liveStopped", projectId: "p1", investigation: null, live: was });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   check("stopped elsewhere, the countdown goes", (await sign.count()) === 0 && (await setup.locator('[data-action="live-session-start"]').count()) === 1);
   check("without the window starting or stopping anything", (await sent("live_session_start")).length === starts && (await sent("live_session_stop")).length === stops);
 }

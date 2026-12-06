@@ -2,7 +2,7 @@
 // device, its hops named by the crawled device that answered, and a page
 // drawn from it the way Path-Trace draws a calculated path. Stubbed backend.
 // Invented names and documentation addresses.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -68,10 +68,11 @@ await page.addInitScript(({ p, c }) => {
 }, { p: project, c: crawl });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Tracert" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 
 const panel = page.locator('[data-region="tracert"]');
 const field = (label) => panel.locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
@@ -84,15 +85,15 @@ check("the tab is there and offers this machine and the run's devices as the sou
 // ------------------------------------------------- from this machine
 await field("To").fill("198.51.100.7");
 await panel.locator("button", { hasText: "Run tracert" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 check("a trace from this machine asks the backend and lists every hop, silent ones included",
   (await rows().count()) === 3 && (await page.evaluate(() => window.__calls.some((c) => c.cmd === "traceroute_now" && c.args.target === "198.51.100.7"))),
   String(await rows().count()));
 // The trace outlives the tab. Away to another tab and back, the hops are still there.
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Path check" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Tracert" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a finished trace is still shown after a tab change", (await rows().count()) === 3 && /Run from this machine/.test(await panel.textContent()), String(await rows().count()));
 const first = (await rows().nth(0).allInnerTexts()).join(" ");
 check("a hop that answered from a crawled device is named by it", /192\.0\.2\.1/.test(first) && /EDGE/.test(first), first);
@@ -102,7 +103,7 @@ check("and the second run says the path is the same",
 // ------------------------------------------------- a page from it
 const pagesBefore = await page.evaluate(() => window.__cvStore.getState().doc.pages.length);
 await panel.locator("button", { hasText: "Create application path page" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const pages = await page.evaluate(() => window.__cvStore.getState().doc.pages.map((p) => ({ name: p.name, nodes: p.nodes.length, edges: p.edges.length })));
 const made = pages[pages.length - 1];
 check("Create application path page draws the measured hops on a page of their own",
@@ -114,13 +115,13 @@ check("with the source, each hop by its device or address, the silent hop as sil
 
 // ------------------------------------------------- from a device
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Tracert" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 await field("From").selectOption({ label: "EDGE" });
 await panel.locator("select").nth(1).selectOption("cred-ssh");
 check("the chosen login says the project's other saved logins are tried after it",
   /every other saved login of this project is tried/.test((await panel.locator('[data-hint="others-tried"]').allInnerTexts()).join(" ")));
 await panel.locator("button", { hasText: "Run tracert" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const asked = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "traceroute_from_device").at(-1)?.args);
 check("a trace from a device runs on the device, by its address, with the chosen login",
   asked?.device === "192.0.2.1" && asked?.credentialId === "cred-ssh" && asked?.target === "198.51.100.7" && (await rows().count()) === 2,
@@ -131,21 +132,21 @@ check("naming the hop that answered from CORE", /CORE/.test((await rows().nth(0)
 // ------------------------------------------------- a slow device
 await panel.locator(".cv-field", { has: page.locator('span:text-is("To")') }).locator("input").fill("198.51.100.99");
 await panel.locator("button", { hasText: "Run tracert" }).click();
-await page.waitForTimeout(1300);
+await settle(page);
 check("while a device traces, the button counts the seconds", /Tracing… [1-9] s/.test(await panel.textContent()), (await panel.locator("button.cv-btn-start").textContent()));
 check("and says a device's trace can take minutes", (await panel.locator('[data-region="tracert-live"]').count()) === 1);
 await page.evaluate(() => window.__cvEmit("corelens://tracert", { device: "192.0.2.1", target: "198.51.100.99", elapsedMs: 4000, hops: [
   { ttl: 1, address: "192.0.2.2", rttsMs: [2] },
   { ttl: 2, address: "203.0.113.1", rttsMs: [11] },
 ] }));
-await page.waitForTimeout(300);
+await settle(page);
 check("the hops appear as the device prints them", (await rows().count()) === 2, "rows=" + (await rows().count()));
 await page.evaluate(() => window.__finishTrace({ platform: "Cisco IOS / IOS-XE", command: "traceroute 198.51.100.99", complete: false, elapsedMs: 180000, hops: [
   { ttl: 1, address: "192.0.2.2", rttsMs: [2] },
   { ttl: 2, address: "203.0.113.1", rttsMs: [11] },
   { ttl: 3, address: null, rttsMs: [] },
 ] }));
-await page.waitForTimeout(400);
+await settle(page);
 check("a trace stopped at the limit keeps its hops and says it was cut short",
   (await rows().count()) === 3 && /Cut short/.test(await panel.textContent()) && (await panel.locator('[data-region="tracert-live"]').count()) === 0,
   "rows=" + (await rows().count()));

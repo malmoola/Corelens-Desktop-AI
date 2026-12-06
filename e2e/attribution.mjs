@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/attribution.mjs [screenshot.png]
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const SHOT = process.argv[2] ?? null;
@@ -58,12 +58,13 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-await page.waitForTimeout(800);
+await page.waitForSelector(".react-flow__node");
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
-const settle = () => page.waitForTimeout(300);
+const settle = () => idle(page);
 /** Boxes of what matters, null where the element is absent or not displayed. */
 const boxes = () => st(() => {
   const box = (sel) => {

@@ -2,7 +2,7 @@
 // setting; Ctrl+= and Ctrl+− zoom, Ctrl+0 is actual size; the toolbar says
 // the zoom and offers presets; the grid's gap follows the zoom and can be
 // lines, dots or none; the page grows under content unless told not to.
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -52,8 +52,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await idle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const viewport = () => page.evaluate(() => {
@@ -64,7 +65,7 @@ const paneCentre = async () => {
   const b = await page.locator(".react-flow__pane").boundingBox();
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
 };
-const settle = () => page.waitForTimeout(350);
+const settle = () => idle(page);
 
 // ------------------------------------------------------------- the wheel
 
@@ -187,11 +188,11 @@ const settle = () => page.waitForTimeout(350);
     const pages = doc.pages.map((p) => (p.id === doc.activePageId ? { ...p, nodes: p.nodes.map((n) => (n.id === "b" ? { ...n, position: { x: 2600, y: 300 } } : n)) } : p));
     window.__cvStore.setState({ doc: { ...doc, pages } });
   });
-  await page.waitForTimeout(700);
+  await idle(page);
   check("with growth off, a device put past the edge leaves the page as it was", (await pageBox()).w === w0 && (await st(() => window.__cvStore.getState().doc.pages[0].canvas.growPage)) === false, JSON.stringify({ w0, now: await pageBox(), sheet: await sheet() }));
   await openGrid();
   await page.locator(".cv-grid-menu .cv-check input").check();
-  await page.waitForTimeout(700);
+  await idle(page);
   check("with growth on, the page grows to hold it", (await pageBox()).w > w0 && (await sheet())?.w > w0, JSON.stringify({ w0, now: await pageBox(), sheet: await sheet() }));
 }
 
@@ -214,7 +215,7 @@ const settle = () => page.waitForTimeout(350);
   }, { selector, scale });
   const before = await viewport();
   await pinch(".react-flow__pane", 1.5);
-  await page.waitForTimeout(300);
+  await idle(page);
   const after = await viewport();
   check("a pinch the engine reports as a gesture zooms the diagram", Math.abs(after.zoom / before.zoom - 1.5) < 0.05, `${before.zoom} -> ${after.zoom}`);
 }

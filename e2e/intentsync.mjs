@@ -8,7 +8,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/intentsync.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -83,12 +83,13 @@ const evaluations = () => page.evaluate(() => window.__calls.filter((c) => c.cmd
 const showCollect = async () => {
   await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
   const d = page.locator("details.cv-discover-advanced");
-  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
+  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await settle(page); }
   await page.waitForSelector('[data-region="intents"]');
 };
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await showCollect();
 
 const panel = page.locator('[data-region="intents"]');
@@ -96,8 +97,8 @@ const timelineRegion = page.locator('[data-region="run-timeline"]');
 const row = (id) => timelineRegion.locator(`li[data-run="${id}"]`);
 const transitions = (id) => row(id).locator('[data-field="intent-transitions"]');
 const settled = async () => {
-  await page.waitForFunction(() => document.querySelectorAll('[data-region="run-timeline"] [data-field="intent-transitions"][data-state="checking"]').length === 0, null, { timeout: 5000 }).catch(() => {});
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => document.querySelectorAll('[data-region="run-timeline"] [data-field="intent-transitions"][data-state="checking"]').length === 0).catch(() => {});
+  await settle(page);
 };
 
 await row("c1").waitFor();
@@ -107,7 +108,7 @@ check("the rows that can be checked show their transitions", (await transitions(
 // Coming back to the tab judges no row again: the runs are kept as they were.
 const before = (await evaluations()).length;
 await page.locator(".cv-panel .cv-tabs button").filter({ hasNotText: "Discover devices" }).first().click();
-await page.waitForTimeout(400);
+await settle(page);
 await showCollect();
 await row("c1").waitFor();
 await settled();
@@ -129,7 +130,7 @@ await page.evaluate(() => {
   window.__cvEmit("corelens://collection", { kind: "finished", runId: "c4", devices: 3, failed: 0, cancelled: false });
   window.__cvEmit("corelens://intents", { projectId: "sync", runId: "c4", previous: "c3" });
 });
-await page.waitForTimeout(500);
+await settle(page);
 await settled();
 const c4 = transitions("c4");
 check("a run that finished after the tab opened shows its transitions against the run before it", (await c4.getAttribute("data-state")) === "changed" && (await c4.getAttribute("data-against")) === "c3" && !((await c4.textContent()) ?? "").includes("still running"), `${await c4.getAttribute("data-state")}: ${(await c4.textContent()) ?? ""}`);
@@ -139,7 +140,7 @@ check("and the timeline and the intent checks agree on it", (await row("c4").get
 await page.evaluate(() => { window.__delay = { c3: 900 }; });
 await transitions("c3").locator('[data-action="open-intent"]').first().click();
 await transitions("c2").locator('[data-action="open-intent"]').first().click();
-await page.waitForTimeout(1400);
+await settle(page);
 const opened = (await evaluations()).slice(-2).map((a) => `${a.runId}<${a.against}`);
 check("both changes were checked, each against the run before it", JSON.stringify(opened) === '["c3<c2","c2<c1"]', JSON.stringify(opened));
 const focused = panel.locator('[data-region="intent-list"] > li[data-focused="yes"]');

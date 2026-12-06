@@ -9,7 +9,7 @@
 // computer is refused with that reason. The state itself is worked out in
 // Rust; the stub stands in for it. Invented customers, licence ids and
 // request codes only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -74,13 +74,13 @@ const open = async (view, loads = null, width = 1500) => {
   }, { p: project, view, loads });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(500);
+  await settle(page);
   return page;
 };
 
 const openSettings = async (page) => {
   await page.locator('[data-action="app-settings"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 
 // ------------------------------------------------------------ the trial
@@ -90,7 +90,7 @@ const openSettings = async (page) => {
   check("the start screen counts the trial down", (await notice.textContent())?.trim() === "Trial: 9 days left", await notice.textContent());
   check("quietly", (await notice.getAttribute("data-tone")) === "trial");
   await notice.click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const state = page.locator('[data-field="licence-state"]');
   check("the notice opens Settings → Licence", await state.isVisible());
   check("which says the trial's days and its last day", (await state.textContent())?.includes("Trial: 9 days left, to 2026-12-17."), await state.textContent());
@@ -100,7 +100,7 @@ const openSettings = async (page) => {
   // Inside a project: the notice is in the top bar too.
   await page.locator('[data-action="app-settings"]').click();
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   const bar = page.locator('.cv-topbar [data-action="licence-notice"]');
   check("the top bar shows the trial as well, shorter", (await bar.textContent())?.trim() === "Trial: 9 days" && (await bar.getAttribute("title"))?.startsWith("Trial: 9 days left."), await bar.getAttribute("title"));
   await page.close();
@@ -119,7 +119,7 @@ const openSettings = async (page) => {
   check("Settings says why and what to do", (await state.textContent())?.includes("the 14-day trial ended on 2026-12-17. Load a licence file"), await state.textContent());
   check("and why a licence file there is not used", (await page.locator('[data-field="licence-problem"]').textContent())?.includes("signature does not match"));
   await page.locator('[data-action="licence-load"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("Load licence… asks the backend, with nothing from the page", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "licence_load").map((c) => JSON.stringify(c.args)))).join() === "{}");
   check("the loaded licence is shown", (await state.textContent())?.includes("Licensed to Example Co until 2027-12-31."), await state.textContent());
   const details = await page.locator('[data-field="licence-details"]').textContent();
@@ -133,7 +133,7 @@ const openSettings = async (page) => {
   const page = await open(VIEWS.over, "This licence's signature does not match: the file was changed after it was issued, or it was not issued for this program.");
   await openSettings(page);
   await page.locator('[data-action="licence-load"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const said = page.locator('[data-field="licence-said"]');
   check("a refused licence is said with the reason", (await said.textContent())?.startsWith("That licence was not loaded: This licence's signature does not match"), await said.textContent());
   check("as an alert", (await said.getAttribute("role")) === "alert");
@@ -151,12 +151,12 @@ const openSettings = async (page) => {
   check("with what to do with it", /This computer’s request code/.test(request) && /Send this code to your supplier to get a licence for this computer/.test(request), request);
   check("and that it reveals nothing and is never sent by Corelens", /one-way hash/.test(request) && /never sends it anywhere/.test(request), request);
   await page.locator('[data-action="licence-request-copy"]').click();
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Copy puts the code on the clipboard", (await page.evaluate(() => window.__copied)).join() === CODE);
   check("and says so", (await page.locator('[data-field="licence-request-said"]').textContent())?.trim() === "Request code copied.");
   await page.locator('[data-field="licence-request-label"]').fill("Office laptop");
   await page.locator('[data-action="licence-request-save"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const saves = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "licence_save_request").map((c) => c.args));
   check("Save request file… asks the backend with the label, and nothing else", saves.length === 1 && JSON.stringify(saves[0]) === JSON.stringify({ label: "Office laptop" }), JSON.stringify(saves));
   check("and says where it was saved", (await page.locator('[data-field="licence-request-said"]').textContent())?.includes("Request file saved to /home/example/corelens-licence-request.json."));
@@ -182,7 +182,7 @@ const openSettings = async (page) => {
   const page = await open(VIEWS.trial, { kind: "otherComputer", message: ELSEWHERE, expiry: null });
   await openSettings(page);
   await page.locator('[data-action="licence-load"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const said = page.locator('[data-field="licence-said"]');
   check("loading a licence for another computer says that is why", /^That licence was not loaded: This licence was issued for another computer\./.test((await said.textContent()) ?? ""), await said.textContent());
   check("and what to do", (await said.textContent())?.includes("send this computer’s request code to your supplier"));
@@ -200,7 +200,7 @@ const openSettings = async (page) => {
   const page = await open(VIEWS.trial, { kind: "unbound", message: "x", expiry: null });
   await openSettings(page);
   await page.locator('[data-action="licence-load"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a licence tied to no computer is refused as such", (await page.locator('[data-field="licence-said"]').textContent())?.includes("not tied to a computer"));
   await page.close();
 }
@@ -208,7 +208,7 @@ const openSettings = async (page) => {
   const page = await open(VIEWS.trial, { kind: "expired", message: "x", expiry: "2026-11-30" });
   await openSettings(page);
   await page.locator('[data-action="licence-load"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("an expired licence is refused with its date", (await page.locator('[data-field="licence-said"]').textContent())?.trim() === "That licence was not loaded: This licence expired on 2026-11-30.");
   await page.close();
 }
@@ -233,15 +233,15 @@ const openSettings = async (page) => {
   await page.evaluate((v) => {
     for (const id of window.__listeners["corelens://licence"]) window["_" + id]?.({ event: "corelens://licence", id: 1, payload: v });
   }, VIEWS.over);
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a check that finds it read-only reaches the window at once", (await page.locator('[data-action="licence-notice"]').first().textContent())?.trim() === "Read-only: licence needed");
   // At 900 px the top bar stays one row with the notice on it.
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.evaluate((v) => {
     for (const id of window.__listeners["corelens://licence"] ?? []) window["_" + id]?.({ event: "corelens://licence", id: 2, payload: v });
   }, VIEWS.over);
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the top bar says read-only", (await page.locator('.cv-topbar [data-action="licence-notice"]').textContent())?.trim() === "Read-only");
   const covered = await page.evaluate(() => {
     const bar = document.querySelector(".cv-topbar");
@@ -296,10 +296,10 @@ const ABOUT = {
 for (const [name, [said, state]] of Object.entries(ABOUT)) {
   const page = await open(VIEWS[name]);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.locator("details.cv-more > summary").click();
   await page.locator("details.cv-more button", { hasText: "About" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const line = page.locator('.cv-modal [data-field="about-licence-state"]');
   check(`About says the ${name} state`, (await line.count()) === 1 && (await line.textContent())?.startsWith(said) && (await line.getAttribute("data-state")) === state, await line.textContent().catch(() => ""));
   const about = await page.locator(".cv-modal").innerText();
@@ -317,10 +317,10 @@ for (const [name, [said, state]] of Object.entries(ABOUT)) {
 {
   const page = await open(VIEWS.store);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(700);
+  await settle(page);
   await page.locator("details.cv-more > summary").click();
   await page.locator("details.cv-more button", { hasText: "About" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const about = await page.locator(".cv-modal").innerText();
   const said = about.match(/This copy came from the (Mac )?App Store/g) ?? [];
   check("About in the App Store's copy says once that it came from the Mac App Store", said.length === 1 && said[0] === "This copy came from the Mac App Store", said.join(" | "));

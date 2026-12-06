@@ -9,6 +9,7 @@
 //     npm run dev
 //     node e2e/ringends.mjs [outdir]
 import { fixture, launch, open } from "./linkshots.mjs";
+import { settle } from "./harness.mjs";
 
 const out = process.argv[2] ?? null;
 let failures = 0;
@@ -87,7 +88,7 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
       return { x: p.x * m.a + m.e, y: p.y * m.d + m.f };
     }, id);
     await page.mouse.click(at.x, at.y);
-    await page.waitForTimeout(250);
+    await settle(page);
   };
 
   // Select the link from Core 1 to Core 2 and take hold of its Core 1 end.
@@ -102,13 +103,13 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await page.mouse.move(grip.x, grip.y);
   await page.mouse.down();
   await page.mouse.move(mid.x, mid.y, { steps: 6 });
-  await page.waitForTimeout(120);
+  await settle(page);
   const during = await one("cc");
   check("while it is dragged, the end slides round the ring", during.startOff < 1.5 && during.start[0] < centre.x, JSON.stringify(during.start));
   check("…and the link stays square", during.square, during.d);
   await page.mouse.move(drop.x, drop.y, { steps: 6 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = await one("cc");
   check("let go, the end is on the ring where it was put", after.startOff < 1.5 && after.start[0] < centre.x && after.start[1] < centre.y, JSON.stringify(after.start));
   check("…on the diagonal the pointer was eased onto", Math.abs((centre.x - after.start[0]) - (centre.y - after.start[1])) < 1.5, JSON.stringify(after.start));
@@ -122,7 +123,7 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   const bearing = (p) => (Math.atan2(p[1] - centre.y, p[0] - centre.x) * 180) / Math.PI;
   const style = async (nodeStyle) => {
     await page.evaluate((nodeStyle) => window.__cvStore.getState().setCanvas({ nodeStyle }), nodeStyle);
-    await page.waitForTimeout(300);
+    await settle(page);
     return one("cc");
   };
   const asCard = await style("card");
@@ -136,7 +137,7 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
 
   // Undo puts it back.
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(300);
+  await settle(page);
   const undone = await one("cc");
   check("undo puts the end back", undone.anchors[0] === null && Math.abs(undone.start[0] - before.start[0]) < 1, JSON.stringify(undone.start));
 
@@ -149,9 +150,9 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(onto.x, onto.y, { steps: 12 });
-  await page.waitForTimeout(150);
+  await settle(page);
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const moved = await one("u2");
   check("an end dragged onto another device moves to it", moved.target === "bc", moved.target);
   check("…and lands on that device's ring", moved.endOff < 1.5, JSON.stringify(moved.end));
@@ -181,7 +182,7 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   const start = ring(s1.x, s1.y, 30);
   await page.mouse.move(start.x - 30, start.y + 30);
   await page.mouse.move(start.x, start.y, { steps: 4 });
-  await page.waitForTimeout(150);
+  await settle(page);
   const band = await page.locator('.cv-link-band.is-live[data-node="s1"]').count();
   check("the device under the pointer shows its ring band", band === 1);
   const handlesHidden = await page.evaluate(() => [...document.querySelectorAll('.react-flow__node[data-id="s1"] .react-flow__handle')].every((h) => getComputedStyle(h).visibility === "hidden" && getComputedStyle(h).pointerEvents === "none"));
@@ -194,11 +195,11 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await page.mouse.down();
   const end = ring(s2.x, s2.y, 200);
   await page.mouse.move(end.x, end.y, { steps: 14 });
-  await page.waitForTimeout(120);
+  await settle(page);
   check("while it is drawn, a line follows the pointer", (await page.locator(".cv-link-ghost").count()) === 1);
   check("…and the ring it will land on is marked", (await page.locator(".cv-link-snap").count()) === 1);
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a link drawn from 30° on one ring to 200° on another is made", (await count()) === countBefore + 1);
   check("…and the line and the mark are gone", (await page.locator(".cv-link-ghost, .cv-link-snap").count()) === 0);
   const all = await links(page);
@@ -210,19 +211,19 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   const selected = await page.evaluate(() => window.__cvStore.getState().selectedEdgeId);
   check("…and the new link is selected", selected === fresh.id, String(selected));
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("one Undo takes the link away", (await count()) === countBefore, `${await count()}`);
 
   // Let go on the middle of the other device, which is where anyone aims:
   // that end is left for the layout to place.
   const a = ring(s1.x, s1.y, 0);
   await page.mouse.move(a.x, a.y, { steps: 3 });
-  await page.waitForTimeout(150);
+  await settle(page);
   await page.mouse.down();
   const mid = screen(s2.x, s2.y);
   await page.mouse.move(mid.x, mid.y, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a new link let go on the middle of a device connects to it", (await count()) === countBefore + 1);
   const all2 = await links(page);
   const fresh2 = all2[all2.length - 1];
@@ -232,21 +233,21 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   // Let go on empty canvas: nothing.
   const n0 = await count();
   await page.mouse.move(a.x, a.y, { steps: 3 });
-  await page.waitForTimeout(150);
+  await settle(page);
   await page.mouse.down();
   const empty = screen(s1.x + 60, s1.y + 200);
   await page.mouse.move(empty.x, empty.y, { steps: 8 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a new link let go on empty canvas makes nothing", (await count()) === n0);
   // Let go on its own device: nothing.
   await page.mouse.move(a.x, a.y, { steps: 3 });
-  await page.waitForTimeout(150);
+  await settle(page);
   await page.mouse.down();
   const own = screen(s1.x, s1.y);
   await page.mouse.move(own.x, own.y, { steps: 8 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a new link let go on its own device makes nothing", (await count()) === n0);
 
   // The drawn links follow the document after a resize and a renamed device.
@@ -255,7 +256,7 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
     s.onNodesChange([{ type: "dimensions", id: "s2", dimensions: { width: 96, height: 96 }, setAttributes: true, resizing: false }]);
     s.updateNodeData("s1", { label: "ESX 1 with a much longer name than before" });
   });
-  await page.waitForTimeout(500);
+  await settle(page);
   check("after a resize and a renamed device, every link is still drawn", (await drawnCount()) === (await count()), `${await drawnCount()} vs ${await count()}`);
   check("…and React Flow reported no missing handle", errors.length === 0, errors.join(" | ").slice(0, 300));
   await page.close();
@@ -277,12 +278,12 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   const c1 = { x: 118, y: 38 };
   // Nothing selected: the link from Core 1 to Core 2 has no grips of its own.
   await page.mouse.click(view.x + 5, view.y + 900 * view.k);
-  await page.waitForTimeout(200);
+  await settle(page);
   check("an unselected link shows no end handles", (await page.locator(".cv-edge-endpoint").count()) === 0);
   const before = await one("cc");
   const grip = screen(before.start[0], before.start[1]);
   await page.mouse.move(screen(c1.x, c1.y).x, screen(c1.x, c1.y).y, { steps: 3 });
-  await page.waitForTimeout(150);
+  await settle(page);
   check("pointed at, a device shows a grip on every link end it has", (await page.locator('.cv-link-grip[data-node="c1"]').count()) === 3, `${await page.locator('.cv-link-grip[data-node="c1"]').count()}`);
   const cursor = await page.evaluate(() => getComputedStyle(document.querySelector(".cv-link-grip")).cursor);
   check("…with a grab cursor", cursor === "grab", cursor);
@@ -290,31 +291,31 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   // A press that does not move commits nothing.
   const p0 = await past();
   await page.mouse.move(grip.x, grip.y);
-  await page.waitForTimeout(80);
+  await settle(page);
   await page.mouse.down();
   await page.mouse.up();
-  await page.waitForTimeout(250);
+  await settle(page);
   check("a press on an end that does not move commits nothing", (await past()) === p0, `${p0} -> ${await past()}`);
   check("…and moves no end", JSON.stringify((await one("cc")).anchors) === JSON.stringify(before.anchors));
 
   // Dragged from where it is round to 90°, the bottom of the ring.
   await page.mouse.click(view.x + 5, view.y + 900 * view.k);
   await page.mouse.move(screen(c1.x, c1.y).x, screen(c1.x, c1.y).y, { steps: 3 });
-  await page.waitForTimeout(150);
+  await settle(page);
   await page.mouse.move(grip.x, grip.y);
-  await page.waitForTimeout(80);
+  await settle(page);
   await page.mouse.down();
   const bottom = screen(c1.x + 3, c1.y + 44 + 10);
   await page.mouse.move(bottom.x, bottom.y, { steps: 10 });
-  await page.waitForTimeout(100);
+  await settle(page);
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const moved = await one("cc");
   check("an unselected link's end is dragged round the ring to 90°", Math.abs(deg(moved.start, c1) - 90) < 1 && moved.startOff < 1.5, JSON.stringify(moved.start));
   check("…and saved", moved.anchors[0] !== null && moved.source === "c1", JSON.stringify(moved.anchors));
   check("…as one step", (await past()) === p0 + 1, `${p0} -> ${await past()}`);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(300);
+  await settle(page);
   const undone = await one("cc");
   check("…and one Undo puts it back", undone.anchors[0] === null && Math.abs(undone.start[0] - before.start[0]) < 1 && Math.abs(undone.start[1] - before.start[1]) < 1, JSON.stringify(undone.start));
 
@@ -326,11 +327,11 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
     s.addEdge(e("d3", "bc", "s1"));
     s.addEdge(e("d4", "bc", "s2"));
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const bc = { x: 338, y: 458 };
   await page.mouse.click(view.x + 5, view.y + 900 * view.k);
   await page.mouse.move(screen(bc.x, bc.y).x, screen(bc.x, bc.y).y, { steps: 3 });
-  await page.waitForTimeout(150);
+  await settle(page);
   const bcGrips = await page.locator('.cv-link-grip[data-node="bc"]').count();
   check("a device with eight link ends shows eight grips", bcGrips === 8, `${bcGrips}`);
   const g = await page.locator('.cv-link-grip[data-node="bc"]').first();
@@ -339,30 +340,30 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   const gBefore = await one(gEdge);
   const n0 = await count();
   await page.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2);
-  await page.waitForTimeout(80);
+  await settle(page);
   await page.keyboard.down("Alt");
   await page.mouse.down();
   const c2m = screen(558, 38);
   await page.mouse.move(c2m.x, c2m.y, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.up("Alt");
-  await page.waitForTimeout(400);
+  await settle(page);
   check("Alt with a press on an end draws a new link", (await count()) === n0 + 1, `${n0} -> ${await count()}`);
   const gAfter = await one(gEdge);
   check("…and leaves the end under it where it was", JSON.stringify(gAfter.anchors) === JSON.stringify(gBefore.anchors) && gAfter.source === gBefore.source && gAfter.target === gBefore.target);
 
   // At a selected device's corner, the press resizes it.
   await page.mouse.click(screen(c1.x, c1.y).x, screen(c1.x, c1.y).y);
-  await page.waitForTimeout(250);
+  await settle(page);
   const w0 = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "c1").width);
   const corner = await page.locator('.react-flow__node[data-id="c1"] .react-flow__resize-control.handle.bottom.right').boundingBox();
   const n1 = await count();
   await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2, { steps: 2 });
-  await page.waitForTimeout(100);
+  await settle(page);
   await page.mouse.down();
   await page.mouse.move(corner.x + 40, corner.y + 40, { steps: 8 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const w1 = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "c1").width);
   check("at a selected device's corner, the press resizes it", w1 > w0 + 10, `${w0} -> ${w1}`);
   check("…and draws no link", (await count()) === n1);

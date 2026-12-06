@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/whatif.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -102,18 +102,19 @@ const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd
 
 const open = async () => {
   await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForTimeout(900);
+  await settle(page);
   await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
   const d = page.locator("details.cv-discover-advanced");
-  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await page.waitForTimeout(200); }
+  if (!(await d.evaluate((el) => el.open))) { await d.locator("summary").click(); await settle(page); }
   await page.waitForSelector('[data-region="whatif"]');
 };
 await open();
 const panel = page.locator('[data-region="whatif"]');
 const timelineRegion = page.locator('[data-region="run-timeline"]');
 const row = (id) => timelineRegion.locator(`li[data-run="${id}"]`);
-const choose = async (id) => { await row(id).locator(".cv-timeline-run").click(); await page.waitForTimeout(150); };
+const choose = async (id) => { await row(id).locator(".cv-timeline-run").click(); await settle(page); };
 const chosenRun = () => panel.locator('[data-region="chosen-run"]');
 
 await timelineRegion.locator("li[data-run]").first().waitFor();
@@ -206,7 +207,7 @@ for (const id of ["col-0", "col-3"]) {
 await choose("col-1");
 await panel.locator('[data-field="whatif-flows"]').fill("10.30.0.5 203.0.113.10");
 await panel.locator('[data-action="whatif-ask"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 const chatInput = page.locator(".cv-ai-chat-input");
 const asked = (await chatInput.count()) ? await chatInput.inputValue() : "";
 check("the chat opens with the request, naming the tool and the lines, for the engineer to send", asked.includes("what_if") && asked.includes("DIST-1") && asked.includes("shutdown"), asked.slice(0, 200));

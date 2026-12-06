@@ -9,7 +9,7 @@
 // assumes nothing; the read-back's outcome is shown when Rust reports it;
 // on a held device, Keep is possible until the keep proposal's own
 // deadline. Invented names and documentation-range addresses only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -99,9 +99,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
 const changeCalls = () => page.evaluate(() => window.__calls.filter((x) => x.cmd.startsWith("change_") && x.cmd !== "change_list").map((x) => x.cmd));
@@ -112,7 +112,7 @@ const card = (device) => dialog.locator(`.cv-change-target[data-device="${device
 // ------------------------------------------------- before approval: what undoes this, per platform
 const proposal = change("5afe0001", {}, devices.map((d, i) => target(i, d)));
 await emit("corelens://change", proposal);
-await page.waitForTimeout(400);
+await settle(page);
 check("the proposal opens the dialog by itself with nothing ticked", (await dialog.count()) === 1 && (await dialog.locator('[data-field="change-tick"]:checked').count()) === 0);
 for (const d of devices) {
   const undo = card(d.device).locator('[data-region="what-undoes"]');
@@ -135,25 +135,25 @@ check("a save, where the platform needs one, is named as its own approval", /Sav
 check("commands in the safety net are shown as code", (await card("SW1").locator('[data-fact="mechanism"] code').innerText()) === "copy running-config flash:corelens-<id>.cfg");
 check("nothing is sent before a decision", (await changeCalls()).length === 0, JSON.stringify(await changeCalls()));
 await dialog.locator('[data-action="change-deny"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 await emit("corelens://change", { ...proposal, status: "denied", decidedMs: Date.now(), decidedBy: "operator", targets: proposal.targets.map((t) => ({ ...t, status: "denied" })) });
-await page.waitForTimeout(200);
+await settle(page);
 check("a denied device shows no timer", (await dialog.locator('[data-region="confirm-timer"]').count()) === 0);
 await dialog.locator('[data-action="change-close"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- pushed: the countdown to the frozen deadline
 const ios = devices[0];
 const pushed = change("5afe0002", {}, [target(0, ios)]);
 await emit("corelens://change", pushed);
-await page.waitForTimeout(300);
+await settle(page);
 await dialog.locator('[data-field="change-tick"]').check();
 await dialog.locator('[data-action="change-approve"]').click();
-await page.waitForTimeout(200);
+await settle(page);
 const deadline = Date.now() + 90000;
 const readBackAt = deadline + 30000;
 await emit("corelens://change", { ...pushed, status: "running", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "running", confirmByMs: deadline, readBackAtMs: readBackAt, message: "Verifying…" })] });
-await page.waitForTimeout(300);
+await settle(page);
 {
   const timer = card("SW1").locator('[data-region="confirm-timer"][data-phase="counting"]');
   const at = await timer.locator('[data-hint="timer-deadline"]').innerText().catch(() => "");
@@ -161,7 +161,7 @@ await page.waitForTimeout(300);
   check("when Corelens reads it back is the time Rust gave", (await timer.locator('[data-hint="timer-read-back"]').innerText()).includes(`reads it back at ${await shownAt(readBackAt)}`));
   check("and until when Corelens confirms, the margin taken off the deadline", (await timer.locator('[data-hint="timer-confirm-by"]').innerText()).includes(`only before ${await shownAt(deadline - 30000)}`));
   const before = at.match(/(\d{2}):(\d{2}) left/);
-  await page.waitForTimeout(2100);
+  await settle(page);
   const after = (await timer.locator('[data-hint="timer-deadline"]').innerText()).match(/(\d{2}):(\d{2}) left/);
   check("and the countdown runs", before && after && Number(after[1]) * 60 + Number(after[2]) < Number(before[1]) * 60 + Number(before[2]), `${before?.[0]} → ${after?.[0]}`);
 }
@@ -170,7 +170,7 @@ await page.waitForTimeout(300);
 const soon = Date.now() + 1500;
 const calls = (await changeCalls()).length;
 await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "deviceRollingBack", confirmByMs: soon, readBackAtMs: soon + 2500, message: "Held, not confirmed: a check failed." })] });
-await page.waitForTimeout(2200);
+await settle(page);
 {
   const timer = card("SW1").locator('[data-region="confirm-timer"]');
   check("past the deadline by this window's clock, it says the deadline passed and assumes nothing", (await timer.getAttribute("data-phase")) === "due" && (await timer.locator('[data-hint="timer-deadline"]').innerText()).includes(`deadline passed at ${await shownAt(soon)}`) && /not assumed/.test(await timer.innerText()));
@@ -186,7 +186,7 @@ await page.waitForTimeout(2200);
 await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "rolledBack", confirmByMs: null, readBackAtMs: null, readBackFound: "rolledBackByDevice",
   readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }, { command: "show running-config", output: "hostname SW1" }],
   message: "Rolled back by the device: its confirm timer ran out. `show archive config rollback timer` reads: No Rollback Confirmed Change pending; the running configuration is as it was before the change." })] });
-await page.waitForTimeout(300);
+await settle(page);
 {
   const timer = card("SW1").locator('[data-region="confirm-timer"]');
   const outcome = await timer.locator('[data-hint="timer-outcome"]').innerText().catch(() => "");
@@ -196,12 +196,12 @@ await page.waitForTimeout(300);
 }
 await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "verifyFailed", confirmByMs: null, readBackAtMs: null, readBackFound: "stillChanged",
   readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }], message: "The device's confirm timer is no longer pending, but its running configuration still holds the change." })] });
-await page.waitForTimeout(300);
+await settle(page);
 check("a read-back that finds the change still there says so", /the device still holds the change/.test(await card("SW1").locator('[data-hint="timer-outcome"]').innerText().catch(() => "")));
 // A read-back that could not tell is not one that found the change.
 await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "verifyFailed", confirmByMs: null, readBackAtMs: null, readBackFound: "unknown",
   readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }], message: "Whether the change is still on the device cannot be told from here." })] });
-await page.waitForTimeout(300);
+await settle(page);
 {
   const outcome = await card("SW1").locator('[data-hint="timer-outcome"]').innerText().catch(() => "");
   check("a read-back that could not tell says so, and not that the device still holds the change", /cannot be told from here/.test(outcome) && !/: the device still holds the change\./.test(outcome), outcome);
@@ -210,13 +210,13 @@ await page.waitForTimeout(300);
 // back, not the device by itself.
 await emit("corelens://change", { ...pushed, status: "failed", decidedMs: Date.now(), decidedBy: "operator", targets: [target(0, ios, { status: "rolledBack", confirmByMs: null, readBackAtMs: null, readBackFound: "stillChanged",
   readBack: [{ command: "show archive config rollback timer", output: "No Rollback Confirmed Change pending" }], message: "Rolled back by change c9." })] });
-await page.waitForTimeout(300);
+await settle(page);
 {
   const outcome = await card("SW1").locator('[data-hint="timer-outcome"]').innerText().catch(() => "");
   check("a change rolled back on approval after its read-back is not said to have rolled back by itself", /the change is rolled back/.test(outcome) && !/by itself/.test(outcome), outcome);
 }
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
-await page.waitForTimeout(200);
+await settle(page);
 
 // ------------------------------------------------- held: Keep is possible until the keep's own deadline
 const junos = devices[2];
@@ -227,7 +227,7 @@ const keep = change("5afe0004", { kind: "keep", source: "corelens", proposer: "C
   [target(0, junos, { commands: ["configure exclusive", "commit comment \"corelens 5afe0003 confirm\"", "exit"], timer: null, safetyNet: null, rollbackPlan: "Confirms the timer.", assessment: { class: "high", hardBlocks: [], summary: "Keeps a change whose checks failed." } })]);
 await emit("corelens://change", held);
 await emit("corelens://change", keep);
-await page.waitForTimeout(400);
+await settle(page);
 {
   const box = dialog.locator('[data-region="change-held"]');
   const timer = box.locator('[data-region="confirm-timer"]');

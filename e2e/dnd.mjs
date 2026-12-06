@@ -5,7 +5,7 @@
 // for a user. This is the check that was missing when the drop handler shipped.
 //
 //   node e2e/dnd.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 import { packageFromArgv } from "./fixture.mjs";
 
 const pkg = packageFromArgv();
@@ -19,9 +19,10 @@ await page.addInitScript((p) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
 }, pkg);
 await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-await page.waitForTimeout(1200);
+await page.waitForSelector(".react-flow__node");
+await settle(page);
 
 const before = await page.locator(".react-flow__node").count();
 
@@ -35,7 +36,7 @@ await page.mouse.down();
 await page.mouse.move(box.x + 700, box.y + 120, { steps: 20 });
 await page.mouse.move(box.x + 720, box.y + 140, { steps: 10 });
 await page.mouse.up();
-await page.waitForTimeout(1500);
+await settle(page);
 
 const after = await page.locator(".react-flow__node").count();
 console.log(JSON.stringify({ before, after, created: after - before, errors }));

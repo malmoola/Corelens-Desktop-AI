@@ -11,7 +11,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/collectedpath.mjs
 import { readFileSync } from "node:fs";
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -99,10 +99,11 @@ await page.addInitScript(({ p, c, core, firewall, live }) => {
 
 page.on("pageerror", (e) => { failures++; console.log("PAGE EXCEPTION:", String(e).slice(0, 300)); });
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Path-Trace" }).click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const panel = page.locator(".cv-pathtrace").first();
 const field = (label) => panel.locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
@@ -120,10 +121,10 @@ await field("Destination").fill("203.0.113.50");
 await field("Protocol").selectOption("tcp");
 await field("Port").fill("443");
 await go.click();
-await page.waitForTimeout(400);
+await settle(page);
 check("each hop says which table answered", (await panel.locator(".cv-trace-table").count()) > 0 && /^(forwarding table|routing table|policy)$/.test(await panel.locator(".cv-trace-table").first().innerText()),
   (await panel.locator(".cv-trace-table").allInnerTexts()).join(" | "));
-await page.waitForTimeout(700);
+await settle(page);
 
 const asked = await lastCall("collection_path");
 check("the Rust builder is asked, for the collection, with the flow",
@@ -146,7 +147,7 @@ check("the caveat is the collection's, not the crawl's", /Calculated from the co
 await field("Or from an address").fill("203.0.113.99");
 await field("Destination").fill("203.0.113.10");
 await go.click();
-await page.waitForTimeout(700);
+await settle(page);
 const fwRow = await panel.locator('[data-region="collected-hops"] tbody tr').first().innerText();
 check("a firewall hop shows its verdict, the rule that decided and its zones", /allowed · web-in \(1\)/.test(fwRow) && /port1 → port2/.test(fwRow), fwRow);
 check("and the VIP's translation", /203\.0\.113\.10 → 10\.1\.1\.10/.test(fwRow), fwRow);
@@ -158,11 +159,11 @@ await field("Or from an address").fill("");
 await field("Source").selectOption({ label: "ACC1" });
 await field("Destination").fill("203.0.113.50");
 await go.click();
-await page.waitForTimeout(600);
+await settle(page);
 const measure = panel.locator('[data-region="measure"]');
 await measure.locator("select").first().selectOption("cred-ssh");
 await measure.locator("button", { hasText: "Measure from ACC1" }).click();
-await page.waitForTimeout(800);
+await settle(page);
 const verifyAsk = await lastCall("collection_path");
 check("the traceroute's hops are sent back to the builder to compare",
   JSON.stringify(verifyAsk?.request?.traceroute) === JSON.stringify(["198.51.100.2", "198.51.100.10", "203.0.113.50"]), JSON.stringify(verifyAsk?.request));
@@ -170,7 +171,7 @@ check("and the match is shown hop by hop", /matches the modeled path at 100%/.te
 
 // ------------------------------------------------ live: the devices asked now
 await panel.locator("button", { hasText: "Ask the devices on this path" }).click();
-await page.waitForTimeout(600);
+await settle(page);
 const liveAsk = await lastCall("collection_live");
 check("the live check is asked for the path, with the chosen login and the port",
   liveAsk?.input?.runId === "col-1" && liveAsk.input.credentialId === "cred-ssh" && liveAsk.input.port === 22 && liveAsk.input.path === 0 && liveAsk.input.request.to === "203.0.113.50",
@@ -183,7 +184,7 @@ check("a skipped command says what it needed", (await panel.locator('[data-regio
 // ------------------------------------------------ exports
 for (const [label, ext, needle] of [["Export JSON", "json", '"forward"'], ["Export CSV", "csv", "direction,path,hop,device"], ["Export markdown", "md", "# Path from"]]) {
   await panel.locator('[data-region="path-export"] button', { hasText: label }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const saved = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "save_export").at(-1)?.args ?? null);
   const body = saved ? Buffer.from(saved.contentsB64, "base64").toString("utf8") : "";
   const target = await lastCall("pick_export_target");
@@ -194,7 +195,7 @@ for (const [label, ext, needle] of [["Export JSON", "json", '"forward"'], ["Expo
 const simulate = panel.locator('[data-region="simulate"]');
 await simulate.locator("summary").click();
 await simulate.locator('label[data-down="device"]', { hasText: "CORE1" }).locator("input").check();
-await page.waitForTimeout(600);
+await settle(page);
 check("marking a device down asks the builder again, with it down",
   JSON.stringify((await lastCall("collection_path"))?.request?.downDevices) === JSON.stringify(["CORE1"]), JSON.stringify(await lastCall("collection_path")));
 
@@ -203,7 +204,7 @@ const links = simulate.locator('[data-region="simulate-links"] label[data-down="
 check("the links on the path are offered, each an interface on a device",
   JSON.stringify(await links.allInnerTexts()) === JSON.stringify(["Gi1/0/49 on ACC1", "Gi1/2 on CORE1", "Gi1/0/50 on ACC1", "Gi1/2 on CORE2"]), JSON.stringify(await links.allInnerTexts()));
 await links.filter({ hasText: "Gi1/0/50 on ACC1" }).locator("input").check();
-await page.waitForTimeout(600);
+await settle(page);
 const linkAsk = await lastCall("collection_path");
 check("marking a link down asks the builder again with that interface down, the device still down",
   JSON.stringify(linkAsk?.request?.downLinks) === JSON.stringify([{ device: "ACC1", interface: "Gi1/0/50" }]) && JSON.stringify(linkAsk?.request?.downDevices) === JSON.stringify(["CORE1"]),
@@ -211,7 +212,7 @@ check("marking a link down asks the builder again with that interface down, the 
 check("and says what it was calculated without",
   /Calculated without: CORE1, Gi1\/0\/50 on ACC1/.test(await text()), (await simulate.textContent()) ?? "");
 await links.filter({ hasText: "Gi1/0/50 on ACC1" }).locator("input").uncheck();
-await page.waitForTimeout(600);
+await settle(page);
 check("taking the link back up asks without it",
   JSON.stringify((await lastCall("collection_path"))?.request?.downLinks) === JSON.stringify([]), JSON.stringify(await lastCall("collection_path")));
 

@@ -14,7 +14,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/scansettings.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -162,11 +162,12 @@ await page.addInitScript(({ p }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 await page.locator("button", { hasText: "Discover devices" }).first().click();
-await page.waitForTimeout(500);
+await settle(page);
 
 // ------------------------------------------------------------ set a scan up
 
@@ -174,7 +175,7 @@ const field = (label) =>
   page.locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
 
 await page.locator(".cv-subnet-row input").first().fill("192.168.77.0/24");
-await page.waitForTimeout(200);
+await settle(page);
 
 // The seed and the login, as an operator would type them.
 const seed = page.locator('input[placeholder*="10."], .cv-crawl-seed input').first();
@@ -187,15 +188,15 @@ await field("Enable password").fill(SECRETS.enable).catch(() => {});
 const snmp = page.locator(".cv-snmp summary").first();
 if (await snmp.count()) {
   await snmp.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const version = field("Version");
   if (await version.count()) await version.selectOption("v3");
-  await page.waitForTimeout(250);
+  await settle(page);
   await field("User").fill("LABUSR").catch(() => {});
   await field("Auth password").fill(SECRETS.authPass).catch(() => {});
   await field("Privacy password").fill(SECRETS.privPass).catch(() => {});
 }
-await page.waitForTimeout(700);
+await settle(page);
 
 // ------------------------------------------- nothing secret reached settings
 
@@ -240,11 +241,11 @@ const loginFormEarly = page.locator('.cv-discover-form', { has: page.locator('sp
 const keep = page.locator(".cv-panel button", { hasText: /^Save$/ }).first();
 check("the run's own form offers to keep the credential", (await keep.count()) === 1);
 await keep.click();
-await page.waitForTimeout(300);
+await settle(page);
 await field("Vault passphrase").fill("not-a-real-passphrase");
 await field("Again").fill("not-a-real-passphrase");
 await page.locator("button", { hasText: "Create vault and keep" }).first().click();
-await page.waitForTimeout(700);
+await settle(page);
 
 const vaultCalls = await page.evaluate(() => window.__cvVaultCalls);
 check("it makes the vault, keeps the credential and the key",
@@ -269,7 +270,7 @@ check("the project records which credential it uses, by id", kept?.ssh === "cred
 const snmpRow = page.locator(".cv-snmp-row").first();
 if (await snmpRow.count()) {
   await snmpRow.locator("button", { hasText: /^Save$/ }).first().click();
-  await page.waitForTimeout(600);
+  await settle(page);
   const keptSnmp = await page.evaluate(() => window.__cvStore.getState().doc.credentialDefaults?.snmp ?? []);
   check("the project records its SNMP credential too", keptSnmp.length === 1, JSON.stringify(keptSnmp));
   const blob = JSON.stringify({
@@ -296,11 +297,11 @@ check("and to be wiped outright", (await heldButton("Wipe").count()) === 1);
 
 // Replace: the same record is overwritten, so the project's reference holds.
 await heldButton("Replace").click();
-await page.waitForTimeout(300);
+await settle(page);
 await field("Username").fill("Corelens2");
 await field("Password").fill("PLAINTEXT-REPLACED-4d1e");
 await page.locator("button", { hasText: "Save over it" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 const replaced = await page.evaluate(() => window.__cvVaultCalls);
 check("replacing writes over the same saved credential",
   replaced.includes("save_credential:replace"), replaced.join(", "));
@@ -315,7 +316,7 @@ check("and no password is in the settings table",
 
 // Forget: this project stops using it; the vault keeps it.
 await heldButton("Forget for this project").click();
-await page.waitForTimeout(400);
+await settle(page);
 check("forgetting it clears the project's reference",
   !(await page.evaluate(() => window.__cvStore.getState().doc.credentialDefaults?.ssh)));
 // The SSH one is forgotten by the project; it and the SNMP one both stay.
@@ -324,14 +325,14 @@ check("but leaves the credential in the vault",
 
 // Choose it again, then delete it outright.
 await field("Credentials").selectOption("cred-1");
-await page.waitForTimeout(400);
+await settle(page);
 check("choosing it again records it on the project",
   (await page.evaluate(() => window.__cvStore.getState().doc.credentialDefaults?.ssh)) === "cred-1");
 await heldButton("Wipe").click();
-await page.waitForTimeout(250);
+await settle(page);
 check("deleting asks first", (await page.locator(".cv-keep-cred-held .cv-help").count()) === 1);
 await page.locator(".cv-keep-cred-held button", { hasText: "Wipe it" }).first().click();
-await page.waitForTimeout(600);
+await settle(page);
 // Only that one goes: the SNMP credential kept above is nothing to do with it.
 check("deleting takes that credential out of the vault",
   !(await page.evaluate(() => JSON.parse(localStorage.getItem("cv.e2e.vault")).creds.some((c) => c.id === "cred-1"))));
@@ -346,7 +347,7 @@ check("so the password fields come back",
 await field("Username").fill("Corelens");
 await field("Password").fill(SECRETS.password);
 await page.locator(".cv-panel button", { hasText: /^Save$/ }).first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 // The project's own login is a tick, not something applied silently.
 const projectTick = page.locator(".cv-cred-project input").first();
@@ -358,11 +359,11 @@ check("named, so it is clear which login is being offered",
   /Use (this project.s saved login|all \d+ of this project.s saved logins) — (starting with )?\S/.test(await page.locator(".cv-cred-project").first().textContent()),
   (await page.locator(".cv-cred-project").first().textContent()).slice(0, 120));
 await projectTick.uncheck();
-await page.waitForTimeout(400);
+await settle(page);
 check("unticking it goes back to typing one for this run",
   (await page.locator('.cv-discover-form .cv-field', { has: page.locator('span:text-is("Password")') }).count()) >= 1);
 await projectTick.check();
-await page.waitForTimeout(400);
+await settle(page);
 check("and ticking it puts the project's login back in first place",
   (await field("Credentials").inputValue()).startsWith("cred-"));
 
@@ -370,11 +371,11 @@ check("and ticking it puts the project's login back in first place",
 // ------------------------------------------------- and it survives a restart
 
 await page.reload({ waitUntil: "networkidle" });
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(600);
+await settle(page);
 await page.locator("button", { hasText: "Discover devices" }).first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 const subnetBack = await page.locator(".cv-subnet-row input").first().inputValue();
 check("the subnet comes back after a restart", subnetBack === "192.168.77.0/24", subnetBack);
@@ -432,7 +433,7 @@ await page.evaluate(() => {
   localStorage.setItem("cv.e2e.vault", JSON.stringify(v));
   window.__cvStore.getState().bumpVault();
 });
-await page.waitForTimeout(500);
+await settle(page);
 
 const offered = await field("Credentials").locator("option").allTextContents();
 check("a login this project does not use is not offered",
@@ -443,7 +444,7 @@ const elsewhere = page.locator("button", { hasText: /saved elsewhere on this com
 check("the rest of the machine's vault is one deliberate click away",
   (await elsewhere.count()) === 1);
 await elsewhere.click();
-await page.waitForTimeout(300);
+await settle(page);
 const afterShowing = await field("Credentials").locator("option").allTextContents();
 check("and then it is there", afterShowing.join(" ").includes("Another Customer"),
   JSON.stringify(afterShowing));
@@ -458,13 +459,13 @@ check("and then it is there", afterShowing.join(" ").includes("Another Customer"
   const before = await ticked();
   await chip("Routers").click();
   await chip("Firewalls").click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const chosen = await ticked();
   check("(routers and firewalls unticked under Log in to)", before.includes("Routers") && !chosen.includes("Routers") && !chosen.includes("Firewalls") && chosen.includes("Switches"), `${before.join(",")} -> ${chosen.join(",")}`);
   await page.locator('.cv-panel [role="tab"], .cv-panel button', { hasText: /^Event timeline/ }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
   await page.locator("button", { hasText: "Discover devices" }).first().click();
-  await page.waitForTimeout(900);
+  await settle(page);
   const after = await ticked();
   check("what may be logged in to is as it was left, after a look at another tab", JSON.stringify(after) === JSON.stringify(chosen), `${chosen.join(",")} -> ${after.join(",")}`);
 }

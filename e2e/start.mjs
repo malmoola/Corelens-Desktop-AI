@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/start.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 
@@ -38,7 +38,7 @@ await page.addInitScript(() => {
 });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 
 // --- before the first project ---------------------------------------------
 {
@@ -60,7 +60,7 @@ await page.waitForTimeout(500);
   await seed.fill("192.0.2.1");
   check("an address will do", await go.isEnabled());
   await go.click();
-  await page.waitForTimeout(1200);
+  await settle(page);
   const name = await page.evaluate(() => window.__cvStore.getState().meta?.name ?? "");
   check("a project is made, named after the seed's subnet and the date", /^192\.0\.2\.0\/24 — \d{1,2} [A-Z][a-z]{2} \d{4}$/.test(name), name);
   check("and opens on Discover", (await page.locator(".cv-nav-item.is-current").innerText()) === "Discover");
@@ -71,12 +71,12 @@ await page.waitForTimeout(500);
 // --- afterwards -------------------------------------------------------------
 {
   await page.evaluate(() => window.__cvStore.getState().closeProject());
-  await page.waitForTimeout(800);
+  await settle(page);
   check("with a project, the three cards give way to the list", (await page.locator('[data-region="start-cards"]').count()) === 0 && (await page.locator('[data-region="projects"] .cv-project-card').count()) === 1);
   const chips = page.locator(".cv-proj-samples .cv-sample.is-chip");
   check("and the samples step back to a row of names", (await chips.count()) === 4 && (await page.locator(".cv-proj-samples .cv-sample-desc").count()) === 0);
   await chips.filter({ hasText: "Campus wireless" }).click();
-  await page.waitForTimeout(1000);
+  await settle(page);
   check("a name still opens its sample", /Campus wireless/.test(await page.evaluate(() => window.__cvStore.getState().meta?.name ?? "")));
 }
 
@@ -87,6 +87,7 @@ await page.waitForTimeout(500);
   const errors = [];
   fresh.on("pageerror", (e) => errors.push(String(e).slice(0, 160)));
   await fresh.goto(URL, { waitUntil: "networkidle" });
+  await settle(fresh);
   const device = (id, label, x) => ({ id, type: "device", position: { x, y: 0 }, width: 176, height: 96,
     data: { label, deviceType: "router", tags: [], addresses: [], locked: false, maintenance: false, showDetails: true } });
   const old = {
@@ -95,7 +96,7 @@ await page.waitForTimeout(500);
     document: { nodes: [device("r1", "EDGE-1", 0), device("r2", "EDGE-2", 400)], edges: [], probes: [], canvas: {} },
   };
   await fresh.locator('input[type=file][accept*=".corelens"]').first().setInputFiles({ name: "before-pages.coreview", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(old)) });
-  await fresh.waitForTimeout(1500);
+  await settle(fresh);
   const drawn = await fresh.locator(".react-flow__node").count();
   check("a package in the single-page shape imports and draws its devices", drawn === 2 && errors.length === 0, JSON.stringify({ drawn, errors: errors.slice(0, 2) }));
   await fresh.close();
@@ -107,16 +108,17 @@ await page.waitForTimeout(500);
   const errors = [];
   fresh.on("pageerror", (e) => errors.push(String(e).slice(0, 160)));
   await fresh.goto(URL, { waitUntil: "networkidle" });
+  await settle(fresh);
   const button = fresh.locator('[data-action="app-settings"]');
   check("the start screen has a Settings button", (await button.count()) === 1 && /Settings/.test(await button.innerText()));
   await button.click();
-  await fresh.waitForTimeout(400);
+  await settle(fresh);
   const nav = await fresh.locator(".cv-settings-nav-item").allInnerTexts();
   check("it opens the application's settings, and only those", JSON.stringify(nav) === JSON.stringify(["Display", "Terminal", "Licence", "Updates", "Shared projects", "Saved credentials", "AI", "Audit", "Support"]), JSON.stringify(nav));
   check("in place of the projects", (await fresh.locator('[data-region="projects"]').count()) === 0 && (await fresh.locator('[data-region="settings-application"]').count()) === 1);
   check("saying where a project's own are", /inside that project/.test(await fresh.locator('[data-hint="settings-where"]').innerText()));
   await fresh.locator(".cv-settings-nav-item", { hasText: "AI" }).click();
-  await fresh.waitForTimeout(500);
+  await settle(fresh);
   const now = await fresh.locator(".cv-settings-nav-item.is-current").innerText();
   check("its nav moves to a section", now === "AI", now);
   check("the button now leads back", /Back to projects/.test(await button.innerText()));
@@ -134,7 +136,7 @@ await page.waitForTimeout(500);
     check("no dropdown in the application's settings is narrower than what it says", clipped.length === 0, clipped.join(" | "));
   }
   await button.click();
-  await fresh.waitForTimeout(300);
+  await settle(fresh);
   check("and back to the projects", (await fresh.locator('[data-region="settings-application"]').count()) === 0);
   check("with no error on the way", errors.length === 0, JSON.stringify(errors.slice(0, 2)));
   await fresh.close();

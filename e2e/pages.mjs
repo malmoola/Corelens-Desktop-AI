@@ -5,7 +5,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/pages.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -75,8 +75,9 @@ await page.addInitScript(({ p }) => {
 }, { p: project });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(1000);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const active = () => st(() => { const d = window.__cvStore.getState().doc; return d.pages.find((p) => p.id === d.activePageId).name; });
@@ -87,19 +88,19 @@ const blur = () => page.evaluate(() => document.activeElement?.blur());
 check("the project opens on its first page", (await active()) === "Overview", await active());
 await blur();
 await page.keyboard.press("Control+PageDown");
-await page.waitForTimeout(200);
+await settle(page);
 check("Ctrl+PageDown goes to the next page", (await active()) === "Branch", await active());
 await page.keyboard.press("Control+PageDown");
 await page.keyboard.press("Control+PageDown");
-await page.waitForTimeout(200);
+await settle(page);
 check("and stops at the last", (await active()) === "Notes", await active());
 await page.keyboard.press("Control+PageUp");
 await page.keyboard.press("Control+PageUp");
-await page.waitForTimeout(200);
+await settle(page);
 check("Ctrl+PageUp goes back", (await active()) === "Overview", await active());
 
 await page.locator(".cv-page-nav-toggle").click();
-await page.waitForTimeout(250);
+await settle(page);
 const rows = page.locator(".cv-page-nav-row");
 check("the navigator lists every page", (await rows.count()) === 3, String(await rows.count()));
 const sketch = await rows.nth(0).evaluate((el) => ({
@@ -116,63 +117,63 @@ const inside = await rows.nth(0).locator(".cv-page-thumb").evaluate((svg) =>
 check("the sketch fits its thumbnail", inside);
 
 await rows.nth(2).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("clicking a row opens that page", (await active()) === "Notes", await active());
 check("and the navigator stays open", (await page.locator(".cv-page-nav").count()) === 1);
 await page.keyboard.press("ArrowUp");
-await page.waitForTimeout(150);
+await settle(page);
 check("the arrow keys switch pages", (await active()) === "Branch", await active());
 await st(() => { const s = window.__cvStore.getState(); s.onNodesChange([{ type: "select", id: "d", selected: true }]); });
 await rows.nth(1).focus();
 const nodesBefore = await st(() => JSON.stringify(Object.fromEntries(window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes.map((n) => [n.id, n.position])).sort())));
 await page.keyboard.press("Alt+ArrowUp");
-await page.waitForTimeout(200);
+await settle(page);
 check("Alt+Up moves the page up the list", (await names()) === "Branch,Overview,Notes", await names());
 check("and it is still the page being looked at", (await active()) === "Branch", await active());
 const nodesAfter = await st(() => JSON.stringify(Object.fromEntries(window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes.map((n) => [n.id, n.position])).sort())));
 check("arrow keys in the navigator move nothing on the canvas", nodesBefore === nodesAfter, nodesAfter);
 
 await page.keyboard.press("F2");
-await page.waitForTimeout(150);
+await settle(page);
 const rename = page.locator(".cv-page-nav-rename");
 check("F2 renames the page in place", (await rename.count()) === 1);
 await page.keyboard.type("Branch office");
 await page.keyboard.press("Enter");
-await page.waitForTimeout(200);
+await settle(page);
 check("and Enter keeps the new name", (await names()) === "Branch office,Overview,Notes", await names());
 check("which the tab strip shows too",
   (await page.locator(".cv-page-tab-name").evaluateAll((els) => els.map((e) => e.textContent).join(","))) === "Branch office,Overview,Notes");
 await rows.nth(1).dblclick();
-await page.waitForTimeout(150);
+await settle(page);
 await page.keyboard.press("Control+a");
 await page.keyboard.press("Backspace");
 await page.keyboard.press("Enter");
-await page.waitForTimeout(150);
+await settle(page);
 check("a blank name keeps the old one", (await names()) === "Branch office,Overview,Notes", await names());
 
 // Dragging a row: HTML5 drag and drop.
 await rows.nth(2).dragTo(rows.nth(0));
-await page.waitForTimeout(250);
+await settle(page);
 check("dragging a row reorders the pages", (await names()) === "Notes,Branch office,Overview", await names());
 
 await page.keyboard.press("Escape");
-await page.waitForTimeout(150);
+await settle(page);
 check("Escape closes the navigator", (await page.locator(".cv-page-nav").count()) === 0);
 await page.locator(".cv-page-nav-toggle").click();
-await page.waitForTimeout(150);
+await settle(page);
 await page.mouse.click(700, 300);
-await page.waitForTimeout(150);
+await settle(page);
 check("and so does a click on the canvas", (await page.locator(".cv-page-nav").count()) === 0);
 
 // ------------------------------------------ views: lock, print, standard
 {
   await st(() => window.__cvStore.getState().setActivePage("p1"));
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const panel = page.locator(".cv-layers");
   await panel.evaluate((el) => { el.open = true; el.scrollIntoView(); });
-  await page.waitForTimeout(250);
+  await settle(page);
   const posOf = (id) => st((id) => window.__cvStore.getState().doc.pages.find((p) => p.id === "p1").nodes.find((n) => n.id === id).position, id);
   const dragBy = async (id, dx) => {
     const hit = page.locator(`.react-flow__node[data-id="${id}"] .cv-glyph-hit`).first();
@@ -181,11 +182,11 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
     await page.mouse.down();
     for (let i = 1; i <= 8; i++) await page.mouse.move(b.x + b.width / 2 + (dx * i) / 8, b.y + b.height / 2);
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
   };
 
   await page.getByLabel("Lock Physical").click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const was = await posOf("b");
   await dragBy("b", 120);
   check("a device on a locked view cannot be dragged", JSON.stringify(await posOf("b")) === JSON.stringify(was),
@@ -195,25 +196,25 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   check("while one on no view still can", JSON.stringify(await posOf("a")) !== JSON.stringify(wasA));
   await page.keyboard.press("Control+z");
   await page.getByLabel("Unlock Physical").click();
-  await page.waitForTimeout(250);
+  await settle(page);
   await dragBy("b", 120);
   check("unlocked, it moves again", JSON.stringify(await posOf("b")) !== JSON.stringify(was));
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const printBtn = page.getByLabel("Do not print Notes");
   check("each view has a print toggle", (await printBtn.count()) === 1);
   await printBtn.click();
-  await page.waitForTimeout(250);
+  await settle(page);
   check("which the view remembers",
     await st(() => window.__cvStore.getState().doc.pages.find((p) => p.id === "p1").canvas.layers.find((l) => l.id === "notes").print === false));
   check("and it still shows on the canvas", (await page.locator('.react-flow__node[data-id="c"]').count()) === 1);
 
   const exportMenu = page.locator("details.cv-dropdown", { has: page.locator("summary", { hasText: "Export" }) });
   await exportMenu.locator("summary").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
-  await page.waitForTimeout(600);
+  await settle(page);
   const svg = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
   check("an export leaves out a view set not to print", svg.includes("SW-B") && svg.includes("SW-A") && !svg.includes("SW-C"),
     `${svg.length} bytes`);
@@ -227,9 +228,9 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
     };
   });
   if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".cv-dropdown-menu button", { hasText: "Print / save as PDF" }).click();
-  await page.waitForTimeout(600);
+  await settle(page);
   const printed = await page.evaluate(() => window.__printed);
   check("printing leaves it off the paper", printed?.c === 0 && printed?.b === 1, JSON.stringify(printed));
   check("and it is back on the canvas afterwards", (await page.locator('.react-flow__node[data-id="c"]').count()) === 1);
@@ -239,12 +240,12 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   // is called: the page was put back as it was before anything was printed.
   await page.evaluate(() => { window.print = () => new Promise((r) => setTimeout(r, 400)); });
   if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".cv-dropdown-menu button", { hasText: "Print / save as PDF" }).click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const during = await page.evaluate(() => ({ printing: window.__cvStore.getState().printing, ground: window.__cvStore.getState().settings.ground }));
   check("a print that answers later is waited for, on the white page", during.printing === true && during.ground === "light", JSON.stringify(during));
-  await page.waitForTimeout(1500);
+  await settle(page);
   check("and the page is put back when it has", (await page.evaluate(() => window.__cvStore.getState().printing)) === false);
   await page.keyboard.press("Escape");
 
@@ -253,7 +254,7 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   check("the views offer the standard ones that are missing",
     (await standard.textContent())?.trim() === "Add Logical, Overlay, Annotations", await standard.textContent());
   await standard.click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const layerNames = await page.locator(".cv-layer-name").evaluateAll((els) => els.map((e) => e.value).join(","));
   check("and adds them beside the views already there", layerNames === "Physical,Notes,Logical,Overlay,Annotations", layerNames);
   check("after which the offer goes", (await standard.count()) === 0);
@@ -270,12 +271,12 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   await blur();
   await page.keyboard.press("Control+c");
   await page.keyboard.press("Control+v");
-  await page.waitForTimeout(250);
+  await settle(page);
   const afterPaste = await onPage("p1");
   const pastedA = afterPaste.nodes.filter((n) => n.label === "SW-A" && n.id !== "a");
   check("an ordinary paste still lands offset", pastedA.length === 1 && pastedA[0].x === 240, JSON.stringify(pastedA));
   await page.keyboard.press("Control+Shift+v");
-  await page.waitForTimeout(250);
+  await settle(page);
   const inPlace = (await onPage("p1")).nodes.filter((n) => !afterPaste.nodes.some((m) => m.id === n.id));
   check("Ctrl+Shift+V pastes where the copy came from, even after a paste",
     inPlace.length === 2 && inPlace.some((n) => n.label === "SW-A" && n.x === 200 && n.y === 0) &&
@@ -283,17 +284,17 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   check("and only the paste is selected", (await onPage("p1")).nodes.filter((n) => n.sel).length === 2);
   check("with the link between them", (await onPage("p1")).edges === afterPaste.edges + 1);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(250);
+  await settle(page);
   check("one undo takes it away", (await onPage("p1")).nodes.length === afterPaste.nodes.length);
 
   await st(() => window.__cvStore.getState().setActivePage("p3"));
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 700, y: 400 } });
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-menu button", { hasText: "Paste in place" });
   check("the canvas menu offers paste in place", (await item.count()) === 1 && (await item.isEnabled()));
   await item.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const other = await onPage("p3");
   check("onto another page, at the same coordinates",
     other.nodes.length === 2 && other.nodes.some((n) => n.label === "SW-A" && n.x === 200 && n.y === 0) && other.edges === 1,
@@ -301,7 +302,7 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
   check("and it is drawn there", (await page.locator(".react-flow__node").count()) === 2);
 
   await st(() => window.__cvStore.getState().createProject({ name: "Fresh" }));
-  await page.waitForTimeout(500);
+  await settle(page);
   const fresh = await st(() => window.__cvStore.getState().doc.pages[0].canvas.layers?.map((l) => l.name).join(","));
   check("a new project starts with Physical, Logical, Overlay and Annotations", fresh === "Physical,Logical,Overlay,Annotations", fresh);
 }
@@ -310,9 +311,9 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
 {
   const createFrom = async (name, template) => {
     await st(() => window.__cvStore.getState().closeProject());
-    await page.waitForTimeout(500);
+    await settle(page);
     await page.locator(".cv-welcome-actions button", { hasText: "Create project" }).click();
-    await page.waitForTimeout(200);
+    await settle(page);
     const modal = page.locator(".cv-modal");
     await modal.locator("input").first().fill(name);
     const chooser = modal.locator("label", { hasText: "Start from" }).locator("select");
@@ -320,7 +321,7 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
     await chooser.selectOption({ label: template });
     const help = await modal.locator("label", { hasText: "Start from" }).locator(".cv-help").textContent();
     await modal.locator("button", { hasText: "Create project" }).click();
-    await page.waitForTimeout(1200);
+    await settle(page);
     return { offered, help };
   };
   const { offered, help } = await createFrom("From a template", "Campus three-tier");

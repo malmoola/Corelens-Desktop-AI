@@ -13,7 +13,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/deviceinfo.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -115,14 +115,15 @@ await page.addInitScript(({ p }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
 const rightClick = async (label) => {
   const n = page.locator(".react-flow__node", { hasText: label }).first();
   await n.click({ button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
 };
 // An item, in a submenu where it is grouped: each group is opened (by the
 // pointer, as a person does) until the item shows.
@@ -131,7 +132,7 @@ async function menuItem(text) {
   if (await items.count()) return items.first();
   for (const group of await page.locator(".cv-menu > button.has-submenu").all()) {
     await group.hover();
-    await page.waitForTimeout(60);
+    await settle(page);
     if (await items.count()) return items.first();
   }
   return items.first();
@@ -144,12 +145,12 @@ const ITEM = "Get device info";
 await rightClick("NO-ADDRESS");
 check("a device offers Get device info on the right-click menu", (await (await menuItem(ITEM)).count()) === 1);
 await (await menuItem(ITEM)).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a device with no address says so", /no address/i.test(await message()), await message());
 
 await rightClick("NO-LOGIN");
 await (await menuItem(ITEM)).click();
-await page.waitForTimeout(400);
+await settle(page);
 check("a device with no login says which half is missing", /No login for this device/i.test(await message()), await message());
 check("and neither sent anything", (await st(() => window.__asked)).length === 0);
 
@@ -157,7 +158,7 @@ check("and neither sent anything", (await st(() => window.__asked)).length === 0
 
 await rightClick("CORE-SW1");
 await (await menuItem(ITEM)).click();
-await page.waitForTimeout(700);
+await settle(page);
 const asked = await st(() => window.__asked);
 check("exactly one request goes out, for this device's own address and login",
   asked.length === 1 && asked[0].device === "192.0.2.10" && asked[0].credentialId === "cred-1", JSON.stringify(asked));
@@ -169,9 +170,9 @@ check("and what the device was asked", /Asked only this device: show version, sh
 
 // The fields, read where a person reads them.
 await page.locator(".react-flow__node", { hasText: "CORE-SW1" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 await page.locator("[role=tab]", { hasText: "Identity" }).first().click().catch(() => {});
-await page.waitForTimeout(300);
+await settle(page);
 const values = await page.locator(".cv-inspector input, .cv-inspector textarea").evaluateAll((els) => els.map((e) => e.value));
 check("the model is in the device's fields", values.includes("C9300-48P"), JSON.stringify(values.filter(Boolean)));
 check("every serial is in the device's fields", values.includes("FOC0000TEST, FOC0001TEST"));
@@ -180,7 +181,7 @@ check("the display name is the drawing's and was not changed", values.includes("
 
 // Its own interface addresses, under Checks; the one it is managed on stays primary.
 await page.locator("[role=tab]", { hasText: "Checks" }).first().click();
-await page.waitForTimeout(300);
+await settle(page);
 const listed = await page.locator(".cv-inspector input").evaluateAll((els) => els.map((e) => e.value));
 check("its other interface address is listed under Checks, by interface name",
   listed.includes("198.51.100.1") && listed.includes("Vlan20"), JSON.stringify(listed.filter(Boolean)));
@@ -194,14 +195,14 @@ check("the status line says interface addresses were added", /interface addresse
 // A second time: the same answers change nothing.
 await rightClick("CORE-SW1");
 await (await menuItem(ITEM)).click();
-await page.waitForTimeout(700);
+await settle(page);
 check("asked again, it says nothing is new", /nothing new/.test(await message()), await message());
 
 // ------------------------------------------------------ a device that refuses
 
 await rightClick("ACCESS-SW7");
 await (await menuItem(ITEM)).click();
-await page.waitForTimeout(700);
+await settle(page);
 check("a refusal is reported as itself, by name", /Could not read ACCESS-SW7: 192\.0\.2\.11 refused the login/.test(await message()), await message());
 check("still nothing but the three requests", (await st(() => window.__asked)).length === 3 && (await st(() => window.__calls)).length === 0);
 
@@ -210,10 +211,10 @@ check("still nothing but the three requests", (await st(() => window.__asked)).l
 const modelOf = (id) => st((id) => window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes).find((n) => n.id === id)?.data.model ?? null, id);
 await rightClick("SLOW-SW9");
 await (await menuItem(ITEM)).click();
-await page.waitForTimeout(200);
+await settle(page);
 await st(() => window.__cvStore.getState().setActivePage("p2"));
 check("the page was turned before the device answered", (await modelOf("s")) === null && (await st(() => window.__cvStore.getState().doc.activePageId)) === "p2");
-await page.waitForTimeout(1900);
+await settle(page);
 const late = await message();
 check("its answer is not thrown away: the device is filled on the page it was asked from", (await modelOf("s")) === "C9200L-24T", late);
 check("and the drawing of it on the other page is filled too", (await modelOf("s2")) === "C9200L-24T");

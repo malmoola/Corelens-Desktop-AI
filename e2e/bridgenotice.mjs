@@ -2,7 +2,7 @@
 // assistants in: the notice names those workspaces, each can be kept out
 // from it, and Got it puts it away. The stub stands in for the backend and
 // records every message the page sends. Invented names only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 
@@ -60,9 +60,9 @@ await page.addInitScript((workspaces) => {
 }, WORKSPACES);
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(500);
+await settle(page);
 
 const notice = page.locator('[data-region="mcp-allowed-notice"]');
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
@@ -74,7 +74,7 @@ check("and says why, with the count", /only where its workspace lets assistants 
 check("it changes nothing by being shown", (await sent("set_workspace_setting")).length === 0 && (await sent("mcp_allowed_notice_dismiss")).length === 0);
 
 await notice.locator('li[data-workspace="ws-example"] [data-action="mcp-keep-out"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const off = await sent("set_workspace_setting");
 check("Keep assistants out turns that workspace's switch off, and only it",
   off.length === 1 && off[0].args.workspaceId === "ws-example" && off[0].args.key === "mcpAllowed" && off[0].args.value === null, JSON.stringify(off));
@@ -82,11 +82,11 @@ check("and the workspace leaves the list", JSON.stringify(await listed()) === JS
 check("the count follows", /These 2 workspaces/.test(await notice.innerText()));
 
 await notice.locator('li[data-workspace="ws-other"] [data-action="mcp-keep-out"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("with one left it speaks of one", /This workspace existed before the update/.test(await notice.innerText()), (await notice.innerText()).slice(0, 200));
 
 await notice.locator('[data-action="mcp-allowed-notice-done"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Got it puts the notice away", (await sent("mcp_allowed_notice_dismiss")).length === 1 && (await notice.count()) === 0);
 check("and keeps nobody else out", (await sent("set_workspace_setting")).length === 2);
 

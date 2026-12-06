@@ -11,7 +11,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/welcome.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -78,14 +78,14 @@ const start = async (fresh) => {
   }, { stored: backend.stored, edition: backend.edition, projects: backend.projects, shared, DATA_DIR });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
-  await page.waitForTimeout(600);
+  await settle(page);
 };
 
 const welcome = () => page.locator('[data-region="welcome"]');
 const step = async () => welcome().getAttribute("data-step");
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).length, cmd);
 const stored = () => page.evaluate(() => ({ ...window.__stored }));
-const next = async () => { await welcome().locator('[data-action="welcome-next"]').click(); await page.waitForTimeout(150); };
+const next = async () => { await welcome().locator('[data-action="welcome-next"]').click(); await settle(page); };
 /** Everything the welcome says, every step of it, gathered by walking it. */
 const walkText = async () => {
   let all = "";
@@ -113,7 +113,7 @@ check("the AI line names an assistant connected to Corelens too", /assistant you
 await next();
 check("then the vault and AI", (await step()) === "safe" && /encrypted vault[\s\S]*passphrase[\s\S]*system keychain/.test(await welcome().innerText()) && /off until you agree/.test(await welcome().innerText()));
 await welcome().locator('[data-action="welcome-back"]').click();
-await page.waitForTimeout(150);
+await settle(page);
 check("Back goes back a step", (await step()) === "data");
 await next();
 await next();
@@ -135,7 +135,7 @@ check("naming it makes the local-only box available", !(await wsLocal.isDisabled
 await wsLocal.check();
 check("naming and ticking make nothing yet", (await sent("create_workspace")) === 0 && (await sent("set_workspace_setting")) === 0);
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Finish closes the welcome", (await welcome().count()) === 0);
 check("and remembers it was seen", (await stored()).welcomeSeen === "1");
 const made = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
@@ -152,7 +152,7 @@ await start({});
 check("a fresh profile with no projects at all sees it too", (await welcome().count()) === 1);
 await next();
 await welcome().locator('[data-action="welcome-skip"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Skip closes it", (await welcome().count()) === 0);
 check("and remembers it was seen", (await stored()).welcomeSeen === "1");
 check("leaving updates off", (await stored()).updateCheckOnStart === undefined);
@@ -163,7 +163,7 @@ check("and sends nothing", (await sent("check_for_update")) === 0);
 // ---------------------------------- Escape is Skip
 await start({});
 await page.keyboard.press("Escape");
-await page.waitForTimeout(300);
+await settle(page);
 check("Escape closes it and remembers it", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
 
 // ---------------------------------- a ticked box left by Back and Skip is not a yes
@@ -171,9 +171,9 @@ await start({});
 await next(); await next(); await next();
 await welcome().locator('[data-field="welcome-update-check"]').check();
 await welcome().locator('[data-action="welcome-back"]').click();
-await page.waitForTimeout(150);
+await settle(page);
 await welcome().locator('[data-action="welcome-skip"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a tick abandoned by Skip turns nothing on", (await stored()).updateCheckOnStart === undefined && (await stored()).welcomeSeen === "1");
 check("Skip makes no workspace", (await sent("create_workspace")) === 0);
 
@@ -182,14 +182,14 @@ await start({});
 await next(); await next(); await next(); await next();
 check("Finish with the name empty makes no workspace", (await step()) === "workspace");
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("and closes, remembering it", (await welcome().count()) === 0 && (await sent("create_workspace")) === 0 && (await stored()).welcomeSeen === "1");
 await start({});
 await page.evaluate(() => { window.__failWs = true; });
 await next(); await next(); await next(); await next();
 await welcome().locator('[data-field="welcome-workspace-name"]').fill("Broken Co");
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a workspace that cannot be made is said and the welcome stays open", (await welcome().count()) === 1 && /could not be made/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
 
 // Made, but local only could not be set: Finish again marks the workspace
@@ -200,11 +200,11 @@ await next(); await next(); await next(); await next();
 await welcome().locator('[data-field="welcome-workspace-name"]').fill("Half Co");
 await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a workspace made but not marked local only is said and the welcome stays open", (await welcome().count()) === 1 && /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
 await page.evaluate(() => { window.__failLocalOnly = false; });
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const retried = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
 check("Finish again makes no second workspace and marks the one made local only", retried.filter((x) => x.cmd === "create_workspace").length === 1 && retried.length === 3 && retried[2].cmd === "set_workspace_setting" && retried[2].args.workspaceId === "ws-half-co" && retried[2].args.key === "aiLocalOnly" && retried[2].args.value === "1", JSON.stringify(retried));
 check("and closes, remembering it", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
@@ -217,12 +217,12 @@ await next(); await next(); await next(); await next();
 await welcome().locator('[data-field="welcome-workspace-name"]').fill("Ren Co");
 await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("made but not marked, again", /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()));
 await page.evaluate(() => { window.__failLocalOnly = false; });
 await welcome().locator('[data-field="welcome-workspace-name"]').fill("Ren Co Ltd").catch(() => undefined);
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 const renamed = await page.evaluate(() => window.__calls.filter((x) => x.cmd === "create_workspace" || x.cmd === "set_workspace_setting"));
 check("a changed name makes no second workspace while the first is not marked, and Finish marks the first", renamed.filter((x) => x.cmd === "create_workspace").length === 1 && renamed.at(-1).cmd === "set_workspace_setting" && renamed.at(-1).args.workspaceId === "ws-ren-co" && renamed.at(-1).args.value === "1", JSON.stringify(renamed));
 check("and then closes", (await welcome().count()) === 0 && (await stored()).welcomeSeen === "1");
@@ -235,10 +235,10 @@ await next(); await next(); await next(); await next();
 await welcome().locator('[data-field="welcome-workspace-name"]').fill("Slow Co");
 await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(100);
+await settle(page);
 check("Back is unavailable while Finish is at work", await welcome().locator('[data-action="welcome-back"]').isDisabled());
 await page.keyboard.press("Escape");
-await page.waitForTimeout(900);
+await settle(page);
 check("Escape while Finish is at work leaves the welcome open, and its failure is said", (await welcome().count()) === 1 && /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
 await page.evaluate(() => { window.__failLocalOnly = false; window.__slowLocalOnly = 0; });
 
@@ -252,24 +252,24 @@ check("and its projects as before", (await page.locator('[data-region="projects"
 const again = page.locator('[data-action="welcome-again"]');
 check("the start screen offers it again", (await again.count()) === 1 && (await again.innerText()) === "Show the welcome again");
 await again.click();
-await page.waitForTimeout(300);
+await settle(page);
 check("which opens it at the beginning", (await welcome().count()) === 1 && (await step()) === "what");
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 await page.locator('[data-region="help"]').first().click();
-await page.waitForTimeout(500);
+await settle(page);
 const helpAgain = page.locator('.cv-helpscreen [data-action="welcome-again"]');
 check("Help offers it again", (await helpAgain.count()) === 1);
 await helpAgain.click();
-await page.waitForTimeout(300);
+await settle(page);
 check("which opens it over the project", (await welcome().count()) === 1 && (await step()) === "what");
 await next(); await next(); await next();
 check("with the update box unticked again", !(await welcome().locator('[data-field="welcome-update-check"]').isChecked()));
 await next();
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Finish without the tick changes no setting it was not asked to", (await stored()).updateCheckOnStart === undefined);
 
 // ---------------------------------- the App Store edition
@@ -282,11 +282,11 @@ await next();
 const storeSends = await welcome().locator('[data-region="welcome-sends"] li').evaluateAll((els) => els.map((e) => e.getAttribute("data-sends")));
 check("its list leaves the update check out", JSON.stringify(storeSends) === JSON.stringify(["ai", "meraki", "devices"]), JSON.stringify(storeSends));
 await welcome().locator('[data-action="welcome-back"]').click();
-await page.waitForTimeout(150);
+await settle(page);
 const storeText = (await walkText()).replace(/Your first workspace[\s\S]*$/, "");
 check("and no step names the update check", !/update/i.test(storeText), storeText.slice(0, 200));
 await welcome().locator('[data-action="welcome-finish"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("Finish remembers it there too", (await stored()).welcomeSeen === "1" && (await stored()).updateCheckOnStart === undefined);
 
 // ---------------------------------- no word of a sale

@@ -13,7 +13,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/glyphjumps.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -62,7 +62,7 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
 // its tab, and the choice holds across selections.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 
 await page.addInitScript(({ p }) => {
@@ -90,11 +90,12 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(1200);
+await settle(page);
 if (await page.locator(".cv-recovery").count()) {
   await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 const stackedIn = (id) => page.locator(`.react-flow__node[data-id="${id}"] svg[data-stacked]`).count();
@@ -105,7 +106,7 @@ check("a single switch draws the single glyph", (await stackedIn("n1")) === 0);
 
 // ------------------------------------------------------------- 
 await page.evaluate(() => window.__cvStore.getState().select("n1", null));
-await page.waitForTimeout(400);
+await settle(page);
 await inspectorTab("Identity");
 const ha = page.locator(".cv-inspector label.cv-check", { hasText: "HA pair or cluster" });
 check("the device inspector offers an HA checkbox", (await ha.count()) === 1);
@@ -116,27 +117,27 @@ const haOf = () => page.evaluate(() => {
 });
 if ((await ha.count()) === 1) {
   await ha.locator("input").check();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("ticking HA draws the device stacked", (await stackedIn("n1")) === 1);
   check("and records it on the device", (await haOf()) === true, JSON.stringify(await haOf()));
 
   // Focus is still on the checkbox, where the save shortcut is not taken.
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("Control+s");
-  await page.waitForTimeout(1200);
+  await settle(page);
   const saved = await page.evaluate(() => window.__saved);
   const last = saved[saved.length - 1];
   check("the saved project carries it", Boolean(last && last.body.includes('"ha":true')),
     saved.map((s) => s.cmd).join(", ") || "nothing saved");
 
   await ha.locator("input").uncheck();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("unticking puts the single glyph back", (await stackedIn("n1")) === 0);
 }
 
 // ------------------------------------------------------------- 
 await page.keyboard.press("Escape");
-await page.waitForTimeout(900); // the path register settles after a quiet moment
+await settle(page); // the path register settles after a quiet moment
 const hopsOn = (id) => page.locator(`.react-flow__edge[data-id="${id}"] path`).evaluateAll(
   (paths) => paths.filter((p) => /A\d/.test(p.getAttribute("d") ?? "")).length > 0,
 );

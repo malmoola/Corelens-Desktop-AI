@@ -16,7 +16,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/whereis.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -96,17 +96,18 @@ await page.addInitScript(({ p, c }) => {
 
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(900);
+await settle(page);
 if (await page.locator(".cv-recovery").count()) {
   await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 const tab = page.getByRole("tab", { name: "Where is", exact: true });
 check("the panel offers a Where is tab", (await tab.count()) === 1);
 await tab.click();
-await page.waitForTimeout(500);
+await settle(page);
 
 const box = page.locator(".cv-whereis input.cv-mono").first();
 check("it offers something to type into", (await box.count()) === 1);
@@ -118,7 +119,7 @@ check("nothing is listed before a question is asked", (await rows().count()) ===
 
 // A MAC, written the way a Cisco writes it rather than the way the fixture does.
 await box.fill("000c.e600.00a0");
-await page.waitForTimeout(400);
+await settle(page);
 check("a MAC finds the thing however it is punctuated", (await rows().count()) === 1, await rowText());
 check("and says which switch and port it is on", /LAB-ACCESS-SW1/.test(await rowText()) && /Gi0\/7/.test(await rowText()), await rowText());
 // Read the VLAN cell itself: joined row text runs "Gi0/7" and "14" together.
@@ -129,24 +130,24 @@ check("and the VLAN it was learned on", (await cell(5)).trim() === "14", await c
 check("a thing that was never drawn is still found", /PRINTER-2F/.test(await rowText()), await rowText());
 
 await box.fill("handset-7");
-await page.waitForTimeout(400);
+await settle(page);
 check("a wireless client answers with its SSID", /CORP-WIFI/.test(await rowText()), await rowText());
 check("and the controller that saw it", /LAB-FW1/.test(await rowText()), await rowText());
 
 await box.fill("hewlett");
-await page.waitForTimeout(400);
+await settle(page);
 check("a maker's name finds what it made", /PRINTER-2F/.test(await rowText()), await rowText());
 
 await box.fill("74:56:3c:00:00:01");
-await page.waitForTimeout(400);
+await settle(page);
 check("a port leading to another switch is marked shared", /shared/i.test(await rowText()), await rowText());
 
 await box.fill("LAB-FW1");
-await page.waitForTimeout(400);
+await settle(page);
 check("a crawled device is findable in its own right", /crawled/i.test(await rowText()), await rowText());
 
 await box.fill("nothing-like-this-at-all");
-await page.waitForTimeout(400);
+await settle(page);
 check("a miss says so rather than listing everything", (await rows().count()) === 0);
 check("and says which query missed", /nothing-like-this-at-all/.test(await page.locator(".cv-whereis").innerText()));
 
@@ -213,14 +214,15 @@ await page2.addInitScript(({ p, c, run, located, nothing }) => {
 
 page2.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page2.goto(URL, { waitUntil: "networkidle" });
+await settle(page2);
 await page2.locator(".cv-project-open").first().click();
-await page2.waitForTimeout(900);
+await settle(page2);
 if (await page2.locator(".cv-recovery").count()) {
   await page2.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-  await page2.waitForTimeout(300);
+  await settle(page2);
 }
 await page2.getByRole("tab", { name: "Where is", exact: true }).click();
-await page2.waitForTimeout(500);
+await settle(page2);
 
 const panel = page2.locator(".cv-whereis");
 const select = panel.locator("select").first();
@@ -234,7 +236,7 @@ check("the panel says the run is asked, how old it is and that nothing is sent",
 
 const box2 = panel.locator("input.cv-mono").first();
 await box2.fill("0210.0101.0001");
-await page2.waitForTimeout(800);
+await settle(page2);
 const asks = await page2.evaluate(() => window.__calls.filter((c) => c.cmd === "query_run").map((c) => c.args));
 const last = asks[asks.length - 1];
 check("the run is asked to locate what was typed",
@@ -258,19 +260,19 @@ await gaps.locator("summary").click();
 check("and says why: asked, and none found", /CORE-1 — mac_table: None found by show mac address-table at /.test(await gaps.innerText()), await gaps.innerText());
 
 await box2.fill("0000.0000.0bad");
-await page2.waitForTimeout(800);
+await settle(page2);
 check("a miss in the run says so", /Nothing in collection run col-1764800000000 matches "0000.0000.0bad"/.test(await panel.innerText()), await panel.innerText());
 check("and lists nothing", (await factRows.count()) === 0);
 
 await box2.fill("boom");
-await page2.waitForTimeout(800);
+await settle(page2);
 check("a refusal is shown as it came", /There is no query called boom/.test(await panel.locator(".cv-problem").innerText().catch(() => "")));
 
 // The crawl can still be chosen.
 await select.selectOption("run-1");
-await page2.waitForTimeout(400);
+await settle(page2);
 await box2.fill("hewlett");
-await page2.waitForTimeout(400);
+await settle(page2);
 check("a crawl chosen instead is searched as before", /PRINTER-2F/.test(await panel.locator("table tbody").innerText().catch(() => "")));
 const commands = await page2.evaluate(() => [...new Set(window.__calls.map((c) => c.cmd))]);
 check("nothing but reads of what was collected is asked",

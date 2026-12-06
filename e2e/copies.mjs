@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/copies.mjs
-import { chromium } from "playwright";
+import { chromium, settle as idle } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -108,10 +108,10 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
 }, { local, shared, lock, ROOT, NOW });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(600);
+await idle(page);
 
 const st = (fn, arg) => page.evaluate(fn, arg);
-const settle = (ms = 500) => page.waitForTimeout(ms);
+const settle = () => idle(page);
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
 const openId = () => st(() => window.__cvStore.getState().meta?.id ?? null);
 const firstLabel = () => st(() => window.__cvStore.getState().doc.pages[0]?.nodes[0]?.data.label ?? null);

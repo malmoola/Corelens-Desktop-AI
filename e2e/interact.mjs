@@ -8,7 +8,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/interact.mjs [outdir]
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const out = process.argv[2] ?? null;
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -122,9 +122,10 @@ await page.addInitScript((p) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
 }, project);
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-await page.waitForTimeout(400);
+await page.waitForSelector(".react-flow__node");
+await settle(page);
 
 
 /** The recovery banner is the app being right about an unexpected reload —
@@ -135,13 +136,13 @@ await page.waitForTimeout(400);
 // another tab.
 const inspectorTab = async (name) => {
   const tab = page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${name}$`) });
-  if (await tab.count()) { await tab.click(); await page.waitForTimeout(150); }
+  if (await tab.count()) { await tab.click(); await settle(page); }
 };
 const identityTab = () => inspectorTab("Identity");
 const dismissRecovery = async () => {
   if (await page.locator(".cv-recovery").count()) {
     await page.locator(".cv-recovery button", { hasText: "Keep what was saved" }).click();
-    await page.waitForTimeout(300);
+    await settle(page);
   }
 };
 /** Clicks a link.
@@ -152,7 +153,7 @@ const dismissRecovery = async () => {
  *  and never lands. Clicking the band is clicking the link. */
 const clickLink = async (id) => {
   await page.locator(`.cv-edge-hit path[data-id="${id}"]`).first().click({ force: true });
-  await page.waitForTimeout(250);
+  await settle(page);
 };
 const nodeCount = () => page.locator(".react-flow__node").count();
 /** Counts the renders of the named components from now until the returned
@@ -265,7 +266,7 @@ const pointOnEdge = async () => {
     // drawn over the links that end on it: the point has to be the line's
     // with the pointer there.
     await page.mouse.move(at.x, at.y);
-    await page.waitForTimeout(60);
+    await settle(page);
     const tag = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.tagName ?? "",
       at,
@@ -295,7 +296,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   await page.mouse.down();
   await page.mouse.move(b.x + b.width / 2 + dx, b.y + 22 + dy, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(350);
+  await settle(page);
   const after = await page.locator(selector).first().boundingBox();
   const witnessAfter = await page.locator(witnessSelector).first().boundingBox();
   return {
@@ -315,7 +316,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   await item.dragTo(page.locator(".react-flow__pane"), {
     targetPosition: { x: 520, y: 420 },
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const after = await nodeCount();
   check("palette drag creates a node", after === before + 1, `${before} -> ${after}`);
 
@@ -372,9 +373,9 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     await page.mouse.down({ button: "middle" });
     for (let i = 1; i <= 6; i += 1) {
       await page.mouse.move(at.x + i * 8, at.y - i * 4);
-      await page.waitForTimeout(40);
+      await settle(page);
     }
-    await page.waitForTimeout(100);
+    await settle(page);
     const during = await carriedBy();
     // What the dots show is not held for the whole gesture: links muted
     // during it lose their dots then, not once it ends.
@@ -385,7 +386,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
       return dots.dotStreams().size;
     });
     await page.mouse.move(at.x + 52, at.y - 26);
-    await page.waitForTimeout(150);
+    await settle(page);
     const litMuted = await page.evaluate(() => {
       const c = document.querySelector("canvas.cv-link-dots");
       const px = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
@@ -400,7 +401,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     check("the dots canvas is a layer of its own while there are dots to draw",
       (await page.evaluate(() => getComputedStyle(document.querySelector("canvas.cv-link-dots")).willChange)) === "transform");
     await page.mouse.up({ button: "middle" });
-    await page.waitForTimeout(400);
+    await settle(page);
     const after = await carriedBy();
     check("while the view is panned the dots are carried, not redrawn", /translate/.test(during), during || "(no transform)");
     check("and once the pan ends they are drawn in place again", after === "", after);
@@ -411,7 +412,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     for (let i = 1; i <= 6; i += 1) await page.mouse.move(back.x - i * 8, back.y + i * 4);
     await page.mouse.move(at.x, at.y);
     await page.mouse.up({ button: "middle" });
-    await page.waitForTimeout(300);
+    await settle(page);
   }
 
   const stroke = await page.evaluate(() => {
@@ -449,7 +450,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 {
   const node = page.locator(".react-flow__node").first();
   await node.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const before = await boxOf(".react-flow__node");
   const handle = page.locator(".cv-resize-handle.bottom.right, .cv-resize-handle").last();
   const hb = await handle.boundingBox();
@@ -461,7 +462,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     await page.mouse.down();
     await page.mouse.move(hb.x + 120, hb.y + 80, { steps: 12 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const after = await boxOf(".react-flow__node");
     check(
       "dragging the corner resizes the node",
@@ -471,7 +472,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     // A resize genuinely scales the glyph, and every block after
     // this one is laid out against the original size — put it back.
     await page.keyboard.press("Control+z");
-    await page.waitForTimeout(400);
+    await settle(page);
   }
 }
 
@@ -480,7 +481,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 {
   const note = page.locator(".react-flow__node .cv-note").first();
   await note.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const before = await boxOf(".react-flow__node:has(.cv-note)");
   const handle = page.locator(".cv-resize-handle").last();
   const hb = await handle.boundingBox();
@@ -492,7 +493,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     await page.mouse.down();
     await page.mouse.move(hb.x + 90, hb.y + 70, { steps: 12 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const after = await boxOf(".react-flow__node:has(.cv-note)");
     check(
       "dragging the corner resizes the note",
@@ -511,7 +512,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   await page.mouse.down();
   await page.mouse.move(b.x + b.width / 2 + 140, b.y + b.height / 2 + 90, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = await boxOf(".react-flow__node");
   check(
     "a node can be dragged to a new position",
@@ -525,14 +526,14 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 // cannot show: the lock has to actually refuse the drag.
 {
   await page.locator(".react-flow__node").first().click();
-  await page.waitForTimeout(250);
+  await settle(page);
   await identityTab();
   const lockLabel = page.locator("label.cv-check", { hasText: "Lock position" }).first();
   const found = (await lockLabel.count()) > 0;
   check("the inspector offers a lock", found);
   if (found) {
     await lockLabel.locator("input[type=checkbox]").check();
-    await page.waitForTimeout(300);
+    await settle(page);
     const ref = ".react-flow__node:has(.cv-note)";
     const before = await gapBetween(".react-flow__node", ref);
     const b = await page.locator(".react-flow__node").first().boundingBox();
@@ -540,7 +541,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     await page.mouse.down();
     await page.mouse.move(b.x + 200, b.y + 150, { steps: 10 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const after = await gapBetween(".react-flow__node", ref);
     check(
       "a locked node refuses to move",
@@ -555,15 +556,15 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     // Unlock again, and prove it. Leaving it locked made every later check
     // that measures a drag pass without anything moving.
     await page.locator(".react-flow__node").first().click();
-    await page.waitForTimeout(200);
+    await settle(page);
     await lockLabel.locator("input[type=checkbox]").uncheck();
-    await page.waitForTimeout(250);
+    await settle(page);
     const freed = await page.locator(".react-flow__node").first().boundingBox();
     await page.mouse.move(freed.x + 30, freed.y + freed.height / 2);
     await page.mouse.down();
     await page.mouse.move(freed.x + 160, freed.y + freed.height / 2 + 40, { steps: 10 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const freedAfter = await gapBetween(".react-flow__node", ref);
     check(
       "unlocking lets it move again",
@@ -578,13 +579,13 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 // it is worth asserting rather than assumed.
 {
   await page.locator(".react-flow__node .cv-note").first().click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const label = page.locator("label.cv-check", { hasText: "Lock this note" }).first();
   const found = (await label.count()) > 0;
   check("the inspector offers a note lock", found);
   if (found) {
     await label.locator("input[type=checkbox]").check();
-    await page.waitForTimeout(300);
+    await settle(page);
     const note = ".react-flow__node:has(.cv-note)";
     const before = await gapBetween(note, ".react-flow__node");
     const b = await page.locator(note).first().boundingBox();
@@ -592,7 +593,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     await page.mouse.down();
     await page.mouse.move(b.x + 200, b.y + 160, { steps: 10 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const after = await gapBetween(note, ".react-flow__node");
     check(
       "a locked note refuses to move",
@@ -603,15 +604,15 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     // Same reason as the device: a note left locked makes every grouping
     // check below pass with nothing moving.
     await page.locator(".react-flow__node .cv-note").first().click();
-    await page.waitForTimeout(200);
+    await settle(page);
     await label.locator("input[type=checkbox]").uncheck();
-    await page.waitForTimeout(250);
+    await settle(page);
     const freed = await page.locator(note).first().boundingBox();
     await page.mouse.move(freed.x + 30, freed.y + 20);
     await page.mouse.down();
     await page.mouse.move(freed.x + 170, freed.y + 120, { steps: 10 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const freedAfter = await gapBetween(note, ".react-flow__node");
     check(
       "unlocking the note lets it move again",
@@ -627,9 +628,10 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 {
   // Start clean: the earlier checks left things locked.
   await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
-  await page.waitForSelector(".react-flow__node", { timeout: 15000 });
-  await page.waitForTimeout(500);
+  await page.waitForSelector(".react-flow__node");
+  await settle(page);
 
   const dev = ".react-flow__node:not(:has(.cv-note))";
   // A node that takes no part in the grouping, so it can testify that the
@@ -639,21 +641,21 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 
   await page.locator(dev).first().click();
   await page.locator(note).first().click({ modifiers: ["Control"] });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(dev).first().click({ button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
   const groupItem = page.locator(".cv-menu button", { hasText: /^Group / }).first();
   const offered = (await groupItem.count()) > 0;
   check("grouping is offered for a multiple selection", offered);
   if (offered) {
     await groupItem.click();
-    await page.waitForTimeout(300);
+    await settle(page);
 
     // Deselect first. Both were selected in order to group them, and React
     // Flow moves a selection together on its own — leaving them selected made
     // this check pass with the grouping logic removed entirely.
     await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-    await page.waitForTimeout(250);
+    await settle(page);
 
     const before = await gapBetween(note, dev);
     const dragged = await dragNode(dev, 130, 90, witness);
@@ -669,14 +671,14 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     // companion again on top of that would send it twice as far.
     await page.locator(dev).first().click();
     await page.locator(note).first().click({ modifiers: ["Control"] });
-    await page.waitForTimeout(250);
+    await settle(page);
     const before2 = await gapBetween(note, dev);
     const b2 = await page.locator(dev).first().boundingBox();
     await page.mouse.move(b2.x + b2.width / 2, b2.y + b2.height / 2);
     await page.mouse.down();
     await page.mouse.move(b2.x + b2.width / 2 - 120, b2.y + b2.height / 2, { steps: 12 });
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
     const after2 = await gapBetween(note, dev);
     check(
       "a member that moved itself is not moved twice",
@@ -685,13 +687,13 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     );
 
     await page.locator(dev).first().click({ button: "right" });
-    await page.waitForTimeout(300);
+    await settle(page);
     const ungroup = page.locator(".cv-menu button", { hasText: /^Ungroup/ }).first();
     check("ungroup is offered on a grouped node", (await ungroup.count()) > 0);
     await ungroup.click();
-    await page.waitForTimeout(300);
+    await settle(page);
     await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-    await page.waitForTimeout(200);
+    await settle(page);
 
     const before3 = await gapBetween(note, dev);
     const dragged3 = await dragNode(dev, 140, 0, witness);
@@ -712,13 +714,13 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   await page.locator(".react-flow__pane").click({ position: { x: 700, y: 460 } });
   const before = await nodeCount();
   await page.keyboard.press("Control+f");
-  await page.waitForTimeout(200);
+  await settle(page);
   const box = page.locator(".cv-find-input");
   check("Ctrl+F opens the find box", await box.count() === 1);
 
   if (await box.count()) {
     await box.fill("Access");
-    await page.waitForTimeout(250);
+    await settle(page);
     const results = await page.locator(".cv-find-results button").count();
     check("typing a name lists matches", results > 0, `${results} results`);
 
@@ -733,7 +735,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     };
     const was = await at();
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(700);
+    await settle(page);
     const now = await at();
     check(
       "choosing a match moves the view to it",
@@ -762,12 +764,12 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const count = await nodeCount();
 
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-menu button", { hasText: "Tidy the layout" });
   check("the canvas menu offers a tidy", await item.count() === 1);
   if (await item.count()) {
     await item.click();
-    await page.waitForTimeout(400);
+    await settle(page);
     const after = await order();
     check("tidying draws and deletes nothing", await nodeCount() === count, `${count} -> ${await nodeCount()}`);
 
@@ -797,30 +799,30 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const dev = ".react-flow__node:not(:has(.cv-note))";
   const note = ".react-flow__node:has(.cv-note)";
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
 
   const before = await nodeCount();
   await page.locator(dev).first().click();
   await page.locator(note).first().click({ modifiers: ["Control"] });
-  await page.waitForTimeout(250);
+  await settle(page);
   await page.locator(dev).first().click({ button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
   const groupItem = page.locator(".cv-menu button", { hasText: /^Group \d+ objects/ }).first();
   if (await groupItem.count()) {
     await groupItem.click();
-    await page.waitForTimeout(300);
+    await settle(page);
   }
 
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(dev).first().click({ button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
   const foldItem = page.locator(".cv-menu button", { hasText: "Fold this group into one box" });
   check("a grouped node offers folding", (await foldItem.count()) === 1);
 
   if (await foldItem.count()) {
     await foldItem.click();
-    await page.waitForTimeout(450);
+    await settle(page);
     const folded = await nodeCount();
     check("folding replaces the members with one box", folded === before - 1, `${before} -> ${folded}`);
 
@@ -830,11 +832,11 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 
     // Unfolding must give back exactly what was there.
     await paneMenu();
-    await page.waitForTimeout(250);
+    await settle(page);
     const openAll = page.locator(".cv-menu button", { hasText: /^Open all folded groups/ });
     check("there is a way to open everything again", (await openAll.count()) === 1);
     await openAll.click();
-    await page.waitForTimeout(450);
+    await settle(page);
     const restored = await nodeCount();
     check("opening restores every object", restored === before, `${before} -> ${folded} -> ${restored}`);
   }
@@ -845,9 +847,9 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 // been doing, and must not fill in periods nobody was watching.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".react-flow__node:not(:has(.cv-note))").first().click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await inspectorTab("Status");
 
   const strip = page.locator(".cv-history-strip");
@@ -866,7 +868,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     const windows = await page.locator(".cv-history-windows button").allTextContents();
     check("the window can be changed", windows.join(",") === "15m,1h,6h", windows.join(","));
     await page.locator(".cv-history-windows button", { hasText: "15m" }).click();
-    await page.waitForTimeout(250);
+    await settle(page);
     check("choosing a window keeps the strip",
       (await strip.locator("span").count()) > 0);
   }
@@ -881,13 +883,13 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   page.on("download", (d) => downloads.push(d));
 
   await page.locator(".cv-dropdown summary", { hasText: "Export" }).first().click();
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-dropdown-menu button", { hasText: "Devices and links as CSV" });
   check("the export menu offers the diagram as CSV", (await item.count()) === 1);
 
   if (await item.count()) {
     await item.click();
-    await page.waitForTimeout(1200);
+    await settle(page);
     check("it writes two files, devices and links", downloads.length === 2, `${downloads.length} downloads`);
 
     const fs = await import("node:fs/promises");
@@ -915,7 +917,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 {
   const dev = ".react-flow__node:not(:has(.cv-note))";
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
 
   /** Which way the link sets off from its source.
    *
@@ -953,7 +955,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     await page.mouse.down();
     await page.mouse.move(b.x + 40 + dx, b.y + 22 + dy, { steps: 16 });
     await page.mouse.up();
-    await page.waitForTimeout(500);
+    await settle(page);
   };
 
   await shove(430, -260);
@@ -972,10 +974,10 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 // a demarcation point.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   const onLine = await pointOnEdge();
   if (onLine) await page.mouse.click(onLine.x, onLine.y);
-  await page.waitForTimeout(350);
+  await settle(page);
 
   const selectLabelled = (label) =>
     page.locator(".cv-inspector .cv-field", { hasText: label }).locator("select").first();
@@ -988,7 +990,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
       .first()
       .evaluate((el) => el.style.strokeDasharray);
     await style.selectOption("dotted");
-    await page.waitForTimeout(300);
+    await settle(page);
     const dotted = await page
       .locator(".react-flow__edge.selected .react-flow__edge-path")
       .first()
@@ -1001,7 +1003,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   check("the link inspector offers an end shape", (await finish.count()) === 1);
   if (await finish.count()) {
     await finish.selectOption("circle");
-    await page.waitForTimeout(300);
+    await settle(page);
     const marked = await page
       .locator(".react-flow__edge.selected .react-flow__edge-path")
       .first()
@@ -1017,7 +1019,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     check("the end shape is referenced and defined", marked.defined, JSON.stringify(marked));
 
     await finish.selectOption("none");
-    await page.waitForTimeout(300);
+    await settle(page);
     const bare = await page
       .locator(".react-flow__edge.selected .react-flow__edge-path")
       .first()
@@ -1062,7 +1064,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 
   if (await toggle.count()) {
     await toggle.click();
-    await page.waitForTimeout(600);
+    await settle(page);
     const light = await sample();
 
     check("the ground turns white",
@@ -1082,7 +1084,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
       `${dark.edge} -> ${light.edge}`);
 
     await toggle.click();
-    await page.waitForTimeout(600);
+    await settle(page);
     const back = await sample();
     check("switching back restores the dark ground",
       back.text === dark.text && back.edge === dark.edge,
@@ -1096,7 +1098,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 // reports health does not.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
 
   const strokeOfFirstEdge = () =>
     page.locator(".react-flow__edge-path").first().evaluate((el) => el.style.stroke);
@@ -1123,17 +1125,17 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   const onLine = await pointOnEdge();
   check("a point on a link can be clicked", onLine !== null, JSON.stringify(onLine));
   if (onLine) await page.mouse.click(onLine.x, onLine.y);
-  await page.waitForTimeout(350);
+  await settle(page);
   const mode = page.locator(".cv-inspector select").filter({ hasText: "Follow health" }).first();
   check("the link inspector offers a colour of its own", (await mode.count()) === 1);
 
   if (await mode.count()) {
     await mode.selectOption("fixed");
-    await page.waitForTimeout(250);
+    await settle(page);
     const swatch = page.locator('.cv-inspector input[type="color"]').first();
     check("choosing that reveals a colour picker", (await swatch.count()) === 1);
     await swatch.fill("#b76eff");
-    await page.waitForTimeout(400);
+    await settle(page);
 
     const painted = await strokeOfSelected();
     check("the line takes the colour it was given",
@@ -1149,7 +1151,7 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 
     // And back.
     await mode.selectOption("status");
-    await page.waitForTimeout(350);
+    await settle(page);
     const restored = await strokeOfSelected();
     check("switching back restores the health colour",
       /rgb\(53, 194, 111\)|rgb\(255, 98, 89\)/i.test(restored), restored);
@@ -1171,7 +1173,7 @@ async function bandRight() {
 {
   await dismissRecovery();
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   const before = await page.locator(".react-flow__edge").count();
 
   const dev = ".react-flow__node:not(:has(.cv-note))";
@@ -1182,17 +1184,17 @@ async function bandRight() {
   // to the glyph first — which is what a person does too — and then to the
   // band where the right-hand handle used to be.
   await page.mouse.move(from.x + from.width / 2, from.y + 22);
-  await page.waitForTimeout(250);
+  await settle(page);
   const handle = await bandRight();
   check("a device offers a ring band to drag from", handle !== null);
 
   if (handle) {
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
-    await page.waitForTimeout(80);
+    await settle(page);
     await page.mouse.down();
     await page.mouse.move(to.x + to.width / 2, to.y + 22, { steps: 18 });
     await page.mouse.up();
-    await page.waitForTimeout(500);
+    await settle(page);
     const after = await page.locator(".react-flow__edge").count();
     check("dragging from the band to another device draws a link",
       after === before + 1, `${before} -> ${after}`);
@@ -1213,15 +1215,15 @@ async function bandRight() {
   // loose connections make it possible where it was not before.
   const selfBefore = await page.locator(".react-flow__edge").count();
   await page.mouse.move(from.x + from.width / 2, from.y + 22);
-  await page.waitForTimeout(250);
+  await settle(page);
   const h2 = await bandRight();
   if (h2) {
     await page.mouse.move(h2.x + h2.width / 2, h2.y + h2.height / 2);
-    await page.waitForTimeout(80);
+    await settle(page);
     await page.mouse.down();
     await page.mouse.move(from.x + 20, from.y + from.height - 10, { steps: 12 });
     await page.mouse.up();
-    await page.waitForTimeout(400);
+    await settle(page);
     check("a device cannot be linked to itself",
       (await page.locator(".react-flow__edge").count()) === selfBefore,
       `${selfBefore} -> ${await page.locator(".react-flow__edge").count()}`);
@@ -1237,22 +1239,22 @@ async function bandRight() {
       els.reduce((n, e) => n + ((e.getAttribute("d") ?? "").match(/A\d/g) ?? []).length, 0),
     );
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(400);
+  await settle(page);
 
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   const off = page.locator(".cv-menu button", { hasText: "Stop hopping crossed links" });
   check("the canvas menu offers hops", (await off.count()) === 1);
 
   if (await off.count()) {
     await off.click();
-    await page.waitForTimeout(500);
+    await settle(page);
     check("turning them off leaves no arcs", (await arcs()) === 0, `${await arcs()}`);
 
     await paneMenu();
-    await page.waitForTimeout(250);
+    await settle(page);
     await page.locator(".cv-menu button", { hasText: "Hop crossed links" }).click();
-    await page.waitForTimeout(600);
+    await settle(page);
     check("turning them back on is offered and works",
       (await page.locator(".cv-menu").count()) === 0);
   }
@@ -1263,7 +1265,7 @@ async function bandRight() {
 // Pointing at one has to fade the others so that one can be followed.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
 
   // A point actually on the line. The centre of an edge's bounding box is
   // usually empty space — an L-shaped path passes nowhere near it — so the
@@ -1286,7 +1288,7 @@ async function bandRight() {
     );
 
   await page.mouse.move(5, 5);
-  await page.waitForTimeout(250);
+  await settle(page);
   const before = await opacities();
   check("with nothing pointed at, every link is fully drawn",
     before.every((o) => o > 0.9), JSON.stringify(before));
@@ -1295,7 +1297,7 @@ async function bandRight() {
   check("a point on a link can be found", at !== null, JSON.stringify(at));
   if (at) {
     await page.mouse.move(at.x, at.y);
-    await page.waitForTimeout(400);
+    await settle(page);
     const after = await opacities();
     check("pointing at a link fades the others",
       after.filter((o) => o < 0.5).length >= 1, JSON.stringify(after));
@@ -1303,7 +1305,7 @@ async function bandRight() {
       after.some((o) => o > 0.9), JSON.stringify(after));
 
     await page.mouse.move(5, 5);
-    await page.waitForTimeout(400);
+    await settle(page);
     const back = await opacities();
     check("moving away brings them all back", back.every((o) => o > 0.9), JSON.stringify(back));
   }
@@ -1313,21 +1315,21 @@ async function bandRight() {
 // A link can be held in place deliberately, and there has to be a way back.
 {
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-menu button", { hasText: "Let every link follow its devices" });
   check("the canvas menu offers releasing held links", (await item.count()) === 1);
   if (await item.count()) {
     // The links drawn from a ring band above leave from where they were
     // started, so they are held; let go of them first.
     await item.click();
-    await page.waitForTimeout(350);
+    await settle(page);
     const first = (await page.locator(".cv-panel-message").first().textContent()) ?? "";
     check("links drawn from a point of the ring are held there, and can be let go",
       /released/.test(first), first.slice(0, 90));
     await paneMenu();
-    await page.waitForTimeout(250);
+    await settle(page);
     await page.locator(".cv-menu button", { hasText: "Let every link follow its devices" }).click();
-    await page.waitForTimeout(350);
+    await settle(page);
     const said = (await page.locator(".cv-panel-message").first().textContent()) ?? "";
     check("with none held it says so rather than pretending to work",
       /already follows/.test(said), said.slice(0, 90));
@@ -1340,13 +1342,13 @@ async function bandRight() {
 // worse than none at all.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
 
   const devs = page.locator(".react-flow__node:not(:has(.cv-note))");
   const total = await devs.count();
   await devs.nth(0).click();
   await devs.nth(1).click({ modifiers: ["Control"] });
-  await page.waitForTimeout(300);
+  await settle(page);
 
   const title = await page.locator(".cv-inspector-title").first().innerText().catch(() => "");
   check("selecting two devices opens a bulk editor", /2 selected/.test(title), title.replace(/\n/g, " "));
@@ -1362,14 +1364,14 @@ async function bandRight() {
     check("a mixed selection says mixed instead of picking one", shown === "", `value="${shown}"`);
 
     await typeSelect.selectOption("router");
-    await page.waitForTimeout(350);
+    await settle(page);
 
     // Both are now routers; a third device must be untouched.
     await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-    await page.waitForTimeout(200);
+    await settle(page);
     await devs.nth(0).click();
     await devs.nth(1).click({ modifiers: ["Control"] });
-    await page.waitForTimeout(300);
+    await settle(page);
     const after = await page.locator(".cv-inspector select").first().inputValue();
     check("setting a type applies it to the whole selection", after === "router", `value="${after}"`);
   }
@@ -1381,7 +1383,7 @@ async function bandRight() {
   if (await tagField.count()) {
     await tagField.fill("site-hq");
     await page.locator(".cv-inspector .cv-row-tight button", { hasText: "Add" }).first().click();
-    await page.waitForTimeout(350);
+    await settle(page);
     const tags = await page.locator(".cv-tag-row .cv-tag").allTextContents();
     check("a tag lands on every selected device", tags.some((t) => t.includes("site-hq")), JSON.stringify(tags));
 
@@ -1389,25 +1391,25 @@ async function bandRight() {
     // guarded on: a check that quietly skips itself is not a check.
     check("there is a third device to check against", total > 2, `${total} devices`);
     await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-    await page.waitForTimeout(200);
+    await settle(page);
     await devs.nth(2).click();
-    await page.waitForTimeout(300);
+    await settle(page);
     const lone = await page.locator(".cv-inspector").innerText();
     check("a device outside the selection is untouched", !/site-hq/.test(lone), lone.slice(0, 120).replace(/\n/g, " "));
   }
 
   // One undo, not one per device.
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   await devs.nth(0).click();
   await devs.nth(1).click({ modifiers: ["Control"] });
-  await page.waitForTimeout(250);
+  await settle(page);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   await devs.nth(0).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const undone = await page.locator(".cv-inspector").innerText();
   check("one undo reverses the whole bulk change", !/site-hq/.test(undone), undone.slice(0, 120).replace(/\n/g, " "));
 }
@@ -1418,7 +1420,7 @@ await dismissRecovery();
 // geometric, so nothing has to be re-assigned when a device is dragged in.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   const before = await nodeCount();
 
   const item = page.locator(".cv-palette-item", { hasText: "Section" }).first();
@@ -1430,7 +1432,7 @@ await dismissRecovery();
     await item.dragTo(page.locator(".react-flow__pane"), {
       targetPosition: { x: 300, y: 300 },
     });
-    await page.waitForTimeout(500);
+    await settle(page);
     check("dropping a section adds one node", (await nodeCount()) === before + 1,
       `${before} -> ${await nodeCount()}`);
 
@@ -1457,7 +1459,7 @@ await dismissRecovery();
 
     if (overlapping) {
       await page.mouse.click(heldBox.x + heldBox.width / 2, heldBox.y + 22);
-      await page.waitForTimeout(350);
+      await settle(page);
       const title = await page.locator(".cv-inspector-title").first().innerText();
       // The inspector names the selected device in its title.
       check("a device standing in a section is still selectable",
@@ -1474,7 +1476,7 @@ await dismissRecovery();
     await page.mouse.down();
     await page.mouse.move(titleBox.x + titleBox.width / 2 + 90, titleBox.y + titleBox.height / 2 + 60, { steps: 14 });
     await page.mouse.up();
-    await page.waitForTimeout(450);
+    await settle(page);
     const nowAt = await held.boundingBox();
     check("dragging a section carries what is standing in it",
       nowAt && wasAt && Math.abs(nowAt.x - wasAt.x) > 40,
@@ -1482,9 +1484,9 @@ await dismissRecovery();
 
     // Removed, so later checks meet the diagram they expect.
     await zone.click({ position: { x: 6, y: 6 } });
-    await page.waitForTimeout(200);
+    await settle(page);
     await page.keyboard.press("Delete");
-    await page.waitForTimeout(300);
+    await settle(page);
     check("the section can be deleted again", (await page.locator(".cv-zone").count()) === 0);
   }
 }
@@ -1496,7 +1498,7 @@ await dismissRecovery();
 // is what a diagram looks untidy for.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const named = (label) => page.locator(".react-flow__node", { hasText: label }).first();
   const leftOf = async (label) => (await named(label).boundingBox()).x;
@@ -1515,10 +1517,10 @@ await dismissRecovery();
   // canvas's to draw), each frame of it is the flow's alone: the component
   // that owns React Flow renders, the canvas around it does not.
   await page.mouse.move(pointer.x - 12, pointer.y, { steps: 6 });
-  await page.waitForTimeout(300);
+  await settle(page);
   const rendersDuring = await countRenders(["Canvas", "CanvasFlow"]);
   await page.mouse.move(anchor.x + 3, pointer.y, { steps: 20 });
-  await page.waitForTimeout(150);
+  await settle(page);
   const renders = await rendersDuring();
   check("a drag frame renders the flow and not the canvas around it",
     renders !== null && renders.Canvas === 0 && renders.CanvasFlow >= 5,
@@ -1535,7 +1537,7 @@ await dismissRecovery();
     await st.saveProject({ auto: true });
     return window.__cvStore.getState().meta !== was;
   });
-  await page.waitForTimeout(150);
+  await settle(page);
   const savingRenders = await rendersSaving();
   check("a save landing during a drag renders neither the window nor the canvas",
     savedMidDrag && savingRenders !== null && savingRenders.App === 0 && savingRenders.Canvas === 0,
@@ -1544,20 +1546,20 @@ await dismissRecovery();
       : `saved ${savedMidDrag}; App ${savingRenders.App}, Canvas ${savingRenders.Canvas}; with: ${[...savingRenders.with.App, ...savingRenders.with.Canvas].join(" | ") || "-"}`);
   pointer = { x: anchor.x + 3, y: pointer.y };
   for (let i = 0; i < 4; i++) {
-    await page.waitForTimeout(120);
+    await settle(page);
     const now = await named("Bystander").boundingBox();
     const off = anchor.x + 3 - now.x;
     if (Math.abs(off) < 1) break;
     pointer = { x: pointer.x + off, y: pointer.y };
     await page.mouse.move(pointer.x, pointer.y, { steps: 3 });
   }
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const shown = await page.locator(".cv-guide").count();
   check("a guide appears while dragging into line", shown >= 1, `${shown} guides`);
 
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   check("the guide goes when the drag ends", (await page.locator(".cv-guide").count()) === 0);
 
   const gap = Math.abs((await leftOf("Bystander")) - (await leftOf("Core switch")));
@@ -1573,7 +1575,7 @@ await dismissRecovery();
     await page.mouse.move(m2.x + 30 + 57, m2.y + 22 + 3, { steps: 10 });
     await page.mouse.up();
     await page.keyboard.up("Alt");
-    await page.waitForTimeout(350);
+    await settle(page);
     const offBy = Math.abs((await leftOf("Bystander")) - (await leftOf("Core switch")));
     check("holding Alt lets it sit off-line on purpose", offBy > 10, `${offBy.toFixed(1)}px off`);
     check("and no guide is shown for a refused snap",
@@ -1586,13 +1588,13 @@ await dismissRecovery();
 // devices dropped in a row should end up evenly spaced without measuring.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const drop = async (at) => {
     const before = await nodeCount();
     await page.locator(".cv-palette-item", { hasText: "Router" }).first()
       .dragTo(page.locator(".react-flow__pane"), { targetPosition: at });
-    await page.waitForTimeout(350);
+    await settle(page);
     return (await nodeCount()) === before + 1;
   };
 
@@ -1605,7 +1607,7 @@ await dismissRecovery();
   // A freshly dropped device is selected, and a selected device is not a
   // target to line up against — it may be moving too.
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const routers = page.locator(".react-flow__node", { hasText: "Router" });
   const boxOf = async (i) => routers.nth(i).boundingBox();
@@ -1630,7 +1632,7 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(wants + 2, r1.y + 22, { steps: 18 });
   for (let i = 0; i < 8; i++) {
-    await page.waitForTimeout(110);
+    await settle(page);
     const now = await boxOf(2);
     const dx = wants + 2 - now.x;
     const dy = r1.y - now.y;
@@ -1638,11 +1640,11 @@ await dismissRecovery();
     pointer = { x: pointer.x + dx, y: pointer.y + dy };
     await page.mouse.move(pointer.x, pointer.y, { steps: 3 });
   }
-  await page.waitForTimeout(200);
+  await settle(page);
   check("a guide shows the rhythm it has found",
     (await page.locator(".cv-guide").count()) >= 1);
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
 
   const landedAt = await posOf(2);
   check("the third device lands at the same gap as the first two",
@@ -1655,7 +1657,7 @@ await dismissRecovery();
 // no links, and three separate files disagree within a fortnight.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const panel = page.locator(".cv-layers");
   check("the palette offers views", (await panel.count()) === 1);
@@ -1665,12 +1667,12 @@ await dismissRecovery();
     el.open = true;
     el.scrollIntoView();
   });
-  await page.waitForTimeout(300);
+  await settle(page);
 
   const before = await nodeCount();
   await page.locator(".cv-layers-add input").fill("Logical");
   await page.locator(".cv-layers-add button", { hasText: "Add" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const names = await page.locator(".cv-layer-name").evaluateAll((els) => els.map((e) => e.value));
   check("a view can be added", names.includes("Logical"), JSON.stringify(names));
   check("adding a view hides nothing", (await nodeCount()) === before, `${before} -> ${await nodeCount()}`);
@@ -1679,28 +1681,28 @@ await dismissRecovery();
   // by this point earlier checks have dragged devices around and panned the
   // canvas, and a device off-screen cannot be clicked.
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
   await page.locator(".react-flow__node:not(:has(.cv-note))").first().click();
-  await page.waitForTimeout(350);
+  await settle(page);
   await identityTab();
   const picker = page.locator(".cv-inspector .cv-field", { hasText: "Appears on" });
   check("a device can be put on a view", (await picker.count()) === 1);
   // The inspector is a long scrollable column; the picker has to be brought
   // into the window before it can be clicked.
   await picker.evaluate((el) => el.scrollIntoView({ block: "center" }));
-  await page.waitForTimeout(250);
+  await settle(page);
   await picker.locator(".cv-tag", { hasText: "Logical" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
 
   // Addressed by label: the view's name lives in an input's value, which a
   // text match cannot see.
   await page.getByLabel("Hide Logical").click();
-  await page.waitForTimeout(450);
+  await settle(page);
   check("hiding a view takes its objects off the diagram",
     (await nodeCount()) === before - 1, `${before} -> ${await nodeCount()}`);
 
   await page.getByLabel("Show Logical").click();
-  await page.waitForTimeout(450);
+  await settle(page);
   check("showing it again brings them back", (await nodeCount()) === before);
 
   // Putting a whole selection on a view at once — the reason to have views is
@@ -1711,44 +1713,44 @@ await dismissRecovery();
     // lands on whichever is on top. Tidying spreads them out again — which is
     // what it is for.
     await paneMenu();
-    await page.waitForTimeout(250);
+    await settle(page);
     await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
-    await page.waitForTimeout(450);
+    await settle(page);
     await page.locator("button", { hasText: "Fit view" }).first().click();
-    await page.waitForTimeout(500);
+    await settle(page);
     // Clicked on each device own glyph: after the drag checks above, node
     // boxes overlap and a centre click lands on whichever is on top.
     const devs = page.locator(".react-flow__node:not(:has(.cv-note))");
     await devs.nth(0).locator(".cv-glyph-node").click();
     await devs.nth(1).locator(".cv-glyph-node").click({ modifiers: ["Control"] });
-    await page.waitForTimeout(350);
+    await settle(page);
     const bulk = page.locator(".cv-inspector .cv-field", { hasText: "Appears on" });
     check("the bulk editor offers views", (await bulk.count()) === 1);
     if (await bulk.count()) {
       await bulk.evaluate((el) => el.scrollIntoView({ block: "center" }));
-      await page.waitForTimeout(200);
+      await settle(page);
       await bulk.locator(".cv-tag", { hasText: "Logical" }).click();
-      await page.waitForTimeout(400);
+      await settle(page);
       await page.getByLabel("Hide Logical").click();
-      await page.waitForTimeout(450);
+      await settle(page);
       check("a selection can be put on a view in one go",
         (await nodeCount()) === before - 2, `${before} -> ${await nodeCount()}`);
       await page.getByLabel("Show Logical").click();
-      await page.waitForTimeout(400);
+      await settle(page);
       check("and taken back off", (await nodeCount()) === before);
     }
   }
 
   // A view hidden to prepare a document must not reappear in the document.
   await page.getByLabel("Hide Logical").click();
-  await page.waitForTimeout(400);
+  await settle(page);
   {
     const downloads = [];
     page.on("download", (d) => downloads.push(d));
     await page.locator(".cv-dropdown summary", { hasText: "Export" }).first().click();
-    await page.waitForTimeout(250);
+    await settle(page);
     await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
-    await page.waitForTimeout(1200);
+    await settle(page);
     const fs = await import("node:fs/promises");
     const path = downloads[0] ? await downloads[0].path() : null;
     const svg = path ? await fs.readFile(path, "utf8") : "";
@@ -1758,11 +1760,11 @@ await dismissRecovery();
     check("but keeps everything else", svg.includes("Bystander"));
   }
   await page.getByLabel("Show Logical").click();
-  await page.waitForTimeout(400);
+  await settle(page);
 
   // Removing a view must not remove the network.
   await page.getByLabel("Remove Logical").click();
-  await page.waitForTimeout(450);
+  await settle(page);
   check("removing a view keeps what was on it",
     (await nodeCount()) === before, `${before} -> ${await nodeCount()}`);
 }
@@ -1771,9 +1773,9 @@ await dismissRecovery();
 // A line out of a piece of text is a remark about the diagram, not a cable.
 {
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const item = page.locator(".cv-palette-item", { hasText: "Callout" }).first();
   check("the palette offers a callout", (await item.count()) === 1);
@@ -1785,7 +1787,7 @@ await dismissRecovery();
   const idsBefore = await edgeIds();
   const edgesBefore = idsBefore.length;
   await item.dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 200, y: 130 } });
-  await page.waitForTimeout(450);
+  await settle(page);
 
   const callout = page.locator(".cv-node[data-shape='callout']").first();
   check("it lands as a callout", (await callout.count()) === 1);
@@ -1801,7 +1803,7 @@ await dismissRecovery();
       .boundingBox();
     check("there is a device to point at", target !== null);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.waitForTimeout(250);
+    await settle(page);
     const handle = await bandRight();
     // Asserted rather than guarded on: a check that quietly skips itself is
     // not a check.
@@ -1814,9 +1816,9 @@ await dismissRecovery();
       await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 18 });
       // React Flow needs a moment with the pointer over the target before it
       // treats the drop as landing on it.
-      await page.waitForTimeout(200);
+      await settle(page);
       await page.mouse.up();
-      await page.waitForTimeout(500);
+      await settle(page);
       check("a line can be drawn from a callout",
         (await page.locator(".react-flow__edge").count()) === edgesBefore + 1,
         `${edgesBefore} -> ${await page.locator(".react-flow__edge").count()}`);
@@ -1841,13 +1843,13 @@ await dismissRecovery();
 // pale grey lines on a white page.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   // Make sure we are on the dark ground, which is the case that used to fail.
   const toggle = page.locator("button", { hasText: /background$/ }).first();
   if ((await toggle.innerText()) === "Dark background") {
     await toggle.click();
-    await page.waitForTimeout(500);
+    await settle(page);
   }
 
   const inkNow = () =>
@@ -1865,7 +1867,7 @@ await dismissRecovery();
 
   // Print styling is applied without actually printing.
   await page.emulateMedia({ media: "print" });
-  await page.waitForTimeout(300);
+  await settle(page);
   const printed = await inkNow();
   check("printing puts the text in ink that reads on paper",
     (luminance(printed) ?? 1) < 0.3, String(printed));
@@ -1874,7 +1876,7 @@ await dismissRecovery();
   check("the tools are not printed", chrome === "none", chrome);
 
   await page.emulateMedia({ media: "screen" });
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and the screen is unchanged afterwards",
     (luminance(await inkNow()) ?? 0) > 0.6, String(await inkNow()));
 }
@@ -1884,9 +1886,9 @@ await dismissRecovery();
 // answers with colour and a general drawing tool cannot answer at all.
 {
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const glyphInk = () =>
     page.locator("svg.cv-glyph-art, .cv-node-icon svg").first()
@@ -1894,7 +1896,7 @@ await dismissRecovery();
   const byHealth = await glyphInk();
 
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 760, y: 200 } });
-  await page.waitForTimeout(250);
+  await settle(page);
   const item = page.locator(".cv-menu button", { hasText: "Colour devices by subnet" });
   check("the canvas menu offers colouring by subnet", (await item.count()) === 1);
 
@@ -1909,7 +1911,7 @@ await dismissRecovery();
 
   if (await item.count()) {
     await item.click();
-    await page.waitForTimeout(500);
+    await settle(page);
 
     check("a legend says what the colours mean",
       (await page.locator(".cv-legend").count()) === 1);
@@ -1922,7 +1924,7 @@ await dismissRecovery();
 
     // And back, from the legend itself.
     await page.locator(".cv-legend-off").click();
-    await page.waitForTimeout(400);
+    await settle(page);
     check("the legend can turn itself off", (await page.locator(".cv-legend").count()) === 0);
     check("and health colouring comes back", (await glyphInk()) === byHealth,
       `${byHealth} -> ${await glyphInk()}`);
@@ -1937,7 +1939,7 @@ await dismissRecovery();
   page.on("download", (d) => downloads.push(d));
 
   await page.locator(".cv-dropdown summary", { hasText: "Export" }).first().click();
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const paperSelect = page.locator(".cv-dropdown-field select").first();
   check("the export menu offers a page size", (await paperSelect.count()) === 1);
@@ -1946,12 +1948,12 @@ await dismissRecovery();
   check("it starts sized to the diagram", /sized to the diagram/i.test(before), before);
 
   await paperSelect.selectOption("a4");
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = await page.locator(".cv-dropdown-field .cv-help").innerText();
   check("it says what will happen on that page", /A4 landscape/.test(after), after);
 
   await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
-  await page.waitForTimeout(1400);
+  await settle(page);
 
   const fs = await import("node:fs/promises");
   const path = downloads.length ? await downloads[downloads.length - 1].path() : null;
@@ -1967,9 +1969,9 @@ await dismissRecovery();
 
   // Put it back so nothing after this inherits a page size.
   await page.locator(".cv-dropdown summary", { hasText: "Export" }).first().click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await paperSelect.selectOption("fit");
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.keyboard.press("Escape");
 }
 
@@ -1980,11 +1982,11 @@ await dismissRecovery();
 // than five careful drags.
 {
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 
   const devs = page.locator(".react-flow__node:not(:has(.cv-note))");
   const posOf = async (i) =>
@@ -1995,10 +1997,10 @@ await dismissRecovery();
 
   await devs.nth(0).locator(".cv-glyph-node").click();
   await devs.nth(1).locator(".cv-glyph-node").click({ modifiers: ["Control"] });
-  await page.waitForTimeout(300);
+  await settle(page);
 
   await devs.nth(0).click({ button: "right", position: { x: 10, y: 10 } });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-menu > button.has-submenu", { hasText: "Line up and space" }).hover().catch(() => {});
   const item = page.locator(".cv-menu button", { hasText: "Line up their left edges" });
   check("a multiple selection can be lined up", (await item.count()) === 1);
@@ -2006,11 +2008,11 @@ await dismissRecovery();
   if (await item.count()) {
     // The keyboard half first: Ctrl+Alt+T lines up their tops.
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(250);
+    await settle(page);
     if (await page.locator(".cv-menu").count()) {
       // Belt and braces: the menu also closes on an outside press.
       await page.mouse.click(60, 640);
-      await page.waitForTimeout(250);
+      await settle(page);
     }
     check("the context menu is closed before the keyboard half",
       (await page.locator(".cv-menu").count()) === 0);
@@ -2025,13 +2027,13 @@ await dismissRecovery();
     const yBefore = [await yOf(two[0]), await yOf(two[1])];
     await byName(two[0]).locator(".cv-glyph-node").click();
     await byName(two[1]).locator(".cv-glyph-node").click({ modifiers: ["Control"] });
-    await page.waitForTimeout(250);
+    await settle(page);
     // At least the two named ones; a leftover from the menu step may ride
     // along, which the align handles fine.
     check("a multiple selection is in place for the keyboard align",
       (await page.locator(".react-flow__node.selected").count()) >= 2);
     await page.keyboard.press("Control+Alt+t");
-    await page.waitForTimeout(400);
+    await settle(page);
     const yAfter = [await yOf(two[0]), await yOf(two[1])];
     check("Ctrl+Alt+T lines up their tops from the keyboard",
       Math.abs(yAfter[0] - yAfter[1]) < 0.5 &&
@@ -2051,7 +2053,7 @@ await dismissRecovery();
       const pg = s.doc.pages ? s.doc.pages.find((p) => p.id === s.doc.activePageId) ?? s.doc.pages[0] : s.doc;
       s.onNodesChange(pg.nodes.map((n) => ({ type: "select", id: n.id, selected: names.includes(n.data?.label) })));
     }, two);
-    await page.waitForTimeout(250);
+    await settle(page);
     // Right-click whichever of the two has its glyph on top.
     const onTop = async (name) => byName(name).locator(".cv-glyph-node").evaluate((el) => {
       const b = el.getBoundingClientRect();
@@ -2060,7 +2062,7 @@ await dismissRecovery();
     });
     const menuOn = (await onTop(two[0])) ? two[0] : two[1];
     await byName(menuOn).locator(".cv-glyph-node").click({ button: "right" });
-    await page.waitForTimeout(300);
+    await settle(page);
     const xOf = (n) => byName(n).evaluate((el) => {
       const m = /translate\((-?[\d.]+)px/.exec(el.style.transform ?? "");
       return m ? Number(m[1]) : 0;
@@ -2068,7 +2070,7 @@ await dismissRecovery();
     const before = [{ x: await xOf(two[0]) }, { x: await xOf(two[1]) }];
     await page.locator(".cv-menu > button.has-submenu", { hasText: "Line up and space" }).hover();
     await item.click();
-    await page.waitForTimeout(450);
+    await settle(page);
     const after = [{ x: await xOf(two[0]) }, { x: await xOf(two[1]) }];
     check("their left edges end up the same",
       Math.abs(after[0].x - after[1].x) < 0.5,
@@ -2085,11 +2087,11 @@ await dismissRecovery();
 // is most of what drawing a real network consists of.
 {
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 
   const devs = page.locator(".react-flow__node:not(:has(.cv-note))");
   const before = await nodeCount();
@@ -2099,22 +2101,22 @@ await dismissRecovery();
   // of a node is often under a neighbour's connection handle after a tidy,
   // and a click there is swallowed without selecting anything.
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
   await devs.nth(0).locator(".cv-glyph-node").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await devs.nth(1).locator(".cv-glyph-node").click({ modifiers: ["Control"] });
-  await page.waitForTimeout(350);
+  await settle(page);
   const picked = await page.locator(".react-flow__node.selected").count();
   check("two devices are selected to copy", picked === 2, `${picked} selected`);
 
   await page.keyboard.press("Control+c");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("copying says what it took",
     /Copied 2 objects/.test(await page.locator(".cv-panel-message").first().textContent() ?? ""),
     (await page.locator(".cv-panel-message").first().textContent()) ?? "");
 
   await page.keyboard.press("Control+v");
-  await page.waitForTimeout(500);
+  await settle(page);
   check("pasting adds the copies", (await nodeCount()) === before + 2,
     `${before} -> ${await nodeCount()}`);
 
@@ -2126,20 +2128,20 @@ await dismissRecovery();
 
   // Pasting again must make a row, not a stack nobody can separate.
   await page.keyboard.press("Control+v");
-  await page.waitForTimeout(500);
+  await settle(page);
   check("pasting twice adds two more", (await nodeCount()) === before + 4);
 
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(400);
+  await settle(page);
   check("both pastes undo", (await nodeCount()) === before, `${before} -> ${await nodeCount()}`);
 
   // Select all, which is the other half of working on more than one thing.
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.keyboard.press("Control+a");
-  await page.waitForTimeout(350);
+  await settle(page);
   const selected = await page.locator(".react-flow__node.selected").count();
   check("select all takes everything", selected === before, `${selected} of ${before}`);
 }
@@ -2150,13 +2152,13 @@ await dismissRecovery();
 // is what anyone opening this already knows.
 {
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   await page.locator(".cv-menu button", { hasText: "Tidy the layout" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ position: { x: 40, y: 40 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const devs = page.locator(".react-flow__node:not(:has(.cv-note))");
   const flowPos = (loc) =>
@@ -2169,14 +2171,14 @@ await dismissRecovery();
   // handle belonging to a neighbour used to sit over that spot and swallow it.
   const first = await devs.nth(0).boundingBox();
   await page.mouse.click(first.x + first.width / 2, first.y + first.height / 2);
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a click in the middle of a device selects it",
     (await page.locator(".react-flow__node.selected").count()) === 1,
     `${await page.locator(".react-flow__node.selected").count()} selected`);
 
   // Left-drag across bare canvas draws a selection box.
   await page.locator(".react-flow__pane").click({ position: { x: 40, y: 40 } });
-  await page.waitForTimeout(200);
+  await settle(page);
   const a = await devs.nth(0).boundingBox();
   const b = await devs.nth(1).boundingBox();
   const left = Math.min(a.x, b.x) - 25;
@@ -2187,7 +2189,7 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(right, bottom, { steps: 14 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const caught = await page.locator(".react-flow__node.selected").count();
   check("dragging across bare canvas selects what it covers", caught >= 2, `${caught} caught`);
 
@@ -2199,7 +2201,7 @@ await dismissRecovery();
     await page.mouse.down();
     await page.mouse.move(grab.x + grab.width / 2 + 130, grab.y + 22 + 70, { steps: 14 });
     await page.mouse.up();
-    await page.waitForTimeout(450);
+    await settle(page);
     const now = [await flowPos(devs.nth(0)), await flowPos(devs.nth(1))];
     const moved = now.map((p, i) => p.x - was[i].x);
     check("a selection moves together",
@@ -2217,7 +2219,7 @@ await dismissRecovery();
   const screenWas = await witness.boundingBox();
   const flowWas = await flowPos(witness);
   await page.keyboard.down("Space");
-  await page.waitForTimeout(250);
+  await settle(page);
   check("holding space puts the canvas in hand mode",
     (await page.locator(".cv-canvas.is-panning").count()) === 1,
     `class: ${await page.locator(".cv-canvas").first().getAttribute("class")}`);
@@ -2226,7 +2228,7 @@ await dismissRecovery();
   await page.mouse.move(520, 360, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.up("Space");
-  await page.waitForTimeout(400);
+  await settle(page);
   const screenNow = await witness.boundingBox();
   const flowNow = await flowPos(witness);
   check("holding space and dragging moves the whole diagram",
@@ -2240,7 +2242,7 @@ await dismissRecovery();
   const before = await nodeCount();
   const pane = await page.locator(".react-flow__pane").boundingBox();
   await page.mouse.dblclick(pane.x + pane.width - 140, pane.y + 90);
-  await page.waitForTimeout(500);
+  await settle(page);
   check("double-clicking bare canvas adds text", (await nodeCount()) === before + 1,
     `${before} -> ${await nodeCount()}`);
   check("and puts the cursor in it straight away",
@@ -2248,7 +2250,7 @@ await dismissRecovery();
 
   await page.keyboard.type("Rack 4 spare");
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(350);
+  await settle(page);
   const labels = await page.locator(".cv-node-label, .cv-glyph-label").allTextContents();
   check("what was typed is what it says", labels.some((t) => t === "Rack 4 spare"),
     JSON.stringify(labels.slice(-3)));
@@ -2268,7 +2270,7 @@ await dismissRecovery();
   const toggle = page.locator("button", { hasText: /background$/ }).first();
   if ((await toggle.innerText()) === "White background") {
     await toggle.click();
-    await page.waitForTimeout(600);
+    await settle(page);
   }
   const read = (sel, prop) =>
     page.locator(sel).first().evaluate((el, p) => getComputedStyle(el)[p], prop);
@@ -2301,7 +2303,7 @@ await dismissRecovery();
 
   // The dark toggle overrides the same tokens rather than adding a second set.
   await toggle.click();
-  await page.waitForTimeout(600);
+  await settle(page);
   check("the dark ground moves the same tokens",
     (await read(".react-flow__pane", "backgroundColor")) === "rgb(20, 24, 30)" &&
       (await page.locator(".cv-page").count()) === 1,
@@ -2316,7 +2318,7 @@ await dismissRecovery();
 // the minimap toggle moves nothing else.
 {
   await page.locator("button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 
   const pageRect = () => page.locator(".cv-page").first()
     .evaluate((el) => ({ w: el.offsetWidth, h: el.offsetHeight, x: el.offsetLeft, y: el.offsetTop }));
@@ -2335,7 +2337,7 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(target, b.y + b.height / 2, { steps: 16 });
   await page.mouse.up();
-  await page.waitForTimeout(700);
+  await settle(page);
   const draggedTo = target - (b.x + b.width / 2);
   const grown = await pageRect();
   check("the page grows when a device is dragged past its edge",
@@ -2360,13 +2362,13 @@ await dismissRecovery();
     let art = await dev.locator(".cv-glyph-art").boundingBox();
     if (!art || art.x > 1100 || art.x < 260) {
       await page.keyboard.down("Space");
-      await page.waitForTimeout(150);
+      await settle(page);
       await page.mouse.move(700, 400);
       await page.mouse.down();
       await page.mouse.move(700 - ((art?.x ?? 1400) - 700), 400, { steps: 10 });
       await page.mouse.up();
       await page.keyboard.up("Space");
-      await page.waitForTimeout(300);
+      await settle(page);
       art = await dev.locator(".cv-glyph-art").boundingBox();
     }
     if (!art) continue;
@@ -2379,7 +2381,7 @@ await dismissRecovery();
       { steps: 10 },
     );
     await page.mouse.up();
-    await page.waitForTimeout(300);
+    await settle(page);
   }
   check("moving it back does not shrink the sheet",
     (await pageRect()).w === grown.w, `${(await pageRect()).w}`);
@@ -2388,9 +2390,9 @@ await dismissRecovery();
 
   // The explicit shrink.
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   await page.locator(".cv-menu button", { hasText: "Fit page to content" }).click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const refit = await pageRect();
   check("fit page to content shrinks it on demand",
     refit.w < grown.w, `${grown.w} -> ${refit.w} (was ${before.w})`);
@@ -2400,11 +2402,11 @@ await dismissRecovery();
   check("the overview box is on by default", (await page.locator(".cv-minimap").count()) === 1);
   const vpBefore = await vp();
   await page.locator('[data-region="overview-toggle"][aria-pressed="true"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the toggle hides it", (await page.locator(".cv-minimap").count()) === 0);
   check("without moving the canvas", (await vp()) === vpBefore);
   await page.locator('[data-region="overview-toggle"][aria-pressed="false"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("and brings it back", (await page.locator(".cv-minimap").count()) === 1);
 }
 
@@ -2412,7 +2414,7 @@ await dismissRecovery();
 // The keyboard is how the last two pixels of a layout actually get done.
 {
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   const dev = page.locator(".react-flow__node", { hasText: "Bystander" }).first();
   const flowPos = () => dev.evaluate((el) => {
@@ -2426,16 +2428,16 @@ await dismissRecovery();
     const art = await dev.locator(".cv-glyph-art").boundingBox();
     if (art && art.x > 320 && art.x < 1050 && art.y > 140 && art.y < 760) break;
     await page.keyboard.down("Space");
-    await page.waitForTimeout(150);
+    await settle(page);
     await page.mouse.move(700, 450);
     await page.mouse.down();
     await page.mouse.move(700 - ((art?.x ?? 1400) - 700), 450 - ((art?.y ?? 450) - 450), { steps: 10 });
     await page.mouse.up();
     await page.keyboard.up("Space");
-    await page.waitForTimeout(300);
+    await settle(page);
   }
   await dev.locator(".cv-glyph-node").click();
-  await page.waitForTimeout(250);
+  await settle(page);
 
   // The position from the store, not from the transform: the browser
   // serialises `translate(1030.292px)` as 1030.29, so a device past x=1000
@@ -2448,47 +2450,47 @@ await dismissRecovery();
   }, nudgedId);
   const startX = await storeX();
   await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("an arrow nudges by one pixel", (await storeX()) === startX + 1,
     `${startX} -> ${await storeX()}`);
   await page.keyboard.press("Shift+ArrowRight");
-  await page.waitForTimeout(200);
+  await settle(page);
   // A fractional start plus 61 is not always bit-equal to (start + 1) + 60.
   check("shift-arrow nudges a grid step", Math.abs((await storeX()) - (startX + 61)) < 1e-6,
     `${startX} -> ${await storeX()}`);
   await page.keyboard.press("Shift+ArrowLeft");
   await page.keyboard.press("ArrowLeft");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("and back", Math.abs((await storeX()) - startX) < 1e-6, `${startX} -> ${await storeX()}`);
 
   // Ctrl+D: one grid step over, selected, ready to nudge.
   const before = await nodeCount();
   await page.keyboard.press("Control+d");
-  await page.waitForTimeout(350);
+  await settle(page);
   check("Ctrl+D duplicates", (await nodeCount()) === before + 1);
   const copies = await page.locator(".react-flow__node", { hasText: "Bystander" }).count();
   check("the copy is a grid step over and selected", copies === 2 &&
     (await page.locator(".react-flow__node.selected").count()) >= 1, `${copies} copies`);
   await page.keyboard.press("Delete");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("Delete removes it again", (await nodeCount()) === before);
 
   // Esc selects nothing.
   await dev.locator(".cv-glyph-node").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(200);
+  await settle(page);
   check("Esc clears the selection",
     (await page.locator(".react-flow__node.selected").count()) === 0);
 
   // ? shows the overlay; Esc puts it away.
   await page.keyboard.press("?");
-  await page.waitForTimeout(250);
+  await settle(page);
   check("? opens the shortcut list", (await page.locator(".cv-help-card").count()) === 1);
   const listed = await page.locator(".cv-help-card").innerText();
   check("and it names the arrange keys", /Ctrl\+Alt\+L/.test(listed));
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(250);
+  await settle(page);
   check("Esc puts it away", (await page.locator(".cv-help-card").count()) === 0);
 }
 
@@ -2496,27 +2498,27 @@ await dismissRecovery();
 // The words that filter the table light up the canvas.
 {
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(200);
+  await settle(page);
   // By its name: the placeholder now shows the filter's grammar.
   const box = page.getByLabel("Filter the list");
   check("the panel has its filter box", (await box.count()) === 1);
 
   await box.fill("Bystander");
-  await page.waitForTimeout(400);
+  await settle(page);
   const lit = await page.locator(".is-hit").count();
   const dimmed = await page.locator(".is-dimmed").count();
   check("typing lights the matches on the canvas", lit >= 1, `${lit} lit`);
   check("and steps the rest back without hiding them", dimmed >= 1, `${dimmed} dimmed`);
 
   await box.press("Enter");
-  await page.waitForTimeout(600);
+  await settle(page);
   const title = await page.locator(".cv-inspector-title").first().innerText();
   // The inspector names the selected device in its title.
   check("Enter jumps to and selects the first match", /Bystander/.test(title),
     title.replace(/\n/g, " ").slice(0, 30));
 
   await box.fill("");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("clearing the filter puts the canvas back",
     (await page.locator(".is-hit").count()) === 0 &&
       (await page.locator(".is-dimmed").count()) === 0);
@@ -2528,7 +2530,7 @@ await dismissRecovery();
 {
   // The debounced real save has to land first: reloading while dirty makes
   // the beforeunload writer overwrite the planted slot with a genuine one.
-  await page.waitForTimeout(3200);
+  await settle(page);
   // Plant a recovery slot newer than the project's last save, then reload.
   const projectId = await page.evaluate(() => {
     const all = JSON.parse(localStorage.getItem("corelens.projects.v1") ?? "{}");
@@ -2552,29 +2554,30 @@ await dismissRecovery();
   });
   void projectId;
   await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
   await page.waitForSelector(".react-flow__node");
-  await page.waitForTimeout(600);
+  await settle(page);
 
   check("unsaved work from a dead session is offered back",
     (await page.locator(".cv-recovery").count()) === 1);
 
   const before = await nodeCount();
   await page.locator(".cv-recovery button", { hasText: "Restore it" }).click();
-  await page.waitForTimeout(600);
+  await settle(page);
   check("restoring brings the lost work back",
     (await page.locator(".react-flow__node", { hasText: "RECOVERED-SW" }).count()) === 1,
     `${before} -> ${await nodeCount()}`);
   check("and the offer is answered once", (await page.locator(".cv-recovery").count()) === 0);
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a restore is an edit, so undo can take it back",
     (await page.locator(".react-flow__node", { hasText: "RECOVERED-SW" }).count()) === 0);
 
   // A stale slot — older than the last save — is not offered. The debounced
   // real save must land first, or the beforeunload writer replaces the
   // planted stale slot with a genuine fresh one on the way out.
-  await page.waitForTimeout(3200);
+  await settle(page);
   await page.evaluate(() => {
     const all = JSON.parse(localStorage.getItem("corelens.projects.v1") ?? "{}");
     const id = Object.keys(all)[0];
@@ -2582,9 +2585,10 @@ await dismissRecovery();
       JSON.stringify({ savedAt: 1, document: all[id].document }));
   });
   await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
   await page.waitForSelector(".react-flow__node");
-  await page.waitForTimeout(600);
+  await settle(page);
   check("a slot older than the last save is stale, not a recovery",
     (await page.locator(".cv-recovery").count()) === 0);
 }
@@ -2617,7 +2621,7 @@ await dismissRecovery();
     });
   });
   await target.hover();
-  await page.waitForTimeout(500); // past the 250ms intent delay
+  await settle(page); // past the 250ms intent delay
   check("hovering a device while validation runs shows the card",
     (await page.locator(".cv-livecard").count()) === 1);
   const text = await page.locator(".cv-livecard").innerText();
@@ -2627,7 +2631,7 @@ await dismissRecovery();
   check("the native tooltip yields while the card can show",
     (await inner.getAttribute("title")) === null);
   await page.mouse.move(30, 400);
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the card leaves with the cursor",
     (await page.locator(".cv-livecard").count()) === 0);
   // Stop the session: same hover, no card.
@@ -2635,7 +2639,7 @@ await dismissRecovery();
     window.__cvStore.setState({ session: { id: null, state: "stopped", startedAt: null } });
   });
   await target.hover();
-  await page.waitForTimeout(500);
+  await settle(page);
   check("no card once validation stops",
     (await page.locator(".cv-livecard").count()) === 0);
   check("and the native tooltip is back",
@@ -2660,10 +2664,10 @@ await dismissRecovery();
         locked: false, maintenance: false, showDetails: true },
     }] }) });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const txt = page.locator(".react-flow__node", { hasText: "Bare text" }).first();
   await txt.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const inner = txt.locator(".cv-node").first();
   const cs = await inner.evaluate((el) => {
     const c = getComputedStyle(el);
@@ -2691,18 +2695,18 @@ await dismissRecovery();
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
   await page.mouse.move(cx, cy);
   for (let i = 0; i < 25; i++) await page.mouse.wheel(0, 240);
-  await page.waitForTimeout(400);
+  await settle(page);
   const far = await scale();
   check("zooming out sails past the old 0.5x wall", far < 0.1, `scale ${far}`);
   for (let i = 0; i < 50; i++) await page.mouse.wheel(0, -240);
-  await page.waitForTimeout(400);
+  await settle(page);
   const near = await scale();
   check("zooming in sails past the old 2x wall", near > 5, `scale ${near}`);
   // Put the view back for whatever runs after: the canvas menu's own
   // "Fit view", because at 8x zoom every later click lands on one giant node.
   await pane.click({ button: "right", position: { x: 30, y: 30 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
 }
 
 // ---- the status chip is readable ----------------------------------
@@ -2726,7 +2730,7 @@ await dismissRecovery();
       runtime,
     });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const chip = page.locator(".cv-panel .cv-status-chip, .cv-panel .cv-chip[style]").first();
   check("a monitored row shows its status chip", (await chip.count()) > 0);
   if (await chip.count()) {
@@ -2764,7 +2768,7 @@ await dismissRecovery();
   await dismissRecovery();
   const dev = page.locator(".react-flow__node", { hasText: "Core switch" }).first();
   await dev.click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const lines = page.locator(".react-flow__resize-control.line");
   check("selecting shows the resizer's edge controls", (await lines.count()) > 0);
   const colors = await lines.evaluateAll((els) =>
@@ -2776,7 +2780,7 @@ await dismissRecovery();
     (await handle.count()) > 0 &&
       (await handle.evaluate((el) => getComputedStyle(el).visibility)) !== "hidden");
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(200);
+  await settle(page);
 }
 
 // ---- clearing the icon library ------------------------------------
@@ -2793,14 +2797,14 @@ await dismissRecovery();
       iconLibraryError: null,
     });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a loaded library names its folder",
     (await page.locator(".cv-palette", { hasText: "/tmp/fake-icons" }).count()) === 1);
   const clearBtn = page.locator(".cv-palette button", { hasText: "clear" });
   check("the loaded library offers clear next to reload", (await clearBtn.count()) === 1);
   if (await clearBtn.count()) {
     await clearBtn.click();
-    await page.waitForTimeout(300);
+    await settle(page);
     const st = await page.evaluate(() => {
       const s = window.__cvStore.getState();
       return { dir: s.iconLibraryDir, n: s.iconLibrary.length, err: s.iconLibraryError };
@@ -2835,7 +2839,7 @@ await dismissRecovery();
     window.__cvStore.setState({ doc: window.__cvDocWith({ edges: [...window.__cvEdges(),
       mk("lane-a", "Gi1/0/11", "Gi1/0/11"), mk("lane-b", "Gi1/0/12", "Gi1/0/12")] }) });
   });
-  await page.waitForTimeout(500);
+  await settle(page);
   const chip = (t) => page.locator(".cv-edge-port", { hasText: t });
   check("both cables show their own port label",
     (await chip("Gi1/0/11").count()) >= 2 && (await chip("Gi1/0/12").count()) >= 2,
@@ -2859,7 +2863,7 @@ await dismissRecovery();
     const st = window.__cvStore.getState();
     window.__cvStore.setState({ doc: window.__cvDocWith({ edges: window.__cvEdges().filter((e) => !e.id.startsWith("lane-")) }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
 }
 
 // ---- the edit corners hug the shape -------------------------------
@@ -2878,10 +2882,10 @@ await dismissRecovery();
         locked: false, maintenance: false, showDetails: true },
     }] }) });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const node = page.locator(".react-flow__node", { hasText: "Huggable" }).first();
   await node.locator(".cv-glyph-node").click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const art = await node.locator(".cv-glyph-art").boundingBox();
   const handle = await page.locator(".react-flow__resize-control.handle.top.left").first().boundingBox();
   check("a resize corner sits on the shape's own corner",
@@ -2920,11 +2924,11 @@ await dismissRecovery();
           healthRule: { type: "manual", manualStatus: "healthy" } },
       }] }) });
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   // Bring the staged pair into view.
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 40, y: 40 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 
   const edge = () => page.evaluate(() =>
     window.__cvEdges().find((e) => e.id === "lx-e"));
@@ -2935,7 +2939,7 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(before.x - 90, before.y - 40, { steps: 10 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const after = await label.boundingBox();
   check("the label moved along its link",
     Math.hypot(after.x - before.x, after.y - before.y) > 25,
@@ -2949,7 +2953,7 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(mid.x + mid.width / 2, mid.y - 250, { steps: 10 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const off = await label.boundingBox();
   // Whatever shape the link takes between the two devices, a point of the
   // screen a fraction of the way along it — and how far a point is from it.
@@ -2986,13 +2990,13 @@ await dismissRecovery();
   }
   check("there is bare line to double-click", spot !== null);
   await page.mouse.dblclick(spot.x, spot.y);
-  await page.waitForTimeout(400);
+  await settle(page);
   const editor = page.locator(".cv-edge-flat input");
   check("double-clicking a link opens a caret there", (await editor.count()) === 1);
   if (await editor.count()) {
     await editor.fill("Gi1/0/19");
     await editor.press("Enter");
-    await page.waitForTimeout(400);
+    await settle(page);
   }
   const flat = page.locator(".cv-edge-flat", { hasText: "Gi1/0/19" });
   check("the text stays on the link", (await flat.count()) === 1);
@@ -3009,12 +3013,12 @@ await dismissRecovery();
       Array.isArray(stored) && stored.length === 1 && stored[0].text === "Gi1/0/19",
       JSON.stringify(stored));
     await flat.first().dblclick();
-    await page.waitForTimeout(300);
+    await settle(page);
     const again = page.locator(".cv-edge-flat input");
     if (await again.count()) {
       await again.fill("");
       await again.press("Enter");
-      await page.waitForTimeout(300);
+      await settle(page);
     }
     check("emptied text leaves nothing behind",
       (await page.locator(".cv-edge-flat", { hasText: "Gi1/0/19" }).count()) === 0 &&
@@ -3047,14 +3051,14 @@ await dismissRecovery();
         svg: '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>' },
     ] });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   const section = page.locator(".cv-palette-group", { hasText: "Shape library" });
   check("the palette has a built-in Shape library section", (await section.count()) === 1);
   check("grouped by category",
     (await section.locator("summary", { hasText: "Routing WAN" }).count()) === 1 &&
       (await section.locator("summary", { hasText: "Data Center" }).count()) === 1);
   await page.locator(".cv-palette-search").fill("leaf");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("search reaches the built-in shapes",
     (await section.locator(".cv-palette-item", { hasText: "Leaf Switch" }).count()) === 1 &&
       (await section.locator(".cv-palette-item", { hasText: "Edge Router" }).count()) === 0);
@@ -3064,9 +3068,9 @@ await dismissRecovery();
     window.__cvStore.setState({ iconLibraryDir: "/tmp/own", iconLibrary: [
       { id: "mine", name: "Mine", category: "C", svg: "<svg viewBox=\"0 0 1 1\"></svg>" }] });
   });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".cv-palette button", { hasText: "clear" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   const left = await page.evaluate(() => window.__cvStore.getState().bundledIcons.length);
   check("clearing the user folder leaves the built-in shapes standing", left === 2, `${left}`);
   await page.evaluate(() => window.__cvStore.setState({ bundledIcons: [] }));
@@ -3132,14 +3136,14 @@ await dismissRecovery();
           direction: "none", width: 2, color: "#7c8fa3", enabled: true, maintenance: false,
           healthRule: { type: "manual", manualStatus: "healthy" } } }] }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 40, y: 40 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const edge = () => page.evaluate(() => window.__cvEdges().find((e) => e.id === "wp-e"));
   // Select the link; a hollow midpoint handle appears — drag it to bend.
   await clickLink("wp-e");
-  await page.waitForTimeout(300);
+  await settle(page);
   const add = page.locator(".cv-edge-addpoint").first();
   check("a selected link shows a midpoint handle to bend it", (await add.count()) >= 1);
   const box = await add.boundingBox();
@@ -3147,12 +3151,12 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2, box.y - 90, { steps: 14 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   let wp = (await edge()).data.waypoints;
   check("dragging the handle drops a waypoint and bends the link",
     Array.isArray(wp) && wp.length === 1, JSON.stringify(wp));
   // The waypoint handle can be moved again.
-  await page.waitForTimeout(400); // let the create-drag's state settle
+  await settle(page); // let the create-drag's state settle
   const dot = page.locator(".cv-edge-waypoint").first();
   check("the bend shows a draggable waypoint handle", (await dot.count()) === 1);
   const dbox = await dot.boundingBox();
@@ -3160,16 +3164,16 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(dbox.x + 40, dbox.y - 20, { steps: 8 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const wp2 = (await edge()).data.waypoints;
   check("moving the handle moves the waypoint", Math.abs(wp2[0].x - wp[0].x) > 10 || Math.abs(wp2[0].y - wp[0].y) > 10,
     `${JSON.stringify(wp)} -> ${JSON.stringify(wp2)}`);
   // Reset routing clears it. Right-click the waypoint square, which is
   // reliably on the (now bent) line — the edge group's bbox centre is not.
   await page.locator(".cv-edge-waypoint").first().click({ button: "right" });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.locator(".cv-menu button", { hasText: "Reset routing" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("reset routing hands the link back to auto",
     ((await edge()).data.waypoints ?? []).length === 0);
   await page.evaluate(() => {
@@ -3192,13 +3196,13 @@ await dismissRecovery();
           direction: "none", width: 2, color: "#7c8fa3", enabled: true, maintenance: false,
           healthRule: { type: "manual", manualStatus: "healthy" } } }] }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 40, y: 40 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
   const edge = () => page.evaluate(() => window.__cvEdges().find((e) => e.id === "el-e"));
   await clickLink("el-e");
-  await page.waitForTimeout(300);
+  await settle(page);
   const grip = page.locator(".cv-edge-grip").first();
   check("a selected step link shows segment grips", (await grip.count()) >= 1);
   const gb = await grip.boundingBox();
@@ -3206,18 +3210,18 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(gb.x + 70, gb.y + gb.height / 2, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(400);
+  await settle(page);
   const wp = (await edge()).data.waypoints;
   check("dragging a grip reshapes the elbow", Array.isArray(wp) && wp.length >= 1, JSON.stringify(wp));
   // Press and hold a grip to reset.
-  await page.waitForTimeout(300);
+  await settle(page);
   const grip2 = page.locator(".cv-edge-grip").first();
   const gb2 = await grip2.boundingBox();
   await page.mouse.move(gb2.x + gb2.width / 2, gb2.y + gb2.height / 2);
   await page.mouse.down();
-  await page.waitForTimeout(750); // hold past the reset threshold, no movement
+  await settle(page); // hold past the reset threshold, no movement
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("press-and-hold resets the line to auto",
     ((await edge()).data.waypoints ?? []).length === 0, JSON.stringify((await edge()).data.waypoints));
   await page.evaluate(() => {
@@ -3241,20 +3245,20 @@ await dismissRecovery();
     window.__cvStore.setState({ doc: window.__cvDocWith({ nodes: [...window.__cvNodes(), mk("ha", 2200, 2200), mk("hb", 2700, 2450), mk("hc", 2200, 2800), mk("hd", 2700, 3000)],
       edges: [...window.__cvEdges(), link("h-step", "ha", "hb", "smoothstep"), link("h-bez", "hc", "hd", "bezier")] }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 40, y: 40 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(500);
+  await settle(page);
 
   // A smoothstep link shows a handful of grips, not a chain.
   await clickLink("h-step");
-  await page.waitForTimeout(300);
+  await settle(page);
   const grips = await page.locator(".cv-edge-grip").count();
   check("a smoothstep link shows only a few grips", grips >= 1 && grips <= 4, `${grips} grips`);
 
   // A bezier link offers a curve handle, and dragging bows the curve.
   await clickLink("h-bez");
-  await page.waitForTimeout(300);
+  await settle(page);
   const curve = page.locator(".cv-edge-curve");
   check("a bezier link offers one curve handle", (await curve.count()) === 1);
   check("and no elbow grips or waypoint dots on it",
@@ -3266,7 +3270,7 @@ await dismissRecovery();
     await page.mouse.down();
     await page.mouse.move(cb.x + cb.width / 2, cb.y - 120, { steps: 12 });
     await page.mouse.up();
-    await page.waitForTimeout(400);
+    await settle(page);
     const c = await page.evaluate(() =>
       window.__cvEdges().find((e) => e.id === "h-bez").data.curvature);
     check("dragging it stores a curvature on the link", typeof c === "number" && c > 0, `${c}`);
@@ -3295,7 +3299,7 @@ await dismissRecovery();
     });
     void st;
   });
-  await page.waitForTimeout(600);
+  await settle(page);
   check("the window is still there", (await page.locator(".cv-app").count()) === 1);
   check("the boundary says what broke",
     (await page.locator(".cv-boundary").count()) >= 1,
@@ -3306,9 +3310,10 @@ await dismissRecovery();
     (await page.locator(".cv-palette-item").count()) > 0);
   // Put the real status resolver back and recover.
   await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
   await page.waitForSelector(".react-flow__node");
-  await page.waitForTimeout(600);
+  await settle(page);
   await dismissRecovery();
   check("reopening comes back clean",
     (await page.locator(".cv-boundary").count()) === 0 &&
@@ -3336,9 +3341,9 @@ await dismissRecovery();
       row("e1", down, "healthy", "down", "no reply"),
     ] });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-tabs button", { hasText: "Event timeline" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const body = await page.locator(".cv-panel table").innerText();
   check("the timeline stamps each change with a DTG",
     body.includes("311430:07Z AUG 26") && body.includes("311430:21Z AUG 26"),
@@ -3346,7 +3351,7 @@ await dismissRecovery();
   check("and still says what changed",
     /\bUp\b/.test(body) && /Down/.test(body));
   await page.locator(".cv-tabs button", { hasText: "Monitored objects" }).click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.evaluate(() => window.__cvStore.setState({ events: [] }));
 }
 
@@ -3359,7 +3364,7 @@ await dismissRecovery();
   });
   const before = await vp();
   await page.keyboard.down("Space");
-  await page.waitForTimeout(150);
+  await settle(page);
   check("holding space puts a hand over the canvas",
     (await page.locator(".cv-pan-sheet").count()) === 1);
   await page.mouse.move(400, 300);
@@ -3367,10 +3372,10 @@ await dismissRecovery();
   for (let i = 1; i <= 5; i++) await page.mouse.move(400 + i * 20, 300);
   // Let go of space half way, the way a person does once the drag is moving.
   await page.keyboard.up("Space");
-  await page.waitForTimeout(80);
+  await settle(page);
   for (let i = 6; i <= 10; i++) await page.mouse.move(400 + i * 20, 300);
   await page.mouse.up();
-  await page.waitForTimeout(250);
+  await settle(page);
   const after = await vp();
   check("the diagram follows the whole drag, not just the part with space held",
     Math.abs(after.x - before.x - 200) < 2, `moved ${(after.x - before.x).toFixed(0)} of 200`);
@@ -3379,7 +3384,7 @@ await dismissRecovery();
   // Put the view back for the blocks after this one.
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 30, y: 30 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(400);
+  await settle(page);
 }
 
 // ---- the clock can be changed, and says which zone ---------------
@@ -3395,38 +3400,39 @@ await dismissRecovery();
     }] });
   });
   await page.locator(".cv-tabs button", { hasText: "Event timeline" }).click();
-  await page.waitForTimeout(400);
+  await settle(page);
   // Put a tick column first; the time is the first monospaced cell.
   const timeCell = () => page.locator(".cv-panel table tbody tr td.cv-mono").first().innerText();
 
   await page.evaluate(() => window.__cvStore.getState().setSettings({ timeFormat: "dtg-zulu" }));
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a Zulu DTG reads as one", (await timeCell()).trim() === "311430:07Z AUG 26",
     await timeCell());
 
   await page.evaluate(() => window.__cvStore.getState().setSettings({ timeFormat: "local-24" }));
-  await page.waitForTimeout(300);
+  await settle(page);
   const t24 = (await timeCell()).trim();
   check("a 24-hour clock reads as a date and time", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(t24), t24);
 
   await page.evaluate(() => window.__cvStore.getState().setSettings({ timeFormat: "local-12" }));
-  await page.waitForTimeout(300);
+  await settle(page);
   const t12 = (await timeCell()).trim();
   check("a 12-hour clock says AM or PM", /(AM|PM)$/.test(t12), t12);
 
   // The choice survives a reload — it is a machine preference, and its
   // picker is in the start screen's Settings ▸ Display.
   await page.reload({ waitUntil: "networkidle" });
+  await settle(page);
   await page.locator('[data-action="app-settings"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   check("the picker is in the start screen's Settings and follows the setting",
     (await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).count()) === 1
       && (await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).inputValue()) === "local-12");
   await page.locator('[data-action="app-settings"]').click();
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator(".cv-project-open").first().click();
   await page.waitForSelector(".react-flow__node");
-  await page.waitForTimeout(500);
+  await settle(page);
   await dismissRecovery();
   const kept = await page.evaluate(() => window.__cvStore.getState().settings.timeFormat);
   check("and is remembered next time", kept === "local-12", kept);
@@ -3450,7 +3456,7 @@ await dismissRecovery();
       type: "live", data: { sourcePortLabel: "Gi1/0/5", targetPortLabel: "Gi0/1", label: "Uplink",
         maintenance: true, enabled: true, healthRule: { type: "both-endpoints" } } });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   const born = await edge("d-new");
   check("a new link is born with the chosen look",
     born.color === "#ff00ff" && born.width === 5 && born.pathType === "bezier",
@@ -3465,12 +3471,12 @@ await dismissRecovery();
       direction: "reverse", waypoints: [{ x: 120, y: 120 }] });
     st.setCanvas({ linkStyle: { color: "#7c8fa3", pathType: "smoothstep", direction: "none", width: 2, lineStyle: "solid" } });
   });
-  await page.waitForTimeout(250);
+  await settle(page);
 
   // Reset it from its own menu.
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 30, y: 30 } });
   await page.locator(".cv-menu button", { hasText: "Fit view" }).first().click();
-  await page.waitForTimeout(450);
+  await settle(page);
   // A point genuinely on the line: the bbox centre of a diagonal or bent
   // path is off it, and a right-click there opens the canvas menu instead.
   const onPath = await page.locator('.react-flow__edge[data-id="d-new"] path').last().evaluate((el) => {
@@ -3481,14 +3487,14 @@ await dismissRecovery();
     return { x: pt.x * m.a + pt.y * m.c + m.e, y: pt.x * m.b + pt.y * m.d + m.f };
   });
   await page.mouse.click(onPath.x, onPath.y, { button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
   const hasItems =
     (await page.locator(".cv-menu button", { hasText: "Reset to default style" }).count()) === 1 &&
     (await page.locator(".cv-menu button", { hasText: "Save this style as the default" }).count()) === 1;
   check("a link's menu offers both the reset and the save", hasItems);
   if (hasItems) {
     await page.locator(".cv-menu button", { hasText: "Reset to default style" }).click();
-    await page.waitForTimeout(350);
+    await settle(page);
   }
   const after = await edge("d-new");
   check("resetting puts the look back to the default",
@@ -3544,7 +3550,7 @@ await dismissRecovery();
       }],
     }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   // Work at a readable zoom. The band's width is in flow units, so it thins
   // out with the zoom like everything else on the canvas; fitting a diagram
   // that sprawls over four thousand units puts the whole thing at 0.14 and
@@ -3555,9 +3561,9 @@ await dismissRecovery();
       document.querySelector(".react-flow__viewport")).transform.split("(")[1].split(",")[0]));
     if (zoom >= 0.9) break;
     await page.locator('[data-region="zoom-in"]').click();
-    await page.waitForTimeout(120);
+    await settle(page);
   }
-  await page.waitForTimeout(400);
+  await settle(page);
 
   // Sampled between the two devices  // Zoomed well out, the link must still be clickable. The band's width is a
   // stroke, so without `vector-effect: non-scaling-stroke` it shrinks with the
@@ -3568,9 +3574,9 @@ await dismissRecovery();
       document.querySelector(".react-flow__viewport")).transform.split("(")[1].split(",")[0]));
     if (zoom <= 0.3) break;
     await page.locator('[data-region="zoom-out"]').click();
-    await page.waitForTimeout(120);
+    await settle(page);
   }
-  await page.waitForTimeout(400);
+  await settle(page);
   const zoomedOut = await page.evaluate(() => {
     const band = document.querySelector('.cv-edge-hit path[data-id="d-close"]');
     if (!band) return { total: 0, hit: 0 };
@@ -3616,7 +3622,7 @@ await dismissRecovery();
   // And the band must not take the device underneath away from the pointer.
   const box = await page.locator('.react-flow__node[data-id="n3"]').boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await page.waitForTimeout(250);
+  await settle(page);
   check("clicking a device still selects the device, not a link",
     await page.locator('.react-flow__node[data-id="n3"].selected').count() === 1);
 
@@ -3625,7 +3631,7 @@ await dismissRecovery();
   await page.mouse.down();
   await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2 - 120, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const after = await page.locator('.react-flow__node[data-id="n3"]').boundingBox();
   check("and dragging a device still moves it",
     Math.abs(after.y - before.y) > 60, `moved ${Math.round(before.y - after.y)}px`);
@@ -3650,9 +3656,9 @@ await dismissRecovery();
         n.id === "n1" ? { ...n, data: { ...n.data, serial: "EXA1000A001" } } : n),
     }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await page.locator('.react-flow__node[data-id="n1"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   await identityTab();
   check("a device's options include its serial number",
     (await page.getByText("Serial number", { exact: true }).count()) === 1);
@@ -3666,24 +3672,24 @@ await dismissRecovery();
   // and says how many, because an operator expecting four members and seeing
   // three has found something.
   await serial.fill("FOC1932X0AA, FOC1932X0BB, FOC1932X0CC");
-  await page.waitForTimeout(400);
+  await settle(page);
   check("a stack's serials are all kept on the one device",
     (await serial.inputValue()) === "FOC1932X0AA, FOC1932X0BB, FOC1932X0CC");
   check("and the field says how many chassis that is",
     (await page.getByText("3 chassis — a stack or a pair").count()) === 1);
   await serial.fill("EXA1000A001");
-  await page.waitForTimeout(300);
+  await settle(page);
   check("a single switch is not described as a stack",
     (await page.getByText(/chassis — a stack/).count()) === 0);
 
   await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
   await paneMenu();
-  await page.waitForTimeout(250);
+  await settle(page);
   const arrange = page.locator(".cv-menu button", { hasText: "Arrange by layer" });
   check("the canvas offers the layered arrangement", (await arrange.count()) === 1);
   if (await arrange.count()) {
     await arrange.click();
-    await page.waitForTimeout(600);
+    await settle(page);
     const rows = await page.evaluate(() => {
       const st = window.__cvStore.getState();
       const pg = st.doc.pages.find((p) => p.id === st.doc.activePageId) ?? st.doc.pages[0];
@@ -3697,7 +3703,7 @@ await dismissRecovery();
       rows["core-switch"] < rows["access-switch"],
       JSON.stringify(rows));
     await page.keyboard.press("Control+z");
-    await page.waitForTimeout(400);
+    await settle(page);
     check("and undo puts the arrangement back", true);
   }
 }
@@ -3720,16 +3726,16 @@ await dismissRecovery();
       })),
     }) });
   });
-  await page.waitForTimeout(300);
+  await settle(page);
   await clickLink("e-healthy");
   await page.locator('.cv-edge-hit path[data-id="e-healthy"]')
     .first().click({ force: true, button: "right" });
-  await page.waitForTimeout(300);
+  await settle(page);
   const save = page.locator(".cv-menu button", { hasText: "Save this style as the default" });
   check("a link offers saving its style as the default", (await save.count()) === 1);
   if (await save.count()) {
     await save.click();
-    await page.waitForTimeout(400);
+    await settle(page);
     const everywhere = await page.evaluate(() => {
       const st = window.__cvStore.getState();
       return st.doc.pages.every((p) => p.canvas.linkStyle?.color === "#ff00aa");
@@ -3738,7 +3744,7 @@ await dismissRecovery();
       everywhere);
 
     await page.evaluate(() => window.__cvStore.getState().addPage("Style check"));
-    await page.waitForTimeout(400);
+    await settle(page);
     const inherited = await page.evaluate(() => {
       const st = window.__cvStore.getState();
       const pg = st.doc.pages.find((p) => p.id === st.doc.activePageId);
@@ -3751,7 +3757,7 @@ await dismissRecovery();
       const id = st.doc.activePageId;
       st.removePage(id);
     });
-    await page.waitForTimeout(300);
+    await settle(page);
   }
 }
 
@@ -3771,7 +3777,7 @@ await dismissRecovery();
   };
   const setGround = async (ground) => {
     await page.evaluate((g) => window.__cvStore.getState().setSettings({ ground: g }), ground);
-    await page.waitForTimeout(400);
+    await settle(page);
   };
   const portInk = async () => {
     const el = page.locator(".cv-edge-port").first();
@@ -3796,11 +3802,11 @@ await dismissRecovery();
 
   // Settle first: whatever the checks above left dirty gets autosaved, and an
   // autosave must not light the indicator up on its own.
-  await page.waitForTimeout(3200);
+  await settle(page);
   check("autosave does not claim the acknowledgement", (await tone()) === "idle", await tone());
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const after = await tone();
   check("pressing Save acknowledges the press", after === "acknowledged", String(after));
 
@@ -3811,7 +3817,7 @@ await dismissRecovery();
   // It says so out loud as well, for anyone who cannot tell these two apart.
   check("the acknowledgement is announced", (await indicator.getAttribute("aria-live")) === "polite");
 
-  await page.waitForTimeout(2200);
+  await settle(page);
   const settled = await tone();
   check("the acknowledgement clears itself", settled === "idle", String(settled));
   const text = await indicator.textContent();
@@ -3835,17 +3841,17 @@ await dismissRecovery();
     }, { x: box.x, y: box.y, w: box.width, h: box.height });
   };
   await exportMenu.locator("summary").click();
-  await page.waitForTimeout(150);
+  await settle(page);
   await more.locator("summary").click();
-  await page.waitForTimeout(150);
+  await settle(page);
   check("opening the … menu closes the Export menu", !(await isOpen(exportMenu)) && (await isOpen(more)));
   const spot = await emptySpot();
   await page.mouse.click(spot.x, spot.y);
-  await page.waitForTimeout(150);
+  await settle(page);
   check("a click on the canvas closes the … menu", !(await isOpen(more)));
   await page.setViewportSize({ width: 1600, height: 560 });
   await exportMenu.locator("summary").click();
-  await page.waitForTimeout(150);
+  await settle(page);
   const menuBox = await exportMenu.locator(".cv-dropdown-menu").boundingBox();
   const last = exportMenu.locator(".cv-dropdown-menu button").last();
   await last.scrollIntoViewIfNeeded();
@@ -3855,17 +3861,17 @@ await dismissRecovery();
   await page.keyboard.press("Escape");
   check("Escape closes it", !(await isOpen(exportMenu)));
   await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.waitForTimeout(200);
+  await settle(page);
   await page.evaluate(() => {
     const s = window.__cvStore.getState();
     const pg = s.doc.pages.find((p) => p.id === s.doc.activePageId);
     s.onNodesChange(pg.nodes.map((n) => ({ type: "select", id: n.id, selected: true })));
   });
-  await page.waitForTimeout(200);
+  await settle(page);
   const before = await page.locator(".react-flow__node.selected").count();
   const spot2 = await emptySpot();
   await page.mouse.click(spot2.x, spot2.y);
-  await page.waitForTimeout(250);
+  await settle(page);
   const after = await page.locator(".react-flow__node.selected").count();
   check("a click on empty canvas clears a multi-selection", before >= 2 && after === 0 && (await page.evaluate(() => window.__cvStore.getState().selectedNodeId)) === null, `${before} → ${after}`);
 }

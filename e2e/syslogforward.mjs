@@ -7,7 +7,7 @@
 // off with the reason. The stub answers as Rust does and records
 // every message the page sends. Invented names and documentation addresses
 // only.
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -69,22 +69,22 @@ await page.addInitScript(({ p, now }) => {
 }, { p: project, now: NOW });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
-await page.waitForTimeout(500);
+await settle(page);
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
 
 // ------------------------------------------------- the start screen has none
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(400);
+await settle(page);
 check("the start screen's Settings → Audit has no forwarding: it is set per project", (await page.locator('[data-region="audit-forward"]').count()) === 0);
 check("and nothing about forwarding was asked", (await sent("forward_status")).length === 0);
 await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 
 // ------------------------------------------------- inside the project
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(700);
+await settle(page);
 await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
-await page.waitForTimeout(500);
+await settle(page);
 const part = page.locator('[data-region="audit"] [data-region="audit-forward"]');
 check("a project's Settings → Audit has forwarding", (await part.count()) === 1);
 const words = await part.innerText();
@@ -106,12 +106,12 @@ check("over TLS the port's placeholder is 6514 and a CA certificate may be paste
 check("and the page says the certificate and name are always checked", /always checked/.test(await part.innerText()));
 
 await part.locator('[data-field="forward-transport"]').selectOption("udp");
-await page.waitForTimeout(100);
+await settle(page);
 const plain = await part.locator('[data-hint="forward-plain"]').innerText();
 check("UDP warns it is unencrypted and loses what is sent while the server is down",
   /unencrypted/.test(plain) && /a record sent while the server is down is lost/.test(plain) && (await part.locator('[data-field="forward-ca"]').count()) === 0, plain);
 await part.locator('[data-field="forward-transport"]').selectOption("tcp");
-await page.waitForTimeout(100);
+await settle(page);
 check("TCP warns it is unencrypted, without the UDP warning",
   /unencrypted/.test(await part.locator('[data-hint="forward-plain"]').innerText()) && !/is lost/.test(await part.locator('[data-hint="forward-plain"]').innerText()));
 check("over TCP the page says a reset connection is sent again and a record may arrive twice",
@@ -124,7 +124,7 @@ await part.locator('[data-field="forward-port"]').fill("6514x");
 check("the port takes digits only", (await part.locator('[data-field="forward-port"]').inputValue()) === "6514");
 await part.locator('[data-field="forward-ca"]').fill(CA);
 await part.locator('[data-action="forward-on"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 let set = await sent("forward_set");
 check("Turn on sends the server, port, transport and CA certificate once",
   set.length === 1 && set[0].args.enabled === true && set[0].args.host === "syslog.example.net" && set[0].args.port === 6514 && set[0].args.transport === "tls" && set[0].args.caPem === CA,
@@ -140,7 +140,7 @@ check("the form is locked while it is on, and says why",
 
 // What was sent, and a server that did not answer, as the worker reports them.
 await page.evaluate(({ now }) => { window.__forward = { ...window.__forward, sentSeq: 14, headSeq: 16, pending: 2, lastSentMs: now, lastError: "The TLS connection to syslog.example.net:6514 failed: invalid peer certificate: UnknownIssuer", lastErrorMs: now }; }, { now: NOW });
-await page.waitForTimeout(3500);
+await settle(page);
 check("while on, the state is read again on its own", (await sent("forward_status")).length >= 2);
 check("records waiting and the last sent are shown", /2 records are waiting to be sent\. Last sent at /.test(await part.locator('[data-hint="forward-queue"]').innerText()));
 const err = await part.locator('[data-hint="forward-error"]').innerText().catch(() => "");
@@ -148,7 +148,7 @@ check("a server not reached is said, with why, and that the records wait", /Not 
 
 // ------------------------------------------------- turning it off
 await part.locator('[data-action="forward-off"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 set = await sent("forward_set");
 check("Turn off sends one message, off, with nothing else", set.length === 2 && set[1].args.enabled === false && set[1].args.host === null, JSON.stringify(set.at(-1)));
 check("it is off again, the server kept in the form",
@@ -160,10 +160,10 @@ check("turned off by hand, no local-only reason is shown", (await part.locator('
 
 // Local only turned it off: the page reads it as off, and says why.
 await part.locator('[data-action="forward-on"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("on again", (await part.getAttribute("data-on")) === "true");
 await page.evaluate(({ now }) => { window.__forward = { ...window.__forward, enabled: false, pending: 0, lastError: "Local only was turned on for this project's workspace or this computer, so forwarding was turned off.", lastErrorMs: now, offReason: "localOnly" }; }, { now: NOW });
-await page.waitForTimeout(3500);
+await settle(page);
 const why = await part.locator('[data-hint="forward-local-only-off"]').innerText().catch(() => "");
 check("forwarding local only turned off reads as off, with the reason and that nothing meanwhile is sent",
   (await part.getAttribute("data-on")) === "false" && /Off: nothing is sent/.test(await part.locator('[data-hint="forward-state"]').innerText())
@@ -177,7 +177,7 @@ await page.evaluate(() => {
   window.__TAURI_INTERNALS__.invoke = (cmd, args) => cmd === "forward_set" ? Promise.reject("The syslog server is a host name or an address alone, without a scheme, a path or a port.") : real(cmd, args);
 });
 await part.locator('[data-action="forward-on"]').click();
-await page.waitForTimeout(300);
+await settle(page);
 check("a server Rust refuses is said, and forwarding stays off",
   /a host name or an address alone/.test(await part.locator('[role="alert"]').innerText().catch(() => "")) && (await part.getAttribute("data-on")) === "false");
 

@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/outlines.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -87,9 +87,10 @@ await page.addInitScript(({ p }) => {
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForSelector('.react-flow__edge[data-id="g-h"] .react-flow__edge-path', { timeout: 15000 });
-await page.waitForTimeout(800);
+await page.waitForSelector('.react-flow__edge[data-id="g-h"] .react-flow__edge-path');
+await settle(page);
 
 /** A link's drawn path: its two ends and, for a curve, its first control point. */
 const drawn = (id) => page.evaluate((id) => {

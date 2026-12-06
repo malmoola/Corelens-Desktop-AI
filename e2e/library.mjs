@@ -6,7 +6,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/library.mjs
-import { chromium } from "playwright";
+import { chromium, settle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -88,33 +88,34 @@ await page.addInitScript(({ p, lib }) => {
 }, { p: project, lib: icons });
 
 await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
 await page.locator(".cv-project-open").first().click();
-await page.waitForTimeout(800);
+await settle(page);
 
 check("the library is offered when the desktop backend is there",
   (await page.locator("button", { hasText: "Load folder" }).count()) === 1);
 
 // Your own icons are one folded row at the palette's foot until a folder is loaded.
 await page.locator('[data-region="icon-library"] > summary').click();
-await page.waitForTimeout(200);
+await settle(page);
 await page.getByPlaceholder("/path/to/icons").fill("/shapes");
 await page.locator("button", { hasText: "Load folder" }).first().click();
-await page.waitForTimeout(200);
+await settle(page);
 
 // While the folder is read, the section says where the scan is and offers Stop.
 await page.evaluate(() => window.__cvStore.getState().setJobs([
   { id: 7, kind: "icon-scan", state: "running", phase: "Converting Catalyst 9300.vss", done: 3, total: 140, startedMs: Date.now() },
 ]));
-await page.waitForTimeout(150);
+await settle(page);
 const progress = page.locator('[data-region="icon-library-progress"]');
 const progressText = (await progress.count()) ? await progress.innerText() : "";
 check("the panel shows the scan's progress while it converts",
   /Converting Catalyst 9300\.vss · 3 of 140/.test(progressText), progressText);
 await progress.locator("button", { hasText: "Stop" }).click();
-await page.waitForTimeout(200);
+await settle(page);
 check("Stop asks the scan to stop", (await page.evaluate(() => window.__cancelled)) === 7);
 await page.evaluate(() => window.__cvStore.getState().setJobs([]));
-await page.waitForTimeout(1600);
+await settle(page);
 
 const note = await page.locator(".cv-palette-note").first().innerText();
 check("it says how many it loaded and from where", /6 icons from/.test(note), note.replace(/\n/g, " "));
@@ -144,27 +145,27 @@ const counted = groups.find((g) => /Network/.test(g)) ?? "";
 check("each group says how many it holds", /2/.test(counted), counted);
 // A closed group draws nothing, so the picture's group is opened first.
 await page.locator('[data-region="icon-library"] details', { hasText: "Pictures" }).first().evaluate((d) => { d.open = true; });
-await page.waitForTimeout(200);
+await settle(page);
 check("a PNG from the folder is listed as an icon",
   (await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Block Picture" }).count()) === 1);
 
 // Searching has to reach inside a collapsed group, or the search is useless
 // on exactly the libraries it exists for.
 await page.locator(".cv-palette input").first().fill("cisco");
-await page.waitForTimeout(400);
+await settle(page);
 const shown = await page.locator(".cv-palette-item").allTextContents();
 check("searching finds a shape in a group that was closed",
   shown.some((t) => /Cisco/.test(t)), JSON.stringify(shown));
 
 await page.locator(".cv-palette input").first().fill("");
-await page.waitForTimeout(300);
+await settle(page);
 
 // And a library shape has to reach the canvas.
 const before = await page.locator(".react-flow__node").count();
 // The library's own Router, not the built-in one, which now comes first in the palette.
 await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Router" }).first()
   .dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 400, y: 300 } });
-await page.waitForTimeout(600);
+await settle(page);
 check("a library shape can be dropped on the canvas",
   (await page.locator(".react-flow__node").count()) === before + 1,
   `${before} -> ${await page.locator(".react-flow__node").count()}`);
@@ -206,7 +207,7 @@ const iconId = await page.evaluate(() => {
   window.__cvStore.getState().requestFit();
   return icon.id;
 });
-await page.waitForTimeout(600);
+await settle(page);
 {
   // The icon fills its 76 square at (600, 200): port 1 of 4 along the bottom
   // is at (609.5, 276), and the link meets the ring round the icon, 44 from
@@ -222,7 +223,7 @@ await page.waitForTimeout(600);
   // Its other end is moved by hand towards the icon's bottom edge: the
   // icon's ports show as ticks along its square, and the end snaps to one.
   await page.locator('.cv-edge-hit path[data-id="art-link"]').first().click({ force: true });
-  await page.waitForTimeout(300);
+  await settle(page);
   const ends = page.locator(".cv-edge-endpoint");
   check("the link is selected, with a handle at each end", (await ends.count()) === 2, String(await ends.count()));
   const v = await vp();
@@ -232,19 +233,19 @@ await page.waitForTimeout(600);
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
   await page.mouse.move(port3.x + 12, port3.y + 10, { steps: 8 });
-  await page.waitForTimeout(150);
+  await settle(page);
   const ticks = await page.locator(`.cv-port-ticks[data-node="${iconId}"] circle`).evaluateAll((cs) => cs.map((c) => ({ x: Number(c.getAttribute("cx")), y: Number(c.getAttribute("cy")) })));
   check("during an end drag the imported icon shows its four ports as ticks",
     ticks.length === 4 && (await page.locator(".cv-port-ticks").getAttribute("data-side")) === "b", JSON.stringify(ticks));
   check("and they lie along the bottom of the square the icon fills",
     ticks.length === 4 && ticks.every((p) => Math.abs(p.y - 276) < 0.5) && Math.abs(ticks[0].x - 609.5) < 0.5 && Math.abs(ticks[3].x - 666.5) < 0.5, JSON.stringify(ticks));
   await page.mouse.move(port3.x + 1, port3.y + 2, { steps: 6 });
-  await page.waitForTimeout(150);
+  await settle(page);
   check("snapped to one of its ports, the ring names it",
     (await page.locator(".cv-connection-snap-name").textContent().catch(() => "none")) === "Gi0/0/3",
     await page.locator(".cv-connection-snap-name").textContent().catch(() => "none"));
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settle(page);
   const data = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.id === "art-link").data);
   check("dropped there, the end takes the port's name and its place on the square",
     data.targetPortLabel === "Gi0/0/3" && data.targetAnchor && Math.abs(data.targetAnchor.x - 0.625) < 0.01 && Math.abs(data.targetAnchor.y - 1) < 0.01,
@@ -258,7 +259,7 @@ await page.waitForTimeout(600);
   await page.locator('[data-region="icon-library"] details', { hasText: "Pictures" }).first().evaluate((d) => { d.open = true; });
   await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Block Picture" }).first()
     .dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 300, y: 120 } });
-  await page.waitForTimeout(600);
+  await settle(page);
   const pic = await page.evaluate(() => {
     const n = window.__cvStore.getState().doc.pages[0].nodes.find((x) => x.data.iconRef === "block-picture");
     if (!n) return null;
@@ -270,13 +271,13 @@ await page.waitForTimeout(600);
   // The library's Switch is said to stand for an access switch.
   const sw = page.locator('[data-region="icon-library"] .cv-palette-item-wrap', { hasText: "Switch" }).first();
   await sw.locator(".cv-palette-item-set").click();
-  await page.waitForTimeout(200);
+  await settle(page);
   const setup = page.locator(".cv-icon-setup");
   check("an imported icon opens its setup", (await setup.count()) === 1);
   const before = await setup.locator("button").innerText();
   check("with nothing chosen, it cannot yet be used for a kind of device", await setup.locator("button").isDisabled(), before);
   await setup.locator("select").selectOption("access-switch");
-  await page.waitForTimeout(200);
+  await settle(page);
   const written = await page.evaluate(() => window.__settingsWritten.filter(([k]) => k === "iconClasses").pop());
   check("the class is kept in this computer's settings",
     written && JSON.parse(written[1])["switch"] === "access-switch", JSON.stringify(written));
@@ -286,7 +287,7 @@ await page.waitForTimeout(600);
   // Dropped from now on as an access switch.
   await page.locator('[data-region="icon-library"] .cv-palette-item', { hasText: "Switch" }).first()
     .dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 520, y: 120 } });
-  await page.waitForTimeout(600);
+  await settle(page);
   const droppedType = await page.evaluate(() => {
     const n = window.__cvStore.getState().doc.pages[0].nodes.filter((x) => x.data.iconRef === "switch").pop();
     return n?.data.deviceType;
@@ -297,14 +298,14 @@ await page.waitForTimeout(600);
   const art = (ids) => page.evaluate((ids) => window.__cvStore.getState().doc.pages[0].nodes
     .filter((n) => ids.includes(n.id)).map((n) => n.data.iconRef ?? null), ids);
   await setup.locator("button").click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const after = await art(["acc-1", "acc-2", "acc-3", "rtr-1"]);
   check("use for every access switch draws all three of them with the icon, and not the router",
     JSON.stringify(after) === JSON.stringify(["switch", "switch", "switch", null]), JSON.stringify(after));
   const drawn = await page.locator('.react-flow__node[data-id="acc-2"] img').count();
   check("and the canvas draws them with it", drawn === 1, String(drawn));
   await page.locator('[data-region="undo"]').click();
-  await page.waitForTimeout(400);
+  await settle(page);
   const undone = await art(["acc-1", "acc-2", "acc-3", "rtr-1"]);
   check("one Undo puts all three back", JSON.stringify(undone) === JSON.stringify([null, null, null, null]), JSON.stringify(undone));
   const keptDrop = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.filter((x) => x.data.iconRef === "switch").length);
@@ -322,7 +323,7 @@ await page.waitForTimeout(600);
     window.__cvStore.setState({ iconLibrary: many });
     return t0;
   });
-  await page.waitForTimeout(400);
+  await settle(page);
   const drawnClosed = await page.locator('[data-region="icon-library"] .cv-palette-item').count();
   const groups = await page.locator('[data-region="icon-library"] details > summary.cv-palette-sub').count();
   check("6,000 icons in 140 groups draw only the open group", groups === 140 && drawnClosed <= 60, `${groups} groups, ${drawnClosed} drawn`);
@@ -344,12 +345,12 @@ await page.waitForTimeout(600);
 
 // The empty state says how a vendor's set comes in, before a folder is chosen.
 await page.locator('[data-region="icon-library"] button', { hasText: "clear" }).click();
-await page.waitForTimeout(300);
+await settle(page);
 if (!(await page.locator('[data-region="icon-library"]').evaluate((d) => d.open))) {
   await page.locator('[data-region="icon-library"] > summary').click();
-  await page.waitForTimeout(200);
+  await settle(page);
 }
-const vendor = await page.locator('[data-region="vendor-icon-sets"]').innerText({ timeout: 5000 }).catch(() => "");
+const vendor = await page.locator('[data-region="vendor-icon-sets"]').innerText().catch(() => "");
 check("with no folder loaded, the library says a vendor set such as Cisco's comes from your own folder as SVG, PNG or JPG, and where Visio stencils convert",
   /Cisco/.test(vendor) && /SVG, PNG or JPG/.test(vendor) && /Visio/.test(vendor) && /Windows, macOS and Linux/.test(vendor) && /not in the App Store edition/.test(vendor), vendor);
 
