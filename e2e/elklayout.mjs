@@ -127,12 +127,15 @@ const chooseElk = async (page) => {
   const page = await open({ hangWorker: true });
   const before = await where(page);
   await chooseElk(page);
-  await settle(page);
+  // The worker never answers, so the page does not come to rest: wait for
+  // the run to have started (the Stop button appears with elkBusy, after
+  // the status line is set) instead.
+  await page.locator('[data-region="elk-stop"]').waitFor();
   check("while it runs, the status line says so", /Laying out with ELK/.test(await status(page)), await status(page));
   const stop = page.locator('[data-region="elk-stop"]');
   check("and a Stop button is shown", (await stop.count()) === 1);
   await page.locator('[data-region="arrange-menu"]').click();
-  await settle(page);
+  await page.locator('[data-region="layout-elk"]').waitFor();
   check("Layered (ELK) cannot be started twice", await page.locator('[data-region="layout-elk"]').isDisabled());
   await page.keyboard.press("Escape");
   if (await stop.count()) await stop.click();
