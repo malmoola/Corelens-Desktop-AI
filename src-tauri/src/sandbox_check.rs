@@ -162,7 +162,7 @@ fn run_with(program: &str, args: &[&str], envs: &[(&str, &str)], stdin: Option<&
     let (status, timed_out) = loop {
         match child.try_wait()? {
             Some(status) => break (Some(status), false),
-            None if Instant::now() >= deadline && limit_may_pass(out.as_ref()) => {
+            None if Instant::now() >= deadline && limit_may_pass(out.as_ref(), deadline) => {
                 let _ = child.kill();
                 break (child.wait().ok(), true);
             }
@@ -209,11 +209,17 @@ fn collect(mut from: impl std::io::Read + Send + 'static) -> Gathered {
     (all, end)
 }
 
+/// How long the end of a program's output is waited for once it has ended.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
 /// What was gathered once the program has ended. A program it started in
 /// turn may still hold the pipe open, so the end of the pipe is waited
 /// for two seconds and no longer.
 fn collected((all, end): Gathered) -> Vec<u8> {
-    let _ = end.recv_timeout(Duration::from_secs(2));
+    let grace = PIPE_GRACE;
+    let _ended = end.recv_timeout(grace).is_ok();
+    #[cfg(test)]
+    tests::PIPE_WAITS.with(|w| w.borrow_mut().push((grace, _ended)));
     all.lock().map(|all| all.clone()).unwrap_or_default()
 }
 
@@ -699,7 +705,7 @@ pub fn run(beyond: Option<String>) -> i32 {
 
 /// Whether a program's limit may pass yet: always, outside the tests.
 #[cfg(not(test))]
-fn limit_may_pass(_: Option<&Gathered>) -> bool {
+fn limit_may_pass(_: Option<&Gathered>, _: Instant) -> bool {
     true
 }
 #[cfg(test)]
@@ -715,11 +721,20 @@ mod tests {
         /// limit and checks what it wrote cannot otherwise tell a program
         /// that never started writing from one the machine had not yet run.
         static WRITTEN_FIRST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// For each output of a program run on this thread, once it had
+        /// ended: how long the end of the pipe was waited for, and whether
+        /// it came within that time.
+        pub(super) static PIPE_WAITS: std::cell::RefCell<Vec<(Duration, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn limit_may_pass(out: Option<&Gathered>) -> bool {
+    /// How long past its limit a program that never writes what
+    /// [`WRITTEN_FIRST`] asks for is waited for: a guard against a hang
+    /// only, after which the limit passes and the test sees what is missing.
+    const WRITTEN_FIRST_GUARD: Duration = Duration::from_secs(120);
+
+    pub(super) fn limit_may_pass(out: Option<&Gathered>, deadline: Instant) -> bool {
         let want = WRITTEN_FIRST.with(|w| w.get());
-        want == 0 || out.is_some_and(|(all, _)| all.lock().map(|a| a.len() >= want).unwrap_or(true))
+        want == 0 || out.is_some_and(|(all, _)| all.lock().map(|a| a.len() >= want).unwrap_or(true)) || Instant::now() >= deadline + WRITTEN_FIRST_GUARD
     }
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -759,18 +774,37 @@ mod tests {
         // Its input is left open, so `cat` never ends: stopped at the limit,
         // with what it had written kept.
         assert!(done.timed_out);
-        assert_eq!(String::from_utf8_lossy(&done.stdout), "given ");
+        assert_eq!(String::from_utf8_lossy(&done.stdout), "given ", "what `cat` had written when it was stopped, two minutes past its limit at most");
         assert_eq!(ending(&done, Duration::from_secs(1)).0, Verdict::Fail);
         // A program that leaves another one holding its output does not
         // hold the check: what was written is taken two seconds on, while
-        // the one holding it is still running (it is ended here after).
-        let left = run_within("sh", &["-c", "sleep 300 & printf 'left %s' $!; exit 0"], None, limit).unwrap();
+        // the one holding it is still running. The one left behind waits to
+        // open a pipe only this test writes to, which it does after, so it
+        // cannot end before the check has its answer; and the program's own
+        // limit is an hour, so neither waiting for the holder nor waiting
+        // out the limit can pass for the two seconds.
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("hold");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let fifo_arg = fifo.to_str().unwrap().to_string();
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let left = run_within("sh", &["-c", "read held < \"$1\" & printf 'left %s' $!; exit 0", "sh", &fifo_arg], None, Duration::from_secs(3600));
+            let waits = PIPE_WAITS.with(|w| w.take());
+            let _ = sent.send((left, waits));
+        });
+        // A guard against a hang only: the answer is due two seconds after
+        // `sh` ends, and the holder never ends until released below.
+        let (left, waits) = got.recv_timeout(Duration::from_secs(120)).expect("the check waited for the program holding its output, or for its limit");
+        let left = left.unwrap();
         let said = String::from_utf8_lossy(&left.stdout).into_owned();
         let holder = said.strip_prefix("left ").unwrap_or_else(|| panic!("{said:?}")).to_string();
         let still_running = std::process::Command::new("kill").args(["-0", &holder]).status().unwrap().success();
         let _ = std::process::Command::new("kill").arg(&holder).status();
         assert_eq!(left.code, Some(0));
-        assert!(still_running, "the check waited for the program holding its output to end");
+        assert!(!left.timed_out);
+        assert!(still_running, "the program holding the output was still running when the check had its answer");
+        assert_eq!(waits, [(Duration::from_secs(2), false), (Duration::from_secs(2), false)], "both outputs, still held, were waited for two seconds and no longer");
 
         let ok = run_within("sh", &["-c", "echo hello"], None, limit).unwrap();
         assert_eq!(ending(&ok, limit), (Verdict::Ok, "exit 0: hello".to_string()));
