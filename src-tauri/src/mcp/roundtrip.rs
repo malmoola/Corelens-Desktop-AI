@@ -51,6 +51,30 @@ fn data_dir(home: &Path) -> PathBuf {
     }
 }
 
+/// On Windows the bridge is a pipe named after the user, the same for every
+/// data folder: a test's own name for it, worked out from its data folder,
+/// so tests running at once, and an app running on the same machine, never
+/// answer each other's calls. The binary is given it as its user name.
+#[cfg(windows)]
+fn pipe_user(data_dir: &Path) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(data_dir.to_string_lossy().as_bytes());
+    let hex: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("test-{}-{hex}", std::process::id())
+}
+
+/// The bridge's endpoint for a test's own data folder: on Windows, on the
+/// test's own pipe ([`pipe_user`]); elsewhere the socket is in the folder.
+#[cfg(windows)]
+pub(crate) fn own_endpoint(data_dir: &Path) -> bridge::Endpoint {
+    bridge::Endpoint { address: format!(r"\\.\pipe\corelens-desktop-ai-mcp-{}", pipe_user(data_dir)), ..bridge::endpoint(data_dir) }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn own_endpoint(data_dir: &Path) -> bridge::Endpoint {
+    bridge::endpoint(data_dir)
+}
+
 /// The app's state as the window has it once the engineer has opened the
 /// project and unlocked the vault: one switch, its login saved.
 pub(super) fn app_state() -> AppState {
@@ -190,7 +214,10 @@ fn session(home: &Path, requests: &[Value]) -> Vec<Value> {
 /// The same, with what the binary wrote to its debug log.
 fn session_logged(home: &Path, requests: &[Value]) -> (Vec<Value>, String) {
     let log = home.join("stderr.log");
-    let mut child = Command::new(binary())
+    let mut command = Command::new(binary());
+    #[cfg(windows)]
+    command.env("USERNAME", pipe_user(&data_dir(home)));
+    let mut child = command
         .arg("--mcp")
         .env("XDG_DATA_HOME", home)
         .env("HOME", home)
@@ -320,21 +347,16 @@ fn modern(calls: &[(i64, &str, Value)]) -> Vec<Value> {
         .collect()
 }
 
-/// On Windows the bridge is one pipe per user, so the tests that open it
-/// take turns; elsewhere each has its own socket and this costs nothing.
-static BRIDGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 async fn with_window<T: Send + 'static>(run: impl FnOnce(PathBuf) -> T + Send + 'static) -> (T, FakeDevice) {
     with_window_over(app_state(), run).await
 }
 
 async fn with_window_over<T: Send + 'static>(state: AppState, run: impl FnOnce(PathBuf) -> T + Send + 'static) -> (T, FakeDevice) {
-    let _turn = BRIDGE.lock().await;
     let home = tempfile::tempdir().unwrap();
     let dir = data_dir(home.path());
     std::fs::create_dir_all(&dir).unwrap();
     let dev = FakeDevice::start().await;
-    let listening = bridge::listen(bridge::endpoint(&dir), Arc::new(Window::new(state, dev.port))).await.unwrap();
+    let listening = bridge::listen(own_endpoint(&dir), Arc::new(Window::new(state, dev.port))).await.unwrap();
     let h = home.path().to_path_buf();
     let out = tokio::task::spawn_blocking(move || run(h)).await.unwrap();
     listening.stop().await;
@@ -501,7 +523,6 @@ async fn a_locked_vault_is_said_plainly_and_never_as_missing_arguments() {
 /// engineer, which the next session reads back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_session_reads_diagnoses_changes_and_rolls_back_over_the_bridge() {
-    let _turn = BRIDGE.lock().await;
     let home = tempfile::tempdir().unwrap();
     let dir = data_dir(home.path());
     std::fs::create_dir_all(&dir).unwrap();
@@ -509,7 +530,7 @@ async fn a_whole_session_reads_diagnoses_changes_and_rolls_back_over_the_bridge(
     let mut window = Window::new(app_state(), dev.port);
     window.approve_all = true;
     let window = Arc::new(window);
-    let listening = bridge::listen(bridge::endpoint(&dir), Arc::clone(&window) as Arc<dyn Backend>).await.unwrap();
+    let listening = bridge::listen(own_endpoint(&dir), Arc::clone(&window) as Arc<dyn Backend>).await.unwrap();
 
     let h = home.path().to_path_buf();
     let first = tokio::task::spawn_blocking(move || {

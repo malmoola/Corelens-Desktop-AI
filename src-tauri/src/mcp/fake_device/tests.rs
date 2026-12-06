@@ -100,16 +100,21 @@ async fn junos_counts_down_its_commit_confirmed_and_rolls_itself_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_reply_is_held_back_and_others_are_not() {
     let dev = FakeDevice::start().await;
+    // Ten minutes: another reply held back by it could never pass for a
+    // slow machine.
+    dev.delay("Show Version", 600_000);
+    let mut s = connect(&dev).await;
+    let arp = tokio::time::timeout(Duration::from_secs(120), s.run("show ip arp")).await.expect("held back by another command's delay");
+    assert!(arp.unwrap().contains("192.0.2.1"));
+    // A reader that gives up sooner than the device answers gets nothing.
+    assert!(s.run_within("show version", Duration::from_millis(100)).await.is_err());
+    s.close().await;
+    // The reply comes, once its time has passed.
     dev.delay("Show Version", 400);
     let mut s = connect(&dev).await;
     let started = Instant::now();
-    assert!(s.run("show ip arp").await.unwrap().contains("192.0.2.1"));
-    assert!(started.elapsed() < Duration::from_millis(400), "{:?}", started.elapsed());
-    let started = Instant::now();
     assert!(s.run("show version").await.unwrap().contains("Cisco IOS Software"));
     assert!(started.elapsed() >= Duration::from_millis(400), "{:?}", started.elapsed());
-    // A reader that gives up sooner than the device answers gets nothing.
-    assert!(s.run_within("show version", Duration::from_millis(100)).await.is_err());
     s.close().await;
 }
 
@@ -214,11 +219,8 @@ async fn ios_xr_a_trial_commit_lives_with_its_session_and_its_timer() {
     assert!(s.run("do show running-config").await.unwrap().contains("description fixture-a"));
     s.close().await;
     // The session's end reaches the fake a moment later.
-    let started = Instant::now();
-    while dev.unconfirmed() && started.elapsed() < Duration::from_secs(10) {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!dev.unconfirmed());
+    let reverted = tokio::time::timeout(Duration::from_secs(120), crate::test_wait::until(|| (!dev.unconfirmed()).then_some(()))).await;
+    assert!(reverted.is_ok(), "the session's end never reverted the trial commit");
     assert_eq!(dev.running(), before, "the session ended unconfirmed: reverted");
 
     let mut s = connect(&dev).await;

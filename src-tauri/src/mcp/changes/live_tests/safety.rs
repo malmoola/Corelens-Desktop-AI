@@ -70,23 +70,24 @@ async fn a_verification_slower_than_the_timer_is_recorded_as_rolled_back_by_the_
         let lab = lab_as(kind).await;
         let before = lab.dev.running();
         let read = running_command(kind);
-        lab.dev.delay(read, 1_500);
+        lab.dev.hold(read);
         // The read of the running configuration after the push is the
         // third: the proposal's, the push's before it, and this one. Its
         // reply is made as it arrives and then held back; meanwhile the
-        // device's clock reaches the deadline.
+        // device's clock reaches the deadline. The reads before it go on
+        // as they are held.
         let slow = async {
-            for _ in 0..3000 {
-                let reads = lab.dev.asked().iter().filter(|a| *a == read).count();
-                if reads >= 3 && lab.dev.unconfirmed() {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    let left = lab.dev.timer_left().expect("the timer still waits");
-                    lab.dev.advance(left);
-                    return;
+            let held = async {
+                for n in 1..3 {
+                    crate::test_wait::until(|| (lab.dev.held(read) >= n).then_some(())).await;
+                    lab.dev.release(read, n);
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            panic!("{kind:?}: the push never read the configuration back under its timer");
+                crate::test_wait::until(|| (lab.dev.held(read) >= 3 && lab.dev.unconfirmed()).then_some(())).await;
+            };
+            tokio::time::timeout(Duration::from_secs(120), held).await.unwrap_or_else(|_| panic!("{kind:?}: the push never read the configuration back under its timer"));
+            let left = lab.dev.timer_left().expect("the timer still waits");
+            lab.dev.advance(left);
+            lab.dev.unhold(read);
         };
         let ((_, c), ()) = tokio::join!(lab.propose_and(clean(kind), all), slow);
         assert!(!lab.dev.unconfirmed(), "{kind:?}");

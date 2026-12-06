@@ -97,6 +97,9 @@ struct Shared {
     deadline: Option<(Duration, Duration)>,
     /// Replies held back this long, by command (lower case).
     delays: HashMap<String, Duration>,
+    /// Replies held back until the test lets them go, by command (lower
+    /// case).
+    holds: HashMap<String, Hold>,
     /// The Junos configuration committed before the first entry of the
     /// commit log: `rollback <n>` for the entry after the newest listed.
     first: Vec<String>,
@@ -823,10 +826,37 @@ impl server::Handler for Handler {
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
+            self.held_back(&command).await;
             let tail = if prompt { self.prompt(kind) } else { String::new() };
             session.data(channel, format!("{out}{tail}").into_bytes())?;
         }
         Ok(())
+    }
+}
+
+/// Replies to one command held back until the test lets them go.
+#[derive(Default)]
+struct Hold {
+    /// Replies made and held so far, each given the next number from 0.
+    held: u64,
+    /// Replies numbered below this have been let go.
+    let_go: u64,
+}
+
+impl Handler {
+    /// A reply already made waits here while its command is held, until
+    /// the test lets it go ([`FakeDevice::release`]).
+    async fn held_back(&self, command: &str) {
+        let key = command.to_ascii_lowercase();
+        let mine = {
+            let mut s = self.shared.lock().unwrap();
+            let Some(h) = s.holds.get_mut(&key) else { return };
+            h.held += 1;
+            h.held - 1
+        };
+        while self.shared.lock().unwrap().holds.get(&key).is_some_and(|h| mine >= h.let_go) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
@@ -877,6 +907,7 @@ impl FakeDevice {
             now: Duration::ZERO,
             deadline: None,
             delays: HashMap::new(),
+            holds: HashMap::new(),
             commits: Vec::new(),
             every_commit_logged: false,
             refuse: Vec::new(),
@@ -1051,6 +1082,33 @@ impl FakeDevice {
     /// milliseconds before it is sent.
     pub fn delay(&self, command: &str, ms: u64) {
         self.shared.lock().unwrap().delays.insert(command.trim().to_ascii_lowercase(), Duration::from_millis(ms));
+    }
+
+    /// Every reply to `command` (as typed, any case) is made as it arrives
+    /// and then held back until [`FakeDevice::release`] or
+    /// [`FakeDevice::unhold`]: a test acts while a reply is on its way
+    /// rather than guessing how long that is.
+    pub fn hold(&self, command: &str) {
+        self.shared.lock().unwrap().holds.entry(command.trim().to_ascii_lowercase()).or_default();
+    }
+
+    /// How many replies to `command` have been made and held so far, those
+    /// let go since included.
+    pub fn held(&self, command: &str) -> u64 {
+        self.shared.lock().unwrap().holds.get(&command.trim().to_ascii_lowercase()).map_or(0, |h| h.held)
+    }
+
+    /// Lets the first `n` replies to `command` that are held go; later ones
+    /// stay held.
+    pub fn release(&self, command: &str, n: u64) {
+        if let Some(h) = self.shared.lock().unwrap().holds.get_mut(&command.trim().to_ascii_lowercase()) {
+            h.let_go = h.let_go.max(n);
+        }
+    }
+
+    /// Lets the replies to `command` held now go, and holds no more.
+    pub fn unhold(&self, command: &str) {
+        self.shared.lock().unwrap().holds.remove(&command.trim().to_ascii_lowercase());
     }
 
     /// Another administrator, in a session of their own, confirms what is

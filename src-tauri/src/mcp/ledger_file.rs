@@ -1209,7 +1209,8 @@ mod tests {
         let body = json!({ "change": "c1", "format": "json", "sha256": ledger::sha256_hex(&bytes), "length": bytes.len() });
         ledger::note(&state, &super::super::redact::Secrets::default(), Some("p1"), RECORD_EXPORTED, "test", body).unwrap();
         let text = exported(&state);
-        let file = std::env::temp_dir().join(format!("corelens-record-file-{}", std::process::id()));
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("record");
         std::fs::write(&file, &bytes).unwrap();
         let path = file.display().to_string();
         let (code, out) = run_with(&text, &["--key", &fp, "--change-record", &path]);
@@ -1227,13 +1228,12 @@ mod tests {
     }
 
     fn run_with(text: &str, extra: &[&str]) -> (i32, String) {
-        let dir = std::env::temp_dir().join(format!("corelens-ledger-export-{}-{}", std::process::id(), ledger::sha256_hex(text.as_bytes())));
-        std::fs::write(&dir, text).unwrap();
-        let mut args = vec!["corelens-desktop-ai".to_string(), "--verify-audit".to_string(), dir.display().to_string()];
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("ledger.jsonl");
+        std::fs::write(&file, text).unwrap();
+        let mut args = vec!["corelens-desktop-ai".to_string(), "--verify-audit".to_string(), file.display().to_string()];
         args.extend(extra.iter().map(|s| s.to_string()));
         assert!(requested(&args));
-        let out = run_cli(&args);
-        let _ = std::fs::remove_file(&dir);
-        out
+        run_cli(&args)
     }
 }
