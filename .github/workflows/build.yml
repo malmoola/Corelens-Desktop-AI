@@ -199,6 +199,16 @@ jobs:
         with:
           components: clippy
 
+      # The Rust code is kept in rustfmt's default style (rustfmt.toml).
+      # Checked before anything is built, so that a formatting slip fails
+      # in seconds rather than after the tests. Once, on Linux: the result
+      # is the same on every system.
+      - name: Rust formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup component add rustfmt
+          cargo fmt --all --check
+
       # One workspace now, so one cache and one target/ at the repo root.
       # The self-hosted runner keeps its own build folder between runs
       # instead, outside the checkout, which is cleaned before each job.
