@@ -1,0 +1,12 @@
+
+Number of Clients................................ 14
+
+Number of PMIPV6 Clients......................... 0
+
+                                                                        GLAN/
+                                                                        RLAN/
+MAC Address       AP Name                        Slot Status        WLAN  Auth Protocol         Port Wired Tunnel  Role
+----------------- ------------------------------ ---- ------------- ----- ---- ---------------- ---- ----- ------- ----------------
+02:aa:61:40:00:01 AP-FLOOR1                      1    Associated     1    Yes   802.11ac(5 GHz)  1    No    No      Local
+02:aa:61:40:00:02 AP-FLOOR1                      1    Associated     1    Yes   802.11ac(5 GHz)  1    No    No      Local
+02:aa:61:40:00:03 AP-FLOOR2                      0    Associated     2    Yes   802.11n(2.4 GHz) 1    No    No      Local

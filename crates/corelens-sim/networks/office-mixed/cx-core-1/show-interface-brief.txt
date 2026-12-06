@@ -1,0 +1,14 @@
+--------------------------------------------------------------------------------------------------------
+Port       Native  Mode   Type           Enabled Status  Reason                  Speed    Description
+           VLAN                                                                  (Mb/s)
+--------------------------------------------------------------------------------------------------------
+1/1/1      --      routed SFP+SR         yes     up                              10000    to VEDGE-1 ge0/1
+1/1/2      99      trunk  SFP+SR         yes     up                              10000    to SW-ACC-1 25
+1/1/3      99      trunk  1G-SX          yes     up                              1000     to SG-ACC-2 gi1/1/28
+1/1/4      99      trunk  1GbT           yes     up                              1000     to WLC-1 port 1
+1/1/5      10      access 1GbT           yes     down    Waiting for link        --       --
+1/1/6      10      access 1GbT           yes     down    Waiting for link        --       --
+vlan10     --      --     --             yes     up                              --       USERS
+vlan20     --      --     --             yes     up                              --       VOICE
+vlan30     --      --     --             yes     up                              --       WIFI
+vlan99     --      --     --             yes     up                              --       MGMT

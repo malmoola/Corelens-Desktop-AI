@@ -1,0 +1,33 @@
+#
+# Module devmgr configuration.
+#
+configure snmp sysName "EXOS-ACC-1"
+configure snmp sysContact "noc@example.net"
+#
+# Module vlan configuration.
+#
+create vlan "MGMT"
+configure vlan MGMT tag 99
+create vlan "STAFF"
+configure vlan STAFF tag 10
+create vlan "VOICE"
+configure vlan VOICE tag 20
+configure vlan MGMT add ports 25 tagged
+configure vlan STAFF add ports 25 tagged
+configure vlan STAFF add ports 1-12 untagged
+configure vlan VOICE add ports 25 tagged
+configure vlan VOICE add ports 13-20 untagged
+configure vlan MGMT ipaddress 10.255.62.5 255.255.255.0
+configure ports 1 description-string "STAFF"
+configure ports 2 description-string "STAFF"
+configure ports 13 description-string "PHONE"
+configure ports 25 description-string "TO-CW-CORE-1"
+disable port 24
+#
+# Module rtmgr configuration.
+#
+configure iproute add default 10.255.62.1
+#
+# Module aaa configuration.
+#
+create account admin sim not-a-real-cipher encrypted

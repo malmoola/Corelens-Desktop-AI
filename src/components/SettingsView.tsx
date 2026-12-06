@@ -11,6 +11,8 @@ import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { LicenceSettings } from './LicenceSettings';
+import { SessionEngineSettings } from './SessionEngineSettings';
+import { useSessionEngineSwitch } from '../lib/sessionEngineSwitch';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { activePage } from '../lib/pages';
@@ -24,11 +26,11 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, saved logins, host keys and its AI record — are on the
  * rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'support';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'ai' | 'audit' | 'engines' | 'support';
 type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'ai', 'audit', 'engines', 'support'];
 /** A project's sections, inside the project. */
 const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
@@ -65,7 +67,8 @@ function SettingsFrame({ group, sections, region, lead, at, children }: { group:
     );
     found.forEach((el) => io.observe(el));
     return () => io.disconnect();
-  }, []);
+    // A section shown later (Session engines, once the switch is read) is observed too.
+  }, [sections.length]);
   const goTo = (id: string) => {
     // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
     chosenAt.current = Date.now();
@@ -117,6 +120,10 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const setTerminal = useStore((s) => s.setTerminalSettings);
   const update = useStore((s) => s.update);
   const edition = useStore((s) => s.edition);
+  // Session engines only where the switch is on; off, the default, the
+  // sidecar carries every session and nothing of the choice is shown.
+  const enginesOn = useSessionEngineSwitch();
+  const sections = enginesOn ? APP_SECTIONS : APP_SECTIONS.filter((id) => id !== 'engines');
 
   /** Where the check for a newer release has got to, in one line. */
   const updateStatus = (() => {
@@ -136,7 +143,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const updateBusy = update.state === 'checking' || update.state === 'installing';
 
   return (
-    <SettingsFrame group="application" sections={APP_SECTIONS} region="settings-application" at={at}
+    <SettingsFrame group="application" sections={sections} region="settings-application" at={at}
       lead={<p className="cv-help" data-hint="settings-where">{t('settings.appLead')}</p>}>
       <section id="settings-display" data-settings-section="display" className="cv-settings-block" data-region="display">
         <h2>{t('settings.display')}</h2>
@@ -264,6 +271,9 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <AiSettings scope="app" />
       {/* The ledger: the application's chain, or a workspace's. */}
       <AuditSettings where="app" />
+      {/* Which engine carries each OS's sessions, and the runs that
+          compared the two. */}
+      {enginesOn && <SessionEngineSettings />}
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}
       <section id="settings-support" data-settings-section="support" className="cv-settings-block" data-region="support">

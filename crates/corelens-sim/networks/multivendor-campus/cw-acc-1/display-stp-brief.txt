@@ -1,0 +1,5 @@
+ MST ID   Port                                Role  STP State     Protection
+ 0        GigabitEthernet1/0/1                DESI  FORWARDING    NONE
+ 0        GigabitEthernet1/0/25               DESI  FORWARDING    NONE
+ 0        Ten-GigabitEthernet1/0/49           ROOT  FORWARDING    NONE
+ 0        Ten-GigabitEthernet1/0/50           ALTE  DISCARDING    NONE

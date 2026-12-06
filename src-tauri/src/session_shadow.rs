@@ -1,0 +1,829 @@
+//! Which session engine each OS's sessions go through, and what session
+//! shadows found.
+//!
+//! **The engine per OS.** Every OS goes through the Python sidecar unless
+//! its catalog says `session_engine: rust` (none does as shipped) or a
+//! person chose the Rust engine for it here, in Settings. The choice is kept
+//! on this computer as one setting, `sessionEngines`, which only
+//! [`session_engine_set`] writes and only with `rust` or `sidecar`. Beside
+//! each OS is whether the Rust engine's session for it has met hardware
+//! (the catalog's `session_verified`, apart from the commands'
+//! `verified:`): `unverified` until a support capture says otherwise.
+//!
+//! **Shadows.** A run with "Compare the two session engines" ticked logs
+//! in to every device a second time, through the other engine, after its
+//! first session has closed, and compares each reply
+//! (`corelens_collect::shadow`). What is kept here, schema 35, is a line
+//! per device (engines, how many commands were compared and differed, and
+//! why the second session ended early, as a status word) and a locator per
+//! difference: the command, its context, the part, the line number and a
+//! keyed hash of each side. Never a reply, a prompt, a hostname read from
+//! a device, or an error message, which could quote one. Every text kept
+//! passes the secret scrubber unchanged, or is not kept.
+//!
+//! The hashes are keyed with a key derived from the vault's when it is
+//! open, so its owner can check a line against them later and nobody with
+//! the database alone can; with the vault locked, a key made for the run and
+//! forgotten after it. Rows go with their run, and so with their project.
+
+use std::collections::BTreeMap;
+
+use hmac::{Hmac, Mac};
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use sha2::Sha256;
+use tauri::{AppHandle, State};
+
+use corelens_catalog::Catalog;
+use corelens_collect::engine::Switch;
+use corelens_collect::scrub::scrub;
+use corelens_collect::shadow::{DeviceShadow, ShadowKey};
+
+use crate::commands::AppState;
+
+type CmdResult<T> = Result<T, String>;
+
+fn db_err(e: impl std::fmt::Display) -> String {
+    format!("Local database error: {e}")
+}
+
+/// The setting that holds a person's engine per OS, as one JSON object.
+pub const ENGINES_KEY: &str = "sessionEngines";
+
+const KEY_LABEL: &[u8] = b"corelens session shadow: keyed reply lines v1";
+
+/// Schema 35: the session shadows.
+pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_shadow_devices (
+            run_id TEXT NOT NULL REFERENCES collection_runs (id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            os TEXT NOT NULL,
+            primary_engine TEXT NOT NULL CHECK (primary_engine IN ('sidecar', 'rust')),
+            shadow_engine TEXT NOT NULL CHECK (shadow_engine IN ('sidecar', 'rust') AND shadow_engine <> primary_engine),
+            compared INTEGER NOT NULL,
+            mismatches INTEGER NOT NULL,
+            failure TEXT,
+            keyed_by TEXT NOT NULL CHECK (keyed_by IN ('vault', 'run')),
+            at_ms INTEGER NOT NULL,
+            PRIMARY KEY (run_id, device_id)
+        );
+        CREATE TABLE IF NOT EXISTS session_shadow_mismatches (
+            run_id TEXT NOT NULL REFERENCES collection_runs (id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            cmd TEXT NOT NULL,
+            context TEXT,
+            part TEXT NOT NULL CHECK (part IN ('status', 'text', 'rows', 'error', 'contexts')),
+            line INTEGER NOT NULL,
+            primary_hash TEXT NOT NULL,
+            shadow_hash TEXT NOT NULL,
+            PRIMARY KEY (run_id, device_id, seq)
+        );",
+    )
+}
+
+/// What stands where a text would not pass the scrubber unchanged.
+const WITHHELD: &str = "(withheld)";
+
+/// `text` if the scrubber leaves it as it is, otherwise [`WITHHELD`].
+fn passing(text: &str) -> String {
+    if scrub(text) == text {
+        text.to_string()
+    } else {
+        WITHHELD.to_string()
+    }
+}
+
+/// A status word as an engine gives it, or `error` for anything that is not one.
+fn status_word(word: &str) -> String {
+    if !word.is_empty()
+        && word.len() <= 32
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '_' || c == ' ')
+    {
+        word.to_string()
+    } else {
+        "error".to_string()
+    }
+}
+
+/// A hash as a locator holds it: hex, or `absent`.
+fn hash_word(h: &str) -> String {
+    if h == corelens_collect::shadow::ABSENT
+        || (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        h.to_string()
+    } else {
+        WITHHELD.to_string()
+    }
+}
+
+/// Keep one device's shadow under its run.
+pub fn write(
+    conn: &Connection,
+    run_id: &str,
+    device_id: &str,
+    found: &DeviceShadow,
+    keyed_by: &str,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT OR REPLACE INTO session_shadow_devices (run_id, device_id, host, os, primary_engine, shadow_engine, compared, mismatches, failure, keyed_by, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![run_id, device_id, passing(&found.host), passing(&found.os), found.primary, found.shadow, found.compared as i64, found.mismatches.len() as i64, found.failure.as_deref().map(status_word), keyed_by, at_ms],
+    )?;
+    tx.execute(
+        "DELETE FROM session_shadow_mismatches WHERE run_id = ?1 AND device_id = ?2",
+        params![run_id, device_id],
+    )?;
+    for (seq, m) in found.mismatches.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO session_shadow_mismatches (run_id, device_id, seq, cmd, context, part, line, primary_hash, shadow_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![run_id, device_id, seq as i64, passing(&m.cmd), m.context.as_deref().map(passing), m.part, m.line, hash_word(&m.primary), hash_word(&m.shadow)],
+        )?;
+    }
+    tx.commit()
+}
+
+/// The compare period, per OS: how many runs shadowed it, and of those how
+/// many had no difference and no early end, how many had a difference, and
+/// how many ended early with none; with the devices, commands and
+/// differences behind them and the first and last time. The numbers an OS's
+/// move to the Rust engine is decided on.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodLine {
+    pub os: String,
+    pub runs: i64,
+    pub clean_runs: i64,
+    pub mismatched_runs: i64,
+    pub failed_runs: i64,
+    pub devices: i64,
+    pub commands: i64,
+    pub mismatches: i64,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+/// Over one project's runs, or every run when `project_id` is `None`.
+pub fn period(conn: &Connection, project_id: Option<&str>) -> rusqlite::Result<Vec<PeriodLine>> {
+    let mut stmt = conn.prepare(
+        "WITH per_run AS (
+            SELECT d.os AS os, d.run_id AS run_id, COUNT(*) AS devices, SUM(d.compared) AS commands, SUM(d.mismatches) AS mismatches,
+                   SUM(CASE WHEN d.failure IS NOT NULL THEN 1 ELSE 0 END) AS failures, MIN(d.at_ms) AS first_ms, MAX(d.at_ms) AS last_ms
+              FROM session_shadow_devices d JOIN collection_runs r ON r.id = d.run_id
+             WHERE ?1 IS NULL OR r.project_id = ?1
+             GROUP BY d.os, d.run_id)
+         SELECT os, COUNT(*),
+                SUM(CASE WHEN mismatches = 0 AND failures = 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN mismatches > 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN mismatches = 0 AND failures > 0 THEN 1 ELSE 0 END),
+                SUM(devices), SUM(commands), SUM(mismatches), MIN(first_ms), MAX(last_ms)
+           FROM per_run GROUP BY os ORDER BY os",
+    )?;
+    let rows = stmt.query_map(params![project_id], |r| {
+        Ok(PeriodLine {
+            os: r.get(0)?,
+            runs: r.get(1)?,
+            clean_runs: r.get(2)?,
+            mismatched_runs: r.get(3)?,
+            failed_runs: r.get(4)?,
+            devices: r.get(5)?,
+            commands: r.get(6)?,
+            mismatches: r.get(7)?,
+            first_ms: r.get(8)?,
+            last_ms: r.get(9)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Every shadow kept, as one JSON document: the compare period, each
+/// device's line and each locator. Locators only; no reply text was kept to
+/// export.
+pub fn export(conn: &Connection, now_ms: i64) -> rusqlite::Result<String> {
+    let mut devices = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT d.run_id, r.project_id, d.device_id, d.host, d.os, d.primary_engine, d.shadow_engine, d.compared, d.mismatches, d.failure, d.keyed_by, d.at_ms
+               FROM session_shadow_devices d JOIN collection_runs r ON r.id = d.run_id ORDER BY d.at_ms, d.run_id, d.device_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(serde_json::json!({
+                "run": r.get::<_, String>(0)?, "project": r.get::<_, String>(1)?, "device": r.get::<_, String>(2)?, "host": r.get::<_, String>(3)?, "os": r.get::<_, String>(4)?,
+                "primary": r.get::<_, String>(5)?, "shadow": r.get::<_, String>(6)?, "compared": r.get::<_, i64>(7)?, "mismatches": r.get::<_, i64>(8)?,
+                "failure": r.get::<_, Option<String>>(9)?, "keyedBy": r.get::<_, String>(10)?, "atMs": r.get::<_, i64>(11)?,
+            }))
+        })?;
+        for row in rows {
+            devices.push(row?);
+        }
+    }
+    let mut locators = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT run_id, device_id, seq, cmd, context, part, line, primary_hash, shadow_hash FROM session_shadow_mismatches ORDER BY run_id, device_id, seq")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(serde_json::json!({
+                "run": r.get::<_, String>(0)?, "device": r.get::<_, String>(1)?, "seq": r.get::<_, i64>(2)?, "cmd": r.get::<_, String>(3)?, "context": r.get::<_, Option<String>>(4)?,
+                "part": r.get::<_, String>(5)?, "line": r.get::<_, i64>(6)?, "primaryHash": r.get::<_, String>(7)?, "shadowHash": r.get::<_, String>(8)?,
+            }))
+        })?;
+        for row in rows {
+            locators.push(row?);
+        }
+    }
+    let doc = serde_json::json!({
+        "kind": "corelens session shadows",
+        "exportedMs": now_ms,
+        "about": "Each device collected by one session engine and repeated by the other. A difference is located by command, part and line, each side as a keyed hash; no reply text is kept or exported.",
+        "period": period(conn, None)?,
+        "devices": devices,
+        "mismatches": locators,
+    });
+    Ok(serde_json::to_string_pretty(&doc).unwrap_or_default())
+}
+
+/// Forget every shadow kept. Returns how many device lines went.
+pub fn clear(conn: &Connection) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM session_shadow_mismatches", [])?;
+    let n = tx.execute("DELETE FROM session_shadow_devices", [])?;
+    tx.commit()?;
+    Ok(n)
+}
+
+/// The key a run's locators are hashed with, and what it was made from:
+/// `vault` (derived from the vault's key, open now) or `run` (made for this
+/// run and never written down).
+pub fn run_key(state: &AppState) -> (ShadowKey, &'static str) {
+    if let Ok(guard) = state.vault_key.lock() {
+        if let Some(key) = guard.as_ref() {
+            let bytes = corelens_discover::vault::key_bytes(key);
+            if let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(&bytes) {
+                mac.update(KEY_LABEL);
+                let mut derived = [0u8; 32];
+                derived.copy_from_slice(&mac.finalize().into_bytes());
+                return (ShadowKey::new(derived), "vault");
+            }
+        }
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("the system's random source answers");
+    (ShadowKey::new(bytes), "run")
+}
+
+/// A person's engine per OS: only `rust` and `sidecar` are read back.
+pub fn chosen(conn: &Connection) -> BTreeMap<String, String> {
+    let all = crate::db::all_settings(conn).unwrap_or_default();
+    let parsed: BTreeMap<String, String> = all
+        .get(ENGINES_KEY)
+        .and_then(|v| serde_json::from_str(v).ok())
+        .unwrap_or_default();
+    parsed
+        .into_iter()
+        .filter(|(_, e)| e == "rust" || e == "sidecar")
+        .collect()
+}
+
+/// One OS as Settings lists it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OsEngine {
+    pub os: String,
+    pub vendor: String,
+    pub name: String,
+    /// What its catalog says: `sidecar` for every OS as shipped.
+    pub catalog: &'static str,
+    /// What a person chose here, if anything.
+    pub chosen: Option<String>,
+    /// The engine its sessions go through.
+    pub engine: &'static str,
+    /// Whether the Rust engine's session for it has met hardware:
+    /// `unverified` or `lab`.
+    pub rust_session: &'static str,
+    /// The environment puts every OS on the Rust engine.
+    pub environment: bool,
+}
+
+/// Every OS with a session to carry (not the Dashboard API), as Settings
+/// lists it, each on the engine `switch` gives it.
+pub fn engines(
+    catalogs: &[Catalog],
+    chosen: &BTreeMap<String, String>,
+    switch: Switch,
+) -> Vec<OsEngine> {
+    let choice = switch.choice(catalogs, chosen);
+    let environment = switch == Switch::Rust;
+    let mut out: Vec<OsEngine> = catalogs
+        .iter()
+        .filter(|c| c.fingerprint.is_some())
+        .map(|c| OsEngine {
+            os: c.os.clone(),
+            vendor: c.vendor.clone(),
+            name: c.name.clone(),
+            catalog: c.session_engine(),
+            chosen: chosen.get(&c.os).cloned(),
+            engine: choice.for_os(&c.os).name(),
+            rust_session: if c.rust_session_met_hardware() {
+                "lab"
+            } else {
+                "unverified"
+            },
+            environment,
+        })
+        .collect();
+    out.sort_by_key(|e| (e.vendor.to_lowercase(), e.name.to_lowercase()));
+    out
+}
+
+#[tauri::command(async)]
+pub fn session_engines(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Vec<OsEngine>> {
+    let catalogs = crate::collection::load_catalogs(&app)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(engines(&catalogs, &chosen(&conn), Switch::from_env()))
+}
+
+/// Refused unless the switch (`CORELENS_SESSION_ENGINE`) lets the Rust
+/// session engine be chosen or compared: `what` is what was asked for.
+pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
+    if switch.is_on() {
+        Ok(())
+    } else {
+        Err(format!("{what} is off on this copy: the Python sidecar carries every session. It is turned on by starting Corelens with CORELENS_SESSION_ENGINE=choose."))
+    }
+}
+
+/// Choose the engine for one OS: `rust`, `sidecar`, or nothing for its
+/// catalog's own. A choice equal to the catalog's is not kept.
+pub fn set_engine(
+    conn: &Connection,
+    catalogs: &[Catalog],
+    os: &str,
+    engine: Option<&str>,
+) -> CmdResult<()> {
+    let Some(catalog) = catalogs
+        .iter()
+        .find(|c| c.os == os && c.fingerprint.is_some())
+    else {
+        return Err(format!("There is no OS {os:?} to choose an engine for."));
+    };
+    if let Some(e) = engine {
+        if e != "rust" && e != "sidecar" {
+            return Err(format!(
+                "{e:?} is not a session engine; it is rust or sidecar."
+            ));
+        }
+    }
+    let mut all = chosen(conn);
+    match engine {
+        Some(e) if e != catalog.session_engine() => {
+            all.insert(os.to_string(), e.to_string());
+        }
+        _ => {
+            all.remove(os);
+        }
+    }
+    let value = if all.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&all).unwrap_or_default())
+    };
+    crate::db::set_setting(conn, ENGINES_KEY, value.as_deref()).map_err(db_err)
+}
+
+#[tauri::command(async)]
+pub fn session_engine_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    os: String,
+    engine: Option<String>,
+) -> CmdResult<Vec<OsEngine>> {
+    let catalogs = crate::collection::load_catalogs(&app)?;
+    let switch = Switch::from_env();
+    switch_allows(switch, "Choosing a session engine")?;
+    let conn = state.db.lock().map_err(db_err)?;
+    set_engine(&conn, &catalogs, &os, engine.as_deref())?;
+    Ok(engines(&catalogs, &chosen(&conn), switch))
+}
+
+#[tauri::command(async)]
+pub fn session_shadow_report(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> CmdResult<Vec<PeriodLine>> {
+    let conn = state.db.lock().map_err(db_err)?;
+    period(&conn, project_id.as_deref().filter(|p| !p.is_empty())).map_err(db_err)
+}
+
+#[tauri::command(async)]
+pub fn session_shadow_export(state: State<'_, AppState>) -> CmdResult<String> {
+    let conn = state.db.lock().map_err(db_err)?;
+    export(&conn, crate::db::now_ms()).map_err(db_err)
+}
+
+#[tauri::command(async)]
+pub fn session_shadow_clear(state: State<'_, AppState>) -> CmdResult<usize> {
+    let conn = state.db.lock().map_err(db_err)?;
+    clear(&conn).map_err(db_err)
+}
+
+/// Every column of the two tables as text, row after row: what a test
+/// reads to see what was kept.
+#[cfg(test)]
+pub(crate) fn everything_kept(c: &Connection) -> String {
+    let mut out = String::new();
+    for table in ["session_shadow_devices", "session_shadow_mismatches"] {
+        let cols: Vec<String> = c
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let sql = format!(
+            "SELECT {} FROM {table}",
+            cols.iter()
+                .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+                .collect::<Vec<_>>()
+                .join(" || char(31) || ")
+        );
+        for row in c
+            .prepare(&sql)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+        {
+            out.push_str(&row.unwrap());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corelens_collect::shadow::{compare, Locator};
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        c
+    }
+
+    fn catalogs() -> Vec<Catalog> {
+        corelens_catalog::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/catalog"),
+        )
+        .unwrap()
+    }
+
+    fn found(
+        host: &str,
+        os: &str,
+        mismatches: Vec<Locator>,
+        failure: Option<&str>,
+    ) -> DeviceShadow {
+        DeviceShadow {
+            host: host.into(),
+            os: os.into(),
+            primary: "sidecar".into(),
+            shadow: "rust".into(),
+            compared: 40,
+            mismatches,
+            failure: failure.map(Into::into),
+        }
+    }
+
+    /// Two replies that differ, compared as a shadow compares them, kept,
+    /// and the database read back: the command, the line and two hashes are
+    /// there; not one line of either reply, nor its secret.
+    #[test]
+    fn no_reply_text_is_in_the_shadow_store() {
+        let c = db();
+        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live")
+            .unwrap();
+        let first = "FAKE-SW-1 uptime is 3 weeks, 2 days\nusername admin secret 0 not-a-real-password\nSystem serial number FAKE0001X\n";
+        let second = "FAKE-SW-1 uptime is 3 weeks, 3 days\nusername admin secret 0 not-a-real-password\nSystem serial number FAKE0001X\n";
+        let a = corelens_collect::CommandOutcome {
+            status: "ok".into(),
+            raw: first.into(),
+            ..Default::default()
+        };
+        let b = corelens_collect::CommandOutcome {
+            status: "ok".into(),
+            raw: second.into(),
+            ..Default::default()
+        };
+        let key = ShadowKey::new([1; 32]);
+        let m = compare("show version", None, &a, &b, &key).unwrap();
+        write(
+            &c,
+            "run-1",
+            "dev-1",
+            &found("192.0.2.1", "cisco_ios", vec![m], None),
+            "run",
+            1_796_000_000_000,
+        )
+        .unwrap();
+        let kept = everything_kept(&c);
+        assert!(
+            kept.contains("show version")
+                && kept.contains(&key.hash("FAKE-SW-1 uptime is 3 weeks, 2 days")),
+            "{kept}"
+        );
+        for line in first.lines().chain(second.lines()) {
+            assert!(!kept.contains(line), "{line:?} is in the store: {kept}");
+        }
+        for word in [
+            "FAKE-SW-1",
+            "uptime",
+            "not-a-real-password",
+            "FAKE0001X",
+            "weeks",
+        ] {
+            assert!(!kept.contains(word), "{word} is in the store: {kept}");
+        }
+        assert_eq!(
+            scrub(&kept),
+            kept,
+            "what is kept passes the scrubber unchanged"
+        );
+        // The export holds what the store holds and no more.
+        let exported = export(&c, 1).unwrap();
+        for word in ["FAKE-SW-1", "uptime", "not-a-real-password", "FAKE0001X"] {
+            assert!(!exported.contains(word), "{word} is in the export");
+        }
+        assert!(exported.contains(&key.hash("FAKE-SW-1 uptime is 3 weeks, 3 days")));
+    }
+
+    /// Whatever reaches the store that is not a locator's own vocabulary is
+    /// not kept as it came: a failure that is a message, a hash that is
+    /// text, a command carrying a secret.
+    #[test]
+    fn only_words_numbers_and_hashes_are_kept() {
+        let c = db();
+        crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live")
+            .unwrap();
+        let odd = Locator {
+            cmd: "snmp-server community fake-community RO".into(),
+            context: None,
+            part: "text".into(),
+            line: 3,
+            primary: "FAKE-SW-1#".into(),
+            shadow: corelens_collect::shadow::ABSENT.into(),
+        };
+        write(
+            &c,
+            "run-1",
+            "dev-1",
+            &found(
+                "192.0.2.1",
+                "cisco_ios",
+                vec![odd],
+                Some("Login incorrect for FAKE-SW-1"),
+            ),
+            "run",
+            1,
+        )
+        .unwrap();
+        let kept = everything_kept(&c);
+        assert!(
+            !kept.contains("fake-community")
+                && !kept.contains("FAKE-SW-1")
+                && !kept.contains("Login incorrect"),
+            "{kept}"
+        );
+        assert!(
+            kept.contains(WITHHELD) && kept.contains("absent") && kept.contains("error"),
+            "{kept}"
+        );
+    }
+
+    /// The compare period counts runs per OS, each run once per OS: with no
+    /// difference, with one, and ended early with none; over one project or
+    /// all; and Clear empties it.
+    #[test]
+    fn the_compare_period_counts_runs_per_os() {
+        let c = db();
+        let key = ShadowKey::new([2; 32]);
+        let diff = compare(
+            "show clock",
+            None,
+            &corelens_collect::CommandOutcome {
+                status: "ok".into(),
+                raw: "a".into(),
+                ..Default::default()
+            },
+            &corelens_collect::CommandOutcome {
+                status: "ok".into(),
+                raw: "b".into(),
+                ..Default::default()
+            },
+            &key,
+        )
+        .unwrap();
+        for (run, project) in [("r1", "p1"), ("r2", "p1"), ("r3", "p1"), ("r4", "p2")] {
+            crate::collection_db::open_run(&c, run, project, "x", false, None, "live").unwrap();
+        }
+        // r1: two IOS devices, both clean; an ASA clean.
+        write(
+            &c,
+            "r1",
+            "d1",
+            &found("192.0.2.1", "cisco_ios", vec![], None),
+            "vault",
+            10,
+        )
+        .unwrap();
+        write(
+            &c,
+            "r1",
+            "d2",
+            &found("192.0.2.2", "cisco_ios", vec![], None),
+            "vault",
+            11,
+        )
+        .unwrap();
+        write(
+            &c,
+            "r1",
+            "d3",
+            &found("192.0.2.3", "cisco_asa", vec![], None),
+            "vault",
+            12,
+        )
+        .unwrap();
+        // r2: one IOS device differs.
+        write(
+            &c,
+            "r2",
+            "d1",
+            &found("192.0.2.1", "cisco_ios", vec![diff.clone()], None),
+            "vault",
+            20,
+        )
+        .unwrap();
+        write(
+            &c,
+            "r2",
+            "d2",
+            &found("192.0.2.2", "cisco_ios", vec![], None),
+            "vault",
+            21,
+        )
+        .unwrap();
+        // r3: an IOS device's second session ended early.
+        write(
+            &c,
+            "r3",
+            "d1",
+            &found("192.0.2.1", "cisco_ios", vec![], Some("timeout")),
+            "run",
+            30,
+        )
+        .unwrap();
+        // r4, another project: clean.
+        write(
+            &c,
+            "r4",
+            "d9",
+            &found("192.0.2.9", "cisco_ios", vec![], None),
+            "run",
+            40,
+        )
+        .unwrap();
+        let all = period(&c, None).unwrap();
+        let ios = all.iter().find(|l| l.os == "cisco_ios").unwrap();
+        assert_eq!(
+            (
+                ios.runs,
+                ios.clean_runs,
+                ios.mismatched_runs,
+                ios.failed_runs,
+                ios.devices,
+                ios.mismatches
+            ),
+            (4, 2, 1, 1, 6, 1)
+        );
+        assert_eq!((ios.first_ms, ios.last_ms), (10, 40));
+        let asa = all.iter().find(|l| l.os == "cisco_asa").unwrap();
+        assert_eq!((asa.runs, asa.clean_runs, asa.mismatched_runs), (1, 1, 0));
+        let p2 = period(&c, Some("p2")).unwrap();
+        assert_eq!(p2.len(), 1);
+        assert_eq!(
+            (p2[0].os.as_str(), p2[0].runs, p2[0].clean_runs),
+            ("cisco_ios", 1, 1)
+        );
+        // A run deleted takes its shadows with it.
+        c.execute("DELETE FROM collection_runs WHERE id = 'r4'", [])
+            .unwrap();
+        assert!(period(&c, Some("p2")).unwrap().is_empty());
+        assert_eq!(clear(&c).unwrap(), 6);
+        assert!(period(&c, None).unwrap().is_empty());
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM session_shadow_mismatches", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// A person's choice moves one OS and is kept only as `rust` or
+    /// `sidecar`; choosing the catalog's own forgets the choice; an OS that
+    /// is not there, or a word that is not an engine, is refused. Every OS
+    /// is listed on the sidecar with its Rust session unverified until then.
+    #[test]
+    fn an_engine_is_chosen_per_os_and_the_default_is_the_sidecar() {
+        let c = db();
+        let catalogs = catalogs();
+        let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
+        assert!(listed.len() >= 29, "{}", listed.len());
+        assert!(listed.iter().all(|e| e.engine == "sidecar"
+            && e.catalog == "sidecar"
+            && e.rust_session == "unverified"
+            && e.chosen.is_none()));
+        assert!(
+            !listed.iter().any(|e| e.os == "meraki"),
+            "the Dashboard API has no session"
+        );
+        set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
+        let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
+        let asa = listed.iter().find(|e| e.os == "cisco_asa").unwrap();
+        assert_eq!(
+            (asa.engine, asa.chosen.as_deref(), asa.rust_session),
+            ("rust", Some("rust"), "unverified"),
+            "the Rust engine chosen is still unverified"
+        );
+        assert!(listed
+            .iter()
+            .filter(|e| e.os != "cisco_asa")
+            .all(|e| e.engine == "sidecar"));
+        assert!(set_engine(&c, &catalogs, "cisco_asa", Some("python")).is_err());
+        assert!(set_engine(&c, &catalogs, "nonesuch", Some("rust")).is_err());
+        assert!(set_engine(&c, &catalogs, "meraki", Some("rust")).is_err());
+        set_engine(&c, &catalogs, "cisco_asa", Some("sidecar")).unwrap();
+        assert!(
+            chosen(&c).is_empty(),
+            "the catalog's own engine is no choice to keep"
+        );
+        assert_eq!(crate::db::all_settings(&c).unwrap().get(ENGINES_KEY), None);
+        // A setting written by something else is read only for its engines.
+        crate::db::set_setting(
+            &c,
+            ENGINES_KEY,
+            Some(r#"{"cisco_ios":"rust","panos":"turbo"}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            chosen(&c),
+            [("cisco_ios".to_string(), "rust".to_string())].into()
+        );
+        // The environment moves every OS, and Settings says so.
+        assert!(engines(&catalogs, &BTreeMap::new(), Switch::Rust)
+            .iter()
+            .all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
+    }
+
+    /// With the switch off, the default, a choice kept in Settings moves
+    /// no OS, none can be made, and no run may compare the two engines.
+    #[test]
+    fn with_the_switch_off_no_choice_or_comparison_takes_effect() {
+        let c = db();
+        let catalogs = catalogs();
+        set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
+        let listed = engines(&catalogs, &chosen(&c), Switch::Off);
+        assert!(
+            listed
+                .iter()
+                .all(|e| e.engine == "sidecar" && !e.environment),
+            "an OS moved with the switch off"
+        );
+        assert!(switch_allows(Switch::Off, "Choosing a session engine")
+            .unwrap_err()
+            .contains("CORELENS_SESSION_ENGINE=choose"));
+        assert!(
+            switch_allows(Switch::Choose, "x").is_ok() && switch_allows(Switch::Rust, "x").is_ok()
+        );
+    }
+
+    /// The vault's key gives the same locators each time it is open; with
+    /// it locked a run gets a key of its own.
+    #[test]
+    fn the_key_is_the_vaults_when_open_and_the_runs_otherwise() {
+        let open = crate::mcp::roundtrip::app_state_as("unused", true);
+        let (k1, by1) = run_key(&open);
+        let (k2, _) = run_key(&open);
+        assert_eq!((by1, k1.hash("x")), ("vault", k2.hash("x")));
+        let locked = crate::mcp::roundtrip::app_state_as("unused", false);
+        let (r1, by) = run_key(&locked);
+        let (r2, _) = run_key(&locked);
+        assert_eq!(by, "run");
+        assert_ne!(r1.hash("x"), r2.hash("x"));
+    }
+}

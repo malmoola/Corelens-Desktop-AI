@@ -202,6 +202,61 @@ impl TelnetDevice {
         Ok(device)
     }
 
+    /// Connects and answers the login exchange, then stops at the prompt
+    /// the device drew: nothing else is typed, and paging, privilege and
+    /// the rest are the caller's, through [`TelnetDevice::send_bytes`] and
+    /// [`TelnetDevice::next_bytes`]. In clear text, as telnet is: a caller
+    /// opens one only where a person asked for telnet.
+    pub async fn connect_bare(
+        host: &str,
+        port: u16,
+        credentials: &Credentials,
+        connect_timeout: Duration,
+        login_timeout: Duration,
+    ) -> Result<Self, SshError> {
+        let mut device = Self::dial(
+            host,
+            port,
+            credentials.username.as_str(),
+            connect_timeout,
+            login_timeout,
+        )
+        .await?;
+        device.log_in(credentials).await?;
+        Ok(device)
+    }
+
+    /// Writes `bytes` as they are, a literal 0xFF doubled as the protocol
+    /// wants. Nothing is logged: the bytes may be a secret.
+    pub async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            out.push(b);
+            if b == IAC {
+                out.push(IAC);
+            }
+        }
+        self.stream
+            .write_all(&out)
+            .await
+            .map_err(|source| SshError::Connect {
+                host: self.host.clone(),
+                port: self.port,
+                source,
+            })
+    }
+
+    /// The next text the device sends, its negotiation answered and taken
+    /// out, waiting at most `wait`. Nothing is logged.
+    pub async fn next_bytes(&mut self, wait: Duration) -> crate::ssh::Received {
+        use crate::ssh::Received;
+        match self.read_chunk(tokio::time::Instant::now() + wait).await {
+            Ok(text) => Received::Data(text.into_bytes()),
+            Err(SshError::CommandTimeout { .. }) => Received::Quiet,
+            Err(_) => Received::Closed,
+        }
+    }
+
     /// The connection, with nothing sent on it yet.
     async fn dial(
         host: &str,

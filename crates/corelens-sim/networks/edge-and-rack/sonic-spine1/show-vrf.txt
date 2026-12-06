@@ -1,0 +1,5 @@
+VRF    Interfaces
+-----  ------------
+default  Ethernet0
+         Ethernet4
+         Loopback0

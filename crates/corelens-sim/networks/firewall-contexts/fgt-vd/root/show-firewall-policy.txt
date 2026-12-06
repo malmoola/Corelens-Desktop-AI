@@ -1,0 +1,43 @@
+config firewall policy
+    edit 1
+        set name "LAN-to-Internet"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000001
+        set srcintf "VL10-USERS" "VL20-VOICE"
+        set dstintf "virtual-wan-link"
+        set action accept
+        set srcaddr "LAN-USERS-NET" "LAN-VOICE-NET"
+        set dstaddr "all"
+        set schedule "always"
+        set service "ALL"
+        set utm-status enable
+        set ssl-ssh-profile "certificate-inspection"
+        set av-profile "default"
+        set webfilter-profile "default"
+        set logtraffic all
+        set nat enable
+    next
+    edit 2
+        set name "LAN-to-HQ"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000002
+        set srcintf "VL10-USERS" "VL20-VOICE" "VL99-MGMT"
+        set dstintf "HQ-VPN"
+        set action accept
+        set srcaddr "BRANCH-LANS"
+        set dstaddr "HQ-NET"
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+    edit 3
+        set name "HQ-to-LAN"
+        set uuid 5a1e0c10-0000-51ef-0000-000000000003
+        set srcintf "HQ-VPN"
+        set dstintf "VL10-USERS" "VL20-VOICE" "VL99-MGMT"
+        set action accept
+        set srcaddr "HQ-NET"
+        set dstaddr "BRANCH-LANS"
+        set schedule "always"
+        set service "ALL"
+        set logtraffic all
+    next
+end

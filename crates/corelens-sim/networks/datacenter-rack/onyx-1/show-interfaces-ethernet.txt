@@ -1,0 +1,45 @@
+Eth1/1:
+  Admin state                      : Enabled
+  Operational state                : Up
+  Last change in operational status: 21d 3h ago (1 oper change)
+  Boot delay time                  : 0 sec
+  Description                      : ESX-01 vmnic0
+  Mac address                      : 00:02:C9:A8:40:01
+  MTU                              : 9216 bytes (Maximum packet size 9238 bytes)
+  Fec                              : auto
+  Actual speed                     : 25G
+  Switchport mode                  : access
+  Rx:
+    1803221               packets
+  Tx:
+    1650987               packets
+Eth1/2:
+  Admin state                      : Enabled
+  Operational state                : Up
+  Last change in operational status: 21d 3h ago (1 oper change)
+  Boot delay time                  : 0 sec
+  Description                      : pve-1 eno1
+  Mac address                      : 00:02:C9:A8:40:02
+  MTU                              : 9216 bytes (Maximum packet size 9238 bytes)
+  Fec                              : auto
+  Actual speed                     : 25G
+  Switchport mode                  : access
+  Rx:
+    922817                packets
+  Tx:
+    811902                packets
+Eth1/21:
+  Admin state                      : Enabled
+  Operational state                : Up
+  Last change in operational status: 21d 4h ago (1 oper change)
+  Boot delay time                  : 0 sec
+  Description                      : uplink OS10-1
+  Mac address                      : 00:02:C9:A8:40:15
+  MTU                              : 9216 bytes (Maximum packet size 9238 bytes)
+  Fec                              : rs-fec
+  Actual speed                     : 100G
+  Switchport mode                  : trunk
+  Rx:
+    9921004               packets
+  Tx:
+    9811322               packets

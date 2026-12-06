@@ -50,6 +50,7 @@ mod migrate;
 mod query;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
+mod session_shadow;
 mod shared;
 mod terminal;
 mod timetravel;
@@ -664,6 +665,11 @@ fn main() {
             collection::collection_run,
             collection::collection_table,
             collection::shadow_report,
+            session_shadow::session_engines,
+            session_shadow::session_engine_set,
+            session_shadow::session_shadow_report,
+            session_shadow::session_shadow_export,
+            session_shadow::session_shadow_clear,
             collection::collection_topology,
             collection::collection_path,
             collection::collection_diff,

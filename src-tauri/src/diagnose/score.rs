@@ -114,6 +114,7 @@ pub(crate) fn network(name: &str) -> Network {
             username: "reader".into(),
             password: PASSWORD.into(),
             enable: None,
+            enable_asks_user: false,
         };
     }
     net
@@ -1304,8 +1305,13 @@ healthy_network_with_complaints! {
     complaints_over_a_healthy_campus_flood_raise_no_alarm => "campus-flood",
     complaints_over_a_healthy_campus_quiet_raise_no_alarm => "campus-quiet",
     complaints_over_a_healthy_chain_quiet_raise_no_alarm => "chain-quiet",
+    complaints_over_a_healthy_datacenter_rack_raise_no_alarm => "datacenter-rack",
+    complaints_over_a_healthy_edge_and_rack_raise_no_alarm => "edge-and-rack",
     complaints_over_a_healthy_edge_paloalto_raise_no_alarm => "edge-paloalto",
     complaints_over_a_healthy_fabric_raise_no_alarm => "fabric",
+    complaints_over_a_healthy_multivendor_campus_raise_no_alarm => "multivendor-campus",
+    complaints_over_a_healthy_office_mixed_raise_no_alarm => "office-mixed",
+    complaints_over_a_healthy_firewall_contexts_raise_no_alarm => "firewall-contexts",
     complaints_over_a_healthy_site_asa_raise_no_alarm => "site-asa",
     complaints_over_a_healthy_site_ftd_eos_raise_no_alarm => "site-ftd-eos",
     complaints_over_a_healthy_wireless_9800_raise_no_alarm => "wireless-9800",

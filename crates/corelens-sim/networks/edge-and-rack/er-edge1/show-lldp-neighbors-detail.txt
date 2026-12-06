@@ -1,0 +1,15 @@
+-------------------------------------------------------------------------------
+LLDP neighbors:
+-------------------------------------------------------------------------------
+Interface:    eth2, via: LLDP, RID: 1, Time: 2 days, 03:11:40
+  Chassis:     
+    ChassisID:    mac 02:00:5e:63:0b:02
+    SysName:      vyos-edge1
+    SysDescr:     VyOS 1.4.0 (simulated)
+    MgmtIP:       10.255.63.11
+    Capability:   Router, on
+  Port:        
+    PortID:       mac 02:00:5e:63:0b:02
+    PortDescr:    eth2
+    TTL:          120
+-------------------------------------------------------------------------------

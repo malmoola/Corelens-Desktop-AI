@@ -18,6 +18,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::run::ViaHop;
+use crate::session::{Allowed, CollectorSession, StartSession};
+
 /// Where the sidecar's interpreter is and how to start it.
 #[derive(Debug, Clone)]
 pub struct SidecarLocation {
@@ -294,11 +297,8 @@ impl Sidecar {
     }
 
     /// Send one request and wait for its answer. `body` must not carry `id`.
-    pub async fn request(
-        &mut self,
-        mut body: Value,
-        timeout: Duration,
-    ) -> Result<Reply, SidecarError> {
+    /// Private: a command reaches the process only through `run`.
+    async fn request(&mut self, mut body: Value, timeout: Duration) -> Result<Reply, SidecarError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         body["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
@@ -339,15 +339,16 @@ impl Sidecar {
         auth_ms: u64,
         known_host_key: Option<&str>,
         transport: &str,
-        via: &[crate::run::ViaHop],
+        via: &[ViaHop],
     ) -> Result<Reply, SidecarError> {
         let mut body = json!({
             "op": "open", "session": session, "host": host, "port": port, "os": os,
             "auth": auth, "session_spec": session_spec,
             "timeouts": {"connect_ms": connect_ms, "auth_ms": auth_ms},
             "known_host_key": known_host_key,
-            // "ssh" or "telnet".
-            "transport": transport,
+            // "ssh" or "telnet". The sidecar's SSH already offers the
+            // older algorithms its library knows, so `ssh_legacy` is `ssh` to it.
+            "transport": if transport == "ssh_legacy" { "ssh" } else { transport },
         });
         // Each hop is another connect and login, so each adds its own wait.
         let hops = via.len() as u64;
@@ -361,10 +362,10 @@ impl Sidecar {
         .await
     }
 
-    /// Send one command. **The read-only guard lives here**: every
-    /// command that leaves Rust for a device passes through this method,
-    /// and one the allowlist refuses is answered `refused` without a byte
-    /// written to the process — whatever built it, catalog or not.
+    /// Send one command. It goes through `session::guarded_run`, the
+    /// read-only guard every engine sits behind: one the allowlist refuses
+    /// is answered `refused` without a byte written to the process —
+    /// whatever built it, catalog or not.
     pub async fn run(
         &mut self,
         session: &str,
@@ -373,17 +374,19 @@ impl Sidecar {
         also: &[String],
         timeout_ms: u64,
     ) -> Result<Reply, SidecarError> {
-        if let corelens_catalog::Verdict::Refused(reason) = corelens_catalog::verdict(cmd) {
-            return Ok(Reply {
-                id: Value::Null,
-                status: "refused".into(),
-                session: Some(session.to_string()),
-                cmd: Some(cmd.to_string()),
-                error: Some(format!("refused by the read-only allowlist: {reason}")),
-                ..Default::default()
-            });
-        }
-        let body = json!({"op": "run", "session": session, "cmd": cmd, "parser": parser, "also": also, "timeout_ms": timeout_ms});
+        crate::session::guarded_run(self, session, cmd, parser, also, timeout_ms).await
+    }
+
+    /// The `run` request for a command the guard has passed.
+    async fn run_allowed(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
+        let body = json!({"op": "run", "session": session, "cmd": cmd.as_str(), "parser": parser, "also": also, "timeout_ms": timeout_ms});
         self.request(body, Duration::from_millis(timeout_ms) + self.reply_slack)
             .await
     }
@@ -435,6 +438,78 @@ impl Sidecar {
             out.push(ev);
         }
         out
+    }
+}
+
+impl CollectorSession for Sidecar {
+    async fn open(
+        &mut self,
+        session: &str,
+        host: &str,
+        port: u16,
+        os: &str,
+        auth: &Auth,
+        session_spec: &Value,
+        connect_ms: u64,
+        auth_ms: u64,
+        known_host_key: Option<&str>,
+        transport: &str,
+        via: &[ViaHop],
+    ) -> Result<Reply, SidecarError> {
+        Sidecar::open(
+            self,
+            session,
+            host,
+            port,
+            os,
+            auth,
+            session_spec,
+            connect_ms,
+            auth_ms,
+            known_host_key,
+            transport,
+            via,
+        )
+        .await
+    }
+
+    async fn run(
+        &mut self,
+        session: &str,
+        cmd: &Allowed,
+        parser: &str,
+        also: &[String],
+        timeout_ms: u64,
+    ) -> Result<Reply, SidecarError> {
+        self.run_allowed(session, cmd, parser, also, timeout_ms)
+            .await
+    }
+
+    async fn switch(
+        &mut self,
+        session: &str,
+        kind: &str,
+        name: Option<&str>,
+    ) -> Result<Reply, SidecarError> {
+        Sidecar::switch(self, session, kind, name).await
+    }
+
+    async fn close(&mut self, session: &str) -> Result<Reply, SidecarError> {
+        Sidecar::close(self, session).await
+    }
+
+    async fn quit(self) {
+        Sidecar::quit(self).await
+    }
+}
+
+impl StartSession for SidecarLocation {
+    type Session = Sidecar;
+
+    async fn start(&self) -> Result<Sidecar, String> {
+        Sidecar::spawn(self)
+            .await
+            .map_err(|e| format!("the sidecar could not be started: {e}"))
     }
 }
 

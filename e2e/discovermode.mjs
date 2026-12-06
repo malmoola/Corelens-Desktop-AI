@@ -34,6 +34,8 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      // Which engine carries a collection's sessions: the sidecar, unless the run below asks for the Rust one.
+      if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: localStorage.getItem("harness.sessionEngine") ?? "sidecar" });
       if (cmd === "list_collection_runs" || cmd === "list_crawl_runs" || cmd === "list_credentials") return Promise.resolve([]);
       // The sweep's subnet list asks what a subnet holds; an array back is not an answer.
       if (cmd === "describe_subnet") return Promise.resolve({ network: "192.0.2.0", broadcast: "192.0.2.255", prefix: 24, hosts: 254 });
@@ -86,6 +88,7 @@ check("and the diagnostic tick", (await step("options").locator("label.cv-suppor
 check("the Discover button comes after the steps, not inside one",
   (await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).count()) === 1 && (await form.locator(".cv-step .cv-discover-run").count()) === 0);
 check("and is disabled until there is a seed and a login", await form.locator(".cv-discover-run button", { hasText: /^Discover$/ }).isDisabled());
+check("with the sidecar carrying sessions, no field for older SSH algorithms", (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
 
 // ------------------------------------------------------------- Advanced
 
@@ -160,6 +163,30 @@ await settle(page);
 await page.locator('.cv-panel button[role="tab"]', { hasText: "Discover devices" }).click();
 await settle(page);
 check("Advanced stays as it was left across a tab change", (await adv.evaluate((el) => el.open)) === true);
+
+// ------------------------------------------------------------- older SSH algorithms, with the Rust session engine
+
+await st(() => localStorage.setItem("harness.sessionEngine", "rust"));
+await page.reload({ waitUntil: "networkidle" });
+await page.locator(".cv-project-open").first().click();
+await page.waitForTimeout(700);
+await page.locator(".cv-nav-item", { hasText: /^Discover$/ }).click();
+await page.waitForTimeout(400);
+{
+  const legacy = page.locator('[data-region="legacy-ssh"]');
+  check("with the Rust session engine, a field names the devices the older SSH algorithms are allowed for",
+    (await legacy.count()) === 1 && /Older SSH algorithms for these devices only/.test(await legacy.textContent()), await legacy.textContent().catch(() => ""));
+  check("empty by default, and saying it is never chosen by itself",
+    (await legacy.locator("input").inputValue()) === "" && /never picks them by itself/.test(await legacy.textContent()));
+  await legacy.locator("input").fill("192.0.2.12, 192.0.2.13");
+  check("it takes addresses", (await legacy.locator("input").inputValue()) === "192.0.2.12, 192.0.2.13");
+  if (!(await page.locator("details.cv-discover-advanced").evaluate((el) => el.open))) await page.locator("details.cv-discover-advanced summary").click();
+  await page.locator('[data-field="discover-engine"]').selectOption("classic");
+  await page.waitForTimeout(200);
+  check("and is not shown for the classic crawler", (await page.locator('[data-region="legacy-ssh"]').count()) === 0);
+  await page.locator('[data-field="discover-engine"]').selectOption("collector");
+  await st(() => localStorage.removeItem("harness.sessionEngine"));
+}
 
 await browser.close();
 if (failures) {

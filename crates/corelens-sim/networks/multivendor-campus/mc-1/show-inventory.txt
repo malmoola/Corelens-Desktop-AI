@@ -1,0 +1,15 @@
+
+Supervisor Card slot            : 0
+System Serial#                  : FAKE62060001 (Date:03/11/22)
+CPU Card Serial#                : FAKE62060002 (Date:03/11/22)
+CPU Card Assembly#              : 2010151H
+CPU Card Revision               : (Rev:11.00)
+Interface Card Serial#          : FAKE62060003 (Date:03/11/22)
+Interface Card Assembly#        : 2010085E
+Interface Card Revision         : (Rev:04.00)
+SC Model#                       : Aruba7030-US
+HW MAC Addr                     : 02:0b:86:62:06:00 to 02:0b:86:62:06:07
+CPLD Version                    : (Rev: 3.0)
+Power Supply 0                  : Present               : Yes
+                                : 12V OK                : Yes
+                                : Fan OK                : Yes

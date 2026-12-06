@@ -1,0 +1,18 @@
+
+STP instance owned by VLAN 1
+
+Global STP (IEEE 802.1D) Parameters:
+
+VLAN Root             Root Root Prio Max He- Ho- Fwd Last     Chg  Bridge
+ ID   ID              Cost Port rity Age llo ld  dly Chang    cnt  Address
+                                Hex  sec sec sec sec sec
+   1 100002a062010000 2    1/2/1 8000 20  2   1   15  273640   3    029c9f620400
+
+Port STP Parameters:
+
+Port   Prio Path  State       Fwd    Design   Designated       Designated
+Num    rity Cost              Trans  Cost     Root             Bridge
+       Hex
+1/1/1  80   4     FORWARDING  1      2        100002a062010000 8000029c9f620400
+1/1/13 80   4     FORWARDING  1      2        100002a062010000 8000029c9f620400
+1/2/1  80   2     FORWARDING  1      0        100002a062010000 100002a062010000

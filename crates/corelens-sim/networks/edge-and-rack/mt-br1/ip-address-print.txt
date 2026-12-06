@@ -1,0 +1,9 @@
+Flags: X - DISABLED, I - INVALID, D - DYNAMIC
+Columns: ADDRESS, NETWORK, INTERFACE
+ #   ADDRESS          NETWORK       INTERFACE
+;;; WAN
+ 0   198.51.100.2/30  198.51.100.0  ether1
+;;; to mt-br2
+ 1   10.63.0.1/30     10.63.0.0     ether2
+ 2   10.63.10.1/24    10.63.10.0    bridge1
+ 3   10.255.63.1/24   10.255.63.0   ether5

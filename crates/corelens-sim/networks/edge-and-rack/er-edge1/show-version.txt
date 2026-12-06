@@ -1,0 +1,7 @@
+Version:      v2.0.9-hotfix.7
+Build ID:     5000001
+Build on:     01/15/24 10:00
+Copyright:    2012-2024 Ubiquiti, Inc.
+HW model:     EdgeRouter 4
+HW S/N:       SIM0000E4001
+Uptime:       09:12:44 up 41 days,  3:02,  1 user,  load average: 0.04, 0.03, 0.00

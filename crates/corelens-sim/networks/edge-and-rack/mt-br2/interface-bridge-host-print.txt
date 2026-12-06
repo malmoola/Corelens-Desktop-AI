@@ -1,0 +1,5 @@
+Flags: D - DYNAMIC; L - LOCAL
+Columns: MAC-ADDRESS, ON-INTERFACE, BRIDGE
+#    MAC-ADDRESS        ON-INTERFACE  BRIDGE 
+0 DL 02:00:5E:63:02:03  bridge1       bridge1
+1 D  02:00:5E:63:14:1E  ether3        bridge1

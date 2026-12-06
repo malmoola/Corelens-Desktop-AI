@@ -1,0 +1,15 @@
+-------------------------------------------------------------------------------
+LLDP neighbors:
+-------------------------------------------------------------------------------
+Interface:    eth2, via: LLDP, RID: 1, Time: 2 days, 03:11:40
+  Chassis:     
+    ChassisID:    mac 02:00:5e:63:0c:02
+    SysName:      er-edge1
+    SysDescr:     EdgeRouter 4 running on v2.0.9-hotfix.7 (simulated)
+    MgmtIP:       10.255.63.12
+    Capability:   Router, on
+  Port:        
+    PortID:       mac 02:00:5e:63:0c:02
+    PortDescr:    eth2
+    TTL:          120
+-------------------------------------------------------------------------------

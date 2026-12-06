@@ -1,0 +1,8 @@
+{
+  "enable": "on",
+  "source": {
+    "address": "10.65.255.12"
+  },
+  "mac-learning": "off",
+  "port": 4789
+}

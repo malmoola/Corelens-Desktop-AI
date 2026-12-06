@@ -1,0 +1,1 @@
+[{"mac":"52:54:00:a8:42:01","ifname":"eno1","vlan":1,"master":"vmbr0","flags":[],"state":"permanent"},{"mac":"bc:24:11:a8:42:10","ifname":"tap100i0","master":"vmbr0","flags":[],"state":""},{"mac":"00:00:5e:00:01:1e","ifname":"eno1","master":"vmbr0","flags":[],"state":""}]

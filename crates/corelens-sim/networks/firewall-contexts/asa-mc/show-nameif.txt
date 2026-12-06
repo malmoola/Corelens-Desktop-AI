@@ -1,0 +1,5 @@
+Interface                Name                     Security
+GigabitEthernet1/1       outside                    0
+GigabitEthernet1/2       inside                   100
+GigabitEthernet1/3       dmz                       50
+Management1/1            management                 0

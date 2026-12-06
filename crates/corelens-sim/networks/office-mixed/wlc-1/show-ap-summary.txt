@@ -1,0 +1,11 @@
+
+Number of APs.................................... 2
+
+Global AP User Name.............................. Not Configured
+Global AP Dot1x User Name........................ Not Configured
+Global AP Dot1x EAP Method....................... EAP-FAST
+
+AP Name                         Slots  AP Model              Ethernet MAC       Location              Country     IP Address       Clients  DSE Location
+------------------------------  -----  --------------------  -----------------  --------------------  ----------  ---------------  -------  --------------
+AP-FLOOR1                       2      AIR-AP2802I-E-K9      02:aa:61:30:00:01  floor 1               GB          10.61.130.11     9        [0 ,0 ,0 ]
+AP-FLOOR2                       2      AIR-AP2802I-E-K9      02:aa:61:30:00:02  floor 2               GB          10.61.130.12     5        [0 ,0 ,0 ]

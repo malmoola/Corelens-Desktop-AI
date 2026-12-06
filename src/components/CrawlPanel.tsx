@@ -299,6 +299,13 @@ export function CrawlPanel({
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
+  // The devices the older SSH algorithms are allowed for, by address. Only
+  // the Rust session engine tells them apart, so only it shows the field.
+  const [legacySsh, setLegacySsh] = useState('');
+  const [rustSessions, setRustSessions] = useState(false);
+  useEffect(() => {
+    void ipc.appInfo().then((i) => setRustSessions(i.sessionEngine === 'rust')).catch(() => setRustSessions(false));
+  }, []);
   // Silent devices — the ones that announce nothing — are drawn only when
   // asked for. A flat /24 can hold two hundred, and drawing them all buries
   // the topology the diagram exists to show.
@@ -510,6 +517,7 @@ export function CrawlPanel({
             loginClasses,
             transport,
             hopThrough,
+            legacySshHosts: rustSessions ? legacySsh.split(/[\s,]+/).filter(Boolean) : undefined,
             apiCredentialId: apiCredentialId || undefined,
             snmpCredentialId: snmpSaved || undefined,
             follow: { maxHops, maxDevices: 500, subnetLimit: subnets.join(', ') || undefined, followAnywhere },
@@ -998,6 +1006,20 @@ export function CrawlPanel({
           writes to a device it passes through. If a hop cannot be made, that one device is
           reached directly instead. Both engines hop.
         </p>
+      )}
+
+      {engine === 'collector' && rustSessions && (
+        <label className="cv-field" data-region="legacy-ssh">
+          <span>{t('discover.legacySsh')}</span>
+          <input
+            className="cv-input"
+            value={legacySsh}
+            disabled={running}
+            placeholder={t('discover.legacySshPlaceholder')}
+            onChange={(e) => setLegacySsh(e.target.value)}
+          />
+          <span className="cv-help">{t('discover.legacySshHelp')}</span>
+        </label>
       )}
 
       {/* Two logins, because one estate rarely has one. Sites migrate between

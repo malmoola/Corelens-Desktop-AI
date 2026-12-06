@@ -1,0 +1,7 @@
+{
+  "build-date": "Mon Jan 15 10:00:00 UTC 2024",
+  "build-id": "5.9.1.0001",
+  "image": "5.9.1",
+  "onie": "2023.05-simulated",
+  "product-release": "5.9.1"
+}

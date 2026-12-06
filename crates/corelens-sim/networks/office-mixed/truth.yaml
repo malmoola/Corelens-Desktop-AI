@@ -1,0 +1,11 @@
+# The true cabling between the simulated devices: the answer key that
+# discovery is scored against (corelens-sim tests). From the plan in
+# network.yaml, not from anything a discovery found. One line per cable,
+# each end as device and full port name. Cables to what is not simulated
+# are not listed.
+cables:
+  - [CX-CORE-1, 1/1/2, SW-ACC-1, "49"]
+  - [CX-CORE-1, 1/1/3, SG-ACC-2, gi1/1/28]
+  - [CX-CORE-1, 1/1/1, VEDGE-1, ge0/1]
+  - [XR-PE-1, GigabitEthernet0/0/0/0, VEDGE-1, ge0/0]
+  - [CX-CORE-1, 1/1/4, WLC-1, "1"]

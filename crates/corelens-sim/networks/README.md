@@ -38,10 +38,37 @@ devices:
     address: 127.31.1.1    # where it answers: a loopback address, unique
     mgmt: 10.255.1.1       # its management address in the recorded text
     platform: cisco_ios    # cisco_ios, cisco_nxos, cisco_asa, cisco_ftd,
-                           # fortios, panos, arista_eos, junos
+                           # fortios, panos, arista_eos, junos, aoscx,
+                           # aoss, cisco_iosxr, cisco_s300, cisco_viptela,
+                           # cisco_wlc_aireos, mikrotik_routeros,
+                           # ubiquiti_edgeos, vyos, cumulus, cumulus_nvue,
+                           # sonic, onyx, dell_os10, esxi, linux, windows;
+                           # and those in "Platforms added from
+                           # documentation"
     # optional: dir, privileged (false: `enable` needed), login, banner,
-    # prompt_user, aliases {"show run": "show running-config"}
+    # prompt_user, aliases {"show run": "show running-config"}, page_lines,
+    # login_banner, banner_accept, contexts, transport, os_hint
 ```
+
+## Telnet and hops
+
+`transport: telnet` makes a device answer telnet instead of SSH, on the
+network's same port: a `Username:` and `Password:` asked in the shell, then
+the same console. An SSH client that connects to it is hung up on.
+`transport: both` answers either, told apart by what the client sends
+first (an SSH client its version line at once, a telnet client nothing).
+`Simulator::telnet_logins()` says what each telnet connection was given:
+the user name, whether a password was typed (never what), and whether the
+login was accepted. `Simulator::ssh_logins()` names the device of every
+SSH password offered.
+
+Every device's own `ssh` reaches the network's other devices that are up,
+as an engineer at its prompt would: `ssh -l user host` or `ssh user@host`
+(FortiOS: `execute ssh user@host`) asks for the far device's password,
+without echoing it, and lands at its prompt; `exit` there comes back. An
+address nobody answers on is `% Connection timed out`, a device that
+answers only telnet `% Connection refused`. The far device's commands are
+in the journal under its own name.
 
 `mgmt` matters: every reply of every device has each device's `mgmt`
 address rewritten to its `address`, so a CDP or LLDP entry, an ARP entry or
@@ -59,18 +86,51 @@ whose only routed interface is its management VLAN (a 9800 switching its
 clients centrally) has no adjacency in the simulator that it would have on
 a real network.
 
+## Paging
+
 `page_lines: N` on a device makes its console stop every N lines at its
 platform's pager marker and wait for a key (space: a page, Enter: a line,
-`q`: stop). Each platform draws its own marker and wipes it its own way:
-IOS's and EOS's ` --More-- ` wiped with backspaces, NX-OS's in reverse
-video, the ASA's and FTD's `<--- More --->`, FortiOS's `--More--`, PAN-OS's
-less `lines 1-24`, Junos's `---(more 40%)---`. The platform's own session
-command turns paging off or sets its length for that session (`terminal
-length`, `terminal pager`, `set cli screen-length`, `set cli pager`). On
-FortiOS only `config system console` / `set output standard` turns it off,
-and is kept among the configuration lines a session typed; an FTD has no
-command for it. `Network::paging_on` and `corelens-sim --paging` make every
-device but a FortiGate page at 24 lines.
+`q`: stop). Each platform has its own marker and wipes it its own way once
+the key is pressed:
+
+| Platform | Marker | Wiped by | Turned off by |
+|---|---|---|---|
+| cisco_ios, arista_eos, cisco_iosxr | ` --More-- ` | backspaces over it | `terminal length 0` |
+| cisco_nxos | `--More--` in reverse video | an erase-line code | `terminal length 0` |
+| cisco_asa, cisco_ftd | `<--- More --->` | spaces between carriage returns | `terminal pager 0` |
+| cisco_s300 | `More: <space>,  Quit: q or CTRL+Z, One line: <return> ` | spaces between carriage returns | `terminal datadump` |
+| cisco_viptela | `--More--` | spaces between carriage returns | `paginate false` |
+| cisco_wlc_aireos | `--More-- or (q)uit` | spaces between carriage returns | `config paging disable` |
+| fortios | `--More-- ` | spaces between carriage returns | `config system console` / `set output standard` |
+| panos | `lines 1-24 ` (less) | an erase-line code | `set cli pager off` |
+| junos | `---(more 40%)---` | spaces between carriage returns | `set cli screen-length 0` |
+| aoscx, aoss | `-- MORE --, next page: Space, next line: Enter, quit: Control-C` | an erase-line code | `no page` |
+| hpe_comware | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length disable` |
+| huawei_vrp | `  ---- More ----` | the cursor moved back over it, spaces, back again | `screen-length 0 temporary` |
+| ruckus_icx | `--More--, next page: Space, next line: Return key, quit: Control-c` | spaces between carriage returns | `skip-page-display` |
+| extreme_exos | `Press <SPACE> to continue or <Q> to quit:` | spaces between carriage returns | `disable clipaging` |
+| aruba_os | `--More-- (q) quit (u) pageup (/) search (n) repeat` | spaces between carriage returns | `no paging` (enable mode only) |
+| fortiswitch | `--More-- ` | spaces between carriage returns | none read-only: each marker is answered |
+
+A length other than 0 pages at that length, for that session only. On
+FortiOS paging is the console's configuration, so turning it off is a
+configuration change and is kept among the lines a session typed; a
+reading session answers each marker instead. The markers are written from
+each vendor's documentation and the patterns netmiko and scrapli match, not
+from a device.
+
+`Network::paging_on()` (and `corelens-sim <network> --paging`) makes every
+device page at its platform's default of 24 lines where the network sets no
+length of its own; a FortiGate is left as its network has it, because its
+own replies say whether its console pages.
+
+## Banners
+
+`login_banner` is sent with the SSH handshake, before the login (as `banner
+login` or a pre-login banner reaches an SSH client). `banner` is printed
+after the login, before the first prompt. `banner_accept: true` (FortiOS
+and FortiSwitchOS only) follows the banner with `(Press 'a' to accept):`: the prompt comes
+once `a` is pressed, and any other key ends the session.
 
 ## FTD and EOS
 
@@ -80,6 +140,74 @@ from its LINA; the ASA catalog recognises it and opens it with its FTD
 session. The EOS switch (`arista_eos`) answers each catalog command's `|
 json` form from its own file (`show-version-json.txt`) and its text form
 where the catalog reads text.
+
+## Platforms built from vendor documentation
+
+`office-mixed` holds the platforms added for the Rust session engine's
+per-OS agreement with the sidecar, one device each, every one written from
+its vendor's CLI guides and nothing else (each platform's module in
+`src/platform/` names its documents):
+
+| Platform | Device | Prompt | Refusal |
+|---|---|---|---|
+| aoscx | CX-CORE-1, an AOS-CX 6300M | `CX-CORE-1#` | `Invalid input: <word>` |
+| aoss | SW-ACC-1, an ArubaOS-Switch 2930F | `SW-ACC-1# ` | `Invalid input: <word>` |
+| cisco_iosxr | XR-PE-1, an ASR 9006 | `RP/0/RSP0/CPU0:XR-PE-1#` | `% Invalid input detected at '^' marker.` |
+| cisco_s300 | SG-ACC-2, an SG300-28 | `SG-ACC-2>`, `SG-ACC-2#` after `enable` | `% Unrecognized command` |
+| cisco_viptela | VEDGE-1, a vEdge 2000 | `VEDGE-1# ` | a caret, then `syntax error: unknown argument` |
+| cisco_wlc_aireos | WLC-1, an AIR-CT3504 | `(WLC-1) >` | `Incorrect Usage. Use the '?' or <TAB> key to list commands.` |
+
+Their agreement says the two engines read the same text the same way; it
+is no evidence about the hardware, and each catalog's session stays
+`session_verified: unverified`.
+
+The AOS-S switch holds its banner on "Press any key to continue" until a
+key arrives, and its `logout` asks "Do you want to log out [y/n]?" (after
+"Do you want to save current configuration [y/n/^C]?" where configuration
+was typed), each answered by one key with no Enter.
+
+The AireOS controller asks for the user and the password again in the
+shell, after `(Cisco Controller)`, so the pass that recognises a device
+never reaches its prompt: `os_hint: cisco_wlc_aireos` on the device names
+the catalog a collection opens it with, as a collection plan does. Its
+`logout` asks whether to save first where configuration was typed.
+
+## Contexts
+
+`contexts: [name, ...]` gives an ASA its security contexts, a FortiGate its
+VDOMs and a Palo Alto its virtual systems. The replies inside a context are
+in `<device dir>/<context>/`, named as at the top; a command with no reply
+there is answered as at the top. FortiOS's `global` scope reads
+`<device dir>/global/` the same way when it exists.
+
+| Platform | Entered by | Left by | Prompt inside |
+|---|---|---|---|
+| cisco_asa | `changeto context <name>` | `changeto system` | `FW-1/CUST-A#` |
+| fortios | `config vdom`, `edit <name>` (or `config global`) | `end` | `FGT-1 (CUST-A) # ` |
+| panos | `set system setting target-vsys <name>` | `set system setting target-vsys none` | `admin@PA-1(vsys2)> ` |
+
+A name the device does not have is refused, and a device with no contexts
+has no `changeto` or `target-vsys`. A scenario's overrides change the
+replies at the top only. `firewall-contexts` is the network that uses them.
+
+## Platforms added from documentation
+
+Each platform after the first eight is a module of its own under
+`src/platform/`, built from its vendor's public documentation (named in the
+module's doc comment), never from a device: what it shows a session is no
+evidence about hardware, and its catalog's `session_verified` stays
+`unverified`. `office-mixed` (above) carries six of them; `multivendor-campus`
+carries those below, which answer through the `Dialect` trait in
+`src/platform/dialect.rs`.
+
+| Platform | Prompt | Leaves with | Refuses with |
+|---|---|---|---|
+| hpe_comware | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `% Unrecognized command found at '^' position.` |
+| huawei_vrp | `<SW>` in user view, `[SW]` after `system-view` | `quit` (a view up, or out of user view), `return` | `Error: Unrecognized command found at '^' position.` |
+| ruckus_icx | `SSH@SW>`, `SSH@SW#` after `enable`, `SSH@SW(config)#` | `exit` (a mode back, or out of user EXEC) | `Invalid input -> <command>` |
+| extreme_exos | `SW.N # `, N the number of the next command | `exit`, `logout`, `quit` | `%% Invalid input detected at '^' marker.` |
+| aruba_os | `(SW) >`, `(SW) #` after `enable`, `(SW) (config) #` | `exit` (out of configuration, or the session), `disable` | `% Invalid input detected at '^' marker.` |
+| fortiswitch | `SW # `, `SW (object) # ` inside `config` | `end` (out of configuration), `exit` | `Unknown action 0` |
 
 ## The answer key
 

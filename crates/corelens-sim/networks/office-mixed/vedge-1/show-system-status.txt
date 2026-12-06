@@ -1,0 +1,39 @@
+
+Viptela (tm) vedge Operating System Software
+Copyright (c) 2013-2023 by Viptela, Inc.
+Controller Compatibility: 20.6
+Version: 20.6.4
+Build: 25
+
+System logging to host  is disabled
+System logging to disk is enabled
+
+System state:            GREEN. All daemons up
+System FIPS state:       Enabled
+Testbed mode:            Disabled
+Engineering Signed       False
+
+Last reboot:             Initiated by user.
+CPU-reported reboot:     Not Applicable
+Boot loader version:     Not applicable
+System uptime:           41 days 02 hrs 11 min 09 sec
+Current time:            Thu Dec 04 10:15:22 UTC 2025
+
+Load average:            1 minute: 0.12, 5 minutes: 0.10, 15 minutes: 0.09
+Processes:               245 total
+CPU allocation:          4 total,   1 control,   3 data
+CPU states:              2.10% user,   1.03% system,   96.87% idle
+Memory usage:            8040896K total,    2846820K used,   5194076K free
+                         0K buffers,  0K cache
+
+Disk usage:              Filesystem      Size   Used  Avail   Use %  Mounted on
+                         /dev/root       7615M  1015M  6191M   14%   /
+
+Personality:             vedge
+Model name:              vedge-2000
+Services:                None
+vManaged:                true
+Commit pending:          false
+Configuration template:  office-edge
+Chassis serial number:   FAKEVE00001
+

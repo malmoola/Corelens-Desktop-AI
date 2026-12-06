@@ -1,0 +1,26 @@
+{
+  "1": {
+    "multicast": {
+      "snooping": {
+        "querier": {
+          "source-ip": "0.0.0.0"
+        }
+      }
+    },
+    "ptp": {
+      "enable": "off"
+    }
+  },
+  "20": {
+    "multicast": {
+      "snooping": {
+        "querier": {
+          "source-ip": "0.0.0.0"
+        }
+      }
+    },
+    "ptp": {
+      "enable": "off"
+    }
+  }
+}

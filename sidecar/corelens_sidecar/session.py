@@ -25,6 +25,8 @@ from scrapli.exceptions import ScrapliAuthenticationFailed, ScrapliConnectionErr
 from paramiko import Transport as _ParamikoTransport
 import scrapli.transport.plugins.paramiko.transport as _scrapli_paramiko
 
+from scrapli_community.cisco.asa.sync_driver import read_only_sync_on_open as _asa_read_only_on_open
+
 from .allowlist import verdict
 
 
@@ -73,6 +75,23 @@ _ParamikoChannel._wait_for_event = _bounded_wait_for_event
 _scrapli_paramiko._ParamikoTransport = _PatientTransport
 
 # Corelens catalog os → scrapli platform. None: GenericDriver with the catalog's prompt.
+# A scrapli platform's own on_open replaced where it would change the
+# device: scrapli_community's ASA driver sends `terminal width 511` through
+# `send_config` (`configure terminal`, the width written to the running
+# configuration, `end`). Its read-only variant takes the privilege level and
+# turns the pager off, nothing more.
+READ_ONLY_ON_OPEN = {
+    "cisco_asa": _asa_read_only_on_open,
+}
+
+# A scrapli platform whose own on_open leaves the pager on: scrapli_community's
+# vyos_vyos driver (VyOS, and EdgeOS's Vyatta shell) sends only
+# `stty cols 100000`, so a reply longer than the terminal stops at less's
+# prompt. These open with the privilege level and then the catalog's own
+# paging steps, through the session vocabulary, as the Rust session engine
+# opens them.
+CATALOG_PAGING_ON_OPEN = {"vyos", "ubiquiti_edgeos"}
+
 PLATFORMS = {
     "cisco_ios": "cisco_iosxe",
     "cisco_nxos": "cisco_nxos",
@@ -83,15 +102,17 @@ PLATFORMS = {
     # turns paging off with `config system console` / `set output standard`,
     # a saved configuration change a reading session must not make.
     "fortios": None,
-    # FortiSwitchOS shares FortiOS's shell.
-    "fortiswitch": "fortinet_fortios",
+    # FortiSwitchOS shares FortiOS's shell, and so the generic driver with
+    # the catalog's prompt: scrapli's FortiOS driver would change the
+    # console's configuration on it too.
+    "fortiswitch": None,
     "panos": "paloalto_panos",
     "aoscx": "aruba_aoscx",
     "aoss": None,
     "cisco_asa": "cisco_asa",
     # An FTD (the ASA catalog's cisco_ftd variant): the generic driver with
-    # the catalog's bare `>` prompt. scrapli's own FTD driver matches `^>`
-    # at the start of any line of a reply.
+    # the catalog's bare `>` prompt, as the Rust engine opens it. scrapli's
+    # own FTD driver matches `^>` at the start of any line of a reply.
     "cisco_ftd": None,
     "cisco_wlc_aireos": "cisco_aireos",
     "hpe_comware": "hp_comware",
@@ -115,11 +136,16 @@ PLATFORMS = {
 }
 
 # A pager's prompt where a reply stops for a key (IOS's and EOS's
-# ` --More-- `, `-- More --`, the ASA's and FTD's `<--- More --->`; Junos's
+# ` --More-- `, `-- More --`, `--more--` as OS10 draws it, the ASA's and
+# FTD's `<--- More --->`,
+# Comware's and VRP's `  ---- More ----` with both its spaces; FastIron's,
+# ArubaOS's and ExtremeXOS's longer markers whole; Junos's
 # `---(more 40%)---`; less's `lines 1-24` at the start of a line, as PAN-OS
-# pages), and terminal colour and cursor codes. The erase-line code is kept
+# pages; AOS-CX's and AOS-S's `-- MORE --` with its line of help, and the
+# Cisco 300 series' line of keys), and terminal colour and cursor codes,
+# looked for in a reply's last 80 characters. The erase-line code is kept
 # while a reply is read: after a pager's marker it is the marker's wipe.
-_MORE = re.compile(r" ?<?-{2,} ?More ?-{2,}>? ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z")
+_MORE = re.compile(r" {0,2}<?-{2,} ?[Mm]ore ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\Z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # Where a marker was taken out (its width between NULs) and what erases it
@@ -127,6 +153,16 @@ _ANSI_BUT_ERASE = re.compile(r"\x1b\[[0-9;?]*[A-JL-Za-z]")
 # erase-line code (NX-OS, less); or as many spaces as the marker was wide
 # between carriage returns, which scrapli's read may already have dropped.
 _WIPE = re.compile(r"\x00(\d+)\x00(?:\x08+ +\x08+|\r?\x1b\[K|\r?( *)\r?)")
+
+
+def _as_scrapli_pattern(pattern: str) -> str:
+    """A catalog's pattern as scrapli's send_interactive reads one: scrapli
+    takes a response that is not `^…$` as literal text, so an unanchored
+    pattern is searched on any line instead, as the Rust engine searches it
+    (case is ignored either way)."""
+    if pattern.startswith("^") and pattern.endswith("$"):
+        return pattern
+    return f"^.*(?:{pattern.removeprefix('(?i)')}).*$"
 
 
 def _unwipe(m: re.Match) -> str:
@@ -145,6 +181,16 @@ SESSION_STEP = re.compile(
 )
 
 
+def _catalog_prompt(spec: dict) -> Optional[str]:
+    """The prompt a catalog names: its `prompt_pattern`, or else every
+    privilege level's pattern together (a shell's catalog names only its
+    level), or None. As the Rust session engine takes it."""
+    if spec.get("prompt_pattern"):
+        return spec["prompt_pattern"]
+    levels = [lvl.get("pattern") for lvl in (spec.get("privilege_levels") or {}).values() if isinstance(lvl, dict) and lvl.get("pattern")]
+    return "|".join(f"(?:{p})" for p in levels) or None
+
+
 def fingerprint_of(key) -> str:
     """OpenSSH's SHA-256 fingerprint, the form Corelens's host-key store keeps:
     `SHA256:` and the unpadded base64 of the digest of the key blob."""
@@ -155,6 +201,18 @@ def fingerprint_of(key) -> str:
 # Defined beside the hop module, which raises it too; re-exported here.
 from .session_errors import SessionError  # noqa: E402
 from .hop import DESCRIBE as _HOP_DESCRIBE, Hop as _Hop, check_hop_command, readable as _readable  # noqa: E402
+
+
+def _lost_or_late(e: BaseException) -> str:
+    """`timeout` for a read that ran out of time, `error` otherwise.
+    Scrapli's paramiko transport reports a channel read that timed out as
+    the end of the connection, with the timeout as its cause."""
+    cause: Optional[BaseException] = e
+    while cause is not None:
+        if isinstance(cause, TimeoutError):
+            return "timeout"
+        cause = cause.__cause__
+    return "error"
 
 
 def _fill(step: str, name: str, kind: str) -> str:
@@ -241,10 +299,21 @@ class Session:
             # catalog's prompt pattern, or a loose one that matches every CLI.
             # GenericDriver knows no privilege levels, so no auth_secondary.
             del common["auth_secondary"]
-            prompt = (None if self.via else self.spec.get("prompt_pattern")) or r"^.*[>#$%\]]\s*$"
+            prompt = (None if self.via else _catalog_prompt(self.spec)) or r"^.*[>#$%\]]\s*$"
+            # A banner whose question waits for an answer (FortiOS) is read
+            # before anything is typed: the generic driver's own opening
+            # sends a line end to find the prompt, and any key but the
+            # answer ends the session there. The prompt is found after it.
+            self._banner_first = bool(not self.via and self._banner_question())
+            if self._banner_first:
+                common["on_open"] = None
             self.conn = GenericDriver(comms_prompt_pattern=prompt, **common)
             self.generic = True
         else:
+            if os_name in READ_ONLY_ON_OPEN:
+                common["on_open"] = READ_ONLY_ON_OPEN[os_name]
+            elif os_name in CATALOG_PAGING_ON_OPEN:
+                common["on_open"] = self._catalog_paging_on_open
             try:
                 self.conn = Scrapli(platform=platform, **common)
             except TypeError as e:
@@ -298,7 +367,7 @@ class Session:
             cause = e.__cause__ or e
             raise SessionError("error", f"the SSH handshake failed: {cause or type(cause).__name__}") from None
         except (ScrapliConnectionError, OSError) as e:
-            raise SessionError("error", str(e)) from None
+            raise SessionError(_lost_or_late(e), str(e)) from None
         except _paramiko_ssh_exception as e:
             # The channel or the shell that never came.
             raise SessionError("timeout" if "did not answer" in str(e) or "imed out" in str(e) else "error", str(e)) from None
@@ -314,7 +383,7 @@ class Session:
             if isinstance(e, ScrapliTimeout):
                 raise SessionError("timeout", str(e)) from None
             if isinstance(e, (ScrapliConnectionError, ScrapliConnectionNotOpened, OSError)):
-                raise SessionError("error", str(e)) from None
+                raise SessionError(_lost_or_late(e), str(e)) from None
             raise
         if self.via:
             # The far device's key was checked by the last jump's own ssh
@@ -418,14 +487,31 @@ class Session:
         r = self.conn.send_command(step, timeout_ops=timeout)
         return r.result
 
+    def _catalog_paging_on_open(self, conn) -> None:
+        """The on_open of a platform in CATALOG_PAGING_ON_OPEN: the driver's
+        own privilege level, then the catalog's paging steps, each refused if
+        it is outside the session vocabulary."""
+        conn.acquire_priv(desired_priv=conn.default_desired_privilege_level)
+        for step in (self.spec.get("paging") or {}).get("off") or self.spec.get("on_open") or []:
+            if not SESSION_STEP.match(step):
+                raise SessionError("refused", f"session step {step!r} is outside the session vocabulary")
+            conn.send_command(step, timeout_ops=15)
+
+    def _banner_question(self) -> bool:
+        banner = self.spec.get("banner")
+        return bool(banner and banner.get("answer") and banner.get("prompt"))
+
     def _generic_on_open(self) -> None:
         banner = self.spec.get("banner")
-        if banner and banner.get("answer") and banner.get("prompt"):
+        if self._banner_question():
             # FortiOS: a post-login banner waits for its answer. Typed only
             # when it is shown, or it would be the start of the first command.
             if banner["prompt"] in self._waiting(1.0):
                 self.conn.channel.write(banner["answer"])
                 time.sleep(0.5)
+            if getattr(self, "_banner_first", False):
+                # What the generic driver's opening would have done.
+                self.conn.get_prompt()
         elif banner:
             # ProCurve: "Press any key to continue" before the prompt (netmiko hp_procurve.py).
             self.conn.channel.send_return()
@@ -440,7 +526,7 @@ class Session:
             prompt = self._prompt()
             if not re.search(lvl["pattern"], prompt):
                 self.conn.send_interactive(
-                    [(lvl["escalate"], lvl.get("escalate_prompt") or "assword", False), (self.enable_secret, "", True)] if lvl.get("escalate_auth") else [(lvl["escalate"], "", False)],
+                    [(lvl["escalate"], _as_scrapli_pattern(lvl.get("escalate_prompt") or "assword"), False), (self.enable_secret, "", True)] if lvl.get("escalate_auth") else [(lvl["escalate"], "", False)],
                     timeout_ops=15,
                 )
         for step in (self.spec.get("paging") or {}).get("off") or self.spec.get("on_open") or []:
@@ -588,7 +674,7 @@ class Session:
                     time.sleep(0.02)
                     continue
                 buf += _ANSI_BUT_ERASE.sub("", chunk.decode(errors="replace"))
-                if _MORE.search(buf[-40:]):
+                if _MORE.search(buf[-80:]):
                     buf = _MORE.sub(lambda m: f"\x00{len(m.group())}\x00", buf)
                     ch.write(" ")
                     continue

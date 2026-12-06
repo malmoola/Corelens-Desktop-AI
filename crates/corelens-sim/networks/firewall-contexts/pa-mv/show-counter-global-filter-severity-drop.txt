@@ -1,0 +1,13 @@
+
+Global counters:
+
+name                                   value     rate severity  category  aspect    description
+--------------------------------------------------------------------------------
+flow_rcv_dot1q_tag_err                       1204        0 drop      flow      parse     Packets dropped: 802.1q tag not configured
+flow_policy_deny                           221740        0 drop      flow      session   Session setup: denied by policy
+flow_tcp_non_syn_drop                       90122        0 drop      flow      packet    Packets dropped: non-SYN TCP without session match
+flow_fwd_l3_noarp                             311        0 drop      flow      forward   Packets dropped: no ARP
+--------------------------------------------------------------------------------
+Total counters shown: 4
+--------------------------------------------------------------------------------
+

@@ -1,0 +1,7 @@
+
+         OSPF Process 1 with Router ID 10.62.255.1
+               Neighbor Brief Information
+
+ Area: 0.0.0.0
+ Router ID       Address         Pri Dead-Time  State             Interface
+ 10.62.255.3     10.62.100.2     1   37         Full/BDR          Vlan100

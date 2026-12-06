@@ -32,6 +32,7 @@ fn playbook_of(platform: Platform) -> Option<&'static str> {
         Platform::Fortios => "fortinet",
         Platform::Panos => "paloalto_panos",
         Platform::Junos => "juniper_junos",
+        Platform::Aoscx => "aruba_aoscx",
         _ => return None,
     })
 }
@@ -86,6 +87,7 @@ fn no_diagnose_step_fails_to_read_a_simulated_reply() {
         "edge-paloalto",
         "site-asa",
         "access-junos",
+        "office-mixed",
     ] {
         for (d, id, got) in read_all(&net(n), &t) {
             if let Err(e) = got {

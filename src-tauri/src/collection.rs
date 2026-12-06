@@ -8,6 +8,7 @@
 
 use corelens_catalog::Catalog;
 use corelens_collect::run::{DeviceRun, RunEvent, RunOptions, RunSink, Target};
+use corelens_collect::session::StartSession;
 use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
 use corelens_collect::tables::normalise_all;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,27 @@ use crate::commands::AppState;
 use crate::discovery::CredentialInput;
 
 type CmdResult<T> = Result<T, String>;
+
+/// The addresses the older SSH algorithms were allowed for, each an
+/// address or a host name and nothing else.
+fn legacy_ssh_hosts(hosts: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    if hosts.len() > 1000 {
+        return Err("Older SSH algorithms can be allowed for at most 1000 devices.".into());
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for h in hosts.iter().map(|h| h.trim()).filter(|h| !h.is_empty()) {
+        if h.len() > 255
+            || h.starts_with('-')
+            || !h
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        {
+            return Err(format!("{h:?} is not an address or a host name, so older SSH algorithms cannot be allowed for it."));
+        }
+        out.insert(h.to_string());
+    }
+    Ok(out)
+}
 
 fn db_err(e: impl std::fmt::Display) -> String {
     format!("Local database error: {e}")
@@ -83,11 +105,22 @@ pub struct CollectionInput {
     /// login port, and what answers collected after the neighbours.
     #[serde(default)]
     pub scan_subnets: Vec<String>,
+    /// The devices, by address, the person allowed the older SSH
+    /// algorithms for. Only the Rust session engine tells them apart; no
+    /// device is offered them otherwise.
+    #[serde(default)]
+    pub legacy_ssh_hosts: Vec<String>,
     /// The saved-login rules: a device, a subnet or a vendor, and the
     /// saved login to offer there first. A device's own login arrives as a
     /// rule for that device. Only vault ids travel.
     #[serde(default)]
     pub bindings: Vec<crate::discovery::BindingInput>,
+    /// Compare the two session engines on this run: every device collected
+    /// is logged in to a second time, through the engine that did not
+    /// collect it, after its first session has closed, and each reply
+    /// compared. Off unless ticked for the run; never kept.
+    #[serde(default)]
+    pub session_shadow: bool,
 }
 
 /// How far a collection follows neighbours from its seeds.
@@ -378,7 +411,7 @@ fn shadow_on(state: &AppState, project_id: &str) -> bool {
         == Some("true")
 }
 
-fn load_catalogs(app: &AppHandle) -> CmdResult<Vec<Catalog>> {
+pub(crate) fn load_catalogs(app: &AppHandle) -> CmdResult<Vec<Catalog>> {
     let dir = catalog_dir(app)?;
     let catalogs = corelens_catalog::load_dir(&dir)
         .map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
@@ -1282,6 +1315,11 @@ struct RunPlan {
     catalogs: Vec<Catalog>,
     options: RunOptions,
     location: SidecarLocation,
+    /// Which engine each OS's sessions go through.
+    engines: corelens_collect::engine::Choice,
+    /// With the two engines compared on this run, the key its locators
+    /// are hashed with and what the key was made from.
+    session_shadow: Option<(corelens_collect::shadow::ShadowKey, &'static str)>,
     host_keys: std::sync::Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
     diagnostic: Option<PathBuf>,
     secrets: Vec<String>,
@@ -1320,6 +1358,8 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         "following": plan.following,
         "scanSubnets": plan.scan_subnets.len(),
         "planOnly": plan.options.plan_only,
+        // Every device logged in to a second time, by the other engine.
+        "sessionShadow": plan.session_shadow.is_some(),
     });
     if let Err(e) = crate::device_ledger::started(
         state,
@@ -1368,6 +1408,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         catalogs,
         options,
         location,
+        engines,
+        session_shadow,
         host_keys,
         diagnostic,
         secrets,
@@ -1377,9 +1419,12 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         progress,
         login: _,
     } = plan;
+    // Each OS on its engine: the sidecar, unless its catalog, a choice in
+    // Settings or CORELENS_SESSION_ENGINE=rust moved it.
+    let location = corelens_collect::engine::EngineLocation::with_choice(location, engines);
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
-    let first = match Sidecar::spawn(&location).await {
+    let first = match location.start().await {
         Ok(s) => s,
         Err(e) => {
             if let Ok(conn) = state.db.lock() {
@@ -1387,7 +1432,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             }
             send(CollectionEvent::Failed {
                 run_id: run_id2.clone(),
-                error: e.to_string(),
+                error: e,
             });
             return RunEnded {
                 status: "failed",
@@ -1396,13 +1441,13 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
             };
         }
     };
-    let mut slots = vec![corelens_collect::collector::SidecarSlot::started(
+    let mut slots = vec![corelens_collect::collector::EngineSlot::started(
         location.clone(),
         first,
     )];
     slots.extend(
         (1..COLLECT_AT_ONCE)
-            .map(|_| corelens_collect::collector::SidecarSlot::new(location.clone())),
+            .map(|_| corelens_collect::collector::EngineSlot::new(location.clone())),
     );
     let mut run = Collecting {
         frontier: corelens_collect::follow::Frontier::new(&targets, limits),
@@ -1452,10 +1497,29 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
     // REST. Several run at once, each on a slot of its own.
     // Each login's use is the run's project's, whatever is open by then.
     let project = project_id2.as_str();
-    let visit = |job: CollectJob, mut slot: corelens_collect::collector::SidecarSlot| {
-        let (catalogs, options, token, run_id2, rules, snmp_auth, api_login, fmc_host, host_keys) = (
-            &catalogs, &options, &token, &run_id2, &rules, &snmp_auth, &api_login, &fmc_host,
+    let visit = |job: CollectJob, mut slot: corelens_collect::collector::EngineSlot| {
+        let (
+            catalogs,
+            options,
+            token,
+            run_id2,
+            rules,
+            snmp_auth,
+            api_login,
+            fmc_host,
+            host_keys,
+            session_shadow,
+        ) = (
+            &catalogs,
+            &options,
+            &token,
+            &run_id2,
+            &rules,
+            &snmp_auth,
+            &api_login,
+            &fmc_host,
             &host_keys,
+            &session_shadow,
         );
         async move {
             let host = job.host.clone();
@@ -1496,6 +1560,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     },
                 );
             };
+            // The login the device accepted, by its place in the list.
+            let mut used = 0usize;
             // A login the device refused is tried again with
             // the next login — its other rules', the run's, the project's
             // other saved logins, then the typed second — each distinct one
@@ -1544,6 +1610,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     );
                     let accepted = again.failure.as_deref() != Some("auth");
                     run = again;
+                    used = nth + 1;
                     if accepted {
                         break;
                     }
@@ -1558,6 +1625,72 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         lost: true,
                     },
                 );
+            }
+            // The Rust session engine says so in the device's log, and
+            // whether its session for this OS has met a real device.
+            if let Some(os) = run.os.clone() {
+                if slot.engine_for(&os) == corelens_collect::engine::Kind::Rust {
+                    let met = catalogs
+                        .iter()
+                        .find(|c| c.os == os)
+                        .is_some_and(|c| c.rust_session_met_hardware());
+                    run.log.push(format!(
+                        "the session went through the Rust session engine{}",
+                        if met {
+                            ""
+                        } else {
+                            "; its session for this OS has not met a real device yet"
+                        }
+                    ));
+                }
+            }
+            // The two engines compared: a second session through the other
+            // engine, only now that the first has closed, with the login the
+            // device accepted and no other.
+            if let (Some((key, keyed_by)), None, false) =
+                (session_shadow, run.failure.as_ref(), options.plan_only)
+            {
+                send(CollectionEvent::Device {
+                    run_id: run_id2.clone(),
+                    device_id: job.device_id.clone(),
+                    host: host.clone(),
+                    phase: "comparing session engines".into(),
+                });
+                let accepted = job.logins[used].auth.clone();
+                let Some(found) = slot
+                    .shadow(catalogs, &job.target, &accepted, options, &run, key, token)
+                    .await
+                else {
+                    return (
+                        slot,
+                        Collected {
+                            job,
+                            run: None,
+                            lost: false,
+                        },
+                    );
+                };
+                run.log.push(format!(
+                    "session engines compared, the {} engine repeating the {}: {} of {} commands differed{}",
+                    found.shadow,
+                    found.primary,
+                    found.mismatches.len(),
+                    found.compared,
+                    found.failure.as_ref().map(|f| format!("; the second session ended early ({f})")).unwrap_or_default()
+                ));
+                if let Ok(conn) = state.db.lock() {
+                    if let Err(e) = crate::session_shadow::write(
+                        &conn,
+                        run_id2,
+                        &job.device_id,
+                        &found,
+                        keyed_by,
+                        crate::db::now_ms(),
+                    ) {
+                        run.log
+                            .push(format!("the comparison could not be kept: {e}"));
+                    }
+                }
             }
             // Stop ends the SNMP and REST phases at once as well.
             let stopped = {
@@ -1907,6 +2040,21 @@ pub async fn start_collection(
     };
     let catalogs = load_catalogs(&app)?;
     let location = sidecar_location(&app)?;
+    // Each OS's engine: its catalog's, or a choice made in Settings, or
+    // every OS on the Rust engine where the environment says so.
+    // A choice made in Settings, and a comparison, only where the switch
+    // (CORELENS_SESSION_ENGINE) is on; off, the default, the sidecar.
+    let switch = corelens_collect::engine::Switch::from_env();
+    let engines = {
+        let conn = state.db.lock().map_err(db_err)?;
+        switch.choice(&catalogs, &crate::session_shadow::chosen(&conn))
+    };
+    // Only for a run that will send commands, and only when ticked.
+    if input.session_shadow && !input.plan_only {
+        crate::session_shadow::switch_allows(switch, "Comparing the session engines")?;
+    }
+    let session_shadow =
+        (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
     let host_keys = crate::discovery::load_host_keys(&state)?;
     let ticket = state.jobs.start(crate::jobs::Kind::Collect)?;
@@ -1963,6 +2111,7 @@ pub async fn start_collection(
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
         api: read_through_api(api_login.as_ref()),
+        legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.
@@ -2034,6 +2183,8 @@ pub async fn start_collection(
         catalogs,
         options,
         location,
+        engines,
+        session_shadow,
         host_keys,
         diagnostic,
         secrets,
@@ -2198,8 +2349,10 @@ pub(crate) fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
 /// capture writes them (`NNN-show-ip-arp.txt`) or by hand
 /// (`show ip arp.txt`) — through the identical pipeline with no device:
 /// fingerprint from the version file, capabilities from the probe files,
-/// the plan, then every step whose file exists parsed by the sidecar's
-/// `parse` op. VRF-expanded commands are found by their file names.
+/// the plan, then every step whose file exists read in Rust as a
+/// capture is read (`reply::outcome_from_capture`, as the sidecar's
+/// `parse` read it), with no sidecar.
+/// VRF-expanded commands are found by their file names.
 #[tauri::command]
 pub async fn import_captures(
     app: AppHandle,
@@ -2209,55 +2362,16 @@ pub async fn import_captures(
 ) -> CmdResult<String> {
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, &project_id)?;
-    let root = PathBuf::from(&folder);
-    if !root.is_dir() {
+    if !Path::new(&folder).is_dir() {
         return Err("That folder does not exist.".into());
     }
     let catalogs = load_catalogs(&app)?;
-    let location = sidecar_location(&app)?;
-    let stamp = crate::db::now_ms();
-    let run_id = format!("imp-{stamp}");
-    {
-        let conn = state.db.lock().map_err(db_err)?;
-        cdb::open_run(
-            &conn,
-            &run_id,
-            &project_id,
-            &folder,
-            false,
-            Some(&folder),
-            "import",
-        )
-        .map_err(db_err)?;
-    }
     let options = RunOptions {
         engine: Some(rust_engine(&app)?),
         shadow: shadow_on(&state, &project_id),
         ..Default::default()
     };
-    let mut sidecar = Sidecar::spawn(&location).await.map_err(|e| e.to_string())?;
-    let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    hosts.sort();
-    let mut imported = 0usize;
-    for host_dir in hosts {
-        let host = host_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let files = capture_files(&host_dir);
-        let run = import_one(&mut sidecar, &catalogs, &host, &files, &options).await;
-        persist_device(&state, &run_id, &run, None, &[])?;
-        imported += 1;
-    }
-    sidecar.quit().await;
-    let conn = state.db.lock().map_err(db_err)?;
-    cdb::finish_run(&conn, &run_id, "finished").map_err(db_err)?;
-    cdb::prune_raw(&conn, &project_id, cdb::RAW_KEPT_RUNS).map_err(db_err)?;
-    drop(conn);
+    let (run_id, imported) = import_folder(&state, &project_id, &folder, &catalogs, &options)?;
     crate::commands::emit_in(
         &app,
         epoch,
@@ -2273,6 +2387,53 @@ pub async fn import_captures(
     );
     crate::intent::run_finished(&app, &state, epoch, &project_id, &run_id);
     Ok(run_id)
+}
+
+/// The import itself: one run of the project, a device per host folder,
+/// each persisted as a collection persists it. (run id, devices imported).
+fn import_folder(
+    state: &AppState,
+    project_id: &str,
+    folder: &str,
+    catalogs: &[Catalog],
+    options: &RunOptions,
+) -> CmdResult<(String, usize)> {
+    let root = PathBuf::from(folder);
+    let run_id = format!("imp-{}", crate::db::now_ms());
+    {
+        let conn = state.db.lock().map_err(db_err)?;
+        cdb::open_run(
+            &conn,
+            &run_id,
+            project_id,
+            folder,
+            false,
+            Some(folder),
+            "import",
+        )
+        .map_err(db_err)?;
+    }
+    let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    hosts.sort();
+    let mut imported = 0usize;
+    for host_dir in hosts {
+        let host = host_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let files = capture_files(&host_dir);
+        let run = import_one(catalogs, &host, &files, options);
+        persist_device(state, &run_id, &run, None, &[])?;
+        imported += 1;
+    }
+    let conn = state.db.lock().map_err(db_err)?;
+    cdb::finish_run(&conn, &run_id, "finished").map_err(db_err)?;
+    cdb::prune_raw(&conn, project_id, cdb::RAW_KEPT_RUNS).map_err(db_err)?;
+    Ok((run_id, imported))
 }
 
 /// (slug, path) for every `.txt` in a host's folder; the numeric prefix the
@@ -2373,8 +2534,7 @@ fn vrfs_from_files(catalog: &Catalog, files: &[(String, PathBuf)]) -> Vec<String
     vrfs
 }
 
-async fn import_one(
-    sidecar: &mut Sidecar,
+fn import_one(
     catalogs: &[Catalog],
     host: &str,
     files: &[(String, PathBuf)],
@@ -2450,41 +2610,18 @@ async fn import_one(
     let p = plan(catalog, &facts);
     run.plan = Some(p.clone());
     for step in &p.steps {
-        let command = catalog.commands.iter().find(|c| c.id == step.id);
-        let also: Vec<String> = command.map(|c| c.also.clone()).unwrap_or_default();
-        let candidates: Vec<PathBuf> = files_for(files, &step.cmd)
-            .into_iter()
-            .map(|(_, p)| p)
-            .collect();
-        let Some(path) = candidates.first() else {
+        let Some((_, path)) = files_for(files, &step.cmd).into_iter().next() else {
             continue;
         };
-        let raw = read(path);
-        let parser = corelens_collect::run::sidecar_parser(step, catalog, options);
-        let outcome = match sidecar
-            .parse(&catalog.os, &step.cmd, &parser, &also, &raw)
-            .await
-        {
-            Ok(r) => {
-                let mut o: CommandOutcome = r.into();
-                // A capture's reply was answered whenever it was captured,
-                // which this file does not say; the time of the import is
-                // not when the device said it.
-                o.finished_ms = 0;
-                corelens_collect::run::settle(&mut o, step, catalog, &also, options);
-                // A configuration is scrubbed as a live run scrubs it,
-                // whether it is kept as it is or also read by a reader.
-                if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
-                    o.raw = corelens_collect::scrub::scrub(&o.raw);
-                }
-                o
-            }
-            Err(e) => CommandOutcome {
-                status: "error".into(),
-                error: Some(e.to_string()),
-                ..Default::default()
-            },
-        };
+        // A capture's reply was answered whenever it was captured, which
+        // the file does not say: `finished_ms` stays 0 rather than the
+        // time of the import.
+        let mut outcome =
+            corelens_collect::reply::outcome_from_capture(step, &read(&path), catalog, options);
+        // A configuration is scrubbed as a live run scrubs it.
+        if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
+            outcome.raw = corelens_collect::scrub::scrub(&outcome.raw);
+        }
         run.results.push(StepResult {
             step: step.clone(),
             outcome,
@@ -2498,6 +2635,33 @@ async fn import_one(
 
 #[cfg(test)]
 mod tests {
+    /// The older SSH algorithms are allowed only for what is an address or
+    /// a host name, each named once; anything else is refused with its name.
+    #[test]
+    fn older_ssh_algorithms_are_allowed_only_for_named_devices() {
+        let hosts = |h: &[&str]| {
+            super::legacy_ssh_hosts(&h.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            hosts(&[
+                " 192.0.2.10 ",
+                "",
+                "old-sw.example.net",
+                "192.0.2.10",
+                "2001:db8::1"
+            ])
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+            ["192.0.2.10", "2001:db8::1", "old-sw.example.net"]
+        );
+        assert!(hosts(&[]).unwrap().is_empty());
+        for bad in ["192.0.2.10; reload", "-oProxyCommand=x", "a b"] {
+            assert!(hosts(&[bad]).unwrap_err().contains(bad), "{bad}");
+        }
+        assert!(hosts(&vec!["192.0.2.1"; 1001]).is_err());
+    }
+
     /// A release build carries no path of the machine that built it: the
     /// development checkout is reached only through `repo_root()`, whose
     /// manifest path is compiled into debug and test builds alone. Every
@@ -2673,6 +2837,8 @@ mod tests {
                 cwd: PathBuf::from("/nonexistent"),
                 templates_dir: PathBuf::from("/nonexistent"),
             },
+            engines: Default::default(),
+            session_shadow: None,
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
             secrets: vec!["not-a-real-password".into()],
@@ -2712,6 +2878,207 @@ mod tests {
             cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap()[0].status,
             "failed"
         );
+    }
+
+    /// A run with the two session engines compared, as `start_collection`
+    /// runs it, over three switches of the simulated campus: each is
+    /// collected by the sidecar, then logged in to once more and repeated by
+    /// the Rust engine; none differs; and the database, read back, holds a
+    /// line per switch and not one line of any reply a switch gave, nor a
+    /// password. Skipped where the development sidecar is not set up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_comparing_the_session_engines_keeps_no_reply_text() {
+        use std::sync::{Arc, Mutex};
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let python = std::env::var("CORELENS_SIDECAR_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| repo.join("sidecar/.venv/bin/python"));
+        if !python.exists() {
+            eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
+            return;
+        }
+        let location = SidecarLocation {
+            python,
+            cwd: repo.join("sidecar"),
+            templates_dir: repo.join("resources/templates/ntc"),
+        };
+        let net = crate::diagnose::score::network("campus");
+        let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        cdb::open_run(
+            &state.db.lock().unwrap(),
+            "run-s",
+            "p1",
+            "127.31.1.1",
+            false,
+            None,
+            "live",
+        )
+        .unwrap();
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let targets = ["127.31.1.1", "127.31.1.11", "127.31.1.21"];
+        let plan = RunPlan {
+            targets: targets.map(String::from).to_vec(),
+            limits: corelens_collect::follow::Limits {
+                max_hops: 0,
+                max_devices: 3,
+                subnets: Vec::new(),
+                follow_anywhere: false,
+                login_classes: Vec::new(),
+            },
+            scan_subnets: Vec::new(),
+            port: sim.port(),
+            os_hint: None,
+            role_override: None,
+            transport: Default::default(),
+            hop_through: false,
+            following: false,
+            rules: Vec::new(),
+            auth: Auth {
+                username: "reader".into(),
+                password: crate::mcp::fake_device::PASSWORD.into(),
+                enable: None,
+                private_key: None,
+            },
+            more_logins: Vec::new(),
+            api_login: None,
+            fmc_host: None,
+            snmp_auth: None,
+            catalogs: corelens_catalog::load_dir(&repo.join("resources/catalog")).unwrap(),
+            options: RunOptions {
+                engine: Some(Arc::new(corelens_catalog::textfsm::Engine::new(
+                    repo.join("resources/templates/ntc"),
+                ))),
+                ..Default::default()
+            },
+            location,
+            engines: corelens_collect::engine::Choice::sidecar(),
+            session_shadow: Some(crate::session_shadow::run_key(&state)),
+            host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
+            diagnostic: None,
+            secrets: vec![crate::mcp::fake_device::PASSWORD.into()],
+            run_id: "run-s".into(),
+            project_id: "p1".into(),
+            token: ticket.token(),
+            progress: ticket.progress(),
+            login: crate::device_ledger::login(&state, Some("p1"), Some("cred-1")),
+        };
+        let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
+        let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
+        run_collection(plan, &state, &send).await;
+        let events = events.into_inner().unwrap();
+        let finished = events.iter().find_map(|ev| match ev {
+            CollectionEvent::Finished {
+                devices,
+                failed,
+                cancelled,
+                ..
+            } => Some((*devices, *failed, *cancelled)),
+            _ => None,
+        });
+        assert_eq!(finished, Some((3, 0, false)));
+        let compared_phase = events.iter().filter(|ev| matches!(ev, CollectionEvent::Device { phase, .. } if phase == "comparing session engines")).count();
+        assert_eq!(
+            compared_phase, 3,
+            "each switch says when its second session starts"
+        );
+        // Each switch: the fingerprint's login, the collection's, and one more
+        // for the comparison.
+        for d in net
+            .devices
+            .iter()
+            .filter(|d| targets.contains(&d.spec.address.as_str()))
+        {
+            let logins = sim
+                .ssh_logins()
+                .iter()
+                .filter(|n| **n == d.spec.name)
+                .count();
+            assert_eq!(logins, 3, "{}: {:?}", d.spec.name, sim.ssh_logins());
+        }
+        let conn = state.db.lock().unwrap();
+        type Kept = (String, String, String, i64, i64, Option<String>, String);
+        let lines: Vec<Kept> = conn
+            .prepare("SELECT host, primary_engine, shadow_engine, compared, mismatches, failure, keyed_by FROM session_shadow_devices WHERE run_id = 'run-s' ORDER BY host")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for (host, first, second, compared, mismatches, failure, keyed_by) in &lines {
+            assert_eq!(
+                (
+                    first.as_str(),
+                    second.as_str(),
+                    *mismatches,
+                    failure.as_deref(),
+                    keyed_by.as_str()
+                ),
+                ("sidecar", "rust", 0, None, "vault"),
+                "{host}"
+            );
+            assert!(*compared > 20, "{host}: {compared} commands compared");
+        }
+        let period = crate::session_shadow::period(&conn, Some("p1")).unwrap();
+        assert_eq!(period.len(), 1);
+        assert_eq!(
+            (
+                period[0].os.as_str(),
+                period[0].runs,
+                period[0].clean_runs,
+                period[0].mismatched_runs,
+                period[0].devices
+            ),
+            ("cisco_ios", 1, 1, 0, 3)
+        );
+        // The ledger says the run asked for the second logins.
+        let records =
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1")).unwrap();
+        let started = &records
+            .iter()
+            .find(|r| r.1 == "collection.started")
+            .unwrap()
+            .3;
+        assert_eq!(started["sessionShadow"], serde_json::json!(true));
+        // Read the store back: nothing any of the three switches answered.
+        let kept = crate::session_shadow::everything_kept(&conn);
+        let mut checked = 0;
+        for d in net
+            .devices
+            .iter()
+            .filter(|d| targets.contains(&d.spec.address.as_str()))
+        {
+            let dir = net.root.join(
+                d.spec
+                    .dir
+                    .clone()
+                    .unwrap_or_else(|| d.spec.name.to_lowercase()),
+            );
+            for f in std::fs::read_dir(&dir).unwrap().flatten() {
+                for line in std::fs::read_to_string(f.path())
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.len() >= 6 && l.chars().any(|c| !c.is_ascii_hexdigit()))
+                {
+                    checked += 1;
+                    assert!(
+                        !kept.contains(line),
+                        "{line:?} from {} is in the shadow store",
+                        f.path().display()
+                    );
+                }
+            }
+            assert!(
+                !kept.contains(&d.spec.name),
+                "{} is in the shadow store",
+                d.spec.name
+            );
+        }
+        assert!(checked > 500, "only {checked} reply lines checked");
+        assert!(!kept.contains(crate::mcp::fake_device::PASSWORD));
+        assert_eq!(corelens_collect::scrub::scrub(&kept), kept);
     }
 
     /// A collection run as `start_collection` runs it, against the
@@ -2797,6 +3164,8 @@ mod tests {
                 ..Default::default()
             },
             location,
+            engines: Default::default(),
+            session_shadow: None,
             host_keys: Arc::new(Mutex::new(corelens_discover::hostkeys::HostKeyStore::new())),
             diagnostic: None,
             secrets: vec!["not-a-real-password".into(), "not-a-real-enable".into()],
@@ -2896,6 +3265,11 @@ mod tests {
             assert_eq!(started["targets"].as_array().map(Vec::len), Some(7));
             assert_eq!(started["login"]["label"], "reader");
             assert_eq!(started["workspace"], json!(crate::workspaces::UNASSIGNED));
+            assert_eq!(
+                started["sessionShadow"],
+                json!(false),
+                "no second login asked for"
+            );
             let ended = &records
                 .iter()
                 .find(|r| r.1 == "collection.ended")
@@ -3078,6 +3452,227 @@ mod tests {
     use crate::collection_db as cdb;
     use corelens_collect::tables::normalise;
     use serde_json::json;
+
+    /// A simulated device's replies as a host folder of captures. Its
+    /// structured replies are named as a kept diagnostic names them, after
+    /// the command as sent, suffix and all (`show-interface-brief-json.txt`).
+    fn captured(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+        {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+
+    /// Capture import needs no sidecar: an NX-OS folder of JSON replies
+    /// and a Junos folder of XML replies become a run whose structured
+    /// steps were read in Rust into the tables, and a secret in a
+    /// structured reply is not in the reply kept with the run.
+    #[test]
+    fn captures_are_imported_with_no_sidecar() {
+        let networks = super::repo_root()
+            .unwrap()
+            .join("crates/corelens-sim/networks");
+        let folder = tempfile::tempdir().unwrap();
+        captured(
+            &networks.join("fabric/leaf-1"),
+            &folder.path().join("leaf-1"),
+        );
+        captured(
+            &networks.join("access-junos/acc-j1"),
+            &folder.path().join("acc-j1"),
+        );
+        // A secret in each kind of structured reply; obviously fake values.
+        let edit = |path: std::path::PathBuf, from: &str, to: &str| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(from), "{}", path.display());
+            std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+        };
+        edit(
+            folder
+                .path()
+                .join("acc-j1/show-interfaces-terse-display-xml.txt"),
+            "<physical-interface>",
+            "<physical-interface>\n<authentication-key>not-a-real-xml-secret</authentication-key>",
+        );
+        edit(
+            folder
+                .path()
+                .join("leaf-1/show-interface-description-json.txt"),
+            "{",
+            "{\n  \"note\": \"ppp chap password 0 not-a-real-json-secret\",",
+        );
+
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let catalogs =
+            corelens_catalog::load_dir(&super::repo_root().unwrap().join("resources/catalog"))
+                .unwrap();
+        let options = super::RunOptions {
+            engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
+                super::repo_root().unwrap().join("resources/templates/ntc"),
+            ))),
+            ..Default::default()
+        };
+        let (run_id, imported) = super::import_folder(
+            &state,
+            "p1",
+            &folder.path().to_string_lossy(),
+            &catalogs,
+            &options,
+        )
+        .unwrap();
+        assert_eq!(imported, 2);
+
+        let conn = state.db.lock().unwrap();
+        let devices = cdb::list_devices(&conn, &run_id).unwrap();
+        let os: std::collections::BTreeMap<String, Option<String>> = devices
+            .iter()
+            .map(|d| (d.host.clone(), d.os.clone()))
+            .collect();
+        assert_eq!(
+            os.get("leaf-1").cloned().flatten().as_deref(),
+            Some("cisco_nxos"),
+            "{devices:?}"
+        );
+        assert_eq!(
+            os.get("acc-j1").cloned().flatten().as_deref(),
+            Some("juniper_junos"),
+            "{devices:?}"
+        );
+        let log = cdb::list_log(&conn, &run_id, None).unwrap();
+        for (host, parser, cmd) in [
+            ("leaf-1", "json", "show interface brief | json"),
+            ("leaf-1", "json", "show interface description | json"),
+            ("acc-j1", "xml", "show interfaces terse | display xml"),
+            ("acc-j1", "xml", "show lldp neighbors | display xml"),
+        ] {
+            let device = devices.iter().find(|d| d.host == host).unwrap();
+            let e = log
+                .iter()
+                .find(|e| e.device_id == device.device_id && e.cmd == cmd)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{host}: `{cmd}` was not imported: {:?}",
+                        log.iter()
+                            .filter(|e| e.device_id == device.device_id)
+                            .map(|e| (&e.cmd, &e.parser, &e.status, e.rows))
+                            .collect::<Vec<_>>()
+                    )
+                });
+            assert_eq!(
+                (e.parser.as_str(), e.status.as_str(), e.engine.as_deref()),
+                (parser, "ok", Some("rust")),
+                "{host} `{cmd}`: {:?}",
+                e.error
+            );
+            assert!(e.rows > 0, "{host} `{cmd}` gave no rows");
+        }
+        for host in ["leaf-1", "acc-j1"] {
+            let device = devices.iter().find(|d| d.host == host).unwrap();
+            assert!(
+                !cdb::read_table(&conn, &run_id, "interface", Some(&device.device_id))
+                    .unwrap()
+                    .is_empty(),
+                "{host} has interfaces"
+            );
+        }
+        for (host, cmd, secret) in [
+            (
+                "acc-j1",
+                "show interfaces terse | display xml",
+                "not-a-real-xml-secret",
+            ),
+            (
+                "leaf-1",
+                "show interface description | json",
+                "not-a-real-json-secret",
+            ),
+        ] {
+            let device = devices.iter().find(|d| d.host == host).unwrap();
+            let e = log
+                .iter()
+                .find(|e| e.device_id == device.device_id && e.cmd == cmd)
+                .unwrap();
+            let kept = cdb::read_raw(
+                &conn,
+                &run_id,
+                e.raw_ref.as_deref().expect("the reply is kept"),
+            )
+            .unwrap()
+            .expect("kept");
+            assert!(!kept.contains(secret), "{host} `{cmd}` kept: {kept}");
+            assert!(
+                kept.contains("TABLE_interface") || kept.contains("physical-interface"),
+                "the rest of the reply is kept: {kept}"
+            );
+        }
+    }
+
+    /// A capture is read as the sidecar's `parse` read it: what the device
+    /// said is never taken for a refusal because it holds the catalog's
+    /// words for one. A configuration whose description says "syntax
+    /// error" is imported with its rows, not as a command the device
+    /// rejected.
+    #[test]
+    fn a_capture_holding_a_refusal_s_words_is_imported_as_read() {
+        let networks = super::repo_root()
+            .unwrap()
+            .join("crates/corelens-sim/networks");
+        let folder = tempfile::tempdir().unwrap();
+        captured(
+            &networks.join("access-junos/acc-j1"),
+            &folder.path().join("acc-j1"),
+        );
+        let file = folder
+            .path()
+            .join("acc-j1/show-configuration-interfaces-display-inheritance-display-xml.txt");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            text.replacen(
+                "<description>to ACC-J2</description>",
+                "<description>to ACC-J2 (was syntax error on old uplink)</description>",
+                1,
+            ),
+        )
+        .unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let catalogs =
+            corelens_catalog::load_dir(&super::repo_root().unwrap().join("resources/catalog"))
+                .unwrap();
+        let options = super::RunOptions {
+            engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
+                super::repo_root().unwrap().join("resources/templates/ntc"),
+            ))),
+            ..Default::default()
+        };
+        let (run_id, _) = super::import_folder(
+            &state,
+            "p1",
+            &folder.path().to_string_lossy(),
+            &catalogs,
+            &options,
+        )
+        .unwrap();
+        let conn = state.db.lock().unwrap();
+        let log = cdb::list_log(&conn, &run_id, None).unwrap();
+        let cmd = "show configuration interfaces | display inheritance | display xml";
+        let e = log.iter().find(|e| e.cmd == cmd).unwrap_or_else(|| {
+            panic!(
+                "`{cmd}` was not imported: {:?}",
+                log.iter().map(|e| &e.cmd).collect::<Vec<_>>()
+            )
+        });
+        assert_eq!(
+            (e.status.as_str(), e.error.as_deref()),
+            ("ok", None),
+            "a capture taken for a refusal"
+        );
+        assert!(e.rows > 0, "no rows from `{cmd}`");
+    }
 
     /// With no diagnostic folder asked for, every reply is still kept with
     /// the run, redacted, and the command log points at it.
@@ -4514,7 +5109,7 @@ fn evidence(a: &corelens_collect::live::LiveAnswer) -> corelens_path::compare::L
 /// Each collected device on a modeled path asked, with its
 /// catalog's `live_path` commands, what it would do with this flow now.
 /// One login per device, never cycled; the read-only guard in
-/// `Sidecar::run` is the one every collection command passes.
+/// `session::guarded_run` is the one every collection command passes.
 #[tauri::command]
 pub async fn collection_live(
     app: AppHandle,

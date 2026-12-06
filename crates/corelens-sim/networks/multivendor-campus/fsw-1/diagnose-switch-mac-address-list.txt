@@ -1,0 +1,14 @@
+flag bit pattern: 0x00000000
+vlan map: 0-4094
+
+MAC: 02:09:0f:62:07:00	VLAN: 4094 Port: internal(port-id 51)
+  Flags: 0x00000020 [ static ]
+
+MAC: 02:62:0a:00:00:81	VLAN: 10 Port: port1(port-id 1)
+  Flags: 0x00010441 [ hit dynamic src-hit native ]
+
+MAC: 02:a0:62:01:00:00	VLAN: 99 Port: port49(port-id 49)
+  Flags: 0x00010441 [ hit dynamic src-hit native ]
+
+MAC: 02:a0:62:01:00:0a	VLAN: 10 Port: port49(port-id 49)
+  Flags: 0x00000001 [ dynamic ]

@@ -1,0 +1,10 @@
+
+ Status and Counters - Port Address Table
+
+  MAC Address       Port                            VLAN
+  ----------------- ------------------------------- ----
+  02aa61-000301     49                              99
+  02aa61-100021     3                               10
+  02aa61-100023     7                               10
+  02aa61-100031     12                              10
+

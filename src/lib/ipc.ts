@@ -1648,9 +1648,15 @@ export type CollectionInput = {
   fallbackCredentialIds?: string[];
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
+  /** The devices, by address, the older SSH algorithms are allowed for.
+   *  Only the Rust session engine tells them apart. */
+  legacySshHosts?: string[];
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
   bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
+  /** Compare the two session engines on this run: every device is logged
+   *  in to once more, through the other engine, after its first session. */
+  sessionShadow?: boolean;
 };
 
 export type CollectionRunSummary = {
@@ -1952,6 +1958,26 @@ export type WhatIfAnswer = {
 };
 
 /** Per (os, command), how often both parsers read a reply and how often they disagreed. */
+/** One OS in Settings → Session engines, as `OsEngine` in src-tauri/src/session_shadow.rs. */
+export type OsEngine = {
+  os: string;
+  vendor: string;
+  name: string;
+  /** What the OS's catalog says. */
+  catalog: 'sidecar' | 'rust';
+  /** What a person chose here, if anything. */
+  chosen?: 'sidecar' | 'rust' | null;
+  /** The engine its sessions go through. */
+  engine: 'sidecar' | 'rust';
+  /** Whether the Rust engine's session for it has met a real device. */
+  rustSession: 'unverified' | 'lab';
+  /** The environment puts every OS on the Rust engine. */
+  environment: boolean;
+};
+
+/** The compare period for one OS, as `PeriodLine` in src-tauri/src/session_shadow.rs. */
+export type ShadowPeriodLine = { os: string; runs: number; cleanRuns: number; mismatchedRuns: number; failedRuns: number; devices: number; commands: number; mismatches: number; firstMs: number; lastMs: number };
+
 export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
 
 /** Where a fact came from: what `cite_resolve` answers for an evidence handle. */
@@ -3165,7 +3191,10 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store' }> {
+  /** `sessionEngine`: which engine carries a collection's sessions;
+   *  `sessionEngines`: whether the switch lets the Rust session engine be
+   *  chosen or compared at all. */
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }
@@ -3676,6 +3705,25 @@ export const ipc = {
   },
   shadowReport(projectId: string) {
     return invoke<ShadowLine[]>('shadow_report', { projectId });
+  },
+  /** Every OS with a session, and the engine it goes through. */
+  sessionEngines() {
+    return invoke<OsEngine[]>('session_engines');
+  },
+  /** Choose an OS's engine; null for its catalog's own. */
+  sessionEngineSet(os: string, engine: 'sidecar' | 'rust' | null) {
+    return invoke<OsEngine[]>('session_engine_set', { os, engine });
+  },
+  /** The compare period: per OS, the runs that compared the two engines. */
+  sessionShadowReport(projectId?: string) {
+    return invoke<ShadowPeriodLine[]>('session_shadow_report', { projectId });
+  },
+  /** Every shadow kept, as JSON: locators and counts, no reply text. */
+  sessionShadowExport() {
+    return invoke<string>('session_shadow_export');
+  },
+  sessionShadowClear() {
+    return invoke<number>('session_shadow_clear');
   },
   collectionTable(runId: string, table: string, deviceId?: string) {
     return invoke<Record<string, unknown>[]>('collection_table', { runId, table, deviceId });

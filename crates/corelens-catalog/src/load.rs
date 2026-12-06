@@ -92,6 +92,18 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             out.push(format!("{os}: parser_engine {e:?} is not rust or sidecar"));
         }
     }
+    if let Some(e) = &catalog.session_engine {
+        if e != "rust" && e != "sidecar" {
+            out.push(format!("{os}: session_engine {e:?} is not rust or sidecar"));
+        }
+    }
+    if let Some(v) = &catalog.session_verified {
+        if v != "unverified" && v != "lab" {
+            out.push(format!(
+                "{os}: session_verified {v:?} is not unverified or lab"
+            ));
+        }
+    }
     if let Some(p) = &catalog.session.prompt_pattern {
         check_fancy("session.prompt_pattern", p, &mut out);
     }
@@ -451,6 +463,82 @@ mod tests {
             all.len(),
             all.join("\n")
         );
+    }
+
+    /// Every OS names its session engine and the Rust engine's session
+    /// verification, and both are the safe ones: the Python sidecar
+    /// carries every OS's sessions until a person chooses otherwise, and
+    /// no OS says its Rust session has met hardware, because none has.
+    #[test]
+    fn every_os_is_on_the_sidecar_and_its_rust_session_is_unverified() {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        for c in &catalogs {
+            assert_eq!(
+                c.session_engine.as_deref(),
+                Some("sidecar"),
+                "{}: session_engine is written out, and is sidecar",
+                c.os
+            );
+            assert_eq!(c.session_engine(), "sidecar", "{}", c.os);
+            assert_eq!(
+                c.session_verified.as_deref(),
+                Some("unverified"),
+                "{}: session_verified is written out, and is unverified",
+                c.os
+            );
+            assert!(!c.rust_session_met_hardware(), "{}", c.os);
+        }
+    }
+
+    /// A catalog that says nothing is on the sidecar and unverified; the
+    /// two keys take only their own words, and the session flag is not
+    /// the commands' `verified:` (which has `docs` as well).
+    #[test]
+    fn the_session_engine_and_its_verification_take_only_their_own_words() {
+        let base = "vendor: X\nos: x_os\nname: X\nphase: 2\nsession: {}\n";
+        let quiet: Catalog = serde_yaml_ng::from_str(base).unwrap();
+        assert_eq!(
+            (quiet.session_engine(), quiet.rust_session_met_hardware()),
+            ("sidecar", false)
+        );
+        assert!(
+            problems(&quiet, None).is_empty(),
+            "{:?}",
+            problems(&quiet, None)
+        );
+        let rust: Catalog = serde_yaml_ng::from_str(&format!(
+            "{base}session_engine: rust\nsession_verified: lab\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            (rust.session_engine(), rust.rust_session_met_hardware()),
+            ("rust", true)
+        );
+        assert!(
+            problems(&rust, None).is_empty(),
+            "{:?}",
+            problems(&rust, None)
+        );
+        for (key, word) in [
+            ("session_engine", "python"),
+            ("session_engine", "Rust"),
+            ("session_verified", "docs"),
+            ("session_verified", "verified"),
+            ("session_verified", "simulator"),
+        ] {
+            let bad: Catalog = serde_yaml_ng::from_str(&format!("{base}{key}: {word}\n")).unwrap();
+            let found = problems(&bad, None);
+            assert!(
+                found.iter().any(|p| p.contains(key) && p.contains(word)),
+                "{key}: {word} is refused: {found:?}"
+            );
+            assert_eq!(
+                bad.session_engine(),
+                "sidecar",
+                "a word not understood leaves the sidecar in place"
+            );
+            assert!(!bad.rust_session_met_hardware());
+        }
     }
 
     #[test]

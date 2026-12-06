@@ -1,0 +1,2 @@
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  10.255.62.1           2   02a0.6201.0000  ARPA   ve 99

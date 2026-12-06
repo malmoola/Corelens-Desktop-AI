@@ -312,7 +312,7 @@ commands:
     /// An FTD answers the ASA catalog's fingerprint and is opened with the
     /// catalog's FTD session, its bare `>` prompt and no `enable`; an ASA,
     /// or a run that started from a known OS, with the catalog's own. A
-    /// hint may name the FTD itself. The sidecar is never given the
+    /// hint may name the FTD itself. The engines are never given the
     /// variants themselves.
     #[test]
     fn an_ftd_is_opened_with_the_asa_catalog_s_ftd_session() {

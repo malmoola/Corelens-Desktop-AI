@@ -1,0 +1,4 @@
+Context Name      Class      Interfaces           Mode         URL
+*admin            default    Management1/1        Routed       disk0:/admin.cfg
+ CUST-A           default    GigabitEthernet1/1-1/3 Routed     disk0:/CUST-A.cfg
+Total active Security Contexts: 2

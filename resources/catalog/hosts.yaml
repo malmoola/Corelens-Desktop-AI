@@ -21,14 +21,24 @@ os: hosts
 name: Linux and Proxmox
 ntc_platform: linux
 phase: 2
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: ip -j link
   match_regex: '"ifname"'
 session:
   source: generic shell prompt
+  # The prompt every common shell draws by default: Debian and Proxmox
+  # (`user@host:dir$`), the Red Hat family (`[user@host dir]$`), Alpine and
+  # BusyBox (`host:dir#`), Gentoo and older Raspberry Pi OS
+  # (`user@host dir $`) and openSUSE (`user@host:dir>`). Never a JSON line,
+  # which a looser pattern would end a reply at. A prompt set by hand to
+  # something else is not recognised.
   privilege_levels:
     exec:
-      pattern: ^\S+@\S+:.*[$#]\s?$
+      pattern: '^(?:\S+@\S+:.*|\[\S+@\S+ [^\]]*\]|[\w.\-]+:\S*|\S+@\S+ \S+)\s?[$#>]\s?$'
   default_privilege: exec
   failed_when_contains:
     - "command not found"

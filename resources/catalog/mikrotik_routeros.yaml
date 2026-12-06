@@ -17,19 +17,32 @@ name: RouterOS
 ntc_platform: mikrotik_routeros
 phase: 2
 parser_engine: rust
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: /system resource print
   match_regex: "platform: MikroTik|RouterOS"
 session:
   source: scrapli_community scrapli_community.mikrotik.routeros.sync_driver.MikrotikRouterOSDriver
   prompt_pattern: \[[a-z0-9@.\-_+\s]{1,48}@[a-z0-9.\-_\s]{1,64}\].{1,16}>
+  # `quit` at the root menu, where a session always is: `/quit` is outside
+  # the session-step vocabulary, so the Rust session would close the
+  # channel without logging out.
   on_close:
-    - /quit
+    - quit
   paging:
     suffix: " without-paging"
     source: Corelens routeros dialect; RouterOS has no session-wide paging switch
   prompt_echo_twice:
     source: scrapli_community mikrotik_routeros sync_driver.send_command
+  return_char: "\r\n"
+  login:
+    # Console login options on the user name: no colours (c), a dumb
+    # terminal (e), no terminal detection (t), 511 columns, 4098 rows.
+    username_suffix: "+cet511w4098h"
+    source: scrapli_community mikrotik_routeros MikrotikRouterOSDriver (user name and comms_return_char); MikroTik console login documentation
 role_hint: []
 role_defaults: {}
 caps_probe: []

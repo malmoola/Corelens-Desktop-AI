@@ -1,0 +1,9 @@
+Codes: S - State, L - Link, u - Up, D - Down, A - Admin Down
+Interface        IP Address                        S/L  Description
+---------        ----------                        ---  -----------
+eth0             10.255.63.11/24                   u/u  management
+eth1             198.51.100.1/30                   u/u  to mt-br1
+eth2             10.64.0.1/30                      u/u  to er-edge1
+eth3             203.0.113.2/31                    u/u  upstream
+lo               127.0.0.1/8                       u/u  loopback
+                 ::1/128

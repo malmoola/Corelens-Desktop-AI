@@ -17,6 +17,10 @@ name: ArubaOS-Switch / ProCurve
 ntc_platform: hp_procurve
 phase: 1
 parser_engine: rust
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: show system
   match_regex: Software revision|ProCurve|Aruba
@@ -25,16 +29,26 @@ session:
     prompt: any key to continue
     answer: ""
     source: netmiko hp_procurve.py session_preparation
-  prompt_pattern: "[>#]"
+  # The switch's whole name and its `>` or `#` (or `(config)#`) at the end
+  # of a line, as its privilege levels read it: a pattern of the last
+  # character alone makes the prompt `#`, which is none of them. The name
+  # may hold spaces (`hostname "Core Switch 1"`), and the prompt need not
+  # start its line: ProCurve draws it with cursor codes, which taken out
+  # can leave it after earlier text.
+  prompt_pattern: '[\w.\-@/:()]+(?: [\w.\-@/:()]+)*[>#]\s?$'
   privilege_levels:
     exec:
-      pattern: ^[\w.\-@/:()]{1,63}>\s?$
+      pattern: '^[\w.\-@/:()]+(?: [\w.\-@/:()]+)*>\s?$'
     privilege_exec:
-      pattern: ^[\w.\-@/:()]{1,63}#\s?$
+      pattern: '^[\w.\-@/:()]+(?: [\w.\-@/:()]+)*#\s?$'
       escalate: enable
       escalate_auth: true
-      escalate_prompt: (username|login|user name|password)
-      source: "netmiko hp_procurve.py enable: may ask for the username before the password"
+      # The password's question alone: where `enable` asks a user name
+      # first (a manager user name is set), the secret is not typed there,
+      # and the escalation fails rather than send the secret as a name.
+      escalate_prompt: (?i)password
+      previous: exec
+      source: "netmiko hp_procurve.py enable (which may ask for the username before the password)"
   default_privilege: privilege_exec
   paging:
     off:
@@ -46,9 +60,11 @@ session:
     steps:
       - logout
     confirm:
-      prompt: Do you want
-      answer: y
-    source: netmiko hp_procurve.py cleanup
+      - prompt: Do you want to save
+        answer: n
+      - prompt: Do you want to log out
+        answer: y
+    source: netmiko hp_procurve.py cleanup (unsaved configuration is never saved)
   ansi:
     strip: true
     source: netmiko hp_procurve.py ansi_escape_codes = True

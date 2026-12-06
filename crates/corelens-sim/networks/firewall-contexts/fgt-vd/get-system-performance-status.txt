@@ -1,0 +1,19 @@
+CPU states: 1% user 1% system 0% nice 97% idle 0% iowait 0% irq 1% softirq
+CPU0 states: 1% user 1% system 0% nice 97% idle 0% iowait 0% irq 1% softirq
+CPU1 states: 2% user 0% system 0% nice 97% idle 0% iowait 0% irq 1% softirq
+CPU2 states: 1% user 1% system 0% nice 98% idle 0% iowait 0% irq 0% softirq
+CPU3 states: 0% user 1% system 0% nice 98% idle 0% iowait 0% irq 1% softirq
+Memory: 3967724k total, 1348990k used (34.0%), 2399112k free (60.5%), 219622k freeable (5.5%)
+Average network usage: 21480 / 21102 kbps in 1 minute, 20918 / 20766 kbps in 10 minutes, 19880 / 19701 kbps in 30 minutes
+Maximal network usage: 44120 / 43901 kbps in 1 minute, 52011 / 51870 kbps in 10 minutes, 58834 / 58101 kbps in 30 minutes
+Average sessions: 48 sessions in 1 minute, 47 sessions in 10 minutes, 45 sessions in 30 minutes
+Maximal sessions: 61 sessions in 1 minute, 66 sessions in 10 minutes, 70 sessions in 30 minutes
+Average session setup rate: 2 sessions per second in last 1 minute, 2 sessions per second in last 10 minutes, 2 sessions per second in last 30 minutes
+Maximal session setup rate: 9 sessions per second in last 1 minute, 11 sessions per second in last 10 minutes, 14 sessions per second in last 30 minutes
+Average NPU sessions: 6 sessions in last 1 minute, 6 sessions in last 10 minutes, 5 sessions in last 30 minutes
+Maximal NPU sessions: 9 sessions in last 1 minute, 11 sessions in last 10 minutes, 12 sessions in last 30 minutes
+Average nTurbo sessions: 0 sessions in last 1 minute, 0 sessions in last 10 minutes, 0 sessions in last 30 minutes
+Maximal nTurbo sessions: 0 sessions in last 1 minute, 0 sessions in last 10 minutes, 0 sessions in last 30 minutes
+Virus caught: 0 total in 1 minute
+IPS attacks blocked: 0 total in 1 minute
+Uptime: 86 days,  1 hours,  18 minutes

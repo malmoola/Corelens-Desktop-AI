@@ -1,0 +1,212 @@
+Interface GigabitEthernet1/1 "outside", is up, line protocol is up
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex(Full-duplex), Auto-Speed(1000 Mbps)
+	Input flow control is unsupported, output flow control is off
+	Description: ISP-UPLINK
+	MAC address 0200.5516.0101, MTU 1500
+	IP address 198.51.100.10, subnet mask 255.255.255.248
+	247561103 packets input, 151259833933 bytes, 0 no buffer
+	Received 61890 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	826035634 packets output, 630265188742 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 1 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+  Traffic Statistics for "outside":
+	247551171 packets input, 151253874733 bytes
+	826035634 packets output, 630265188742 bytes
+	29796 packets dropped
+      1 minute input rate 3201 pkts/sec,  1952610 bytes/sec
+      1 minute output rate 994 pkts/sec,  576520 bytes/sec
+      1 minute drop rate, 2 pkts/sec
+      5 minute input rate 3194 pkts/sec,  1932370 bytes/sec
+      5 minute output rate 989 pkts/sec,  570653 bytes/sec
+      5 minute drop rate, 1 pkts/sec
+Interface GigabitEthernet1/2 "inside", is up, line protocol is up
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex(Full-duplex), Auto-Speed(1000 Mbps)
+	Input flow control is unsupported, output flow control is off
+	Description: TO-CORE-SW-Gi1/0/48
+	MAC address 0200.5516.0102, MTU 1500
+	IP address 10.50.0.1, subnet mask 255.255.255.252
+	391841069 packets input, 267235609058 bytes, 0 no buffer
+	Received 97960 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	804044824 packets output, 389157694816 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 1 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+  Traffic Statistics for "inside":
+	391827028 packets input, 267227184058 bytes
+	804044824 packets output, 389157694816 bytes
+	42125 packets dropped
+      1 minute input rate 5493 pkts/sec,  3350730 bytes/sec
+      1 minute output rate 5963 pkts/sec,  3458540 bytes/sec
+      1 minute drop rate, 3 pkts/sec
+      5 minute input rate 5486 pkts/sec,  3319030 bytes/sec
+      5 minute output rate 5958 pkts/sec,  3437766 bytes/sec
+      5 minute drop rate, 0 pkts/sec
+Interface GigabitEthernet1/3 "dmz", is up, line protocol is up
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex(Full-duplex), Auto-Speed(1000 Mbps)
+	Input flow control is unsupported, output flow control is off
+	Description: DMZ-WEB
+	MAC address 0200.5516.0103, MTU 1500
+	IP address 172.20.50.1, subnet mask 255.255.255.0
+	2376618 packets input, 1906047636 bytes, 0 no buffer
+	Received 594 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	1312033 packets output, 956472057 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 1 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+  Traffic Statistics for "dmz":
+	2364686 packets input, 1898888036 bytes
+	1312033 packets output, 956472057 bytes
+	35798 packets dropped
+      1 minute input rate 272 pkts/sec,  165920 bytes/sec
+      1 minute output rate 8146 pkts/sec,  4724680 bytes/sec
+      1 minute drop rate, 1 pkts/sec
+      5 minute input rate 265 pkts/sec,  160325 bytes/sec
+      5 minute output rate 8141 pkts/sec,  4697357 bytes/sec
+      5 minute drop rate, 2 pkts/sec
+Interface GigabitEthernet1/4 "", is administratively down, line protocol is down
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex, Auto-Speed
+	Input flow control is unsupported, output flow control is off
+	Available but not configured via nameif
+	MAC address 0200.5516.0104, MTU not set
+	IP address unassigned
+	0 packets input, 0 bytes, 0 no buffer
+	Received 0 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	0 packets output, 0 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 0 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+Interface GigabitEthernet1/5 "", is administratively down, line protocol is down
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex, Auto-Speed
+	Input flow control is unsupported, output flow control is off
+	Available but not configured via nameif
+	MAC address 0200.5516.0105, MTU not set
+	IP address unassigned
+	0 packets input, 0 bytes, 0 no buffer
+	Received 0 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	0 packets output, 0 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 0 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+Interface GigabitEthernet1/6 "", is administratively down, line protocol is down
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex, Auto-Speed
+	Input flow control is unsupported, output flow control is off
+	Available but not configured via nameif
+	MAC address 0200.5516.0106, MTU not set
+	IP address unassigned
+	0 packets input, 0 bytes, 0 no buffer
+	Received 0 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	0 packets output, 0 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 0 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+Interface GigabitEthernet1/7 "", is administratively down, line protocol is down
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex, Auto-Speed
+	Input flow control is unsupported, output flow control is off
+	Available but not configured via nameif
+	MAC address 0200.5516.0107, MTU not set
+	IP address unassigned
+	0 packets input, 0 bytes, 0 no buffer
+	Received 0 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	0 packets output, 0 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 0 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+Interface GigabitEthernet1/8 "", is administratively down, line protocol is down
+  Hardware is Accelerator rev01, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex, Auto-Speed
+	Input flow control is unsupported, output flow control is off
+	Available but not configured via nameif
+	MAC address 0200.5516.0108, MTU not set
+	IP address unassigned
+	0 packets input, 0 bytes, 0 no buffer
+	Received 0 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	0 packets output, 0 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 0 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+Interface Management1/1 "management", is up, line protocol is up
+  Hardware is en_vtun rev00, BW 1000 Mbps, DLY 10 usec
+	Auto-Duplex(Full-duplex), Auto-Speed(1000 Mbps)
+	Input flow control is unsupported, output flow control is unsupported
+	Description: OOB-MGMT
+	Management-only interface. Blocked 0 through-the-device packets
+	MAC address 0200.5516.0109, MTU 1500
+	IP address 10.255.50.1, subnet mask 255.255.255.0
+	693676 packets input, 387071208 bytes, 0 no buffer
+	Received 173 broadcasts, 0 runts, 0 giants
+	0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored, 0 abort
+	0 pause input, 0 resume input
+	0 L2 decode drops
+	863484 packets output, 519817368 bytes, 0 underruns
+	0 pause output, 0 resume output
+	0 output errors, 0 collisions, 1 interface resets
+	0 late collisions, 0 deferred
+	0 input reset drops, 0 output reset drops
+	input queue (blocks free curr/low): hardware (2042/1894)
+	output queue (blocks free curr/low): hardware (2047/1931)
+  Traffic Statistics for "management":
+	679678 packets input, 378672208 bytes
+	863484 packets output, 519817368 bytes
+	41995 packets dropped
+      1 minute input rate 6 pkts/sec,  3660 bytes/sec
+      1 minute output rate 18 pkts/sec,  10440 bytes/sec
+      1 minute drop rate, 2 pkts/sec
+      5 minute input rate 6 pkts/sec,  3630 bytes/sec
+      5 minute output rate 13 pkts/sec,  7501 bytes/sec
+      5 minute drop rate, 1 pkts/sec

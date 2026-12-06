@@ -1,0 +1,9 @@
+Codes: S - State, L - Link, u - Up, D - Down, A - Admin Down
+Interface    IP Address                        S/L  Description                 
+---------    ----------                        ---  -----------                 
+eth0         10.255.63.12/24                   u/u  management
+eth1         -                                 A/D
+eth2         10.64.0.2/30                      u/u  to vyos-edge1
+eth3         10.64.10.1/24                     u/u  LAN
+lo           127.0.0.1/8                       u/u
+             ::1/128

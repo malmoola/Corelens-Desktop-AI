@@ -15,6 +15,10 @@ name: EdgeOS (EdgeRouter)
 ntc_platform: ubiquiti_edgerouter
 phase: 1
 parser_engine: rust
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: show version
   match_regex: EdgeOS|EdgeRouter
@@ -27,8 +31,11 @@ session:
   default_privilege: exec
   paging:
     off:
+      # The width scrapli_community's vyos_vyos driver gave the shell, which
+      # the catalog's steps open with in its place.
+      - stty cols 100000
       - terminal length 0
-    source: netmiko edge_ssh.py session_preparation
+    source: netmiko edge_ssh.py session_preparation; scrapli_community vyos_vyos default_sync_on_open (stty cols)
   on_close:
     - exit
   failed_when_contains:

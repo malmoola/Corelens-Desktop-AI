@@ -1,0 +1,15 @@
+
+IKEv2 SAs:
+
+Session-id:38, Status:UP-ACTIVE, IKE count:1, CHILD count:2
+
+Tunnel-id Local                                               Remote                                                     fvrf/ivrf            Status         Role
+ 52130415 198.51.100.10/500                                   192.0.2.20/500                                            Global/Global        READY      INITIATOR
+      Encr: AES-CBC, keysize: 256, Hash: SHA512, DH Grp:20, Auth sign: PSK, Auth verify: PSK
+      Life/Active Time: 86400/31922 sec
+Child sa: local selector  10.50.0.0/0 - 10.50.255.255/65535
+          remote selector 10.100.0.0/0 - 10.100.255.255/65535
+          ESP spi in/out: 0xc2f01b4d/0x7a1c33e1  
+Child sa: local selector  10.255.50.0/0 - 10.255.50.255/65535
+          remote selector 10.100.0.0/0 - 10.100.255.255/65535
+          ESP spi in/out: 0x5e7d0a19/0x1b9f4c62  

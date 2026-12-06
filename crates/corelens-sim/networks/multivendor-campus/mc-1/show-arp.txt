@@ -1,0 +1,13 @@
+
+Codes: * - Local Addresses, S - Static, A - Auth
+
+Total ARP entries: 3
+
+IPV4 ARP Table
+--------------
+ Protocol    IP Address    Hardware Address   Interface  Age (min)
+----------   ----------    ----------------   ---------  ---------
+   Internet  10.255.62.1   02:a0:62:01:00:00  vlan99     2
+   Internet  10.62.30.11   02:0b:86:62:06:11  vlan30     4
+   Internet  10.62.30.12   02:0b:86:62:06:12  vlan30     4
+

@@ -20,6 +20,10 @@ vendor: Microsoft
 os: windows
 name: Windows
 phase: 2
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: Get-NetAdapter | ConvertTo-Json
   match_regex: '"InterfaceDescription"'
@@ -27,7 +31,8 @@ session:
   source: generic shell prompt
   privilege_levels:
     exec:
-      pattern: ^PS [A-Za-z]:\\.*>\s?$
+      # PowerShell's own prompt on any drive or provider path.
+      pattern: ^PS .*>\s?$
   default_privilege: exec
   failed_when_contains:
     - "is not recognized as"

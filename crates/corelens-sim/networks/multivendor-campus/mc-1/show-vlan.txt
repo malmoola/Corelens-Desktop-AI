@@ -1,0 +1,8 @@
+
+VLAN CONFIGURATION
+------------------
+VLAN  Description  Ports                AAA Profile  Option-82
+----  -----------  -----                -----------  ---------
+1     Default      GE0/0/1-0/0/7        N/A          Disabled
+30    WIRELESS     GE0/0/0              N/A          Disabled
+99    MGMT         GE0/0/0              N/A          Disabled

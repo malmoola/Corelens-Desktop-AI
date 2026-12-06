@@ -305,6 +305,36 @@ mod tests {
         assert_eq!(rows[0]["interface"], "Vlan10");
     }
 
+    /// A template's `Error` action is reported in Python TextFSM's own
+    /// words (what the sidecar says for the same reply): the rule's line in
+    /// the template and the line of input it stopped at.
+    #[test]
+    fn an_error_action_is_worded_as_python_textfsm_words_it() {
+        let dir =
+            std::env::temp_dir().join(format!("corelens-textfsm-error-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plain.textfsm"),
+            "Value A (\\S+)\n\nStart\n  ^a ${A} -> Record\n  ^. -> Error\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("said.textfsm"),
+            "Value A (\\S+)\n\nStart\n  ^a ${A} -> Record\n  ^. -> Error \"not an a line\"\n",
+        )
+        .unwrap();
+        let e = Engine::new(&dir);
+        assert_eq!(
+            e.parse("plain", &[], "a 1\nb 2\n").unwrap_err(),
+            "textfsm: plain: State Error raised. Rule Line: 5. Input Line: b 2"
+        );
+        assert_eq!(
+            e.parse("said", &[], "a 1\nb 2\n").unwrap_err(),
+            "textfsm: said: Error: \"not an a line\". Rule Line: 5. Input Line: b 2."
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_missing_template_and_a_path_are_errors_not_panics() {
         let e = Engine::new(ntc());

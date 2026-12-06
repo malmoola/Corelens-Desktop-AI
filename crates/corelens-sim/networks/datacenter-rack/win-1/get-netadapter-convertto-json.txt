@@ -1,0 +1,38 @@
+[
+    {
+        "MacAddress":  "00-15-5D-A8-43-01",
+        "Status":  "Up",
+        "LinkSpeed":  "25 Gbps",
+        "MediaConnectionState":  1,
+        "MtuSize":  1500,
+        "InterfaceDescription":  "Mellanox ConnectX-4 Lx Ethernet Adapter",
+        "InterfaceIndex":  7,
+        "InterfaceAlias":  "Ethernet",
+        "ifIndex":  7,
+        "ifDesc":  "Mellanox ConnectX-4 Lx Ethernet Adapter",
+        "ifName":  "ethernet_32768",
+        "DriverVersion":  "3.10.25798.0",
+        "Name":  "Ethernet",
+        "AdminStatus":  1,
+        "Virtual":  false,
+        "VlanID":  0
+    },
+    {
+        "MacAddress":  "00-15-5D-A8-43-02",
+        "Status":  "Disconnected",
+        "LinkSpeed":  "0 bps",
+        "MediaConnectionState":  2,
+        "MtuSize":  1500,
+        "InterfaceDescription":  "Mellanox ConnectX-4 Lx Ethernet Adapter #2",
+        "InterfaceIndex":  9,
+        "InterfaceAlias":  "Ethernet 2",
+        "ifIndex":  9,
+        "ifDesc":  "Mellanox ConnectX-4 Lx Ethernet Adapter #2",
+        "ifName":  "ethernet_32769",
+        "DriverVersion":  "3.10.25798.0",
+        "Name":  "Ethernet 2",
+        "AdminStatus":  1,
+        "Virtual":  false,
+        "VlanID":  0
+    }
+]

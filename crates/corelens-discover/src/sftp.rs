@@ -66,6 +66,7 @@ pub async fn fetch(
         port: server.port,
         store,
         rejection: Arc::clone(&rejection),
+        negotiated: Default::default(),
     };
     let config = Arc::new(client::Config {
         inactivity_timeout: Some(Duration::from_secs(120)),

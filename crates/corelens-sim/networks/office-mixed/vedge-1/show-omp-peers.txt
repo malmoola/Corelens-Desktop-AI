@@ -1,0 +1,8 @@
+R -> routes received
+I -> routes installed
+S -> routes sent
+
+                         DOMAIN    OVERLAY   SITE
+PEER             TYPE    ID        ID        ID        STATE    UPTIME           R/I/S
+------------------------------------------------------------------------------------------
+10.61.254.250    vsmart  1         1         100       up       41:02:09:51      12/12/4

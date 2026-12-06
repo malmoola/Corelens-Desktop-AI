@@ -1,0 +1,10 @@
+Version: FortiSwitch-248E-FPOE v7.4.4,build0868,240802 (GA)
+Serial-Number: FAKE62070001
+BIOS version: 04000004
+System Part-Number: P21927-03
+Burn in MAC: 02:09:0f:62:07:00
+Hostname: FSW-1
+Distribution: International
+Branch point: 868
+System time: Sat Dec  5 09:01:12 2026
+Security mode: none

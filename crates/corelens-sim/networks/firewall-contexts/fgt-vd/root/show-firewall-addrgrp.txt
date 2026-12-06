@@ -1,0 +1,6 @@
+config firewall addrgrp
+    edit "BRANCH-LANS"
+        set uuid 1f3c2a40-0000-51ef-0000-000000000010
+        set member "LAN-USERS-NET" "LAN-VOICE-NET" "LAN-MGMT-NET"
+    next
+end

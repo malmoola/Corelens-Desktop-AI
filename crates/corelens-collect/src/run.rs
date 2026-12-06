@@ -15,7 +15,8 @@ use serde_json::Value;
 use crate::capabilities::{apply_probe, initial_facts};
 use crate::fingerprint::{identify, is_refusal, probes, Identified};
 use crate::scrub::scrub;
-use crate::sidecar::{Auth, Reply, Sidecar, SidecarError};
+use crate::session::{guarded_run, CollectorSession};
+use crate::sidecar::{Auth, Reply, SidecarError};
 
 #[derive(Debug, Clone, Default)]
 pub struct Target {
@@ -112,8 +113,8 @@ fn telnet_port(target: &Target) -> u16 {
 /// it when SSH did not answer; or telnet alone. The reply is the last
 /// attempt's; `run.log` says what was tried.
 #[allow(clippy::too_many_arguments)] // one open, every part of it
-async fn open_by_policy(
-    sidecar: &mut Sidecar,
+pub(crate) async fn open_by_policy<S: CollectorSession>(
+    conn: &mut S,
     session: &str,
     target: &Target,
     os: &str,
@@ -132,7 +133,7 @@ async fn open_by_policy(
             .join(" → ");
         run.log
             .push(format!("reaching {} through {path}", target.host));
-        let through = sidecar
+        let through = conn
             .open(
                 session,
                 &target.host,
@@ -143,10 +144,11 @@ async fn open_by_policy(
                 options.connect_ms,
                 options.auth_ms,
                 None,
-                "ssh",
+                ssh_word(&target.via[0].host, options, run),
                 &target.via,
             )
             .await?;
+        note_algorithms(&through, &target.via[0].host, run);
         if through.status == "ok" {
             return Ok(through);
         }
@@ -165,7 +167,7 @@ async fn open_by_policy(
             target.host,
             telnet_port(target)
         ));
-        return sidecar
+        return conn
             .open(
                 session,
                 &target.host,
@@ -181,7 +183,7 @@ async fn open_by_policy(
             )
             .await;
     }
-    let first = sidecar
+    let first = conn
         .open(
             session,
             &target.host,
@@ -192,10 +194,34 @@ async fn open_by_policy(
             options.connect_ms,
             options.auth_ms,
             known,
-            "ssh",
+            ssh_word(&target.host, options, run),
             &[],
         )
         .await?;
+    note_algorithms(&first, &target.host, run);
+    // An SSH server that answered and agreed on no algorithm is not a
+    // device without SSH: the login is not sent over telnet in its place.
+    if target.transport == Transport::SshThenTelnet
+        && first
+            .extra
+            .get("ssh_no_common_algorithm")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        let older = if options.legacy_ssh.contains(&target.host) {
+            String::new()
+        } else {
+            format!(
+                "; its address in \"{}\" may reach it",
+                crate::rust_session::OLDER_SSH_SETTING
+            )
+        };
+        run.log.push(format!(
+            "SSH on {} agreed on no algorithm, so telnet was not tried{older}",
+            target.host
+        ));
+        return Ok(first);
+    }
     if target.transport == Transport::SshThenTelnet
         && matches!(first.status.as_str(), "timeout" | "error")
     {
@@ -204,7 +230,7 @@ async fn open_by_policy(
             first.error.clone().unwrap_or_else(|| first.status.clone()),
             telnet_port(target)
         ));
-        return sidecar
+        return conn
             .open(
                 session,
                 &target.host,
@@ -221,6 +247,29 @@ async fn open_by_policy(
             .await;
     }
     Ok(first)
+}
+
+/// The SSH a session to `host` opens with: `ssh_legacy`, with the older
+/// algorithms offered after the modern ones, only where the person allowed
+/// them for this device (`RunOptions::legacy_ssh`), and the log says so;
+/// `ssh` everywhere else. Never chosen because a device would not agree.
+fn ssh_word(host: &str, options: &RunOptions, run: &mut DeviceRun) -> &'static str {
+    if options.legacy_ssh.contains(host) {
+        run.log.push(format!(
+            "older SSH algorithms offered to {host}, as allowed for it"
+        ));
+        "ssh_legacy"
+    } else {
+        "ssh"
+    }
+}
+
+/// The algorithms an SSH session agreed on, in the log, where the engine
+/// said: names only.
+fn note_algorithms(opened: &Reply, host: &str, run: &mut DeviceRun) {
+    if let Some(names) = opened.extra.get("ssh_algorithms").and_then(Value::as_str) {
+        run.log.push(format!("SSH with {host}: {names}"));
+    }
 }
 
 /// How long a fingerprint or capability probe may take on the device, in
@@ -253,6 +302,9 @@ pub struct RunOptions {
     /// FortiOS token was given). The plan's `api.<os>` fact: a command the
     /// API answers is then not also asked over SSH.
     pub api: BTreeSet<String>,
+    /// The devices, by address, a person allowed the older SSH algorithms
+    /// for: offered to them after the modern ones, and to no other.
+    pub legacy_ssh: BTreeSet<String>,
 }
 
 impl Default for RunOptions {
@@ -267,6 +319,7 @@ impl Default for RunOptions {
             shadow: false,
             known_unsupported: Default::default(),
             api: BTreeSet::new(),
+            legacy_ssh: BTreeSet::new(),
         }
     }
 }
@@ -661,8 +714,8 @@ pub fn servers_found(results: &[StepResult]) -> BTreeMap<String, Vec<String>> {
 /// Collect one device. Exactly one login is tried (the lockout rule: never
 /// cycle credentials against a device); an authentication failure ends the
 /// run with `failure = "auth"` and the caller decides what to do next.
-pub async fn collect_device(
-    sidecar: &mut Sidecar,
+pub async fn collect_device<S: CollectorSession>(
+    conn: &mut S,
     catalogs: &[Catalog],
     target: &Target,
     auth: &Auth,
@@ -686,7 +739,7 @@ pub async fn collect_device(
                 probe: String::new(),
                 answer: String::new(),
             }),
-        None => match fingerprint(sidecar, catalogs, target, auth, options, &mut run).await {
+        None => match fingerprint(conn, catalogs, target, auth, options, &mut run).await {
             Ok(found) => found,
             Err(failure) => {
                 run.failure = Some(failure);
@@ -714,7 +767,7 @@ pub async fn collect_device(
     // probe to open the right one; a run from a hint has not read it yet.
     if run.version_text.is_empty() && !catalog.session.variants.is_empty() {
         match fingerprint(
-            sidecar,
+            conn,
             std::slice::from_ref(catalog),
             target,
             auth,
@@ -750,7 +803,7 @@ pub async fn collect_device(
         ));
     }
     let opened = match open_by_policy(
-        sidecar,
+        conn,
         &session,
         target,
         &session_os,
@@ -808,9 +861,8 @@ pub async fn collect_device(
     if run.version_text.is_empty() {
         // Opened straight from a hint: fetch the version text for the role hint and the device table.
         if let Some(fp) = &catalog.fingerprint {
-            if let Ok(r) = sidecar
-                .run(&session, &fp.probe, "none", &[], options.probe_ms)
-                .await
+            if let Ok(r) =
+                guarded_run(conn, &session, &fp.probe, "none", &[], options.probe_ms).await
             {
                 if r.status == "ok" {
                     run.version_text = r.raw.clone();
@@ -839,15 +891,15 @@ pub async fn collect_device(
             }
         }
         let parser = probe.parser.clone().unwrap_or_else(|| "none".into());
-        let outcome: CommandOutcome = match sidecar
-            .run(
-                &session,
-                &probe.cmd,
-                &parser,
-                &[],
-                u64::from(probe.timeout) * 1000,
-            )
-            .await
+        let outcome: CommandOutcome = match guarded_run(
+            conn,
+            &session,
+            &probe.cmd,
+            &parser,
+            &[],
+            u64::from(probe.timeout) * 1000,
+        )
+        .await
         {
             Ok(r) => r.into(),
             Err(e) => {
@@ -855,7 +907,7 @@ pub async fn collect_device(
                 run.log.push(e.to_string());
                 // A sidecar that timed out or closed cannot answer a close.
                 if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
-                    let _ = sidecar.close(&session).await;
+                    let _ = conn.close(&session).await;
                 }
                 return run;
             }
@@ -901,7 +953,7 @@ pub async fn collect_device(
             break;
         }
         if let Err(e) = run_steps(
-            sidecar, &session, catalog, &steps, &mut run, &mut ran, sink, options,
+            conn, &session, catalog, &steps, &mut run, &mut ran, sink, options,
         )
         .await
         {
@@ -919,7 +971,7 @@ pub async fn collect_device(
             // command, and one that closed is gone; asking either to close
             // the session only waits. The caller replaces it.
             if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
-                let _ = sidecar.close(&session).await;
+                let _ = conn.close(&session).await;
             }
             return run;
         }
@@ -961,7 +1013,7 @@ pub async fn collect_device(
     }
     run.role = facts.role.clone();
     run.caps = facts.caps.iter().cloned().collect();
-    let _ = sidecar.close(&session).await;
+    let _ = conn.close(&session).await;
     run
 }
 
@@ -990,8 +1042,8 @@ fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
 
-pub(crate) async fn fingerprint(
-    sidecar: &mut Sidecar,
+pub(crate) async fn fingerprint<S: CollectorSession>(
+    conn: &mut S,
     catalogs: &[Catalog],
     target: &Target,
     auth: &Auth,
@@ -1000,7 +1052,7 @@ pub(crate) async fn fingerprint(
 ) -> Result<Option<Identified>, String> {
     let session = format!("fp-{}", target.host);
     let opened = open_by_policy(
-        sidecar,
+        conn,
         &session,
         target,
         "generic",
@@ -1028,15 +1080,12 @@ pub(crate) async fn fingerprint(
         .to_string();
     let mut found = None;
     for probe in probes(catalogs) {
-        let reply = match sidecar
-            .run(&session, &probe, "none", &[], options.probe_ms)
-            .await
-        {
+        let reply = match guarded_run(conn, &session, &probe, "none", &[], options.probe_ms).await {
             Ok(r) => r,
             Err(e) => {
                 run.log.push(e.to_string());
                 if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
-                    let _ = sidecar.close(&session).await;
+                    let _ = conn.close(&session).await;
                 }
                 return Err("sidecar".into());
             }
@@ -1051,13 +1100,13 @@ pub(crate) async fn fingerprint(
             break;
         }
     }
-    let _ = sidecar.close(&session).await;
+    let _ = conn.close(&session).await;
     Ok(found)
 }
 
 #[allow(clippy::too_many_arguments)] // the run's state, threaded through one loop
-async fn run_steps(
-    sidecar: &mut Sidecar,
+async fn run_steps<S: CollectorSession>(
+    conn: &mut S,
     session: &str,
     catalog: &Catalog,
     steps: &[Step],
@@ -1082,7 +1131,7 @@ async fn run_steps(
         if wanted != current {
             if has_contexts || wanted.is_none() {
                 let kind = run.context_kind.clone().unwrap_or_else(|| "context".into());
-                let r = sidecar.switch(session, &kind, wanted.as_deref()).await?;
+                let r = conn.switch(session, &kind, wanted.as_deref()).await?;
                 if r.status != "ok" {
                     run.log.push(format!(
                         "could not enter {}: {}",
@@ -1136,15 +1185,15 @@ async fn run_steps(
             .map(|c| c.also.clone())
             .unwrap_or_default();
         let parser = sidecar_parser(step, catalog, options);
-        let reply = sidecar
-            .run(
-                session,
-                &step.cmd,
-                &parser,
-                &also,
-                u64::from(step.timeout) * 1000,
-            )
-            .await?;
+        let reply = guarded_run(
+            conn,
+            session,
+            &step.cmd,
+            &parser,
+            &also,
+            u64::from(step.timeout) * 1000,
+        )
+        .await?;
         // A timed-out command took the SSH session with it; what was
         // collected before it stands, and nothing after it is asked.
         let gone = reply.status == "timeout";
@@ -1165,15 +1214,15 @@ async fn run_steps(
         // the same parser. The step then names the form that answered.
         let mut step = step.clone();
         if let Some(alt) = fallback_of(catalog, &step).filter(|_| outcome.rows.is_empty()) {
-            let reply = sidecar
-                .run(
-                    session,
-                    &alt,
-                    &parser,
-                    &also,
-                    u64::from(step.timeout) * 1000,
-                )
-                .await?;
+            let reply = guarded_run(
+                conn,
+                session,
+                &alt,
+                &parser,
+                &also,
+                u64::from(step.timeout) * 1000,
+            )
+            .await?;
             let gone = reply.status == "timeout";
             let mut second: CommandOutcome = reply.into();
             let alt_step = Step {
@@ -1219,7 +1268,7 @@ async fn run_steps(
     }
     if current.is_some() && has_contexts {
         let kind = run.context_kind.clone().unwrap_or_else(|| "context".into());
-        let _ = sidecar.switch(session, &kind, None).await;
+        let _ = conn.switch(session, &kind, None).await;
     }
     Ok(())
 }

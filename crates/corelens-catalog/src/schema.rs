@@ -25,6 +25,19 @@ pub struct Catalog {
     /// Rust engine (zero shadow mismatches); absent means the sidecar parses.
     #[serde(default)]
     pub parser_engine: Option<String>,
+    /// Which session engine carries this OS's sessions: `sidecar` (the
+    /// Python sidecar) or `rust` (the Rust session engine). Absent, or any
+    /// other word, is the sidecar. A person may choose the other per OS in
+    /// Settings; this is the default the app ships.
+    #[serde(default)]
+    pub session_engine: Option<String>,
+    /// Whether the Rust session engine's session for this OS has met
+    /// hardware: `unverified` until a support capture from a real device
+    /// has been collected through it, then `lab`. Kept apart from the
+    /// commands' `verified:`, which says whether a reply's parser has met a
+    /// capture, not whether this engine has logged in to such a device.
+    #[serde(default)]
+    pub session_verified: Option<String>,
     #[serde(default)]
     pub fingerprint: Option<Fingerprint>,
     pub session: Session,
@@ -89,7 +102,7 @@ pub struct Session {
 pub struct SessionVariant {
     /// A pattern the device's answer to the fingerprint probe matches.
     pub when: String,
-    /// The OS the sidecar is told it is opening.
+    /// The OS the session engine is told it is opening.
     pub os: String,
     #[serde(default)]
     pub source: Option<String>,
@@ -97,10 +110,26 @@ pub struct SessionVariant {
 }
 
 impl Catalog {
+    /// The engine this OS's sessions go through by default: `rust` only
+    /// when the catalog says exactly that, `sidecar` otherwise.
+    pub fn session_engine(&self) -> &'static str {
+        if self.session_engine.as_deref() == Some("rust") {
+            "rust"
+        } else {
+            "sidecar"
+        }
+    }
+
+    /// Whether the Rust session engine has met a real device of this OS:
+    /// only `session_verified: lab` says so.
+    pub fn rust_session_met_hardware(&self) -> bool {
+        self.session_verified.as_deref() == Some("lab")
+    }
+
     /// The OS and the session to open on a device that answered the
     /// fingerprint probe with `version_text`: the first variant whose
-    /// `when` matches it, otherwise the catalog's own. An empty answer is
-    /// the catalog's own.
+    /// `when` matches it, otherwise the catalog's own. An empty answer (a
+    /// run that started from a known OS) is the catalog's own.
     pub fn session_for(&self, version_text: &str) -> (&str, &Session) {
         for v in &self.session.variants {
             if regex::Regex::new(&format!("(?m){}", v.when)).is_ok_and(|r| r.is_match(version_text))
@@ -116,15 +145,15 @@ impl Catalog {
         self.os == os || self.session.variants.iter().any(|v| v.os == os)
     }
 
-    /// [`Catalog::session_for`] as the sidecar is given it: the OS, and the
-    /// session block as JSON without its variants.
+    /// [`Catalog::session_for`] as the session engines are given it: the
+    /// OS, and the session block as JSON without its variants.
     pub fn session_spec_for(&self, version_text: &str) -> (String, serde_json::Value) {
         let (os, session) = self.session_for(version_text);
         Self::spec_of(os, session)
     }
 
     /// The session named `os` (the catalog's own or a variant's) as the
-    /// sidecar is given it; the catalog's own for an OS it does not hold.
+    /// engines are given it; the catalog's own for an OS it does not hold.
     pub fn session_spec_as(&self, os: &str) -> (String, serde_json::Value) {
         match self.session.variants.iter().find(|v| v.os == os) {
             Some(v) => Self::spec_of(&v.os, &v.session),

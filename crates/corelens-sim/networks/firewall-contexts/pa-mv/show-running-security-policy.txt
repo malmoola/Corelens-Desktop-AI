@@ -1,0 +1,170 @@
+"trust-to-internet-web; index: 1" {
+        from trust;
+        source 10.60.0.0/16;
+        source-region none;
+        to untrust;
+        destination any;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service [ ssl/tcp/any/443 web-browsing/tcp/any/80 ];
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"trust-to-internet-dns; index: 2" {
+        from trust;
+        source 10.60.0.0/16;
+        source-region none;
+        to untrust;
+        destination any;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  dns/udp/any/53;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"trust-to-internet-ntp; index: 3" {
+        from trust;
+        source 10.60.0.0/16;
+        source-region none;
+        to untrust;
+        destination any;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  ntp/udp/any/123;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"internet-to-dmz-web; index: 4" {
+        from untrust;
+        source any;
+        source-region none;
+        to dmz;
+        destination 203.0.113.12;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service [ ssl/tcp/any/443 web-browsing/tcp/any/443 ];
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"internet-to-dmz-smtp; index: 5" {
+        from untrust;
+        source any;
+        source-region none;
+        to dmz;
+        destination 203.0.113.13;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  smtp/tcp/any/25;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"trust-to-dmz-admin; index: 6" {
+        from trust;
+        source 10.60.20.0/24;
+        source-region none;
+        to dmz;
+        destination 172.20.60.0/24;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  ssh/tcp/any/22;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"dmz-mail-out; index: 7" {
+        from dmz;
+        source 172.20.60.25;
+        source-region none;
+        to untrust;
+        destination any;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  smtp/tcp/any/25;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"trust-to-hq; index: 8" {
+        from trust;
+        source 10.60.0.0/16;
+        source-region none;
+        to vpn;
+        destination 10.100.0.0/16;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  any/any/any/any;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"hq-to-trust; index: 9" {
+        from vpn;
+        source 10.100.0.0/16;
+        source-region none;
+        to trust;
+        destination 10.60.0.0/16;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  any/any/any/any;
+        action allow;
+        icmp-unreachable: no
+        terminal yes;
+}
+
+"deny-all; index: 10" {
+        from any;
+        source any;
+        source-region none;
+        to any;
+        destination any;
+        destination-region none;
+        user any;
+        source-device any;
+        destinataion-device any;
+        category any;
+        application/service  any/any/any/any;
+        action deny;
+        icmp-unreachable: no
+        terminal yes;
+}
+

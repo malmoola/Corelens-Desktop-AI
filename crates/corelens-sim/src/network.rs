@@ -30,6 +30,12 @@ pub struct Login {
     /// The enable (privileged) password, where the platform asks for one.
     #[serde(default)]
     pub enable: Option<String>,
+    /// `enable` asks for a user name before the enable password: an AOS-S
+    /// switch with a manager user name set, or an ICX with
+    /// `aaa authentication enable` to its local users. The user name is
+    /// the login's own.
+    #[serde(default)]
+    pub enable_asks_user: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,13 +68,20 @@ pub struct DeviceSpec {
     /// For platforms whose prompt carries the user (`admin@PA-EDGE>`).
     #[serde(default)]
     pub prompt_user: Option<String>,
+    /// The OS a collection plan names for a device the recognising pass
+    /// cannot read: an AireOS controller asks for its user again in the
+    /// shell, so a collection is told the catalog to open it with.
+    #[serde(default)]
+    pub os_hint: Option<String>,
     /// Commands answered with another command's reply (`show run` →
     /// `show running-config`), for the abbreviations engines send.
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
     /// Commands the device refuses although a reply file shares their file
     /// name: `show mac-address-table` and `show mac address-table` are one
-    /// file name, and a Catalyst 9000 knows only the second.
+    /// file name, and a Catalyst 9000 knows only the second. A session
+    /// command listed here is refused too, as command authorization refuses
+    /// `terminal length 0`, and paging stays as it was.
     #[serde(default)]
     pub refuse: Vec<String>,
     /// The console stops every this many lines at its platform's pager
@@ -78,9 +91,51 @@ pub struct DeviceSpec {
     /// command (`terminal length 0`, `terminal pager 0`, `set cli
     /// screen-length 0`, `set cli pager off`); a FortiGate only with
     /// `config system console` / `set output standard`, a configuration
-    /// change; an FTD not at all.
+    /// change.
     #[serde(default)]
     pub page_lines: Option<usize>,
+    /// Text the SSH server sends before the login (an SSH authentication
+    /// banner, as `banner login` or a pre-login banner is carried).
+    #[serde(default)]
+    pub login_banner: Option<String>,
+    /// FortiOS's post-login banner: `banner` is followed by
+    /// `(Press 'a' to accept):` and the prompt comes only once `a` is
+    /// pressed. Any other key ends the session.
+    #[serde(default)]
+    pub banner_accept: bool,
+    /// The device's contexts: an ASA's security contexts, a FortiGate's
+    /// VDOMs, a Palo Alto's virtual systems. The replies inside one are in
+    /// `<device dir>/<context>/`; a command with no reply there is answered
+    /// as at the top.
+    #[serde(default)]
+    pub contexts: Vec<String>,
+    /// How the device is reached, on the network's one port: `ssh` (the
+    /// default), `telnet` (telnet alone; an SSH client is hung up on) or
+    /// `both` (told apart by what the client sends first).
+    #[serde(default)]
+    pub transport: Reach,
+}
+
+/// How a simulated device is reached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    #[default]
+    Ssh,
+    Telnet,
+    Both,
+}
+
+impl Reach {
+    /// It answers SSH.
+    pub fn ssh(self) -> bool {
+        self != Reach::Telnet
+    }
+
+    /// It answers telnet.
+    pub fn telnet(self) -> bool {
+        self != Reach::Ssh
+    }
 }
 
 fn yes() -> bool {
@@ -235,6 +290,12 @@ fn file_slug(name: &str) -> Option<String> {
     Some(slug(stem))
 }
 
+/// The key a reply inside a context is kept under, beside the device's own:
+/// a command's slug never holds a `/`.
+pub fn in_context(context: &str, slug: &str) -> String {
+    format!("{context}/{slug}")
+}
+
 /// `text` with every whole address `from` written as `to`: not inside a
 /// longer number (`10.255.1.1` is not rewritten inside `10.255.1.11`).
 pub fn rewrite_addresses(text: &str, pairs: &[(String, String)]) -> String {
@@ -291,6 +352,43 @@ fn replies_in(dir: &Path) -> Result<BTreeMap<String, String>, LoadError> {
 }
 
 impl Network {
+    /// The file each of a device's replies was read from, by its key (as
+    /// `Asked::reply` names it); empty for a device not in the network.
+    pub fn reply_files(&self, device: &str) -> BTreeMap<String, PathBuf> {
+        let mut out = BTreeMap::new();
+        let Some(d) = self.spec.devices.iter().find(|d| d.name == device) else {
+            return out;
+        };
+        let dir = self
+            .root
+            .join(d.dir.clone().unwrap_or_else(|| d.name.to_lowercase()));
+        let files_in = |dir: &Path| -> Vec<(String, PathBuf)> {
+            let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file())
+                .filter_map(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(file_slug)
+                        .map(|k| (k, p.clone()))
+                })
+                .collect();
+            found.sort();
+            found
+        };
+        out.extend(files_in(&dir));
+        for c in d.contexts.iter().map(String::as_str).chain(["global"]) {
+            out.extend(
+                files_in(&dir.join(c))
+                    .into_iter()
+                    .map(|(k, p)| (in_context(c, &k), p)),
+            );
+        }
+        out
+    }
+
     pub fn load(root: impl AsRef<Path>) -> Result<Network, LoadError> {
         let root = root.as_ref().to_path_buf();
         let path = root.join("network.yaml");
@@ -312,11 +410,54 @@ impl Network {
                     d.name
                 )));
             }
+            if !d.contexts.is_empty()
+                && !matches!(
+                    d.platform,
+                    Platform::CiscoAsa | Platform::Fortios | Platform::Panos
+                )
+            {
+                return Err(LoadError::Invalid(format!(
+                    "{}: `{}` has contexts, which only an ASA, a FortiGate or a Palo Alto has",
+                    path.display(),
+                    d.name
+                )));
+            }
+            if d.banner_accept
+                && (!matches!(d.platform, Platform::Fortios | Platform::Fortiswitch)
+                    || d.banner.is_none())
+            {
+                return Err(LoadError::Invalid(format!(
+                    "{}: `{}`: banner_accept is FortiOS's and FortiSwitchOS's, after a banner",
+                    path.display(),
+                    d.name
+                )));
+            }
             let dir = root.join(d.dir.clone().unwrap_or_else(|| d.name.to_lowercase()));
+            let mut replies = replies_in(&dir)?;
+            // FortiOS's global scope has its own replies where it has a folder.
+            let global = (d.platform == Platform::Fortios
+                && !d.contexts.is_empty()
+                && dir.join("global").is_dir())
+            .then(|| "global".to_string());
+            for c in d.contexts.iter().chain(global.as_ref()) {
+                if c.is_empty() || c.contains(['/', '\\']) || c.starts_with('.') {
+                    return Err(LoadError::Invalid(format!(
+                        "{}: `{}` names a context `{c}` that is no folder name",
+                        path.display(),
+                        d.name
+                    )));
+                }
+                let inside = dir.join(c);
+                if inside.is_dir() {
+                    for (key, reply) in replies_in(&inside)? {
+                        replies.insert(in_context(c, &key), reply);
+                    }
+                }
+            }
             devices.push(Device {
                 spec: d.clone(),
                 login: d.login.clone().unwrap_or_else(|| spec.login.clone()),
-                replies: replies_in(&dir)?,
+                replies,
             });
         }
         let mut net = Network {
@@ -358,7 +499,10 @@ impl Network {
     pub fn paging_on(&self) -> Network {
         let mut net = self.clone();
         for d in &mut net.devices {
-            if d.spec.page_lines.is_none() && d.spec.platform != Platform::Fortios {
+            if d.spec.page_lines.is_none()
+                && d.spec.platform != Platform::Fortios
+                && d.spec.platform.has_pager()
+            {
                 d.spec.page_lines = Some(d.spec.platform.page_length());
             }
         }
@@ -495,6 +639,70 @@ mod tests {
         assert_eq!(file_slug("show ip arp.txt").as_deref(), Some("show-ip-arp"));
         assert_eq!(file_slug("show-ip-arp.txt").as_deref(), Some("show-ip-arp"));
         assert_eq!(file_slug("notes.md"), None);
+    }
+
+    fn written(label: &str, yaml: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("corelens-sim-net-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("network.yaml"), yaml).unwrap();
+        for (path, text) in files {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_context_s_replies_are_loaded_from_its_folder_and_only_where_the_platform_has_contexts() {
+        let login = "login: {username: sim, password: not-a-real-password}\n";
+        let root = written(
+            "ctx",
+            &format!("name: t\nsource: authored\n{login}devices:\n  - {{name: FGT, address: 127.31.9.1, mgmt: 10.9.9.1, platform: fortios, contexts: [root, B]}}\n"),
+            &[("fgt/get-system-status.txt", "Hostname: FGT"), ("fgt/B/show-firewall-policy.txt", "policy at 10.9.9.1"), ("fgt/global/show-system-global.txt", "global"), ("fgt/other/show-x.txt", "not a context")],
+        );
+        let net = Network::load(&root).unwrap();
+        let r = &net.devices[0].replies;
+        assert_eq!(
+            r.get(&in_context("B", "show-firewall-policy"))
+                .map(String::as_str),
+            Some("policy at 127.31.9.1"),
+            "rewritten like any reply"
+        );
+        assert!(r.contains_key(&in_context("global", "show-system-global")));
+        assert!(
+            !r.keys().any(|k| k.starts_with("other/")),
+            "a folder that names no context is not read"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root = written("ctx-ios", &format!("name: t\nsource: authored\n{login}devices:\n  - {{name: SW, address: 127.31.9.2, platform: cisco_ios, contexts: [a]}}\n"), &[("sw/show-version.txt", "x")]);
+        assert!(Network::load(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("only an ASA, a FortiGate or a Palo Alto"));
+        let _ = std::fs::remove_dir_all(&root);
+        let root = written("accept-ios", &format!("name: t\nsource: authored\n{login}devices:\n  - {{name: SW, address: 127.31.9.3, platform: cisco_ios, banner: hi, banner_accept: true}}\n"), &[("sw/show-version.txt", "x")]);
+        assert!(Network::load(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("banner_accept"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn paging_on_pages_every_device_but_a_fortigate_at_its_platform_s_length() {
+        let root = written(
+            "paging",
+            "name: t\nsource: authored\nlogin: {username: sim, password: not-a-real-password}\ndevices:\n  - {name: SW, address: 127.31.9.4, platform: cisco_ios}\n  - {name: J, address: 127.31.9.5, platform: junos, page_lines: 40}\n  - {name: F, address: 127.31.9.6, platform: fortios}\n",
+            &[("sw/show-version.txt", "x"), ("j/show-version.txt", "x"), ("f/get-system-status.txt", "x")],
+        );
+        let net = Network::load(&root).unwrap().paging_on();
+        let lines: Vec<Option<usize>> = net.devices.iter().map(|d| d.spec.page_lines).collect();
+        assert_eq!(lines, [Some(24), Some(40), None]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

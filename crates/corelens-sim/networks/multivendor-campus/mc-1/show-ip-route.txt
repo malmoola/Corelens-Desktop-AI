@@ -1,0 +1,9 @@
+
+Codes: C - connected, O - OSPF, R - RIP, S - static
+       M - mgmt, U - route usable, * - candidate default, V - RAPNG VPN/Branch, I - Ike-overlay
+       N - not redistributed, r - remote access, D - DHCP, P - PPPoE, F - Firewall-Route
+
+Gateway of last resort is 10.255.62.1 to network 0.0.0.0 at cost 1
+S*    0.0.0.0/0  [1/0] via 10.255.62.1*
+C    10.62.30.0/24 is directly connected, VLAN30
+C    10.255.62.0/24 is directly connected, VLAN99

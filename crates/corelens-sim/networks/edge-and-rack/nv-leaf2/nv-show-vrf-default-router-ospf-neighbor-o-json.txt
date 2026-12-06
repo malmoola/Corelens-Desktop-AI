@@ -1,0 +1,17 @@
+{
+  "10.65.255.31": {
+    "interface": {
+      "swp52": {
+        "local-ip": {
+          "10.65.0.3": {
+            "neighbor-ip": "10.65.0.2",
+            "state": "full",
+            "role": "DR",
+            "area-id": "0.0.0.0",
+            "priority": 1
+          }
+        }
+      }
+    }
+  }
+}

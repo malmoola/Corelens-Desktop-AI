@@ -1,0 +1,7 @@
+Vlan       Name                   Ports                Type     Authorization
+---- ----------------- --------------------------- ------------ -------------
+ 1           1         gi1/1/1,gi1/1/3-4,          Default      Required
+                       gi1/1/6-8,gi1/1/10-27
+ 10        USERS       gi1/1/2,gi1/1/5,gi1/1/28      static      Required
+ 20        VOICE       gi1/1/9,gi1/1/28              static      Required
+ 99        MGMT        gi1/1/28                      static      Required

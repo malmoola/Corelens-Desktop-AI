@@ -1,0 +1,41 @@
+
+ Multiple Spanning Tree (MST) Information
+
+  STP Enabled   : Yes
+  Force Version : MSTP-operation
+  IST Mapped VLANs : 1-4094
+  Switch MAC Address : 02aa61-000401
+  Switch Priority    : 32768
+  Max Age  : 20
+  Max Hops : 20
+  Forward Delay : 15
+
+  Topology Change Count  : 4
+  Time Since Last Change : 41 days
+
+  CST Root MAC Address : 02aa61-000301
+  CST Root Priority    : 4096
+  CST Root Path Cost   : 2000
+  CST Root Port        : 49
+
+  IST Regional Root MAC Address : 02aa61-000301
+  IST Regional Root Priority    : 4096
+  IST Regional Root Path Cost   : 0
+  IST Remaining Hops            : 20
+
+  Root Guard Ports     :
+  Loop Guard Ports     :
+  TCN Guard Ports      :
+  BPDU Protected Ports :
+  BPDU Filtered Ports  :
+  PVST Protected Ports :
+  PVST Filtered Ports  :
+
+                  |           Prio            | Designated    Hello
+  Port  Type      | Cost      rity State      | Bridge        Time PtP Edge
+  ----- --------- + --------- ---- ---------- + ------------- ---- --- ----
+  3     100/1000T | 20000     128  Forwarding | 02aa61-000401 2    Yes Yes
+  7     100/1000T | 20000     128  Forwarding | 02aa61-000401 2    Yes Yes
+  12    100/1000T | 20000     128  Forwarding | 02aa61-000401 2    Yes Yes
+  49    SFP+SR    | 2000      128  Forwarding | 02aa61-000301 2    Yes No
+

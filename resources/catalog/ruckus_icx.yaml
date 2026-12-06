@@ -16,6 +16,10 @@ name: ICX FastIron
 ntc_platform: brocade_fastiron
 phase: 1
 parser_engine: rust
+# Which engine carries this OS's sessions (sidecar until chosen otherwise),
+# and whether the Rust session engine has met a real device of it.
+session_engine: sidecar
+session_verified: unverified
 fingerprint:
   probe: show version
   match_regex: ICX|FastIron
@@ -28,9 +32,13 @@ session:
       pattern: '^[\w.\-@()/:]+#\s?$'
       escalate: enable
       escalate_auth: true
-      escalate_prompt: (?i)(user name|login|password)
+      # The password's question alone: where `enable` asks a user name
+      # first (`aaa authentication enable` to local users or RADIUS), the
+      # secret is not typed there, and the escalation fails rather than
+      # send the secret as a name.
+      escalate_prompt: (?i)password
       previous: exec
-      source: "netmiko ruckus_fastiron.py enable: with RADIUS it may ask for the user name first"
+      source: "netmiko ruckus_fastiron.py enable (with RADIUS it may ask for the user name first)"
   default_privilege: privilege_exec
   paging:
     off:
@@ -43,6 +51,9 @@ session:
     - "Invalid input"
     - "Incomplete command"
     - "Ambiguous input"
+    # scrapli_community's ruckus_fastiron fails a reply on it too, which the
+    # sidecar applies; here so the Rust engine applies it alike.
+    - "Error -"
   source: scrapli_community ruckus_fastiron; netmiko ruckus_fastiron.py
 role_hint:
   - match: ICX|FastIron

@@ -1,0 +1,31 @@
+Building Configuration...
+version 8.10
+hostname "MC-1"
+clock timezone UTC 0 0
+enable secret "not-a-real-cipher"
+mgmt-user sim root not-a-real-cipher
+!
+vlan 30
+   description "WIRELESS"
+!
+vlan 99
+   description "MGMT"
+!
+interface gigabitethernet 0/0/0
+   description "TO-CW-CORE-1"
+   trusted
+   trusted vlan 1-4094
+   switchport mode trunk
+   switchport trunk allowed vlan 30,99
+!
+interface vlan 30
+   ip address 10.62.30.2 255.255.255.0
+!
+interface vlan 99
+   ip address 10.255.62.6 255.255.255.0
+!
+ip default-gateway 10.255.62.1
+!
+ap-group "campus"
+!
+end

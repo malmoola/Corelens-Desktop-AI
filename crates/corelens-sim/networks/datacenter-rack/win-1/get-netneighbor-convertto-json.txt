@@ -1,0 +1,18 @@
+[
+    {
+        "IPAddress":  "10.84.30.1",
+        "LinkLayerAddress":  "00-00-5E-00-01-1E",
+        "State":  2,
+        "InterfaceIndex":  7,
+        "InterfaceAlias":  "Ethernet",
+        "AddressFamily":  2
+    },
+    {
+        "IPAddress":  "10.84.30.21",
+        "LinkLayerAddress":  "00-50-56-A8-41-01",
+        "State":  3,
+        "InterfaceIndex":  7,
+        "InterfaceAlias":  "Ethernet",
+        "AddressFamily":  2
+    }
+]

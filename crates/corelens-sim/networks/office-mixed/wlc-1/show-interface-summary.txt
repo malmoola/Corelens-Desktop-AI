@@ -1,0 +1,9 @@
+
+
+ Number of Interfaces.......................... 3
+
+Interface Name                   Port Vlan Id  IP Address      Type    Ap Mgr Guest
+-------------------------------- ---- -------- --------------- ------- ------ -----
+management                       1    99       10.61.0.6       Static  Yes    No
+office_wireless                  1    30       10.61.130.2     Dynamic No     No
+virtual                          N/A  N/A      192.0.2.1       Static  No     No

@@ -1,0 +1,433 @@
+//! The bytes a device sends, made into the text the sidecar hands back for
+//! them: the reading scrapli does for a command (each chunk without its
+//! carriage returns and terminal codes, the echo waited for, the reply read
+//! to the prompt, each line's trailing blanks and the prompt taken off),
+//! and the sidecar's own reading where replies page (each pager marker
+//! answered with a space as it arrives, the marker and the wipe after it
+//! taken out). Pure functions over what arrived, so each rule is tested
+//! without a device.
+
+use std::sync::LazyLock;
+
+use fancy_regex::Regex;
+
+/// scrapli's pattern for a terminal code, taken out of every chunk read.
+static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(
+        r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))",
+    )
+    .expect("a fixed pattern")
+});
+
+/// A pager's marker where a reply stops for a key: IOS's and EOS's
+/// ` --More-- `, `-- More --`, `--more--` as OS10 draws it, the ASA's
+/// `<--- More --->`, Comware's and VRP's `  ---- More ----` with both its
+/// spaces, FastIron's, ArubaOS's and ExtremeXOS's longer markers whole,
+/// Junos's `---(more 40%)---`, less's `lines 1-24` at the start of a line,
+/// AOS-CX's and AOS-S's `-- MORE --` with its line of help, and the Cisco
+/// 300 series' line of keys; looked for in a reply's last 80 characters.
+static MORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r" {0,2}<?-{2,} ?[Mm]ore ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?").expect("a fixed pattern")
+});
+
+/// A terminal code, and one that is not the erase-line code (kept while
+/// a paged reply is read: after a marker it is the marker's wipe).
+static ANSI: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").expect("a fixed pattern"));
+static ANSI_BUT_ERASE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[A-JL-Za-z]").expect("a fixed pattern"));
+
+/// Where a marker was taken out (its width between NULs) and what erases
+/// it once the key is pressed: backspaces, spaces and backspaces; an
+/// erase-line code; or spaces as wide as the marker.
+static WIPE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\x00(\d+)\x00(?:\x08+ +\x08+|\r?\x1b\[K|\r?( *)\r?)")
+        .expect("a fixed pattern")
+});
+
+/// How much of the end of what arrived is searched for the prompt.
+const PROMPT_SEARCH_DEPTH: usize = 1000;
+
+/// One chunk as scrapli reads it: carriage returns dropped, and terminal
+/// codes taken out when there is one.
+pub fn chunk(raw: &[u8]) -> Vec<u8> {
+    let out: Vec<u8> = raw.iter().copied().filter(|b| *b != b'\r').collect();
+    if out.contains(&0x1b) {
+        return SCRAPLI_ANSI.replace_all(&out, &b""[..]).into_owned();
+    }
+    out
+}
+
+/// ASCII white space as Python's `bytes.split()` and `bytes.rstrip()` see it.
+fn ascii_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// Lower case, backspaces and white space gone: how an echo is compared.
+fn squashed(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .filter(|b| **b != 0x08 && !ascii_space(**b))
+        .map(u8::to_ascii_lowercase)
+        .collect()
+}
+
+/// Whether what has arrived holds the echo of `input`.
+pub fn echo_seen(arrived: &[u8], input: &str) -> bool {
+    let want = squashed(input.as_bytes());
+    if want.is_empty() {
+        return true;
+    }
+    let have = squashed(arrived);
+    have.windows(want.len()).any(|w| w == want.as_slice())
+}
+
+/// The part of what arrived that is searched for a prompt: its last
+/// thousand bytes, less the first (perhaps partial) line among them.
+pub fn search_window(arrived: &[u8]) -> String {
+    let start = arrived.len().saturating_sub(PROMPT_SEARCH_DEPTH);
+    let tail = &arrived[start..];
+    let window = match tail.iter().position(|b| *b == b'\n') {
+        Some(i) if i + 1 < tail.len() => &tail[i + 1..],
+        Some(i) => &tail[..i],
+        None => tail,
+    };
+    String::from_utf8_lossy(window).into_owned()
+}
+
+/// Bytes as text: UTF-8, or one character per byte when they are not.
+pub fn decoded(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+    }
+}
+
+fn trim_ascii_end(s: &str) -> &str {
+    s.trim_end_matches(|c: char| c.is_ascii() && ascii_space(c as u8))
+}
+
+/// A reply read to its prompt, as scrapli returns it: each line without
+/// its trailing blanks, every match of the prompt taken out, and the blank
+/// lines before and the blanks after it gone.
+pub fn processed(arrived: &[u8], prompt: Option<&Regex>) -> String {
+    let text = decoded(arrived);
+    // `bytes.splitlines()`: `\r\n`, `\r` and `\n` end a line, and a final
+    // line end starts no line of its own.
+    let mut lines: Vec<&str> = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        match rest.find(['\r', '\n']) {
+            Some(i) => {
+                lines.push(&rest[..i]);
+                let skip = if rest[i..].starts_with("\r\n") { 2 } else { 1 };
+                rest = &rest[i + skip..];
+            }
+            None => {
+                lines.push(rest);
+                rest = "";
+            }
+        }
+    }
+    let joined = lines
+        .iter()
+        .map(|l| trim_ascii_end(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let without_prompt = match prompt {
+        Some(p) => p
+            .try_replacen(&joined, 0, "")
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| joined.clone()),
+        None => joined,
+    };
+    trim_ascii_end(without_prompt.trim_start_matches('\n')).to_string()
+}
+
+/// A reply from a device that echoes a command twice (RouterOS), with the
+/// second echo taken off: its first line goes when there is a line after it
+/// and it holds the command, as scrapli_community's RouterOS driver does.
+pub fn without_second_echo(reply: &str, command: &str) -> String {
+    match reply.split_once('\n') {
+        Some((first, rest)) if first.contains(command) => rest.to_string(),
+        _ => reply.to_string(),
+    }
+}
+
+/// Whether `pattern` matches anywhere in `text`. A pattern that runs past
+/// its backtracking limit has not matched.
+pub fn found(pattern: &Regex, text: &str) -> bool {
+    pattern.is_match(text).unwrap_or(false)
+}
+
+/// What a paged read should do after a chunk.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Paged {
+    /// A pager's marker is waiting for its key.
+    PressKey,
+    /// The prompt is drawn: the reply is whole.
+    Whole,
+    /// Neither yet.
+    More,
+}
+
+/// A reply read page by page, as the sidecar reads one where paging cannot
+/// be turned off.
+pub struct PagedReply<'a> {
+    prompt: &'a Regex,
+    buf: String,
+}
+
+impl<'a> PagedReply<'a> {
+    pub fn new(prompt: &'a Regex) -> Self {
+        PagedReply {
+            prompt,
+            buf: String::new(),
+        }
+    }
+
+    /// Take a chunk (already read as scrapli reads one).
+    pub fn feed(&mut self, chunk: &[u8]) -> Paged {
+        let text = String::from_utf8_lossy(chunk);
+        self.buf.push_str(&ANSI_BUT_ERASE.replace_all(&text, ""));
+        let tail: String = {
+            let n = self.buf.chars().count();
+            self.buf.chars().skip(n.saturating_sub(80)).collect()
+        };
+        if MORE.is_match(&tail).unwrap_or(false) {
+            let mut out = String::with_capacity(self.buf.len());
+            let mut last = 0;
+            for m in MORE.find_iter(&self.buf).flatten() {
+                out.push_str(&self.buf[last..m.start()]);
+                out.push_str(&format!("\x00{}\x00", m.as_str().chars().count()));
+                last = m.end();
+            }
+            out.push_str(&self.buf[last..]);
+            self.buf = out;
+            return Paged::PressKey;
+        }
+        let trimmed = self.buf.trim_end_matches(['\r', '\n']);
+        let last = trimmed.rsplit('\n').next().unwrap_or("").replace('\r', "");
+        if found(self.prompt, &last) {
+            Paged::Whole
+        } else {
+            Paged::More
+        }
+    }
+
+    /// How much has arrived, for the bound on a reply's size.
+    pub fn arrived(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// The reply: markers and their wipes out, terminal codes out, the
+    /// echo's line end before it and the prompt after it gone.
+    pub fn finish(self) -> String {
+        let unwiped = WIPE.replace_all(&self.buf, |c: &regex::Captures| {
+            let spaces = c.get(2).map(|m| m.as_str()).unwrap_or("");
+            let width: usize = c[1].parse().unwrap_or(0);
+            if spaces.len() >= width {
+                spaces[width..].to_string()
+            } else {
+                spaces.to_string()
+            }
+        });
+        let text = ANSI
+            .replace_all(&unwiped, "")
+            .replace("\r\n", "\n")
+            .replace('\r', "");
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        if lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        if lines.last().is_some_and(|l| found(self.prompt, l)) {
+            lines.pop();
+        }
+        lines.join("\n").trim_matches('\n').to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ios_prompt() -> Regex {
+        Regex::new(r"(?mi)(?:^[\w.\-@/:]{1,63}>\s*$)|(?:^[\w.\-@/:]{1,63}#\s*$)").unwrap()
+    }
+
+    #[test]
+    fn a_chunk_loses_its_carriage_returns_and_terminal_codes() {
+        assert_eq!(chunk(b"a\r\nb"), b"a\nb");
+        assert_eq!(chunk(b"\x1b[7m--More--\x1b[m"), b"--More--");
+        assert_eq!(chunk(b"x\x1b[Ky"), b"xy");
+    }
+
+    #[test]
+    fn the_echo_is_found_whatever_its_case_spacing_and_backspaces() {
+        assert!(echo_seen(b"SW1#show  ip\x08 route", "show ip route"));
+        assert!(!echo_seen(b"SW1#show ip", "show ip route"));
+        assert!(echo_seen(b"", ""));
+    }
+
+    #[test]
+    fn the_prompt_is_searched_after_the_first_line_of_the_window() {
+        assert_eq!(search_window(b"show ver\nSW1#"), "SW1#");
+        assert_eq!(search_window(b"SW1#\n"), "SW1#");
+        assert_eq!(search_window(b"SW1#"), "SW1#");
+    }
+
+    #[test]
+    fn a_reply_is_trimmed_and_its_prompt_taken_out_as_scrapli_does() {
+        let p = ios_prompt();
+        assert_eq!(
+            processed(b"\nline one   \n  line two\t\n\nSW1#", Some(&p)),
+            "line one\n  line two"
+        );
+        assert_eq!(processed(b"\n\nSW1#", Some(&p)), "");
+        // A byte that is not UTF-8: one character per byte, as scrapli falls back.
+        assert_eq!(processed(b"caf\xe9\nSW1#", Some(&p)), "caf\u{e9}");
+    }
+
+    /// IOS's marker, backspaced over once the space is pressed: the reply
+    /// reads as if it never paged.
+    #[test]
+    fn a_paged_reply_reads_as_one_without_its_markers() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\none\ntwo\n --More-- "), Paged::PressKey);
+        let wipe = format!(
+            "{}{}{}",
+            "\x08".repeat(10),
+            " ".repeat(10),
+            "\x08".repeat(10)
+        );
+        assert_eq!(r.feed(format!("{wipe}three\n").as_bytes()), Paged::More);
+        assert_eq!(r.feed(b"SW1#"), Paged::Whole);
+        assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// Comware's and VRP's `  ---- More ----`, two spaces and all, wiped
+    /// by moving the cursor back over it, blanking it and moving back: the
+    /// reply reads as if it never paged, with no blank of the marker left
+    /// in front of the next page's first line.
+    #[test]
+    fn a_marker_with_two_spaces_before_it_and_a_cursor_wipe_leave_nothing() {
+        let p = Regex::new(r"(?mi)^<[a-z0-9.\-_@()/:]{1,48}>\s*$").unwrap();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(
+            r.feed(&chunk(b"\nline one\nline two\n  ---- More ----")),
+            Paged::PressKey
+        );
+        let wipe = format!("\x1b[16D{}\x1b[16D", " ".repeat(16));
+        assert_eq!(
+            r.feed(&chunk(
+                format!("{wipe}line three\n  indented\n<SW-1>").as_bytes()
+            )),
+            Paged::Whole
+        );
+        assert_eq!(r.finish(), "line one\nline two\nline three\n  indented");
+    }
+
+    /// The longer markers of FastIron, ExtremeXOS and ArubaOS, each wiped
+    /// with its width in spaces between carriage returns: the whole marker
+    /// is answered and taken out, not just a `--More--` inside it.
+    #[test]
+    fn fastiron_exos_and_arubaos_markers_are_answered_and_wiped_whole() {
+        let p = Regex::new(r"(?mi)^\S+[>#]\s?$").unwrap();
+        for marker in [
+            "--More--, next page: Space, next line: Return key, quit: Control-c",
+            "Press <SPACE> to continue or <Q> to quit:",
+            "--More-- (q) quit (u) pageup (/) search (n) repeat",
+        ] {
+            let mut r = PagedReply::new(&p);
+            assert_eq!(
+                r.feed(&chunk(format!("\nline one\nline two\n{marker}").as_bytes())),
+                Paged::PressKey,
+                "{marker}"
+            );
+            let wipe = format!("\r{}\r", " ".repeat(marker.len()));
+            assert_eq!(
+                r.feed(&chunk(
+                    format!("{wipe}line three\n  indented\nSW-1#").as_bytes()
+                )),
+                Paged::Whole,
+                "{marker}"
+            );
+            assert_eq!(
+                r.finish(),
+                "line one\nline two\nline three\n  indented",
+                "{marker}"
+            );
+        }
+    }
+
+    /// less's `lines 1-24`, at the start of a line only, wiped by an
+    /// erase-line code; Junos's marker wiped with spaces.
+    #[test]
+    fn less_and_junos_markers_are_answered_and_wiped() {
+        let p = Regex::new(r"(?mi)^[\w\._-]+@[\w\.\(\)_-]+>\s?$").unwrap();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\na\nlines 1-2 "), Paged::PressKey);
+        assert_eq!(r.feed(b"\x1b[Kb\nadmin@PA>"), Paged::Whole);
+        assert_eq!(r.finish(), "a\nb");
+        let mut j = PagedReply::new(&p);
+        assert_eq!(j.feed(b"\nx\n---(more 50%)---"), Paged::PressKey);
+        assert_eq!(
+            j.feed(format!("{}y\nadmin@PA> ", " ".repeat(16)).as_bytes()),
+            Paged::Whole
+        );
+        assert_eq!(j.finish(), "x\ny");
+        // "lines" inside a line is text, not a marker.
+        let mut t = PagedReply::new(&p);
+        assert_eq!(t.feed(b"\nall lines 1-2 "), Paged::More);
+    }
+
+    /// AOS-CX's and AOS-S's pager: `-- MORE --` and a line of help, the
+    /// whole line erased once the space is pressed (the erase code already
+    /// gone with the chunk's other terminal codes).
+    #[test]
+    fn aruba_s_more_line_is_answered_and_taken_out_whole() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(
+            r.feed(b"\none\ntwo\n-- MORE --, next page: Space, next line: Enter, quit: Control-C"),
+            Paged::PressKey
+        );
+        assert_eq!(r.feed(&chunk(b"\r\x1b[Kthree\nCX-1#")), Paged::Whole);
+        assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// The Cisco 300 series' line of keys after a page, spaces written
+    /// over it between carriage returns once the space is pressed.
+    #[test]
+    fn the_300_series_line_of_keys_is_answered_and_taken_out_whole() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p);
+        let marker = "More: <space>,  Quit: q or CTRL+Z, One line: <return> ";
+        assert_eq!(
+            r.feed(format!("\none\ntwo\n{marker}").as_bytes()),
+            Paged::PressKey
+        );
+        assert_eq!(
+            r.feed(&chunk(
+                format!("\r{}\rthree\nSG-1#", " ".repeat(marker.len())).as_bytes()
+            )),
+            Paged::Whole
+        );
+        assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// OS10's `--more--`: IOS's marker in lower case, wiped with spaces
+    /// between carriage returns.
+    #[test]
+    fn a_lowercase_more_marker_is_answered_and_wiped() {
+        let p = Regex::new(r"(?mi)^OS10-1#$").unwrap();
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\none\ntwo\n--more--"), Paged::PressKey);
+        assert_eq!(
+            r.feed(format!("\r{}\rthree\nOS10-1#", " ".repeat(8)).as_bytes()),
+            Paged::Whole
+        );
+        assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+}

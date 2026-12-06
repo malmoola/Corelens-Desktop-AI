@@ -1,0 +1,60 @@
+name: datacenter-rack
+description: A server rack - an NVIDIA SN2010 top-of-rack switch on Onyx with the servers below it. A test bed for the sessions of these operating systems, each simulated from its vendor's public documentation; it has no answer key.
+# Every reply is written from vendor documentation (named in each
+# platform's module under crates/corelens-sim/src/platform/), never taken
+# from a device: invented names, serials and MACs, RFC 1918 and
+# documentation addresses. Not a capture, and not hardware evidence.
+#
+# Plan
+#   ONYX-1   SN2010, Onyx 3.10; Eth1/1-1/4 servers (VLAN 30 SERVERS),
+#            Eth1/21-1/22 Po1 uplink (LACP, trunk 30,99); mgmt0 10.255.84.11/24.
+#            Logs in at Standard mode (`>`), `enable` to `#`.
+#   OS10-1   S5248F-ON, OS10 10.5.5, the spine ONYX-1's Po1 goes to;
+#            mgmt 10.255.84.12. Its catalog has no session block and no
+#            commands yet: it is recognised and its session opened and
+#            closed, nothing more.
+#   esx-01   ESXi 8.0 U2 with the shell enabled, root's login; vmnic0 on
+#            ONYX-1 Eth1/1; vmk0 10.255.84.21/24 (management), vmk1
+#            10.84.30.21/24 (VLAN 30). Its login notice is ESXi's own.
+#   pve-1    Proxmox VE 8.2 on Debian; eno1 on ONYX-1 Eth1/2 in bridge vmbr0,
+#            10.84.30.31/24; lldpd running.
+#   lnx-1    An Ubuntu guest on pve-1 (tap100i0), ens18 10.84.30.41/24 by
+#            DHCP; no lldpd and no pveversion, so those two commands fail
+#            as bash refuses them.
+#   WIN-1    Windows Server 2022 with its OpenSSH server and Windows
+#            PowerShell 5.1 as the default shell; Ethernet on ONYX-1 Eth1/3,
+#            10.84.30.51/24. Its login prints PowerShell's own header.
+source: authored
+login: {username: sim, password: not-a-real-password, enable: not-a-real-enable}
+devices:
+  - {name: ONYX-1, address: 127.84.1.1, mgmt: 10.255.84.11, platform: onyx, privileged: false}
+  - {name: OS10-1, address: 127.84.1.2, mgmt: 10.255.84.12, platform: dell_os10}
+  - name: esx-01
+    address: 127.84.1.3
+    mgmt: 10.255.84.21
+    platform: esxi
+    login: {username: root, password: not-a-real-password}
+    banner: |
+      The time and date of this login have been sent to the system logs.
+
+      WARNING:
+         All commands run on the ESXi shell are logged and may be included in
+         support bundles. Do not provide passwords directly on the command line.
+         Most tools can prompt for secrets or accept them from standard input.
+
+      VMware offers supported, powerful system administration tools.  Please
+      see www.vmware.com/go/sysadmintools for details.
+
+      The ESXi Shell can be disabled by an administrative user. See the
+      vSphere Security documentation for more information.
+  - {name: pve-1, address: 127.84.1.4, platform: linux}
+  - {name: lnx-1, address: 127.84.1.5, platform: linux}
+  - name: WIN-1
+    address: 127.84.1.6
+    platform: windows
+    banner: |
+      Windows PowerShell
+      Copyright (C) Microsoft Corporation. All rights reserved.
+
+      Install the latest PowerShell for new features and improvements! https://aka.ms/PSWindows
+

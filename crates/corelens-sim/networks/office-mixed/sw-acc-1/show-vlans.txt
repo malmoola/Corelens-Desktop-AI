@@ -1,0 +1,14 @@
+
+ Status and Counters - VLAN Information
+
+  Maximum VLANs to support : 256
+  Primary VLAN : DEFAULT_VLAN
+  Management VLAN : MGMT
+
+  802.1Q VLAN ID Name         Status       Voice Jumbo
+  -------------- ------------ ------------ ----- -----
+  1              DEFAULT_VLAN Port-based   No    No
+  10             USERS        Port-based   No    No
+  20             VOICE        Port-based   Yes   No
+  99             MGMT         Port-based   No    No
+

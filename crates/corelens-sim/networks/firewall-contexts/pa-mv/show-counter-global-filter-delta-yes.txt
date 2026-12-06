@@ -1,0 +1,28 @@
+
+Global counters:
+Elapsed time since last sampling: 61.412 seconds
+
+name                                   value     rate severity  category  aspect    description
+--------------------------------------------------------------------------------
+pkt_recv                                   132840     2163 info      packet    pktproc   Packets received
+pkt_sent                                   131977     2149 info      packet    pktproc   Packets transmitted
+session_allocated                            2281       37 info      session   resource  Sessions allocated
+session_freed                                2276       37 info      session   resource  Sessions freed
+session_installed                            2264       36 info      session   resource  Sessions installed
+flow_policy_deny                                9        0 drop      flow      session   Session setup: denied by policy
+flow_tcp_non_syn_drop                           4        0 drop      flow      packet    Packets dropped: non-SYN TCP without session match
+flow_arp_pkt_rcv                               61        0 info      flow      arp       ARP packets received
+flow_arp_pkt_xmt                               12        0 info      flow      arp       ARP packets transmitted
+flow_arp_pkt_replied                            9        0 info      flow      arp       ARP requests replied
+flow_arp_resolve_xmt                            3        0 info      flow      arp       ARP resolution packets transmitted
+flow_ip_cksm_sw_validated                   66102     1076 info      flow      pktproc   IP checksum valid by software
+flow_host_pkt_rcv                             214        3 info      flow      pktproc   Packets received from control plane
+flow_host_pkt_xmt                             288        4 info      flow      pktproc   Packets transmitted to control plane
+nat_dynamic_port_xlat                        1702       27 info      nat       resource  The total number of dynamic_ip_port NAT translate called
+nat_dynamic_port_release                     1698       27 info      nat       resource  The total number of dynamic_ip_port NAT release called
+dfa_sw                                       4110       66 info      dfa       offload   The total number of dfa match using software
+ctd_pkt_slowpath                             9877      160 info      ctd       pktproc   Packets processed by slowpath
+--------------------------------------------------------------------------------
+Total counters shown: 18
+--------------------------------------------------------------------------------
+

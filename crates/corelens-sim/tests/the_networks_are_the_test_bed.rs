@@ -82,6 +82,18 @@ fn identify_probe(platform: corelens_sim::Platform) -> &'static str {
     match platform {
         Fortios => "get system status",
         Panos => "show system info",
+        Aoss => "show system",
+        CiscoViptela => "show system status",
+        CiscoWlcAireos => "show sysinfo",
+        HpeComware => "display version",
+        Fortiswitch => "get system status",
+        HuaweiVrp => "display version",
+        MikrotikRouteros => "/system resource print",
+        Cumulus => "net show system",
+        CumulusNvue => "nv show system",
+        Esxi => "esxcli --formatter=json system version get",
+        Linux => "ip -j link",
+        Windows => "Get-NetAdapter | ConvertTo-Json",
         _ => "show version",
     }
 }

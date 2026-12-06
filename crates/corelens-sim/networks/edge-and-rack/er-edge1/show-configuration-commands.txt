@@ -1,0 +1,36 @@
+set firewall all-ping enable
+set firewall broadcast-ping disable
+set firewall name WAN_IN default-action drop
+set firewall name WAN_IN description 'from vyos-edge1 to LAN'
+set firewall name WAN_IN rule 10 action accept
+set firewall name WAN_IN rule 10 description 'established and related'
+set firewall name WAN_IN rule 10 state established enable
+set firewall name WAN_IN rule 10 state related enable
+set firewall name WAN_IN rule 20 action drop
+set firewall name WAN_IN rule 20 description 'invalid'
+set firewall name WAN_IN rule 20 state invalid enable
+set firewall name WAN_LOCAL default-action drop
+set firewall name WAN_LOCAL rule 10 action accept
+set firewall name WAN_LOCAL rule 10 state established enable
+set firewall name WAN_LOCAL rule 10 state related enable
+set firewall name WAN_LOCAL rule 20 action accept
+set firewall name WAN_LOCAL rule 20 description 'OSPF from vyos-edge1'
+set firewall name WAN_LOCAL rule 20 protocol ospf
+set interfaces ethernet eth0 address 10.255.63.12/24
+set interfaces ethernet eth0 description management
+set interfaces ethernet eth1 disable
+set interfaces ethernet eth2 address 10.64.0.2/30
+set interfaces ethernet eth2 description 'to vyos-edge1'
+set interfaces ethernet eth2 firewall in name WAN_IN
+set interfaces ethernet eth2 firewall local name WAN_LOCAL
+set interfaces ethernet eth3 address 10.64.10.1/24
+set interfaces ethernet eth3 description LAN
+set protocols ospf area 0 network 10.64.0.0/30
+set protocols ospf area 0 network 10.64.10.0/24
+set service lldp interface eth2
+set service nat rule 5010 outbound-interface eth2
+set service nat rule 5010 source address 10.64.10.0/24
+set service nat rule 5010 type masquerade
+set service ssh port 22
+set system host-name er-edge1
+set system time-zone UTC

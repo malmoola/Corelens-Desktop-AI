@@ -1,0 +1,24 @@
+
+ Status and Counters - General System Information
+
+  System Name        : SW-ACC-1
+  System Contact     : netops@example.net
+  System Location    : Office, floor 1
+
+  MAC Age Time (sec) : 300
+
+  Time Zone          : 0
+  Daylight Time Rule : None
+
+
+  Software revision  : WC.16.11.0021        Base MAC Addr      : 02aa61-000401
+  ROM Version        : WC.16.01.0010        Serial Number      : CN00FAKE04
+
+  Up Time            : 41 days              Memory   - Total   : 333,316,096
+  CPU Util (%)       : 3                               Free    : 194,207,744
+
+  IP Mgmt  - Pkts Rx : 1,204,551            Packet   - Total   : 6600
+             Pkts Tx : 1,188,220            Buffers    Free    : 4942
+                                                       Lowest  : 4810
+                                                       Missed  : 0
+

@@ -1,0 +1,4 @@
+*down: administratively down
+(s): spoofing  (l): loopback
+Interface                Physical Protocol IP address      VPN instance Description
+Vlan99                   up       up       10.255.62.2     --           MGMT
