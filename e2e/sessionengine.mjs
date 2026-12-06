@@ -1,4 +1,4 @@
-// Settings → Session engines: every OS on the Python sidecar until chosen
+// Settings → Session engines, shown only with the switch on: every OS on the Python sidecar until chosen
 // otherwise, the Rust engine's session marked unverified (never as having
 // met a device), a choice for one OS sent as that OS alone, the compare
 // period per OS, its export and Clear behind a confirmation. The stub
@@ -44,7 +44,8 @@ await page.addInitScript(({ oses, period }) => {
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       if (cmd === "list_projects") return Promise.resolve([]);
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
-      if (cmd === "app_info") return Promise.resolve({ version: "2.24.0", dataDir: "/nowhere", documentVersion: 1 });
+      // The switch (CORELENS_SESSION_ENGINE): off unless the harness turns it on.
+      if (cmd === "app_info") return Promise.resolve({ version: "2.24.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "sidecar", sessionEngines: localStorage.getItem("harness.engines") === "on" });
       if (cmd === "list_workspaces") return Promise.resolve({ workspaces: [], placement: {} });
       if (cmd === "session_engines") return Promise.resolve(rows());
       if (cmd === "session_engine_set") {
@@ -70,9 +71,21 @@ await page.waitForTimeout(500);
 await page.locator('[data-action="app-settings"]').click();
 await page.waitForTimeout(600);
 
+// The switch off, the default: no Session engines section, in the nav or
+// on the page, and nothing asked of the backend about engines.
+check("with the switch off, Settings has no Session engines section",
+  (await page.locator('[data-region="session-engines"]').count()) === 0 && (await page.locator('.cv-settings-nav', { hasText: "Session engines" }).count()) === 0 && (await page.locator('.cv-settings-nav-item', { hasText: "Audit" }).count()) === 1);
+check("and asks nothing about the engines", !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "session_engines" || c.cmd === "session_shadow_report"))));
+
+await page.evaluate(() => localStorage.setItem("harness.engines", "on"));
+await page.reload({ waitUntil: "networkidle" });
+await page.waitForTimeout(500);
+await page.locator('[data-action="app-settings"]').click();
+await page.waitForTimeout(600);
+
 const section = page.locator('[data-region="session-engines"]');
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
-check("Settings has a Session engines section, in its nav", (await section.count()) === 1 && (await page.locator('.cv-settings-nav', { hasText: "Session engines" }).count()) === 1);
+check("with the switch on, Settings has a Session engines section, in its nav", (await section.count()) === 1 && (await page.locator('.cv-settings-nav', { hasText: "Session engines" }).count()) === 1);
 const list = section.locator('[data-region="session-engine-list"] tbody tr');
 check("every OS is listed", (await list.count()) === 3);
 const engines = await section.locator('select[data-field="session-engine"]').evaluateAll((els) => els.map((e) => e.value));

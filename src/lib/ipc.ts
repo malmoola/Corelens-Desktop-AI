@@ -3191,8 +3191,10 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  /** `sessionEngine`: which engine carries a collection's sessions. */
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar' }> {
+  /** `sessionEngine`: which engine carries a collection's sessions;
+   *  `sessionEngines`: whether the switch lets the Rust session engine be
+   *  chosen or compared at all. */
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean }> {
     if (!isDesktop) {
       return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
     }

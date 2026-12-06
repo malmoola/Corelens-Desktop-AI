@@ -35,6 +35,7 @@ use sha2::Sha256;
 use tauri::{AppHandle, State};
 
 use corelens_catalog::Catalog;
+use corelens_collect::engine::Switch;
 use corelens_collect::scrub::scrub;
 use corelens_collect::shadow::{DeviceShadow, ShadowKey};
 
@@ -274,9 +275,11 @@ pub struct OsEngine {
     pub environment: bool,
 }
 
-/// Every OS with a session to carry (not the Dashboard API), as Settings lists it.
-pub fn engines(catalogs: &[Catalog], chosen: &BTreeMap<String, String>, environment: bool) -> Vec<OsEngine> {
-    let choice = corelens_collect::engine::Choice::of(catalogs, chosen, environment);
+/// Every OS with a session to carry (not the Dashboard API), as Settings
+/// lists it, each on the engine `switch` gives it.
+pub fn engines(catalogs: &[Catalog], chosen: &BTreeMap<String, String>, switch: Switch) -> Vec<OsEngine> {
+    let choice = switch.choice(catalogs, chosen);
+    let environment = switch == Switch::Rust;
     let mut out: Vec<OsEngine> = catalogs
         .iter()
         .filter(|c| c.fingerprint.is_some())
@@ -299,7 +302,17 @@ pub fn engines(catalogs: &[Catalog], chosen: &BTreeMap<String, String>, environm
 pub fn session_engines(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Vec<OsEngine>> {
     let catalogs = crate::collection::load_catalogs(&app)?;
     let conn = state.db.lock().map_err(db_err)?;
-    Ok(engines(&catalogs, &chosen(&conn), corelens_collect::engine::rust_chosen()))
+    Ok(engines(&catalogs, &chosen(&conn), Switch::from_env()))
+}
+
+/// Refused unless the switch (`CORELENS_SESSION_ENGINE`) lets the Rust
+/// session engine be chosen or compared: `what` is what was asked for.
+pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
+    if switch.is_on() {
+        Ok(())
+    } else {
+        Err(format!("{what} is off on this copy: the Python sidecar carries every session. It is turned on by starting Corelens with CORELENS_SESSION_ENGINE=choose."))
+    }
 }
 
 /// Choose the engine for one OS: `rust`, `sidecar`, or nothing for its
@@ -329,9 +342,11 @@ pub fn set_engine(conn: &Connection, catalogs: &[Catalog], os: &str, engine: Opt
 #[tauri::command(async)]
 pub fn session_engine_set(app: AppHandle, state: State<'_, AppState>, os: String, engine: Option<String>) -> CmdResult<Vec<OsEngine>> {
     let catalogs = crate::collection::load_catalogs(&app)?;
+    let switch = Switch::from_env();
+    switch_allows(switch, "Choosing a session engine")?;
     let conn = state.db.lock().map_err(db_err)?;
     set_engine(&conn, &catalogs, &os, engine.as_deref())?;
-    Ok(engines(&catalogs, &chosen(&conn), corelens_collect::engine::rust_chosen()))
+    Ok(engines(&catalogs, &chosen(&conn), switch))
 }
 
 #[tauri::command(async)]
@@ -481,12 +496,12 @@ mod tests {
     fn an_engine_is_chosen_per_os_and_the_default_is_the_sidecar() {
         let c = db();
         let catalogs = catalogs();
-        let listed = engines(&catalogs, &chosen(&c), false);
+        let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         assert!(listed.len() >= 29, "{}", listed.len());
         assert!(listed.iter().all(|e| e.engine == "sidecar" && e.catalog == "sidecar" && e.rust_session == "unverified" && e.chosen.is_none()));
         assert!(!listed.iter().any(|e| e.os == "meraki"), "the Dashboard API has no session");
         set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
-        let listed = engines(&catalogs, &chosen(&c), false);
+        let listed = engines(&catalogs, &chosen(&c), Switch::Choose);
         let asa = listed.iter().find(|e| e.os == "cisco_asa").unwrap();
         assert_eq!((asa.engine, asa.chosen.as_deref(), asa.rust_session), ("rust", Some("rust"), "unverified"), "the Rust engine chosen is still unverified");
         assert!(listed.iter().filter(|e| e.os != "cisco_asa").all(|e| e.engine == "sidecar"));
@@ -500,7 +515,20 @@ mod tests {
         crate::db::set_setting(&c, ENGINES_KEY, Some(r#"{"cisco_ios":"rust","panos":"turbo"}"#)).unwrap();
         assert_eq!(chosen(&c), [("cisco_ios".to_string(), "rust".to_string())].into());
         // The environment moves every OS, and Settings says so.
-        assert!(engines(&catalogs, &BTreeMap::new(), true).iter().all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
+        assert!(engines(&catalogs, &BTreeMap::new(), Switch::Rust).iter().all(|e| e.engine == "rust" && e.environment && e.rust_session == "unverified"));
+    }
+
+    /// With the switch off, the default, a choice kept in Settings moves
+    /// no OS, none can be made, and no run may compare the two engines.
+    #[test]
+    fn with_the_switch_off_no_choice_or_comparison_takes_effect() {
+        let c = db();
+        let catalogs = catalogs();
+        set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
+        let listed = engines(&catalogs, &chosen(&c), Switch::Off);
+        assert!(listed.iter().all(|e| e.engine == "sidecar" && !e.environment), "an OS moved with the switch off");
+        assert!(switch_allows(Switch::Off, "Choosing a session engine").unwrap_err().contains("CORELENS_SESSION_ENGINE=choose"));
+        assert!(switch_allows(Switch::Choose, "x").is_ok() && switch_allows(Switch::Rust, "x").is_ok());
     }
 
     /// The vault's key gives the same locators each time it is open; with

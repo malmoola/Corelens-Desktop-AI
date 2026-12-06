@@ -2,12 +2,16 @@
 //! session engine (`rust_session`).
 //!
 //! **The sidecar is the engine unless something chooses otherwise, per OS.**
-//! Three things can: a catalog's `session_engine: rust` (none says so as
-//! shipped), a person's choice for that OS in Settings, which wins over the
-//! catalog, and the environment variable `CORELENS_SESSION_ENGINE` set
-//! exactly to `rust`, which puts every OS on the Rust engine (for testing it
-//! against the sidecar). A fingerprint pass, which does not know the OS yet,
-//! goes through the sidecar unless every OS is on the Rust engine.
+//! The environment variable `CORELENS_SESSION_ENGINE` is the switch, off
+//! unless set: `choose` lets a person choose an OS's engine in Settings and
+//! compare the two engines on a run; `rust` does that too and puts every
+//! OS on the Rust engine (for testing it against the sidecar). With the
+//! switch off neither a choice made in Settings nor a comparison takes
+//! effect. A catalog's `session_engine: rust` (none says so as shipped)
+//! moves its OS whatever the switch says; a person's choice, where the
+//! switch allows one, wins over the catalog. A fingerprint pass, which
+//! does not know the OS yet, goes through the sidecar unless every OS is
+//! on the Rust engine.
 //!
 //! A run's [`Engine`] holds whichever of the two its sessions need, starting
 //! each the first time a session asks for it, and sends each session's
@@ -38,6 +42,49 @@ pub fn chooses_rust(value: Option<&str>) -> bool {
 /// Whether the environment puts every OS on the Rust engine.
 pub fn rust_chosen() -> bool {
     chooses_rust(std::env::var(ENGINE_VARIABLE).ok().as_deref())
+}
+
+/// What the environment variable allows on this copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// Unset, or any other word: the sidecar for every OS whose catalog
+    /// does not say otherwise; no choice in Settings and no comparison
+    /// takes effect.
+    Off,
+    /// `choose`: an OS's engine as chosen in Settings, and a run may
+    /// compare the two engines.
+    Choose,
+    /// `rust`: as `Choose`, with every OS on the Rust engine.
+    Rust,
+}
+
+impl Switch {
+    /// The switch a value of the variable (if set) gives.
+    pub fn of(value: Option<&str>) -> Switch {
+        match value.map(str::trim) {
+            Some("rust") => Switch::Rust,
+            Some("choose") => Switch::Choose,
+            _ => Switch::Off,
+        }
+    }
+
+    /// The switch the environment gives.
+    pub fn from_env() -> Switch {
+        Switch::of(std::env::var(ENGINE_VARIABLE).ok().as_deref())
+    }
+
+    /// Whether the Rust session engine can be chosen or compared at all.
+    pub fn is_on(self) -> bool {
+        self != Switch::Off
+    }
+
+    /// Each OS's engine on a run under this switch: its catalog's, or
+    /// `chosen` (Settings) where the switch is on; every OS on the Rust
+    /// engine under `rust`.
+    pub fn choice(self, catalogs: &[Catalog], chosen: &BTreeMap<String, String>) -> Choice {
+        let none = BTreeMap::new();
+        Choice::of(catalogs, if self.is_on() { chosen } else { &none }, self == Switch::Rust)
+    }
 }
 
 /// One of the two session engines.
@@ -337,6 +384,27 @@ mod tests {
         let sidecar = SidecarLocation { python: PathBuf::from("/nonexistent/python"), cwd: PathBuf::from("/nonexistent"), templates_dir: PathBuf::from("/nonexistent") };
         assert!(!EngineLocation::choosing(sidecar.clone(), false).is_rust());
         assert!(EngineLocation::choosing(sidecar, true).is_rust());
+    }
+
+    /// Off unless the variable says `choose` or `rust`; off, a choice made
+    /// in Settings moves no OS, and only a catalog's own word does.
+    #[test]
+    fn a_choice_in_settings_takes_effect_only_with_the_switch_on() {
+        assert_eq!([None, Some(""), Some("sidecar"), Some("on"), Some("1"), Some("Choose")].map(Switch::of), [Switch::Off; 6]);
+        assert_eq!((Switch::of(Some("choose")), Switch::of(Some(" rust "))), (Switch::Choose, Switch::Rust));
+        assert!(!Switch::Off.is_on() && Switch::Choose.is_on() && Switch::Rust.is_on());
+        let catalogs = catalogs();
+        let chosen: BTreeMap<String, String> = [("cisco_asa".to_string(), "rust".to_string())].into();
+        let off = Switch::Off.choice(&catalogs, &chosen);
+        assert!(!off.any_rust(), "a choice in Settings moved an OS with the switch off");
+        assert_eq!(off.for_os("cisco_ftd"), Kind::Sidecar);
+        let on = Switch::Choose.choice(&catalogs, &chosen);
+        assert_eq!((on.for_os("cisco_asa"), on.for_os("cisco_ios"), on.every()), (Kind::Rust, Kind::Sidecar, false));
+        assert!(Switch::Rust.choice(&catalogs, &BTreeMap::new()).every());
+        // A catalog's own word holds whatever the switch.
+        let mut moved = catalogs.clone();
+        moved.iter_mut().find(|c| c.os == "panos").unwrap().session_engine = Some("rust".into());
+        assert_eq!(Switch::Off.choice(&moved, &chosen).for_os("panos"), Kind::Rust);
     }
 
     fn catalogs() -> Vec<Catalog> {

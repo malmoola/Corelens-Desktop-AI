@@ -120,6 +120,8 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       window.__settings = window.__settings ?? { welcomeSeen: "1" };
       if (cmd === "get_settings") return Promise.resolve({ ...window.__settings, ...(window.__shadowSetting ? { collectorShadow: "true" } : {}) });
+      // The switch that lets the two session engines be compared: off unless a check below turns it on.
+      if (cmd === "app_info") return Promise.resolve({ version: "2.24.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "sidecar", sessionEngines: window.__enginesOn === true });
       if (cmd === "set_setting") {
         if (args.key === "collectorShadow") window.__shadowSetting = args.value === "true";
         else if (args.value === null || args.value === undefined) delete window.__settings[args.key];
@@ -296,9 +298,9 @@ check("and the SSH login does not offer an API one", (await region.locator('sele
 await apiSelect.selectOption("cred-api");
 await region.locator(".cv-field", { has: page.locator('span:text-is("FMC for FTDs")') }).locator("input").fill("192.0.2.5");
 await region.locator('select[aria-label="SNMP if SSH fails"]').selectOption("cred-snmp");
-// Comparing the two session engines is off until ticked, and says nothing until then.
+// With the switch off, the default, the two session engines cannot be compared: nothing offers it.
 const sessionTick = region.locator('input[data-field="session-shadow"]');
-check("the session-engine comparison starts off, with no note", !(await sessionTick.isChecked()) && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
+check("with the session-engine switch off, no comparison is offered", (await sessionTick.count()) === 0 && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
 await region.getByRole("button", { name: "Preview plan" }).click();
 await page.waitForTimeout(200);
 const started = await page.evaluate(() => window.__calls.find((c) => c.cmd === "start_collection"));
@@ -313,6 +315,8 @@ check("nothing typed travels when a saved login is chosen", !!started && !("pass
 // the finish is still acted on.
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "started", runId: "col-2" }));
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "device", runId: "col-2", deviceId: "dev-9", host: "192.0.2.11" }));
+// The switch turned on for the copy: the form, shown again, offers the comparison.
+await page.evaluate(() => { window.__enginesOn = true; });
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Backups" }).click();
 await page.waitForTimeout(300);
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "step", runId: "col-2", deviceId: "dev-9", cmd: "show version", context: null, status: "ok", rows: 1, durationMs: 42 }));
@@ -329,7 +333,7 @@ check("and its finish is acted on when the tab is back", (await page.evaluate(()
 // the tick is not kept anywhere. The tab was shown again, so its form is new.
 await region.locator('textarea[data-field="collect-targets"]').fill("192.0.2.10");
 await region.locator("select", { has: page.locator('option[value="cred-ssh"]') }).first().selectOption("cred-ssh");
-check("a form shown again starts with the comparison off", !(await sessionTick.isChecked()));
+check("with the switch on, a form shown again offers the comparison, off, with no note", (await sessionTick.count()) === 1 && !(await sessionTick.isChecked()) && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
 await sessionTick.check();
 const loginsNote = region.locator('[data-hint="session-shadow-logins"]');
 check("ticked, it says every device gets two logins, one after the other", (await loginsNote.count()) === 1 && /Every device gets two logins/.test(await loginsNote.innerText()) && /once that has closed/.test(await loginsNote.innerText()) && /never a reply/.test(await loginsNote.innerText()), await loginsNote.innerText().catch(() => ""));

@@ -21,6 +21,7 @@ import { MigrateSection } from './MigrateDialog';
 import { RunTimeline } from './RunTimeline';
 import { saveExport } from '../lib/exports';
 import { topologyCsv, topologyJson, topologyMarkdown } from '../lib/topologyExport';
+import { useSessionEngineSwitch } from '../lib/sessionEngineSwitch';
 import { SavedCredentialSelect } from './CredentialPicker';
 import { LastResortLinks } from './LastResortLinks';
 
@@ -72,6 +73,8 @@ export function CollectionPanel() {
   // The two session engines compared on one run: a second login to every
   // device. Ticked for a run, never kept.
   const [sessionShadow, setSessionShadow] = useState(false);
+  // Offered only where the switch lets the Rust session engine be compared.
+  const enginesOn = useSessionEngineSwitch();
   // The topology built from the selected run, and the review toggles.
   const [topo, setTopo] = useState<TopologyBuilt | null>(null);
   const [building, setBuilding] = useState(false);
@@ -140,7 +143,7 @@ export function CollectionPanel() {
     setProblem(null);
     useStore.getState().setCollectionRun({ live: [], busy: true, finished: null });
     void ipc.startCollection(
-      { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: sessionShadow || undefined },
+      { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined },
       credentialId ? undefined : { username, password, enablePassword: enable || undefined },
     ).catch((e: unknown) => { setBusy(false); setProblem(e instanceof Error ? e.message : String(e)); });
   };
@@ -256,8 +259,8 @@ export function CollectionPanel() {
         <label className="cv-check"><input type="checkbox" checked={keepDiagnostic} onChange={(e) => setKeepDiagnostic(e.target.checked)} /> {t('collect.keepDiagnostic')}</label>
         <label className="cv-check" title={t('collect.askAgainHint')}><input type="checkbox" checked={askAgain} onChange={(e) => setAskAgain(e.target.checked)} /> {t('collect.askAgain')}</label>
         <label className="cv-check"><input type="checkbox" checked={shadow} onChange={(e) => toggleShadow(e.target.checked)} /> {t('collect.shadow')}</label>
-        <label className="cv-check"><input type="checkbox" data-field="session-shadow" checked={sessionShadow} onChange={(e) => setSessionShadow(e.target.checked)} /> {t('collect.sessionShadow')}</label>
-        {sessionShadow && <p className="cv-help" data-hint="session-shadow-logins">{t('collect.sessionShadowLogins')}</p>}
+        {enginesOn && <label className="cv-check"><input type="checkbox" data-field="session-shadow" checked={sessionShadow} onChange={(e) => setSessionShadow(e.target.checked)} /> {t('collect.sessionShadow')}</label>}
+        {enginesOn && sessionShadow && <p className="cv-help" data-hint="session-shadow-logins">{t('collect.sessionShadowLogins')}</p>}
         <button type="button" className="cv-btn" disabled={busy || !targets.trim()} onClick={() => start(true)}>{t('collect.preview')}</button>
         <button type="button" className="cv-btn cv-btn-start" disabled={busy || !targets.trim()} onClick={() => start(false)}>{busy ? t('collect.running') : t('collect.start')}</button>
         {busy && <button type="button" className="cv-btn" onClick={() => void ipc.cancelCollection()}>{t('collect.stop')}</button>}

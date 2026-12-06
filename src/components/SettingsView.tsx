@@ -12,6 +12,7 @@ import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { LicenceSettings } from './LicenceSettings';
 import { SessionEngineSettings } from './SessionEngineSettings';
+import { useSessionEngineSwitch } from '../lib/sessionEngineSwitch';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { activePage } from '../lib/pages';
@@ -66,7 +67,8 @@ function SettingsFrame({ group, sections, region, lead, at, children }: { group:
     );
     found.forEach((el) => io.observe(el));
     return () => io.disconnect();
-  }, []);
+    // A section shown later (Session engines, once the switch is read) is observed too.
+  }, [sections.length]);
   const goTo = (id: string) => {
     chosenAt.current = Date.now();
     document.getElementById(`settings-${id}`)?.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
@@ -116,6 +118,10 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const setTerminal = useStore((s) => s.setTerminalSettings);
   const update = useStore((s) => s.update);
   const edition = useStore((s) => s.edition);
+  // Session engines only where the switch is on; off, the default, the
+  // sidecar carries every session and nothing of the choice is shown.
+  const enginesOn = useSessionEngineSwitch();
+  const sections = enginesOn ? APP_SECTIONS : APP_SECTIONS.filter((id) => id !== 'engines');
 
   /** Where the check for a newer release has got to, in one line. */
   const updateStatus = (() => {
@@ -135,7 +141,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const updateBusy = update.state === 'checking' || update.state === 'installing';
 
   return (
-    <SettingsFrame group="application" sections={APP_SECTIONS} region="settings-application" at={at}
+    <SettingsFrame group="application" sections={sections} region="settings-application" at={at}
       lead={<p className="cv-help" data-hint="settings-where">{t('settings.appLead')}</p>}>
       <section id="settings-display" data-settings-section="display" className="cv-settings-block" data-region="display">
         <h2>{t('settings.display')}</h2>
@@ -265,7 +271,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <AuditSettings where="app" />
       {/* Which engine carries each OS's sessions, and the runs that
           compared the two. */}
-      <SessionEngineSettings />
+      {enginesOn && <SessionEngineSettings />}
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}
       <section id="settings-support" data-settings-section="support" className="cv-settings-block" data-region="support">

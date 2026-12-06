@@ -1246,11 +1246,17 @@ pub async fn start_collection(app: AppHandle, state: State<'_, AppState>, input:
     let location = sidecar_location(&app)?;
     // Each OS's engine: its catalog's, or a choice made in Settings, or
     // every OS on the Rust engine where the environment says so.
+    // A choice made in Settings, and a comparison, only where the switch
+    // (CORELENS_SESSION_ENGINE) is on; off, the default, the sidecar.
+    let switch = corelens_collect::engine::Switch::from_env();
     let engines = {
         let conn = state.db.lock().map_err(db_err)?;
-        corelens_collect::engine::Choice::of(&catalogs, &crate::session_shadow::chosen(&conn), corelens_collect::engine::rust_chosen())
+        switch.choice(&catalogs, &crate::session_shadow::chosen(&conn))
     };
     // Only for a run that will send commands, and only when ticked.
+    if input.session_shadow && !input.plan_only {
+        crate::session_shadow::switch_allows(switch, "Comparing the session engines")?;
+    }
     let session_shadow = (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
     let host_keys = crate::discovery::load_host_keys(&state)?;
