@@ -106,6 +106,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
   useEffect(() => {
     if (!runId) return;
     let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setSources(null);
     setResult(null);
     ipc

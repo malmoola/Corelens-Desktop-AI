@@ -204,6 +204,7 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
   const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
   const choice = useMemo(() => runForCheck(runs, selected), [runs, selected]);
   const select = useRef(onSelect);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   select.current = onSelect;
   const [fields, setFields] = useState<Fields>(START);
   const [lastJudged, setJudged] = useState<Judged | null>(null);

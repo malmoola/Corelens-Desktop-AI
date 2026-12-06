@@ -55,6 +55,7 @@ export function SubnetList({
     const mine = [...new Set(rows.map((r) => r.value.trim()).filter(Boolean))].join(',');
     const theirs = subnets.map((s) => s.trim()).filter(Boolean);
     if (mine === theirs.join(',')) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     setRows(theirs.length ? theirs.map((s) => blank(s)) : [blank()]);
     // `rows` is deliberately not a dependency: this reacts to the list being
     // set from outside, not to its own edits, which are what emit it.

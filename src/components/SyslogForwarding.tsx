@@ -137,11 +137,13 @@ export function SyslogForwarding({ projectId }: { projectId: string | null }) {
           )}
           {!status.enabled && status.offReason === 'localOnly' && (
             <p className="cv-help cv-update-problem" data-hint="forward-local-only-off" role="note">
+              {/* eslint-disable-next-line react-hooks/purity -- stands in for an error time that was not recorded */}
               {t('forward.offLocalOnly', { when: new Date(status.lastErrorMs ?? Date.now()).toLocaleString() })}
             </p>
           )}
           {status.enabled && status.lastError && (
             <p className="cv-help cv-update-problem" data-hint="forward-error">
+              {/* eslint-disable-next-line react-hooks/purity -- stands in for an error time that was not recorded */}
               {t('forward.problem', { when: new Date(status.lastErrorMs ?? Date.now()).toLocaleString(), why: status.lastError })}
             </p>
           )}

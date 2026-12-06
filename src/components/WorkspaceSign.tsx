@@ -19,6 +19,7 @@ export function WorkspaceSign() {
   useEffect(() => onPrivacyChanged(() => setTick((n) => n + 1)), []);
   useEffect(() => {
     if (!isDesktop || !projectId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setSign(null);
       return;
     }

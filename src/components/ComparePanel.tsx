@@ -38,6 +38,7 @@ export function ComparePanel() {
 
   useEffect(() => {
     if (!meta) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setRows(null);
     setTimeline(null);
     setFirst('');

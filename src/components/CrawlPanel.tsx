@@ -337,6 +337,7 @@ export function CrawlPanel({
   const requestedSeed = useStore((s) => s.requestedSeed);
   useEffect(() => {
     if (!restored || !requestedSeed) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setSeed(requestedSeed);
     useStore.getState().requestSeed(null);
   }, [restored, requestedSeed]);
@@ -416,19 +417,6 @@ export function CrawlPanel({
     for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
   }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor]);
 
-  // The row keys already in the table, kept with the rows they are of.
-  const seenKeys = useMemo(
-    () => ({
-      get current() {
-        return crawlSeenKeys.get();
-      },
-      set current(next: Set<string>) {
-        crawlSeenKeys.set(next);
-      },
-    }),
-    [],
-  );
-
   // Whether the form could start a run, for the first-crawl tour: the
   // same two conditions the Discover button is enabled on.
   const formSeed = Boolean(seed.trim());
@@ -445,15 +433,15 @@ export function CrawlPanel({
   useEffect(() => {
     if (!pendingCrawlResult) return;
     const built = { devices: pendingCrawlResult.devices, notVisited: pendingCrawlResult.notVisited };
-    seenKeys.current = new Set();
-    setRows(resultRows(built, seenKeys.current));
+    crawlSeenKeys.set(new Set());
+    setRows(resultRows(built, crawlSeenKeys.get()));
     setFailures((pendingCrawlResult.failures ?? []).map((f) => ({ address: f.address, reason: f.reason })));
     setLiveFailed(0);
     setLeftOut(pendingCrawlResult.leftOut ?? null);
     setResult(built);
     setStatus(pendingCrawlResult.label);
     useStore.getState().setPendingCrawlResult(null);
-  }, [pendingCrawlResult, seenKeys, setRows, setFailures, setLiveFailed, setLeftOut, setResult, setStatus]);
+  }, [pendingCrawlResult, setRows, setFailures, setLiveFailed, setLeftOut, setResult, setStatus]);
 
   // The classic crawler's events and result are heard by one listener that
   // outlives the panel: a crawl goes on while another tab is shown, and
@@ -482,8 +470,8 @@ export function CrawlPanel({
     const heard = new Map<string, Neighbor>();
     for (const d of devices) for (const n of d.neighbors) if (!names.has(n.shortName.toLowerCase())) heard.set(n.shortName.toLowerCase(), n);
     const walked = { devices, notVisited: [...heard.values()] };
-    seenKeys.current = new Set();
-    setRows(resultRows(walked, seenKeys.current));
+    crawlSeenKeys.set(new Set());
+    setRows(resultRows(walked, crawlSeenKeys.get()));
     setFailures([]);
     setResult(walked);
     const read = `Read ${t('plural.device', { count: devices.length })} from ${files.length} walk file${files.length === 1 ? '' : 's'}${walked.notVisited.length ? `, and ${t('plural.neighbour', { count: walked.notVisited.length })} they report` : ''}.`;
@@ -502,7 +490,7 @@ export function CrawlPanel({
     setLiveFailed(0);
     setLeftOut(null);
     setPushMessage(null);
-    seenKeys.current = new Set();
+    crawlSeenKeys.set(new Set());
     setResult(null);
     // A live table left by an earlier run is not this run's.
     setTable(new Map());

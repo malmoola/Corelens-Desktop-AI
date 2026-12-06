@@ -116,7 +116,7 @@ export function openDockWindow(title: string, onClosed: () => void): OpenedDock 
     const mount = mountOf(existing);
     if (mount) return { window: existing, ready: Promise.resolve(mount) };
   }
-  let opened: Window | null = null;
+  let opened: Window | null;
   try {
     opened = window.open(new URL(DOCK_PAGE, document.baseURI).href, DOCK_WINDOW_NAME, 'popup=yes,width=1040,height=760');
   } catch {

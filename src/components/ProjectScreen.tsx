@@ -70,7 +70,6 @@ export function ProjectScreen() {
     // The chosen folders live in the database, so they have to be read back
     // before anything can use them.
     void useStore.getState().loadSettings();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // One folder at a time. Archived projects stay one flat list, each
@@ -97,6 +96,7 @@ export function ProjectScreen() {
   const [wsNotice, setWsNotice] = useState<string | null>(null);
   // A workspace that has gone shows the whole list again.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
     if (wsHere && !wsTree.workspaces.some((w) => w.id === wsHere)) setWsHere(null);
   }, [wsTree, wsHere]);
   const live = projects.filter((p) => !p.archived);
@@ -206,6 +206,13 @@ export function ProjectScreen() {
     await continueImport(pkg);
   };
 
+  const failedImport = (err: unknown) =>
+    setError(
+      `That file could not be read as a Corelens project (${
+        err instanceof Error ? err.message : String(err)
+      }). Choose a .corelens file exported from Corelens (.coreview and .livetopo files from before the renames still work).`,
+    );
+
   /** The workspace chosen, made ready by the backend: the import goes on. */
   const bringInto = async (pkg: Package, target: ImportTarget) => {
     const stamp = readStamp(pkg.workspace);
@@ -251,13 +258,6 @@ export function ProjectScreen() {
     // takePackage and failedImport are this render's; only the hand-over matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingImport]);
-
-  const failedImport = (err: unknown) =>
-    setError(
-      `That file could not be read as a Corelens project (${
-        err instanceof Error ? err.message : String(err)
-      }). Choose a .corelens file exported from Corelens (.coreview and .livetopo files from before the renames still work).`,
-    );
 
   /** Native dialog, then a backend read.
    *

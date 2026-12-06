@@ -38,6 +38,7 @@ export function FindBox({ onClose }: { onClose: () => void }) {
   useEffect(() => inputRef.current?.focus(), []);
   // A new search starts at the top; keeping the old index would land the
   // operator on whatever happened to be third in an unrelated list.
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
   useEffect(() => setAt(0), [query]);
 
   const jump = (index: number) => {

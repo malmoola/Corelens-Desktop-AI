@@ -109,6 +109,7 @@ export function CollectionPanel() {
 
   useEffect(() => {
     if (!selected) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setDetail(null);
       return;
     }
@@ -134,6 +135,7 @@ export function CollectionPanel() {
     const id = collectionRun.finished;
     useStore.getState().setCollectionRun({ finished: null });
     refreshRuns();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setSelected(id);
   }, [collectionRun.finished, refreshRuns]);
 

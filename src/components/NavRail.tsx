@@ -151,6 +151,7 @@ export function NavRail() {
   // Ctrl and a digit, from anywhere; and the digits on show while Ctrl is down.
   const [keys, setKeys] = useState(false);
   const goRef = useRef(go);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   goRef.current = go;
   useEffect(() => {
     const down = (e: KeyboardEvent) => {

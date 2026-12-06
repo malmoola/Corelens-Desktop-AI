@@ -349,6 +349,7 @@ export function DeviceGlyph({
   style?: React.CSSProperties;
 }) {
   const Icon = stacked ? stackedIcon(type) : (ICONS[type] ?? ICONS.generic);
+  // eslint-disable-next-line react-hooks/static-components -- stackedIcon caches one component per type, so its identity is stable
   if (!solid || !color) return <Icon className={className} style={style} />;
   const ink = inkOn(color);
   return (
