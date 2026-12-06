@@ -66,7 +66,8 @@ const start = async (fresh) => {
         if (cmd === "create_workspace") { if (window.__failWs) return Promise.reject("the workspace could not be made"); return Promise.resolve({ id: "ws-" + args.name.toLowerCase().replace(/\W+/g, "-"), name: args.name, createdMs: 1 }); }
         if (cmd === "set_workspace_setting") {
           const answer = () => (window.__failLocalOnly ? Promise.reject("the setting could not be stored") : Promise.resolve({ aiLocalOnly: args.value ?? undefined }));
-          return window.__slowLocalOnly ? new Promise((r) => setTimeout(r, window.__slowLocalOnly)).then(answer) : answer();
+          // Held, the answer waits until the harness lets it go.
+          return window.__holdLocalOnly ? new Promise((r) => { window.__releaseLocalOnly = r; }).then(answer) : answer();
         }
         if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
         if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1, ...(edition ? { edition } : {}) });
@@ -230,17 +231,21 @@ check("and then closes", (await welcome().count()) === 0 && (await stored()).wel
 // Escape while Finish is still at work: the welcome stays until it is done,
 // so a failure is seen.
 await start({});
-await page.evaluate(() => { window.__failLocalOnly = true; window.__slowLocalOnly = 600; });
+await page.evaluate(() => { window.__failLocalOnly = true; window.__holdLocalOnly = true; });
 await next(); await next(); await next(); await next();
 await welcome().locator('[data-field="welcome-workspace-name"]').fill("Slow Co");
 await welcome().locator('[data-field="welcome-workspace-local-only"]').check();
 await welcome().locator('[data-action="welcome-finish"]').click();
+// Finish is now waiting on the held answer.
+await page.waitForFunction(() => typeof window.__releaseLocalOnly === "function");
 await settle(page);
 check("Back is unavailable while Finish is at work", await welcome().locator('[data-action="welcome-back"]').isDisabled());
 await page.keyboard.press("Escape");
 await settle(page);
+await page.evaluate(() => window.__releaseLocalOnly());
+await settle(page);
 check("Escape while Finish is at work leaves the welcome open, and its failure is said", (await welcome().count()) === 1 && /not marked local only/.test(await welcome().locator('[data-region="welcome-workspace-problem"]').innerText()) && (await stored()).welcomeSeen === undefined);
-await page.evaluate(() => { window.__failLocalOnly = false; window.__slowLocalOnly = 0; });
+await page.evaluate(() => { window.__failLocalOnly = false; window.__holdLocalOnly = false; window.__releaseLocalOnly = undefined; });
 
 // ---------------------------------- an upgraded database
 backend.projects = [project];
