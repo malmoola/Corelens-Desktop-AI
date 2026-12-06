@@ -316,8 +316,13 @@ await settle(page);
   await close();
   const more = page.locator("details.cv-more > summary");
   // On a window this narrow the toolbar may lie over it; then it cannot be
-  // opened at all, which is not what this is checking.
-  if (await more.click({ timeout: 1500 }).then(() => true, () => false)) {
+  // opened at all, which is not what this is checking. Whether it does is
+  // read from what is on top at its middle, not from how long a click took.
+  const box = await more.boundingBox();
+  const reachable = box !== null && await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("details.cv-more > summary"),
+    { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  if (reachable) {
+    await more.click();
     await expectInside("on a window 380 high, the More menu", "details.cv-more .cv-dropdown-menu");
     await close();
   }
