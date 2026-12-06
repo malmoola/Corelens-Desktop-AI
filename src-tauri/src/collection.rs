@@ -1426,8 +1426,9 @@ pub(crate) fn raw_ref_is_inside_the_run(raw_ref: &str) -> bool {
 /// capture writes them (`NNN-show-ip-arp.txt`) or by hand
 /// (`show ip arp.txt`) — through the identical pipeline with no device:
 /// fingerprint from the version file, capabilities from the probe files,
-/// the plan, then every step whose file exists read in Rust as a live
-/// run's reply is read (`reply::outcome_from_reply`), with no sidecar.
+/// the plan, then every step whose file exists read in Rust as a
+/// capture is read (`reply::outcome_from_capture`, as the sidecar's
+/// `parse` read it), with no sidecar.
 /// VRF-expanded commands are found by their file names.
 #[tauri::command]
 pub async fn import_captures(app: AppHandle, state: State<'_, AppState>, project_id: String, folder: String) -> CmdResult<String> {
@@ -1607,7 +1608,7 @@ fn import_one(catalogs: &[Catalog], host: &str, files: &[(String, PathBuf)], opt
         // A capture's reply was answered whenever it was captured, which
         // the file does not say: `finished_ms` stays 0 rather than the
         // time of the import.
-        let mut outcome = corelens_collect::reply::outcome_from_reply(step, &read(&path), catalog, options);
+        let mut outcome = corelens_collect::reply::outcome_from_capture(step, &read(&path), catalog, options);
         // A configuration is scrubbed as a live run scrubs it.
         if step.parser == "raw" || step.feeds.iter().any(|t| t == "raw_config") {
             outcome.raw = corelens_collect::scrub::scrub(&outcome.raw);
@@ -2114,6 +2115,31 @@ mod tests {
             assert!(!kept.contains(secret), "{host} `{cmd}` kept: {kept}");
             assert!(kept.contains("TABLE_interface") || kept.contains("physical-interface"), "the rest of the reply is kept: {kept}");
         }
+    }
+
+    /// A capture is read as the sidecar's `parse` read it: what the device
+    /// said is never taken for a refusal because it holds the catalog's
+    /// words for one. A configuration whose description says "syntax
+    /// error" is imported with its rows, not as a command the device
+    /// rejected.
+    #[test]
+    fn a_capture_holding_a_refusal_s_words_is_imported_as_read() {
+        let networks = super::repo_root().unwrap().join("crates/corelens-sim/networks");
+        let folder = tempfile::tempdir().unwrap();
+        captured(&networks.join("access-junos/acc-j1"), &folder.path().join("acc-j1"));
+        let file = folder.path().join("acc-j1/show-configuration-interfaces-display-inheritance-display-xml.txt");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replacen("<description>to ACC-J2</description>", "<description>to ACC-J2 (was syntax error on old uplink)</description>", 1)).unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let catalogs = corelens_catalog::load_dir(&super::repo_root().unwrap().join("resources/catalog")).unwrap();
+        let options = super::RunOptions { engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(super::repo_root().unwrap().join("resources/templates/ntc")))), ..Default::default() };
+        let (run_id, _) = super::import_folder(&state, "p1", &folder.path().to_string_lossy(), &catalogs, &options).unwrap();
+        let conn = state.db.lock().unwrap();
+        let log = cdb::list_log(&conn, &run_id, None).unwrap();
+        let cmd = "show configuration interfaces | display inheritance | display xml";
+        let e = log.iter().find(|e| e.cmd == cmd).unwrap_or_else(|| panic!("`{cmd}` was not imported: {:?}", log.iter().map(|e| &e.cmd).collect::<Vec<_>>()));
+        assert_eq!((e.status.as_str(), e.error.as_deref()), ("ok", None), "a capture taken for a refusal");
+        assert!(e.rows > 0, "no rows from `{cmd}`");
     }
 
     /// With no diagnostic folder asked for, every reply is still kept with

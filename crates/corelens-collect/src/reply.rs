@@ -109,12 +109,23 @@ fn python_space(c: char) -> bool {
 /// whose catalog is on the Rust engine reads it. `finished_ms` is left at 0:
 /// the caller knows when the reply was read.
 pub fn outcome_from_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
-    let mut outcome = CommandOutcome { status: "ok".into(), raw: raw.to_string(), ..Default::default() };
     if refused(catalog, raw) {
-        outcome.status = "unsupported".into();
-        outcome.error = Some("rejected by device".into());
-        return outcome;
+        return CommandOutcome { status: "unsupported".into(), raw: raw.to_string(), error: Some("rejected by device".into()), ..Default::default() };
     }
+    read_reply(step, raw, catalog, options)
+}
+
+/// A captured reply (capture import) as a collection outcome, read as the
+/// sidecar's `parse` reads one: no refusal marker is looked for, since a
+/// capture is what a command printed, and a configuration or a description
+/// may hold the catalog's words for a refusal. Otherwise as
+/// [`outcome_from_reply`].
+pub fn outcome_from_capture(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
+    read_reply(step, raw, catalog, options)
+}
+
+fn read_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -> CommandOutcome {
+    let mut outcome = CommandOutcome { status: "ok".into(), raw: raw.to_string(), ..Default::default() };
     if step.parser.starts_with("textfsm:") && options.engine.is_none() {
         outcome.status = "parse_error".into();
         outcome.error = Some("no template engine to read this reply with".into());
