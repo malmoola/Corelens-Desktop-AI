@@ -139,6 +139,12 @@ const answerCalls = (cmd) => page.evaluate((c) => {
   if (from === undefined || to === undefined) return null;
   return window.__calls.slice(from, to).filter((x) => x.cmd === c).map((x) => x.args);
 }, cmd);
+/** Every write to the folder since the last answer, the opening's own and
+ *  any after it (the autosave), in the order they were sent. */
+const writesSinceAnswer = () => page.evaluate(() => {
+  const from = window.__answered.at(-1) ?? 0;
+  return window.__calls.slice(from).filter((x) => x.cmd === "keep_project").map((x) => x.args);
+});
 const openId = () => st(() => window.__cvStore.getState().meta?.id ?? null);
 const firstLabel = () => st(() => window.__cvStore.getState().doc.pages[0]?.nodes[0]?.data.label ?? null);
 const storedProjects = () => st(() => [...window.__saved.values()].map((p) => ({ id: p.meta.id, name: p.meta.name, label: p.document.nodes?.[0]?.data.label ?? p.document.pages?.[0]?.nodes?.[0]?.data.label })));
@@ -184,6 +190,15 @@ check("the question is gone", (await question.count()) === 0);
   check("in the workspace the backend says the project is in, not one guessed from the page's list", into === "w-of-p-one", String(into));
   check("the folder's copy is noted as read", (await calls("note_kept_seen")).some((a) => a.projectId === "p-one" && a.updatedAt === NOW + 5000));
   check("and the folder is not written to", (await answerCalls("keep_project"))?.length === 0, JSON.stringify(await calls("keep_project")));
+  // A write after the opening (the autosave) is of the shared copy that was
+  // opened, never this computer's, and each goes over the copy the folder
+  // held, the one read first: nothing in the folder is replaced unseen.
+  const later = (await writesSinceAnswer()).map((w) => {
+    const pkg = JSON.parse(w.json);
+    return { projectId: w.projectId, label: pkg.document.pages?.[0]?.nodes?.[0]?.data.label, at: pkg.meta.updatedAt, over: w.knownUpdatedAt };
+  });
+  check("and what is written there later is the shared copy, over the copy it read", later.every((w, i) =>
+    w.projectId === "p-one" && w.label === "FROM-FOLDER-1" && w.over === (i === 0 ? NOW + 5000 : later[i - 1].at)), JSON.stringify(later));
   check("the status line says what was done", /Opened the shared copy\. This computer's copy is now the project/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")), await st(() => window.__cvStore.getState().statusMessage ?? ""));
 }
 await st(() => window.__cvStore.getState().closeProject());
