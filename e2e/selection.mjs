@@ -4,7 +4,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/selection.mjs
-import { chromium, settle as idle } from "./harness.mjs";
+import { chromium, recordStore, settle as idle } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -258,10 +258,12 @@ await settle();
 // ----------------------------------------------- choosing is not unsaved work
 await reset();
 await st(() => window.__cvStore.setState({ dirty: false }));
+// Recorded as it happens: an autosave would clear the flag again.
+const dirtied = await recordStore(page, (s) => s.dirty);
 await named("SW-A").click();
 await drawBox("a", "c");
 await settle();
-check("selecting devices and links does not make the project unsaved", (await st(() => window.__cvStore.getState().dirty)) === false);
+check("selecting devices and links does not make the project unsaved", (await st(() => window.__cvStore.getState().dirty)) === false && !(await dirtied()).includes(true), JSON.stringify(await dirtied()));
 
 // ------------------------------------- the Mac's own key adds to a selection
 // On a Mac, Control+click is the system's secondary click: it opens the
