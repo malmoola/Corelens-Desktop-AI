@@ -188,6 +188,9 @@ check("the tabs still answer", (await page.locator('.cv-panel button[role="tab"]
 // F5 hides the dock wherever it is.
 await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
 await page.keyboard.press("F5");
+// Full screen is entered asynchronously, outside what the page schedules;
+// leaving presentation before it has been entered leaves the window full screen.
+await page.waitForFunction(() => document.fullscreenElement !== null);
 await settle(page);
 check("presenting hides the popped-out dock", (await page.locator(".cv-panel").isVisible()) === false);
 await page.keyboard.press("Escape");
