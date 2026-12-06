@@ -1420,7 +1420,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         login: _,
     } = plan;
     // Each OS on its engine: the sidecar, unless its catalog, a choice in
-    // Settings or CORELENS_SESSION_ENGINE=rust moved it.
+    // Settings (with the switch on) or CORELENS_SESSION_ENGINE=rust moved it.
     let location = corelens_collect::engine::EngineLocation::with_choice(location, engines);
     // Started here so a wrong interpreter fails the run at once;
     // after that the slot replaces a sidecar that stops answering.
@@ -2043,11 +2043,16 @@ pub async fn start_collection(
     // Each OS's engine: its catalog's, or a choice made in Settings, or
     // every OS on the Rust engine where the environment says so.
     // A choice made in Settings, and a comparison, only where the switch
-    // (CORELENS_SESSION_ENGINE) is on; off, the default, the sidecar.
-    let switch = corelens_collect::engine::Switch::from_env();
-    let engines = {
+    // is on (the Settings switch or the start-up variable), read now so a
+    // change in Settings applies to this collection; off, the default,
+    // the sidecar.
+    let (switch, engines) = {
         let conn = state.db.lock().map_err(db_err)?;
-        switch.choice(&catalogs, &crate::session_shadow::chosen(&conn))
+        let switch = crate::session_shadow::switch(&conn);
+        (
+            switch,
+            switch.choice(&catalogs, &crate::session_shadow::chosen(&conn)),
+        )
     };
     // Only for a run that will send commands, and only when ticked.
     if input.session_shadow && !input.plan_only {

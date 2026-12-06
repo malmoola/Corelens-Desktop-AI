@@ -1,5 +1,7 @@
-// Settings → Session engines, shown only with the switch on: every OS on the Python sidecar until chosen
-// otherwise, the Rust engine's session marked unverified (never as having
+// Settings → Session engines, always shown: the switch "Let me use the
+// Rust session engine", off by default, with every OS's choice disabled
+// and the compare period still readable while it is off; on, every OS on
+// the Python sidecar until chosen otherwise, the Rust engine's session marked unverified (never as having
 // met a device), a choice for one OS sent as that OS alone, the compare
 // period per OS, its export and Clear behind a confirmation. The stub
 // stands in for the backend and records what the page sends. Invented
@@ -31,10 +33,15 @@ await page.addInitScript(({ oses, period }) => {
   window.__calls = [];
   window.__chosen = {};
   window.__period = period;
+  // The Settings switch, and the start-up variable where the harness sets one.
+  window.__switch = false;
+  const variable = localStorage.getItem("harness.variable");
+  const switchState = () => ({ on: window.__switch || variable !== null, setting: window.__switch, variable });
   let next = 1;
   const rows = () => oses.map((o) => {
     const chosen = window.__chosen[o.os] ?? null;
-    return { ...o, catalog: "sidecar", chosen, engine: chosen ?? "sidecar", rustSession: "unverified", environment: false };
+    const on = switchState().on;
+    return { ...o, catalog: "sidecar", chosen, engine: variable === "rust" ? "rust" : on ? chosen ?? "sidecar" : "sidecar", rustSession: "unverified", environment: variable === "rust" };
   });
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
@@ -44,8 +51,10 @@ await page.addInitScript(({ oses, period }) => {
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       if (cmd === "list_projects") return Promise.resolve([]);
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
-      // The switch (CORELENS_SESSION_ENGINE): off unless the harness turns it on.
-      if (cmd === "app_info") return Promise.resolve({ version: "2.24.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "sidecar", sessionEngines: localStorage.getItem("harness.engines") === "on" });
+      // No start-up variable unless the harness sets one.
+      if (cmd === "app_info") return Promise.resolve({ version: "2.24.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "sidecar", sessionEngines: variable !== null });
+      if (cmd === "session_engine_switch") return Promise.resolve(switchState());
+      if (cmd === "session_engine_switch_set") { window.__switch = args.on === true; return Promise.resolve(switchState()); }
       if (cmd === "list_workspaces") return Promise.resolve({ workspaces: [], placement: {} });
       if (cmd === "session_engines") return Promise.resolve(rows());
       if (cmd === "session_engine_set") {
@@ -71,22 +80,27 @@ await page.waitForTimeout(500);
 await page.locator('[data-action="app-settings"]').click();
 await page.waitForTimeout(600);
 
-// The switch off, the default: no Session engines section, in the nav or
-// on the page, and nothing asked of the backend about engines.
-check("with the switch off, Settings has no Session engines section",
-  (await page.locator('[data-region="session-engines"]').count()) === 0 && (await page.locator('.cv-settings-nav', { hasText: "Session engines" }).count()) === 0 && (await page.locator('.cv-settings-nav-item', { hasText: "Audit" }).count()) === 1);
-check("and asks nothing about the engines", !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "session_engines" || c.cmd === "session_shadow_report"))));
-
-await page.evaluate(() => localStorage.setItem("harness.engines", "on"));
-await page.reload({ waitUntil: "networkidle" });
-await page.waitForTimeout(500);
-await page.locator('[data-action="app-settings"]').click();
-await page.waitForTimeout(600);
-
+// No start-up variable and the switch off, the default: the section is
+// there, its switch off, every OS on the sidecar with its choice disabled.
 const section = page.locator('[data-region="session-engines"]');
 const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c), cmd);
-check("with the switch on, Settings has a Session engines section, in its nav", (await section.count()) === 1 && (await page.locator('.cv-settings-nav', { hasText: "Session engines" }).count()) === 1);
+const engineSwitch = section.locator('input[data-field="session-engine-switch"]');
 const list = section.locator('[data-region="session-engine-list"] tbody tr');
+await list.first().waitFor();
+check("without any start-up variable, Settings has a Session engines section, in its nav", (await section.count()) === 1 && (await page.locator('.cv-settings-nav', { hasText: "Session engines" }).count()) === 1 && (await page.locator('.cv-settings-nav-item', { hasText: "Audit" }).count()) === 1);
+check("its first control is the switch, off", (await engineSwitch.count()) === 1 && !(await engineSwitch.isChecked()) && !(await engineSwitch.isDisabled()) && /Let me use the Rust session engine/.test(await section.locator("label.cv-check").first().innerText()));
+check("under it, the hint that the Python sidecar carries every session unless chosen otherwise", /the Python sidecar, which every OS uses unless you choose otherwise/.test(await section.innerText()));
+check("off, every OS is listed on the sidecar with its choice disabled, and a note says why", (await list.count()) === 3 && (await section.locator('select[data-field="session-engine"]').evaluateAll((els) => els.every((e) => e.disabled && e.value === "sidecar"))) && (await section.locator('[data-hint="engines-off"]').count()) === 1);
+check("off, the compare period is still shown with its export and Clear", (await section.locator('[data-region="compare-period"] tbody tr').count()) === 2 && !(await section.locator('[data-action="session-shadow-export"]').isDisabled()) && !(await section.locator('[data-action="session-shadow-clear"]').isDisabled()));
+check("nothing is turned on or chosen by being shown", (await sent("session_engine_switch_set")).length === 0 && (await sent("session_engine_set")).length === 0);
+
+// Turned on by a click.
+await engineSwitch.check();
+await page.waitForFunction(() => !document.querySelector('[data-hint="engines-off"]') && [...document.querySelectorAll('select[data-field="session-engine"]')].every((e) => !e.disabled));
+const turned = await sent("session_engine_switch_set");
+check("the click turns the switch on, once", turned.length === 1 && turned[0].args.on === true, JSON.stringify(turned));
+check("on, the section says so, and each OS can be chosen", (await section.getAttribute("data-switch")) === "on" && (await engineSwitch.isChecked()));
+
 check("every OS is listed", (await list.count()) === 3);
 const engines = await section.locator('select[data-field="session-engine"]').evaluateAll((els) => els.map((e) => e.value));
 check("every OS is on the Python sidecar to begin with", engines.length === 3 && engines.every((v) => v === "sidecar"), JSON.stringify(engines));
@@ -129,6 +143,26 @@ await section.locator('[data-action="session-shadow-clear-yes"]').click();
 await page.waitForTimeout(400);
 check("Clear them empties the compare period and says how many", (await sent("session_shadow_clear")).length === 1 && (await section.locator('[data-hint="period-none"]').count()) === 1 && /15 devices’ comparisons cleared/.test(await section.locator('[data-hint="session-shadow-note"]').innerText()));
 check("and with nothing kept, Export and Clear are not offered", await section.locator('[data-action="session-shadow-export"]').isDisabled() && await section.locator('[data-action="session-shadow-clear"]').isDisabled());
+
+// Turned off again: every OS back on the sidecar, the choice disabled,
+// and the choice kept.
+await section.locator('[data-region="session-engine-list"] tr[data-os="cisco_ios"] select').selectOption("rust");
+await page.locator('[data-region="session-engine-list"] tr[data-os="cisco_ios"][data-engine="rust"]').waitFor();
+await engineSwitch.uncheck();
+await section.locator('[data-hint="engines-off"]').waitFor();
+await page.waitForFunction(() => [...document.querySelectorAll('select[data-field="session-engine"]')].every((e) => e.disabled && e.value === "sidecar"));
+check("turned off, the click is sent as off and every OS is shown on the sidecar again", (await sent("session_engine_switch_set")).pop()?.args.on === false && !(await engineSwitch.isChecked()));
+check("and the choice made is kept, not forgotten", await page.evaluate(() => window.__chosen.cisco_ios === "rust"));
+
+// Started with CORELENS_SESSION_ENGINE=rust: the switch shows on, says
+// the start-up variable set it, and cannot be turned off here.
+await page.evaluate(() => localStorage.setItem("harness.variable", "rust"));
+await page.reload({ waitUntil: "networkidle" });
+await page.locator('[data-action="app-settings"]').click();
+await section.locator('[data-hint="engine-switch-variable"]').waitFor();
+check("set by the start-up variable, the switch shows on and says so", (await engineSwitch.isChecked()) && (await engineSwitch.isDisabled()) && /CORELENS_SESSION_ENGINE=rust/.test(await section.locator('[data-hint="engine-switch-variable"]').innerText()));
+check("and every OS is on the Rust engine", (await section.locator('[data-hint="engines-environment"]').count()) === 1 && (await section.locator('tr[data-engine="rust"]').count()) === 3);
+await page.evaluate(() => localStorage.removeItem("harness.variable"));
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

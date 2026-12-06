@@ -820,8 +820,9 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
         // Which engine carries a collection's sessions: the sidecar, or
         // the Rust session engine where the environment chose it.
         "sessionEngine": if corelens_collect::engine::rust_chosen() { "rust" } else { "sidecar" },
-        // Whether the switch lets the Rust session engine be chosen or
-        // compared at all: Settings and the collection form show it only then.
+        // Whether the start-up variable turns on choosing and comparing the
+        // Rust session engine. The switch in force, with Settings', is
+        // `session_engine_switch`.
         "sessionEngines": corelens_collect::engine::Switch::from_env().is_on(),
     }))
 }
@@ -1527,7 +1528,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-const SETTABLE: [&str; 47] = [
+pub(crate) const SETTABLE: [&str; 47] = [
     // The shadow-mode feature flag, per project.
     "collectorShadow",
     "backupFolder",

@@ -122,6 +122,22 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
       if (cmd === "get_settings") return Promise.resolve({ ...window.__settings, ...(window.__shadowSetting ? { collectorShadow: "true" } : {}) });
       // The switch that lets the two session engines be compared: off unless a check below turns it on.
       if (cmd === "app_info") return Promise.resolve({ version: "2.24.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "sidecar", sessionEngines: window.__enginesOn === true });
+      // The switch in force: Settings → Session engines, turned on below
+      // by a click there or by a check.
+      if (cmd === "session_engine_switch") return Promise.resolve({ on: window.__enginesOn === true, setting: window.__enginesOn === true, variable: null });
+      if (cmd === "session_engine_switch_set") { window.__enginesOn = args.on === true; return Promise.resolve({ on: window.__enginesOn, setting: window.__enginesOn, variable: null }); }
+      if (cmd === "session_engines") {
+        window.__chosen = window.__chosen ?? {};
+        return Promise.resolve(["cisco_asa", "cisco_ios"].map((os) => {
+          const chosen = window.__chosen[os] ?? null;
+          return { os, vendor: "Cisco", name: os, catalog: "sidecar", chosen, engine: window.__enginesOn ? chosen ?? "sidecar" : "sidecar", rustSession: "unverified", environment: false };
+        }));
+      }
+      if (cmd === "session_engine_set") {
+        window.__chosen = window.__chosen ?? {};
+        if (args.engine) window.__chosen[args.os] = args.engine; else delete window.__chosen[args.os];
+        return Promise.resolve(["cisco_asa", "cisco_ios"].map((os) => ({ os, vendor: "Cisco", name: os, catalog: "sidecar", chosen: window.__chosen[os] ?? null, engine: window.__chosen[os] ?? "sidecar", rustSession: "unverified", environment: false })));
+      }
       if (cmd === "set_setting") {
         if (args.key === "collectorShadow") window.__shadowSetting = args.value === "true";
         else if (args.value === null || args.value === undefined) delete window.__settings[args.key];
@@ -343,6 +359,42 @@ await page.waitForTimeout(200);
 const compared = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").pop());
 check("the run asks for the comparison", !!compared && compared.args.input.sessionShadow === true && compared.args.input.planOnly === false, JSON.stringify(compared?.args.input));
 check("and the tick is not stored as a setting", !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "set_setting" && /session/i.test(String(c.args.key))))));
+
+// The switch is a setting: with no start-up variable, turned on in
+// Settings → Session engines, the Collect form offers the comparison;
+// turned off there, it is gone.
+const engineSwitch = page.locator('[data-region="session-engines"] input[data-field="session-engine-switch"]');
+const openCollect = async () => {
+  await page.locator('[data-action="app-settings"]').click();
+  await page.locator(".cv-project-open").first().click();
+  await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
+  await advanced();
+  await region.locator('textarea[data-field="collect-targets"]').waitFor();
+};
+const toSettings = async () => {
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await page.locator('[data-action="app-settings"]').click();
+  await engineSwitch.waitFor();
+};
+await page.evaluate(() => { window.__enginesOn = false; });
+await toSettings();
+await page.waitForFunction(() => document.querySelector('[data-region="session-engines"] input[data-field="session-engine-switch"]')?.checked === false);
+check("Settings has the session-engine switch, off, without any start-up variable", !(await engineSwitch.isChecked()) && !(await engineSwitch.isDisabled()));
+await engineSwitch.check();
+const asaEngine = page.locator('[data-region="session-engine-list"] tr[data-os="cisco_asa"] select');
+await page.waitForFunction(() => !document.querySelector('[data-region="session-engine-list"] tr[data-os="cisco_asa"] select')?.disabled);
+await asaEngine.selectOption("rust");
+await page.locator('[data-region="session-engine-list"] tr[data-os="cisco_asa"][data-engine="rust"]').waitFor();
+check("switched on in Settings, the Rust engine can be chosen for one OS", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "session_engine_set").pop()?.args.os)) === "cisco_asa");
+await openCollect();
+await sessionTick.waitFor();
+check("and the Collect form offers the comparison, off", (await sessionTick.count()) === 1 && !(await sessionTick.isChecked()));
+await toSettings();
+await engineSwitch.uncheck();
+await page.locator('[data-hint="engines-off"]').waitFor();
+await openCollect();
+await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "session_engine_switch").length > 0);
+check("switched off in Settings, the Collect form offers no comparison", (await sessionTick.count()) === 0 && (await region.locator('[data-hint="session-shadow-logins"]').count()) === 0);
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

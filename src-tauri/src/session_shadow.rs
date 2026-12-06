@@ -3,7 +3,9 @@
 //!
 //! **The engine per OS.** Every OS goes through the Python sidecar unless
 //! its catalog says `session_engine: rust` (none does as shipped) or a
-//! person chose the Rust engine for it here, in Settings. The choice is kept
+//! person chose the Rust engine for it here, in Settings, with the switch on
+//! (a person's "Let me use the Rust session engine" in Settings, kept as
+//! `sessionEngineSwitch`, or the start-up variable). The choice is kept
 //! on this computer as one setting, `sessionEngines`, which only
 //! [`session_engine_set`] writes and only with `rust` or `sidecar`. Beside
 //! each OS is whether the Rust engine's session for it has met hardware
@@ -49,6 +51,13 @@ fn db_err(e: impl std::fmt::Display) -> String {
 
 /// The setting that holds a person's engine per OS, as one JSON object.
 pub const ENGINES_KEY: &str = "sessionEngines";
+
+/// This computer's switch that lets the Rust session engine be chosen and
+/// compared: `1` when a person turned it on in Settings → Session engines,
+/// absent otherwise. Written only by [`session_engine_switch_set`]; not a
+/// key the page's general setting command, a project, a workspace or an
+/// assistant can write.
+pub const SWITCH_KEY: &str = "sessionEngineSwitch";
 
 const KEY_LABEL: &[u8] = b"corelens session shadow: keyed reply lines v1";
 
@@ -344,16 +353,98 @@ pub fn engines(
 pub fn session_engines(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Vec<OsEngine>> {
     let catalogs = crate::collection::load_catalogs(&app)?;
     let conn = state.db.lock().map_err(db_err)?;
-    Ok(engines(&catalogs, &chosen(&conn), Switch::from_env()))
+    Ok(engines(&catalogs, &chosen(&conn), switch(&conn)))
 }
 
-/// Refused unless the switch (`CORELENS_SESSION_ENGINE`) lets the Rust
-/// session engine be chosen or compared: `what` is what was asked for.
+/// Whether a person turned the switch on in Settings on this computer.
+/// Only this computer's own settings are read, and only `1` is on.
+pub fn setting_on(conn: &Connection) -> bool {
+    crate::db::all_settings(conn)
+        .ok()
+        .and_then(|all| all.get(SWITCH_KEY).cloned())
+        .as_deref()
+        == Some("1")
+}
+
+/// The switch in force with the start-up variable's value `variable`: the
+/// Settings switch or the variable (`choose` or `rust`).
+pub fn switch_of(conn: &Connection, variable: Option<&str>) -> Switch {
+    Switch::effective(setting_on(conn), variable)
+}
+
+/// The switch in force now. Read where it is used, at each collection and
+/// each choice, so a change in Settings applies to the next one without a
+/// restart.
+pub fn switch(conn: &Connection) -> Switch {
+    switch_of(conn, variable().as_deref())
+}
+
+/// The switch as Settings shows it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchState {
+    /// In force: the Settings switch or the start-up variable.
+    pub on: bool,
+    /// What the Settings switch itself is set to.
+    pub setting: bool,
+    /// `choose` or `rust` where the start-up variable turns it on.
+    pub variable: Option<&'static str>,
+}
+
+/// The switch with the start-up variable's value `variable`.
+pub fn switch_state(conn: &Connection, variable: Option<&str>) -> SwitchState {
+    let effective = switch_of(conn, variable);
+    SwitchState {
+        on: effective.is_on(),
+        setting: setting_on(conn),
+        variable: match Switch::of(variable) {
+            Switch::Off => None,
+            Switch::Choose => Some("choose"),
+            Switch::Rust => Some("rust"),
+        },
+    }
+}
+
+/// Turns the Settings switch on or off. Off forgets nothing: the choices
+/// per OS are kept for when it is on again.
+pub fn set_switch(conn: &Connection, on: bool) -> CmdResult<()> {
+    crate::db::set_setting(conn, SWITCH_KEY, on.then_some("1")).map_err(db_err)
+}
+
+fn variable() -> Option<String> {
+    std::env::var(corelens_collect::engine::ENGINE_VARIABLE).ok()
+}
+
+#[tauri::command(async)]
+pub fn session_engine_switch(state: State<'_, AppState>) -> CmdResult<SwitchState> {
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(switch_state(&conn, variable().as_deref()))
+}
+
+/// The Settings switch, from the page alone: a person's click. No
+/// assistant's tool and no import reaches it.
+#[tauri::command(async)]
+pub fn session_engine_switch_set(state: State<'_, AppState>, on: bool) -> CmdResult<SwitchState> {
+    let conn = state.db.lock().map_err(db_err)?;
+    set_switch(&conn, on)?;
+    crate::applog::info(
+        "settings",
+        if on {
+            "the Rust session engine switch was turned on in Settings"
+        } else {
+            "the Rust session engine switch was turned off in Settings"
+        },
+    );
+    Ok(switch_state(&conn, variable().as_deref()))
+}
+
+/// Refused unless the switch lets the Rust session engine be chosen or
+/// compared: `what` is what was asked for.
 pub fn switch_allows(switch: Switch, what: &str) -> CmdResult<()> {
     if switch.is_on() {
         Ok(())
     } else {
-        Err(format!("{what} is off on this copy: the Python sidecar carries every session. It is turned on by starting Corelens with CORELENS_SESSION_ENGINE=choose."))
+        Err(format!("{what} is off on this copy: the Python sidecar carries every session. Turn on “Let me use the Rust session engine” in Settings → Session engines to use it."))
     }
 }
 
@@ -403,9 +494,9 @@ pub fn session_engine_set(
     engine: Option<String>,
 ) -> CmdResult<Vec<OsEngine>> {
     let catalogs = crate::collection::load_catalogs(&app)?;
-    let switch = Switch::from_env();
-    switch_allows(switch, "Choosing a session engine")?;
     let conn = state.db.lock().map_err(db_err)?;
+    let switch = switch(&conn);
+    switch_allows(switch, "Choosing a session engine")?;
     set_engine(&conn, &catalogs, &os, engine.as_deref())?;
     Ok(engines(&catalogs, &chosen(&conn), switch))
 }
@@ -804,12 +895,116 @@ mod tests {
                 .all(|e| e.engine == "sidecar" && !e.environment),
             "an OS moved with the switch off"
         );
-        assert!(switch_allows(Switch::Off, "Choosing a session engine")
-            .unwrap_err()
-            .contains("CORELENS_SESSION_ENGINE=choose"));
+        let refused = switch_allows(Switch::Off, "Choosing a session engine").unwrap_err();
+        assert!(
+            refused.starts_with("Choosing a session engine is off")
+                && refused.contains("Settings → Session engines")
+                && refused.contains("Let me use the Rust session engine")
+                && !refused.contains("CORELENS_SESSION_ENGINE"),
+            "{refused}"
+        );
+        let compare = switch_allows(Switch::Off, "Comparing the session engines").unwrap_err();
+        assert!(
+            compare.starts_with("Comparing the session engines is off")
+                && compare.contains("Settings → Session engines"),
+            "{compare}"
+        );
         assert!(
             switch_allows(Switch::Choose, "x").is_ok() && switch_allows(Switch::Rust, "x").is_ok()
         );
+    }
+
+    /// The switch in force is the Settings switch or the start-up variable,
+    /// read from the database each time it is asked for: off with neither,
+    /// on (choose) with the Settings switch alone, and as the variable says
+    /// where it says choose or rust.
+    #[test]
+    fn the_switch_in_force_is_the_setting_or_the_variable() {
+        let c = db();
+        assert!(!setting_on(&c));
+        for (setting, variable, expected) in [
+            (false, None, Switch::Off),
+            (false, Some("choose"), Switch::Choose),
+            (false, Some("rust"), Switch::Rust),
+            (true, None, Switch::Choose),
+            (true, Some("choose"), Switch::Choose),
+            (true, Some("rust"), Switch::Rust),
+        ] {
+            set_switch(&c, setting).unwrap();
+            assert_eq!(setting_on(&c), setting);
+            assert_eq!(switch_of(&c, variable), expected, "{setting} {variable:?}");
+            let state = switch_state(&c, variable);
+            assert_eq!(
+                (state.on, state.setting, state.variable),
+                (
+                    expected.is_on(),
+                    setting,
+                    match variable {
+                        Some("choose") => Some("choose"),
+                        Some("rust") => Some("rust"),
+                        _ => None,
+                    }
+                ),
+                "{setting} {variable:?}"
+            );
+        }
+        // Off is no row at all, as for every other switch of this table.
+        set_switch(&c, false).unwrap();
+        assert_eq!(crate::db::all_settings(&c).unwrap().get(SWITCH_KEY), None);
+    }
+
+    /// Turned off, every OS is back on the sidecar at the next collection,
+    /// and the choices made are kept for when it is turned on again.
+    #[test]
+    fn turning_the_switch_off_keeps_the_choices() {
+        let c = db();
+        let catalogs = catalogs();
+        set_switch(&c, true).unwrap();
+        set_engine(&c, &catalogs, "cisco_asa", Some("rust")).unwrap();
+        let rust_for = |c: &Connection| {
+            switch_of(c, None)
+                .choice(&catalogs, &chosen(c))
+                .for_os("cisco_asa")
+        };
+        assert_eq!(rust_for(&c), corelens_collect::engine::Kind::Rust);
+        set_switch(&c, false).unwrap();
+        assert_eq!(rust_for(&c), corelens_collect::engine::Kind::Sidecar);
+        assert!(engines(&catalogs, &chosen(&c), switch_of(&c, None))
+            .iter()
+            .all(|e| e.engine == "sidecar"));
+        assert_eq!(
+            chosen(&c).get("cisco_asa").map(String::as_str),
+            Some("rust")
+        );
+        set_switch(&c, true).unwrap();
+        assert_eq!(rust_for(&c), corelens_collect::engine::Kind::Rust);
+    }
+
+    /// Only this computer's own setting, written by the Settings switch,
+    /// turns it on: not the same key in a project's settings (which a
+    /// project brought in from a file or the shared folder carries), not
+    /// a workspace's, and not the page's general setting command, an AI
+    /// setting or anything an assistant can call.
+    #[test]
+    fn nothing_but_the_settings_switch_turns_it_on() {
+        let c = db();
+        c.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1', 'P', 1, 1)",
+            [],
+        )
+        .unwrap();
+        crate::db::set_project_setting(&c, "p1", SWITCH_KEY, Some("1")).unwrap();
+        assert!(!crate::db::is_project_key(SWITCH_KEY));
+        assert!(crate::workspace_settings::set(&c, "w1", SWITCH_KEY, Some("1")).is_err());
+        assert!(!crate::commands::SETTABLE.contains(&SWITCH_KEY));
+        assert!(!crate::ai::KEYS.contains(&SWITCH_KEY));
+        assert_eq!(switch_of(&c, None), Switch::Off);
+        // A value other than the switch's own is not on either.
+        crate::db::set_setting(&c, SWITCH_KEY, Some("true")).unwrap();
+        assert_eq!(switch_of(&c, None), Switch::Off);
+        // No tool an assistant is offered names the switch or a setting.
+        let tools = include_str!("../../crates/corelens-mcp/src/tools.rs");
+        assert!(!tools.contains(SWITCH_KEY) && !tools.contains("session_engine"));
     }
 
     /// The vault's key gives the same locators each time it is open; with

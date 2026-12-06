@@ -1975,6 +1975,16 @@ export type OsEngine = {
   environment: boolean;
 };
 
+/** The switch that lets the Rust session engine be used, as `SwitchState` in src-tauri/src/session_shadow.rs. */
+export type SessionEngineSwitch = {
+  /** In force: the Settings switch or the start-up variable. */
+  on: boolean;
+  /** What the Settings switch itself is set to. */
+  setting: boolean;
+  /** Where the start-up variable turns it on. */
+  variable: 'choose' | 'rust' | null;
+};
+
 /** The compare period for one OS, as `PeriodLine` in src-tauri/src/session_shadow.rs. */
 export type ShadowPeriodLine = { os: string; runs: number; cleanRuns: number; mismatchedRuns: number; failedRuns: number; devices: number; commands: number; mismatches: number; firstMs: number; lastMs: number };
 
@@ -3709,6 +3719,14 @@ export const ipc = {
   /** Every OS with a session, and the engine it goes through. */
   sessionEngines() {
     return invoke<OsEngine[]>('session_engines');
+  },
+  /** The switch that lets the Rust session engine be chosen and compared. */
+  sessionEngineSwitch() {
+    return invoke<SessionEngineSwitch>('session_engine_switch');
+  },
+  /** Turn the Settings switch on or off: a person's click, nothing else. */
+  sessionEngineSwitchSet(on: boolean) {
+    return invoke<SessionEngineSwitch>('session_engine_switch_set', { on });
   },
   /** Choose an OS's engine; null for its catalog's own. */
   sessionEngineSet(os: string, engine: 'sidecar' | 'rust' | null) {

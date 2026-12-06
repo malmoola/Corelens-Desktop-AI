@@ -225,6 +225,8 @@
     shadow_report: ["projectId"],
     session_engines: [],
     session_engine_set: ["os", "engine"],
+    session_engine_switch: [],
+    session_engine_switch_set: ["on"],
     session_shadow_report: ["projectId"],
     session_shadow_export: [],
     session_shadow_clear: [],

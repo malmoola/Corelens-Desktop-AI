@@ -73,7 +73,9 @@ export function CollectionPanel() {
   // The two session engines compared on one run: a second login to every
   // device. Ticked for a run, never kept.
   const [sessionShadow, setSessionShadow] = useState(false);
-  // Offered only where the switch lets the Rust session engine be compared.
+  // Offered only where the switch (Settings → Session engines, or the
+  // start-up variable) lets the Rust session engine be compared; with it
+  // off, a tick already made asks for nothing.
   const enginesOn = useSessionEngineSwitch();
   // The topology built from the selected run, and the review toggles.
   const [topo, setTopo] = useState<TopologyBuilt | null>(null);

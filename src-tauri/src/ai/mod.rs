@@ -47,7 +47,7 @@ pub const PROVIDERS: &[&str] = &["anthropic", "openai", "ollama", "snowflake"];
 pub const KEYED: &[&str] = &["anthropic", "openai", "snowflake"];
 
 /// The settings the page may change, and only these.
-const KEYS: &[&str] = &[
+pub(crate) const KEYS: &[&str] = &[
     "aiChatEnabled",
     "aiLocalOnly",
     "aiChatAgreed",
