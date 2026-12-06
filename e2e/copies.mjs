@@ -113,6 +113,32 @@ await idle(page);
 const st = (fn, arg) => page.evaluate(fn, arg);
 const settle = () => idle(page);
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
+/** What answering the question asked for, from the press until the
+ *  opening it answered was done: without the autosave the app runs a moment
+ *  after a project opens (the canvas measuring what it drew counts as a
+ *  change). Where the answer ends is known from the app, not from reading
+ *  before the autosave's timer runs out. */
+const markAnswers = () => st(() => {
+  const store = window.__cvStore;
+  const { answerCopyQuestion: answer, openProject: open } = store.getState();
+  if (answer.__marked) return;
+  window.__answered = [];
+  window.__opened = [];
+  const marked = (...a) => { window.__answered.push(window.__calls.length); return answer(...a); };
+  marked.__marked = true;
+  const opening = async (...a) => {
+    try { return await open(...a); } finally { window.__opened.push(window.__calls.length); }
+  };
+  store.setState({ answerCopyQuestion: marked, openProject: opening });
+});
+await markAnswers();
+/** The calls made by the last answer, or null if no opening ended after it. */
+const answerCalls = (cmd) => page.evaluate((c) => {
+  const from = window.__answered.at(-1);
+  const to = window.__opened.find((n) => n >= from);
+  if (from === undefined || to === undefined) return null;
+  return window.__calls.slice(from, to).filter((x) => x.cmd === c).map((x) => x.args);
+}, cmd);
 const openId = () => st(() => window.__cvStore.getState().meta?.id ?? null);
 const firstLabel = () => st(() => window.__cvStore.getState().doc.pages[0]?.nodes[0]?.data.label ?? null);
 const storedProjects = () => st(() => [...window.__saved.values()].map((p) => ({ id: p.meta.id, name: p.meta.name, label: p.document.nodes?.[0]?.data.label ?? p.document.pages?.[0]?.nodes?.[0]?.data.label })));
@@ -157,7 +183,7 @@ check("the question is gone", (await question.count()) === 0);
   const into = (await calls("save_project")).find((a) => a.package.meta.id === aside?.id)?.workspaceId;
   check("in the workspace the backend says the project is in, not one guessed from the page's list", into === "w-of-p-one", String(into));
   check("the folder's copy is noted as read", (await calls("note_kept_seen")).some((a) => a.projectId === "p-one" && a.updatedAt === NOW + 5000));
-  check("and the folder is not written to", (await calls("keep_project")).length === 0);
+  check("and the folder is not written to", (await answerCalls("keep_project"))?.length === 0, JSON.stringify(await calls("keep_project")));
   check("the status line says what was done", /Opened the shared copy\. This computer's copy is now the project/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")), await st(() => window.__cvStore.getState().statusMessage ?? ""));
 }
 await st(() => window.__cvStore.getState().closeProject());
@@ -183,7 +209,7 @@ check("this computer's copy opens", (await openId()) === "p-two" && (await first
   check("the folder's copy is kept as a project of its own", aside?.label === "FROM-FOLDER-2", JSON.stringify(all));
   const into = (await calls("save_project")).find((a) => a.package.meta.id === aside?.id)?.workspaceId;
   check("a stricter shared copy kept aside lands in the workspace the backend made strict, never in Unassigned", into === "w-of-p-two", String(into));
-  const kept = (await calls("keep_project")).filter((a) => a.projectId === "p-two");
+  const kept = ((await answerCalls("keep_project")) ?? []).filter((a) => a.projectId === "p-two");
   check("and the folder is written with the copy chosen, at once", kept.length === 1 && JSON.parse(kept[0].json).document.pages[0].nodes[0].data.label === "DRAWN-HERE-2", `${kept.length} write(s)`);
   check("knowing which copy it replaced", kept[0]?.knownUpdatedAt === NOW + 5000, String(kept[0]?.knownUpdatedAt));
   // The canvas measures what it has just drawn, which counts as a change
