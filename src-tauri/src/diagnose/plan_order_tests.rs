@@ -3,7 +3,6 @@
 //! the save shows and writes includes what those changes did.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use corelens_diagnose::model::{PlanStep, Report, Scope, StepStatus};
 use corelens_diagnose::playbook::{Depth, FixKind};
@@ -85,26 +84,37 @@ async fn a_save_step_is_proposed_only_after_the_change_steps_before_it_on_that_d
     store::put(&state.db.lock().unwrap(), "p1", "diagnose", &r).unwrap();
     let shown: Arc<Mutex<Vec<Change>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&shown);
-    let emit_change = move |c: &Change| seen.lock().unwrap().push(c.clone());
+    // Whether the change had reached the device, looked at the moment the
+    // save was first shown and the moment the change step was told ended:
+    // a step that ended once its change was shown rather than decided and
+    // carried out lets the save in before the device holds the change.
+    let changed = |dev: &FakeDevice| dev.running().iter().any(|l| l.contains("description LAB-PORT"));
+    let save_shown_on_changed: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    let emit_change = |c: &Change| {
+        if c.kind == Kind::Save && !seen.lock().unwrap().iter().any(|o| o.id == c.id) {
+            save_shown_on_changed.lock().unwrap().push(changed(&dev));
+        }
+        seen.lock().unwrap().push(c.clone());
+    };
     let emit = |_: &Activity| {};
     // The templates the change's checks read replies with.
     let templates = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../resources/templates/ntc");
     let host = Host { state: &state, templates: Some(templates), ssh_port: dev.port, emit: &emit, changes: Some(&hub), emit_change: &emit_change, source: Source::Operator, app: None };
-    let finished: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-    let after = |seq: u32| finished.lock().unwrap().push(seq);
+    let finished: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+    let after = |seq: u32| finished.lock().unwrap().push((seq, changed(&dev)));
     let plan = propose_plan(&host, "p1", &r, &after);
     tokio::pin!(plan);
     crate::test_wait::while_running(&mut plan, "the change to be shown", || (!waiting(&shown, &hub).is_empty()).then_some(())).await;
-    // Long enough for a save proposed beside it to have read the device.
-    tokio::select! {
-        () = &mut plan => panic!("the plan ended before anything was decided"),
-        () = tokio::time::sleep(Duration::from_millis(1500)) => {}
-    }
+    // A save proposed beside the change would have begun when the plan did,
+    // before the change was shown.
+    let begun = |report: &str| crate::diagnose::PROPOSING.lock().unwrap().iter().filter(|(r, _)| r == report).map(|(_, s)| *s).collect::<Vec<u32>>();
+    assert_eq!(begun(&r.id), [1], "only the change's proposal has begun");
     let now = waiting(&shown, &hub);
     assert_eq!(now.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Change], "only the change waits at first");
     decide_as_operator(&state, &hub, &now[0].id, vec![0], &[now[0].targets[0].device.clone()], None).unwrap();
     let save = crate::test_wait::while_running(&mut plan, "the save to be proposed once the change has finished", || waiting(&shown, &hub).into_iter().find(|c| c.kind == Kind::Save)).await;
-    assert_eq!(finished.lock().unwrap().as_slice(), [1], "the change step had finished before the save was proposed");
+    assert_eq!(finished.lock().unwrap().as_slice(), [(1, true)], "the change step had finished, its change on the device, before the save was proposed");
+    assert_eq!(save_shown_on_changed.lock().unwrap().as_slice(), [true], "the save was shown only once the device held the change");
     assert!(save.targets[0].predicted.iter().any(|d| d.mark == "+" && d.text.contains("LAB-PORT")), "the save shows what the change did: {:?}", save.targets[0].predicted);
     decide_as_operator(&state, &hub, &save.id, vec![0], &[], None).unwrap();
     plan.await;
