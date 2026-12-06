@@ -238,13 +238,16 @@ check("and so does a click on the canvas", (await page.locator(".cv-page-nav").c
 
   // On a Mac the print is the application's and answers later, not when it
   // is called: the page was put back as it was before anything was printed.
-  await page.evaluate(() => { window.print = () => new Promise((r) => setTimeout(r, 400)); });
+  await page.evaluate(() => { window.print = () => new Promise((r) => { window.__endPrint = r; }); });
   if (!(await exportMenu.evaluate((d) => d.open))) await exportMenu.locator("summary").click();
   await settle(page);
   await page.locator(".cv-dropdown-menu button", { hasText: "Print / save as PDF" }).click();
+  // The print has been asked for and has not answered yet.
+  await page.waitForFunction(() => typeof window.__endPrint === "function");
   await settle(page);
   const during = await page.evaluate(() => ({ printing: window.__cvStore.getState().printing, ground: window.__cvStore.getState().settings.ground }));
   check("a print that answers later is waited for, on the white page", during.printing === true && during.ground === "light", JSON.stringify(during));
+  await page.evaluate(() => window.__endPrint());
   await settle(page);
   check("and the page is put back when it has", (await page.evaluate(() => window.__cvStore.getState().printing)) === false);
   await page.keyboard.press("Escape");
