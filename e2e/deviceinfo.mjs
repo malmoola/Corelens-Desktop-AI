@@ -92,11 +92,12 @@ await page.addInitScript(({ p }) => {
       if (cmd === "get_device_info") {
         window.__asked.push(args);
         if (args.device === "192.0.2.11") return Promise.reject("192.0.2.11 refused the login");
-        if (args.device === "192.0.2.50") return new Promise((done) => setTimeout(() => done({
+        // Answers when the harness lets it.
+        if (args.device === "192.0.2.50") return new Promise((done) => { window.__answerSlow = () => done({
           hostname: "SLOW-SW9", family: "Cisco IOS", model: "C9200L-24T", serials: ["FOC0009TEST"],
           software: null, mac: null, uptimeSeconds: 60, stack: null,
           addresses: [{ ip: "192.0.2.50", interface: "Vlan10", isManagement: true }], commands: ["show version"], unverified: false,
-        }), 1500));
+        }); });
         return Promise.resolve({
           hostname: "CORE-SW1", family: "Cisco IOS", model: "C9300-48P",
           serials: ["FOC0000TEST", "FOC0001TEST"], software: "Cisco IOS Software, Version 16.12.4",
@@ -211,9 +212,12 @@ check("still nothing but the three requests", (await st(() => window.__asked)).l
 const modelOf = (id) => st((id) => window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes).find((n) => n.id === id)?.data.model ?? null, id);
 await rightClick("SLOW-SW9");
 await (await menuItem(ITEM)).click();
+await page.waitForFunction(() => typeof window.__answerSlow === "function");
 await settle(page);
 await st(() => window.__cvStore.getState().setActivePage("p2"));
+await settle(page);
 check("the page was turned before the device answered", (await modelOf("s")) === null && (await st(() => window.__cvStore.getState().doc.activePageId)) === "p2");
+await page.evaluate(() => window.__answerSlow());
 await settle(page);
 const late = await message();
 check("its answer is not thrown away: the device is filled on the page it was asked from", (await modelOf("s")) === "C9200L-24T", late);
