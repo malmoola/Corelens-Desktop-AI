@@ -5,7 +5,7 @@
 // for a user. This is the check that was missing when the drop handler shipped.
 //
 //   node e2e/dnd.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, scratchDir, settle } from "./harness.mjs";
 import { packageFromArgv } from "./fixture.mjs";
 
 const pkg = packageFromArgv();
@@ -40,6 +40,8 @@ await settle(page);
 
 const after = await page.locator(".react-flow__node").count();
 console.log(JSON.stringify({ before, after, created: after - before, errors }));
-await page.screenshot({ path: process.argv[3] || "/tmp/dnd.png" });
+const shot = process.argv[3] || `${scratchDir("dnd")}/dnd.png`;
+await page.screenshot({ path: shot });
+console.log(`screenshot: ${shot}`);
 await browser.close();
 process.exit(after > before ? 0 : 1);
