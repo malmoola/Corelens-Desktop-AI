@@ -110,7 +110,8 @@ await page.addInitScript(({ p, runs, built, samples }) => {
       if (cmd === "asbuilt_summary" && window.__summaryFails) return Promise.reject(new Error("AI chat in Corelens is off. Switch it on in Settings → AI first."));
       if (cmd === "asbuilt_summary" && window.__summarySlow) {
         const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
-        return new Promise((resolve) => setTimeout(() => resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 1 list [${h}].`, handles: [h] }], dropped: 0, withheldFacts: 1, leftOutFacts: 40 }), 800));
+        // Held until the harness lets the answer go.
+        return new Promise((resolve) => { window.__releaseSummary = () => resolve({ runId: args.runId, model: "Ollama qwen3", sentences: [{ text: `EDGE-SW1 holds 1 list [${h}].`, handles: [h] }], dropped: 0, withheldFacts: 1, leftOutFacts: 40 }); });
       }
       if (cmd === "asbuilt_summary") {
         const h = `ev:${args.runId}/dev-a/3/acl/aaaaaaaaaaa3`;
@@ -241,10 +242,13 @@ check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)
   await block.getByRole("checkbox", { name: "I have read this summary" }).check();
   await page.evaluate(() => { window.__summarySlow = true; });
   await block.getByRole("button", { name: "Ask again" }).click();
+  // The summary is now asked for, and held: the tick is given before it comes.
+  await page.waitForFunction(() => typeof window.__releaseSummary === "function");
   await settle(page);
   await block.getByRole("checkbox", { name: "I have read this summary" }).evaluate((el) => el.click()).catch(() => {});
   await settle(page);
-  await page.evaluate(() => { window.__summarySlow = false; });
+  await page.evaluate(() => { window.__summarySlow = false; window.__releaseSummary(); });
+  await settle(page);
   const again = await block.innerText();
   check("a summary that arrives after a tick given while it was asked for is not marked as read",
     again.includes("EDGE-SW1 holds 1 list") && !(await block.getByRole("checkbox").isChecked()) && !(await make.isEnabled()), again);
