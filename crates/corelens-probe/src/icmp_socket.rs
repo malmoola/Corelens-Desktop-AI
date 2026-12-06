@@ -618,11 +618,14 @@ mod tests {
         }
     }
 
+    /// On the runtime's own clock, held still and moved on only when
+    /// nothing is left to do: how long the ping waited is then its own
+    /// timeout, and not also however long a busy machine took to run it.
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_documentation_address_is_silent_within_the_timeout() {
         let target = crate::validate::parse_target("192.0.2.1").unwrap();
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         if let Ok(p) = ping(&target, 300).await {
             assert_ne!(p.outcome, Outcome::Success, "{}", p.summary);
             assert!(started.elapsed() < std::time::Duration::from_millis(1_500), "{:?}", started.elapsed());
@@ -671,10 +674,11 @@ mod tests {
     /// its timeout: no name server answering is an ordinary day on a
     /// management network.
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_name_lookup_that_never_answers_ends_at_the_timeout() {
         let never = || std::future::pending::<Option<IpAddr>>();
-        let started = std::time::Instant::now();
+        // The runtime's clock, as above: the waits measured are the lookups'.
+        let started = tokio::time::Instant::now();
         let p = ping_at(never(), 200).await.expect("no socket is opened before the address is known");
         assert_eq!(p.outcome, Outcome::Timeout, "{}", p.summary);
         assert_eq!(p.summary, "DNS lookup timed out");

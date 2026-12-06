@@ -171,15 +171,16 @@ mod tests {
     async fn finds_a_real_listener_and_not_a_closed_port() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let open_port = listener.local_addr().expect("addr").port();
-        let closed = {
-            let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let p = probe.local_addr().expect("addr").port();
-            drop(probe);
-            p
-        };
+        // Bound and never listening: the port stays this test's while it
+        // runs, so no other program can be handed it, and a connection to
+        // it is refused.
+        let held = tokio::net::TcpSocket::new_v4().expect("socket");
+        held.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+        let closed = held.local_addr().expect("addr").port();
         let ip: Ipv4Addr = "127.0.0.1".parse().unwrap();
         assert!(is_open(ip, open_port, 1_000).await, "a bound port must be found");
-        assert!(!is_open(ip, closed, 1_000).await, "a port nothing is bound to must not");
+        assert!(!is_open(ip, closed, 1_000).await, "a port nothing listens on must not");
+        drop(held);
     }
 
     /// The scan reports what it found, sorted, and reports nothing for a host

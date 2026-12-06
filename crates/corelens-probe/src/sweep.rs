@@ -45,11 +45,13 @@ use crate::validate::{parse_target, ValidationError};
 /// answer in time the host is still reported, just without a name: a sweep
 /// that stalls on reverse DNS is worse than one that shows an address.
 pub async fn reverse_name(ip: IpAddr, timeout_ms: u64) -> Option<String> {
-    let looked_up = timeout(
-        Duration::from_millis(timeout_ms),
-        tokio::task::spawn_blocking(move || dns_lookup::lookup_addr(&ip).ok()),
-    )
-    .await;
+    reverse_name_by(ip, timeout_ms, |ip| dns_lookup::lookup_addr(&ip).ok()).await
+}
+
+/// `reverse_name` with the blocking lookup given, so a test can hand it a
+/// resolver that never answers rather than hope the machine's is slow.
+async fn reverse_name_by(ip: IpAddr, timeout_ms: u64, lookup: impl FnOnce(IpAddr) -> Option<String> + Send + 'static) -> Option<String> {
+    let looked_up = timeout(Duration::from_millis(timeout_ms), tokio::task::spawn_blocking(move || lookup(ip))).await;
 
     match looked_up {
         Ok(Ok(Some(name))) => usable_name(&name, ip),
@@ -1099,18 +1101,33 @@ mod tests {
 
     #[tokio::test]
     async fn a_resolver_that_never_answers_does_not_stall_the_sweep() {
-        // The documentation range has no PTR record and no route; whatever the
-        // local resolver does with it, this must come back promptly rather
-        // than holding a sweep open.
-        let started = std::time::Instant::now();
-        let name = reverse_name(ip("192.0.2.123"), 300).await;
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "reverse lookup took {:?}, which would stall a sweep",
-            started.elapsed()
-        );
-        // Either it has no name, or the environment has an unusual resolver —
-        // what must not happen is the address coming back as its own name.
+        // A resolver that does not answer until the test lets it. The lookup
+        // must come back on its own timeout, with no name, while the
+        // resolver is still stuck: that is a sweep not held open by it. Shown
+        // by what was still stuck when it came back, not by a clock; the
+        // two-minute limit only turns a stall into a failure.
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let said = std::sync::Arc::clone(&answered);
+        let lookup = move |_| {
+            let _ = stuck.recv();
+            said.store(true, std::sync::atomic::Ordering::SeqCst);
+            Some("late.example.com".to_string())
+        };
+        let name = tokio::time::timeout(std::time::Duration::from_secs(120), reverse_name_by(ip("192.0.2.123"), 300, lookup))
+            .await
+            .expect("a lookup the resolver never answers held the sweep for two minutes");
+        assert!(!answered.load(std::sync::atomic::Ordering::SeqCst), "the lookup came back only once the resolver answered");
+        assert_eq!(name, None, "a lookup that timed out has no name");
+        let _ = release.send(());
+
+        // And the machine's own resolver, asked about the documentation range,
+        // which has no PTR record: either no name, or the environment has an
+        // unusual resolver. What must not happen is the address coming back
+        // as its own name.
+        let name = tokio::time::timeout(std::time::Duration::from_secs(120), reverse_name(ip("192.0.2.123"), 300))
+            .await
+            .expect("the machine's resolver held the lookup for two minutes");
         assert_ne!(name.as_deref(), Some("192.0.2.123"));
     }
 }

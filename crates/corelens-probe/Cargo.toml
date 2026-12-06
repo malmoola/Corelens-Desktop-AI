@@ -36,3 +36,5 @@ serde_json = "1"
 # Properties the readers keep, on any input.
 proptest = "1"
 tokio = { version = "1", features = ["full", "test-util"] }
+# A folder of its own for each test that writes a file.
+tempfile = "3"
