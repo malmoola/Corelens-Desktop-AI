@@ -732,11 +732,13 @@ mod tests {
         assert_eq!(out, Outcome::ok("ran corelens_status with {}"));
         running.stop().await;
         assert!(!ep.key_file.exists());
-        let start = std::time::Instant::now();
+        // The clock held from here: it moves only when the call waits on
+        // it, so a call that waits for anything (a busy pipe, a handshake,
+        // a pause before trying again) shows, however busy the machine.
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
         assert_eq!(client.call("corelens_status", json!({}), None).await, Outcome::error(NOT_LISTENING));
-        // At once, not after the ten seconds a busy pipe is waited for: half
-        // of that leaves a busy machine room and still tells the two apart.
-        assert!(start.elapsed() < Duration::from_secs(5), "an absent app is reported at once, not after a wait: {:?}", start.elapsed());
+        assert_eq!(start.elapsed(), Duration::ZERO, "an absent app is reported at once, not after a wait");
     }
 
     /// The Mac App Store's sandbox keeps an app's data under
