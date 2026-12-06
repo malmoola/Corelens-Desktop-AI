@@ -173,6 +173,14 @@ await settle(page);
 
 const field = (label) =>
   page.locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input, select").first();
+// Types into the field if the form has one. A field the form does not show
+// is said, not waited for: filling one that is not there waited out the
+// harness's whole hang guard before.
+const type = async (label, text) => {
+  const f = field(label);
+  if (await f.count()) await f.fill(text);
+  else console.log(`(no "${label}" field on this form)`);
+};
 
 await page.locator(".cv-subnet-row input").first().fill("192.168.77.0/24");
 await settle(page);
@@ -180,9 +188,9 @@ await settle(page);
 // The seed and the login, as an operator would type them.
 const seed = page.locator('input[placeholder*="10."], .cv-crawl-seed input').first();
 if (await seed.count()) await seed.fill("192.168.77.7");
-await field("Username").fill("Corelens").catch(() => {});
-await field("Password").fill(SECRETS.password).catch(() => {});
-await field("Enable password").fill(SECRETS.enable).catch(() => {});
+await type("Username", "Corelens");
+await type("Password", SECRETS.password);
+await type("Enable password", SECRETS.enable);
 
 // Open the SNMP section and fill in a v3 credential.
 const snmp = page.locator(".cv-snmp summary").first();
@@ -192,9 +200,9 @@ if (await snmp.count()) {
   const version = field("Version");
   if (await version.count()) await version.selectOption("v3");
   await settle(page);
-  await field("User").fill("LABUSR").catch(() => {});
-  await field("Auth password").fill(SECRETS.authPass).catch(() => {});
-  await field("Privacy password").fill(SECRETS.privPass).catch(() => {});
+  await type("User", "LABUSR");
+  await type("Auth password", SECRETS.authPass);
+  await type("Privacy password", SECRETS.privPass);
 }
 await settle(page);
 
