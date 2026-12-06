@@ -131,6 +131,9 @@ for (const w of [1000, 1900]) {
   await settle();
   await page.locator(".react-flow__pane").click({ position: { x: 150, y: 300 } });
   await page.keyboard.press("F5");
+  // Full screen is entered asynchronously, outside what the page schedules;
+  // Escape before it has been entered would leave the window full screen.
+  await page.waitForFunction(() => document.fullscreenElement !== null);
   await settle();
   const shown = await width(".react-flow");
   check(`presenting at ${w} px fills the window, terminal open or not`, shown >= w - 4, `${shown}px of ${w}`);
