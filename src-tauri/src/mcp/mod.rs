@@ -262,9 +262,9 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     raw
 }
 
-/// The states whose read has reached the vault, about to take it: a test
-/// holding the vault waits on it for the call to be waiting there, rather
-/// than guessing how long that takes.
+/// The states whose read found the vault held and is about to wait for it:
+/// a test holding the vault waits on it for the call to be waiting there,
+/// rather than guessing how long that takes.
 #[cfg(test)]
 mod vault_wait {
     use std::collections::BTreeSet;
@@ -296,8 +296,12 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
     let result = (|| -> Result<String, String> {
         // The vault before the database, as everywhere else, or two calls
         // at once can each hold the lock the other is waiting for.
+        // Said only once the vault is found held, just before waiting for
+        // it: whatever this read holds then, it holds while it waits.
         #[cfg(test)]
-        vault_wait::reached(state);
+        if matches!(state.vault_key.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            vault_wait::reached(state);
+        }
         let vault_unlocked = state.vault_key.lock().map(|k| k.is_some()).unwrap_or(false);
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id).map_err(db_err)?.ok_or("The project open in Corelens could not be read.")?;
